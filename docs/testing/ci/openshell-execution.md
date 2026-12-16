@@ -49,15 +49,16 @@ prepare their required cluster, database server, routing, and images; their imag
 builds now read the same cache. The runner enforces both lane-wide and per-file `requiredEnv`
 inputs, expected cases, and cleanup. A failed shard does not cancel the
 others. Each result has `scope: focused`; require every shard to pass before
-claiming full advisory OpenShell coverage. Full Integration runs two complete OpenShell lanes on separate VMs.
-Each prepares its own shared resources and runs its assigned manifest files
-serially. Each full lane includes source-build cases. The action selects one
+claiming full advisory OpenShell coverage. [Full Integration](full-integration.md) runs the policy and installer lanes alongside
+a separate job for each [private inference Harness](../openshell-coverage.md#private-inference).
+Each job prepares its own cluster. The policy and installer lanes run their assigned files
+serially and include source-build cases. The action selects one
 job-owned builder for the lane, and preparation passes that builder and
 `SOURCE_DATE_EPOCH=0` to its tests. The shared stack's image build populates that
 builder even if the Docker engine already holds the image; there is no separate
 warm build. Later installer builds still compile from the checked-out source and
 can reuse matching layers. Explicit image overrides do not populate a build
-cache. The Full Integration Aggregate requires both results for the same
+cache. The Full Integration Aggregate requires all selected results for the same
 checkout revision. First-Agent files do not request a separate CI database
 in either mode.
 
@@ -234,8 +235,9 @@ setup, image builds/imports, tests, cleanup, and artifact upload in elapsed time
 Report runner allocation and protected-environment waiting separately, and keep
 failed or canceled runs separate from successful runtime measurements.
 
-The job summary records phase timings for each physical lane: `openshell`,
-`openshell-policy`, or `openshell-installers`. Use the receipt's lane, source SHA,
+The private inference jobs report file durations in their test results.
+The job summary records phase timings for `openshell`, `openshell-policy`,
+and `openshell-installers`. Use the receipt's lane, source SHA,
 run ID, and attempt to compare matching jobs. The same JSON is retained for seven
 days as `timing-<artifact-prefix>-<lane>-attempt-<attempt>`. Its elapsed time
 covers the lane action through result artifact upload; it excludes earlier checkout and runner or

@@ -74,7 +74,6 @@ const revision: AgentRevision = {
     configuration: {},
   },
   harnessAuth: { method: "runtime" },
-  executionAdmission: { version: 2, mode: "unprotected" },
   compute: { id: computeDriverId, implementation: "deterministic-test" },
   servicePrincipalId: "sp-workspace-files",
   createdAt: new Date(0).toISOString(),

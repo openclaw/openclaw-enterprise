@@ -288,22 +288,6 @@ export class SecretBackendUnavailableError extends DependencyUnavailableError {}
 export class SecretBackendMissingError extends SecretBackendUnavailableError {}
 
 /**
- * A credential source registered through a Credential Gateway Driver the Installation no longer
- * selects. OCC never binds, deploys, updates or deletes a source through a driver that did not
- * register it. Raised only after the caller's grant and the source lookup, so it reveals nothing
- * a 403 or 404 hides; one fixed message names the fix on every path. An Installation with no
- * Credential Gateway, or a selected one that is unusable, is not this error.
- */
-export class CredentialSourceDriverError extends DependencyUnavailableError {
-  constructor() {
-    super(
-      "The selected Credential Gateway Driver did not register this credential source. Bind a replacement registered through the selected driver. To update or delete this source, an Installation administrator must first re-select the driver that registered it.",
-    );
-    this.name = "CredentialSourceDriverError";
-  }
-}
-
-/**
  * The Agent has no active revision: it is stopped or was never deployed (`stopped`), or it is
  * running and its first deployment, or a redeploy after a stop, is still activating. A lifecycle
  * state, not an outage; it stays a DependencyUnavailableError so callers that need a revision
@@ -708,6 +692,16 @@ export class ModelProviderSettingError extends Error {
   }
 }
 
+export class ModelProviderValidationError extends Error {
+  readonly field: string;
+
+  constructor(field: string, message: string) {
+    super(message);
+    this.field = field;
+    this.name = "ModelProviderValidationError";
+  }
+}
+
 export class ResourceConflictError extends ScopeViolationError {
   constructor(message: string) {
     super(message);
@@ -736,15 +730,6 @@ export class ResourceStateConflictError extends ResourceConflictError {
   }
 }
 
-export class LegacyRepositoryPolicyResetNotReadyError extends ResourceStateConflictError {
-  constructor() {
-    super(
-      "Stop the Agent and wait for its workload to stop, then remove all saved Repository selections before resetting the legacy policy.",
-    );
-    this.name = "LegacyRepositoryPolicyResetNotReadyError";
-  }
-}
-
 /** Installation-wide repository delivery relied on the retired protected Proxy. */
 export class InstallationRepositoryAccessRetiredError extends ResourceStateConflictError {
   constructor() {
@@ -757,17 +742,11 @@ export class InstallationRepositoryAccessRetiredError extends ResourceStateConfl
 
 /** The Channel preview can relay these fixed deployment recovery instructions. */
 export class RepositoryPolicyDeploymentConflict extends ResourceStateConflictError {
-  constructor(reason: "unscoped_history" | "incompatible_compute") {
-    if (reason === "unscoped_history") {
-      super(
-        "This Agent has a deployment without a repository policy. Create a new Agent and save its repository policy before its first deployment.",
-      );
-    } else {
-      super(
-        "The selected Compute Driver cannot enforce this Agent's repository network policy with the selected Sandbox Driver and Harness.",
-        [{ path: "/repositoryNetworkPolicy", code: "INVALID_VALUE" }],
-      );
-    }
+  constructor() {
+    super(
+      "The selected Compute Driver cannot enforce this Agent's repository network policy with the selected Sandbox Driver and Harness.",
+      [{ path: "/repositoryNetworkPolicy", code: "INVALID_VALUE" }],
+    );
   }
 }
 
@@ -782,24 +761,12 @@ export class SandboxNetworkPolicyConflictError extends ResourceStateConflictErro
   }
 }
 
-const PROTECTED_EXECUTION_NETWORK_POLICY_MESSAGES = {
-  save: "Protected execution applies to this Agent: the Credential Proxy routes alone govern its egress, so network policy additions are refused; only an empty policy can be saved.",
-  saveRepository:
-    "Protected execution applies to this Agent. The Credential Proxy governs its egress. To withdraw an existing repository list, send empty arrays for additions and repositoryNetworkPolicy.",
-  apply:
-    "This Agent's active revision runs under protected execution: the Credential Proxy routes alone govern its egress, so live network policy application is refused.",
-  deploy:
-    "Protected execution keeps only the Credential Proxy egress policy, so this Agent's network policy additions are refused. Remove them, then deploy.",
-} as const;
-
-/**
- * Finding 2053: a protected execution runs under its exact Credential Proxy egress policy, so
- * an Agent's network policy additions are refused when saved, applied live or deployed, never
- * dropped from the protected profile. HTTP returns 409 SANDBOX_POLICY_PROTECTED_EXECUTION.
- */
+/** Keep the existing HTTP conflict code for versions that cannot accept live policy changes. */
 export class ProtectedExecutionNetworkPolicyError extends ResourceStateConflictError {
-  constructor(operation: keyof typeof PROTECTED_EXECUTION_NETWORK_POLICY_MESSAGES) {
-    super(PROTECTED_EXECUTION_NETWORK_POLICY_MESSAGES[operation]);
+  constructor() {
+    super(
+      "The active version has a fixed network policy. Clear the saved additions before deploying again.",
+    );
     this.name = "ProtectedExecutionNetworkPolicyError";
   }
 }
@@ -1490,29 +1457,6 @@ export class CredentialSourceConfigError extends Error {
     this.name = "CredentialSourceConfigError";
     this.field = field;
     this.group = group;
-  }
-}
-
-/**
- * A stored credential source's config breaks a Credential Gateway rule added after it was saved
- * (OpenShell: an IP or numeric host, findings 1293 and 1360). Updating it, or deploying an Agent
- * that binds it, can never succeed, so it is a 409 naming the fix, not a 404 (finding 2536).
- * Raised after the caller's grant on the source and its lookup; the text names only the field.
- */
-export class StoredCredentialSourceConfigError extends ResourceStateConflictError {
-  static message(field: string): string {
-    if (field === "base_url") {
-      return "Saved config.base_url was removed. If supported, register a replacement for the same URL. Its config.authorized_base_url must permit the destination selected by the Agent revision. Rebind and redeploy Agents, then delete the old source once unused.";
-    }
-    return `This credential source's saved ${field} no longer meets the OpenShell Credential Gateway's rules, so it cannot be used. Create a new source with a valid ${field}, bind it in place of this one, then delete this one.`;
-  }
-
-  readonly field: string;
-
-  constructor(field: string) {
-    super(StoredCredentialSourceConfigError.message(field));
-    this.name = "StoredCredentialSourceConfigError";
-    this.field = field;
   }
 }
 

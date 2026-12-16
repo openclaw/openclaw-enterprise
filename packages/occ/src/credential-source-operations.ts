@@ -12,7 +12,6 @@ import type { ControllerTransactions } from "./controller-transactions.ts";
 import {
   credentialSourceMetadata,
   githubAppCredentialSourceMetadata,
-  isManagedTokenServiceSource,
   oauthCredentialSourceMetadata,
   type CredentialSourceManagementMetadata,
 } from "./credential-source-metadata.ts";
@@ -117,11 +116,7 @@ export function createCredentialSourceOperations(dependencies: CredentialSourceD
           "The credential source does not belong to the exact Namespace.",
         );
       }
-      if (
-        !isManagedTokenServiceSource(source) ||
-        source.type === "static" ||
-        source.state !== "ready"
-      ) {
+      if (source.type === "static" || source.state !== "ready") {
         throw new ResourceStateConflictError(
           "Only a ready TokenService OAuth or GitHub App installation Source can be renewed.",
         );
@@ -139,11 +134,7 @@ export function createCredentialSourceOperations(dependencies: CredentialSourceD
           source.namespaceId,
           source.id,
         );
-        if (
-          !isManagedTokenServiceSource(current) ||
-          current.type !== source.type ||
-          current.state !== "ready"
-        ) {
+        if (current === undefined || current.type !== source.type || current.state !== "ready") {
           throw new ResourceStateConflictError("The credential Source was retired during renewal.");
         }
         return current.type === "github-app-installation"
@@ -195,9 +186,6 @@ export function createCredentialSourceOperations(dependencies: CredentialSourceD
       }
       return source;
     });
-    if (!isManagedTokenServiceSource(source)) {
-      throw new ResourceStateConflictError("Re-enroll this credential with TokenService.");
-    }
     if (source.type === "static") {
       return credentialSourceMetadata(source);
     }
@@ -237,12 +225,11 @@ export function createCredentialSourceOperations(dependencies: CredentialSourceD
     const sources: Readonly<CredentialSource>[] = [];
     for (const source of catalog) {
       if (
-        isManagedTokenServiceSource(source) &&
-        (await dependencies.authority.canRead(principalId, {
+        await dependencies.authority.canRead(principalId, {
           kind: "credential_source",
           id: source.id,
           namespaceId: namespace.id,
-        }))
+        })
       ) {
         sources.push(source);
       }

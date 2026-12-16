@@ -1,4 +1,7 @@
-import { githubRepositoryGitRequests } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
+import {
+  githubPullRequestCreationRequest,
+  githubRepositoryGitRequests,
+} from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHmac, randomUUID } from "node:crypto";
@@ -63,6 +66,7 @@ import {
   credsdLease,
   credsdSocketPath,
   stagedStockFixture,
+  stockGitAccess,
 } from "../fixtures/strands-box.ts";
 import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
 import { gatewayRouting } from "../helpers/kubernetes-routed-scenarios.mjs";
@@ -355,10 +359,9 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   let resolved = 0;
   const push = {
     ...expected,
-    injectionPolicies: deployment.injectionPolicies,
     bindings: [
       {
-        binding: deployment.bindings[0]!,
+        bindingRef: deployment.bindings[0]!.bindingRef,
         resolveCredential: async () => {
           resolved += 1;
           return { credential: modelKey, version };
@@ -375,7 +378,10 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   );
   const invalidDelivery = /does not match the admitted execution/u;
   await assert.rejects(
-    proxy.configureDeployment(context, { ...push, injectionPolicies: [] }),
+    proxy.configureDeployment(context, {
+      ...push,
+      bindings: [{ ...push.bindings[0]!, bindingRef: "not-admitted" }],
+    }),
     invalidDelivery,
   );
   assert.equal(resolved, 0);
@@ -384,7 +390,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
       ...push,
       bindings: [
         {
-          binding: deployment.bindings[0]!,
+          bindingRef: deployment.bindings[0]!.bindingRef,
           resolveCredential: async () => ({
             credential: modelKey,
             version,
@@ -404,7 +410,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
       ...push,
       bindings: [
         {
-          binding: deployment.bindings[0]!,
+          bindingRef: deployment.bindings[0]!.bindingRef,
           resolveCredential: async () => ({ credential: shortValue, version }),
         },
       ],
@@ -433,7 +439,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
       ...push,
       bindings: [
         {
-          binding: deployment.bindings[0]!,
+          bindingRef: deployment.bindings[0]!.bindingRef,
           resolveCredential: async () => ({ credential: randomUUID(), version }),
         },
       ],
@@ -1128,20 +1134,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
       }
       // Execution admission, Proxy ownership, registration, and pairing are enforced before reading.
       for (const [badRevision, expectedError] of [
-        [
-          {
-            ...revision,
-            executionAdmission: { mode: "standalone" as const, version: 7 as 8 },
-          },
-          /Missing or unsupported durable execution admission/,
-        ],
-        [
-          {
-            ...revision,
-            executionAdmission: { mode: "unprotected" as const, version: 2 as const },
-          },
-          /Staged credential deployment requires its own execution admission/,
-        ],
+        [{ ...revision, credentialSources: [] }, /Invalid staged credential deployment admission/],
         [
           {
             ...revision,
@@ -1279,13 +1272,11 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
 });
 
 test("staged Box renews rotating GitHub App tokens in-place via refresh Secret with CAS concurrency", async (t) => {
-  const { staged, stagedOptions, route, sourceId, configurationId, deployment } =
+  const { staged, stagedOptions, sourceId, configurationId, deployment } =
     await stagedStockFixture();
   const repoSourceId = "cs_" + randomUUID();
   const secondRotatingSourceId = "cs_" + randomUUID();
   const namespaceId = staged.revision.namespaceId;
-  assert.equal(staged.revision.harnessAuth?.method, "credential_source");
-  const tokenServiceInstanceId = staged.revision.harnessAuth.tokenServiceInstanceId!;
   const multiOptions = {
     ...stagedOptions,
     policy: {
@@ -1308,77 +1299,12 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   });
   driver.workspaceNodePeerLabels = async () => undefined;
   const proxy = new StrandsBoxCredentialProxyDriver(driver);
-  const gitInfo = {
-    subject: "agent" as const,
-    host: "github.com",
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: {
-      type: "http" as const,
-      method: "GET" as const,
-      path: "/acme/app.git/info/refs",
-    },
-  };
-  const gitUpload = {
-    subject: "agent" as const,
-    host: "github.com",
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: {
-      type: "http" as const,
-      method: "POST" as const,
-      path: "/acme/app.git/git-upload-pack",
-    },
-  };
-  const ghPrCreate = {
-    subject: "agent" as const,
-    host: "api.github.com",
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: {
-      type: "http" as const,
-      method: "POST" as const,
-      path: "/repos/acme/app/pulls",
-    },
-  };
-  const multiDeployment = {
-    ...deployment,
-    bindings: [
-      deployment.bindings[0]!,
-      {
-        bindingRef: "repository",
-        sourceRef: { kind: "credential_source" as const, namespaceId, id: repoSourceId },
-        consumer: { kind: "repository" as const },
-        projection: { environment: "GITHUB_TOKEN" },
-      },
-    ],
-    injectionPolicies: [
-      deployment.injectionPolicies[0]!,
-      {
-        bindingRef: "repository",
-        allowedRequests: [
-          { ...gitInfo, presentation: { header: "authorization" } },
-          { ...gitUpload, presentation: { header: "authorization" } },
-          { ...ghPrCreate, presentation: { header: "authorization" } },
-        ],
-      },
-    ],
-    networkAccessPolicy: {
-      allowed: [{ ...route, subject: "agent" as const }, gitInfo, gitUpload, ghPrCreate],
-    },
-  };
-  const multiStaged = {
-    ...staged,
-    revision: {
-      ...staged.revision,
-      credentialDeployment: multiDeployment,
-      credentialSources: [
-        { sourceId, sourceType: "static" as const, tokenServiceInstanceId },
-        {
-          sourceId: repoSourceId,
-          sourceType: "github-app-installation" as const,
-          tokenServiceInstanceId,
-        },
-      ],
-    },
-  };
+  const git = stockGitAccess(staged.revision, repoSourceId, {
+    access: "write",
+    api: [githubPullRequestCreationRequest("acme/app", { subject: "agent" })],
+  });
+  const multiDeployment = git.credentialDeployment;
+  const multiStaged = { ...staged, revision: { ...staged.revision, ...git } };
 
   const { resourceName: name, namespaceName: namespace } = driver.harnessResource(multiStaged);
   const transportToken = "synthetic-transport";
@@ -1516,17 +1442,16 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   const repoToken = "ghs_initial_github_token_1234";
   const configureInput = {
     ...expected,
-    injectionPolicies: multiDeployment.injectionPolicies,
     bindings: [
       {
-        binding: multiDeployment.bindings[0]!,
+        bindingRef: multiDeployment.bindings[0]!.bindingRef,
         resolveCredential: async () => ({
           credential: modelKey,
           version: modelVer,
         }),
       },
       {
-        binding: multiDeployment.bindings[1]!,
+        bindingRef: multiDeployment.bindings[1]!.bindingRef,
         resolveCredential: async () => ({
           credential: repoToken,
           version: repoVer,
@@ -1535,6 +1460,19 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
       },
     ],
   };
+  // Box releases one immutable seed. Even a valid model cannot be resolved
+  // if the repository is missing or replaced by a duplicate model binding.
+  const model = configureInput.bindings[0]!;
+  const unexpected = t.mock.fn(model.resolveCredential);
+  const supplied = { ...model, resolveCredential: unexpected };
+  for (const bindings of [[supplied], [supplied, supplied]]) {
+    await assert.rejects(
+      proxy.configureDeployment(context, { ...configureInput, bindings }),
+      /does not match the admitted execution/u,
+    );
+  }
+  assert.equal(unexpected.mock.callCount(), 0);
+  assert.equal(resources.has("Secret/" + name + "-material"), false);
   const { credentialProjections } = await proxy.configureDeployment(context, configureInput);
 
   const data = (resources.get("ConfigMap/" + name) as V1ConfigMap).data!;
@@ -2202,107 +2140,11 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
 });
 
 test("Strands Box staged repository revision skips OpenShell inspectedWorkspace check in KubernetesComputeDriver", async () => {
-  const { staged, fixture, proxy, sourceId, deployment } = await stagedStockFixture();
-  const repoSourceId = "cs_" + randomUUID();
-  const namespaceId = staged.revision.namespaceId;
-  const gitInfo = {
-    subject: "agent" as const,
-    host: "github.com",
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: {
-      type: "http" as const,
-      method: "GET" as const,
-      path: "/acme/app.git/info/refs",
-    },
-  };
-  const gitUpload = {
-    subject: "agent" as const,
-    host: "github.com",
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: {
-      type: "http" as const,
-      method: "POST" as const,
-      path: "/acme/app.git/git-upload-pack",
-    },
-  };
-  const repositoryNetworkPolicy = admitRepositoryNetworkPolicy(
-    [{ repository: "acme/app", access: "read" }],
-    [{ repository: "acme/app", access: "write" }],
-  )!;
+  const { staged, fixture, proxy, deployment } = await stagedStockFixture();
   const revision = {
     ...staged.revision,
+    ...stockGitAccess(staged.revision, "cs_" + randomUUID(), { access: "read" }),
     gatewayManagedMode: false,
-    executionAdmission: {
-      version: 8 as const,
-      mode: "standalone" as const,
-    },
-    sandboxPolicy: {
-      ...staged.revision.sandboxPolicy!,
-      repositoryNetworkPolicy,
-    },
-    repositoryCredentials: {
-      authorization: "credential_source" as const,
-      driver: {
-        id: "repo-github",
-        implementation: "github-app",
-        configurationId: "b".repeat(64),
-      },
-      bindings: [
-        {
-          repositoryRef: "acme/app",
-          profile: "github-repository" as const,
-          backendId: "repo-github",
-          grant: {
-            providerInstanceId: "github-app-1",
-            repositoryId: "acme/app",
-            grantId: "grant-1",
-          },
-        },
-      ],
-    },
-    credentialSources: [
-      {
-        sourceId,
-        sourceType: "static" as const,
-        tokenServiceInstanceId: "issuer",
-      },
-      {
-        sourceId: repoSourceId,
-        sourceType: "github-app-installation" as const,
-        tokenServiceInstanceId: "issuer",
-        scope: {
-          installationId: "12345",
-          appId: "67890",
-          repositories: ["acme/app"],
-          permissions: { contents: "read" },
-        },
-      },
-    ],
-    credentialDeployment: {
-      ...deployment,
-      networkAccessPolicy: {
-        allowed: [...deployment.networkAccessPolicy.allowed, gitInfo, gitUpload],
-      },
-      bindings: [
-        deployment.bindings[0]!,
-        {
-          bindingRef: "repository",
-          sourceRef: { kind: "credential_source" as const, namespaceId, id: repoSourceId },
-          consumer: { kind: "repository" as const },
-          projection: { environment: "GITHUB_TOKEN" },
-        },
-      ],
-      injectionPolicies: [
-        deployment.injectionPolicies[0]!,
-        {
-          bindingRef: "repository",
-          allowedRequests: [
-            { ...gitInfo, presentation: { header: "authorization" } },
-            { ...gitUpload, presentation: { header: "authorization" } },
-          ],
-        },
-      ],
-    },
     compute: { ...staged.revision.compute },
   };
   // Immutable SHA-256 image digests are required for repository-policy snapshots.
@@ -2396,7 +2238,7 @@ async function stagedDirectBox(t: TestContext, oauthCount: number, sharedOAuthId
   const staticDirectBinding = {
     bindingRef: `credential_source:${staticDirectId}`,
     sourceRef: { kind: "credential_source" as const, namespaceId, id: staticDirectId },
-    consumer: { kind: "credential_source" as const, sourceId: staticDirectId },
+    consumer: { kind: "credential_source" as const },
     projection: { environment: "STRIPE_API_KEY" },
   };
   const oauth = Array.from({ length: oauthCount }, (_, i) => {
@@ -2404,7 +2246,7 @@ async function stagedDirectBox(t: TestContext, oauthCount: number, sharedOAuthId
     const binding = {
       bindingRef: `credential_source:${id}`,
       sourceRef: { kind: "credential_source" as const, namespaceId, id },
-      consumer: { kind: "credential_source" as const, sourceId: id },
+      consumer: { kind: "credential_source" as const },
       projection: {
         environment: i === 0 ? "LINEAR_TOKEN" : `LINEAR_TOKEN_${i}`,
       },
@@ -2422,18 +2264,13 @@ async function stagedDirectBox(t: TestContext, oauthCount: number, sharedOAuthId
     ...deployment,
     bindings: [
       deployment.bindings[0]!,
-      staticDirectBinding,
-      ...oauth.map(({ binding }) => binding),
-    ],
-    injectionPolicies: [
-      deployment.injectionPolicies[0]!,
       {
-        bindingRef: staticDirectBinding.bindingRef,
-        allowedRequests: [{ ...stripeGet, presentation: authorization }],
+        ...staticDirectBinding,
+        injectionPolicy: { allowedRequests: [{ ...stripeGet, presentation: authorization }] },
       },
       ...oauth.map(({ binding, request }) => ({
-        bindingRef: binding.bindingRef,
-        allowedRequests: [{ ...request, presentation: authorization }],
+        ...binding,
+        injectionPolicy: { allowedRequests: [{ ...request, presentation: authorization }] },
       })),
     ],
     networkAccessPolicy: {
@@ -2445,7 +2282,7 @@ async function stagedDirectBox(t: TestContext, oauthCount: number, sharedOAuthId
     },
   };
   assert.equal(staged.revision.harnessAuth?.method, "credential_source");
-  const tokenServiceInstanceId = staged.revision.harnessAuth.tokenServiceInstanceId!;
+  const tokenServiceInstanceId = staged.revision.credentialSources![0]!.tokenServiceInstanceId;
 
   const driver = new StrandsBoxSandboxDriver(options, {
     managed: true,
@@ -2811,24 +2648,23 @@ test("staged Box direct static + rotating OAuth sources verify multi-static mate
     };
   });
 
+  const bindings = directDeployment.bindings.map(({ bindingRef, sourceRef }) => ({
+    bindingRef,
+    resolveCredential: async () => currentCredentials[sourceRef.id]!,
+  }));
   const { credentialProjections } = await proxy.configureDeployment(context, {
     ...expected,
-    injectionPolicies: directDeployment.injectionPolicies,
-    bindings: [
-      {
-        binding: directDeployment.bindings[0]!,
-        resolveCredential: async () => currentCredentials[sourceId]!,
-      },
-      {
-        binding: directDeployment.bindings[1]!,
-        resolveCredential: async () => currentCredentials[staticDirectId]!,
-      },
-      {
-        binding: directDeployment.bindings[2]!,
-        resolveCredential: async () => currentCredentials[oauthDirectId]!,
-      },
-    ],
+    // Binding identity, not caller ordering, selects each resolver.
+    bindings: bindings.toReversed(),
   });
+  // A retry must not adopt an existing seed when a direct Source has been withdrawn.
+  await assert.rejects(
+    proxy.configureDeployment(context, {
+      ...expected,
+      bindings: bindings.filter(({ bindingRef }) => bindingRef !== oauthDirectBinding.bindingRef),
+    }),
+    /does not match the admitted execution/u,
+  );
 
   const data = (resources.get(`ConfigMap/${name}`) as V1ConfigMap).data!;
   const materialSecret = resources.get(`Secret/${name}-material`) as V1Secret;
@@ -3067,9 +2903,8 @@ test("staged Box verifies a direct OAuth Source against its grant store through 
     const configure = (expiresAt?: string) =>
       box.proxy.configureDeployment(box.context, {
         ...box.expected,
-        injectionPolicies: box.directDeployment.injectionPolicies,
         bindings: box.directDeployment.bindings.map((binding) => ({
-          binding,
+          bindingRef: binding.bindingRef,
           resolveCredential: async () => {
             const seed = seeds.get(binding.sourceRef.id);
             return seed
@@ -3433,9 +3268,8 @@ test("staged Box refuses oversized escaped material before creating the immutabl
   const configure = (credential: string) =>
     proxy.configureDeployment(context, {
       ...expected,
-      injectionPolicies: directDeployment.injectionPolicies,
       bindings: directDeployment.bindings.map((binding) => ({
-        binding,
+        bindingRef: binding.bindingRef,
         resolveCredential: async () =>
           rotating.has(binding.sourceRef.id)
             ? { credential, version: "v1", expiresAt }
@@ -3582,7 +3416,6 @@ async function createBoxRenewalAuthorizerFixture(t: TestContext) {
       id: oauthSourceId,
       namespaceId,
       name: "Direct OAuth",
-      ownerCapability: "token_service",
       type: "oauth2-refresh-token",
       tokenServiceInstanceId: instanceId,
       connectionTemplateId: templateId,
@@ -3602,7 +3435,6 @@ async function createBoxRenewalAuthorizerFixture(t: TestContext) {
       id: githubSourceId,
       namespaceId,
       name: "GitHub App",
-      ownerCapability: "token_service",
       type: "github-app-installation",
       tokenServiceInstanceId: instanceId,
       credentialClientId: githubClientId,
@@ -3654,21 +3486,6 @@ async function createBoxRenewalAuthorizerFixture(t: TestContext) {
   );
 
   const authorization = { header: "authorization" as const };
-  const combinedBindings = [
-    ...baseDeployment.bindings,
-    {
-      bindingRef: "repository",
-      sourceRef: { kind: "credential_source" as const, namespaceId, id: githubSourceId },
-      consumer: { kind: "repository" as const },
-      projection: { environment: "GITHUB_TOKEN" },
-    },
-    {
-      bindingRef: `credential_source:${oauthSourceId}`,
-      sourceRef: { kind: "credential_source" as const, namespaceId, id: oauthSourceId },
-      consumer: { kind: "credential_source" as const, sourceId: oauthSourceId },
-      projection: { environment: "PARTNER_API_TOKEN" },
-    },
-  ];
   const configurationId = "cfg_" + randomUUID();
   const repoGrants = [{ repository: "acme/app", access: "read" as const }];
   const repoRequests = githubRepositoryGitRequests(repoGrants, { subject: "agent" });
@@ -3703,19 +3520,26 @@ async function createBoxRenewalAuthorizerFixture(t: TestContext) {
       networkAccessPolicy: {
         allowed: [...baseDeployment.networkAccessPolicy.allowed, ...repoRequests, oauthRequest],
       },
-      bindings: combinedBindings,
-      injectionPolicies: [
-        ...baseDeployment.injectionPolicies,
+      bindings: [
+        ...baseDeployment.bindings,
         {
           bindingRef: "repository",
-          allowedRequests: repoRequests.map((request) => ({
-            ...request,
-            presentation: authorization,
-          })),
+          sourceRef: { kind: "credential_source" as const, namespaceId, id: githubSourceId },
+          consumer: { kind: "repository" as const },
+          projection: { environment: "GITHUB_TOKEN" },
+          injectionPolicy: {
+            allowedRequests: repoRequests.map((request) => ({
+              ...request,
+              presentation: authorization,
+            })),
+          },
         },
         {
           bindingRef: `credential_source:${oauthSourceId}`,
-          allowedRequests: [{ ...oauthRequest, presentation: authorization }],
+          sourceRef: { kind: "credential_source" as const, namespaceId, id: oauthSourceId },
+          consumer: { kind: "credential_source" as const },
+          projection: { environment: "PARTNER_API_TOKEN" },
+          injectionPolicy: { allowedRequests: [{ ...oauthRequest, presentation: authorization }] },
         },
       ],
     },
@@ -3744,7 +3568,7 @@ async function createBoxRenewalAuthorizerFixture(t: TestContext) {
   const modelSource = await store.read((view) =>
     view.credentialSources.findCredentialSource(namespaceId, modelSourceId),
   );
-  assert.ok(modelSource && modelSource.ownerCapability === "token_service");
+  assert.ok(modelSource);
   assert.deepEqual(
     strandsBoxAgentModelGrant({
       agent: combinedRevision,
@@ -3771,11 +3595,7 @@ async function createBoxRenewalAuthorizerFixture(t: TestContext) {
     signal: t.signal,
   };
   grantDriver.requireStaged(admissionContext);
-  await grantProxy.deployProxy(admissionContext, {
-    deployment: { namespaceId, agentId, revisionId },
-    networkAccessPolicy: combinedRevision.credentialDeployment.networkAccessPolicy,
-    injectionPolicies: combinedRevision.credentialDeployment.injectionPolicies,
-  });
+  await grantProxy.deployProxy(admissionContext);
 
   await store.transact(async (unit) => {
     await unit.configurations.createConfiguration({

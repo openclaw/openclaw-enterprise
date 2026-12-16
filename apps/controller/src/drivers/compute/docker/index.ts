@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { request as httpRequest } from "node:http";
 import type {
   AgentRevision,
+  ExecutionAdmissionRevision,
   ComputeDriver,
   ComputeAgentBinding,
   ComputeRevisionContext,
@@ -680,9 +681,7 @@ export class DockerComputeDriver implements ComputeDriver {
     );
   }
 
-  validateExecutionAdmission(
-    revision: Pick<AgentRevision, "executionAdmission" | "egressPlan">,
-  ): void {
+  validateExecutionAdmission(revision: ExecutionAdmissionRevision): void {
     assertExecutionReleaseAllowed(revision);
   }
 

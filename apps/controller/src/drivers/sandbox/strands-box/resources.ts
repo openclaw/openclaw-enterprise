@@ -381,13 +381,9 @@ export function strandsBoxResources(
       ? [
           ...new Set(
             (
-              context.revision.credentialDeployment?.injectionPolicies.find(
-                ({ bindingRef }) =>
-                  bindingRef ===
-                  context.revision.credentialDeployment?.bindings.find(
-                    ({ consumer }) => consumer.kind === "repository",
-                  )?.bindingRef,
-              )?.allowedRequests ?? []
+              context.revision.credentialDeployment?.bindings.find(
+                ({ consumer }) => consumer.kind === "repository",
+              )?.injectionPolicy.allowedRequests ?? []
             ).flatMap((match) => {
               if (match.host !== "github.com" || match.requestPolicy?.type !== "http") {
                 return [];

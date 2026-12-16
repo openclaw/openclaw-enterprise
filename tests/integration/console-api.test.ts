@@ -522,6 +522,7 @@ test("caller permission summaries report primary IAM decisions without authorizi
     configurationSecretsOperate: true,
     configurationSecretsOperateDeniedBindings: [],
     agentSourcesOperate: true,
+    deployGrantsSources: false,
     sandboxPolicyRead: true,
     readLogs: true,
   });
@@ -565,6 +566,7 @@ test("caller permission summaries report primary IAM decisions without authorizi
     configurationSecretsOperate: false,
     configurationSecretsOperateDeniedBindings: [],
     agentSourcesOperate: false,
+    deployGrantsSources: false,
     sandboxPolicyRead: false,
     readLogs: false,
   });
@@ -657,6 +659,27 @@ test("caller permission summaries report primary IAM decisions without authorizi
   const after = await fixture.request("GET", revisionsPath);
   assert.equal(after.status, 200);
   assert.deepEqual(after.data, before.data, "denied deployment created no revision");
+
+  // The direct policy grant above covers only the first Agent. For the previously
+  // unshared Agent, the policy read and its advice must agree on one exact Agent binding.
+  grantExact(
+    "agent-with-policy",
+    { agent: ["read"], sandbox_policy: ["read"] },
+    { kind: "agent", id: other.id },
+  );
+  const otherPath = `/namespaces/${namespace.id}/agents/${other.id}`;
+  const otherPolicy = await fixture.request("GET", `${otherPath}/sandbox-policy/networking`, {
+    session,
+  });
+  assert.equal(
+    checkedResponse(fixture, otherPolicy, SandboxPolicyViewResponse).data.policy.agentId,
+    other.id,
+  );
+  const otherSummary = await fixture.request("GET", `${otherPath}/permissions`, { session });
+  assert.equal(
+    checkedResponse(fixture, otherSummary, AgentCallerPermissionsResponse).data.sandboxPolicyRead,
+    true,
+  );
 });
 
 test("Configuration permission advice names each denied Source binding and matches save and deployment", async (t) => {
@@ -1519,7 +1542,7 @@ async function setDesiredRepositoryPolicy(
   agentId: string,
   repositoryNetworkPolicy: readonly RepositoryNetworkGrant[],
 ) {
-  // Use persisted policy to exercise deployment independently of first-save admission.
+  // Model a separately saved policy from an earlier controller.
   return controller.transact(async (unit) => {
     await unit.namespaces.lockNamespace(namespaceId);
     await unit.agents.lockAgent(namespaceId, agentId);
@@ -1767,6 +1790,17 @@ test("Console hides foreign Repository delegation and checks saved policy author
   invalidApproval.mock.restore();
 
   const desired = await setDesiredRepositoryPolicy(controller, namespace.id, agent.id, []);
+  // The former reset request cannot remove a deny-all list even on a never-deployed draft.
+  const reset = await fixture.request("PUT", policyPath, {
+    body: {
+      expectedVersion: desired.version,
+      additions: desired.additions,
+      repositoryNetworkPolicy: [],
+      resetLegacyRepositoryPolicy: true,
+    },
+  });
+  checkedRefusal(fixture, reset, 400, "INVALID_REQUEST");
+  assert.deepEqual((await readPolicy(policyPath)).policy, desired);
   const intent = {
     key: "saved-repository-policy",
     expectedConfigurationId: agent.configurationId,

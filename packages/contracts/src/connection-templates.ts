@@ -28,8 +28,6 @@ export interface McpAuthorizationMetadata {
   readonly serverUrl: string;
   readonly resource: string;
   readonly issuers: readonly string[];
-  /** Assigned by OCC for vetted endpoints, never derived from a resource's issuer alone. */
-  readonly sharedGrantGroup?: string;
   readonly resourceScopes?: readonly string[];
   readonly requestedScopes: readonly string[];
   readonly issuer?: string;

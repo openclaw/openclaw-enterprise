@@ -25,7 +25,6 @@ export async function withdrawGitHubRepositoryAccess(
       (await state.credentialSources.listCredentialSources(namespace.id))
         .filter(
           (source): source is Readonly<GitHubAppInstallationCredentialSource> =>
-            source.ownerCapability === "token_service" &&
             source.type === "github-app-installation" &&
             source.credentialClientId === clientId &&
             source.scope.installationId === installationId,

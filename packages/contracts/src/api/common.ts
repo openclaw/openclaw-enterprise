@@ -1,8 +1,5 @@
 import { Type } from "typebox";
-import {
-  maxRepositoryNetworkGrants,
-  repositoryNetworkGrantPattern,
-} from "../repository-network-policy.ts";
+import { repositoryNetworkGrantPattern } from "../repository-network-policy.ts";
 import {
   DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
   DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN,
@@ -835,13 +832,6 @@ export const CreateAgentBody = Type.Object(
     plugins: Type.Optional(Type.Ref("PluginDesiredState")),
     pluginApprovers: Type.Optional(Type.Ref("PluginApprovers")),
     repositoryAccess: Type.Optional(RepositoryAccessSchema),
-    repositoryNetworkPolicy: Type.Optional(
-      Type.Array(RepositoryNetworkGrantSchema, {
-        description:
-          "Save the initial GitHub grants on this draft atomically. Requires permission to enable editing, save and read the Agent networking policy. Omit for ordinary profile access.",
-        maxItems: maxRepositoryNetworkGrants,
-      }),
-    ),
   },
   { additionalProperties: false },
 );
@@ -1206,7 +1196,7 @@ export const ErrorResponse = Type.Object(
           }),
           Type.Literal("SANDBOX_POLICY_PROTECTED_EXECUTION", {
             description:
-              "Protected execution keeps only its Credential Proxy egress policy: Agent network policy additions are refused at save and deploy while the running or next revision is protected, and live application to a protected revision is refused.",
+              "The active version has a fixed network policy. The controller refuses new additions and live changes to its network rules.",
           }),
           Type.Literal("REPOSITORY_GIT_SENDER_UNQUALIFIED", {
             description:

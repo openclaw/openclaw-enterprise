@@ -1,3 +1,4 @@
+import { waitForAuditRows } from "../helpers/wait-for-audit.ts";
 import { waitUntil } from "../helpers/wait-for.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -209,9 +210,8 @@ test(
     assert.deepEqual(accountAudit.rows, [{ group_ids: [DEFAULT_USER_GROUP] }]);
 
     // A Default user cannot read the Installation, so the console's Create Agent reads the
-    // capabilities it needs from the Namespace where the member may create Agents. Browser
-    // access remains available to ordinary creators; only guided provisioning requires
-    // Installation administration.
+    // capabilities it needs, browser access and guided provisioning included, from the
+    // Namespace where the member may create Agents.
     assert.equal((await alice.request("GET", "/installation")).status, 403);
     const memberCapabilities = await alice.request("GET", `${base}/agent-capabilities`);
     assert.equal(memberCapabilities.status, 200);
@@ -220,9 +220,7 @@ test(
     const installationCapabilities = administratorView.json().data.capabilities;
     assert.equal(installationCapabilities?.nativeAdmin, true);
     assert.equal(memberCapabilities.data.capabilities.nativeAdmin, true);
-    const { agentProvisioning: _administratorOnly, ...expectedCapabilities } =
-      installationCapabilities ?? {};
-    assert.deepEqual(memberCapabilities.data, { capabilities: expectedCapabilities });
+    assert.deepEqual(memberCapabilities.data, { capabilities: installationCapabilities });
 
     // Alice completes the Agent workflow in default with no administrator action. Each create
     // binds her to the configured Owner Role on exactly that resource, and her deploy gives the
@@ -267,6 +265,10 @@ test(
     );
     assert.equal(ownerAudit.rowCount, 3);
 
+    // The permission summary must predict the grant this deployment actually writes.
+    const permissions = await alice.request("GET", `${base}/agents/${agent.data.id}/permissions`);
+    assert.equal(permissions.status, 200);
+    assert.equal(permissions.data.deployGrantsSources, true);
     const deployed = await alice.request("POST", `${base}/agents/${agent.data.id}/deploy`, {
       development: true,
     });
@@ -658,16 +660,22 @@ test(
       const refused = await bob.request("POST", "/namespaces", { name: refusedName });
       assert.equal(refused.status, 403, JSON.stringify(refused.error));
       assert.equal(refused.error?.code, "FORBIDDEN");
-      await waitUntil(
-        "IAM audit delivery",
-        () => agentApp.state.auditDelivery.health().queuedEvents === 0,
-      );
-      const denial = await pool.query<{ authorization: AuthorizationRequest }>(
-        `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
-         FROM occ.audit_events WHERE actor_id = $1 AND action = 'openclaw.namespaces.create'
-           AND kind = 'authorization_denial' AND outcome = 'denied'
-           AND details->'__occAuditMetadata'->>'requestId' = $2`,
-        [bob.principalId, refused.meta.requestId],
+      const denial = await waitForAuditRows(
+        () =>
+          waitUntil("IAM audit delivery", () => state.auditDelivery.health().queuedEvents === 0),
+        "IAM authorization denial audit",
+        async () => {
+          const result = await pool.query<{
+            authorization: AuthorizationRequest;
+          }>(
+            `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
+             FROM occ.audit_events WHERE actor_id = $1 AND action = 'openclaw.namespaces.create'
+               AND kind = 'authorization_denial' AND outcome = 'denied'
+               AND details->'__occAuditMetadata'->>'requestId' = $2`,
+            [bob.principalId, refused.meta.requestId],
+          );
+          return (result.rowCount ?? 0) > 0 ? result : undefined;
+        },
       );
       assert.equal(denial.rowCount, 1);
       const authorization = denial.rows[0]?.authorization;

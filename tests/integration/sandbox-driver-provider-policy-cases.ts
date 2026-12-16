@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { openShellPolicyBaselineDigest } from "../../apps/controller/src/drivers/sandbox/openshell/policy.ts";
 import test from "node:test";
 import { openShellProviderName } from "../../apps/controller/src/backends/openshell/backend.ts";
-import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
 import {
   managedMcpInstalls,
+  bundledReleases,
   type ManagedMcpInstall,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import type {
@@ -22,10 +22,8 @@ import { completeSandboxRevision } from "./sandbox-driver-revision-fixture.ts";
 import { runtimeSandboxFixture } from "./sandbox-driver-startup-orchestration.ts";
 import { workspaceGatewayClient } from "./sandbox-workspace-gateway-fixture.ts";
 
-type PolicyRevision = Omit<AgentRevision, "plugins" | "sandboxPolicy" | "credentialSources"> & {
-  -readonly [Key in "plugins" | "sandboxPolicy" | "credentialSources"]?: NonNullable<
-    AgentRevision[Key]
-  >;
+type PolicyRevision = Omit<AgentRevision, "plugins" | "sandboxPolicy"> & {
+  -readonly [Key in "plugins" | "sandboxPolicy"]?: NonNullable<AgentRevision[Key]>;
 };
 
 function observedRecord(value: unknown, field: string) {
@@ -147,7 +145,7 @@ export function registerManagedPluginPolicyCases(): void {
     assert.deepEqual(networkPolicies(writes[0]!)[name], snapshot.defaults[name]);
   });
 
-  test("OpenShell refuses legacy CLI account delivery and policy changes on a retained Sandbox", async () => {
+  test("OpenShell refuses unstaged HTTP skill account delivery and policy changes on a retained Sandbox", async () => {
     const client = workspaceGatewayClient();
     const driver = openShellDriver(client);
     const {
@@ -157,6 +155,8 @@ export function registerManagedPluginPolicyCases(): void {
     } = runtimeSandboxFixture(driver, {
       harnessId: "openclaw",
     });
+    const graph = bundledReleases.find(({ id }) => id === "occ-plugin:microsoft-graph@1.0.1");
+    assert.ok(graph);
     const sourceId = "cs_00000000-0000-4000-8000-000000000005";
     const ref = openShellProviderName(sourceId);
     const revision: AgentRevision = {
@@ -164,12 +164,10 @@ export function registerManagedPluginPolicyCases(): void {
       plugins: {
         driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
         plugins: {
-          [managedGoogleInstall.id]: {
+          [graph.id]: {
             enabled: true,
-            driverPolicy: {
-              releaseSha256: managedGoogleInstall.digest,
-              credentials: { account: sourceId },
-            },
+            releaseSha256: graph.digest,
+            driverPolicy: { credentials: { account: sourceId } },
           },
         },
       },
@@ -249,10 +247,10 @@ export function registerManagedPluginPolicyCases(): void {
     };
     const selection = {
       enabled: true,
+      releaseSha256: managedSlackInstall.digest,
       driverPolicy: {
-        releaseSha256: managedSlackInstall.digest,
         servers: {
-          account: { sourceId, toolNames: ["slack_search_public", "slack_search_emojis"] },
+          account: { sourceId, tools: { slack_search_public: {}, slack_search_emojis: {} } },
         },
       },
     };
@@ -321,9 +319,6 @@ export function registerManagedPluginPolicyCases(): void {
     assert.ok(observedProviders(unbound).includes(ref));
     created = undefined;
     revision.plugins = plugins;
-    revision.credentialSources = [
-      { sourceId, credentialGatewayId: "openshell-credentials", sourceType: "bearer-token" },
-    ];
     requestScope.port = 8443;
     await assert.rejects(
       provision,
@@ -378,8 +373,10 @@ export function registerManagedPluginPolicyCases(): void {
     await assert.rejects(provision, /overlaps the credentialed managed MCP endpoint/);
     broadenEffective = false;
 
-    // A detach does not authorize rewriting a running Sandbox's launch policy.
+    // A fresh launch with neither a binding nor an attachment still cannot
+    // rewrite the policy of the existing Sandbox.
     requirements.credentialAttachments = [];
+    delete revision.plugins;
     const standing = getCreated();
     created = {
       ...standing,
