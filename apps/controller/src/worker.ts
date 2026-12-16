@@ -5449,11 +5449,12 @@ export class ControllerWorker {
 
   private assertCredentialWithdrawalOwner(revision: AgentRevision, source: CredentialSource): void {
     const snapshot = revisionCredentialSourceSnapshot(revision, source.id);
-    const ownerMatches =
-      source.tokenServiceInstanceId !== undefined &&
-      source.tokenServiceInstanceId ===
-        this.provisioningController?.currentTokenServiceInstanceId();
-    if (!ownerMatches || !credentialSourceMatchesSnapshot(source, snapshot)) {
+    const ownerId = this.provisioningController?.currentTokenServiceInstanceId();
+    if (
+      ownerId === undefined ||
+      source.tokenServiceInstanceId !== ownerId ||
+      !credentialSourceMatchesSnapshot(source, snapshot)
+    ) {
       throw new CredentialWithdrawalRefusedError(
         "CREDENTIAL_WITHDRAWAL_OWNERSHIP_CONFLICT",
         "The source and selected owner must match the revision's credential source admission.",

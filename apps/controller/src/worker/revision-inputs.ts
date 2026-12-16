@@ -136,9 +136,8 @@ export async function resolveRevisionHarnessAuth(
   | { readonly harnessAuth: ResolvedHarnessAuth }
   | { readonly result: ReturnType<typeof refuseRevisionInputs>["result"] }
 > {
-  let harnessAuth: ResolvedHarnessAuth;
-  if (revision.harnessAuth.method === "credential_source") {
-    const auth = revision.harnessAuth;
+  const auth = revision.harnessAuth;
+  if (auth.method === "credential_source") {
     const startupModel = startupModelSourceAuth(revision.harness, auth);
     const snapshot = revisionCredentialSourceSnapshot(revision, auth.sourceId);
     if (
@@ -161,17 +160,13 @@ export async function resolveRevisionHarnessAuth(
     }
     if (
       source === undefined ||
-      source.tokenServiceInstanceId !== snapshot.tokenServiceInstanceId ||
       (auth.startup !== undefined &&
         startupCodexLogin(source, auth.startup.delivery) !== auth.startup.loginMode)
     ) {
       return refuseRevisionInputs("HARNESS_AUTH_SOURCE_UNAVAILABLE");
     }
-    harnessAuth = auth;
-  } else {
-    harnessAuth = revision.harnessAuth;
   }
-  return { harnessAuth };
+  return { harnessAuth: auth };
 }
 
 export function createRevisionCredentialResolver(dependencies: RevisionCredentialDependencies) {

@@ -116,7 +116,7 @@ export function createCredentialSourceOperations(dependencies: CredentialSourceD
           "The credential source does not belong to the exact Namespace.",
         );
       }
-      if (source === undefined || source.type === "static" || source.state !== "ready") {
+      if (source.type === "static" || source.state !== "ready") {
         throw new ResourceStateConflictError(
           "Only a ready TokenService OAuth or GitHub App installation Source can be renewed.",
         );
@@ -225,12 +225,11 @@ export function createCredentialSourceOperations(dependencies: CredentialSourceD
     const sources: Readonly<CredentialSource>[] = [];
     for (const source of catalog) {
       if (
-        source !== undefined &&
-        (await dependencies.authority.canRead(principalId, {
+        await dependencies.authority.canRead(principalId, {
           kind: "credential_source",
           id: source.id,
           namespaceId: namespace.id,
-        }))
+        })
       ) {
         sources.push(source);
       }

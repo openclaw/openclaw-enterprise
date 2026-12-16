@@ -2915,10 +2915,7 @@ function repositories(
           }
         }
       }
-      if (
-        source.tokenServiceInstanceId !== undefined &&
-        source.tokenServiceInstanceId !== snapshot.tokenServiceInstance?.id
-      ) {
+      if (source.tokenServiceInstanceId !== snapshot.tokenServiceInstance?.id) {
         throw new ScopeViolationError(
           "The credential source belongs to an unavailable TokenService instance.",
         );

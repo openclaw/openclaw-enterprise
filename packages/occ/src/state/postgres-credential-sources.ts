@@ -529,7 +529,6 @@ export function postgresCredentialSources(
                  AND (predecessor.network_proxy_credential_source_id = $2
                    -- Embedded and Dedicated startup models both leave a revision copy.
                    OR (predecessor.admitted_spec #>> '{harness_auth,sourceId}' = $2
-                       AND predecessor.admitted_spec->'harness_auth' ? 'tokenServiceInstanceId'
                        AND (predecessor.admitted_spec #>> '{harness,mode}' = 'embedded'
                          OR predecessor.admitted_spec->'harness_auth' ? 'startup'))
                    OR EXISTS (
