@@ -1944,25 +1944,33 @@ function renderAgentForm(
       return;
     }
     void providers.discover(modelCredentialSource?.id, () => {
-      // Keep explicit checks still offered by the new key. Substitute the provider
-      // default only if it is available and no checked model remains.
-      const values = parseObject(configuration);
-      if (values && !providers.blocked && !providers.manual) {
-        const available = new Set(providers.offered().map(({ id }) => id));
-        const previous = configuredChoices(values);
-        const retained = [...previous].filter((id) => available.has(id));
-        const preferred = providers.selected()?.defaultModelId;
-        if (!retained.length && preferred && available.has(preferred)) {
-          retained.push(preferred);
-        }
-        const primary = retained[0] ?? "";
-        if (primary !== model.value || retained.length !== previous.size) {
-          applyModelChoices(values, primary, retained);
-        }
+      if (!providers.blocked && !providers.manual && !applyDiscoveredModels()) {
+        providers.retryAfterEdit();
       }
       updateControls();
     });
     updateControls();
+  }
+
+  function applyDiscoveredModels() {
+    const values = readModelConfiguration();
+    if (typeof values === "string") {
+      return false;
+    }
+    // Keep explicit choices still offered by the new key. Use the provider
+    // default only if it is available and no checked model remains.
+    const available = new Set(providers.offered().map(({ id }) => id));
+    const previous = configuredChoices(values);
+    const retained = [...previous].filter((id) => available.has(id));
+    const preferred = providers.selected()?.defaultModelId;
+    if (!retained.length && preferred && available.has(preferred)) {
+      retained.push(preferred);
+    }
+    const primary = retained[0] ?? "";
+    if (primary === model.value && retained.length === previous.size) {
+      return true;
+    }
+    return applyModelChoices(values, primary, retained);
   }
 
   function clearModelCredential() {

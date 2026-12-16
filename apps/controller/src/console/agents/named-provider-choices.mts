@@ -159,6 +159,12 @@ export function namedProviderChoices(
     selected,
     offered,
     clear,
+    retryAfterEdit() {
+      // Do not show a new checklist while the draft still contains the old key's choices.
+      clear();
+      message.textContent = "Fix Configuration JSON, then retry model discovery.";
+      retry.hidden = false;
+    },
     showSaved(ids: Set<string>) {
       clear();
       notice.hidden = true;

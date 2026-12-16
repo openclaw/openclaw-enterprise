@@ -432,6 +432,10 @@ export const createAgentFormScenarios = {
     ...providerWithKey,
     name: "Loading models for a credential",
     description: "Switch to the other key to replace an unfinished inventory request.",
+    steps: [
+      "In Configuration JSON, set plugins.allow to a string. Switch credentials on Basics. Verify the draft stays intact.",
+      "Undo the edit and select Retry model discovery. Check that the list matches the selected key.",
+    ],
     rules: [{ ...modelLookup, hold: true, once: true }],
   },
   createModelDiscoveryDenied: {

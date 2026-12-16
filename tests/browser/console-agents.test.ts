@@ -2311,7 +2311,9 @@ test("Create Agent binds a saved provider to a matching Namespace credential", a
     // Only the remote inventory is scripted. The Console uses OCC and the saved Source.
     async discoverHarnessModels({ apiKey }) {
       const ids =
-        apiKey === "test-inference-key" ? ["qwen3-8b", "qwen3-32b", "qwen3-coder"] : ["test-only"];
+        apiKey === "test-inference-key"
+          ? ["qwen3-8b", "qwen3-32b", "qwen3-coder"]
+          : ["qwen3-8b", "test-only"];
       return ids.map((id) => ({ id, name: id }));
     },
   });
@@ -2360,11 +2362,13 @@ test("Create Agent binds a saved provider to a matching Namespace credential", a
   const credential = page.getByLabel("Model credential", { exact: true });
   await page.getByText("Choose a credential to see available models.").waitFor();
   // Give the first key a delayed response. The newly enrolled key must own the list.
-  const held = await holdRequests(t, page, fixture.origin + lookup, {
-    method: "POST",
-    once: true,
-    afterServer: true,
-  });
+  const holdLookup = () =>
+    holdRequests(t, page, fixture.origin + lookup, {
+      method: "POST",
+      once: true,
+      afterServer: true,
+    });
+  const held = await holdLookup();
   await credential.selectOption(other.data.id);
   await held.requested;
   const sourceId = await enterModelCredential(page, "test-inference-key");
@@ -2381,9 +2385,34 @@ test("Create Agent binds a saved provider to a matching Namespace credential", a
       { modelProviderId: provider.data.id, sourceId },
     ],
   );
+  // A key change must not drop a selection or clear Undo during an invalid Codex edit.
+  await models.getByRole("checkbox", { name: "Use qwen3-coder" }).check();
+  const pending = await holdLookup();
   await credential.selectOption(other.data.id);
+  await pending.requested;
+  await openAdvancedSettings(page);
+  const json = page.getByLabel("Configuration JSON");
+  const original = await json.inputValue();
+  const draft = JSON.parse(original);
+  draft.plugins.allow = "codex";
+  const invalid = JSON.stringify(draft);
+  await json.fill(invalid);
+  pending.release();
+  await page
+    .getByText("Fix Configuration JSON, then retry model discovery.")
+    .waitFor({ state: "attached" });
+  assert.equal(await json.inputValue(), invalid);
+  assert.equal(await json.getAttribute("aria-invalid"), "true");
+  await json.press("ControlOrMeta+z");
+  assert.equal(await json.inputValue(), original);
+  await openCreateTab(page, "basics");
+  // After correction, retry reconciles both the checklist and the saved model policy.
+  const retry = page.getByRole("button", { name: "Retry model discovery" });
+  await retry.click();
   await models.getByRole("checkbox", { name: "Use test-only" }).waitFor();
-  assert.equal(await models.getByRole("checkbox", { checked: true }).count(), 0);
+  assert.deepEqual(Object.keys(JSON.parse(await json.inputValue()).agents.defaults.models), [
+    "codex/qwen3-8b",
+  ]);
 
   // Switching providers must not carry a key across the template boundary.
   await providers.selectOption("openai");
@@ -2407,11 +2436,7 @@ test("Create Agent binds a saved provider to a matching Namespace credential", a
   assert.equal(await coderDefault.isChecked(), true);
   assert.equal(await small.isChecked(), true);
   // Changing Harness while the inventory is loading keeps the explicit choices.
-  const refresh = await holdRequests(t, page, fixture.origin + lookup, {
-    method: "POST",
-    once: true,
-    afterServer: true,
-  });
+  const refresh = await holdLookup();
   await credential.selectOption("");
   await credential.selectOption(sourceId);
   await refresh.requested;
@@ -2424,7 +2449,6 @@ test("Create Agent binds a saved provider to a matching Namespace credential", a
   await harness.selectOption("codex");
   // Unchecking a manual choice keeps an independently authored fallback intact.
   await openAdvancedSettings(page);
-  const json = page.getByLabel("Configuration JSON");
   const withFallback = JSON.parse(await json.inputValue());
   withFallback.agents.defaults.model = {
     primary: "codex/qwen3-coder",
@@ -2506,6 +2530,7 @@ test("Create Agent offers Dedicated OpenClaw for a saved Chat Completions provid
       protocol: "openai-completions",
       connectionTemplateId: template.data.id,
       discovery: "specific",
+      defaultModelId: "unlisted",
       models: [{ id: "unlisted" }, { id: "custom-chat" }],
     },
   });
@@ -2523,7 +2548,9 @@ test("Create Agent offers Dedicated OpenClaw for a saved Chat Completions provid
   const sourceId = await enterModelCredential(page, "test-inference-key");
   // An outage offers the configured list. A successful but empty intersection must not.
   const models = page.getByRole("table", { name: "Models offered by this provider" });
-  await models.getByRole("checkbox", { name: "Use unlisted" }).check();
+  const unlisted = models.getByRole("checkbox", { name: "Use unlisted" });
+  await unlisted.waitFor();
+  assert.ok(await unlisted.isChecked());
   inventory = ["not-configured"];
   const retry = page.getByRole("button", { name: "Retry model discovery" });
   await retry.click();
@@ -2533,7 +2560,10 @@ test("Create Agent offers Dedicated OpenClaw for a saved Chat Completions provid
   // Recovery must remove the old choice. The newly listed model has no metadata overrides.
   inventory = ["not-configured", "custom-chat"];
   await retry.click();
-  await models.getByRole("checkbox", { name: "Use custom-chat" }).check();
+  const custom = models.getByRole("checkbox", { name: "Use custom-chat" });
+  await custom.waitFor();
+  assert.equal(await models.getByRole("checkbox", { checked: true }).count(), 0);
+  await custom.check();
   assert.equal(await models.getByRole("checkbox").count(), 1);
   const agent = await createAgentThroughForm(page, fixture, namespace.id);
   assert.equal(agent.executionMode, "dedicated");

@@ -83,6 +83,8 @@ Configuration unchanged. See [runtime admission](../../reference/harness-executi
 checks grants and recipient around TokenService resolution, then filters
 [Compute results](../../../apps/controller/src/drivers/compute/model-discovery.ts)
 by [provider mode](../../reference/drivers/kubernetes-compute/model-provider.md#saved-model-providers).
+If `applyDiscoveredModels` cannot update the draft, the form keeps the JSON
+and its Undo history. Correct the draft and select **Retry model discovery**.
 
 Saved providers show checklists; built-ins offer **Choose multiple models**.
 `applyModelChoices` updates catalog and policies. Default selection sets
