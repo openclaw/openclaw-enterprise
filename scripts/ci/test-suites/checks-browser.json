@@ -82,6 +82,7 @@
           "Automation editor rejects a local daylight-saving gap without shifting the time": "automation/manage-schedule",
           "Automation editor converts decimal intervals to exact safe whole milliseconds": "automation/manage-schedule",
           "Automation edit preserves an unchanged name and releases navigation before the list refresh": "automation/manage-schedule",
+          "Automation editor blocks a stale retry and saves a new edit after refresh": "automation/manage-schedule",
           "Mounted Automations retires stale reads and preserves a pending save across runtime changes": "automation/manage-schedule",
           "session expiry clears an unsent model credential value without creating a Source": "credentials/manage-source",
           "the Agent Network proxy editor sends a Source reference and refuses URL credentials": "drivers/channel/change-proxy",
