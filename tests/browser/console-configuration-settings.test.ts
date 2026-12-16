@@ -488,9 +488,19 @@ test("Settings keeps what a reader typed when the next click changes the same li
   // The typed flag commits as its box loses focus to the click on Remove. The click then
   // removes "alpha" from the list that has the new flag, not from the list as it was drawn.
   const flags = settingRow(page, "diagnostics.flags");
+  // A press waits on the document for its release. Once it ends, no listener is left there to
+  // keep the form after the reader closes it.
+  const cdp = await page.context().newCDPSession(page);
+  const { result: documentHandle } = await cdp.send("Runtime.evaluate", { expression: "document" });
+  const pressListeners = async () =>
+    (
+      await cdp.send("DOMDebugger.getEventListeners", { objectId: documentHandle.objectId ?? "" })
+    ).listeners.filter(({ type }) => type === "pointerup" || type === "pointercancel").length;
+  const listenersBefore = await pressListeners();
   await flags.locator("input").pressSequentially("beta");
   await flags.getByRole("button", { name: "Remove alpha", exact: true }).click();
   await flags.getByRole("button", { name: "Remove beta", exact: true }).waitFor();
+  assert.equal(await pressListeners(), listenersBefore);
   // A list can repeat a value, as a list of arguments does: the same text adds a second item.
   await flags.locator("input").fill("beta");
   await flags.locator("input").press("Enter");
@@ -502,7 +512,10 @@ test("Settings keeps what a reader typed when the next click changes the same li
   const listName = (await flags.locator(".configuration-row-toggle").first().textContent()) ?? "";
   assert.notEqual(listName, "");
   // The box offers the schema's values, so its role is combobox.
-  await flags.getByRole("combobox", { name: listName, exact: true }).waitFor();
+  const opened = flags.getByRole("combobox", { name: listName, exact: true });
+  // An item keeps the spaces around it, as an argument can need.
+  await opened.fill("  keep me  ");
+  await opened.press("Enter");
   await flags.getByRole("button", { name: "Remove gamma", exact: true }).click();
   await flags.getByRole("button", { name: "Remove gamma", exact: true }).waitFor({
     state: "detached",
@@ -510,7 +523,7 @@ test("Settings keeps what a reader typed when the next click changes the same li
   await viewButton(page, "JSON").click();
   assert.deepEqual(JSON.parse(await jsonEditor(page).inputValue()), {
     ...values,
-    diagnostics: { flags: ["beta", "beta"] },
+    diagnostics: { flags: ["beta", "beta", "  keep me  "] },
   });
 
   // A setting that takes text or a number keeps digits as text when a number would not read

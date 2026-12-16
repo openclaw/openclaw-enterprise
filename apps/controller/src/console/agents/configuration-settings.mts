@@ -1028,6 +1028,9 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
   };
   const release = () => {
     pointerDown = false;
+    // Either event ends the press. The other listener would keep this form after it is gone.
+    document.removeEventListener("pointerup", release, { capture: true });
+    document.removeEventListener("pointercancel", release, { capture: true });
     setTimeout(renderIfDue);
   };
   container.addEventListener(
@@ -1425,14 +1428,16 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
     });
     const itemType = typeOf(node.items ?? {});
     function addItem() {
-      const raw = input.value.trim();
+      // Text is kept as typed: spaces around an argument can matter.
+      const raw = input.value;
+      const trimmed = raw.trim();
       input.value = "";
-      if (!raw) {
+      if (!trimmed) {
         return;
       }
       const entry =
-        (itemType === "number" || itemType === "integer") && /^-?\d+(\.\d+)?$/.test(raw)
-          ? Number(raw)
+        (itemType === "number" || itemType === "integer") && /^-?\d+(\.\d+)?$/.test(trimmed)
+          ? Number(trimmed)
           : raw;
       // A list can repeat a value (two "-e" arguments, say), so one it holds is added again.
       // A list that outgrows its row carries on in its opened editor.
