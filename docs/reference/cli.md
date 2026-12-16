@@ -168,7 +168,12 @@ needs to be proven newer; `unknown` alone is not runtime evidence. Otherwise
 both read the selected version, else the latest version you can `read`. They print the revision ID they
 read to stderr; a reader without Agent `operate` cannot probe runtime status, so the
 notice names the other readable version to pass. Notices call any other version newer or
-older only when the selected version's metadata proves it. `runtime` accepts `-o table|json|yaml`
+older only when the selected version's metadata proves it. If a runtime probe
+selects a different revision from the active one and the CLI cannot write that
+notice, it exits nonzero before showing status or fetching logs. Pass
+`--revision ID` to choose a revision explicitly.
+
+`runtime` accepts `-o table|json|yaml`
 and needs Agent `operate` and `read` plus `read` on the Agent revision. Its table output
 ends with each Pod's Events (`POD`, `CONTAINER`, `TYPE`, `REASON`, `COUNT`,
 `LAST SEEN`, `MESSAGE`); `CONTAINER` is `-` for Pod-level Events. `logs` needs
