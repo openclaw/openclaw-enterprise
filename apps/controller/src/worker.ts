@@ -6570,11 +6570,9 @@ export class ControllerWorker {
       claim,
       this.refusalWait === undefined ? "yield" : "wait",
     );
-    if (
-      !active &&
-      this.compute.requiresStoppedPredecessors?.(revision) === true &&
-      !this.stoppedRecently(revision.id)
-    ) {
+    const exclusiveCandidate =
+      !active && this.compute.requiresStoppedPredecessors?.(revision) === true;
+    if (exclusiveCandidate && !this.stoppedRecently(revision.id)) {
       // Stop an unpublished exclusive candidate while this claim still owns its cleanup.
       // The successor might never pass admission. A yielded drain retries before superseding.
       await this.closeRevisionCredentials(claim, revision);
@@ -6589,7 +6587,13 @@ export class ControllerWorker {
     }
     await this.finalizeRevision(
       claim,
-      { outcome: "success", code: "REVISION_SUPERSEDED", supersededBy: successor },
+      {
+        outcome: "success",
+        code: "REVISION_SUPERSEDED",
+        supersededBy: successor,
+        // Only the original claim owns this candidate's terminal cleanup.
+        ...(exclusiveCandidate && isCandidateDeployment(claim) && { candidateStopped: true }),
+      },
       predecessorStop,
     );
   }
@@ -7002,7 +7006,12 @@ export class ControllerWorker {
     );
   }
 
-  private async beforePlatformStop(claim: ClaimedWork, agent: Agent, revision: AgentRevision) {
+  private async beforePlatformStop(
+    claim: ClaimedWork,
+    agent: Agent,
+    revision: AgentRevision,
+    view?: PlatformReadView,
+  ) {
     if (
       !isCandidateDeployment(claim) ||
       !agent.activeRevisionId ||
@@ -7013,9 +7022,9 @@ export class ControllerWorker {
     }
     // Deferral loses the first-claim marker. An exclusive candidate cannot
     // prepare before the durable transition to stopping, which never reverses.
-    const replacement = await this.state.read((view) =>
-      view.agents.findPredecessorReplacement(agent.namespaceId, agent.id),
-    );
+    const read = (state: PlatformReadView) =>
+      state.agents.findPredecessorReplacement(agent.namespaceId, agent.id);
+    const replacement = await (view ? read(view) : this.state.read(read));
     return (
       replacement?.phase === "pre-stop" &&
       replacement.predecessorRevisionId === agent.activeRevisionId &&
@@ -8760,6 +8769,9 @@ export class ControllerWorker {
             "terminal-runtime",
           );
         }
+        if (resolved.candidateStopped) {
+          await this.appendPlatformCleanup(unit, claim, revision);
+        }
         await this.appendRevisionSuperseded(unit, claim, resolved.supersededBy);
       } else if (resolved.revision !== undefined && resolved.outcome === "success") {
         const current = await this.lockClaimAgent(unit, claim);
@@ -8848,7 +8860,8 @@ export class ControllerWorker {
           // The withdrawal API takes the same locks: a withdrawal either commits before this
           // read and is named and retired here, or waits until the failure is recorded.
           const candidate = await this.lockCandidateWithdrawalRevision(unit, queue, claim);
-          const withdrawn = candidate && (await this.withdrawnActivationFailure(unit, candidate));
+          const withdrawn =
+            candidate && (await this.withdrawnActivationFailure(unit, candidate.revision));
           if (withdrawn) {
             resolved =
               stagedWithdrawalCheck === "override"
@@ -8867,8 +8880,13 @@ export class ControllerWorker {
           // Commit a durable release obligation with every terminal Platform
           // failure, including held startups, timeouts and exhausted retries.
           const candidate = await this.lockCandidateWithdrawalRevision(unit, queue, claim);
-          if (candidate?.platform?.length) {
-            await this.recordPlatformWithdrawal(unit, claim, candidate);
+          if (candidate?.revision.platform?.length) {
+            // A missing registration or changed pin can exhaust retries outside
+            // admission. Preserve proof before a later deployment retargets it.
+            if (await this.beforePlatformStop(claim, candidate.agent, candidate.revision, unit)) {
+              resolved = { ...resolved, candidateNotStarted: true };
+            }
+            await this.recordPlatformWithdrawal(unit, claim, candidate.revision);
           }
         }
         await queue.fail(
@@ -9580,7 +9598,7 @@ export class ControllerWorker {
     unit: PlatformUnitOfWork,
     queue: Pick<PostgresWorkQueue, keyof PostgresWorkQueue>,
     claim: ClaimedWork,
-  ): Promise<Readonly<AgentRevision> | undefined> {
+  ): Promise<{ agent: Readonly<Agent>; revision: Readonly<AgentRevision> } | undefined> {
     requireClaimRenewal(await queue.heartbeat(claim));
     const agent = await this.lockClaimAgent(unit, claim);
     if (agent === undefined) {
@@ -9615,7 +9633,7 @@ export class ControllerWorker {
         return undefined;
       }
     }
-    return revision;
+    return { agent, revision };
   }
 
   /**

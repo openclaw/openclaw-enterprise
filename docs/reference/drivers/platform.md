@@ -176,7 +176,9 @@ opt-in. A copied credential can remain valid after withdrawal.
 
 OCC checks the deployer at admission. The Worker checks again before a
 pending deployment stops a serving predecessor, projects inputs or activates.
-An unavailable check defers the change. A denial refuses the candidate.
+An unavailable authority check defers the change. A denial refuses the candidate.
+If registration or ConfigMap checks fail before the predecessor stops, the
+Worker can still repair that predecessor after the candidate fails.
 
 After deployment succeeds, removing `deploy` or disabling the deployer's
 account does not stop the Agent. The Worker repairs that active revision

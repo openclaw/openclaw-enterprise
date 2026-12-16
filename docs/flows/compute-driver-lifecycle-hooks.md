@@ -1,6 +1,6 @@
 ---
 created: 2026-08-20
-updated: 2026-12-15
+updated: 2026-12-16
 last_updated_session: codex/01a2585b-a432-7670-aa3f-b280ae628f9e
 ---
 
@@ -161,9 +161,10 @@ a matching active revision and a successful deployment record. Publishing
 the pointer can precede activation. The original claim still checks
 `deploy`. A pending detach also checks the caller before stopping the
 Gateway. `beforePlatformStop` uses the exact predecessor and candidate in
-the durable `pre-stop` record when an earlier deferral consumed the first
-attempt. A refusal before that boundary lets maintenance resume. Once
-stopping has started, that exception cannot restart the predecessor.
+the durable `pre-stop` record. If registration or ConfigMap checks exhaust
+retries, `commitRevisionTransition` checks that record under the Agent lock.
+It saves `candidateNotStarted` with the terminal failure so maintenance can
+repair the serving revision. A `stopping` record still prevents repair.
 
 `commitRevisionTransition` saves `publishedDetach` with the new active
 pointer. A retry can then recognize the pending detach even though its
@@ -208,8 +209,10 @@ Compute retries from frozen inputs even if the registration is gone.
 Worker `appendPlatformCleanup` records the revision and registration IDs
 when the owning transition commits. Exclusive replacement records the
 confirmed stop before the candidate starts. The `auditedStop` ID prevents a
-repeat if that candidate fails and the predecessor pointer remains. Rechecking
-historical revisions adds no cleanup events.
+repeat if that candidate fails and the predecessor pointer remains.
+`completeSupersededRevision` confirms that an unpublished exclusive candidate
+has stopped. Its deployment claim records cleanup when it completes.
+Rechecking historical revisions adds no cleanup events.
 See [Platform Driver verification](../testing/ci.md#platform-driver).
 
 ## Debugging and Verification
@@ -241,6 +244,8 @@ See [Platform Driver verification](../testing/ci.md#platform-driver).
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-16 09:18: Trace preflight failures and superseded candidate cleanup. (01a2585b-a432-7670-aa3f-b280ae628f9e - 7d7b70834)
 
 - 2026-12-15 16:25: Record confirmed predecessor stops before replacement startup. (01a2585b-a432-7670-aa3f-b280ae628f9e - 364c531f1)
 

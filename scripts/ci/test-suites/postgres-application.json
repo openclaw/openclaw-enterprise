@@ -325,6 +325,8 @@
           "Platform replacement and cleanup: activation retry": "drivers/platform/customize-gateway",
           "Platform replacement and cleanup: failed before publication": "drivers/platform/customize-gateway",
           "Platform replacement and cleanup: maintenance after Stop": "drivers/platform/customize-gateway",
+          "Platform replacement and cleanup: registration removed before startup": "drivers/platform/customize-gateway",
+          "Platform replacement and cleanup: unpublished candidate superseded": "drivers/platform/customize-gateway",
           "exclusive replacement blocks overlap, supersedes old maintenance and recovers through a new revision": "agent/deploy",
           "a stop during preparation prevents activation before a later deployment": "agent/deploy",
           "a predecessor that comes back after the sweep is stopped again": "agent/deploy",

@@ -25,6 +25,7 @@ import { createWorkerRevisionFixtures } from "../helpers/postgres-worker-revisio
 import { repositoryBoundary } from "../helpers/postgres-worker-revision-support.mjs";
 import {
   completedPasses,
+  deferWork,
   waitForWorkPass,
   waitForWorkStateDue,
 } from "../helpers/postgres-worker-revision-queue.ts";
@@ -1712,9 +1713,11 @@ for (const phase of [
   "activation retry",
   "failed before publication",
   "maintenance after Stop",
+  "registration removed before startup",
+  "unpublished candidate superseded",
 ] as const) {
   test(`Platform replacement and cleanup: ${phase}`, requiresPostgres, async (t) => {
-    const fixture = await setup(t);
+    const fixture = await setup(t, { maxAttempts: 2 });
     const owner = await fixture.agent("platform-detach", { executionMode: "dedicated" });
     const { controller, namespace, actor } = fixture;
     const target = { namespaceId: namespace.id, agentId: owner.id };
@@ -1741,8 +1744,10 @@ for (const phase of [
       { mode: 0o600 },
     );
     const registration = new KubernetesManifestPlatformDriver({ id: "reports", manifestPath });
-    controller.installPlatformDrivers([registration]);
+    const replacement = new KubernetesManifestPlatformDriver({ id: "reports-next", manifestPath });
+    controller.installPlatformDrivers([registration, replacement]);
     const driver = countingExclusiveCompute(fixture, {
+      ready: (revision) => phase !== "unpublished candidate superseded" || revision.revision !== 2,
       onPrepare(revision) {
         if (phase === "failed before publication" && revision.revision === 2) {
           throw new SandboxRevisionUnsupportedError("SANDBOX_HARNESS_UNSUPPORTED", "test");
@@ -1802,15 +1807,15 @@ for (const phase of [
       );
       return { id: revision.id, idempotencyKey: `agent_revision:${revision.id}:reconcile` };
     };
-    const start = () =>
+    const start = (platformDrivers = [registration, replacement]) =>
       fixture.start(compute, {
-        transformDrivers: (drivers) => ({ ...drivers, platformDrivers: [registration] }),
+        transformDrivers: (drivers) => ({ ...drivers, platformDrivers }),
       });
     const first = await deploy([registration.id]);
     await start();
     await fixture.work(first, "succeeded");
     await fixture.stop();
-    const checkCleanup = async () => {
+    const checkCleanup = async (revision = first, id = registration.id) => {
       const events = await waitForAuditRows(
         fixture.waitForAudit,
         "confirmed Platform stop",
@@ -1818,7 +1823,7 @@ for (const phase of [
           const { rows } = await fixture.observerPool.query(
             `SELECT actor_id,namespace_id,resource_kind,outcome,details->'platformDrivers' AS drivers
            FROM occ.audit_events WHERE resource_id=$1 AND action='openclaw.agents.platform.cleanup'`,
-            [first.id],
+            [revision.id],
           );
           return rows.length ? rows : undefined;
         },
@@ -1829,10 +1834,46 @@ for (const phase of [
           namespace_id: namespace.id,
           resource_kind: "agent_revision",
           outcome: "success",
-          drivers: ["reports"],
+          drivers: [id],
         },
       ]);
     };
+    if (phase === "registration removed before startup") {
+      // Only the Worker loses the new registration. Admission succeeded and
+      // the old registration still supports repair after retries run out.
+      const candidate = await deploy([replacement.id]);
+      await start([registration]);
+      await waitForWorkStateDue(fixture, candidate, "failed_permanent");
+      assert.equal(driver.preparations(candidate), 0);
+      const before = driver.preparations(first);
+      const repair = await enqueueMaintenance(fixture, owner, first);
+      await fixture.work(repair, "succeeded");
+      assert.ok(driver.preparations(first) > before);
+      assert.equal(driver.count(first), 0);
+      assert.equal(await activeRevisionId(fixture, owner), first.id);
+      return;
+    }
+    if (phase === "unpublished candidate superseded") {
+      const candidate = await deploy([replacement.id]);
+      await start();
+      await waitFor("candidate waiting for readiness", async () =>
+        driver.running.has(candidate.id) ? true : undefined,
+      );
+      await fixture.stop();
+      const successor = await deploy([]);
+      // Let the candidate observe the new admission before the successor's
+      // sweep, so the superseded claim owns its own confirmed stop.
+      await deferWork(fixture.observerPool, successor.idempotencyKey);
+      await start();
+      await assertWorkEnds(fixture, candidate, "succeeded", "REVISION_SUPERSEDED");
+      assert.equal(driver.running.has(candidate.id), false);
+      await checkCleanup(candidate, replacement.id);
+      await waitForWorkStateDue(fixture, successor, "succeeded");
+      assert.equal(await activeRevisionId(fixture, owner), successor.id);
+      await checkCleanup(candidate, replacement.id);
+      await checkCleanup();
+      return;
+    }
     if (phase === "maintenance after Stop") {
       // Losing deploy authority does not revoke operate. A queued maintenance
       // tick must not turn the completed Stop into another withdrawal.
