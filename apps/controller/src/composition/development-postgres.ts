@@ -149,7 +149,6 @@ export async function composePostgresDevelopment(
       validateOpenShellAuditPool(pool);
     }
     const state = new PostgresPlatformState(pool, {
-      auditReceiptAuthorizations: auditEnabled,
       auditPool,
       auditDelivery: {
         report: (health) => config.logger?.warn({ event: "audit.delivery_health", ...health }),

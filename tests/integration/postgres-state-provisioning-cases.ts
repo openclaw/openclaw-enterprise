@@ -321,7 +321,6 @@ export async function completeProvisioning(context: TestContext): Promise<void> 
         configuration: {},
       },
       compute: { id: "compute-provisioning-success", implementation: "deterministic-test" },
-      executionAdmission: { version: 2, mode: "unprotected" },
       harnessAuth: { method: "runtime" },
       servicePrincipalId: `service-agent-${agentId}`,
       createdAt,

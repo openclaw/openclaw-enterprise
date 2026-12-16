@@ -53,9 +53,7 @@ reporting a configuration failure. Removing a NetworkPolicy does not guarantee
 that an existing connection closes. A GET admitted before withdrawal completes
 may drain; the stopped Harness cannot start a new one afterward. Deploy a new version
 to select a replacement peer. Selecting a Credential Proxy alone does not withdraw
-an unprotected revision's reader access. Apply the
-database migration before starting a controller that writes the new admission
-fact, and complete the rollout before admitting versions with that controller.
+reader access for a revision that does not use staged credential delivery.
 
 The private ClusterIP serves plain HTTP. Repository and file names are visible to
 that in-cluster path and to GitHub. NetworkPolicy selects managed Agent Pods in

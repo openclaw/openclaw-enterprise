@@ -319,6 +319,9 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preModelProviderBasePaths";
   }
   if (count === 150 && completedCount > 150) {
+    return "preCredentialDeploymentBindings";
+  }
+  if (count === 151 && completedCount > 151) {
     return "prePlatformDrivers";
   }
   if (count === completedCount) {

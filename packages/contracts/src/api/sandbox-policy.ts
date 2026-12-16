@@ -110,7 +110,7 @@ export const SandboxPolicyViewResponse = Type.Object(
         editingEnabled: Type.Boolean(),
         protectedExecution: Type.Union([Type.Boolean(), Type.Null()], {
           description:
-            "Null when the controller cannot read the active revision for a saved repository policy. See unavailableReason. True when the active revision uses standalone credentials.",
+            "Null when the controller cannot read the active revision for a saved repository policy. See unavailableReason. True when the active revision uses staged credential delivery.",
         }),
         ceiling: SandboxNetworkGrantsSchema,
         repositoryNetworkPolicyCeiling: Type.Array(RepositoryNetworkLimitSchema, {

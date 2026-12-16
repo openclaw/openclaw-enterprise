@@ -25,10 +25,9 @@ async function readySource(
   await transaction.credentialSources.createCredentialSource({
     id: sourceId,
     namespaceId: seed.namespace.id,
-    name: `Standalone model source ${randomUUID()}`,
+    name: `Staged model source ${randomUUID()}`,
     type: "static",
     config: { [SOURCE_PROVIDER_PRESET_CONFIG_KEY]: "openai" },
-    ownerCapability: "token_service",
     tokenServiceInstanceId,
     state: "ready",
     createdAt,
@@ -36,7 +35,7 @@ async function readySource(
   return sourceId;
 }
 
-async function standaloneRevision(
+async function stagedRevision(
   transaction: PlatformUnitOfWork,
   seed: PlatformStateSeed,
   options: { repository?: RepositoryRevisionState; extraSource?: boolean } = {},
@@ -45,7 +44,7 @@ async function standaloneRevision(
   const instance = await transaction.installations.selectTokenServiceInstance({
     id: randomUUID(),
     driverId: "token-service-contract",
-    storeIdentity: "standalone-state-contract",
+    storeIdentity: "staged-state-contract",
   });
   const sourceId = await readySource(transaction, seed, instance.id);
   const sourceIds = [sourceId];
@@ -55,7 +54,7 @@ async function standaloneRevision(
   const agent = {
     ...seed.agent,
     id: identifier("agt"),
-    name: `Standalone credential Agent ${randomUUID()}`,
+    name: `Staged credential Agent ${randomUUID()}`,
     executionMode: "dedicated" as const,
     servicePrincipalId: identifier("service-agent"),
     harnessAuth: { method: "credential_source" as const, sourceId },
@@ -81,7 +80,6 @@ async function standaloneRevision(
     id: identifier("rev"),
     agentId: agent.id,
     servicePrincipalId: agent.servicePrincipalId,
-    executionAdmission: { version: 8, mode: "standalone" },
     configuration: {
       ...seed.revision.configuration,
       models: {
@@ -96,11 +94,7 @@ async function standaloneRevision(
       },
     },
     sandboxDriverId: "sandbox-contract",
-    harnessAuth: {
-      ...agent.harnessAuth,
-      sourceType: "static",
-      tokenServiceInstanceId: instance.id,
-    },
+    harnessAuth: agent.harnessAuth,
     credentialSources: sourceIds.map((id) => ({
       sourceId: id,
       sourceType: "static",
@@ -122,12 +116,9 @@ async function standaloneRevision(
           sourceRef: { kind: "credential_source", namespaceId: seed.namespace.id, id: sourceId },
           consumer: { kind: "model", providerId: "openai" },
           projection: { environment: "OPENAI_API_KEY" },
-        },
-      ],
-      injectionPolicies: [
-        {
-          bindingRef: "model",
-          allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
+          injectionPolicy: {
+            allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
+          },
         },
       ],
     },
@@ -135,15 +126,15 @@ async function standaloneRevision(
   };
 }
 
-export async function verifyStandaloneCredentialStateContract(
+export async function verifyStagedCredentialStateContract(
   store: PlatformStateStore,
   seed: PlatformStateSeed,
 ): Promise<void> {
   // This controlled State-boundary control admits a realistic frozen model policy; it does not qualify a runtime.
-  const rollback = new Error("rollback standalone credential contract");
+  const rollback = new Error("rollback staged credential contract");
   await assert.rejects(
     store.transact(async (transaction) => {
-      const revision = await standaloneRevision(transaction, seed);
+      const revision = await stagedRevision(transaction, seed);
       assertCreatedRevision(await transaction.revisions.createRevision(revision), revision);
       throw rollback;
     }),
@@ -154,10 +145,10 @@ export async function verifyStandaloneCredentialStateContract(
     "An AgentRevision requires valid Configuration metadata, a native document, and pinned Harness and Compute descriptors.",
     postgresOwnershipViolation,
   );
-  // The Worker cannot dispatch standalone delivery without the admitted Sandbox identity.
+  // The Worker cannot dispatch staged delivery without the admitted Sandbox identity.
   await assert.rejects(
     store.transact(async (transaction) => {
-      const revision = await standaloneRevision(transaction, seed);
+      const revision = await stagedRevision(transaction, seed);
       Reflect.deleteProperty(revision, "sandboxDriverId");
       await transaction.revisions.createRevision(revision);
     }),
@@ -166,7 +157,7 @@ export async function verifyStandaloneCredentialStateContract(
   // Both adapters refuse a fabricated, unpinned Plugin binding without a saved selection.
   await assert.rejects(
     store.transact(async (transaction) => {
-      const revision = await standaloneRevision(transaction, seed);
+      const revision = await stagedRevision(transaction, seed);
       const policy = revision.credentialDeployment!;
       const pluginBinding = {
         ...policy.bindings[0]!,
@@ -184,10 +175,6 @@ export async function verifyStandaloneCredentialStateContract(
         credentialDeployment: {
           ...policy,
           bindings: [...policy.bindings, pluginBinding],
-          injectionPolicies: [
-            ...policy.injectionPolicies,
-            { bindingRef: "plugin", allowedRequests: policy.injectionPolicies[0]!.allowedRequests },
-          ],
         },
       });
     }),
@@ -197,18 +184,21 @@ export async function verifyStandaloneCredentialStateContract(
       "The AgentRevision belongs to an unavailable Agent.",
     ),
   );
-  // The Agent may own both ready sources, but standalone v8 admits only its model source.
+  // The second Source has no corresponding binding in this revision.
   await assert.rejects(
     store.transact(async (transaction) => {
-      const revision = await standaloneRevision(transaction, seed, { extraSource: true });
+      const revision = await stagedRevision(transaction, seed, { extraSource: true });
       await transaction.revisions.createRevision(revision);
     }),
-    refusal,
+    {
+      name: "ScopeViolationError",
+      message: "The AgentRevision credential delivery is inconsistent.",
+    },
   );
-  // A valid repository draft and snapshot still cannot share standalone model delivery.
+  // A valid repository draft and snapshot still cannot share staged model delivery.
   await assert.rejects(
     store.transact(async (transaction) => {
-      const revision = await standaloneRevision(transaction, seed, {
+      const revision = await stagedRevision(transaction, seed, {
         repository: repositoryCredentials(),
       });
       await transaction.revisions.createRevision(revision);

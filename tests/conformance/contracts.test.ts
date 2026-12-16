@@ -739,7 +739,6 @@ test("an admitted AgentRevision is a detached and deeply immutable deployment sn
     agentId: "agent-a",
     development: true,
     revision: 1,
-    executionAdmission: { version: 2, mode: "unprotected" },
     backendId: "chatgpt",
     configurationId: "configuration-a",
     configurationKind: "agent",
@@ -910,7 +909,7 @@ test("an admitted AgentRevision is a detached and deeply immutable deployment sn
   }, TypeError);
 });
 
-test("an admitted standalone credential policy cannot be retargeted through its draft", () => {
+test("an admitted staged credential policy cannot be retargeted through its draft", () => {
   const namespaceId = `ns_${randomUUID()}`;
   const sourceId = `cs_${randomUUID()}`;
   const tokenServiceInstanceId = randomUUID();
@@ -925,6 +924,9 @@ test("an admitted standalone credential policy cannot be retargeted through its 
     sourceRef: { kind: "credential_source" as const, namespaceId, id: sourceId },
     consumer: { kind: "model" as const, providerId: "openai" },
     projection: { environment: "OPENAI_API_KEY" },
+    injectionPolicy: {
+      allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
+    },
   };
   const revision = {
     id: `rev_${randomUUID()}`,
@@ -932,7 +934,6 @@ test("an admitted standalone credential policy cannot be retargeted through its 
     agentId: `agt_${randomUUID()}`,
     development: true,
     revision: 1,
-    executionAdmission: { version: 8, mode: "standalone" },
     backendId: null,
     configurationId: `cfg_${randomUUID()}`,
     configurationKind: "agent",
@@ -945,8 +946,6 @@ test("an admitted standalone credential policy cannot be retargeted through its 
     harnessAuth: {
       method: "credential_source",
       sourceId,
-      tokenServiceInstanceId,
-      sourceType: "static",
     },
     credentialSources: [{ sourceId, tokenServiceInstanceId, sourceType: "static" }],
     credentialDeployment: {
@@ -954,12 +953,6 @@ test("an admitted standalone credential policy cannot be retargeted through its 
       proxyDriverId: "native-proxy",
       networkAccessPolicy: { allowed: [request] },
       bindings: [binding],
-      injectionPolicies: [
-        {
-          bindingRef: binding.bindingRef,
-          allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
-        },
-      ],
     },
     servicePrincipalId: "agent-principal",
     createdAt: "2026-11-20T00:00:00.000Z",
@@ -974,11 +967,10 @@ test("an admitted standalone credential policy cannot be retargeted through its 
   binding.sourceRef.id = `cs_${randomUUID()}`;
   assert.equal(policy.networkAccessPolicy.allowed[0]?.host, "api.openai.com");
   assert.equal(
-    policy.injectionPolicies[0]?.allowedRequests[0]?.requestPolicy?.path,
+    policy.bindings[0]?.injectionPolicy.allowedRequests[0]?.requestPolicy?.path,
     "/v1/responses",
   );
   assert.equal(policy.bindings[0]?.sourceRef.id, sourceId);
-  assert.equal(Object.isFrozen(policy.bindings[0]?.sourceRef), true);
   assert.throws(() => {
     // @ts-expect-error Verify the runtime freeze for an untyped Driver callback.
     policy.bindings[0].sourceRef.id = "replacement";

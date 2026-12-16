@@ -644,7 +644,7 @@ test(
             method: "credential_source",
             sourceId: model.id,
           });
-          assert.equal(revision.executionAdmission.mode, "unprotected");
+          assert.equal(revision.credentialDeployment, undefined);
 
           const observations: (typeof namespaceObject.metadata)[] = [];
           const harness = await attachStagedBoxKubernetesHarness(subtest, {
@@ -798,15 +798,17 @@ test(
         },
       ];
       assert.deepEqual(policy.networkAccessPolicy.allowed, allowed);
-      assert.deepEqual(policy.injectionPolicies, [
-        {
-          bindingRef: "model",
-          allowedRequests: allowed.map((request) => ({
-            ...request,
-            presentation: { header: "authorization" },
-          })),
-        },
-      ]);
+      assert.deepEqual(
+        policy.bindings.map(({ injectionPolicy }) => injectionPolicy),
+        [
+          {
+            allowedRequests: allowed.map((request) => ({
+              ...request,
+              presentation: { header: "authorization" },
+            })),
+          },
+        ],
+      );
       return sourceRef;
     }
 
@@ -882,7 +884,7 @@ test(
           unit.revisions.findRevision(namespaceId, approved.id, deployed.id),
         );
         assert.ok(revision);
-        assert.deepEqual(revision.executionAdmission, { version: 8, mode: "standalone" });
+        assert.ok(revision.credentialDeployment);
         assert.equal(revision.repositoryCredentials, undefined);
         const ref = {
           sourceRef: assertBoxModelGrant(revision, model.id),
@@ -1187,7 +1189,7 @@ test(
         assert.equal(revision.id, revisionId);
         assert.equal(revision.configurationId, job.configurationId);
         assert.equal(revision.development, false);
-        assert.deepEqual(revision.executionAdmission, { version: 8, mode: "standalone" });
+        assert.ok(revision.credentialDeployment);
         assertBoxModelGrant(revision, nativeSource.id);
         await assertProvisionedSourceAccess({ pool }, { id: namespaceId }, job, nativeSource.id);
 
@@ -1315,7 +1317,7 @@ test(
             unit.revisions.findRevision(namespaceId, approved.id, deployed.id),
           );
           assert.ok(revision);
-          assert.deepEqual(revision.executionAdmission, { version: 8, mode: "standalone" });
+          assert.ok(revision.credentialDeployment);
 
           const harness = await attachStagedBoxKubernetesHarness(subtest, {
             box: box.drivers,
@@ -3175,7 +3177,7 @@ test(
           unit.revisions.findRevision(namespaceId, agent.id, deployed.id),
         );
         assert.ok(revision);
-        assert.deepEqual(revision.executionAdmission, { version: 8, mode: "standalone" });
+        assert.ok(revision.credentialDeployment);
         const harness = await attachStagedBoxKubernetesHarness(subtest, {
           box: box.drivers,
           namespaceId,

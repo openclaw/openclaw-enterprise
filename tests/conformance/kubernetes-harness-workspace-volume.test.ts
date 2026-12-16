@@ -58,7 +58,6 @@ const render: Parameters<typeof checkDedicatedHarnessClaim>[1] = (
     development: true,
     revision: 1,
     backendId: null,
-    executionAdmission: { version: 2, mode: "unprotected" },
     configurationId: "configuration-test",
     configurationKind: "agent",
     configurationGeneration: 1,

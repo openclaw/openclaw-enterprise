@@ -22,10 +22,8 @@ import { completeSandboxRevision } from "./sandbox-driver-revision-fixture.ts";
 import { runtimeSandboxFixture } from "./sandbox-driver-startup-orchestration.ts";
 import { workspaceGatewayClient } from "./sandbox-workspace-gateway-fixture.ts";
 
-type PolicyRevision = Omit<AgentRevision, "plugins" | "sandboxPolicy" | "credentialSources"> & {
-  -readonly [Key in "plugins" | "sandboxPolicy" | "credentialSources"]?: NonNullable<
-    AgentRevision[Key]
-  >;
+type PolicyRevision = Omit<AgentRevision, "plugins" | "sandboxPolicy"> & {
+  -readonly [Key in "plugins" | "sandboxPolicy"]?: NonNullable<AgentRevision[Key]>;
 };
 
 function observedRecord(value: unknown, field: string) {
@@ -321,9 +319,6 @@ export function registerManagedPluginPolicyCases(): void {
     assert.ok(observedProviders(unbound).includes(ref));
     created = undefined;
     revision.plugins = plugins;
-    revision.credentialSources = [
-      { sourceId, credentialGatewayId: "openshell-credentials", sourceType: "bearer-token" },
-    ];
     requestScope.port = 8443;
     await assert.rejects(
       provision,
@@ -378,8 +373,10 @@ export function registerManagedPluginPolicyCases(): void {
     await assert.rejects(provision, /overlaps the credentialed managed MCP endpoint/);
     broadenEffective = false;
 
-    // A detach does not authorize rewriting a running Sandbox's launch policy.
+    // A fresh launch with neither a binding nor an attachment still cannot
+    // rewrite the policy of the existing Sandbox.
     requirements.credentialAttachments = [];
+    delete revision.plugins;
     const standing = getCreated();
     created = {
       ...standing,

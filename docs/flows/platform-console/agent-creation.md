@@ -1,7 +1,7 @@
 ---
 created: 2026-10-20
 updated: 2026-12-15
-last_updated_session: authoring-run/b7028b67-e384-43d0-adc7-a716ecfe3588
+last_updated_session: authoring-run/f1c0b9e3-4b04-4f71-8a2e-4640aa8f010f
 ---
 
 # Console Agent creation
@@ -84,10 +84,10 @@ deletions persist. Server preflight and provisioning
 admission still apply. A refusal leaves the editable Configuration unchanged.
 See [runtime admission](../../reference/harness-execution.md#native-runtime-selection).
 
-`create.mts:MODEL_CHOICES` lists built-in models. Manual entry keeps the ID
-and clears the dropdown. After JSON edits, `resetModelChoices` keeps listed
-models or clears both inputs. Switching back preserves credentials and other
-settings. Saved Configurations and pending requests lock the toggle.
+Saved providers show a checklist. Built-ins offer **Choose multiple models**.
+`applyModelChoices` updates the catalog and model policies. The radio button
+sets `agents.defaults.model` without changing fallbacks. Saved Configurations
+and pending requests lock the picker.
 
 When `setModelFieldValue` replaces edited Model ID or Configuration JSON, it
 clears that field’s Undo and Redo history, including unrelated edits. This
@@ -106,11 +106,9 @@ If malformed, the form keeps the typed JSON, opens **Configuration**,
 focuses **Configuration JSON**, and names `models.providers.<provider>.models` in
 the warning. It sends no write request. [Correct the list and retry](../../reference/console/create-and-deploy.md#create-an-agent).
 
-Before a model rewrite, `readModelConfiguration` rejects infinite values, including
-nested numbers such as `1e400`, which serialization would replace with `null`.
-The form retains the raw draft and focuses **Configuration JSON** with an inline
-error. The check also stops **Create Agent** before writes. Replace the number with one
-closer to zero and retry.
+Before a rewrite or save, `readModelConfiguration` rejects infinite values such as
+`1e400` that serialization would replace with `null`. The form keeps the draft
+and focuses **Configuration JSON**. Enter a finite value and retry.
 
 Submission still matches the primary Configuration model to `model.value` and
 uses the normal server validation.
@@ -260,6 +258,7 @@ Switching methods hides that feedback without changing the lookup or saved choic
 
 ## Changelog
 
+- 2026-12-15 21:12: Trace the model checklist and the default for new sessions. (authoring-run/f1c0b9e3-4b04-4f71-8a2e-4640aa8f010f - 45711434f13cbd676c99b4026f9410bd8fc03915)
 - 2026-12-15 03:39: Preserve shared Git access on refresh. (authoring-run/b7028b67-e384-43d0-adc7-a716ecfe3588 - 340b293db24f370cce5732247fb51db954f1971c)
 - 2026-12-14 19:00: Trace saved provider selection and Source matching. (authoring-run/998545ab-3c6e-40d5-99e7-2a7fac0b2de5 - 882dc0f3c3739aa85b0fe4a8c5d93caa84bc5c13)
 - 2026-12-14 14:48: Clarify repository selection and the first deployment warning. (authoring-run/f647b437-7471-4106-b2f0-5e33b8823187 - e924021564)

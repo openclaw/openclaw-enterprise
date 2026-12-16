@@ -96,9 +96,13 @@ export function driverHasCapabilityContract(driver: Driver): boolean {
   }
   if (driver.capability === "credential_proxy") {
     return (
-      ["deployProxy", "configureDeployment", "getDeploymentStatus", "removeDeployment"].every(
-        (operation) => typeof candidate[operation] === "function",
-      ) &&
+      [
+        "deployProxy",
+        "configureDeployment",
+        "getDeploymentStatus",
+        "removeDeployment",
+        "retireSource",
+      ].every((operation) => typeof candidate[operation] === "function") &&
       (candidate.requiresRuntimeRetirementForStaticUpdate === undefined ||
         candidate.requiresRuntimeRetirementForStaticUpdate === true) &&
       (candidate.notifyCredentialUpdated === undefined ||
