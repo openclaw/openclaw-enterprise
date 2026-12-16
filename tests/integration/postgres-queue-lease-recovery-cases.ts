@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Pool, PoolClient } from "pg";
 import type { NamespaceStatus } from "@openclaw-enterprise/contracts";
@@ -412,6 +412,82 @@ export function registerQueueLeaseRecoveryCases() {
 
       assert.equal(await queue.pending(), initialTotal);
     },
+  );
+
+  async function checkRefusedStopRecovery(context: TestContext, expired: boolean) {
+    const { pool, queue, createQueue, waitForAudit } = await dependencies(context, {
+      maxAttempts: 3,
+    });
+    for (const stagedRetirementDriver of [
+      undefined,
+      { id: "strands-box-sandbox", implementation: "strands-box" },
+    ]) {
+      const {
+        namespaceId,
+        agents: [agent],
+      } = await createResources(pool);
+      assert.ok(agent);
+      const key = await predecessorDeployment(pool, queue, namespaceId, agent, {
+        yielded: false,
+        failures: 2,
+      });
+      const refusal = "CONVERGENCE_DEADLINE_EXCEEDED";
+      await queue.defer(
+        await claimExpected(queue, key),
+        { code: "REFUSED_CANDIDATE_STOP_PENDING", refusal },
+        { delayMs: 60_000, repeatEvidence: true },
+      );
+      const queued = await queue.findWork(key);
+      assert.equal(queued?.attemptCount, 2);
+      if (expired) {
+        await makeWorkDue(pool, key);
+        await claimExpected(queue, key);
+        await expireWorkLease(pool, key);
+      }
+
+      const restarted = createQueue({
+        maxAttempts: 2,
+        random: () => 0,
+        ...(stagedRetirementDriver && { stagedRetirementDriver }),
+      });
+      const recovery = await restarted.recoverStale({ limit: 1_000 });
+      assert.deepEqual(await workState(pool, key), {
+        state: "queued",
+        attempt_count: 1,
+        reason_code: null,
+      });
+      assert.ok(!failedOn(recovery, key));
+      assert.ok(recovery.requeued >= 1);
+      // A second pass before the next claim must leave the original stop wait intact.
+      await restarted.recoverStale({ limit: 1_000 });
+      const latest = await restarted.findWorkAttempt(key);
+      assert.ok(latest);
+      assert.equal(latest.refusal, refusal);
+      assert.equal(latest.code, expired ? "LEASE_EXPIRED" : "REFUSED_CANDIDATE_STOP_PENDING");
+      assert.equal(await restarted.countRefusedStopWaits(key), 1);
+      await waitForAudit();
+      assert.deepEqual((await workEvidence(pool, key)).slice(-1), [
+        [expired ? "LEASE_EXPIRED" : "REFUSED_CANDIDATE_STOP_RECOVERY", null],
+      ]);
+      if (!expired) {
+        assert.deepEqual((await restarted.findWork(key))?.availableAt, queued?.availableAt);
+        await makeWorkDue(pool, key);
+      }
+      const next = await claimExpected(restarted, key);
+      assert.equal(next.attemptCount, 2);
+      await restarted.fail(next, { code: refusal });
+    }
+  }
+
+  test(
+    "a lower attempt limit keeps a queued refused candidate stop retryable",
+    requiresPostgres,
+    (context) => checkRefusedStopRecovery(context, false),
+  );
+  test(
+    "a lower attempt limit keeps an expired refused candidate stop retryable",
+    requiresPostgres,
+    (context) => checkRefusedStopRecovery(context, true),
   );
 
   // A serial worker's in-pass waits end early when other Work could be claimed

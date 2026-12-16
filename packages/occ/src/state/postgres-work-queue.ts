@@ -577,7 +577,8 @@ const RECOVERING_ACTIVATIONS_SQL = `
 // typically a controller restart while the stop blocks, refunds its attempt like the wait's own
 // deferrals, so restarts cannot end the work LEASE_EXPIRED with the candidate running and the
 // refusal unrecorded (finding 1010). The recovery evidence keeps the refusal, so later losses
-// still match. An active revision is excluded: its refused stop never runs.
+// still match. Lowering maxAttempts can also exhaust an already queued wait. Give either
+// path room for another claim. An active revision is excluded: its refused stop never runs.
 // Requires RECOVERING_ACTIVATIONS_SQL; the lookup matches audit_events_work_attempt_idx.
 const RECOVERING_REFUSED_STOPS_SQL = `
     recovering_refused_stops AS MATERIALIZED (
@@ -1851,6 +1852,22 @@ export class PostgresWorkQueue {
       "work.idempotency_key IN (SELECT idempotency_key FROM recovering_refused_stops)";
     const predecessorStop =
       "work.idempotency_key IN (SELECT idempotency_key FROM recovering_predecessor_stops)";
+    const queuedStop = `(${refusedStop} OR ${predecessorStop})`;
+    // Restoring room for a queued stop isn't another stop attempt or a lease expiry.
+    // Audit the recovery but leave its latest refusal and backoff evidence untouched.
+    const queuedProgress = `${recordProgressCteSql({
+      filter:
+        "AND transitioned.idempotency_key NOT IN (SELECT idempotency_key FROM recovering_refused_stops)",
+      reasonCode: `CASE WHEN transitioned.state = 'queued' THEN '${PREDECESSOR_STOP_RECOVERY}' ELSE transitioned.reason_code END`,
+    })}
+       SELECT transitioned.*,
+         CASE WHEN stop.idempotency_key IS NOT NULL THEN 'REFUSED_CANDIDATE_STOP_RECOVERY'
+              ELSE progress.reason_code END AS progress_reason, stop.refusal AS progress_refusal,
+         CASE WHEN row_number() OVER (ORDER BY transitioned.idempotency_key)=1 THEN ${cleanupSuccessorsSql} END AS cleanup_successors,
+         CASE WHEN row_number() OVER (ORDER BY transitioned.idempotency_key)=1 THEN ${maintenanceSuccessorsSql} END AS maintenance_successors
+       FROM transitioned LEFT JOIN progress ON progress.work_id = transitioned.idempotency_key
+       LEFT JOIN recovering_refused_stops AS stop ON stop.idempotency_key = transitioned.idempotency_key
+       ORDER BY transitioned.idempotency_key`;
     const exhaustedClaim = `(work.attempt_count >= $2::integer AND NOT ${repositoryCleanupSql("work")} AND NOT ${recovering} AND NOT ${refusedStop} AND NOT ${predecessorStop})`;
     const driver = this.stagedRetirementDriver;
     if (driver !== undefined) {
@@ -1952,7 +1969,7 @@ export class PostgresWorkQueue {
                            END,
                            attempt_count = CASE
                              WHEN ${recovering} OR ${predecessorStop} THEN GREATEST($2::integer - 1, 0)
-                             WHEN ${refusedStop} THEN GREATEST(work.attempt_count - 1, 0)
+                             WHEN ${refusedStop} THEN GREATEST(LEAST(work.attempt_count, $2::integer) - 1, 0)
                              ELSE work.attempt_count
                            END,
                            available_at = CASE
@@ -2027,20 +2044,21 @@ export class PostgresWorkQueue {
                        FROM occ.controller_work
                        WHERE idempotency_key = ANY($1::text[])
                        FOR UPDATE
-                     ), ${continuingMaintenanceSql("candidates", "$6", "$7")} ${recoveringPredecessorStopsSql(
+                     ), ${continuingMaintenanceSql("candidates", "$6", "$7")} ${RECOVERING_ACTIVATIONS_SQL}
+                     ${RECOVERING_REFUSED_STOPS_SQL} ${recoveringPredecessorStopsSql(
                        "candidates",
-                       "work.idempotency_key NOT IN (SELECT idempotency_key FROM withdrawn_staged_activations)",
+                       `NOT ${refusedStop} AND NOT ${withdrawnActivation}`,
                      )} transitioned AS (
                        -- A requeued row keeps its available_at: it was already queued.
                        UPDATE occ.controller_work AS work
-                       SET state = CASE WHEN ${predecessorStop} THEN 'queued' ELSE 'failed_permanent' END,
+                       SET state = CASE WHEN ${queuedStop} THEN 'queued' ELSE 'failed_permanent' END,
                            attempt_count = CASE
-                             WHEN ${predecessorStop} THEN GREATEST($2::integer - 1, 0)
+                             WHEN ${queuedStop} THEN GREATEST($2::integer - 1, 0)
                              ELSE work.attempt_count
                            END,
-                           completed_at = CASE WHEN ${predecessorStop} THEN NULL ELSE clock_timestamp() END,
+                           completed_at = CASE WHEN ${queuedStop} THEN NULL ELSE clock_timestamp() END,
                            reason_code = CASE
-                             WHEN ${predecessorStop} THEN NULL
+                             WHEN ${queuedStop} THEN NULL
                              WHEN ${withdrawnActivation} THEN 'CREDENTIAL_WITHDRAWN'
                              ELSE $4::text
                            END,
@@ -2056,16 +2074,7 @@ export class PostgresWorkQueue {
                        WITHDRAWN_STAGED_ACTIVATION_SOURCE_SQL,
                      )}
                      ${SETTLE_PROVISIONING_FAILURE_SQL}
-                     ${recordProgressCteSql({
-                       reasonCode: `CASE WHEN transitioned.state = 'queued' THEN '${PREDECESSOR_STOP_RECOVERY}'
-                          WHEN transitioned.idempotency_key IN (SELECT idempotency_key FROM withdrawn_staged_activations)
-                          THEN 'CREDENTIAL_WITHDRAWN' ELSE $4::text END`,
-                     })}
-                     SELECT transitioned.*, progress.reason_code AS progress_reason, progress.refusal AS progress_refusal,
-                       CASE WHEN row_number() OVER (ORDER BY transitioned.idempotency_key)=1 THEN ${cleanupSuccessorsSql} END AS cleanup_successors,
-                       CASE WHEN row_number() OVER (ORDER BY transitioned.idempotency_key)=1 THEN ${maintenanceSuccessorsSql} END AS maintenance_successors
-                     FROM transitioned LEFT JOIN progress ON progress.work_id = transitioned.idempotency_key
-                     ORDER BY transitioned.idempotency_key`,
+                     ${queuedProgress}`,
                     [
                       exhaustedKeys,
                       this.maxAttempts,
@@ -2139,7 +2148,7 @@ export class PostgresWorkQueue {
              END,
              attempt_count = CASE
                WHEN ${recovering} OR ${predecessorStop} THEN GREATEST($2::integer - 1, 0)
-               WHEN ${refusedStop} THEN GREATEST(work.attempt_count - 1, 0)
+               WHEN ${refusedStop} THEN GREATEST(LEAST(work.attempt_count, $2::integer) - 1, 0)
                ELSE work.attempt_count
              END,
              available_at = CASE
@@ -2205,19 +2214,20 @@ export class PostgresWorkQueue {
          ORDER BY available_at, created_at, idempotency_key
          FOR UPDATE SKIP LOCKED
          LIMIT $1::integer
-       ), ${continuingMaintenanceSql("candidates")} ${recoveringPredecessorStopsSql(
+       ), ${continuingMaintenanceSql("candidates")} ${RECOVERING_ACTIVATIONS_SQL}
+       ${RECOVERING_REFUSED_STOPS_SQL} ${recoveringPredecessorStopsSql(
          "candidates",
-         "true",
+         `NOT ${refusedStop}`,
        )} transitioned AS (
          -- A requeued row keeps its available_at: it was already queued.
          UPDATE occ.controller_work AS work
-         SET state = CASE WHEN ${predecessorStop} THEN 'queued' ELSE 'failed_permanent' END,
+         SET state = CASE WHEN ${queuedStop} THEN 'queued' ELSE 'failed_permanent' END,
              attempt_count = CASE
-               WHEN ${predecessorStop} THEN GREATEST($2::integer - 1, 0)
+               WHEN ${queuedStop} THEN GREATEST($2::integer - 1, 0)
                ELSE work.attempt_count
              END,
-             completed_at = CASE WHEN ${predecessorStop} THEN NULL ELSE clock_timestamp() END,
-             reason_code = CASE WHEN ${predecessorStop} THEN NULL ELSE $4::text END,
+             completed_at = CASE WHEN ${queuedStop} THEN NULL ELSE clock_timestamp() END,
+             reason_code = CASE WHEN ${queuedStop} THEN NULL ELSE $4::text END,
              result_data = NULL,
              updated_at = clock_timestamp()
          FROM candidates
@@ -2226,14 +2236,7 @@ export class PostgresWorkQueue {
        ), ${continueMaintenanceSql("$5")} ${FAIL_EXHAUSTED_NAMESPACES_SQL},
        ${transferRepositoryCleanupSql(CONTINUING_MAINTENANCE_SOURCE_SQL, "true")}
        ${SETTLE_PROVISIONING_FAILURE_SQL}
-       ${recordProgressCteSql({
-         reasonCode: `CASE WHEN transitioned.state = 'queued' THEN '${PREDECESSOR_STOP_RECOVERY}' ELSE $4::text END`,
-       })}
-       SELECT transitioned.*, progress.reason_code AS progress_reason, progress.refusal AS progress_refusal,
-         CASE WHEN row_number() OVER (ORDER BY transitioned.idempotency_key)=1 THEN ${cleanupSuccessorsSql} END AS cleanup_successors,
-         CASE WHEN row_number() OVER (ORDER BY transitioned.idempotency_key)=1 THEN ${maintenanceSuccessorsSql} END AS maintenance_successors
-       FROM transitioned LEFT JOIN progress ON progress.work_id = transitioned.idempotency_key
-       ORDER BY transitioned.idempotency_key`,
+       ${queuedProgress}`,
       [requestedLimit, this.maxAttempts, "failure", "MAX_ATTEMPTS_EXHAUSTED", MAX_BACKOFF_MS],
     );
 

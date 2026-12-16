@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
 updated: 2026-12-16
-last_updated_session: authoring-run/f9585022-ec97-4655-89a6-574d56b5765e
+last_updated_session: authoring-run/cc7451b7-fbff-4d4b-8f4f-1b09670e29f0
 ---
 
 # Controller Worker Flow
@@ -374,7 +374,8 @@ closes dependencies (PostgreSQL last), and emits `worker.stopped`.
 Namespace still provisioning toward `ready`, and appends audit evidence. A published
 deployment gets one extra attempt (`ACTIVE_REVISION_RECOVERY`, keeping its active
 runtime on failure). So does a deployment whose predecessor stop yielded
-(`PREDECESSOR_STOP_RECOVERY`).
+(`PREDECESSOR_STOP_RECOVERY`). Lowering the attempt limit leaves queued and
+expired stops of refused candidates retryable until the stop finishes.
 
 ## Debugging and Verification
 
@@ -431,6 +432,8 @@ runtime on failure). So does a deployment whose predecessor stop yielded
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-16 19:01: Preserve refused stops across retry limit changes. (authoring-run/cc7451b7-fbff-4d4b-8f4f-1b09670e29f0 - 44c75db49efb0e5e53662bcee8289cd18d3ae354)
 
 - 2026-12-16 00:53: Count unfinished stops. (authoring-run/f9585022-ec97-4655-89a6-574d56b5765e - a59dd81c5d51c654d5a7c8ced28e92a264073156)
 
