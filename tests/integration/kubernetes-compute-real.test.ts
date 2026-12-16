@@ -6,6 +6,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import type { Static } from "typebox";
 import type { KubernetesComputeDriverOptions } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import { isGatewayDrainStop } from "../../apps/controller/src/drivers/compute/operation-context.ts";
+import { PostgresWorkQueue } from "../../packages/occ/src/state/postgres-work-queue.ts";
 import type { PostgresDevelopmentConfig } from "../../apps/controller/src/composition/development-postgres.ts";
 import { createKubernetesClientConfiguration } from "../../apps/controller/src/drivers/kubernetes/client.ts";
 import {
@@ -463,6 +465,7 @@ test(
       return { status: response.statusCode, ...envelope };
     }
 
+    const stopEvents: Readonly<Record<string, unknown>>[] = [];
     async function startWorker({
       convergenceTimeoutMs,
       gatewayTrustedProxyCidrs,
@@ -476,7 +479,11 @@ test(
         leaseDurationMs: 30_000,
         maxAttempts: 20,
         ...(convergenceTimeoutMs === undefined ? {} : { convergenceTimeoutMs }),
-        emit: () => {},
+        emit(event) {
+          if (event.event === "worker.completed" && event.operation === "agent.stop") {
+            stopEvents.push(event);
+          }
+        },
       });
       lifecycle.worker = worker;
       await worker.start();
@@ -1802,13 +1809,101 @@ test(
         `require('node:fs').writeFileSync('/home/node/workspace/USER.md', ${JSON.stringify(editedWorkspaceFiles["USER.md"])})`,
       );
     }
-    const stopped = await request<AgentResponse>(
-      "POST",
-      `/namespaces/${adoptedNamespaceId}/agents/${adoptedTenant.id}/stop`,
-    );
-    assert.equal(stopped.status, 202, JSON.stringify(stopped.error));
-    assert.ok(stopped.data);
-    assert.equal(stopped.data.desiredRuntimeState, "stopped");
+    // Keep a real Gateway Pod visible through the next work check, without relying on how
+    // quickly the kubelet stops a container. Only the drain's async context sees the jump.
+    async function stopAcrossClockChange(
+      agent: AgentWithCredentials,
+      revision: Revision,
+      jumpMs: number,
+    ) {
+      const { namespaceId, id } = agent;
+      const stop = () =>
+        request<AgentResponse>("POST", `/namespaces/${namespaceId}/agents/${id}/stop`);
+      const pod = await readyWorkloadPod(namespaceId, id, revision.id, "gateway");
+      const { namespace, name, uid } = pod.metadata;
+      const hold = "openclaw.dev/test-gateway-drain";
+      const patch = (add: boolean) =>
+        kubectl(
+          "patch",
+          "pod",
+          name,
+          "-n",
+          namespace,
+          "--type=strategic",
+          "-p",
+          JSON.stringify({
+            metadata: { uid, [add ? "finalizers" : "$deleteFromPrimitiveList/finalizers"]: [hold] },
+          }),
+        );
+      const passes = () => stopEvents.filter((event) => event.agentId === id);
+      const check = PostgresWorkQueue.prototype.claimableWorkWaiting;
+      let checks = 0;
+      const realNow = Date.now;
+      try {
+        await patch(true);
+        const clock = context.mock.method(Date, "now", () =>
+          checks > 0 && isGatewayDrainStop() ? realNow() + jumpMs : realNow(),
+        );
+        const observed = context.mock.method(
+          PostgresWorkQueue.prototype,
+          "claimableWorkWaiting",
+          async function (this: PostgresWorkQueue, ...args: Parameters<typeof check>) {
+            const waiting = await check.apply(this, args);
+            if (isGatewayDrainStop() && (checks > 0 || !waiting)) {
+              checks++;
+            }
+            return waiting;
+          },
+        );
+        try {
+          const response = await stop();
+          assert.equal(response.status, 202, JSON.stringify(response.error));
+          assert.equal(response.data?.desiredRuntimeState, "stopped");
+          await waitFor("a drain check without competing work", () => checks > 0, 20_000);
+          if (jumpMs < 0) {
+            const created = await request<NamespaceResponse>("POST", "/namespaces", {
+              name: `during-drain-${randomUUID()}`,
+            });
+            assert.equal(created.status, 201);
+            assert.ok(created.data);
+            const other = created.data.id;
+            placements.set(other, kubernetesNamespaceName(other));
+            await waitFor(
+              "other work to finish while the Gateway drains",
+              async () =>
+                (await request<NamespaceResponse>("GET", `/namespaces/${other}`)).data?.status ===
+                "ready",
+              30_000,
+            );
+            assert.ok(passes().some((event) => event.code === "AGENT_STOP_YIELDED"));
+          } else {
+            await waitFor("a second drain check without a timeout", () => checks >= 2, 20_000);
+          }
+          assert.ok(passes().every((event) => event.code === "AGENT_STOP_YIELDED"));
+          const held = (await resources("pods", namespace)).find((p) => p.metadata.uid === uid);
+          assert.ok(held?.metadata.deletionTimestamp);
+          await readyWorkloadPod(namespaceId, id, revision.id, "agent");
+          context.diagnostic(
+            `Gateway drain: ${jumpMs} ms, checks=${checks}, yields=${passes().length}, Gateway terminating, Harness ready`,
+          );
+        } finally {
+          observed.mock.restore();
+          clock.mock.restore();
+        }
+      } finally {
+        await patch(false);
+      }
+      await waitFor("the stop to finish after releasing the Gateway", () =>
+        passes().some((event) => event.code === "AGENT_STOPPED"),
+      );
+      assert.ok(
+        passes().every(
+          (event) => event.code === "AGENT_STOP_YIELDED" || event.code === "AGENT_STOPPED",
+        ),
+      );
+      context.diagnostic(`Gateway drain: ${jumpMs} ms, Agent stopped after release`);
+    }
+    await stopAcrossClockChange(adoptedTenant, admitted[4], -60_000);
     await waitFor("the stopped Agent pointer and real runtime to be cleared", async () => {
       const current = await request<AgentResponse>(
         "GET",
@@ -2040,11 +2135,7 @@ test(
       (await resource("secret", newSourceRef.name!, placementOf(primaryNamespaceId))).metadata.uid,
       newStage.metadata.uid,
     );
-    const ordinaryStop = await request<AgentResponse>(
-      "POST",
-      `/namespaces/${primaryNamespaceId}/agents/${sourceBoundAgent.id}/stop`,
-    );
-    assert.equal(ordinaryStop.status, 202, JSON.stringify(ordinaryStop.error));
+    await stopAcrossClockChange(sourceBoundAgent, redeployed, 600_000);
     await waitFor("stopped Gateway credential copy cleanup", () =>
       missing("secret", newSourceRef.name!, placementOf(primaryNamespaceId)),
     );
