@@ -565,6 +565,38 @@ import("./" + entry);
   assert.deepEqual(JSON.parse(await readFile(entryReceipt, "utf8")), ["--require-current"]);
 });
 
+test("the rehearsal records only the selected release's Helm submission", async (t) => {
+  if (process.platform !== "linux") {
+    return t.skip("the rehearsal reads Linux process identities");
+  }
+  const directory = await scratch(t);
+  const shim = join(directory, "helm");
+  await writeFile(
+    shim,
+    await readFile(new URL("../helpers/rehearsal-helm-client.py", import.meta.url)),
+  );
+  for (const legacy of [false, true]) {
+    const prefix = legacy ? ["upgrade", "--install"] : ["upgrade"];
+    const receipt = join(directory, legacy ? "legacy.json" : "current.json");
+    const env = {
+      OCE_REHEARSAL_HELM: "/bin/echo",
+      OCE_REHEARSAL_HELM_CLIENT: receipt,
+      OCE_REHEARSAL_RELEASE: "candidate",
+    };
+    for (const args of [
+      ["other", "chart"],
+      ["candidate", "chart", "--dry-run=server"],
+    ]) {
+      await runFixtureCommand("python3", [shim, ...prefix, ...args], { env });
+      await assert.rejects(readFile(receipt), { code: "ENOENT" });
+    }
+    const args = [...prefix, "candidate", "chart", "--wait"];
+    const output = await runFixtureCommand("python3", [shim, ...args], { env });
+    assert.equal(output.trim(), args.join(" "));
+    assert.deepEqual(JSON.parse(await readFile(receipt, "utf8")).arguments, args);
+  }
+});
+
 test("release checkout admission rejects hidden edits and ignored execution inputs before Docker", async (t) => {
   const directory = await scratch(t);
   const candidate = join(directory, "candidate");

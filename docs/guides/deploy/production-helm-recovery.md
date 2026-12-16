@@ -102,8 +102,29 @@ not only Helm's hook status.
 
 `helm-attempts/<UUID>/` retains each submission's effective values, render and
 intent and observed predecessor. A normal authorized retry gets a new UUID.
-If Helm never accepts that retry, resume admits its exact recorded predecessor
-at the recorded revision. Staging another attempt does not replace the published
+
+If Helm loses the release at submission, keep both writers stopped and maintain
+the freeze. Preserve `helm-started`. Do not reinstall or use `--recover-helm`
+for a missing release. Before ordinary `--resume`, reconcile the following
+privately with the release owner.
+
+- At `previousRevision`, compare one `helm status --output json` object with
+  `predecessor` in `helm-started`, including its nonempty manifest. Ignore only
+  `info.resources`, which Helm 4 uses for live observations. Require one
+  `helm get values --output yaml` mapping equal to `predecessor.config`.
+  A recreated release can have the same revision and values.
+- Check the Installation Secret separately. Verify its UID, Installation ID
+  and unrelated data. With `installation-changed`, the selected key must
+  still contain the exact candidate bytes. Reverting an in-place change
+  blocks resume. Without that marker, equivalent YAML suffices. A reference
+  switch also requires both Secrets' recorded UIDs and full data.
+
+If either check fails, keep the freeze and do not retry.
+[Reconcile the client, release history, initializer and database](production-upgrade-recovery.md#reconcile-helm-and-migration)
+before retrying. Use the original checkout. Resume checks the script and flow
+hashes in `parameters.json`. Older runs cannot pick up new checks mid-upgrade.
+
+Staging another attempt does not replace the published
 `helm-started` intent. An interrupted first publication can finish only from
 identical staged evidence. Do not edit these files or replay values manually.
 

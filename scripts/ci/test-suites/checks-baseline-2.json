@@ -268,6 +268,11 @@
     },
     {
       "path": "tests/integration/staging-upgrade-return.test.ts",
+      "ownership": {
+        "cases": {
+          "the rehearsal records only the selected release's Helm submission": "installation/upgrade"
+        }
+      },
       "expectedTests": [
         "return rehearsal rejects different manifest references that contain the same controller",
         "return rehearsal refuses image selection in the credentialed TUI lane",

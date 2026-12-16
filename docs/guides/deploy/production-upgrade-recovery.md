@@ -95,9 +95,9 @@ Helm status/history, initialization Job/Pod outcomes and the database;
 Helm client before retry or recovery. Resolve `pending-*` releases with the
 release owner. Revision checks cannot fence concurrent clients.
 
-Ordinary resume skips Helm at the expected deployed revision with candidate
-values/Installation. It can retry the recorded prior or failed expected revision
-after the checks below. Invalid intents and other revisions refuse.
+With candidate values and Installation, resume skips Helm if the expected
+revision is deployed. Retry only from the [recorded predecessor](production-helm-recovery.md#keep-the-recovery-records)
+or failed expected revision after the checks below. Invalid intent blocks resume.
 For completed initialization, see [same-candidate Helm recovery](production-helm-recovery.md).
 
 Outside this pair, preserve intent and evidence. The release owner must verify

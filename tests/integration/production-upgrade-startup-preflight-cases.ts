@@ -1416,11 +1416,17 @@ exec "$0.fixture" "$@"
               created: await created(),
             });
 
-            // A rejected Helm submission can leave the same revision failed. A
-            // replacement API Deployment must refuse before allocating another attempt.
+            // A rejection before Helm creates a revision leaves the predecessor intact.
             const stoppedRelease = await stoppedState();
             const originalFiles = await protectedState();
             const beforeRetry = await progress();
+            await restoreWriters("failed");
+            await assert.rejects(f.run(...resume), /recorded Helm predecessor/);
+            assert.deepEqual(await progress(), beforeRetry);
+            assert.deepEqual(await stoppedState(), stoppedRelease);
+            assert.deepEqual(await protectedState(), originalFiles);
+
+            // With the original release restored, check each writer before a new attempt.
             const apiChanged = { code: 1, stderr: /api Deployment changed/i };
             for (const [identities, refusal] of [
               [{ ...writers, api: { ...api, uid: "replacement-api" } }, apiChanged],
@@ -1436,7 +1442,7 @@ exec "$0.fixture" "$@"
                 { code: 1, stderr: /worker Deployment changed/i },
               ],
             ] as const) {
-              await restoreWriters("failed", identities);
+              await restoreWriters("deployed", identities);
               await assert.rejects(f.run(...resume), refusal);
               assert.deepEqual(await progress(), beforeRetry);
               assert.deepEqual(await stoppedState(), stoppedRelease);
@@ -1490,7 +1496,7 @@ exec "$0.fixture" "$@"
 
             // Retry with the original handoff. Losing Helm's success response must
             // not replay the accepted submission or the migration Jobs.
-            await restoreWriters("failed");
+            await restoreWriters("deployed");
             await runWithInjectedFault(f, "lost-helm-response", ...resume);
             const accepted = await f.state();
             assert.equal(accepted.helmSubmissions, 2);

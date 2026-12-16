@@ -3230,7 +3230,8 @@ fi
 # Read the live state on every attempt before deciding whether a mutation is
 # needed. An accepted write whose response was lost must not be repeated.
 helm status "$release" "${helm_args[@]}" --output json >"$evidence_dir/current-helm-status.json"
-helm_state=$(jq -er '.info.status' "$evidence_dir/current-helm-status.json")
+helm_state=$(jq -ers 'select(length == 1) | .[0].info.status' "$evidence_dir/current-helm-status.json") ||
+  die "cannot identify a single Helm release status. Preserve the original evidence and reconcile the release before continuing."
 case "$helm_state" in
   deployed | failed) ;;
   pending-upgrade) ((recover_helm)) || die "Helm reports pending-upgrade; reconcile the interrupted client before recovery." ;;
@@ -3244,10 +3245,21 @@ matches_yaml "$values" "$evidence_dir/before-values.yaml" ||
   matches_yaml "$values" "$candidate_values" || die "protected Helm values changed outside this upgrade."
 matches_yaml "$installation" "$evidence_dir/before-installation.yaml" ||
   matches_yaml "$installation" "$candidate_installation" || die "protected Installation changed outside this upgrade."
-matches_yaml "$evidence_dir/current-live-values.yaml" "$evidence_dir/before-live-values.yaml" ||
-  matches_yaml "$evidence_dir/current-live-values.yaml" "$candidate_values" ||
-  { [[ -f "$evidence_dir/helm-started" ]] && python3 scripts/upgrade-helm-state.py predecessor "$evidence_dir"; } ||
-  die "live Helm values changed outside this upgrade."
+# A recreated release can have the original revision and values. Neither
+# values shortcut may establish the identity of a submitted predecessor.
+at_predecessor=false
+if [[ -f "$evidence_dir/helm-started" ]]; then
+  at_predecessor=$(jq -r --slurpfile submission "$evidence_dir/helm-started" \
+    '.version == $submission[0].previousRevision' "$evidence_dir/current-helm-status.json")
+fi
+if [[ "$at_predecessor" == true ]]; then
+  python3 scripts/upgrade-helm-state.py predecessor "$evidence_dir" ||
+    die "cannot confirm the recorded Helm predecessor. Keep the maintenance freeze and original evidence. Reconcile the release before resuming."
+else
+  matches_yaml "$evidence_dir/current-live-values.yaml" "$evidence_dir/before-live-values.yaml" ||
+    matches_yaml "$evidence_dir/current-live-values.yaml" "$candidate_values" ||
+    die "live Helm values changed outside this upgrade."
+fi
 
 live_secret="$evidence_dir/current-live-installation-secret.json"
 live_installation="$evidence_dir/current-live-installation.yaml"
@@ -3662,7 +3674,7 @@ PYTHON
   # Open stdout before entering the native failure handler.
   helm_status=0
   {
-    helm upgrade --install "$release" "$chart" "${helm_args[@]}" \
+    helm upgrade "$release" "$chart" "${helm_args[@]}" \
       --values "$values" --wait --timeout 5m || helm_status=$?
   } >"$evidence_dir/helm-attempts/$helm_attempt/helm-upgrade.txt"
   if ((verbose)); then

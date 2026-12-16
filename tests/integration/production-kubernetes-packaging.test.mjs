@@ -1645,7 +1645,7 @@ fi
        "$8" == --namespace && "$9" == openclaw-system &&
        "\${10}" == --is-upgrade && "\${11}" == --values && "\${12}" == /* ]] || exit 91
     exec "$TEST_REAL_HELM" "$@" ;;
-  'upgrade --install')
+  'upgrade oce')
     for arg in "$@"; do
       [[ "$arg" == --dry-run=server ]] && exit 47
     done

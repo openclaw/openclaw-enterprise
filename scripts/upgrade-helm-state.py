@@ -156,7 +156,7 @@ def new_attempt(directory, release, values_path, helm_args):
     write(root / "rendered.yaml", command(["helm", "template", release, chart, *helm_args,
                                            "--is-upgrade", "--values", str(root / "values.yaml")],
                                           failure_path=root / "render-error.log"))
-    write(root / "server-dry-run.txt", command(["helm", "upgrade", "--install", release, chart,
+    write(root / "server-dry-run.txt", command(["helm", "upgrade", release, chart,
                                                *helm_args, "--values", str(root / "values.yaml"),
                                                "--dry-run=server", "--hide-secret"],
                                               failure_path=root / "server-dry-run-error.log"))
@@ -189,9 +189,16 @@ def record_submission(directory, nonce):
 def predecessor_matches(directory):
     attempt(directory)
     predecessor = load(directory / "helm-started")["predecessor"]
-    require(predecessor == load(directory / "current-helm-status.json")
-            and predecessor["config"] == documents(read(directory / "current-live-values.yaml"))[0],
-            "live Helm values do not match the exact recorded predecessor")
+    current = load(directory / "current-helm-status.json")
+    # As in require_unchanged_helm_status, Helm 4 reports changing live
+    # resources alongside the release. Exclude only those observations.
+    for status in (predecessor, current):
+        status["info"].pop("resources", None)
+    values = documents(read(directory / "current-live-values.yaml"))
+    require(isinstance(predecessor.get("manifest"), str) and predecessor["manifest"].strip()
+            and json.dumps(predecessor, sort_keys=True) == json.dumps(current, sort_keys=True)
+            and json.dumps([predecessor["config"]], sort_keys=True) == json.dumps(values, sort_keys=True),
+            "the release or live Helm values do not match the exact recorded predecessor")
 
 
 ATTEMPT_ANNOTATION = "openclaw.dev/upgrade-attempt"

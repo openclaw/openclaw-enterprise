@@ -510,6 +510,7 @@ export function registerHelmRollbackCases({ fixture }: { fixture: RecoveryFixtur
     assert.notEqual(retry.attempt.nonce, original.attempt.nonce);
     const predecessor = await f.state();
     assert.equal(predecessor.version, 2);
+    assert.equal(predecessor.helmStatus, "failed");
     const events = await f.events();
     // The retained values belong only to the exact predecessor revision.
     await writeFile(
@@ -692,6 +693,60 @@ export function registerHelmRollbackCases({ fixture }: { fixture: RecoveryFixtur
       "migration",
     ]);
   });
+
+  for (const phase of ["preview", "submission"]) {
+    test(`a release lost at Helm ${phase} cannot become a new installation`, async (t) => {
+      const f = await fixture(t, { controllerOnly: true });
+      await f.failNext("lose-release-at-" + phase);
+      await assert.rejects(f.run(), {
+        code: 1,
+        stderr: phase === "preview" ? /Helm preparation failed/ : /has no deployed releases/,
+      });
+      const state = await f.state();
+      assert.equal(state.helmStatus, "absent");
+      assert.equal(state.version, 0);
+      if (phase === "preview") {
+        assert.deepEqual([state.api, state.worker], [1, 1]);
+        assert.equal(existsSync(join(f.evidence, "prepared")), false);
+        assert.equal(existsSync(join(f.evidence, "helm-started")), false);
+      } else {
+        assert.deepEqual([state.api, state.worker], [0, 0]);
+        const intent = await assertHelmIntent(f, 1, 2);
+        await assert.rejects(f.run("--resume"), { code: 1, stderr: /release: not found/ });
+        assert.equal(
+          await f.readEvidence("native-command-failures.tsv"),
+          "helm-upgrade\trelease\t1\n",
+        );
+        assert.deepEqual(await assertHelmIntent(f, 1, 2), intent);
+        assert.equal((await f.state()).helmStatus, "absent");
+
+        const statePath = join(f.directory, "state.json");
+        const resume = ["--resume", "--migration-history-checked"];
+        const restored = { ...state, version: 1, helmStatus: "deployed" };
+        const other = { apiVersion: "v1", kind: "ConfigMap", metadata: { name: "unrelated" } };
+        await writeFile(
+          statePath,
+          JSON.stringify({ ...restored, recoveryBaselineResources: [other] }),
+        );
+        await assert.rejects(f.run(...resume), /recorded Helm predecessor/);
+        assert.deepEqual(await assertHelmIntent(f, 1, 2), intent);
+        assert.deepEqual(await readdir(join(f.evidence, "helm-attempts")), [intent.attempt.nonce]);
+        const held = await f.state();
+        assert.deepEqual([held.api, held.worker, held.helmSubmissions ?? 0], [0, 0, 0]);
+
+        // Helm 4 live observations alone must still allow a fresh submission.
+        const predecessor = requiredRecord(asRecord(intent)?.predecessor, "recorded predecessor");
+        const info = { ...asRecord(predecessor.info), resources: { "v1/ConfigMap": [other] } };
+        await writeFile(
+          statePath,
+          JSON.stringify({ ...restored, recoveryRelease: { ...predecessor, info } }),
+        );
+        await runWithInjectedFault(f, "reject-helm-submission", ...resume);
+        assert.equal((await f.state()).helmSubmissions, 1);
+        assert.notEqual((await assertHelmIntent(f, 1, 2)).attempt.nonce, intent.attempt.nonce);
+      }
+    });
+  }
 
   test("failed attempt preparation preserves native dry-run diagnostics before stopping writers", async (t) => {
     const f = await fixture(t);

@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
-updated: 2026-12-14
-last_updated_session: authoring-run/ef12d718-a611-455f-ac60-a0b127205b17
+updated: 2026-12-15
+last_updated_session: authoring-run/97b50332-d7c3-4f46-b312-c5d554170028
 ---
 
 # Production image upgrade flow
@@ -224,8 +224,11 @@ and reconcile before unlocking ([maintenance freeze](../guides/deploy/production
 ### 2. Reconcile a prior attempt
 
 Resume locks evidence and dispatch journals, checks prepared identities/inputs,
-and requalifies images and nodes. Values must match baseline, candidate or
-recorded predecessor and revision; switches recheck Secret UIDs and data.
+and requalifies images and nodes. Require one Helm status. At the prior revision
+in `helm-started`, `scripts/upgrade-helm-state.py:predecessor_matches` compares
+the release (including its manifest, excluding `info.resources`) and live values
+with the recorded predecessor. Otherwise require baseline or candidate values.
+Switches recheck Secret UIDs and data.
 `new_attempt` syncs evidence before publishing pointers. Failed identity/history
 checks leave stopped writers down; a verified candidate or recovery successor
 skips Helm submission.
@@ -297,13 +300,16 @@ the successor and checksum in both writer templates.
 `verify_changed_installation` rereads the selected bytes before Helm, after
 rollout and before completion.
 
-`upgrade-helm-state.py:new_attempt` renders and dry-runs immutable values, passing
-`installation.upgradeAttemptId` to hooks and initializers; `record_submission`
-saves intent and predecessor before `helm-started` (matching staging can resume;
-intent survives retries). `migrateWithHistory` checks Installation identity and
-history under lock (separate mode permits pending SQL before handoff; resume
-requires fresh `completed` history before settings/Helm; hook mode applies pending
-SQL and rechecks; recovery skips it).
+`upgrade-helm-state.py:new_attempt` renders and previews immutable values with
+`installation.upgradeAttemptId` for hooks and initializers. Missing releases block
+preview and submission. `record_submission` saves the predecessor and intent
+before `helm-started`. Matching staging can resume. If the release disappears at
+submission, keep writers stopped, preserve `helm-started` and
+[reconcile Helm and migration](../guides/deploy/production-upgrade-recovery.md#reconcile-helm-and-migration).
+
+`migrateWithHistory` checks Installation identity and history under lock. Separate
+mode allows pending SQL before handoff. Resume requires fresh `completed` history
+before settings or Helm. Hook mode applies pending SQL and rechecks. Recovery skips it.
 
 ### 4. Verify control-plane recovery
 
@@ -409,7 +415,11 @@ requires no Agents or Secrets.
 
 ## Changelog
 
+- 2026-12-15 10:58: Verify the Helm predecessor before retry. (authoring-run/97b50332-d7c3-4f46-b312-c5d554170028 - 8e9acd071f)
+
 - 2026-12-14 13:32: Identify blocked deliveries and policy resets. (authoring-run/ef12d718-a611-455f-ac60-a0b127205b17 - 16cde93432)
+
+- 2026-12-12 21:24: Refuse missing releases. (authoring-run/a5ed88c3-bb0e-4b2c-a13f-66524ad76735 - c64b7dc86c9288bf1798af882fa6f7b9e093ab00)
 
 - 2026-12-11 19:39: Check retired Box grants. (authoring-run/fca778a8-408b-4a61-99b7-e040b25c14fd - cc6a0d8ce2bfd9bb81610db8b5ee51bebcd768c5)
 - 2026-12-10 23:34: Require an explicit hosted catalog candidate. (authoring-run/cdeec700-9410-4098-b67e-74adf604c345 - b6268ee4724a944258d84c0b56820c9b3fc6a3ea)
@@ -426,19 +436,5 @@ requires no Agents or Secrets.
 - 2026-12-07 11:08: Verify changed Installation bytes. (authoring-run/cf626f33-37da-4cc2-bd5e-11a3fa91bcd1 - d9d60aae1ecc605cc4bb458f97345f0f89b15ca6)
 
 - 2026-12-07 09:21: Keep the fleet read deadline and current recovery checks together. (authoring-run/642e8ef9-2aab-43b5-a799-41aaf0cc7d14 - 5dfd8a5771e3fda23b7dd586bca6d8a7fec51eb6)
-
-- 2026-12-07 04:16: Recheck pending Secret writes on resume. (authoring-run/4cbd28c6-10f3-468e-9d03-f7e3f7ee4253 - d20a42a4e5be5d9158037d42b58a820111a29b7c)
-
-- 2026-12-07 02:42: Verify both writers before completion. (authoring-run/0c893570-4707-4a65-b452-4b0c753de9bf - ff6135a9cb7a57753599d763a305df4b844fe512)
-
-- 2026-12-06 11:35: Trace the shared fleet deadline. (authoring-run/275e08e2-59f2-4dbf-8d0d-a0d32e0096b0 - 2101621165cbf746928e07ce0b195b7a63ec27ff)
-
-- 2026-12-06 03:04: Verify the deployment identity before saving a poll result. (authoring-run/53138a6b-663a-4686-8320-df5a0836f13e - 410ca7c18e41cc4a0ae7b9bfb615bbc27355f053)
-
-- 2026-12-05 00:00: Compare empty environment values as Kubernetes serializes them. (authoring-run/4effca0d-ab31-4bb9-aacc-26a6a096655a - 75de38be88c9c451b162e32906ebeaa245062f57)
-
-- 2026-12-04 14:58: Reuse the checked routing conversion in protected comparisons. (authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2 - f76f20ffbdbcb1d8567cfdfa300601158ee74efb)
-
-- 2026-12-04 04:42: Keep the legacy delivery check before shutdown. (authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832 - 645f15fb7aac940e796b84c6c0ed609d96cb7834)
 
 [History](coordinated-production-upgrade/history.md)
