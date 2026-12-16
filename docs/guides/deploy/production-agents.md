@@ -17,7 +17,8 @@ occ namespace list
 export NAMESPACE_ID='<ID of the selected Namespace>'
 ```
 
-If you lose the reply to `occ namespace create`, do not resend it. Use the same
+If you lose the reply to `occ namespace create` or receive HTTP `408` or `5xx`,
+do not resend the request, even after a `Retry-After` delay. Use the same
 connection options to run `occ namespace list` and `occ namespace get ID`.
 The request may still commit, or permissions may hide the Namespace. If the
 outcome is unclear, ask an Installation administrator to check the audit log.

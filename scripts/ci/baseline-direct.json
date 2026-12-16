@@ -185,6 +185,7 @@
       "TestOrdinaryDeployAuditLookup": "observability/trace-audit",
       "TestOrdinaryDeployRejectsUnconfirmedRevision": "agent/deploy",
       "TestNamespaceCreateLostResponseAdvisesCheckingNamespaces": "installation/create-namespace",
+      "TestNamespaceCreateHTTPFailure": "installation/create-namespace",
       "TestOrdinaryDeployRefusalKeepsAPIError": "agent/deploy",
       "TestOrdinaryStopRefusalKeepsAPIError": "agent/deploy",
       "TestNamespaceCreateRefusalKeepsAPIError": "installation/create-namespace",

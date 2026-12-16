@@ -448,6 +448,56 @@ func TestNamespaceCreateLostResponseAdvisesCheckingNamespaces(t *testing.T) {
 	}
 }
 
+func TestNamespaceCreateHTTPFailure(t *testing.T) {
+	const unknown = "The operation outcome is unknown. Do not retry automatically; inspect current state before a deliberate new action."
+	for _, status := range []int{http.StatusRequestTimeout, http.StatusServiceUnavailable, http.StatusTooManyRequests} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			var calls atomic.Int32
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if r.Method != http.MethodPost || r.URL.RequestURI() != "/namespaces" {
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.RequestURI())
+				}
+				w.Header().Set("Retry-After", "7")
+				w.WriteHeader(status)
+				if status == http.StatusServiceUnavailable {
+					_, _ = io.WriteString(w, `{"error":{"code":"DEPENDENCY_UNAVAILABLE","message":"`+unknown+`"}}`)
+				}
+			})
+			out, notices, err := runOCCAgainst(t, handler, "--ca-bundle=", "namespace", "create", "team-support")
+			if calls.Load() != 1 || out != "" {
+				t.Fatalf("requests = %d, stdout = %q, want one POST and no output", calls.Load(), out)
+			}
+			assertMutationDelay(t, err, status)
+			if status == http.StatusServiceUnavailable && !strings.Contains(err.Error(), "DEPENDENCY_UNAVAILABLE: "+unknown) {
+				t.Errorf("lost OCC's original diagnostic: %v", err)
+			}
+			if status == http.StatusTooManyRequests {
+				if notices != "" {
+					t.Errorf("unexpected recovery notice on rate limit: %q", notices)
+				}
+			} else if !strings.Contains(notices, "Do not resend") || !strings.Contains(notices, "occ namespace list") || !strings.Contains(notices, "occ namespace get ID") {
+				t.Errorf("missing Namespace recovery guidance: %q", notices)
+			}
+		})
+	}
+}
+
+func assertMutationDelay(t *testing.T, err error, status int) {
+	t.Helper()
+	var apiErr *occclient.APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != status || apiErr.RetryAfter != 7*time.Second {
+		t.Fatalf("error = %v, want HTTP %d with the original delay", err, status)
+	}
+	if status == http.StatusTooManyRequests {
+		if !strings.Contains(err.Error(), "Retry after 7s.") {
+			t.Errorf("missing rate limit guidance: %v", err)
+		}
+	} else if !strings.Contains(err.Error(), "Retry-After delay of 7s") || strings.Contains(err.Error(), "Retry after ") {
+		t.Errorf("want the delay without a retry instruction: %v", err)
+	}
+}
+
 func runOCCWithDroppedReply(t *testing.T, path string, args ...string) string {
 	t.Helper()
 	var calls atomic.Int32

@@ -51,7 +51,7 @@ func (client *Client) CreateNamespace(name, existingNamespace string) (any, erro
 	if existingNamespace != "" {
 		body["existingNamespace"] = existingNamespace
 	}
-	return client.send(http.MethodPost, []string{"namespaces"}, body)
+	return client.postCreation([]string{"namespaces"}, body)
 }
 
 // ListNamespaces lists Namespaces visible to the caller.
@@ -350,16 +350,28 @@ func (client *Client) ProvisionAgentRuntimeCredentials(namespaceID, agentID stri
 // a revision of the requested Agent. The deployment may still have committed.
 var ErrInvalidDeploymentResponse = errors.New("OCC returned an invalid deployment response")
 
-// UnconfirmedDeployError retains the HTTP response and any read failure when
-// OCC may have created a revision. A server delay alone cannot make a retry safe.
-type UnconfirmedDeployError struct {
-	// RequestID is an optional audit lookup hint from this POST's response.
+// UnconfirmedMutationError retains the response when OCC may have created a
+// Namespace or Agent revision. A server delay alone cannot make a retry safe.
+type UnconfirmedMutationError struct {
+	// RequestID is an optional audit lookup hint for ordinary deployments.
 	RequestID string
 	response  *APIError
 	readErr   error
 }
 
-func (client *Client) unconfirmedDeploy(status int, header http.Header, body []byte, readErr error) *UnconfirmedDeployError {
+func uncertainStatus(status int) bool {
+	return status == http.StatusRequestTimeout || status/100 == 5
+}
+
+func (client *Client) postCreation(segments []string, body any) (any, error) {
+	data, err := client.send(http.MethodPost, segments, body)
+	if response, ok := err.(*APIError); ok && uncertainStatus(response.Status) {
+		return nil, &UnconfirmedMutationError{response: response}
+	}
+	return data, err
+}
+
+func (client *Client) unconfirmedDeploy(status int, header http.Header, body []byte, readErr error) *UnconfirmedMutationError {
 	// A lost commit acknowledgment can produce this ordinary OCC error. Keep
 	// the usual diagnostic even when the response is unsuitable for lookup.
 	// The controller caps the message at 256 characters. Two KiB leaves room
@@ -375,24 +387,24 @@ func (client *Client) unconfirmedDeploy(status int, header http.Header, body []b
 			} `json:"meta"`
 		}
 		if json.Unmarshal(body, &reply, json.RejectUnknownMembers(true)) == nil {
-			err := &UnconfirmedDeployError{response: client.responseError(status, header, reply.Error, nil)}
+			err := &UnconfirmedMutationError{response: client.responseError(status, header, reply.Error, nil)}
 			if reply.Meta.RequestID == ids[0] && reply.Error.deploymentLookupEligible() {
 				err.RequestID = ids[0]
 			}
 			return err
 		}
 	}
-	return &UnconfirmedDeployError{response: client.apiError(status, header, body), readErr: readErr}
+	return &UnconfirmedMutationError{response: client.apiError(status, header, body), readErr: readErr}
 }
 
-func (err *UnconfirmedDeployError) Unwrap() []error {
+func (err *UnconfirmedMutationError) Unwrap() []error {
 	if err.readErr != nil {
 		return []error{err.response, err.readErr}
 	}
 	return []error{err.response}
 }
 
-func (err *UnconfirmedDeployError) Error() string {
+func (err *UnconfirmedMutationError) Error() string {
 	var message string
 	if err.readErr != nil {
 		message = fmt.Sprintf("Could not read the deployment response (HTTP %d).", err.response.Status)
@@ -426,7 +438,7 @@ func (client *Client) DeployAgent(namespaceID, agentID string, overrides map[str
 		body,
 	)
 	success := status >= http.StatusOK && status < http.StatusMultipleChoices
-	if status == http.StatusRequestTimeout || status/100 == 5 || (success && err != nil) {
+	if uncertainStatus(status) || (success && err != nil) {
 		return nil, client.unconfirmedDeploy(status, header, responseBody, err)
 	}
 	if err != nil {
@@ -476,7 +488,7 @@ func (client *Client) DeployAgentFirst(namespaceID, agentID string, intent First
 	if err := intent.Validate(); err != nil {
 		return nil, err
 	}
-	receipt, err := client.send(http.MethodPost, []string{"namespaces", namespaceID, "agents", agentID, "deploy-first"}, intent)
+	receipt, err := client.postCreation([]string{"namespaces", namespaceID, "agents", agentID, "deploy-first"}, intent)
 	if err != nil {
 		return nil, err
 	}
