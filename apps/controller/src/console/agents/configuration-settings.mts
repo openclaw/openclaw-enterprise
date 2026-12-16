@@ -1429,17 +1429,15 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
     });
     const itemType = typeOf(node.items ?? {});
     function addItem() {
-      // Text is kept as typed: spaces around an argument can matter.
+      // Text is kept as typed: spaces around an argument, or an argument of spaces, can matter.
       const raw = input.value;
       const trimmed = raw.trim();
+      const numbers = itemType === "number" || itemType === "integer";
       input.value = "";
-      if (!trimmed) {
+      if (!raw || (numbers && !trimmed)) {
         return;
       }
-      const entry =
-        (itemType === "number" || itemType === "integer") && /^-?\d+(\.\d+)?$/.test(trimmed)
-          ? Number(trimmed)
-          : raw;
+      const entry = numbers && /^-?\d+(\.\d+)?$/.test(trimmed) ? Number(trimmed) : raw;
       // A list can repeat a value (two "-e" arguments, say), so one it holds is added again.
       // A list that outgrows its row carries on in its opened editor.
       toggled.set(pathKey(path), true);

@@ -513,9 +513,12 @@ test("Settings keeps what a reader typed when the next click changes the same li
   assert.notEqual(listName, "");
   // The box offers the schema's values, so its role is combobox.
   const opened = flags.getByRole("combobox", { name: listName, exact: true });
-  // An item keeps the spaces around it, as an argument can need.
-  await opened.fill("  keep me  ");
-  await opened.press("Enter");
+  // An item keeps the spaces around it, and an item of one space is kept, as an argument can
+  // need. Only an empty box adds nothing.
+  for (const item of ["  keep me  ", " ", ""]) {
+    await opened.fill(item);
+    await opened.press("Enter");
+  }
   await flags.getByRole("button", { name: "Remove gamma", exact: true }).click();
   await flags.getByRole("button", { name: "Remove gamma", exact: true }).waitFor({
     state: "detached",
@@ -523,7 +526,7 @@ test("Settings keeps what a reader typed when the next click changes the same li
   await viewButton(page, "JSON").click();
   assert.deepEqual(JSON.parse(await jsonEditor(page).inputValue()), {
     ...values,
-    diagnostics: { flags: ["beta", "beta", "  keep me  "] },
+    diagnostics: { flags: ["beta", "beta", "  keep me  ", " "] },
   });
 
   // A setting that takes text or a number keeps digits as text when a number would not read
