@@ -1,7 +1,7 @@
 ---
 created: 2026-08-21
-updated: 2026-12-15
-last_updated_session: authoring-run/789ff2da-0e6f-4f32-921c-f943f83bf9fd
+updated: 2026-12-16
+last_updated_session: authoring-run/138c4862-cbac-410f-a775-de3617c434d3
 ---
 
 # Harness Execution Topology Flow
@@ -254,6 +254,7 @@ or terminating Pod survives; retirement stops the Harness and removes the artifa
 
 Activation, readiness, predecessor retirement or audit failure requeues the version
 with `REVISION_FINALIZATION_INCOMPLETE` or the known wait's [pending code](../reference/agents/deployment.md#pending-deployment-progress).
+A held runtime failure during activation fails at once.
 Recovery retries activation and retirement for that version; lost claims and
 foreign or stale workloads fail closed. Dedicated activation waits for the Gateway
 to report its assigned workspace node: a 20-second budget per version and node across
@@ -352,11 +353,11 @@ removal.
 
 ## Changelog
 
+- 2026-12-16 09:17: Activation keeps a held runtime failure so the deployment fails at once. (authoring-run/138c4862-cbac-410f-a775-de3617c434d3 - 296f1f205ee5c80c00051b1b868a912289da9974)
 - 2026-12-15 21:22: Trace custom inference paths. (authoring-run/789ff2da-0e6f-4f32-921c-f943f83bf9fd - 7e2efa3d957a8a0bbf05650737d4bb93599eb1f9)
 - 2026-12-14 21:39: Trace provider resolution in OCC. (authoring-run/42410a52-1f67-4770-a50c-a8c4bb7b878c - b0e5fc427e2161661f17d79571eb6b5c3c1c70bb)
 - 2026-12-14 19:21: Trace approved private model endpoints and custom HTTPS ports. (authoring-run/1ba6fa99-d76f-45db-8543-9e0a8528c486 - d69248628955b21d76813fc6e3b0518893e21787)
 - 2026-12-14 19:00: Trace admission of a saved Model Provider. (authoring-run/998545ab-3c6e-40d5-99e7-2a7fac0b2de5 - 882dc0f3c3739aa85b0fe4a8c5d93caa84bc5c13)
 - 2026-12-14 15:01: Guard shared Gateway writes during replacement. (authoring-run/3996cc9e-912f-461a-abe2-46af7935c2e9 - e924021564)
-- 2026-12-11 10:02: Trace cluster-assigned Pod identity and private-state ownership checks (authoring-run/ecc95cb4-c176-42db-975d-f381d0c977e5 - e7893ec1990726686417e610f2dc3feb3633f056)
 
 [Earlier changes](harness-execution-topology/history.md).

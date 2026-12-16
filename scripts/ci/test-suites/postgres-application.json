@@ -172,6 +172,7 @@
           "real PostgreSQL rechecks a not-ready runtime on a short fixed delay after transient failures": "agent/deploy",
           "a Gateway route that lags its Ready Pod is retried within the deadline, not the attempt budget": "agent/deploy",
           "a Sandbox gateway outage longer than the attempt budget waits, then the deployment activates": "agent/deploy",
+          "a held runtime failure during activation fails the deployment at once": "agent/deploy",
           "an activation wait or a lagging Gateway route keeps its own code, not REVISION_FINALIZATION_INCOMPLETE": "agent/deploy",
           "a dependency still failing at the convergence deadline fails deployment with its own code (Kubernetes API)": "agent/deploy",
           "a dependency still failing at the convergence deadline fails deployment with its own code (OpenShell admission limit)": "agent/deploy",

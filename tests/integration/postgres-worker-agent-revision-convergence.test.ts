@@ -39,6 +39,7 @@ import {
   runPreparationFailureCase,
   type WorkResultRow,
 } from "../helpers/postgres-worker-revision-scenarios.ts";
+import { DEPLOYMENT_FAILED } from "../helpers/refusal-text.mjs";
 import {
   repositoryAttempts,
   repositoryBoundary,
@@ -1064,6 +1065,43 @@ revisionTest(
         }),
       ]),
     );
+  },
+);
+
+revisionTest(
+  "a held runtime failure during activation fails the deployment at once",
+  async (fixture) => {
+    const admitted = await fixture.admitInitialRevision("activation-held-runtime-failure");
+    const runtimeFailure: RuntimeFailureEvidence = {
+      component: "agent",
+      check: "workspace-setup",
+      checkedAt: "2026-10-17T08:00:00.000Z",
+      code: "WORKSPACE_SETUP_REFUSED",
+    };
+    let activations = 0;
+    await fixture.start({
+      ...fixture.compute,
+      async activateRevision() {
+        activations += 1;
+        throw new ActivationPendingError(
+          "CREDENTIAL_ACTIVATION_PENDING",
+          "The staged credential revision is not ready after activation.",
+          runtimeFailure,
+        );
+      },
+    });
+    await assertFailedDeployment(
+      fixture,
+      admitted,
+      {
+        error: {
+          code: "WORKSPACE_SETUP_REFUSED",
+          message: DEPLOYMENT_FAILED.WORKSPACE_SETUP_REFUSED,
+        },
+      },
+      30_000,
+    );
+    assert.equal(activations, 1);
   },
 );
 

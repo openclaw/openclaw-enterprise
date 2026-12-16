@@ -687,12 +687,20 @@ function activationPendingResult(error: unknown): {
   readonly outcome: "pending";
   readonly code: string;
   readonly dependencyFailure?: TransientDependencyError;
+  readonly data?: { readonly runtimeFailure: RuntimeFailureEvidence };
 } {
   if (error instanceof TransientDependencyError) {
     return { outcome: "pending", code: error.code, dependencyFailure: error };
   }
   if (error instanceof ActivationPendingError) {
-    return { outcome: "pending", code: error.code };
+    const runtimeFailure = safeRuntimeFailureEvidence(error.runtimeFailure);
+    // Held evidence uses the same pending code as an unready observation.
+    // finalizeRevision then publishes a known held code immediately.
+    return {
+      outcome: "pending",
+      code: runtimeFailure === undefined ? error.code : "REVISION_INCOMPLETE",
+      ...(runtimeFailure === undefined ? {} : { data: { runtimeFailure } }),
+    };
   }
   return { outcome: "pending", code: "REVISION_FINALIZATION_INCOMPLETE" };
 }
