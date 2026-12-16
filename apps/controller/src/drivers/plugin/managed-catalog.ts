@@ -738,6 +738,7 @@ export function managedMcpSlotAcceptsSource(
   install: ManagedMcpInstall,
   source: CredentialSource,
   template?: ConnectionTemplateVersion,
+  usage: "agent" | "discovery" = "agent",
 ): boolean {
   if (
     source.ownerCapability !== "token_service" ||
@@ -754,7 +755,11 @@ export function managedMcpSlotAcceptsSource(
     return (
       template.mode === "static" &&
       template.destinations.some(
-        (destination) => destination.method === "POST" && destinationMatches(destination),
+        // A static Source has no consent record. Its server binding prevents an
+        // imported Plugin from sending the key to another recipient during setup.
+        (destination) =>
+          destinationMatches(destination) &&
+          (usage === "discovery" || destination.method === "POST"),
       )
     );
   }
@@ -855,7 +860,7 @@ export function managedPluginCredentials(): NonNullable<PluginDriver["credential
       const allowed =
         source === null
           ? install.publicAccess && template === undefined
-          : managedMcpSlotAcceptsSource(install, source, template);
+          : managedMcpSlotAcceptsSource(install, source, template, "discovery");
       return allowed ? { endpoint: install.url } : undefined;
     },
     choices(sources: readonly CredentialSource[], templates, releases = []) {

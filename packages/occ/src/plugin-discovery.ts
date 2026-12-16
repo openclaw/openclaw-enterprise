@@ -11,7 +11,6 @@ import { isDeepStrictEqual } from "node:util";
 import {
   isManagedPluginId,
   managedCatalogEntries,
-  pathCovered,
   type Agent,
   type AgentPluginCredentialSlot,
   type Configuration,
@@ -77,7 +76,6 @@ export type McpToolReader = (
   accessToken: string | null,
   signal?: AbortSignal,
   options?: {
-    readonly allowedMethods: readonly ("POST" | "GET" | "DELETE")[];
     readonly beforeRequest: () => Promise<void>;
   },
 ) => Promise<ReadonlySet<string>>;
@@ -1115,22 +1113,8 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
         recheck: () => current.recheck(inspect),
       }),
     );
-    const endpoint = new URL(target.endpoint);
-    const mcpMethods = ["POST", "GET", "DELETE"] as const;
     const { account } = target;
     const template = account?.template;
-    const allowedMethods =
-      template?.mode === "static"
-        ? mcpMethods.filter((method) =>
-            template.destinations.some(
-              (destination) =>
-                destination.method === method &&
-                destination.host === endpoint.hostname &&
-                destination.port === Number(endpoint.port || 443) &&
-                pathCovered(endpoint.pathname, destination.path),
-            ),
-          )
-        : mcpMethods;
     const catalogInput = {
       pluginId,
       slotId: connection.slot,
@@ -1140,7 +1124,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     const staged = new Set([pluginId]);
     dependencies.validatePluginPlacement(target.driver, selection, target.harness, staged);
 
-    // Keep the qualified endpoint and methods fixed. Recheck the authorities
+    // Keep the qualified endpoint fixed. Recheck the authorities
     // that can change before using custody, sending a request, or returning tools.
     const validateCurrent = async () => {
       const current = await target.recheck();
@@ -1186,7 +1170,6 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
         target.driver,
         async ({ accessToken }) => {
           const names = await readTools(target.endpoint, accessToken ?? null, signal, {
-            allowedMethods,
             beforeRequest: validateCurrent,
           });
           const upstreamNames = [...names];

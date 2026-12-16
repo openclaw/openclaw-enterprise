@@ -1,7 +1,7 @@
 ---
 created: 2026-09-08
-updated: 2026-12-14
-last_updated_session: authoring-run/b7245396-f1d8-478f-b43f-757d772cb4c2
+updated: 2026-12-16
+last_updated_session: authoring-run/46423dec-5bd5-493a-afd7-0d630b9364d5
 ---
 
 # Agent Plugin Deployment Flow
@@ -95,15 +95,19 @@ The [directory](../../apps/controller/src/console/plugin-directory.mts) lists pu
 
 [Hosted Codex](../reference/drivers/plugin-bundled.md#selection-and-catalogs) rejects redirects and credential echoes. [`discoveryAccount`](../../apps/controller/src/drivers/plugin/index.ts) rejects model keys. After TokenService resolution, OCC checks cancellation and rechecks grants, catalog, Source and owner before dispatch.
 
-Enabling a release pins `releaseSha256`. Disconnecting preserves that pin.
-
-Discovery and saved connections share `sourceId`. Null means [anonymous access](../../apps/controller/src/connections/mcp-tool-discovery.ts), including `tools/list`. Omit disconnected servers. Managed access requires Source `operate` or delegation (release, slot, Source, Template, Agent grant). OCC verifies ownership and rejects duplicate IDs (`503 PLUGIN_DISCOVERY_INVALID_RESPONSE`). Changing access clears tools. Bundles and imports share `managedMcp.approval`.
+Enabling pins `releaseSha256`; disconnecting preserves it.
+Discovery and saved connections share `sourceId` (null for [anonymous](../../apps/controller/src/connections/mcp-tool-discovery.ts)).
+Omit disconnected servers. OCC checks ownership, Source `operate` or delegation
+(release, slot, Source, Template, Agent grant), and [recipient](../../apps/controller/src/drivers/plugin/managed-catalog.ts),
+not Agent methods. Duplicate IDs yield `503 PLUGIN_DISCOVERY_INVALID_RESPONSE`.
+Changing access clears tools. Bundles and imports share `managedMcp.approval`.
 
 [OCC](../../packages/occ/src/oauth-template.ts) offers manual OAuth Templates permitting at least one [Driver](../../apps/controller/src/drivers/plugin/managed-catalog.ts) request.
 
 [Console](../../apps/controller/src/console/agents/plugins.mts) stages the [popup](../../apps/controller/src/console/agents/plugin-connection.mts) Source by nonce or rechecks Agent and slot before PATCH. GET confirms attachments without saving drafts. Retry, switching accounts or Save cancels attachment.
 
-The [picker](../../apps/controller/src/console/agents/plugin-fields.mts) shows a switch per server for multi-server plugins. Disconnecting one server removes its account and tools. Other servers keep their settings. Bulk edits apply to matching tools. Disabling a tool clears its approval.
+[Server switches](../../apps/controller/src/console/agents/plugin-fields.mts) disconnect only that server's account and tools.
+Bulk edits affect matches. Disabling tools clears their approvals.
 
 On `409 RESOURCE_CONFLICT`, [Console](../../apps/controller/src/console/agents/plugin-discovery.mts) removes stale **Add**, preserves drafts and offers **Load plugins** (catalog), **Load tools** (connection) or **Retry tools** (details).
 
@@ -327,6 +331,7 @@ OpenClaw model probes cap CPU-based deadlines at 600 s. CPU wait is max(PSI, thr
 
 ## Changelog
 
+- 2026-12-16 00:59: Separate MCP session requests from Agent permissions. (authoring-run/46423dec-5bd5-493a-afd7-0d630b9364d5 - 623c10cd610c076886fc5076b44753ed5d72a080)
 - 2026-12-14 21:33: Trace server selection and deployment for shared accounts. (authoring-run/b7245396-f1d8-478f-b43f-757d772cb4c2 - d01869112459201b5ee0c172aeda3c7b04d60434)
 
 [Earlier entries](agent-plugins/history.md)
