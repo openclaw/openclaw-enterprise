@@ -139,6 +139,9 @@ export function testActiveRevisionAuthority(setup: RevisionSetup) {
       const openBeforeDenial = (await repositoryAttempts(fixture, candidate)).filter(
         (attempt) => attempt.phase === "open" || attempt.phase === "opening",
       );
+      assert.equal(openBeforeDenial.length, 1);
+      const liveSessionId = openBeforeDenial[0]?.sessionId;
+      assert.equal(typeof liveSessionId, "string");
       const closesBeforeDenial = repository.calls.filter(
         (call) => call.operation === "close",
       ).length;
@@ -197,12 +200,17 @@ export function testActiveRevisionAuthority(setup: RevisionSetup) {
       assert.equal(denial.revision_id, candidate.id);
       assert.equal(denial.authorization_action, "deploy");
       assert.equal(denial.resource_id, owner.id);
-      if (openBeforeDenial.length > 0) {
-        assert.ok(
-          repository.calls.filter((call) => call.operation === "close").length > closesBeforeDenial,
-        );
-      }
+      assert.ok(
+        repository.calls.some(
+          (call) => call.operation === "close" && call.sessionId === liveSessionId,
+        ),
+      );
+      assert.ok(
+        repository.calls.filter((call) => call.operation === "close").length > closesBeforeDenial,
+      );
       const attempts = await repositoryAttempts(fixture, candidate);
+      const closedAttempt = attempts.find((attempt) => attempt.sessionId === liveSessionId);
+      assert.equal(closedAttempt?.phase === "closing" || closedAttempt?.phase === "closed", true);
       assert.equal(
         attempts.some((attempt) => attempt.phase === "open" || attempt.phase === "opening"),
         false,
@@ -273,6 +281,131 @@ export function testActiveRevisionAuthority(setup: RevisionSetup) {
           desiredRuntimeState: stillActive.desiredRuntimeState,
         }),
       );
+    },
+  );
+
+  test(
+    "a configuration read denial after the repository session is open keeps the active runtime",
+    requiresPostgres,
+    async (context) => {
+      const repository = repositoryBoundary();
+      let beforeStatus: (() => Promise<unknown>) | undefined;
+      const readStatus = repository.driver.status.bind(repository.driver);
+      repository.driver.status = async (sessionId, signal) => {
+        const hook = beforeStatus;
+        beforeStatus = undefined;
+        await hook?.();
+        return readStatus(sessionId, signal);
+      };
+      const fixture = await setup(context, { repoDriver: repository.driver, maxAttempts: 1 });
+      const { owner, candidate } = await fixture.admitInitialRevision(
+        "repository-maintenance-configuration",
+        { revision: { repositoryCredentials: repository.snapshot } },
+      );
+      const configuration = await fixture.observerPool.query<{ configuration_id: string }>(
+        `SELECT admitted_spec->>'configuration_id' AS configuration_id
+         FROM occ.agent_revisions WHERE id = $1`,
+        [candidate.id],
+      );
+      const configurationId = required(
+        configuration.rows[0],
+        "revision configuration",
+      ).configuration_id;
+      const stopped: string[] = [];
+      const compute: ComputeDriver = {
+        ...fixture.compute,
+        async stopRevision(revision) {
+          stopped.push(revision.id);
+          return fixture.compute.stopRevision(revision);
+        },
+      };
+      const events: WorkerEvent[] = [];
+      const startWorker = () =>
+        fixture.start(compute, {
+          emit: (event) => events.push(readWorkerEvent(event)),
+          pool: fixture.createWorkerPool(),
+        });
+      await startWorker();
+      await fixture.work(candidate, "succeeded");
+      await fixture.stop();
+      const openBeforeDenial = (await repositoryAttempts(fixture, candidate)).filter(
+        (attempt) => attempt.phase === "open" || attempt.phase === "opening",
+      );
+      assert.equal(openBeforeDenial.length, 1);
+      const liveSessionId = openBeforeDenial[0]?.sessionId;
+      assert.equal(typeof liveSessionId, "string");
+      beforeStatus = () =>
+        fixture.observerPool.query(
+          `INSERT INTO occ.iam_restrictions
+             (id, namespace_id, action, resource_kind, resource_id, effect)
+           VALUES ($1, $2, 'read', 'configuration', $3, 'deny')`,
+          [`restriction-${randomUUID()}`, fixture.namespace.id, configurationId],
+        );
+      const maintenance = await fixture.advanceMaintenance(candidate);
+      assert.equal(maintenance.rowCount, 1);
+      const maintenanceRow = required(maintenance.rows[0], "scheduled maintenance");
+      const deniedWork = { id: candidate.id, idempotencyKey: maintenanceRow.idempotency_key };
+      await startWorker();
+      await fixture.work(deniedWork, "failed_permanent");
+      await fixture.stop();
+      const ended = required(
+        (await completedPasses(events, deniedWork, "retry")).at(-1),
+        "final retry event",
+      );
+      assert.equal(ended.code, "AUTHORIZATION_DENIED");
+      assert.equal(beforeStatus, undefined);
+      const denials = await fixture.observerPool.query<{
+        action: string;
+        principal_id: string | null;
+        authorization_action: string | null;
+        resource_kind: string | null;
+        resource_id: string | null;
+        decision_reason: string | null;
+      }>(
+        `SELECT action,
+                details->'__occAuditMetadata'->'authorization'->>'principalId' AS principal_id,
+                details->'__occAuditMetadata'->'authorization'->>'action' AS authorization_action,
+                details->'__occAuditMetadata'->'authorization'->'resource'->>'kind'
+                  AS resource_kind,
+                details->'__occAuditMetadata'->'authorization'->'resource'->>'id' AS resource_id,
+                details->'__occAuditMetadata'->>'decisionReason' AS decision_reason
+         FROM occ.audit_events
+         WHERE kind = 'authorization_denial' AND resource_id = $1
+         ORDER BY occurred_at`,
+        [owner.id],
+      );
+      assert.equal(denials.rowCount, 1);
+      const denial = required(denials.rows[0], "configuration read denial");
+      assert.equal(denial.action, "openclaw.agents.deploy");
+      assert.equal(denial.principal_id, fixture.actor.id);
+      assert.equal(denial.authorization_action, "read");
+      assert.equal(denial.resource_kind, "configuration");
+      assert.equal(denial.resource_id, configurationId);
+      assert.equal(
+        denial.decision_reason,
+        "An applicable Restriction denies the exact action and resource.",
+      );
+      assert.ok(
+        repository.calls.some(
+          (call) => call.operation === "close" && call.sessionId === liveSessionId,
+        ),
+      );
+      const attempts = await repositoryAttempts(fixture, candidate);
+      assert.equal(
+        attempts.find((attempt) => attempt.sessionId === liveSessionId)?.phase === "closing" ||
+          attempts.find((attempt) => attempt.sessionId === liveSessionId)?.phase === "closed",
+        true,
+      );
+      const retirement = await fixture.observerPool.query(
+        `SELECT idempotency_key FROM occ.controller_work
+         WHERE revision_id = $1 AND idempotency_key LIKE $2`,
+        [candidate.id, `agent_revision:${candidate.id}:repository_cleanup:retire:%`],
+      );
+      assert.equal(retirement.rowCount, 0);
+      assert.deepEqual(stopped, []);
+      const agent = required(await fixture.currentAgent(owner), "fixture Agent");
+      assert.equal(agent.activeRevisionId, candidate.id);
+      assert.equal(agent.desiredRuntimeState, "running");
     },
   );
 

@@ -816,14 +816,27 @@ class ScopedDeploymentRefusal extends RepositoryCredentialAuthorityError {
   }
 }
 
+/** Keeps the denied request and IAM decision that a code-only authority error would drop. */
+class AttributedRepositoryAuthorityError extends RepositoryCredentialAuthorityError {
+  readonly denial: RevisionDispatchResult;
+
+  constructor(denial: RevisionDispatchResult) {
+    super(denial.code);
+    this.denial = denial;
+  }
+}
+
 function repositoryFailure(error: RepositoryCredentialAuthorityError): RevisionDispatchResult {
-  return error instanceof ScopedDeploymentRefusal
-    ? error.result
-    : {
-        outcome: "permanent",
-        code: error.code,
-        ...(preservesActiveRuntime(error.code) ? { preserveActiveRuntime: true as const } : {}),
-      };
+  if (error instanceof ScopedDeploymentRefusal) {
+    return error.result;
+  }
+  const denial = error instanceof AttributedRepositoryAuthorityError ? error.denial : undefined;
+  return {
+    ...(denial ?? {}),
+    outcome: "permanent",
+    code: error.code,
+    ...(preservesActiveRuntime(error.code) ? { preserveActiveRuntime: true as const } : {}),
+  };
 }
 
 /** Maximum wall time Worker waits on Compute's read-only retained credential status check. */
@@ -2342,7 +2355,7 @@ export class ControllerWorker {
     if (revision.credentialDeployment !== undefined) {
       throw new CredentialDeploymentAuthorizationError(denied);
     }
-    throw new RepositoryCredentialAuthorityError(denied.code);
+    throw new AttributedRepositoryAuthorityError(denied);
   }
 
   private async fenceScopedDeployment(
@@ -8054,6 +8067,23 @@ export class ControllerWorker {
       (await this.continueExhaustedActiveRevision(claim, resolved.code, failureLogFields))
     ) {
       return;
+    }
+    // The entry check and a later recheck both reach this finalization. A
+    // repository-credential revision keeps Compute for the same denial codes
+    // either way. The locked active-revision guard still decides continuation.
+    if (
+      resolved.outcome === "permanent" &&
+      resolved.preserveActiveRuntime !== true &&
+      preservesActiveRuntime(resolved.code) &&
+      claim.agentId !== undefined &&
+      claim.revisionId !== undefined
+    ) {
+      const revision = await this.state.read((view) =>
+        view.revisions.findRevision(claim.namespaceId, claim.agentId!, claim.revisionId!),
+      );
+      if (revision?.repositoryCredentials !== undefined) {
+        resolved = { ...resolved, preserveActiveRuntime: true };
+      }
     }
     // An authorization denial before this revision is active still retires it.
     // Once it is the running active revision, keep Compute, close repository
