@@ -3872,7 +3872,16 @@ test(
           }
           await assertCompletedHistory(db, receipts, prefix === 94 ? 1 : 0, policyVersion);
           await assertUpgradedRevisionReadable(db);
-          assert.deepEqual(await canonicalData(db), upgradedCanonicalData(before));
+          if (history === "preAgentWorkloads") {
+            // An upgrade preserves existing revisions and cannot enroll an Agent.
+            assert.deepEqual(await canonicalData(db), before);
+            assert.equal(
+              (await db.app.query("SELECT 1 FROM occ.agent_workload_assignments LIMIT 1")).rowCount,
+              0,
+            );
+          } else {
+            assert.deepEqual(await canonicalData(db), upgradedCanonicalData(before));
+          }
           if (history === "preRuntimeAudit") {
             // Verify that the application can also deny access to the saved message.
             const result = await db.app.query(
