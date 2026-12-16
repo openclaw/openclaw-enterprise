@@ -5,7 +5,7 @@ rfc: ../rfcs/20261215-agent-interact/index.md
 # Give Agent chat its own permission
 
 - **ID** RFC-20261215-agent-interact
-- **Delivery status** Planned
+- **Delivery status** In progress
 - **Owner** OpenClaw Enterprise maintainers
 - **Authority** [Chat permission decision](../rfcs/20261215-agent-interact/index.md)
 - **Source baseline** [e9559f8ea](https://github.com/openclaw/openclaw-enterprise/commit/e9559f8ead55cf021fe11564801630b0af9fd1c0)
@@ -55,20 +55,47 @@ scopes, shared history, tool authority and checks for settings.
 
 ## Verification
 
-| [Criterion](../rfcs/20261215-agent-interact/index.md#acceptance-criteria) | Required proof                                                                                                                                                                                            | Result  |
-| ------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| AC-1 Upgrade                                                              | Migrate populated PostgreSQL with configured, custom and unbound Roles. Compare every deny scope, then restart, revoke chat and upgrade again. Check stale inputs and resume after a failed rollout.      | Pending |
-| AC-2 Ownership                                                            | Exercise direct and guided creation, Namespace ownership, retries, sibling isolation, missing Owner Role and revoked bindings. Use an Owner without native administration to expose a missing chat grant. | Pending |
-| AC-3 Browser                                                              | Use real OIDC and the Gateway with both cookie modes. Verify sessions, copied links, denied operations, admin precedence and closure on revocation. Inspect the Share Agent stories and browser flow.     | Pending |
-| AC-4 HTTP                                                                 | Use session and scoped service credentials for JSON and streaming turns. Verify exact Agent and Namespace checks, denial evidence, lost access during a turn, final revalidation and IAM failure.         | Pending |
+| [Criterion](../rfcs/20261215-agent-interact/index.md#acceptance-criteria) | Verified locally                                                                                                                                                                                                                                                       | Release check                                                                                                                 |
+| ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| AC-1 Upgrade                                                              | PostgreSQL 18.6 migrated populated, configured and unbound Roles. The checks covered matching deny scopes, collisions, rollback, replays, stale configuration, restart and revocation. The upgrade command exercised plan, apply and resume with simulated Kubernetes. | Rehearse with the exact released reader and candidate images. Compare the target policy and decisions under the write freeze. |
+| AC-2 Ownership                                                            | Direct creation, guided provisioning, Namespace ownership, sibling isolation, missing Owner policy, retry and revoked bindings passed with PostgreSQL. Tests include an Owner without native administration.                                                           | Verify the installed Owner Role on the populated rehearsal before reopening.                                                  |
+| AC-3 Browser                                                              | Console sharing, admin precedence, the browser launch flow and WebSocket renewal passed. PostgreSQL checks cover revocation, mode changes, outages and denial evidence.                                                                                                | Run real OIDC and Gateway turns with both cookie modes, copied links, forbidden writes and revocation.                        |
+| AC-4 HTTP                                                                 | Session and scoped service key checks passed. PostgreSQL tests revoked bindings before JSON and streamed completion and exercised dependency failure.                                                                                                                  | Obtain live JSON and streaming replies with both credential types. Revoke access midstream and inspect audit evidence.        |
 
 ## Delivery record
 
-The reader release and cutover are separate delivery steps. A local check cannot
-qualify a released controller image or a live model turn.
+1. Release the compatible reader at `02a03f61f` separately. It accepts stored
+   policy after conversion and rejects premature grants. On a populated
+   database, the earlier controller returned 503 on a Namespace read after
+   conversion. The compatible reader returned 200. The source rehearsal also
+   exercised the worker, saved connections and restart.
+2. The [startup checksum](../../apps/controller/src/composition/startup-file.ts)
+   at `56e638308` and [permission change](../../packages/occ/src/agent-queries.ts)
+   at `fa7cf8eda` form the second release. Follow the
+   [upgrade procedure](../../docs/guides/deploy/one-off-upgrades.md#agent-chat-permissions).
+   Never combine the two releases. The reader cannot enforce an independent
+   chat revocation or reverse the database migration.
+3. Review [Console sharing](../../docs/reference/console/agent-sharing.md),
+   [native access](../../docs/flows/agent-native-admin.md) and
+   [HTTP chat](../../docs/reference/agent-http-chat.md) before opening traffic.
+   The release images, real OIDC environment and model credentials were
+   unavailable for the local checks.
+
+All 3,959 conformance checks passed on Linux with Node.js 24.22.1.
+On macOS, the same 30 checks failed on both the candidate and the unchanged
+baseline. The PostgreSQL suite passed 248 upgrade and rollback checks and
+22 ownership and provisioning checks. The upgrade command passed 88 checks
+with simulated Kubernetes responses.
+
+The focused controller suite passed 121 checks. The Console suite passed 38
+checks on macOS and skipped six Linux certificate-store cases. The host-only
+browser check passed in a temporary run with the test certificate pinned
+because Chromium on macOS rejected the fixture CA. The committed test still
+uses the standard trust setup. Storybook covered desktop and mobile sharing.
 
 ## Manual Notes
 
 ## Changelog
 
+- 2026-12-16 23:33 UTC — Recorded implementation and local verification at `fbf7e7fe6`.
 - 2026-12-16 22:56 UTC — Recorded release order and verification at `e9559f8ea`.

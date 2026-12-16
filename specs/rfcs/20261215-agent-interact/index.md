@@ -1,6 +1,6 @@
 ---
 status: Proposed
-implementation_status: Not implemented
+implementation_status: Implemented
 author: kevinlin-openai
 ---
 
@@ -24,13 +24,13 @@ or revoking `agent:operate` has no effect on chat. See the
 
 ## Why change it?
 
-Today, saving an [Agent draft](../../../packages/occ/src/agent-drafts.ts#L858-L902)
-requires `agent:update`. Saving a [Configuration](../../../packages/occ/src/configuration-operations.ts#L346-L360)
-requires `configuration:update`. Both chat paths require
+At the [audited revision](grant-audit.md), saving an [Agent draft](../../../packages/occ/src/agent-drafts.ts#L858-L902)
+required `agent:update`. Saving a [Configuration](../../../packages/occ/src/configuration-operations.ts#L346-L360)
+required `configuration:update`. Both chat paths required
 [`operate`](../../../packages/occ/src/agent-queries.ts#L122-L244) for ordinary users.
 That permission also allows Stop and other [operations](../../../docs/reference/cheatsheets/permissions.md).
 The Console's [Share Agent](../../../docs/reference/console/agent-sharing.md)
-grants full native administration. Neither choice fits a colleague who only needs chat.
+granted full native administration. Neither choice fit a colleague who only needed chat.
 
 ## Proposal
 
@@ -103,14 +103,17 @@ administration keeps the existing acknowledgment and adds only `administer`.
 Reuse Roles only on exact scope and permission matches. Sharing adds grants.
 It cannot downgrade an existing administrator. For an HTTP client, bind a Role
 with just `agent:interact` to an eligible ServicePrincipal through the IAM API
-or CLI. A human with that grant and a known link can also use native chat
-without discovery permissions.
+or CLI. Direct browser admission with an eligible session checks the Agent
+grant. A copied link that returns through [Console sign-in](../../../apps/controller/src/console/console.mts#L2666-L2685)
+opens Agent details. That page also requires both read grants.
 
 ### Database entities
 
 Extend the action constraint on `occ.iam_restrictions`. Migrate its deny rows
 and `occ.iam_roles.permissions` together. Keep all existing AccessBindings.
-No new table or session state.
+A one-time `occ.installation.agent_interact_pending` flag prevents stale
+startup policy from deleting converted Owner grants. It clears in the same
+transaction that verifies and reconciles the policy. No new table or session state.
 
 ### Driver contracts
 
@@ -149,7 +152,7 @@ proposal intentionally excludes. No infrastructure simplifications.
 
 ## Delivery and verification
 
-First qualify compatible readers. Then deliver the policy migration, both chat
-checks, Console changes and updated references together. The [implementation plan](../../plans/20261215-agent-interact.md) tracks
-AC-1 through AC-4. This proposal records a source audit.
-All four runtime checks remain unverified.
+Release compatible readers before the [policy migration](../../../migrations/0163_agent_interact.sql).
+Deliver both chat checks, Console sharing and updated references together.
+The [implementation plan](../../plans/20261215-agent-interact.md) records local
+results and the remaining image and live Gateway checks for AC-1 through AC-4.
