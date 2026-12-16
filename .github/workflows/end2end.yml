@@ -240,15 +240,15 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/ci/end2end/pr-request.ts
-      # Select the key before lookup. An absent PR secret must never select a main secret.
+      # Name each secret explicitly. A missing input must stop staging on its own event.
       - name: Stage the approved test accounts
         id: accounts
         env:
-          CODEX_PAT: ${{ secrets[github.event_name == 'pull_request' && 'OCE_PR_QUICKSTART_CODEX_PAT' || 'OCE_QUICKSTART_CODEX_PAT'] }}
-          SLACK_APP_TOKEN: ${{ secrets[github.event_name == 'pull_request' && 'OCE_PR_SLACK_APP_TOKEN' || 'SLACK_APP_TOKEN'] }}
-          SLACK_BOT_TOKEN: ${{ secrets[github.event_name == 'pull_request' && 'OCE_PR_SLACK_BOT_TOKEN' || 'SLACK_BOT_TOKEN'] }}
-          SLACK_SENDER_TOKEN: ${{ secrets[github.event_name == 'pull_request' && 'OCE_PR_SLACK_SENDER_TOKEN' || 'SLACK_SENDER_TOKEN'] }}
-          REPOSITORY_APP_KEY: ${{ secrets[github.event_name == 'pull_request' && 'OCE_PR_FIRST_AGENT_GITHUB_APP_KEY' || 'OCE_FIRST_AGENT_GITHUB_APP_KEY'] }}
+          CODEX_PAT: ${{ github.event_name == 'workflow_dispatch' && secrets.OCE_QUICKSTART_CODEX_PAT || github.event_name == 'pull_request' && secrets.OCE_PR_QUICKSTART_CODEX_PAT || '' }}
+          SLACK_APP_TOKEN: ${{ github.event_name == 'workflow_dispatch' && secrets.SLACK_APP_TOKEN || github.event_name == 'pull_request' && secrets.OCE_PR_SLACK_APP_TOKEN || '' }}
+          SLACK_BOT_TOKEN: ${{ github.event_name == 'workflow_dispatch' && secrets.SLACK_BOT_TOKEN || github.event_name == 'pull_request' && secrets.OCE_PR_SLACK_BOT_TOKEN || '' }}
+          SLACK_SENDER_TOKEN: ${{ github.event_name == 'workflow_dispatch' && secrets.SLACK_SENDER_TOKEN || github.event_name == 'pull_request' && secrets.OCE_PR_SLACK_SENDER_TOKEN || '' }}
+          REPOSITORY_APP_KEY: ${{ github.event_name == 'workflow_dispatch' && secrets.OCE_FIRST_AGENT_GITHUB_APP_KEY || github.event_name == 'pull_request' && secrets.OCE_PR_FIRST_AGENT_GITHUB_APP_KEY || '' }}
         run: bash scripts/ci/end2end/first-agent.sh stage
       - name: Onboard one Agent and verify Slack, GitHub, Linear and recall
         id: journey

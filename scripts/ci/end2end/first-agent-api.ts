@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 
+import type { AgentRuntimeLogPageWire } from "../../../packages/contracts/src/api/resources.ts";
 import {
   CODEX_FAILURE_OUTPUT_CLASSES,
   RUNTIME_COMPONENTS,
@@ -224,9 +225,95 @@ async function createAgent(f: Fixture, model: string, token: string, afterDelete
   return agent;
 }
 
-// Read only this deployment before teardown. Never expose a provider response,
-// command output, argument, assertion message or unrecognized log field in CI.
-async function reportDeploymentFailure(f: Fixture, agent: Agent, previous: string | undefined) {
+// Managed workers have no revision label. Match the held attempt in the
+// run-owned worker's log, starting at this deployment, even if it never became Ready.
+async function reportProbeClass(f: Fixture, agent: Agent, since: Date, detail: string) {
+  const pod = await managedQaHarnessPod(f, agent, { requireReady: false });
+  const args = f.kubectlArguments(
+    "-n",
+    pod.metadata.namespace,
+    "logs",
+    pod.metadata.name,
+    "-c",
+    "agent",
+    "--request-timeout=10s",
+    "--limit-bytes=131072",
+    "--timestamps",
+    "--since-time=" + since.toISOString(),
+  );
+  const logs = await f.run("kubectl", args, { privateFailureOutput: true, timeout: 15_000 });
+  const attempt = detail.endsWith("-attempt2") ? 2 : 1;
+  const exit = detail.replace(/-attempt2$/, "");
+  const matches = [];
+  for (const line of logs.split("\n")) {
+    const separator = line.indexOf(" ");
+    if (separator < 0 || !(Date.parse(line.slice(0, separator)) >= since.getTime())) {
+      continue;
+    }
+    let event;
+    try {
+      event = optionalRecord(JSON.parse(line.slice(separator + 1)));
+    } catch {
+      continue;
+    }
+    if (event?.event !== "codex.model_probe" || event.code !== "MODEL_PROBE_FAILED") {
+      continue;
+    }
+    const cause = runtimeFailureCause(event.cause);
+    if (
+      event.attempt === attempt &&
+      Number.isInteger(event.exitCode) &&
+      cause?.kind === "PROCESS_EXIT" &&
+      cause.detail === "exit-" + String(event.exitCode) &&
+      cause.detail === exit
+    ) {
+      matches.push(CODEX_FAILURE_OUTPUT_CLASSES.find((value) => value === event.failureClass));
+    }
+  }
+  stage(
+    "Codex probe output class " + (matches.length === 1 && matches[0] ? matches[0] : "unavailable"),
+  );
+}
+
+// Check which model requests the Supervisor observed. Never print a URL,
+// response, user identifier or unrecognized field from a provider or subprocess.
+async function reportModelRequests(f: Fixture, path: string, revision: string, since: Date) {
+  const seconds = Math.ceil((Date.now() - since.getTime()) / 1000);
+  const page: AgentRuntimeLogPageWire = await f.api(
+    "GET",
+    path + "/runtime/logs?source=sandbox&tailLines=1000&sinceSeconds=" + seconds,
+  );
+  assert.equal(page.revisionId, revision);
+  assert.equal(page.source, "sandbox");
+  const routes = new Map([
+    ["GET https://auth.openai.com/api/accounts/v1/user-auth-credential/whoami", "identity"],
+    ["GET https://chatgpt.com/backend-api/codex/models", "catalog"],
+    ["POST https://chatgpt.com/backend-api/codex/responses", "inference"],
+  ]);
+  const seen = new Set<string>();
+  for (const item of page.records) {
+    if (item.type !== "line" || item.kind !== "sandbox" || typeof item.fields?.url !== "string") {
+      continue;
+    }
+    const url = URL.parse(item.fields.url);
+    const route = url && routes.get([item.fields.method, url.origin + url.pathname].join(" "));
+    const decision = item.decision?.decision;
+    if (route && (decision === "allowed" || decision === "denied")) {
+      seen.add(route + " " + decision);
+    }
+  }
+  const partial =
+    page.truncated || page.withheld > 0 || page.records.some((item) => item.type === "gap");
+  const coverage = partial ? " (partial log)" : "";
+  stage("OpenShell model requests observed " + ([...seen].join(", ") || "none") + coverage);
+}
+
+async function reportDeploymentFailure(
+  f: Fixture,
+  agent: Agent,
+  previous: string | undefined,
+  since: Date,
+) {
   const revision = agent.revision?.id;
   if (!revision || revision === previous) {
     stage("deployment request failed before a revision was returned");
@@ -252,28 +339,17 @@ async function reportDeploymentFailure(f: Fixture, agent: Agent, previous: strin
   if (component && check) {
     stage([component, check, cause?.kind, cause?.detail].filter(Boolean).join(" "));
   }
-  if (component !== "agent") {
+  if (component !== "agent" || check !== "MODEL_PROBE_FAILED") {
     return;
   }
-  const page = record(await f.api("GET", path + "/runtime/logs?source=agent&minLevel=error"));
-  if (page.revisionId !== revision || page.source !== "agent" || !Array.isArray(page.records)) {
-    return;
+  if (cause?.kind === "PROCESS_EXIT" && cause.detail?.startsWith("exit-")) {
+    await reportProbeClass(f, agent, since, cause.detail).catch(() =>
+      stage("Codex probe output class unavailable"),
+    );
   }
-  const classes = new Set<string>();
-  for (const item of page.records) {
-    const event = record(item);
-    if (event.kind !== "wrapper" || event.level !== "error") {
-      continue;
-    }
-    const fields = optionalRecord(event.fields);
-    const known = CODEX_FAILURE_OUTPUT_CLASSES.find((value) => fields?.failureClass === value);
-    if (known) {
-      classes.add(known);
-    }
-  }
-  if (classes.size) {
-    stage("Codex startup errors " + [...classes].join(", "));
-  }
+  await reportModelRequests(f, path, revision, since).catch(() =>
+    stage("OpenShell model requests unavailable"),
+  );
 }
 
 async function deploy(f: Fixture, agent: Agent) {
@@ -282,8 +358,9 @@ async function deploy(f: Fixture, agent: Agent) {
     // End the prior Socket Mode consumer before activating the new configuration.
     await stopQaAgent(f, agent);
   }
+  const since = new Date();
   const { revision, status } = await f.deployAndWait(agent).catch(async (error: unknown) => {
-    await reportDeploymentFailure(f, agent, previous).catch(() =>
+    await reportDeploymentFailure(f, agent, previous, since).catch(() =>
       stage("deployment diagnostics unavailable"),
     );
     throw error;
@@ -357,6 +434,7 @@ async function chat(
     await rpc.call("chat.send", { sessionKey, message, idempotencyKey: randomUUID() }),
   );
   assert.ok(typeof runId === "string" && runId);
+  stage("wait for the submitted turn");
   await waitFor(
     "completed Agent turn",
     async () => {
@@ -369,6 +447,7 @@ async function chat(
     },
     600_000,
   );
+  stage("check the submitted turn's final answer");
   await waitFor(
     "the submitted turn's exact final answer",
     async () => {
@@ -436,6 +515,7 @@ async function journey(scope: Scope, directory: string) {
     `Complete first-run onboarding. Your name is ${name}, my name is Alex and my preferred project color is ${preference}. Use defaults for the rest. Save your name to IDENTITY.md and my preference to USER.md. Follow BOOTSTRAP.md and remove it when finished. Reply with exactly ${marker}.`,
     marker,
   );
+  stage("read back the saved identity and preference");
   for (const [path, value] of [
     ["USER.md", preference],
     ["IDENTITY.md", name],

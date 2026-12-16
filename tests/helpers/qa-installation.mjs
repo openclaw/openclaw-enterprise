@@ -68,20 +68,22 @@ export async function installedQaGatewayRouting(f) {
   return routing;
 }
 
-export async function managedQaHarnessPod(f, agent) {
+export async function managedQaHarnessPod(f, agent, { requireReady = true } = {}) {
   const { managedHarnessPodSelector, assertManagedHarnessBinding } =
     await import("./openshell-kubernetes-real.mjs");
   // The managed workload keeps its identity across revisions. OCC identifies
   // the active revision and the Sandbox identifies the worker that serves it.
   const selector = managedHarnessPodSelector(agent.namespaceId, agent.id);
   const pods = JSON.parse(await f.kubectl("get", "pods", "-A", "-l", selector, "-o", "json"));
-  const ready = pods.items.filter(
+  // A failed startup can leave a worker available for logs before it is Ready.
+  const matches = pods.items.filter(
     (pod) =>
       !pod.metadata.deletionTimestamp &&
-      pod.status.conditions?.some(({ type, status }) => type === "Ready" && status === "True"),
+      (!requireReady ||
+        pod.status.conditions?.some(({ type, status }) => type === "Ready" && status === "True")),
   );
-  assert.equal(ready.length, 1, "expected one Ready OpenShell worker");
-  const [pod] = ready;
+  assert.equal(matches.length, 1, "expected one matching OpenShell worker");
+  const [pod] = matches;
   const owner = pod.metadata.ownerReferences.find(({ kind }) => kind === "Sandbox");
   assert.ok(owner?.name, "OpenShell must own the worker");
   const sandbox = await f.resource("sandboxes.agents.x-k8s.io", owner.name, pod.metadata.namespace);
@@ -206,14 +208,17 @@ export async function createQaInstallation(
       });
       return path;
     },
-    async kubectl(...args) {
-      return f.run("kubectl", [
+    kubectlArguments(...args) {
+      return [
         "--kubeconfig",
         join(stateDirectory, "kubeconfig"),
         "--context",
         `k3d-${cluster}`,
         ...args,
-      ]);
+      ];
+    },
+    async kubectl(...args) {
+      return f.run("kubectl", f.kubectlArguments(...args));
     },
     async get(kind, name, namespace) {
       return f.resource(kind, name, namespace);

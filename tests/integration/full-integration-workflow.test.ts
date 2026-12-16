@@ -823,9 +823,17 @@ test("End2End limits the live First Agent journey to its approved target and fre
       ].includes(original)
         ? "vars"
         : "secrets";
-      const missing = { ...labeled, vars: {}, secrets: {}, [scope]: { [original]: "main" } };
-      assert.ok(!workflowCondition(expression, missing));
-      assert.equal(workflowCondition(expression, { ...missing, [prScope]: { [key]: "pr" } }), "pr");
+      const mainOnly = { vars: {}, secrets: {}, [scope]: { [original]: "main" } };
+      const prOnly = { vars: {}, secrets: {}, [prScope]: { [key]: "pr" } };
+      assert.equal(workflowCondition(expression, { ...labeled, ...prOnly }), "pr");
+      assert.ok(!workflowCondition(expression, { ...labeled, ...mainOnly }));
+      assert.ok(!workflowCondition(expression, { ...context, ...prOnly }));
+      const both = {
+        vars: { ...mainOnly.vars, ...prOnly.vars },
+        secrets: { ...mainOnly.secrets, ...prOnly.secrets },
+      };
+      assert.equal(workflowCondition(expression, { ...labeled, ...both }), "pr");
+      assert.equal(workflowCondition(expression, { ...context, ...both }), "main");
     }
   }
   const runEnv = {
