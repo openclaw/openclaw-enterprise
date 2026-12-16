@@ -58,7 +58,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$GITHUB_REF" == "refs/pull/$PR_NUMBER/merge" && "$GITHUB_WORKFLOW_SHA" == "$GITHUB_SHA" ]]
-          printf 'Review first-agent/api for #%s at head `%s` and merge `%s`.\n' \
+          printf 'Review first-agent/api for #%s at head %s and merge %s.\n' \
             "$PR_NUMBER" "$HEAD_SHA" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
 
   approve:
