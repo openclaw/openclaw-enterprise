@@ -69,7 +69,6 @@ export async function seedSessionRevision(
     createdAt,
   } satisfies Omit<Agent, "desiredRuntimeState" | "status">;
   const revision = {
-    executionAdmission: { version: 2, mode: "unprotected" },
     id: `rev_${randomUUID()}`,
     namespaceId: namespace.id,
     agentId: agent.id,

@@ -22,6 +22,7 @@
   "files": [
     {
       "path": "tests/integration/openshell-token-service-openclaw-git-agent-real.test.ts",
+      "ownership": { "scenario": "drivers/sandbox/openshell/git-access" },
       "expectedTests": [
         "Dedicated OpenClaw executes Git on its native worker for the selected private repository and denies the omitted repository"
       ]

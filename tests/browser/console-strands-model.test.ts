@@ -43,7 +43,7 @@ import {
 
 type Checkpoint = Parameters<PlatformUnitOfWork["provisioning"]["create"]>[0];
 
-async function boxFixture(t: TestContext) {
+async function boxFixture(t: TestContext, guidedProvisioning: boolean) {
   const namespaceId = `ns_${randomUUID()}`;
   const config = createStrandsCredentialProxyInstallationConfiguration();
   config.drivers.sandbox.configuration.kubernetes.stockLauncher.namespace =
@@ -61,6 +61,9 @@ async function boxFixture(t: TestContext) {
     sandboxDriver,
     credentialDeliveryRegistration,
   });
+  if (!guidedProvisioning) {
+    Object.assign(computeDriver, { agentProvisioning: undefined });
+  }
   computeDriver.discoverHarnessModels = async () => [];
   // Even an unexpected Kubernetes read cannot initialize an in-cluster client.
   assert.ok(Reflect.set(computeDriver, "apiClients", Promise.resolve({})));
@@ -132,8 +135,8 @@ async function boxFixture(t: TestContext) {
   return { fixture, namespaceId, checkpoints, state, configurationDriver };
 }
 
-async function setup(t: TestContext, role: "admin" | "member") {
-  const box = await boxFixture(t);
+async function setup(t: TestContext, role: "admin" | "member", guidedProvisioning = true) {
+  const box = await boxFixture(t, guidedProvisioning);
   const { fixture, namespaceId } = box;
   const actor =
     role === "admin"
@@ -270,7 +273,7 @@ test("Managed Box submits the admin's Codex model to guided provisioning", async
 });
 
 test("Managed Box saves a Namespace member's draft at 390px without deploying", async (t) => {
-  const box = await setup(t, "member");
+  const box = await setup(t, "member", false);
   const { fixture, page, namespaceId, name, root, checkpoints, state, auth, checkCustody } = box;
   const created = await createAgentThroughForm(page, fixture, namespaceId);
   await page.waitForURL(

@@ -26,25 +26,37 @@
       "path": "tests/integration/kubernetes-stock-tenant-namespace-real.test.ts",
       "expectedTests": [
         "Kubernetes preserves the operator's policy on exactly the commissioned namespace"
-      ]
+      ],
+      "ownership": {
+        "scenario": "installation/create-namespace"
+      }
     },
     {
       "path": "tests/integration/kubelet-volume-refresh-k3d.test.ts",
       "expectedTests": [
         "optional Secret and ConfigMap volumes populate in running Pods within the measured kubelet refresh bounds"
-      ]
+      ],
+      "ownership": {
+        "scenario": "drivers/configuration/apply"
+      }
     },
     {
       "path": "tests/integration/kubernetes-compute-driver-real.test.ts",
       "expectedTests": [
         "real Kubernetes Compute Driver owns isolated Agent gateways, identities, revisions, and deletion"
-      ]
+      ],
+      "ownership": {
+        "scenario": "agent/deploy"
+      }
     },
     {
       "path": "tests/integration/harness-workspace-released-k3d.test.ts",
       "expectedTests": [
         "Harness init makes released kubelet-created workspace directories private without losing files"
-      ]
+      ],
+      "ownership": {
+        "scenario": "installation/upgrade"
+      }
     }
   ]
 }

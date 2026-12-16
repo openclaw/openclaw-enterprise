@@ -87,7 +87,8 @@ function liveSessionQuery(): string {
   JOIN occ.agent_revisions rev ON rev.id=s.live_revision_id AND rev.namespace_id=s.namespace_id AND rev.agent_id=s.agent_id
   CROSS JOIN occ.installation i
   WHERE s.phase='open' AND s.live_revision_id=s.revision_id
-  AND rev.admitted_spec->'execution_admission'='{"mode":"unprotected","version":2}'::jsonb
+  AND NOT (rev.admitted_spec ?| ARRAY['retired', 'credential_deployment'])
+  AND rev.admitted_spec #> '{sandbox_policy,repositoryNetworkPolicy}' IS NULL
   AND s.broker_protocol=3 AND b.state='active' AND b.generation IS NOT NULL AND b.session_id=s.session_id
   AND clock_timestamp() < to_timestamp(least(b.deadline_wall_ms, s.deadline_wall_ms) / 1000.0)
   AND NOT EXISTS (

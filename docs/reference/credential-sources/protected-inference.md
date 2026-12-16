@@ -27,13 +27,13 @@ used a credential-free metadata request to exercise the shared exchange.
 
 ## Execution admission cutoff
 
-OCC records one of two execution decisions for a new Agent revision.
+OCC records the selected Sources in the Agent revision. For
+[staged delivery](../../flows/credential-source-lifecycle.md#3-prepare-credential-delivery),
+`credentialDeployment` identifies the Proxy and the approved bindings.
+OCC rejects a revision that requires staged delivery but lacks those bindings.
+No current revision accepts a legacy egress plan.
 
-- `unprotected` (version 2) has no staged credential deployment.
-- `standalone` (version 8) requires a matching
-  [staged credential deployment](../../flows/credential-source-lifecycle.md#3-prepare-credential-delivery).
-
-Neither accepts a legacy egress plan. The upgrade removes the settings of
+The upgrade removes the settings of
 retired `protected` revisions (versions 3–7 and 9). OCC returns
 [revision metadata only](../agents.md#unreadable-saved-settings).
 It cannot convert or run these revisions.

@@ -725,7 +725,8 @@ p {
 }
 .runtime-debug {
   margin: var(--space-6) var(--space-2) var(--space-3);
-  min-height: 0;
+  /* On short screens, scroll the sidebar before the diagnostics collapse. */
+  min-height: 6lh;
   overflow-y: auto;
   font-size: var(--text-sm);
 }
@@ -1442,7 +1443,8 @@ p {
 }
 .resource-list-header,
 .agent-table th,
-.oauth-catalog-table thead th {
+.oauth-catalog-table thead th,
+.provider-model-table thead th {
   background: var(--color-collection-header);
   color: var(--color-collection-label);
   font-size: var(--text-sm);
@@ -1450,13 +1452,13 @@ p {
 }
 /* Keep the focused control's own outline and show which record it belongs to. */
 .resource-linked:has(:focus-visible),
-:is(.agent-table, .oauth-catalog-table) tbody tr:has(:focus-visible) {
+:is(.agent-table, .oauth-catalog-table, .provider-model-table) tbody tr:has(:focus-visible) {
   background: var(--color-surface-hover);
   box-shadow: inset 3px 0 var(--color-focus);
 }
 @media (forced-colors: active) {
   .resource-linked:has(:focus-visible),
-  :is(.agent-table, .oauth-catalog-table) tbody tr:has(:focus-visible) {
+  :is(.agent-table, .oauth-catalog-table, .provider-model-table) tbody tr:has(:focus-visible) {
     outline: 2px solid Highlight;
     outline-offset: var(--focus-offset-inset);
   }
@@ -3373,12 +3375,11 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   width: 16px;
   height: 16px;
 }
-.icon-button-spacer {
-  width: 34px;
-  height: 34px;
+.agent-table:not(:has(.agent-row-actions-cell button))
+  :is(.agent-actions-heading, .agent-row-actions-cell) {
+  display: none;
 }
-/* Like the deployment cell: a set width and one reserved note line, so permission advice that
-   lands after the first paint neither grows its row nor re-flows the columns. */
+/* Keep space for both icons and for a refusal that requires Refresh. */
 .agent-table .agent-row-actions-cell::before {
   content: "";
   display: block;
@@ -3674,11 +3675,13 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   width: min(54rem, calc(100% - 2 * var(--space-4)));
 }
 .mcp-template-dialog[open],
+.model-provider-dialog[open],
 .plugin-import-dialog[open] {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
 }
 .mcp-template-dialog > .dialog-body,
+.model-provider-dialog > .dialog-body,
 .plugin-import-dialog > .dialog-body {
   overflow: auto;
 }
@@ -3901,14 +3904,45 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
     padding-inline: var(--space-4);
   }
 }
+.model-provider-dialog .provider-fields,
+.model-provider-dialog .provider-template,
 .mcp-template-settings {
   display: grid;
   margin-block-end: var(--space-4);
   grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr));
   gap: var(--space-3);
 }
+.model-provider-dialog .provider-fields .field,
+.model-provider-dialog .provider-template .field,
 .mcp-template-settings .field {
   margin: 0;
+}
+.model-provider-dialog .provider-template {
+  align-items: end;
+  grid-template-columns: minmax(0, 1fr) auto;
+  margin-block: var(--space-4) var(--space-1);
+}
+.model-provider-dialog .provider-fields:has(button) {
+  align-items: end;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
+}
+.model-provider-dialog .provider-model {
+  margin-block: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+.model-provider-dialog .provider-model summary {
+  color: var(--color-link);
+}
+.model-provider-dialog .provider-model details[open] summary {
+  margin-bottom: var(--space-3);
+}
+@media (max-width: 760px) {
+  .model-provider-dialog .provider-template,
+  .model-provider-dialog .provider-fields:has(button) {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .mcp-template-servers .hint {
   margin-block-start: var(--space-1);
@@ -4293,11 +4327,11 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   font-family: var(--font-mono);
   font-size: var(--text-sm);
 }
-.oauth-catalog-table :is(th, td):last-child {
+.oauth-catalog-table:where(:not([data-read-only])) :is(th, td):last-child {
   text-align: end;
   white-space: nowrap;
 }
-.oauth-catalog-table thead th:last-child {
+.oauth-catalog-table:where(:not([data-read-only])) thead th:last-child {
   width: 6rem;
 }
 .credential-source-catalog .oauth-catalog-table thead th:last-child {
@@ -4369,7 +4403,7 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
     padding: 0;
     border: 0;
   }
-  .oauth-catalog-table td:last-child {
+  .oauth-catalog-table:where(:not([data-read-only])) td:last-child {
     grid-area: 1 / 2;
     width: auto;
   }
@@ -4621,6 +4655,9 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   }
   .agent-table .agent-deployment::before {
     grid-row: span 2;
+  }
+  .agent-table .agent-row-actions-cell:not(:has(button)) {
+    display: none;
   }
   /* The row actions and their reserved note line sit beside one label, like the deployment. */
   .agent-table .agent-row-actions-cell::before {
@@ -6004,6 +6041,50 @@ fieldset.plugin-tool > :not(legend) {
 }
 .harness-auth-fields > :not(.form-field) {
   grid-column: 1 / -1;
+}
+.provider-model-table {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.provider-model-table legend {
+  font-weight: var(--weight-semibold);
+}
+.provider-model-table table {
+  width: min(100%, 36rem);
+  margin-top: var(--space-2);
+  border-collapse: collapse;
+}
+.provider-model-table th,
+.provider-model-table td {
+  padding: 0 var(--space-3);
+  border-bottom: 1px solid var(--color-border);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.provider-model-table th:last-child,
+.provider-model-table td {
+  width: 6rem;
+  white-space: nowrap;
+  text-align: center;
+}
+.provider-model-table tbody label {
+  display: flex;
+  min-height: var(--control-h);
+  align-items: center;
+  gap: var(--space-2);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+}
+.provider-model-table th .hint {
+  display: block;
+}
+.provider-model-table td label {
+  justify-content: center;
+}
+.provider-model-table thead th {
+  padding-block: var(--space-2);
 }
 .harness-auth-fields .model-selection .form-field {
   margin-bottom: 0;

@@ -5,18 +5,20 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { admitProducer, validateResults } from "../../scripts/ci/full-integration-reuse.ts";
 import { projectSkipperRunnerReceipt } from "../../scripts/ci/skipper-release.ts";
 import { loadTestSuites } from "../../scripts/ci/test-suites.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
 import { array, jsonRecord, present, record, text } from "./full-integration-json-fixture.ts";
-import { readSuiteLane, reuseFixture } from "./full-integration-reuse-fixture.ts";
 import {
   readLaneAction,
   readWorkflow,
   workflowCondition,
 } from "./full-integration-workflow-fixture.ts";
+
+function readSuiteLane(manifest: unknown, name: string) {
+  return record(record(record(manifest).lanes)[name]);
+}
 
 function files(lane: Record<string, unknown>) {
   return array(lane.files).map((raw) => {
@@ -34,17 +36,15 @@ function mutableReceipt(source: string) {
   return { value, first };
 }
 
-test("full coverage receipts require real case evidence and retain approved same-SHA CI reuse", async (t) => {
-  const { get, run, sha, rows } = await reuseFixture();
+test("full coverage receipts require fresh case evidence and successful cleanup", async (t) => {
+  const sha = "a".repeat(40);
   const lane = "logging-collector";
-  assert.ok(rows.some((row) => row.lane === lane));
   const repositoryRoot = fileURLToPath(new URL("../../", import.meta.url));
-  const suites = loadTestSuites(join(repositoryRoot, "scripts/ci/test-suites.json"));
-  const reusedFiles = files(readSuiteLane(suites, lane));
   const full = loadTestSuites(
     join(repositoryRoot, "scripts/ci/test-suites.json"),
     "full-integration",
   );
+  const loggingFiles = files(readSuiteLane(full, lane));
   const installers = readSuiteLane(full, "openshell-installers");
   const installerPaths = files(installers).map(({ path }) => path);
   assert.deepEqual(installers.requiredEnv, ["OPENAI_API_KEY", "OCC_TEST_OPENAI_MODEL"]);
@@ -104,7 +104,7 @@ test("full coverage receipts require real case evidence and retain approved same
     assert.equal(result.error, undefined);
     return result;
   };
-  const clean = (target: string, directory = "results") =>
+  const clean = (target: string) =>
     spawnSync(
       process.execPath,
       [
@@ -112,25 +112,25 @@ test("full coverage receipts require real case evidence and retain approved same
         "--state",
         join(fixtureRoot, "state", `${target}.json`),
         "--results",
-        join(fixtureRoot, directory, `${target}.json`),
+        join(fixtureRoot, "results", `${target}.json`),
       ],
       { cwd: repositoryRoot, encoding: "utf8", timeout: 10_000 },
     );
-  const produce = (target: string, directory = "results", env: NodeJS.ProcessEnv = {}) => {
-    const result = invoke(
-      "run",
-      target,
-      ["--state", `state/${target}.json`, "--results", `${directory}/${target}.json`],
-      env,
-    );
-    const cleanup = clean(target, directory);
+  const produce = (target: string) => {
+    const result = invoke("run", target, [
+      "--state",
+      `state/${target}.json`,
+      "--results",
+      `results/${target}.json`,
+    ]);
+    const cleanup = clean(target);
     assert.equal(cleanup.status, 0, cleanup.stderr);
     return result;
   };
   await json(join(fixtureRoot, "manifest.json"), {
     version: 1,
     lanes: {
-      [lane]: { files: reusedFiles.map(({ raw }) => raw) },
+      [lane]: { files: loggingFiles.map(({ raw }) => raw) },
       [skipperLane]: { files: skipperFiles.map(({ raw }) => raw) },
       openshell: {
         files: [policyPath, ...installerPaths].map((path) => ({
@@ -141,7 +141,7 @@ test("full coverage receipts require real case evidence and retain approved same
     },
     groups: { full: [lane, "openshell", skipperLane] },
   });
-  for (const { path, expectedTests = [] } of reusedFiles) {
+  for (const { path, expectedTests } of loggingFiles) {
     await generate(path, expectedTests, "assert.equal(1, 1);");
   }
   for (const path of installerPaths) {
@@ -186,17 +186,10 @@ test("full coverage receipts require real case evidence and retain approved same
   });
   const installer = produce("openshell-installers");
   assert.equal(installer.status, 0, installer.stderr);
-  const ordinary = produce(lane, "download", {
-    GITHUB_WORKFLOW: "CI",
-    OCC_CI_SUITE_VIEW: "default",
-  });
-  assert.equal(ordinary.status, 0, ordinary.stderr);
-  const producer = await admitProducer(get, run, sha, 456, rows);
-  assert.ok(producer);
-  assert.deepEqual(await validateResults({ directory: fixtureRoot, producer, sha, get }), [lane]);
-  const reusedReceipt = await readFile(join(fixtureRoot, "accepted", `${lane}.json`), "utf8");
-  const reusedPath = join(fixtureRoot, "results", `${lane}.json`);
-  await writeFile(reusedPath, reusedReceipt);
+  const logging = produce(lane);
+  assert.equal(logging.status, 0, logging.stderr);
+  const loggingPath = join(fixtureRoot, "results", `${lane}.json`);
+  const loggingReceipt = await readFile(loggingPath, "utf8");
   const policyReceipt = join(fixtureRoot, "results/openshell-policy.json");
   const needsPath = join(fixtureRoot, "needs.json");
   const execution = await readWorkflow("full-integration-execution");
@@ -255,7 +248,7 @@ test("full coverage receipts require real case evidence and retain approved same
   };
   const needs = {
     preflight: { result: "success" },
-    [lane]: { result: "success" },
+    "pr-safe-same-sha": { result: "success", lanes: [lane] },
     [skipperLane]: { result: "success" },
     openshell: { result: "success", lanes: ["openshell-policy", "openshell-installers"] },
   };
@@ -397,13 +390,13 @@ test("full coverage receipts require real case evidence and retain approved same
     present(present(projectSkipperRunnerReceipt(noDuration).files[0]).tests[0]).durationMs,
     undefined,
   );
-  const legacy = jsonRecord(reusedReceipt);
+  const legacy = jsonRecord(loggingReceipt);
   for (const file of array(legacy.files)) {
     delete record(file).exercised;
   }
-  await json(reusedPath, legacy);
+  await json(loggingPath, legacy);
   await verify(0, false);
-  await writeFile(reusedPath, reusedReceipt);
+  await writeFile(loggingPath, loggingReceipt);
 
   needs.openshell.result = "failure";
   await json(needsPath, needs);

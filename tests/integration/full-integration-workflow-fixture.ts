@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { runInNewContext } from "node:vm";
 
+import { fullIntegrationOpenShellLanes } from "../../scripts/ci/openshell-full-integration.ts";
 import { array, present, record, text } from "./full-integration-json-fixture.ts";
 
 const kubernetes: unknown = createRequire(
@@ -71,6 +72,11 @@ export async function readLaneAction(name = "run-ci-lane") {
   assert.ok(steps.every(isRecord));
   return steps;
 }
+
+const suites = record(createRequire(import.meta.url)("../../scripts/ci/test-suites.json"));
+export const openShellOutputs = {
+  openshell_lanes: JSON.stringify(fullIntegrationOpenShellLanes(record(suites.lanes))),
+};
 
 export function jobStateProgram(workflow: string) {
   const step = present(workflow.split("- name: Write selected job state")[1]);

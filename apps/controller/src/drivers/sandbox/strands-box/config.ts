@@ -504,9 +504,8 @@ export function compileStockRoutes(
 } {
   const repository = policy.bindings.find(({ consumer }) => consumer.kind === "repository");
   // Credentialed GitHub API families get the escape guard so no path leaves its family.
-  const guardedRequests = policy.injectionPolicies
-    .find(({ bindingRef }) => bindingRef === repository?.bindingRef)
-    ?.allowedRequests.map(injectionRequestMatch)
+  const guardedRequests = repository?.injectionPolicy.allowedRequests
+    .map(injectionRequestMatch)
     .filter(
       (request) => isGitHubApiReadRequest(request) || isGitHubRepositoryWriteRequest(request),
     );
@@ -538,8 +537,8 @@ export function compileStockRoutes(
     }
   }
   const credentialedEndpoints = new Set(
-    policy.injectionPolicies.flatMap((entry) =>
-      entry.allowedRequests.flatMap((match) => {
+    policy.bindings.flatMap(({ injectionPolicy }) =>
+      injectionPolicy.allowedRequests.flatMap((match) => {
         const port = match.ports[0]?.from;
         return port === undefined ? [] : [`${match.host}:${port}`];
       }),
@@ -638,9 +637,6 @@ export function compileStockRoutes(
     );
   }
 
-  const injections = new Map(
-    policy.injectionPolicies.map((entry) => [entry.bindingRef, entry.allowedRequests]),
-  );
   const egressBlocks: string[] = [];
   const descriptors: StockStagedSourceDescriptor[] = [];
   const expectedPhantomEnvs: string[] = [];
@@ -651,10 +647,10 @@ export function compileStockRoutes(
   let directApiIndex = 0;
 
   for (const binding of policy.bindings) {
-    if (!bindingUsesHeader(policy, binding.bindingRef, "authorization")) {
+    if (!bindingUsesHeader(binding, "authorization")) {
       throw new Error("Stock Strands Box requires Authorization for each credential request.");
     }
-    const allowed = injections.get(binding.bindingRef) ?? [];
+    const allowed = binding.injectionPolicy.allowedRequests;
     if (binding.consumer.kind === "model") {
       const destinations = httpDestinations(allowed);
       egressBlocks.push(renderEnvEgress("model", destinations, binding.projection.environment));

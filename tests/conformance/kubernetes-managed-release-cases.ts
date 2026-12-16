@@ -21,7 +21,6 @@ import {
   type CredentialProxyDriver,
   type CredentialSource,
   type DeploymentCredentialBinding,
-  type DeploymentPolicy,
   type DeploymentRequestMatch,
   type HarnessWorkloadRequirements,
   type PluginSkillFiles,
@@ -63,7 +62,7 @@ const bundledInstalls = [
 type ManagedInstall = (typeof bundledInstalls)[number];
 type StagedRevisionFields = Pick<
   AgentRevision,
-  "executionAdmission" | "credentialDeployment" | "credentialSources" | "sandboxPolicy"
+  "credentialDeployment" | "credentialSources" | "sandboxPolicy"
 > & { harnessAuth: Extract<AgentRevision["harnessAuth"], { method: "credential_source" }> };
 type CreateFixture = (options: {
   revision: Pick<AgentRevision, "sandboxDriverId" | "configuration" | "plugins"> & {
@@ -180,6 +179,7 @@ export function stagedManagedRelease(
       return { state: "ready" };
     },
     async removeDeployment() {},
+    async retireSource() {},
   };
   const registration = new InstalledDriver(
     { id: sandbox.id, implementation: sandbox.implementation, configuration: {} },
@@ -190,26 +190,26 @@ export function stagedManagedRelease(
   const harnessAuth = {
     method: "credential_source",
     sourceId: modelSourceId,
-    sourceType: "static",
-    tokenServiceInstanceId: "00000000-0000-4000-8000-000000000014",
   } as const;
   const sourceRef = (id: string) => ({ kind: "credential_source", id, namespaceId }) as const;
-  const model: DeploymentCredentialBinding = {
-    bindingRef: "model",
-    sourceRef: sourceRef(modelSourceId),
-    consumer: { kind: "model", providerId: harnessId === "codex" ? "codex" : "openai" },
-    projection: { environment: "OPENAI_API_KEY" },
-  };
   const modelRoute: DeploymentRequestMatch = {
     binary: harnessId === "codex" ? OPEN_SHELL_CODEX_BINARIES[0]! : "/usr/local/bin/node",
     host: "api.openai.com",
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
   };
+  const model: DeploymentCredentialBinding = {
+    bindingRef: "model",
+    sourceRef: sourceRef(modelSourceId),
+    consumer: { kind: "model", providerId: harnessId === "codex" ? "codex" : "openai" },
+    projection: { environment: "OPENAI_API_KEY" },
+    injectionPolicy: {
+      allowedRequests: [{ ...modelRoute, presentation: { header: "authorization" } }],
+    },
+  };
   const custody = {
     namespaceId,
-    ownerCapability: "token_service" as const,
-    tokenServiceInstanceId: harnessAuth.tokenServiceInstanceId,
+    tokenServiceInstanceId: "00000000-0000-4000-8000-000000000014",
     state: "ready" as const,
     createdAt: tenant.createdAt,
   };
@@ -218,18 +218,12 @@ export function stagedManagedRelease(
       ...custody,
       id: modelSourceId,
       name: "OpenAI API key",
-      type: harnessAuth.sourceType,
+      type: "static",
       config: { provider_preset: "openai" },
     },
   ];
   const bindings: DeploymentCredentialBinding[] = [model];
   const network: DeploymentRequestMatch[] = [modelRoute];
-  const injectionPolicies: DeploymentPolicy["injectionPolicies"][number][] = [
-    {
-      bindingRef: model.bindingRef,
-      allowedRequests: [{ ...modelRoute, presentation: { header: "authorization" } }],
-    },
-  ];
   if (plugin) {
     // One Source snapshot can back several independent server projections.
     for (const [requirement, { default: account }] of Object.entries(
@@ -237,12 +231,6 @@ export function stagedManagedRelease(
     )) {
       assert.ok(account);
       const bindingRef = JSON.stringify(["plugin", plugin.id, requirement, "default"]);
-      bindings.push({
-        bindingRef,
-        sourceRef: account.sourceRef,
-        consumer: { kind: "plugin", pluginId: plugin.id, requirement, connection: "default" },
-        projection: account.projection,
-      });
       const allowedRequests = account.requests.map(({ networkRequirementId, presentation }) => {
         const rule = plugin.deployment.networkRequirements.find(
           ({ id }) => id === networkRequirementId,
@@ -255,7 +243,13 @@ export function stagedManagedRelease(
         network.push(request);
         return { ...request, presentation };
       });
-      injectionPolicies.push({ bindingRef, allowedRequests });
+      bindings.push({
+        bindingRef,
+        sourceRef: account.sourceRef,
+        consumer: { kind: "plugin", pluginId: plugin.id, requirement, connection: "default" },
+        projection: account.projection,
+        injectionPolicy: { allowedRequests },
+      });
     }
     sources.push({
       ...custody,
@@ -276,7 +270,6 @@ export function stagedManagedRelease(
   return {
     credentialDeliveryRegistration: registration,
     revision: {
-      executionAdmission: { version: 8, mode: "standalone" },
       harnessAuth,
       credentialSources: sources.map(({ id, type, tokenServiceInstanceId }) => ({
         sourceId: id,
@@ -303,12 +296,10 @@ export function stagedManagedRelease(
         proxyDriverId: proxy.id,
         networkAccessPolicy: { allowed: network },
         bindings,
-        injectionPolicies,
       },
     },
     context: {
       harnessAuth,
-      credentialSources: sources,
       async configureCredentialDeployment() {
         return {
           credentialProjections: bindings.map(({ bindingRef, projection }) => ({

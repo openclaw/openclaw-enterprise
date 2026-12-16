@@ -517,8 +517,7 @@ export async function installTokenServiceDriver(
       }));
       if (
         namespace?.status !== "ready" ||
-        source?.ownerCapability !== "token_service" ||
-        source.state !== "ready" ||
+        source?.state !== "ready" ||
         source.tokenServiceInstanceId !== instanceId ||
         controller.selectedDriver("token_service") !== owner
       ) {

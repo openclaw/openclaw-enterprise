@@ -91,6 +91,10 @@ type SourceVersionResolver = (
   signal: AbortSignal,
 ) => Promise<string>;
 
+// OpenShell encodes ConfigurationAdmissionState as an integer in Sandbox status.
+const ADMISSION_PENDING = 1;
+const ADMISSION_ACCEPTED = 2;
+
 /** Attach the Provider for a credential binding to the paired OpenShell Sandbox. */
 export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
   readonly capability = "credential_proxy" as const;
@@ -457,7 +461,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       }
       sandbox = await readTarget();
       const admission = sandbox.configurationAdmission;
-      if (admission?.state !== 2) {
+      if (admission?.state !== ADMISSION_ACCEPTED) {
         throw new OpenShellCredentialDeliveryRefusedError();
       }
       const desired = assertProviderStatusReady(status, {
@@ -573,22 +577,13 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
 
   async deployProxy(
     context: CredentialDeploymentContext,
-    input: Parameters<CredentialProxyDriver["deployProxy"]>[1],
   ): Promise<{ readonly proxyRouting?: CredentialProxyRouting }> {
     assertOpenShellDeploymentContext(context, this.sandbox.id);
-    assertOpenShellDeploymentRef(context, input.deployment);
     const admitted = context.revision.credentialDeployment;
-    if (!admitted) {
+    if (admitted?.proxyDriverId !== this.id) {
       throw new OpenShellCredentialDeliveryRefusedError();
     }
-    this.routes(
-      {
-        ...admitted,
-        networkAccessPolicy: input.networkAccessPolicy,
-        injectionPolicies: input.injectionPolicies,
-      },
-      context.revision,
-    );
+    this.routes(admitted, context.revision);
     return {};
   }
 
@@ -599,7 +594,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     assertOpenShellDeploymentContext(context, this.sandbox.id);
     assertOpenShellDeploymentConfiguration(context, input);
     const admitted = context.revision.credentialDeployment;
-    if (!admitted) {
+    if (admitted?.proxyDriverId !== this.id) {
       throw new DependencyUnavailableError("The native credential bindings are unavailable.");
     }
     const sourceVersion = this.sourceVersionResolver;
@@ -607,22 +602,16 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       throw new OpenShellCredentialDeliveryRefusedError();
     }
     const routes = this.routes(admitted, context.revision);
-    if (!isDeepStrictEqual(input.injectionPolicies, admitted.injectionPolicies)) {
-      throw new OpenShellCredentialDeliveryRefusedError();
-    }
     const remaining = new Map(admitted.bindings.map((binding) => [binding.bindingRef, binding]));
-    for (const supplied of input.bindings) {
-      const { binding } = supplied;
-      if (
-        !isDeepStrictEqual(binding, remaining.get(binding.bindingRef)) ||
-        supplied.sharedProviderRef !== undefined ||
-        typeof supplied.resolveCredential !== "function"
-      ) {
+    const selected = input.bindings.map(({ bindingRef, resolveCredential }) => {
+      const binding = remaining.get(bindingRef);
+      if (!binding || typeof resolveCredential !== "function") {
         throw new OpenShellCredentialDeliveryRefusedError();
       }
-      remaining.delete(binding.bindingRef);
+      remaining.delete(bindingRef);
       assertOpenShellPushedBindingScope(context, binding);
-    }
+      return { binding, resolveCredential };
+    });
     const initialTarget = await this.readSandboxTarget(context, input);
     const attached = initialTarget.sandbox.spec?.providers;
     if (
@@ -638,8 +627,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     if (typeof initialTarget.client.attachSandboxProviderWithReceipt !== "function") {
       throw new DependencyUnavailableError("Native credential attachment is unavailable.");
     }
-    const selected = new Set(input.bindings.map(({ binding }) => binding.bindingRef));
-    const selectedRoutes = routes.filter(({ binding }) => selected.has(binding.bindingRef));
+    const selectedRoutes = routes.filter(({ binding }) => !remaining.has(binding.bindingRef));
     const repositoryPolicy = selectedRoutes.some(
       ({ binding }) => binding.consumer.kind === "repository",
     )
@@ -647,8 +635,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       : undefined;
     const prepared: DeploymentCredentialBinding[] = [];
     try {
-      for (const supplied of input.bindings) {
-        const { binding } = supplied;
+      for (const { binding, resolveCredential } of selected) {
         const deliveryProvider = this.nativeSourceOwner
           ? await this.readDeploymentProvider(context, initialTarget, binding)
           : await prepareOccTokenServiceProviderCopy({
@@ -677,7 +664,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
                 if (repositoryPolicy) {
                   await this.repositoryPolicyBeforeDelivery(context, input, target, selectedRoutes);
                 }
-                return supplied.resolveCredential();
+                return resolveCredential();
               },
               signal: context.signal,
             });
@@ -772,7 +759,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
         }
       }
       return {
-        credentialProjections: input.bindings.map(({ binding }) => ({
+        credentialProjections: selected.map(({ binding }) => ({
           bindingRef: binding.bindingRef,
           environment: binding.projection.environment,
           placeholder: { kind: "runtime" as const },
@@ -861,31 +848,24 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       ) {
         return { state: "pending" };
       }
-      const admission = target.sandbox.configurationAdmission;
-      if (!admission) {
+      if (
+        !hasAdmittedFailClosedSandboxConfig(config, target.workspace) ||
+        !positivePolicyVersion(config.version) ||
+        !positivePolicyVersion(revision.version) ||
+        !/^[0-9a-f]{64}$/.test(String(config.policy_hash)) ||
+        !/^[0-9a-f]{64}$/.test(String(revision.policy_hash)) ||
+        !positiveRevision(config.config_revision) ||
+        !positiveRevision(config.provider_env_revision) ||
+        !config.provider_attachment_epoch ||
+        config.provider_attachment_epoch !== target.sandbox.spec?.provider_attachment_epoch
+      ) {
+        throw new OpenShellCredentialDeliveryRefusedError();
+      }
+      // The parallel Gateway reads can straddle publication of a new policy.
+      if (config.version !== revision.version) {
         return { state: "pending" };
       }
-      if (
-        admission.state !== 2 ||
-        admission.error ||
-        !admission.instance_id ||
-        !hasAdmittedFailClosedSandboxConfig(config, target.workspace) ||
-        config.configuration_instance_id !== admission.instance_id ||
-        !Number.isSafeInteger(config.version) ||
-        Number(config.version) < 1 ||
-        config.version !== revision.version ||
-        admission.policy_version !== config.version ||
-        !/^[0-9a-f]{64}$/.test(String(config.policy_hash)) ||
-        admission.policy_hash !== config.policy_hash ||
-        !positiveRevision(config.config_revision) ||
-        admission.config_revision !== config.config_revision ||
-        !positiveRevision(config.provider_env_revision) ||
-        !positiveRevision(admission.provider_env_revision) ||
-        !config.provider_attachment_epoch ||
-        config.provider_attachment_epoch !== target.sandbox.spec?.provider_attachment_epoch ||
-        !/^[0-9a-f]{64}$/.test(String(revision.policy_hash)) ||
-        !openShellPushedPolicyMatches(revision.policy, config.policy, routes)
-      ) {
+      if (!openShellPushedPolicyMatches(revision.policy, config.policy, routes)) {
         throw new OpenShellCredentialDeliveryRefusedError();
       }
       const effectiveNetworks = asRecord(asRecord(config.policy)?.network_policies);
@@ -925,7 +905,33 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       ) {
         throw new OpenShellCredentialDeliveryRefusedError();
       }
-      if (admission.provider_env_revision !== config.provider_env_revision) {
+
+      // The supervisor reports admission separately from policy loading.
+      const admission = target.sandbox.configurationAdmission;
+      if (!admission || (admission.state === ADMISSION_PENDING && !admission.error)) {
+        return { state: "pending" };
+      }
+      if (
+        admission.state !== ADMISSION_ACCEPTED ||
+        admission.error ||
+        !admission.instance_id ||
+        config.configuration_instance_id !== admission.instance_id ||
+        !positivePolicyVersion(admission.policy_version) ||
+        admission.policy_version > config.version ||
+        !positiveRevision(admission.config_revision) ||
+        !positiveRevision(admission.provider_env_revision) ||
+        !/^[0-9a-f]{64}$/.test(String(admission.policy_hash)) ||
+        (admission.config_revision === config.config_revision &&
+          admission.policy_hash !== config.policy_hash)
+      ) {
+        throw new OpenShellCredentialDeliveryRefusedError();
+      }
+      // Only policy versions are ordered. Both revisions are opaque fingerprints.
+      if (
+        admission.policy_version !== config.version ||
+        admission.config_revision !== config.config_revision ||
+        admission.provider_env_revision !== config.provider_env_revision
+      ) {
         return { state: "pending" };
       }
       for (const { binding, provider } of providers) {
@@ -1609,6 +1615,10 @@ function assertProviderStatusReady(
     throw new OpenShellCredentialDeliveryRefusedError();
   }
   return desired;
+}
+
+function positivePolicyVersion(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
 
 function positiveRevision(value: unknown): value is string {

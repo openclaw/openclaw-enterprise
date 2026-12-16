@@ -1,15 +1,14 @@
 ---
 created: "2026-09-18"
-updated: "2026-12-15"
-last_updated_session: "authoring-run/a77e66ac-208d-4d99-aab3-6cda4b41b8f3"
+updated: "2026-12-16"
+last_updated_session: "authoring-run/90742a0c-83ff-45c0-bf50-0488906ae75c"
 ---
 
 # Agent repository credential flow
 
 ## Overview
 
-OCC pins grants at deployment. OpenShell and Box enforce Source-backed access.
-[Prepared Git](#prepared-repository-sessions) uses a broker.
+OCC pins grants for OpenShell, Box and the [Prepared Git broker](#prepared-repository-sessions).
 Credential Design 1.0 excludes branch protection.
 [Setup](../guides/repository-credentials.md) · [Qualification](../testing/repository-credentials.md)
 
@@ -238,14 +237,14 @@ within Work and revision bounds. Cleanup retries at its configured interval; oth
 obligations retain their code and retry at `age / 40`, capped by that interval and ten minutes.
 
 `createControlAdmission` reserves before release.
-`apps/controller/src/backends/repository-credentials/receipt-store.ts:RepositoryReceiptStore`
-retains fences and original-broker disposal evidence after pruning; transport failure proves no absence.
+[`RepositoryReceiptStore`](../../apps/controller/src/backends/repository-credentials/receipt-store.ts)
+retains fences and disposal evidence after pruning. Transport failures prove no absence.
 Unmarked v1 requests only recover or close original IDs.
 `RepositoryCredentialLifecycle.verifyRelease` and
-`apps/controller/src/drivers/repo/github/access/prepared-repository-git.ts:sessionQuery`
-require protocol 3 for prepared native Git. The broker checks for an open
-`git-write` session on the active `unprotected` v2 revision. It cannot issue
-from a historical protected session. Source-backed Git uses TokenService.
+[`sessionQuery`](../../apps/controller/src/drivers/repo/github/access/prepared-repository-git.ts)
+require protocol 3 and an open `git-write` session on the active revision.
+Prepared Git excludes staged delivery, repository network policies and historical
+protected sessions. TokenService handles Source-backed Git.
 
 ### 4. Deliver and retain one complete runtime generation
 
@@ -322,9 +321,8 @@ for Source-backed requests.
 ### 6. Maintain, recover and retire ownership
 
 For Strands Box, [Credential Proxy](../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts)
-checks authority and reads the revision's refresh Secret before resolving the
-Source token. On a write conflict it repeats all three steps. An authorized
-write can finish after withdrawal starts.
+rechecks authority, reads the revision’s refresh Secret and resolves the token on
+each write attempt. Authorized writes can finish during withdrawal.
 
 When Box asks [`credsd`](../../deploy/runtime/strands-box/stock-credsd.mjs)
 for a token, the process rereads the projection. Git and draft lookups share
@@ -407,6 +405,7 @@ and Pod generation without printing credentials.
 
 ## Changelog
 
+- 2026-12-16 00:21: Check the deployed credentials and repository policy for prepared Git. (authoring-run/90742a0c-83ff-45c0-bf50-0488906ae75c - 3115e35ba8476b7b49a147e0fe13b4b6a1fe61d9)
 - 2026-12-15 00:23: Use one Console Git access choice for selected repositories. (authoring-run/a77e66ac-208d-4d99-aab3-6cda4b41b8f3 - 0b9b1f0b6e94bb97ee81663ea174a555a0870bed)
 
 - 2026-12-14 12:22: Restrict prepared Git to native sessions. (authoring-run/87a4d8e9-0945-4eaa-889e-9e3df9523f2d - 50a8b078fc)

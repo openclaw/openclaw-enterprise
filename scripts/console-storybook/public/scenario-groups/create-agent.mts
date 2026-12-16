@@ -380,7 +380,100 @@ function ordinarySaveRefused(permission: "CredentialSource operate" | "Configura
 
 const mixedPicker = namespacePluginPicker("create", "mixed");
 
+const researchProvider = "mpr_00000000-0000-4000-8000-000000000024";
+const teamProvider = "mpr_00000000-0000-4000-8000-000000000025";
+const researchCredential = {
+  ...previewTemplateSource,
+  name: "Research inference key",
+  connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000024",
+};
+const providerForm = {
+  group: "Pages/Create Agent",
+  path: create,
+  dedicatedModelDelivery: "proxy",
+  nativeWorkerSupport: "custom-image",
+  openclawExecutionModes: ["dedicated"],
+  oauthCatalog: "model-providers",
+  initialCredentialSources: [researchCredential, ...previewModelSources],
+  actions: [...form, { selector: "#agent-name", value: "Research assistant" }],
+  gap: "Simulated provider and credential metadata. The preview cannot verify key access or deployment.",
+} as const;
+
 export const createAgentFormScenarios = {
+  createSavedProvider: {
+    ...providerForm,
+    name: "Saved provider with a Namespace key",
+    description:
+      "Choose between two saved providers on HTTPS port 8443. Each uses a different API format and Connection Template.",
+    actions: [
+      ...providerForm.actions,
+      { selector: "#model-provider", value: researchProvider },
+      { selector: "#agent-model-credential", value: researchCredential.id },
+    ],
+    steps: [
+      "For Research inference, switch from Codex to OpenClaw. Check another model, set it as the default and inspect both IDs in Configuration. Return to Basics.",
+      "Select Team gateway. Check that only OpenClaw is available, the previous credential is cleared and only compatible models are offered.",
+    ],
+  },
+  createMultipleModels: {
+    ...providerForm,
+    name: "Two models with a new default",
+    description: "The Agent can select either model. New sessions start with qwen3-coder.",
+    actions: [
+      ...providerForm.actions,
+      { selector: "#model-provider", value: researchProvider },
+      { selector: "#agent-model-credential", value: researchCredential.id },
+      { selector: 'input[aria-label="Use qwen3-coder"]', click: true },
+      { selector: 'input[aria-label="Default qwen3-coder"]', click: true },
+    ],
+    steps: ["Check qwen3-32b. Switch the default with the arrow keys and uncheck another model."],
+  },
+  createBuiltInModels: {
+    ...providerForm,
+    name: "Choose multiple built-in models",
+    description: "Switch from a single model to the checklist without losing the selected model.",
+    actions: [
+      ...providerForm.actions,
+      { selector: "#agent-model", value: "gpt-6-sol" },
+      click("Choose multiple models"),
+    ],
+    steps: ["Check another model. Select Use only the default model to return to one choice."],
+  },
+  createSavedProviderMissingKey: {
+    ...providerForm,
+    name: "Saved provider without a matching key",
+    description:
+      "Team gateway uses Chat Completions. The Namespace has no credential for its template.",
+    actions: [...providerForm.actions, { selector: "#model-provider", value: teamProvider }],
+    steps: [
+      "Choose Add new credential… under Model credential. Check that the provider’s template is fixed.",
+      "Cancel. Confirm that the Research key cannot be selected for Team gateway.",
+    ],
+  },
+  createSavedProvidersLoading: {
+    ...providerForm,
+    name: "Saved providers loading",
+    description: "The built-in providers remain available while the catalog loads.",
+    rules: [{ suffix: "/model-providers", hold: true }],
+  },
+  createSavedProvidersUnavailable: {
+    ...providerForm,
+    name: "Saved providers unavailable",
+    description: "A failed catalog read leaves the built-in options usable.",
+    rules: [{ suffix: "/model-providers", status: 503, code: "DEPENDENCY_UNAVAILABLE" }],
+  },
+  createSavedProviderEnrollmentDenied: {
+    ...providerForm,
+    name: "Saved provider credential enrollment denied",
+    description:
+      "The credential owner refuses to save a new key. Close the dialog to choose a saved credential.",
+    actions: [
+      ...providerForm.actions,
+      { selector: "#model-provider", value: researchProvider },
+      ...createModelCredential("simulated-inference-key"),
+    ],
+    rules: [{ suffix: "/credential-sources", method: "POST", status: 403, code: "FORBIDDEN" }],
+  },
   createNetworkProxy: {
     group: "Pages/Create Agent",
     name: "Gateway channel proxy",
@@ -534,10 +627,10 @@ export const createAgentFormScenarios = {
     actions: [...provisionableForm, { selector: "#native-admin", click: true }],
     rules: [{ path: "/installation", status: 403, code: "FORBIDDEN" }],
     description:
-      "A Namespace creator without Installation access enables browser chat through ordinary Agent creation. This is simulated UI proof.",
+      "A Namespace creator without Installation access enables browser chat during guided provisioning. This is simulated UI proof.",
     steps: [
       "Confirm Enable browser chat is available after the Namespace capability response.",
-      "Create the Agent. The request log shows ordinary POST agents with nativeAdmin true and expectedConfigurationGeneration 1, not guided provisioning.",
+      "Create the Agent. The request log shows POST agents/provision with nativeAdmin true.",
     ],
   },
   createNativeAdminSelected: {
@@ -2774,7 +2867,23 @@ export const createAgentProvisioningScenarios = {
     ],
     gap: "The member creation browser test uses a member account and the real Installation permission check.",
   },
+  createMemberProvisioning: {
+    group: "Pages/Create Agent",
+    name: "Member provisions a Dedicated Agent",
+    path: create,
+    observabilityDenied: true,
+    provisionedDeploymentStatus: "running",
+    actions: provisionableForm,
+    rules: [{ path: "/installation", status: 403, code: "FORBIDDEN" }],
+    description:
+      "The Namespace reports guided provisioning to a member who cannot read the Installation.",
+    steps: [
+      "Select Create Agent. The Console submits POST agents/provision and opens the new Agent.",
+    ],
+    gap: "The preview simulates the worker. PostgreSQL integration covers admission and handoff.",
+  },
   createMemberGrantRefused: {
+    unsupportedProvisioning: true,
     group: "Pages/Create Agent",
     name: "Member Agent created, opens its draft",
     path: create,

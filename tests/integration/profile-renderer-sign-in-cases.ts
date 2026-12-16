@@ -11,6 +11,7 @@ import {
   helmSkip,
   loadYaml,
   helmTemplate,
+  renderedApiEnvironment,
   render,
   renderCli,
   renderError,
@@ -190,6 +191,35 @@ export function registerSignInCases(): void {
           assert.equal(disabled.requireVerifiedEmail, requireVerifiedEmail ?? true);
         }
       }
+      // The renderer runs the API parser on the policy, so a group mapping rule reaches values.yaml
+      // in canonical order.
+      const mapped = externalSignInInput({
+        google: undefined,
+        oidc: {
+          issuer: "https://sso.example.com/realms/acme",
+          authorizationUrl: "https://sso.example.com/realms/acme/protocol/openid-connect/auth",
+          tokenUrl: "https://sso.example.com/realms/acme/protocol/openid-connect/token",
+          jwksUrl: "https://sso.example.com/realms/acme/protocol/openid-connect/certs",
+          enrollment: {
+            admission: { groupsClaim: "groups", anyOf: ["members"] },
+            groupMappings: [
+              { claimValue: "team-ui", groupIds: ["group_config_web", "group_config_ui"] },
+              { claimValue: "team-backend", groupIds: ["group_config_backend"] },
+            ],
+          },
+        },
+      });
+      const mappedRender = await render("openclaw", mapped);
+      assert.equal(mappedRender.summary.ok, true, mappedRender.preflight.errors.join("\n"));
+      const enrollment = objectAt(loadYaml(mappedRender.values), "auth", "oidc", "enrollment");
+      assert.deepEqual(enrollment.groupMappings, [
+        { claimValue: "team-backend", groupIds: ["group_config_backend"] },
+        { claimValue: "team-ui", groupIds: ["group_config_ui", "group_config_web"] },
+      ]);
+      assert.deepEqual(
+        JSON.parse(renderedApiEnvironment(helmTemplate(mappedRender), "OCC_AUTH_OIDC_ENROLLMENT")),
+        enrollment,
+      );
       // The API trims each OIDC URL with JavaScript's trim before its checks, and so do the chart
       // and the renderer, which keep the value as written.
       const padded = await render(

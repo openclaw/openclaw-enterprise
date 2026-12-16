@@ -90,30 +90,13 @@ jobs:
           import assert from 'node:assert/strict';
           import { execFileSync } from 'node:child_process';
           import { appendFileSync, readFileSync } from 'node:fs';
-          import { basename } from 'node:path';
           import { advisoryJobTitle, planEvent } from './scripts/ci/qa-advisory.mjs';
-          import { advisoryRuntimeConsumers } from './scripts/ci/qa-runtime-image.mjs';
+          import { advisoryMatrices } from './scripts/ci/qa-matrix-jobs.mjs';
 
           const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
           const { focused, paths, testFile, invocations } = planEvent(event, process.env);
-          const consumers = new Set(advisoryRuntimeConsumers(invocations));
-          const shards = (lane, shared = false) => invocations.filter((job) =>
-            job.lane === lane && consumers.has(job) === shared)
-            .map((job) => ({
-              file: job.file, shard: basename(job.file).replace(/\.test\.(mjs|ts)$/, ''),
-              title: advisoryJobTitle(job),
-            }));
-          const groups = {
-            openshell: shards('openshell'),
-            'openshell-shared': shards('openshell', true),
-            installation: shards('dev-up-k3d'),
-            qa: invocations.filter((job) => job.matrix && !job.podman)
-              .map((job) => ({ ...job.matrix, title: advisoryJobTitle(job) })),
-          };
-          const podmanJobs = invocations.filter((job) => job.podman)
-            .map((job) => ({ lane: job.lane, title: advisoryJobTitle(job) }));
+          const { groups, podmanJobs, routing, shared } = advisoryMatrices(invocations);
           const podman = podmanJobs.map(({ lane }) => lane);
-          const routing = invocations.find(({ lane }) => lane === 'gateway-routing');
           const oidc = Boolean(routing);
           const oidcFile = routing?.file ?? '';
           const source = { sha: process.env.GITHUB_SHA, run: process.env.GITHUB_RUN_ID, attempt: process.env.GITHUB_RUN_ATTEMPT };
@@ -136,7 +119,7 @@ jobs:
           // that build their own runtime can start while the producer runs.
           const sharedSlots = Math.min(groups['openshell-shared'].length, groups.openshell.length ? 9 : 10);
           appendFileSync(process.env.GITHUB_OUTPUT, [
-            `shared=${consumers.size > 0}`, `openshell-slots=${Math.max(1, 10 - sharedSlots)}`,
+            `shared=${shared}`, `openshell-slots=${Math.max(1, 10 - sharedSlots)}`,
             `openshell-shared-slots=${Math.max(1, sharedSlots)}`, '',
           ].join('\n'));
           for (const [name, include] of Object.entries({ ...groups, podman: podmanJobs })) {
@@ -180,6 +163,7 @@ jobs:
         run: bash scripts/ci/docker-hub-mirror.sh setup
       - uses: ./.github/actions/run-ci-lane
         with:
+          qa-request: advisory
           lane: dev-up-k3d
           advisory-paths: ${{ needs.eligibility.outputs.paths }}
           advisory-index: ${{ strategy.job-index }}
@@ -246,6 +230,7 @@ jobs:
           JS
       - uses: ./.github/actions/run-ci-lane
         with:
+          qa-request: advisory
           lane: qa-matrix
           advisory-paths: ${{ needs.eligibility.outputs.paths }}
           advisory-index: ${{ strategy.job-index }}
@@ -331,6 +316,7 @@ jobs:
           JS
       - uses: ./.github/actions/run-ci-lane
         with:
+          qa-request: advisory
           lane: ${{ matrix.lane }}
           advisory-paths: ${{ needs.eligibility.outputs.paths }}
           advisory-index: ${{ strategy.job-index }}
@@ -379,6 +365,7 @@ jobs:
         env:
           OPENCLAW_CI_NATIVE_BROWSER_EVIDENCE_DIR: ${{ runner.temp }}/native-browser-evidence
         with:
+          qa-request: advisory
           lane: gateway-routing
           require-runtime-artifact: ${{ needs.eligibility.outputs.shared }}
           runtime-artifact-id: ${{ needs.runtime-artifact.outputs.artifact-id }}
@@ -435,6 +422,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/run-ci-lane
         with:
+          qa-request: advisory
           lane: openshell
           advisory-paths: ${{ needs.eligibility.outputs.paths }}
           advisory-index: ${{ strategy.job-index }}
@@ -470,6 +458,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/run-ci-lane
         with:
+          qa-request: advisory
           lane: openshell
           require-runtime-artifact: ${{ needs.eligibility.outputs.shared }}
           runtime-artifact-id: ${{ needs.runtime-artifact.outputs.artifact-id }}

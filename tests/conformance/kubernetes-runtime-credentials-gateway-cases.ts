@@ -1,4 +1,5 @@
 import {
+  startupSource,
   embeddedAuth,
   authContext as modelContext,
 } from "../helpers/kubernetes-routed-scenarios.mjs";
@@ -31,7 +32,6 @@ export function registerGatewayPasswordProjection(): void {
       development: true,
       revision: 1,
       backendId: null,
-      executionAdmission: { version: 2, mode: "unprotected" },
       configurationId: "cfg_runtime_password_projection",
       configurationKind: "agent",
       configurationGeneration: 1,
@@ -49,6 +49,7 @@ export function registerGatewayPasswordProjection(): void {
         configuration: {},
       },
       harnessAuth: embeddedAuth,
+      credentialSources: [startupSource],
       compute: { id: driver.id, implementation: driver.implementation },
       servicePrincipalId: "service-principal-password-projection",
       createdAt: namespace.createdAt,

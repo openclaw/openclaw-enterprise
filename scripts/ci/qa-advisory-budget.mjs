@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { advisoryJobTitle, planAdvisory } from "./qa-advisory.mjs";
-import { advisoryRuntimeConsumers } from "./qa-runtime-image.mjs";
+import { advisoryJobs } from "./qa-matrix-jobs.mjs";
 
 const [mode, ...directories] = process.argv.slice(2);
 const limitMs = 1_200_000;
@@ -14,38 +14,24 @@ const shaPattern = /^[a-f0-9]{40}$/;
 
 function expectedJobs(invocations) {
   const jobs = new Map([["Select advisory QA", null]]);
-  const consumers = advisoryRuntimeConsumers(invocations);
-  if (consumers.length) {
+  const { jobs: groups, consumers } = advisoryJobs(invocations);
+  if (consumers.size) {
     jobs.set("runtime-artifact / Build ordinary CI runtime", null);
   }
-  const indices = new Map();
-  for (const row of invocations) {
-    const { lane, matrix, podman } = row;
-    let job;
-    let label;
-    if (podman) {
-      job = "podman";
-      label = "Podman";
-    } else if (matrix) {
-      job = "qa";
-      label = "matrix";
-    } else if (lane === "dev-up-k3d") {
-      job = "local-installation";
-      label = "installation";
-    } else if (lane === "openshell") {
-      const shared = consumers.includes(row);
-      job = shared ? "openshell-shared" : "openshell";
-      label = shared ? "shared OpenShell" : "OpenShell";
-    } else {
-      assert(lane === "gateway-routing", "Unknown Advisory lane");
-      job = "oidc-agent-chat";
-      label = "gateway routing";
+  const labels = {
+    podman: "Podman",
+    qa: "matrix",
+    "local-installation": "installation",
+    "openshell-shared": "shared OpenShell",
+    openshell: "OpenShell",
+    "oidc-agent-chat": "gateway routing",
+  };
+  for (const [job, rows] of Object.entries(groups)) {
+    for (const [jobIndex, row] of rows.entries()) {
+      const name = `QA ${labels[job]} (${advisoryJobTitle(row)})`;
+      assert(!jobs.has(name), "Duplicate planned job");
+      jobs.set(name, { job, jobIndex, lane: row.lane });
     }
-    const name = `QA ${label} (${advisoryJobTitle(row)})`;
-    const jobIndex = indices.get(job) ?? 0;
-    indices.set(job, jobIndex + 1);
-    assert(!jobs.has(name), "Duplicate planned job");
-    jobs.set(name, { job, jobIndex, lane });
   }
   return jobs;
 }

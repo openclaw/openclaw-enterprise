@@ -37,8 +37,17 @@ which require successful CI for their source.
 
 ## Scenarios
 
-The [smoke script](../../../scripts/ci/first-agent-smoke.ts) owns these checks;
-it does not use a suite manifest.
+The [smoke script](../../../scripts/ci/first-agent-smoke.ts) runs
+[three scenarios](../../../scripts/ci/first-agent-smoke/scenarios.json)
+on the same installation. The script marks a flow as passed after its last
+check. A failure leaves unfinished flows marked `incomplete`.
+
+- `agent/deploy` checks chat, audit, logs, stop, restart and workspace persistence
+  with embedded OpenClaw and dedicated Codex.
+- `drivers/repo/revoke-reader` checks that withdrawal closes the selected
+  reader's connections while the control Agent retains access.
+- `drivers/channel/change-proxy` checks the route change and workspace access
+  for both Agents with a controlled channel service.
 
 | Setup and action                                                                   | Expected outcome                                                                                                                                                                          | Test source                                                                         |
 | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |

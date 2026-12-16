@@ -69,7 +69,7 @@ interface SandboxPolicyDependencies {
   readonly transactions: Pick<ControllerTransactions, "read" | "transact">;
   readonly authority: Pick<
     ControllerAuthority,
-    "authorize" | "authorizationDecision" | "holdAuthority"
+    "authorize" | "authorizationDecision" | "holdAuthority" | "canRead"
   >;
   readonly record: (
     state: PlatformUnitOfWork,
@@ -95,8 +95,8 @@ function requireNetworkPolicyFacet(facet: SandboxFacet): void {
   }
 }
 
-export function unprotectedPolicyRevision(revision: Readonly<AgentRevision> | undefined): boolean {
-  if (revision?.executionAdmission?.mode !== "unprotected") {
+export function revisionAllowsPolicyEdits(revision: Readonly<AgentRevision> | undefined): boolean {
+  if (!revision || revision.credentialDeployment !== undefined) {
     return false;
   }
   try {
@@ -312,6 +312,13 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
     }
   }
 
+  function canReadAgentSandboxPolicy(
+    principalId: string,
+    agent: Pick<Agent, "id" | "namespaceId">,
+  ) {
+    return dependencies.authority.canRead(principalId, policyResource(agent.namespaceId, agent.id));
+  }
+
   async function authorizePolicyRead(principalId: string, namespaceId: string, agentId: string) {
     await authorize(principalId, "read", { kind: "agent", id: agentId, namespaceId });
     await authorize(principalId, "read", policyResource(namespaceId, agentId));
@@ -369,7 +376,7 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
       policy.repositoryNetworkPolicy === undefined &&
       revision?.sandboxPolicy?.repositoryNetworkPolicy === undefined &&
       agent.desiredRuntimeState === "running" &&
-      unprotectedPolicyRevision(revision) &&
+      revisionAllowsPolicyEdits(revision) &&
       revision?.sandboxPolicy !== undefined &&
       revision.sandboxDriverId === driver.id;
     const href = `/namespaces/${encodeURIComponent(agent.namespaceId)}/agents/${encodeURIComponent(agent.id)}/sandbox-policy/${facet}`;
@@ -434,7 +441,7 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
               agent.activeRevisionId === undefined
                 ? undefined
                 : await state.revisions.findRevision(namespaceId, agentId, agent.activeRevisionId);
-            if (active !== undefined && !unprotectedPolicyRevision(active)) {
+            if (active !== undefined && !revisionAllowsPolicyEdits(active)) {
               throw new ProtectedExecutionNetworkPolicyError();
             }
           }
@@ -519,7 +526,7 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
         ),
         editingEnabled: agent.sandboxPolicyEditing === true,
         protectedExecution:
-          revision === null ? null : revision !== undefined && !unprotectedPolicyRevision(revision),
+          revision === null ? null : revision !== undefined && !revisionAllowsPolicyEdits(revision),
         capability: revision === null ? null : (driver?.networkPolicy ?? null),
         ...(unavailableReason === undefined ? {} : { unavailableReason }),
         ceiling: (await requireInstallationCeiling(state)).rules,
@@ -690,7 +697,7 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
           if (active === null) {
             throw new ResourceStateConflictError(unreadableRevisionReason);
           }
-          if (active !== undefined && !unprotectedPolicyRevision(active)) {
+          if (active !== undefined && !revisionAllowsPolicyEdits(active)) {
             throw new ProtectedExecutionNetworkPolicyError();
           }
         }
@@ -774,7 +781,7 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
         }
         if (
           driver === undefined ||
-          !unprotectedPolicyRevision(revision) ||
+          !revisionAllowsPolicyEdits(revision) ||
           revision?.sandboxPolicy === undefined ||
           revision.sandboxDriverId !== driver.id ||
           driver.networkPolicy?.live !== true ||
@@ -994,6 +1001,7 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
     sandboxDriver,
     authorizeAgentSandboxPolicyWrite,
     validateAgentSandboxPolicy,
+    canReadAgentSandboxPolicy,
     getAgentSandboxPolicy,
     setAgentSandboxPolicyEditing,
     updateAgentSandboxPolicy,
