@@ -204,6 +204,26 @@ function overlapDigests(
   return digests;
 }
 
+// Any shorter overlap must be both a prefix and a suffix of the verified
+// rows. A prefix table checks all lengths in linear time, even one row or
+// a shift beyond the stored digests. This can only keep a gap, never skip rows.
+function hasShorterOverlap(lines: AgentRuntimeLogChunk["lines"], count: number): boolean {
+  const same = (a: ContainerLogLine, b: ContainerLogLine) => a.time === b.time && a.raw === b.raw;
+  const borders = [0];
+  let matched = 0;
+  for (let index = 1; index < count; index++) {
+    const line = lines[index]!;
+    while (matched > 0 && !same(line, lines[matched]!)) {
+      matched = borders[matched - 1]!;
+    }
+    if (same(line, lines[matched]!)) {
+      matched++;
+    }
+    borders.push(matched);
+  }
+  return matched > 0;
+}
+
 export interface ReadRuntimeLogPageInput {
   readonly description: Readonly<AgentRuntimeDescription>;
   readonly query: RuntimeLogQuery;
@@ -468,15 +488,13 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
   // Only an exact suffix at the start of the tail proves overlap. A match
   // occurring later cannot vouch for intervening rows.
   let rolled = 0;
-  let matchingShifts = 0;
   if (checkpointLost && drained && checkpoint.suffix !== undefined) {
     const digests = overlapDigests(codec, completeLines, checkpoint.seen, "next");
     for (const [index, hash] of digests.entries()) {
       if (hash !== "" && hash === checkpoint.suffix.slice(index * 16, (index + 1) * 16)) {
-        // Longest first: avoid replay, but a shorter match means some
-        // skipped occurrences might have been new.
-        rolled ||= checkpoint.seen - index - 1;
-        matchingShifts++;
+        // The longest verified overlap avoids replay, even if it is ambiguous.
+        rolled = checkpoint.seen - index - 1;
+        break;
       }
     }
   }
@@ -640,9 +658,14 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
     completeLines.length > 0 &&
     orderedTimedLines(completeLines) &&
     compareRuntimeLogTime(completeLines[0]!.time!, dedupResume.lastTime!) < 0;
+  const recoveredRoll =
+    rolled > 0 &&
+    chunk.lines.length < query.tailLines &&
+    !chunk.truncated &&
+    !hasShorterOverlap(completeLines, rolled);
   if (
     checkpointLost &&
-    !(matchingShifts === 1 && chunk.lines.length < query.tailLines && !chunk.truncated) &&
+    !recoveredRoll &&
     !recoveredFrontier &&
     !leading.some((record) => record.type === "gap" && record.reason === "window_exceeded")
   ) {

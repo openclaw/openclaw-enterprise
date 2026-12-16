@@ -215,25 +215,37 @@ test("container clock rollover distinguishes ambiguous and unique short-tail mat
   const start = Date.parse("2026-09-30T12:09:50Z");
   const row = (raw: string, second: number) => ({ time: iso(start + second * 1000), raw });
   const high = row("H", 10);
+  const a = row("A", 5);
   const b = row("B", 5);
-  const tail = [b, b, b, b, row("C", 6)];
-
-  await t.test("two or three rows may overlap", async () => {
+  const c = row("C", 6);
+  const tail = [b, b, b, b, c];
+  const check = async (before: LogLine[], after: LogLine[], expected: string[], gaps: number) => {
     const reader = pollReader();
-    await reader.poll([high, b, b, b]);
-    const page = await reader.poll(tail);
-    assert.deepEqual(messages(page), ["B", "C"]);
-    assert.equal(gapCount(page, "window_exceeded"), 1);
-    assert.deepEqual((await reader.poll(tail)).records, []);
+    await reader.poll(before);
+    const page = await reader.poll(after);
+    assert.deepEqual(messages(page), expected);
+    assert.equal(gapCount(page, "window_exceeded"), gaps);
+    assert.deepEqual((await reader.poll(after)).records, []);
+  };
+
+  await t.test("one or two rows may overlap", () =>
+    check([high, a, b, b], tail, ["B", "B", "C"], 1),
+  );
+  await t.test("two or three rows may overlap", () => check([high, b, b, b], tail, ["B", "C"], 1));
+  await t.test("two distinct rows uniquely match", () => check([high, a, b], [a, b, c], ["C"], 0));
+  await t.test("one row alone cannot establish a positional skip", () =>
+    check([high, a, b], [b, b, c], ["C"], 1),
+  );
+  await t.test("a nonadjacent repeat permits a shorter overlap", () =>
+    check([high, a, b, a], [a, b, a, c], ["C"], 1),
+  );
+  await t.test("a one-row alternative can lie beyond eight stored shifts", () => {
+    const overlap = [b, ...range(8).map((i) => row(`item ${i}`, 5)), b];
+    return check([high, ...overlap], [...overlap, c], ["C"], 1);
   });
-
-  await t.test("only two rows overlap", async () => {
-    const reader = pollReader();
-    await reader.poll([high, row("A", 5), b, b]);
-    const page = await reader.poll(tail);
-    assert.deepEqual(messages(page), ["B", "B", "C"]);
-    assert.equal(gapCount(page, "window_exceeded"), 0);
-    assert.deepEqual((await reader.poll(tail)).records, []);
+  await t.test("a repeated pair can also lie beyond eight stored shifts", () => {
+    const overlap = [a, b, ...range(8).map((i) => row(`item ${i}`, 5)), a, b];
+    return check([high, ...overlap], [...overlap, c], ["C"], 1);
   });
 });
 

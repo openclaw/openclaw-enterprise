@@ -1,7 +1,7 @@
 ---
 created: 2026-09-30
 updated: "2026-12-16"
-last_updated_session: "authoring-run/099e80b8-39e5-494f-8c1e-0d27ebef8222"
+last_updated_session: "authoring-run/24ccf11f-2461-45e2-a79b-d48488fbcc66"
 ---
 
 # Agent runtime logs flow
@@ -130,11 +130,10 @@ resumes from this read, dates `window_exceeded` at the cut and keeps open PEM
 blocks masked.
 
 Cursors use signatures and keyed hashes, not encryption. Verified `v1` cursors
-expire into new audited views. A page cut or observed clock step can restore
-the wider window. OCC skips prepended history only on a signed prefix match.
-After 1–8 rows roll off, OCC matches the entire suffix (at least two rows)
-against the new prefix. Multiple matching shifts retain `window_exceeded`.
-Empty, uncut polls preserve the position.
+expire into new audited views. After cuts or clock steps, only a signed prefix
+match permits skipping prepended history. After 1–8 rows roll off, the full
+suffix (at least two rows) must match the new prefix. Any shorter alternative,
+even one row, keeps `window_exceeded`. Empty, uncut polls preserve position.
 
 An earlier timestamp or short uncut page establishes `frontierComplete` for
 ordered rows. With the group start and matching suffix hashes, OCC skips
@@ -282,6 +281,8 @@ Driver failures use fixed `RUNTIME_LOGS_*` codes; requests have ten-second deadl
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-16 03:08: Clarify shorter overlaps. (authoring-run/24ccf11f-2461-45e2-a79b-d48488fbcc66 - 9e2bf9c7e1e160a033d976bd96873933ac678019)
 
 - 2026-12-16 02:55: Warn on ambiguous rolls. (authoring-run/099e80b8-39e5-494f-8c1e-0d27ebef8222 - 9e2bf9c7e1e160a033d976bd96873933ac678019)
 
