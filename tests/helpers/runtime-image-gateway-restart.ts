@@ -71,6 +71,17 @@ async function firstTurnAfterReadiness({
     }
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
+  // Native startup returns 503 while an Agent database still awaits inspection.
+  // Check it once when Compute first reports ready, before attempting the turn.
+  const startup = await fetch("http://127.0.0.1:8080/startupz", {
+    signal: AbortSignal.timeout(2_000),
+  });
+  if (startup.status !== 200) {
+    process.stdout.write(
+      JSON.stringify({ error: "Native startup at Compute readiness: " + startup.status }),
+    );
+    return;
+  }
   if (workspaceValue !== undefined) {
     const { writeFile } = await import("node:fs/promises");
     await writeFile("/home/node/workspace/gateway-history.txt", workspaceValue);
@@ -382,13 +393,12 @@ export function uncleanStopRestartTest(
           assert.match(restarted.snapshot.output, /"recovered"\s*:\s*true/);
         }
         // Killing the entire container leaves the database lease unproven.
-        // The next Gateway must gate readiness on its deferred integrity check.
+        // The replacement detects it whether startup inspection finishes in the foreground or background.
         assert.match(restarted.snapshot.output, /previous release not observed/);
         assert.match(
           restarted.snapshot.output,
           /agent database integrity gate for [a-z-]+: reason=[a-z-]+, mode=deferred, outcome=pending/,
         );
-        assert.match(restarted.snapshot.output, /recovered after background inspection/);
       }
       if (gatewayManagedMode) {
         // The launcher sets these only on its native Gateway child, including after a restart.
