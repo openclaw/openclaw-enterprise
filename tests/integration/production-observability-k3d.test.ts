@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
+import { hash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
+import { Check } from "typebox/value";
+import { AuditId } from "../../packages/contracts/src/index.ts";
 import { decodeOtlpLogs } from "../helpers/production-observability-collector.ts";
 import {
   installObservabilityControlPlane,
@@ -32,7 +35,7 @@ function getCollectorBinary() {
   return collectorBinary;
 }
 
-// Both tests' test Namespaces must be gone before the file passes.
+// Each test’s Namespaces must be gone before the file passes.
 after(async () => {
   const cleanup = [waitForObservabilityNamespaces()];
   if (collectorDirectory !== undefined) {
@@ -213,6 +216,266 @@ test(
     }
     f.record("Shipped Collector exported real attributed OCC logs to a minimal OTLP receiver");
     await verifyInstalledWorkerRestarts(f, readLogs, "container", getCollectorBinary);
+  },
+);
+
+type AuditStage =
+  "fresh-install" | "rotation" | "disabled" | "resumed" | "denied" | "post-upgrade" | "granted";
+
+test(
+  "Helm-installed Agent audit export enforces direct grants, rotates tokens and resumes after opt-out",
+  observabilitySelection,
+  async (t) => {
+    const f = await installObservabilityControlPlane(t, { monitoring: "audit-export" });
+    const receiver = f.auditReceiver;
+    assert.ok(receiver);
+
+    // Same live API listener, different ingress peers: don't accept a cluster
+    // that ignores NetworkPolicy, or a dead listener as evidence of isolation.
+    const apiPod = object(await f.currentPod("api"));
+    const url = `http://${string(object(apiPod.status).podIP)}:8080/installation`;
+    assert.equal((await f.scrape("operator", f.system, url)).status, 401);
+    assert.equal((await f.scrape(receiver.name, f.monitoring, url)).status, 0);
+    assert.equal((await f.scrape("operator", f.system, url)).status, 401);
+
+    const { agent, namespace } = await f.createAgent();
+    const installation = object(await f.api("GET", "/installation"));
+    const ns = string(namespace.id);
+    const root = `/namespaces/${ns}`;
+    // A sibling uses the same synthetic inputs and approval, but initially
+    // lacks the human Principal's direct read_audit binding on that Agent.
+    const peer = object(
+      await f.api(
+        "POST",
+        `${root}/agents`,
+        {
+          name: "Audit sibling",
+          configurationId: agent.configurationId,
+          executionMode: agent.executionMode,
+          harnessAuth: agent.harnessAuth,
+          credentialSources: agent.credentialSources,
+        },
+        201,
+      ),
+    );
+    const allowed = string(agent.id);
+    const denied = string(peer.id);
+    assert.notEqual(allowed, denied);
+    assert.equal(agent.gatewayManagedMode, true);
+    assert.equal(peer.gatewayManagedMode, true);
+
+    // Run operator SQL only in this release's disposable database. Bind psql
+    // variables as literals on stdin; never read connection URLs or payloads.
+    const sql = async (query: string, params: Record<string, string> = {}) =>
+      (
+        await f.run(
+          "kubectl",
+          f.kubernetes.kubectlArguments([
+            "-n",
+            f.system,
+            "exec",
+            "-i",
+            "postgres",
+            "--",
+            "psql",
+            "-XqAt",
+            "-U",
+            "occ_migrator",
+            "-d",
+            `openclaw_k8s_observability_${f.suffix}`,
+            "-v",
+            "ON_ERROR_STOP=1",
+            ...Object.entries(params).flatMap(([key, value]) => ["-v", `${key}=${value}`]),
+          ]),
+          { input: query + ";\n", timeout: 15_000 },
+        )
+      ).trim();
+    const installationId = string(installation.id);
+    // The service key drives the API. Only the fixture's one bootstrap human
+    // can hold the direct export permission; never use the service identity.
+    const principal = await sql(
+      "SELECT principal_id FROM occ.human_authentication_accounts WHERE installation_id=:'installation' AND NOT disabled",
+      { installation: installationId },
+    );
+    assert.ok(principal && !principal.includes("\n"), "Expected one enabled bootstrap Principal");
+    const role = object(
+      await f.api(
+        "POST",
+        `${root}/iam/roles`,
+        {
+          permissions: [{ action: "read_audit", resourceKind: "agent" }],
+        },
+        201,
+      ),
+    );
+    const grant = (resourceId: string) =>
+      f.api(
+        "POST",
+        `${root}/iam/access-bindings`,
+        {
+          subjectKind: "identity",
+          subjectId: principal,
+          roleId: role.id,
+          resourceKind: "agent",
+          resourceId,
+        },
+        201,
+      );
+    await grant(allowed);
+    await sql(
+      `INSERT INTO occ.audit_otlp_approvals
+        (installation_id,namespace_id,agent_id,principal_id,destination_id) VALUES
+        (:'installation', :'ns', :'allowed', :'principal', :'destination'),
+        (:'installation', :'ns', :'denied', :'principal', :'destination')`,
+      {
+        installation: installationId,
+        ns,
+        allowed,
+        denied,
+        principal,
+        destination: receiver.destination,
+      },
+    );
+
+    // Match the success mutation, not the adjacent generic request record or
+    // an earlier edit on the same Agent. Only the event ID leaves PostgreSQL.
+    const patch = async (agentId: string, gatewayManagedMode: boolean) => {
+      const { status, requestId, body } = await f.request("PATCH", `${root}/agents/${agentId}`, {
+        gatewayManagedMode,
+      });
+      assert.equal(status, 200);
+      assert.ok(requestId);
+      assert.equal(object(object(body).data).gatewayManagedMode, gatewayManagedMode);
+      const id = await f.waitFor(
+        "committed Agent edit",
+        async () =>
+          (await sql(
+            `SELECT id FROM occ.audit_events WHERE kind='mutation' AND outcome='success'
+           AND action='openclaw.agents.update' AND namespace_id=:'ns'
+           AND resource_kind='agent' AND resource_id=:'agentId'
+           AND details->'__occAuditMetadata'->>'requestId'=:'requestId'`,
+            { ns, agentId, requestId },
+          )) || false,
+      );
+      assert.ok(Check(AuditId, id), "Expected exactly one Agent mutation");
+      return { id, status, eventHash: hash("sha256", id) };
+    };
+    type Edit = Awaited<ReturnType<typeof patch>>;
+    const pending = (edit: Edit) =>
+      sql(
+        `SELECT CASE WHEN lease_id IS NULL AND attempts=0 AND NOT sending THEN 'queued' ELSE 'claimed' END
+       FROM occ.audit_otlp_outbox WHERE event_id=:'event'`,
+        { event: edit.id },
+      );
+    const receipts = async (edit: Edit) =>
+      (await receiver.receipts()).filter((item) => item.eventHash === edit.eventHash);
+
+    // Helm --wait can return while the old replica is still terminating. Count
+    // all Pods, including terminating ones, before attributing a new mutation.
+    const worker = (priorUid?: string) =>
+      f.waitFor("one ready Worker after the previous Pod exits", async () => {
+        const pods = await f.pods("worker");
+        if (pods.length !== 1) {
+          return false;
+        }
+        const pod = object(pods[0]);
+        const meta = object(pod.metadata);
+        const uid = string(meta.uid);
+        const current = array(object(pod.status).containerStatuses ?? [])
+          .map(object)
+          .find((c) => c.name === "worker");
+        if (uid === priorUid || meta.deletionTimestamp || !current?.ready) {
+          return false;
+        }
+        const identity = hash(
+          "sha256",
+          JSON.stringify([uid, string(current.containerID), current.restartCount]),
+        );
+        return { uid, identity, name: string(meta.name) };
+      });
+    let active = await worker();
+    const record = async (
+      stage: AuditStage,
+      edit: Edit,
+      generation: number | null,
+      queued = false,
+    ) => {
+      const matches = await receipts(edit);
+      assert.equal(await pending(edit), queued ? "queued" : "");
+      if (generation === null) {
+        assert.equal(matches.length, 0, "Withheld mutation reached the receiver");
+      } else {
+        assert.ok(
+          matches.length && matches.every((item) => item.generation === generation),
+          "Unexpected token generation",
+        );
+      }
+      assert.equal((await worker()).identity, active.identity, "Worker changed during the check");
+      f.record(
+        `openclaw-ci-measurement ${JSON.stringify({
+          kind: "production-audit-export",
+          stage,
+          status: edit.status,
+          eventHash: edit.eventHash,
+          workerHash: active.identity,
+          receipts: matches.length,
+          generation: matches[0]?.generation ?? null,
+          queued,
+        })}`,
+      );
+    };
+    const delivered = async (stage: AuditStage, edit: Edit, generation: number) => {
+      await f.waitFor(
+        `${stage} receipt and outbox settlement`,
+        async () => (await receipts(edit)).length > 0 && !(await pending(edit)),
+      );
+      await record(stage, edit, generation);
+    };
+
+    await delivered("fresh-install", await patch(allowed, false), 1);
+    // A projection update replaces the file. Wait for kubelet without reading
+    // the credential. The receiver must authenticate the next edit with token 2.
+    const inode = () =>
+      f.node(
+        active.name,
+        f.system,
+        'import { statSync } from "node:fs"; console.log(statSync(process.env.OCC_AUDIT_OTLP_TOKEN_FILE).ino)',
+      );
+    const original = await inode();
+    await receiver.rotate();
+    await f.waitFor("rotated token projection", async () => (await inode()) !== original);
+    await delivered("rotation", await patch(allowed, true), 2);
+
+    // Keep audit, IAM, approvals and receiver live. Both new ledger events must
+    // stay unclaimed over multiple poll cycles until this release opts back in.
+    await f.upgrade({ controlPlaneAudit: { enabled: true, otlpExport: { enabled: false } } });
+    active = await worker(active.uid);
+    const held = await patch(allowed, false);
+    const withheld = await patch(denied, false);
+    const start = performance.now();
+    await f.waitFor(
+      "disabled Worker leaves both edits queued",
+      async () => {
+        for (const edit of [held, withheld]) {
+          assert.equal(await pending(edit), "queued");
+          assert.equal((await receipts(edit)).length, 0);
+        }
+        return performance.now() - start >= 4_000;
+      },
+      30_000,
+    );
+    await record("disabled", held, null, true);
+
+    await f.upgrade({ controlPlaneAudit: receiver.values });
+    active = await worker(active.uid);
+    await delivered("resumed", held, 2);
+    // Prove consumption of the sibling's exact queued row, then bracket the
+    // absence with fresh receipts, including a newly permitted sibling edit.
+    await f.waitFor("denied reference settled", async () => !(await pending(withheld)));
+    await delivered("post-upgrade", await patch(allowed, true), 2);
+    await grant(denied);
+    await delivered("granted", await patch(denied, true), 2);
+    await record("denied", withheld, null);
   },
 );
 
