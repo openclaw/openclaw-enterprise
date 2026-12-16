@@ -17,6 +17,7 @@
   "files": [
     {
       "path": "tests/integration/postgres-openshell-token-service-lifecycle.test.ts",
+      "ownership": { "scenario": "credentials/manage-source" },
       "expectedTests": [
         "OpenShell TokenService keeps managed Source material in the native Gateway through update and deletion",
         "OpenShell retries static Source retirement after the Workspace disappears"
@@ -24,6 +25,18 @@
     },
     {
       "path": "tests/integration/postgres-openshell-token-service-gateway.test.ts",
+      "ownership": {
+        "cases": {
+          "OpenShell Gateway bindings require operator access before deployment or provisioning": "credentials/start-gateway",
+          "the Sandbox removes its Workspace after the Installation drops the Credential Proxy": "drivers/sandbox/openshell/provision",
+          "the Worker delivers an Embedded model key from standalone OpenShell custody across restart and retires the Workspace": "credentials/start-gateway",
+          "the Worker stops an admitted Embedded deployment when OpenShell denies credential export": "credentials/start-gateway",
+          "standalone OpenShell custody requires operator access for Embedded delivery and cannot admit Dedicated OpenClaw": "credentials/start-gateway",
+          "OpenShell TokenService refuses to adopt or delete a foreign Workspace": "drivers/sandbox/openshell/provision",
+          "the Worker stages the bound OpenShell Source for the admitted Gateway revision": "credentials/start-gateway",
+          "a refused route clears the OpenShell proxy credential from the reserved Envoy listener": "drivers/credential-proxy/authorize"
+        }
+      },
       "expectedTests": [
         "OpenShell Gateway bindings require operator access before deployment or provisioning",
         "the Sandbox removes its Workspace after the Installation drops the Credential Proxy",
@@ -37,6 +50,7 @@
     },
     {
       "path": "tests/integration/postgres-openshell-client-secrets.test.ts",
+      "ownership": { "scenario": "credentials/register-client" },
       "expectedTests": [
         "OpenShell preserves a Client's endpoint list and refuses a same-name replacement",
         "OpenShell retires a Client during Workspace deletion and finishes after a lost reply",

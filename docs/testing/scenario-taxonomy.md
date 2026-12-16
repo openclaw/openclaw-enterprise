@@ -23,6 +23,41 @@ Keep retries and failure cases with the flow they support. Split independent
 outcomes into separate scenarios. Scenarios can share helpers and
 [fixture setup and teardown](fixtures-and-scenarios.md#own-resources-and-time).
 
+## Read the selection tags
+
+[`runTags`](../../scripts/ci/test-suites.json) describes each existing lane
+invocation. Each test inherits its lane's tags for that configuration.
+The workflows and the `ci` and `full` groups still control execution.
+
+- `require-on-every-merge` identifies ordinary CI test lanes. Keep
+  [impact selection](ci.md#when-does-ordinary-ci-run-integration-tests)
+  and the docs-only exception.
+- `full-integ` identifies Full Integration cases, including protected
+  End2End cases. Keep approvals and the selected source's lane list.
+- `[]` means neither group. The existing caller selects the test, for
+  example a local command or an Advisory label.
+
+Both tags can apply to one case. They do not add a job or installation.
+In Full Integration, `openshell` selects policy and installer jobs. For sources
+that include `openshell-private-model`, it also selects separate Codex and
+OpenClaw jobs without live model credentials. Each job inherits its source
+lane's tags. Older sources keep two jobs.
+
+[Direct callers](../../scripts/ci/direct-test-callers.json) can use the same
+file in a different configuration. Native image smoke selects 26 files from
+three manifests. It uses one setup per architecture and keeps its release
+conditions. First Agent Smoke runs in full CI mode with neither tag.
+Its failure still affects publication. A case can support a scenario
+without proving the entire flow. For example, the staged image-pair test
+checks controller and broker compatibility. It does not run a model turn.
+
+The [QA matrix selectors](../../scripts/ci/test-suites/qa-matrix.json) list
+the Full Integration configurations under `fullIntegration`. For example,
+`model-ui` runs on Compose and Kubernetes with OpenClaw in Full Integration.
+Its Podman variant stays in Advisory. The Vault selector has no Full Integration
+configuration. Neither the Advisory schedule nor `full-qa` selects the entire
+scenario catalog.
+
 ## QA Matrix
 
 ### Product features

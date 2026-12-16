@@ -214,16 +214,15 @@ Agent and Source requests use the selected readable Namespace; OCC filters exact
 `GET /backends` requires Installation `administer`; missing wiring or dependencies return errors.
 The [Credential Source flow](platform-console/credential-sources.md) traces discovery and registration.
 
-On **Credential clients**, `credential-clients.mts` refreshes the list when
-registration or rotation succeeds or the outcome is uncertain. Canceling
-registration keeps the current list. The Console confirms rotation from the
-response status because an approval change can alter the token URLs while the
-dialog is open. If the reply is lost when registering a GitHub App through
-discovery, `oauth-client-registration.mts` looks up the registration ID.
+`credential-clients.mts` refreshes the list after successful or uncertain
+registration or rotation. Canceling registration keeps the list. Response
+status confirms rotation because approval changes can alter token URLs.
+After a lost GitHub App discovery registration reply,
+`oauth-client-registration.mts` looks up the registration ID.
 
-`console.mts:loadPage` restores the session's Namespace search on revalidation
-or Back. It filters readable names and IDs locally. `focusInShownView` restores
-selection or row focus unless it moved. **Refresh** clears search.
+`console.mts:loadPage` restores Namespace search on revalidation or Back.
+`focusInShownView` restores selection or row focus unless it moved.
+**Refresh** clears the local filter of readable names and IDs.
 
 [`namespaces.mts:renderNamespaces`](../guides/console/create-namespace.md) validates names.
 `OpenClawController.createNamespace` authorizes `POST /namespaces` and queues
@@ -236,23 +235,25 @@ creation account-wide until Refresh.
 rechecks IAM and contents (20 blocker IDs per kind). After 202, it polls every
 three seconds. A 404 removes the row and repairs selection. Search toolbar
 removal moves its focus to the result. A 403 signals lost access.
-`readStatus` requires the exact ID and scalar [NamespaceSchema status](../../packages/contracts/src/api/resources.ts).
-Failed or invalid reads close confirmation. [**Refresh status**](../guides/console/delete-namespace.md)
+`readStatus` requires the exact ID and scalar [Namespace status](../../packages/contracts/src/api/resources.ts).
+Failed reads close confirmation. [**Refresh status**](../guides/console/delete-namespace.md)
 restores actions after **Status unknown**.
 
-Agents, Credentials and Create Agent explain denied `agents.create` or a blocking
-[Namespace status](../reference/namespaces.md#lifecycle). Failed reads keep creation
-open. Refused `GET /installation` limits creation to drafts.
-`agents/collection.mts:renderAgentList` polls `GET /namespaces` during provisioning.
-Readiness updates the live region. Rebuilds restore help focus or focus Search
-Agents if help disappears. Failed polls retry. Omission disables Create,
-clears rows and feedback, and closes confirmations. Late outcomes show generic
-feedback. A 401 expires the session.
+Agents, Credentials and Create Agent recheck Namespace permissions on return.
+`agents/collection.mts:renderAgentList` hides **Create Agent** on false
+`agents.create`. Failed reads leave it available. The form explains refusals.
+Refused `GET /installation` limits creation to drafts.
+
+The list polls [provisioning Namespaces](../reference/namespaces.md#lifecycle)
+and retries failures. Readiness updates the live region. Rebuilds restore
+focus to help or Search Agents. Omission stops polling, disables Create,
+clears rows and feedback, and closes confirmations. Search receives displaced
+focus. Late outcomes show generic feedback. A 401 expires the session.
 
 `model-providers.mts` shows administrators the Installation catalog.
-The sidebar and [Create Agent](platform-console/agent-creation.md) share
-`agents/named-provider-choices.mts:usableProviders`. OCC checks Namespace
-`agent:create` and Template approval for each destination.
+`agents/named-provider-choices.mts:usableProviders` supplies sidebar and
+[Create Agent](platform-console/agent-creation.md) choices. OCC checks
+`agent:create` and Template approval per Namespace.
 
 ### 4–6. Edit the Agent and access runtime files
 
@@ -388,6 +389,7 @@ gateway startup and file availability.
 
 - 2026-12-15 13:20: Trace Namespace readiness and Agents list focus. (authoring-run/26b5f26d-b66b-4ddd-bf7e-7d5e83e1854c - 60ad849576bb8660373f2346bc9afca1756396be)
 - 2026-12-14 19:47: Trace provider browsing. (authoring-run/0c0739d3-9b5b-4012-8052-64090d2628ee - b89a93775ee3d01231633432fcde2607a315b4fd)
+- 2026-12-14 17:24: Hide Create Agent on the Agents list when Namespace permissions deny Agent creation. (authoring-run/bb7ee233-be35-4111-b658-1ac48840106a - 28f2b9445edccdeeb99935aa9af383278308670d)
 - 2026-12-11 16:11: Trace the console root redirect. (authoring-run/693e3e57-744f-4bb9-9e3e-f27ca6da091c - 5d6557934dc87680893882cd266088085cdbc3ec)
 - 2026-12-11 01:48: Trace Client rotation and recovery after a lost registration reply. (authoring-run/ec034774-297a-408d-afc7-f574ad81d74a - 3db1e6e04ed8b4e1f3d4792da295e3f191b3504e)
 - 2026-12-05 05:42: Describe Source selection and permission checks in the Agent editor. (authoring-run/4f6c8999-e011-45e6-b783-bd3bf0d624ad - 4ee79c7f25f88d07c9a93c39a3d19b718457c843)

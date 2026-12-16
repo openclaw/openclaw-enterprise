@@ -91,6 +91,14 @@ at 390.
     **Deploy new version** focused, and no deployment is submitted. This is
     simulated UI evidence.
 
+21. Open **Pages / Agent detail / New version failed, invalid Gateway configuration**
+    (`pages-agent-detail--deployment-failed-gateway-configuration`). At 1440 and 390,
+    confirm the message shows `INVALID_GATEWAY_CONFIGURATION` and the
+    saved-Configuration remedy without appended generic logs advice, and that the
+    recovery block offers **Open v7 Logs** without **Deploy again**. Select
+    **Open v7 Logs** and confirm v7 stays selected with no deployment submitted.
+    This is simulated UI evidence.
+
 ## Check Namespace provisioning on the Agents page
 
 1. Open **Pages / Agents / Empty, Namespace still provisioning** at 1440 and

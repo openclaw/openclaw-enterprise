@@ -2,8 +2,9 @@ import type {
   OpenClawConfigurationDocument,
   OpenClawConfigurationValue,
 } from "@openclaw-enterprise/contracts";
+import { configurationSettingMessage } from "@openclaw-enterprise/occ";
 import { asRecord } from "@openclaw-enterprise/utils";
-import { GatewayProjectionError } from "../configuration-failure.ts";
+import { RevisionGatewayConfigurationError } from "../configuration-failure.ts";
 
 export const REPOSITORY_CLIENT_BIN = "/opt/oce/repository-credentials/bin";
 
@@ -26,7 +27,9 @@ function object(
     return {};
   }
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    throw new GatewayProjectionError(`Repository credentials require ${path} to be an object.`);
+    throw new RevisionGatewayConfigurationError(
+      configurationSettingMessage(path, "must be an object"),
+    );
   }
   return value as OpenClawConfigurationDocument;
 }
@@ -42,8 +45,8 @@ function projectExec(
     paths !== undefined &&
     (!Array.isArray(paths) || paths.some((entry) => typeof entry !== "string"))
   ) {
-    throw new GatewayProjectionError(
-      `Repository credentials require ${path}.pathPrepend to be an array of strings.`,
+    throw new RevisionGatewayConfigurationError(
+      configurationSettingMessage(`${path}.pathPrepend`, "must be an array of strings"),
     );
   }
   return {
@@ -122,8 +125,8 @@ function includeSkill(
   const load = object(skills.load, "skills.load");
   const extraDirs = load.extraDirs ?? [];
   if (!Array.isArray(extraDirs) || extraDirs.some((dir) => typeof dir !== "string")) {
-    throw new GatewayProjectionError(
-      "Repository credentials require skills.load.extraDirs to be an array of strings.",
+    throw new RevisionGatewayConfigurationError(
+      configurationSettingMessage("skills.load.extraDirs", "must be an array of strings"),
     );
   }
   const agents = object(configuration.agents, "agents");

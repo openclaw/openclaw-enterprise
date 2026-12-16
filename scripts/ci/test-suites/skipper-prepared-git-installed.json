@@ -16,7 +16,11 @@
       "path": "tests/integration/skipper-prepared-git-installed.test.mjs",
       "expectedTests": [
         "same Compute-owned Skipper chats, authors private Git, loses Git during an authenticated fetch, and still chats"
-      ]
+      ],
+      "ownership": {
+        "scenario": "repository/withdraw-during-fetch",
+        "targetWorkflow": "end2end"
+      }
     }
   ]
 }
