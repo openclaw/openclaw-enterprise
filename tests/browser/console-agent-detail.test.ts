@@ -2221,6 +2221,7 @@ test("Agent stop keeps a used card for a viewer who reads no version", async (t)
   assert.deepEqual(await tabs.getByRole("tab").allTextContents(), [
     "Workspace files",
     "Automations",
+    "Audit log",
   ]);
   assert.equal(await page.getByRole("button", { name: "Open draft" }).count(), 0);
   assert.equal(await page.getByLabel("Viewing version", { exact: true }).isVisible(), false);
@@ -3127,6 +3128,7 @@ test("a reader without update views the version draft read-only", async (t) => {
     "Workspace files",
     "Automations",
     "Deployment",
+    "Audit log",
   ]);
   await tabs.getByRole("tab", { name: "Workspace files" }).click();
   await page.getByRole("tab", { name: /AGENTS.md/ }).waitFor();
