@@ -36,12 +36,11 @@ as the reason Dedicated OpenClaw is disabled.
 
    Other managed Credential Proxies accept matching model presets or supported Codex sign-in. The older interceptor accepts a plain API key Source. Direct Codex supports static API keys and imported `codex-pat` Sources. Where direct delivery is enabled, Embedded accepts only static Sources, including static Template Sources.
 
-   For a [saved provider](../drivers/kubernetes-compute/model-provider.md#saved-model-providers) on OpenShell, choose a compatible Dedicated Harness. Choose or create a Namespace key from the provider’s Connection Template. Select a model under **Models offered by this provider**. The endpoint controls access, even for defaults.
+   For a [saved provider](../drivers/kubernetes-compute/model-provider.md#saved-model-providers) on OpenShell, choose a compatible Dedicated Harness. Choose or create a Namespace key from the provider’s Connection Template. Under **Models offered by this provider**, check the models to offer and select one **Default** for new sessions. Choose another default before removing it. The endpoint controls model access.
 
-   Built-in providers have no default. Choose a starter model or **Enter model ID manually**. Returning to the list preserves listed models and other settings; reselect an unlisted ID.
+   Built-in providers have no default. Choose a starter model, **Enter model ID manually** or **Choose multiple models**. Returning to the starter list clears unlisted IDs.
 
-4. Check Installation, credential, and runtime model support. Primary and
-   fallback models must share a supported provider and Harness. Model changes keep
+4. Check that the models share a provider and Harness. [Session choices](../harness-execution.md#native-runtime-selection) do not trigger automatic fallback. Model changes keep
    unrelated JSON and authored `plugins.allow`/`plugins.deny`. **Configuration** → **Reset template** replaces them.
    If a malformed provider list, malformed Codex `plugins.allow`, or a number
    outside JavaScript's finite range blocks a JSON rewrite, the form keeps the draft
