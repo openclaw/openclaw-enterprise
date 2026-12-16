@@ -210,7 +210,7 @@ export function testActiveRevisionAuthority(setup: RevisionSetup) {
       );
       const attempts = await repositoryAttempts(fixture, candidate);
       const closedAttempt = attempts.find((attempt) => attempt.sessionId === liveSessionId);
-      assert.equal(closedAttempt?.phase === "closing" || closedAttempt?.phase === "closed", true);
+      assert.equal(closedAttempt?.phase, "disposed");
       assert.equal(
         attempts.some((attempt) => attempt.phase === "open" || attempt.phase === "opening"),
         false,
@@ -392,9 +392,8 @@ export function testActiveRevisionAuthority(setup: RevisionSetup) {
       );
       const attempts = await repositoryAttempts(fixture, candidate);
       assert.equal(
-        attempts.find((attempt) => attempt.sessionId === liveSessionId)?.phase === "closing" ||
-          attempts.find((attempt) => attempt.sessionId === liveSessionId)?.phase === "closed",
-        true,
+        attempts.find((attempt) => attempt.sessionId === liveSessionId)?.phase,
+        "disposed",
       );
       const retirement = await fixture.observerPool.query(
         `SELECT idempotency_key FROM occ.controller_work
