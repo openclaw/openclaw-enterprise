@@ -3590,7 +3590,7 @@ function renderAgentForm(
     }
     nativeAdmin.disabled ||= Boolean(savedConfiguration) || !nativeAdminAvailable;
     let nativeAdminHint =
-      "Open this Agent in the browser after deployment. Agent operate permission allows chat; Agent administer permission also allows native administration.";
+      "Open this Agent in the browser after deployment. Agent interact permission allows chat; Agent administer permission also allows native administration.";
     if (!capabilityDiscoveryDone) {
       nativeAdminHint = "Browser chat availability depends on installation capabilities.";
     } else if (!nativeAdminAvailable) {

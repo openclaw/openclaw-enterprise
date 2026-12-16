@@ -10,7 +10,7 @@ trust; starters supply no token and reference only the generated
 `OPENCLAW_GATEWAY_PASSWORD`. Do not expose the gateway publicly.
 Select **Enable browser chat** (initially unchecked) after
 [installation setup](../../guides/deploy/native-admin.md), for ordinary creation
-or supported guided provisioning. After deployment, `operate` permits **Open chat**;
+or supported guided provisioning. After deployment, `interact` permits **Open chat** and
 `administer` permits **Open Agent UI**.
 See [creation-time preparation](../agent-native-admin.md#enable-during-creation)
 for the exact Agent HTTPS origin, trusted-proxy settings, and refused conflicts.

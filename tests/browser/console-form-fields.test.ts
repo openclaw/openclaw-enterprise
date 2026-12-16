@@ -327,6 +327,10 @@ test("Share Agent checks its fields without the browser bubble", async (t) => {
   const acknowledge = panel.getByRole("checkbox");
   const share = panel.getByRole("button", { name: "Share Agent", exact: true });
   await panel.locator("#share-principal-id:enabled").waitFor();
+  const level = panel.getByLabel("Access level");
+  assert.equal(await level.inputValue(), "interact");
+  assert.equal(await acknowledge.count(), 0);
+  await level.selectOption("administer");
   assert.match(
     (await accessible(page, acknowledge)).name,
     /full native administration of this Agent.*Removing the Agent grant leaves the Namespace discovery grant in place/,
@@ -342,6 +346,14 @@ test("Share Agent checks its fields without the browser bubble", async (t) => {
   const consent = await accessible(page, acknowledge);
   assert.equal(consent.invalid, "true");
   assert.equal(consent.description, "Check this box to continue.");
+  // Leaving administration clears the consent error. Going back requires a new acknowledgment.
+  await level.selectOption("interact");
+  assert.equal(await panel.getByText("Check this box to continue.").count(), 0);
+  await level.selectOption("administer");
+  await acknowledge.check();
+  await level.selectOption("interact");
+  await level.selectOption("administer");
+  assert.equal(await acknowledge.isChecked(), false);
   // Both errors clear as the fields are fixed, and the share goes ahead.
   const [recipient] = fixture.provisionedAccounts;
   assert.ok(recipient, "Share recipient was provisioned");
@@ -352,6 +364,7 @@ test("Share Agent checks its fields without the browser bubble", async (t) => {
   assert.deepEqual(nonAuthWriteRequests(requests), []);
   await share.click();
   await panel.getByText("Agent access is shared.", { exact: false }).waitFor();
+  await panel.getByText("Open Agent UI · administer", { exact: true }).waitFor();
   assert.deepEqual(await invalidEvents(), []);
 });
 

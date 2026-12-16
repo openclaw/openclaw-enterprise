@@ -1,9 +1,9 @@
 # Platform console
 
 Open `/console/` on your OCC address to manage Agents, supported Slack settings,
-workspace files, and credentials. Authorized operators can also open an Agent's
-[native admin UI](#open-the-native-admin-ui). The console has no rollback, live
-runtime health, or browser chat through OCE.
+workspace files, and credentials. Authorized users can open
+[native chat or administration](#open-the-native-admin-ui) in a separate tab.
+The Console has no rollback or live runtime health view.
 Open [Model providers](drivers/kubernetes-compute/model-provider.md#saved-model-providers)
 in the sidebar to browse models before you create an Agent.
 Installation administrators manage [directory provisioning (SCIM)](../guides/deploy/scim-users.md) in **Settings**.
@@ -279,7 +279,8 @@ For an unavailable gateway, follow the
 ## Open the native admin UI
 
 When browser access is available, the Agent header shows **Open chat** for
-`operate` or **Open Agent UI** for `administer`. See [native access](agent-native-admin.md).
+`interact` or **Open Agent UI** for `administer`. Administration takes precedence.
+See [native access](agent-native-admin.md).
 
 After a denied status check, the link stays hidden across navigation, reloads
 and background updates. If you regain access, click **Refresh** in the page
@@ -294,9 +295,8 @@ or does not support browser access. Installation administrators can
 **Open Agent UI** opens the Agent's selected version in a new tab, even
 from a draft or older version. Its visible warning explains that Gateway managed mode restricts
 administrative changes by default. OCE deployments can overwrite changes made
-while managed mode is off. Use OCE for durable configuration. The tab shares
-the console's OCE session cookie through the configured shared cookie parent
-domain; native chat or other Agent-host activity does not extend that session.
+while managed mode is off. Use OCE for durable configuration. The tab uses a shared cookie or a [host-only exchange](agent-native-admin.md#host-only-session-exchange).
+Activity there does not renew the Console session.
 
 ## Routes
 

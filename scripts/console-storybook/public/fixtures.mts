@@ -1359,6 +1359,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
             update: allowed,
             deploy: allowed && !deployRevoked,
             operate: allowed,
+            interact: allowed,
             delete: allowed,
             administer: allowed,
             configurationUpdate: allowed,

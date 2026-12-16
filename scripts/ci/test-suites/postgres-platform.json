@@ -209,6 +209,7 @@
       "path": "tests/integration/postgres-production-wireup.test.ts",
       "expectedTests": [
         "production bootstrap registers supplied administrator credentials that can authenticate",
+        "the first restart must preserve migrated Agent chat grants",
         "configured read grants fence Namespace IAM mutations through COMMIT",
         "plugin publication holds its configured Namespace grant through COMMIT",
         "create Role: configuration first",
@@ -223,6 +224,7 @@
       "ownership": {
         "cases": {
           "production bootstrap registers supplied administrator credentials that can authenticate": "installation/initialize",
+          "the first restart must preserve migrated Agent chat grants": "drivers/iam/grant-access",
           "configured read grants fence Namespace IAM mutations through COMMIT": "drivers/iam/grant-access",
           "plugin publication holds its configured Namespace grant through COMMIT": "drivers/plugin/publish",
           "create Role: configuration first": "drivers/iam/grant-access",
@@ -794,6 +796,7 @@
       "expectedTests": [
         "Default users create Agents in the default Namespace and own what they create",
         "an iam configuration change at restart revokes Group grants and keeps what members created",
+        "Agent Owners can lose chat without losing operations across restarts",
         "a session revoked while a Default user's deploy waits commits no Agent grant",
         "an iam configuration change and a member's create commit one after the other",
         "an Agent Owner binding deleted while its owner's deploy waits commits no Agent grant"

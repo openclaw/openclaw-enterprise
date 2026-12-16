@@ -1615,7 +1615,7 @@ const authoredScenarios = {
   ...agentDetailScenarios.saveAccess,
   limitedAgentOperator: {
     group: "Pages/Agent detail",
-    name: "Operator without configuration or version access",
+    name: "Chat without operations or version access",
     path: `${revision}&tab=policy`,
     deployed: true,
     hideAgentRevisions: true,
@@ -1627,7 +1627,8 @@ const authoredScenarios = {
     agentPermissionSummary: {
       update: false,
       deploy: false,
-      operate: true,
+      operate: false,
+      interact: true,
       delete: false,
       administer: false,
       configurationRead: false,
@@ -1640,10 +1641,10 @@ const authoredScenarios = {
       readLogs: false,
     },
     description:
-      "An operator can open chat and use the live workspace. The requested Policy denials tab is omitted, and Workspace files opens.",
+      "A Chat recipient can open chat and read the live workspace. The requested Policy denials tab is omitted, and Workspace files opens.",
     steps: [
-      "Check for the Operator access badge and the Open chat link.",
-      "Open IDENTITY.md and return to AGENTS.md. The live workspace stays available with no draft or version controls.",
+      "Check for the Chat access badge and the Open chat link.",
+      "Open IDENTITY.md and return to AGENTS.md. The workspace is read-only. Stop Agent and draft controls stay hidden.",
       "Open chat and confirm the simulated native page opens in a new tab.",
     ],
     gap: "Simulated permissions, workspace files, and chat route.",
@@ -1659,6 +1660,7 @@ const authoredScenarios = {
       update: false,
       deploy: false,
       operate: true,
+      interact: false,
       delete: false,
       administer: false,
       configurationRead: true,
@@ -1670,7 +1672,8 @@ const authoredScenarios = {
       sandboxPolicyRead: false,
       readLogs: false,
     },
-    description: "An operator can see Pod status. The Runtime tab omits the log viewer.",
+    description:
+      "An operator can see Pod status. The Runtime tab omits the log viewer. There is no Open chat link.",
     steps: [
       "Check that Runtime is selected and the Pod status is visible.",
       "Switch to Configuration and back to Runtime. Check that no log action appears.",
@@ -1693,6 +1696,7 @@ const authoredScenarios = {
       update: false,
       deploy: false,
       operate: true,
+      interact: true,
       delete: false,
       administer: false,
       configurationRead: true,
@@ -1788,6 +1792,7 @@ const authoredScenarios = {
       update: false,
       deploy: true,
       operate: true,
+      interact: true,
       delete: false,
       administer: false,
       configurationRead: true,

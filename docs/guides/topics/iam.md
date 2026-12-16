@@ -261,6 +261,39 @@ person, also delete its AccessBindings in each Namespace: find them with
 `occ iam access-binding list` and remove each with `occ iam access-binding delete <id>`.
 Finally, disable the person at their identity provider as well.
 
+## Grant chat on one Agent
+
+For a person, [share the Agent](../console/agent-sharing.md) with **Chat**.
+This adds `agent:interact` for native and HTTP chat and the read permissions
+for Console discovery. The person can read shared conversations and permitted
+workspace files. Tools can act with the Agent's permissions.
+
+For an HTTP client, bind just `agent:interact` to a non-Agent ServicePrincipal.
+Export `OCC_NAMESPACE` with the Agent's Namespace ID. Use a
+[CLI service key](../../reference/authentication/service-api-keys.md#use-a-service-key)
+with Installation `administer` and `read` on the Namespace and Agent. Set
+`SERVICE_PRINCIPAL_ID` to the client's ID and `AGENT_ID` to the target Agent.
+In a private working directory, run the following commands.
+
+```bash
+set -euo pipefail
+echo '{"name":"HTTP chat","permissions":[{"action":"interact","resourceKind":"agent"}]}' > role.json
+ROLE_ID="$(occ iam role create --file role.json -o json | jq -er .id)"
+jq -n --arg p "$SERVICE_PRINCIPAL_ID" --arg r "$ROLE_ID" --arg a "$AGENT_ID" \
+  '{subjectKind:"identity",subjectId:$p,roleId:$r,resourceKind:"agent",resourceId:$a}' > binding.json
+occ iam access-binding create --file binding.json
+```
+
+[Issue a key](../../reference/authentication/service-api-keys.md#issue-a-service-key)
+for that principal and [send a turn](../agent-http-chat.md). The key carries
+all current grants of the principal. Check for wider bindings before use.
+A key cannot launch browser chat.
+
+To remove chat from an existing Namespace Role that also grants `operate`,
+[create a replacement](../../reference/authorization.md#manage-namespace-policy)
+with the permissions you want to keep. Bind it to the same subject and target,
+then remove the old binding. Review inherited grants and Restrictions as well.
+
 ## Let a person run an existing Agent
 
 Exact Namespace bindings cannot grant collection-level `create`. For a person
@@ -288,10 +321,8 @@ see its status; see
 The SandboxPolicy ID is `sbp_` followed by the UUID part of the Agent ID.
 `occ agent policy get` and `occ agent policy recommendations` need its `read`.
 
-The console has no form for these grants. **Share Agent** on the Agent's
-**Access** tab grants full [native administration](../console/agent-sharing.md)
-of the Agent, not this set, so use the CLI or HTTP API as in
-[Add a person](#add-a-person).
+Use the CLI or HTTP API as in [Add a person](#add-a-person) for these grants.
+[Share Agent](../console/agent-sharing.md) offers chat or native administration.
 
 These exact-resource grants do not let the person create Agents, Sources, or
 Configurations. Separate configured Group or Owner bindings may grant create.
@@ -299,10 +330,10 @@ Codex device login on the Agent needs Agent `update` and `read`, plus
 credential-source `create` in the Namespace, which exact-resource grants cannot
 give. See
 [Use a personal Codex login](../deploy/credential-lifecycle.md#use-a-personal-codex-login).
-To message the Agent, the person can use a configured channel or
-[native chat](../../reference/agent-native-admin.md) with exact Agent `operate`.
-Native administration requires `administer`. Password and OIDC sessions support
-native access; Google sessions do not.
+To enable chat, also [grant `agent:interact`](#grant-chat-on-one-agent).
+`agent:operate` alone leaves chat disabled. Native administration requires
+`administer` and includes browser chat. [Native access](../../reference/agent-native-admin.md#who-can-open-it)
+supports password and OIDC sessions. A configured channel has its own rules.
 
 <a id="let-an-agent-use-a-secret"></a>
 

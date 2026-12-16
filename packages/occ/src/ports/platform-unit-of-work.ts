@@ -79,6 +79,7 @@ export function bindPlatformUnitOfWork(
       "holdPrincipalAccount",
       "holdAuthenticationSession",
       "holdIAMConfiguration",
+      "consumeAgentInteractCheck",
       "holdCredentialProxyAdmission",
     ]),
     modelProviders: bindRepository(repositories.modelProviders, lifetime, [
