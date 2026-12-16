@@ -22,7 +22,7 @@ policy editing, IAM or the HTTP API.
 1. [Admission](../../packages/occ/src/agent-deployment-admission.ts) records one snapshot
    per Source and puts injection rules on the binding. [Compute](../../docs/reference/drivers/compute.md)
    checks the actual startup or staged inputs rather than an execution mode.
-2. [PostgreSQL](../../migrations/0152_credential_deployment_bindings.sql) joins saved
+2. [PostgreSQL](../../migrations/0153_credential_deployment_bindings.sql) joins saved
    rules by binding ID. Reject ambiguous mappings and keep the public-route overlap
    check. Preserve retired revisions as metadata, never as launch inputs.
 3. The [Worker](../../apps/controller/src/worker.ts) passes the target, active binding

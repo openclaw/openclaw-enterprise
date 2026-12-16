@@ -48,10 +48,13 @@ retry the request and check that both providers appear.
 Open **Pages/Model providers → Administrator**. Edit **Team gateway**. Check
 that the POST request uses `10.42.0.12:8443` and that the form lists Dedicated
 OpenClaw for Chat Completions. Cancel. Select **Add model provider** and
-enter a name and an HTTPS URL ending in `/v1`. Change **API format** and check
-the POST path. Select **Create connection template** and verify the same host,
-port and path. Add a model, choose the default and save. Check that editing the
-provider restores the selected Template.
+enter a name and `https://models.example.com/team/ai/`. For **OpenAI Responses**,
+check that the preview shows `POST https://models.example.com/team/ai/responses`.
+Select **Create connection template** and verify the host, port 443 and the same
+POST path. Save the Template. Add a model, choose the default and save the provider.
+Reopen the provider and change **API format** to **OpenAI Chat Completions**.
+Check that the path changes to `/team/ai/chat/completions` and that the previous
+Template no longer matches.
 
 Open **Pages/Create Agent → Create Saved Provider**. Select **Research inference**,
 choose a Namespace key and switch from Codex to OpenClaw. Change the model.

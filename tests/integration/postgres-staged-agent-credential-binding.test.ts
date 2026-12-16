@@ -6795,14 +6795,15 @@ test(
         async () => {
           const host = "inference.models.svc.cluster.local";
           const nextHost = "10.42.0.12";
-          const destinations = [post(host, 443, "/v1/**"), post(nextHost, 8443, "/v1/**")];
+          const chatPath = "/team/ai/chat/completions";
+          const destinations = [post(host, 443, "/**"), post(nextHost, 8443, chatPath)];
           const template = await createTemplate("Inference", undefined, destinations);
           const source = await createStaticSource("Inference key", {
             connectionTemplateId: template.id,
           });
           const settings = {
             displayName: "Internal inference",
-            baseUrl: `https://${host}/v1`,
+            baseUrl: `https://${host}`,
             protocol: "openai-responses",
             connectionTemplateId: template.id,
             models: [
@@ -6915,7 +6916,7 @@ test(
           const original = await deploy(first.id);
           assert.equal(original.harness.modelProviderId, provider.id);
           assert.deepEqual(original.credentialSources, [sourceSnapshot(source.id, template.id, 1)]);
-          const route = modelRequest(ANY_EXECUTABLE, host, 443, "/v1/responses");
+          const route = modelRequest(ANY_EXECUTABLE, host, 443, "/responses");
           assert.deepEqual(original.credentialDeployment?.networkAccessPolicy.allowed, [route]);
           assert.deepEqual(original.credentialDeployment?.bindings, [
             modelBinding(source.id, "codex", route),
@@ -6939,7 +6940,7 @@ test(
           // A later deployment gets the new route. Recovery of the old one keeps the original.
           const replacement = {
             ...settings,
-            baseUrl: `https://${nextHost}:8443/v1`,
+            baseUrl: `https://${nextHost}:8443/team/ai`,
             protocol: "openai-completions",
           };
           await request(
@@ -6978,7 +6979,7 @@ test(
             201,
           );
           const revision = await deploy(second.id);
-          const nextRoute = modelRequest(ANY_EXECUTABLE, nextHost, 8443, "/v1/chat/completions");
+          const nextRoute = modelRequest(ANY_EXECUTABLE, nextHost, 8443, chatPath);
           assert.deepEqual(revision.credentialDeployment?.networkAccessPolicy.allowed, [nextRoute]);
           assert.deepEqual(
             revision.credentialDeployment?.bindings.map(({ injectionPolicy }) => injectionPolicy),
@@ -7004,7 +7005,7 @@ test(
             `/connection-templates/${template.id}`,
             {
               mode: "static",
-              destinations: [destinations[0]],
+              destinations: [post(nextHost, 8443, "/v1/chat/completions")],
             },
             200,
           );
