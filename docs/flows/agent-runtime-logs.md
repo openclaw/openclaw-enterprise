@@ -1,7 +1,7 @@
 ---
 created: 2026-09-30
 updated: "2026-12-16"
-last_updated_session: "authoring-run/05f52aa6-7eaf-4bbb-bdc8-444e704fc92d"
+last_updated_session: "authoring-run/f3f876af-4dc9-4753-acd0-dedacb7df27d"
 ---
 
 # Agent runtime logs flow
@@ -105,8 +105,9 @@ No selectable Pod yields an empty page (`cursor: null`) or header-only download
 before audit or log read.
 
 A missing or expired cursor (one hour) or changed Pod name, container or
-`previous` starts a new view. UID or restart changes alone mark `stream_replaced`
-within the view. OCC records the admitting action in
+`previous` starts a new view. UID or restart changes, even during a read,
+mark `stream_replaced` and reset the position and bound within the view.
+OCC records the admitting action in
 `openclaw.agents.runtime_logs.view`.
 Continuing polls repeat authorization, admission and Pod checks without another
 access audit. An authorized read proceeds even if [audit delivery](audit-ledger.md) fails. Compute rechecks revision labels, Pod UID and container, then
@@ -118,40 +119,39 @@ status cannot hide output. Other failures keep their mapping.
 `kubernetesRuntimeLogLine` separates kubelet's RFC3339 timestamp from each raw
 line and converts numeric offsets to UTC while retaining every fractional digit.
 Unknown or malformed offset prefixes remain untimed raw text.
-OCC keeps the initial `sinceSeconds` bound after a nonempty read and filters
-older overlap. Otherwise polls resume from the last delivered timestamp or,
-for empty views, the previous read (full or cut tails report `window_exceeded`).
+Ordered polls resume 2 seconds before the last delivered timestamp, rounding
+`sinceSeconds` up. The initial bound filters delivery, not each Driver request.
+Appends before this moving overlap can go unseen. Empty views resume from
+the previous read (full or cut tails report `window_exceeded`).
 
-A 1 MiB Driver cut advances the read within that bound. If the same overlap
-blocks every poll, OCC waits until all timed rows, including the partial row,
-are over 3 seconds old. It resumes from this read, dates `window_exceeded` at
-the cut and keeps open PEM blocks masked.
+A 1 MiB Driver cut advances the read. If overlap blocks every poll, OCC waits
+until all timed rows, including the partial row, are over 3 seconds old. It
+resumes from this read, dates `window_exceeded` at the cut and keeps open PEM
+blocks masked.
 
-Keyed hashes protect masked values in signed, unencrypted cursors. Verified
-`v1` cursors expire into new audited views. After a clock step back, OCC
-tracks the matching prefix across page cuts to identify earlier appends.
-If one to eight rows roll off, the entire remaining suffix (at least two
-rows) must match the new prefix. An empty, uncut poll of the same instance
-preserves the last nonempty position.
+Cursors use signatures and keyed hashes, not encryption. Verified `v1` cursors
+expire into new audited views. A page cut or observed clock step can restore
+the wider window. OCC skips prepended history only on a signed prefix match.
+After 1–8 rows roll off, the entire remaining suffix (at least two rows)
+must match. Empty, uncut polls preserve the position.
 
-An ordered prefix after an earlier timestamp or a short uncut page establishes
-`frontierComplete`. With the group start and matching suffix hashes in order,
-OCC skips `frontierCount` occurrences, even beyond 16. Otherwise each hash
-matches one occurrence. New text requires full history; extra copies also
-require completeness. Hash recovery invalidates the count. Advancing past
-ambiguous rows reports `window_exceeded` at their time.
+An earlier timestamp or short uncut page establishes `frontierComplete` for
+ordered rows. With the group start and matching suffix hashes, OCC skips
+`frontierCount` occurrences. Otherwise each hash matches one occurrence. New
+text requires full history; extra copies also require completeness. Hash
+recovery invalidates the count. Advancing past ambiguous rows reports
+`window_exceeded` at their time.
 
-`cursor.ts` keeps up to 16 hashes and shortens only the latest history to fit
-1,900 payload characters. A `null` count prevents legacy count inference.
-After a rollback, an older reader can reject a compacted cursor. Reopen Agent
-log **Follow** for a fresh tail. The previous position is not preserved.
+`cursor.ts` trims only the latest 16-hash history to fit 1,900 payload characters.
+For unknown counts, compacted `v2` cursors give older readers a lower bound
+without positional proof. After rollback, older readers can miss clock steps
+or reject earlier `null` counts. Reopen Agent log **Follow** for a fresh tail;
+the previous position is lost.
 
-OCC reports `stream_replaced`, `window_exceeded`, `cursor_expired` or `truncated`
-and passes rows to `runtime-logs/sanitize.ts:sanitizeRuntimeLogChunk`, the only
-producer of `SanitizedRuntimeLogRecord`. `page-budget.ts` fits the serialized
-response, cursor and HTTP metadata within 512 KiB without more reads or audits.
-`runtimeLogEvidence` checks all complete fetched rows before time filtering or
-paging. Only delivered rows advance state.
+`runtimeLogEvidence` checks all complete fetched rows before filtering or paging.
+Only `runtime-logs/sanitize.ts:sanitizeRuntimeLogChunk` produces `SanitizedRuntimeLogRecord`.
+`page-budget.ts` fits the response, cursor and HTTP metadata within 512 KiB
+without more reads or audits. Only delivered rows advance state.
 
 Signed `pemOpen`/`pemAfterTime` describe delivered boundaries, never fetched overlap.
 Timestamp order is validated through the last delivered line; each line is
@@ -281,6 +281,8 @@ Driver failures use fixed `RUNTIME_LOGS_*` codes; requests have ten-second deadl
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-16 02:36: Explain moving overlap and rollback. (authoring-run/f3f876af-4dc9-4753-acd0-dedacb7df27d - 9e2bf9c7e1e160a033d976bd96873933ac678019)
 
 - 2026-12-16 01:59: Explain fetched evidence, empty polls and cursor rollback. (authoring-run/05f52aa6-7eaf-4bbb-bdc8-444e704fc92d - 9e2bf9c7e1e160a033d976bd96873933ac678019)
 

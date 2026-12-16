@@ -9,6 +9,7 @@ import type {
 } from "@openclaw-enterprise/contracts";
 import {
   newRuntimeLogViewId,
+  RUNTIME_LOG_MAX_FRONTIER_HASHES,
   runtimeLogTimeKey,
   validRuntimeLogFrontierTime,
   type RuntimeLogCursorBinding,
@@ -31,7 +32,6 @@ type ContainerLogLine = AgentRuntimeLogChunk["lines"][number];
 export const RUNTIME_LOG_LIMIT_BYTES = 1024 * 1024;
 export const RUNTIME_LOG_DEFAULT_TAIL_LINES = 200;
 export const RUNTIME_LOG_MAX_TAIL_LINES = 1000;
-const RUNTIME_LOG_MAX_FRONTIER_HASHES = 16;
 const RESUME_OVERLAP_SECONDS = 2;
 
 export interface RuntimeLogQuery {
@@ -170,8 +170,11 @@ function containerPrefixHash(
   codec: RuntimeLogCursorCodec,
   lines: AgentRuntimeLogChunk["lines"],
   count: number,
+  start = 0,
 ): string {
-  return codec.lineHash(JSON.stringify(lines.slice(0, count).map(({ time, raw }) => [time, raw])));
+  return codec.lineHash(
+    JSON.stringify(lines.slice(start, start + count).map(({ time, raw }) => [time, raw])),
+  );
 }
 
 // Save one digest of the entire remaining tail per shift, not individual
@@ -294,16 +297,16 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
     leading.push(runtimeLogGap("stream_replaced", stream));
   }
   const resume = sameStream && prior.lastTime !== null ? prior : undefined;
-  const checkpoint = sameStream ? prior.containerWindow : undefined;
+  const priorWindow = sameStream ? prior.containerWindow : undefined;
   // An empty prefix cannot distinguish appends from a restored overlap.
   const drained =
-    checkpoint !== undefined &&
-    checkpoint.seen > 0 &&
-    checkpoint.count === checkpoint.seen &&
+    priorWindow !== undefined &&
+    priorWindow.seen > 0 &&
+    priorWindow.count === priorWindow.seen &&
     resume !== undefined;
   // After a byte cut advance the Driver read by time, retaining the position
   // in case the same reordered rows still fill the overlap.
-  const advanceCut = (drained && checkpoint.truncated) || resume?.afterCut === true;
+  const advanceCut = (drained && priorWindow.truncated) || resume?.afterCut === true;
   // A view that has delivered no line yet (a quiet container, or an empty
   // `sinceSeconds` window) continues from its previous page, not from the whole tail:
   // cursor polls need not repeat `sinceSeconds`, and a cursor reads newer lines only.
@@ -329,10 +332,10 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
   }
   const secondsSince = (time: number) =>
     Math.min(86_400, Math.max(1, Math.ceil((now() - time) / 1000) + RESUME_OVERLAP_SECONDS));
-  // Keep the initial query bound through short pages too. A moving overlap
-  // around the last row can leave earlier appends out of the Driver response.
-  const originalFloor = checkpoint === undefined ? resume?.sinceTime : checkpoint.sinceTime;
-  const fixedFloor = advanceCut ? undefined : originalFloor;
+  // A delivery bound does not require rereading the whole interval. Only an
+  // active page or reordered prefix needs a fixed Driver window.
+  const priorFloor = resume?.sinceTime ?? priorWindow?.sinceTime;
+  const fixedFloor = priorWindow !== undefined && !advanceCut ? priorFloor : undefined;
   const sinceSeconds =
     fixedFloor !== undefined
       ? fixedFloor === null
@@ -344,12 +347,6 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
           ? secondsSince(quiet.issuedAt)
           : query.sinceSeconds;
   const readStartedAt = now();
-  let windowSinceTime =
-    fixedFloor !== undefined
-      ? fixedFloor
-      : sinceSeconds === undefined
-        ? null
-        : new Date(readStartedAt - sinceSeconds * 1000).toISOString();
   const chunk = validChunk(
     await input.readLogs({
       source: sourceId,
@@ -392,11 +389,21 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
   // Masking and withholding depend on the entire complete fetch, even when
   // the time bound or a page cut excludes a row from delivery.
   const evidence = runtimeLogEvidence(fetchedLines);
+  // The request used the described instance. Neither its time bound nor its
+  // checkpoint applies if the Driver observed a replacement during the read.
+  const checkpoint = replacedDuringRead ? undefined : priorWindow;
+  const originalFloor = replacedDuringRead ? undefined : priorFloor;
+  const fixedWindow = !replacedDuringRead && fixedFloor !== undefined;
+  let windowSinceTime = fixedWindow
+    ? fixedFloor
+    : sinceSeconds === undefined
+      ? null
+      : new Date(readStartedAt - sinceSeconds * 1000).toISOString();
   // Relative seconds can round the next read outward. Canonicalize the observed
   // window before hashing/counting it so earlier rows cannot cause a false reset.
   // The initial floor must also retain every timestamp the backend actually read,
   // even when its clock differs from OCC's.
-  if (fixedFloor === undefined && windowSinceTime !== null) {
+  if (!fixedWindow && windowSinceTime !== null) {
     for (const line of fetchedLines) {
       if (
         validRuntimeLogFrontierTime(line.time) &&
@@ -415,7 +422,6 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
   }
   const canMatch =
     checkpoint !== undefined &&
-    !replacedDuringRead &&
     (drained ||
       (checkpoint.tailLines === query.tailLines && checkpoint.truncated === chunk.truncated));
   // Index progress within the query, but look up evidence by fetched position.
@@ -437,21 +443,28 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
   const quietPosition =
     checkpoint !== undefined &&
     checkpoint.count > 0 &&
-    !replacedDuringRead &&
     !chunk.truncated &&
     completeLines.length === 0
       ? prior
       : undefined;
+  // Returning from a moving overlap to the original window can prepend older
+  // history. Skip it only if the entire previously seen prefix still matches.
+  const matchFloor = canMatch && resume?.sinceTime !== undefined ? checkpoint.sinceTime : null;
+  const prefixStart =
+    matchFloor === null
+      ? 0
+      : completeLines.findIndex(
+          ({ time }) =>
+            !validRuntimeLogFrontierTime(time) || compareRuntimeLogTime(time, matchFloor) >= 0,
+        );
   const checkpointValid =
     canMatch &&
+    prefixStart >= 0 &&
     (checkpoint.seen > 0 || completeLines.length === 0) &&
-    checkpoint.seen <= completeLines.length &&
-    checkpoint.hash === containerPrefixHash(codec, completeLines, checkpoint.seen);
+    prefixStart + checkpoint.seen <= completeLines.length &&
+    checkpoint.hash === containerPrefixHash(codec, completeLines, checkpoint.seen, prefixStart);
   const checkpointLost =
-    checkpoint !== undefined &&
-    !replacedDuringRead &&
-    !checkpointValid &&
-    quietPosition === undefined;
+    checkpoint !== undefined && !checkpointValid && quietPosition === undefined;
   // Only an exact suffix at the start of the tail proves overlap. A match
   // occurring later cannot vouch for intervening rows.
   let rolled = 0;
@@ -487,7 +500,7 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
   // Apply the old time filter only to the original window. A matching
   // nonempty prefix proves later rows were appended, even across more cuts.
   let overlapEnd = checkpointValid
-    ? (checkpoint.overlapEnd ?? checkpoint.seen)
+    ? prefixStart + (checkpoint.overlapEnd ?? checkpoint.seen)
     : completeLines.length;
   const dedupResume =
     sameStream &&
@@ -632,7 +645,7 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
   ) {
     leading.push(runtimeLogGap("window_exceeded", observedStream, earliest));
   }
-  const skip = checkpointValid ? checkpoint.count : rolled;
+  const skip = checkpointValid ? prefixStart + checkpoint.count : rolled;
   const remaining = skip ? eligible.filter(({ index }) => index >= skip) : eligible;
   const progressResume = checkpointValid || rolled ? resume : dedupResume;
   const progressCount = deliveredCount(progressResume);
@@ -691,13 +704,16 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
     const consumed = pageCut ? prefixEnd : completeLines.length;
     const prefix = completeLines.slice(0, prefixEnd);
     const ordered = orderedTimedLines(prefix);
-    // After a clock step back, resuming by time alone replays earlier rows
-    // with later timestamps. Keep the signed position while the prefix matches.
-    // A confirmed roll can remove the only out-of-order row. Keep the
-    // surviving position even when this poll delivered nothing.
+    // A roll can remove the only out-of-order row. Keep its signed position
+    // through quiet polls, but release it once ordered time advances again.
+    const last = [...delivered].reverse().find((line) => line.time !== null);
+    const orderedAdvance =
+      ordered &&
+      last !== undefined &&
+      resume?.lastTime != null &&
+      compareRuntimeLogTime(last.time!, resume.lastTime) > 0;
     const followPosition =
-      rolled > 0 ||
-      (checkpointValid && checkpoint.suffix !== undefined) ||
+      (!orderedAdvance && (rolled > 0 || (checkpointValid && checkpoint.suffix !== undefined))) ||
       (!ordered &&
         !orderedTimedLines(prefix.filter((line) => validRuntimeLogFrontierTime(line.time))));
     const retainCheckpoint =
@@ -751,7 +767,6 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
       pemAfterTime = null;
     }
     const truncated = chunk.truncated || pageCut;
-    const last = [...delivered].reverse().find((line) => line.time !== null);
     const leadingWindowGap = leading.some(
       (record) => record.type === "gap" && record.reason === "window_exceeded",
     );
@@ -849,11 +864,15 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
     // A drained position no longer needs its pre-cut baseline.
     const finished = followPosition && consumed === completeLines.length && lastTime !== null;
     const keepBase = !finished && dedupResume !== undefined;
-    // A Driver cut moves the next request forward, not the query's lower
-    // bound. Keep filtering the overlap without reopening the blocked read.
+    // A page cut or clock step in a moving read needs both the original
+    // delivery bound and the narrower prefix bound until the next match.
+    // Never reopen an interval already blocked by the Driver byte limit.
     const floor = sameStream ? originalFloor : windowSinceTime;
     const keepFloor =
-      !retainCheckpoint && !replacedDuringRead && lastTime !== null && floor != null;
+      !replacedDuringRead &&
+      lastTime !== null &&
+      floor != null &&
+      (!retainCheckpoint || (!advanceCut && !chunk.truncated && floor !== windowSinceTime));
     const position: RuntimeLogCursorPosition = {
       viewId,
       container: pod.container,

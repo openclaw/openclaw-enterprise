@@ -298,6 +298,24 @@ test("container clock rollover skips a repeated byte cut inside the overlap", as
   assert.deepEqual(rowIds(next), [3]);
 });
 
+test("container log polls discard the time bound on a mid-read instance change", async () => {
+  const now = Date.parse("2026-09-30T12:10:00Z");
+  const rows = [{ time: iso(now - 1500), raw: "row=1; replacement" }];
+  for (const change of ["uid", "restart"]) {
+    const reader = pollReader();
+    await reader.poll([{ time: iso(now - 500), raw: "row=0; initial" }], {
+      query: { sinceSeconds: 1 },
+    });
+    const uid = randomUUID();
+    const stream = change === "uid" ? { podUid: uid } : { restartCount: 1 };
+    const replaced = await reader.poll(rows, { stream });
+    assert.equal(gapCount(replaced, "stream_replaced"), 1);
+    assert.deepEqual(rowIds(replaced), [1]);
+    const pod = change === "uid" ? { uid } : { restartCount: 1 };
+    assert.deepEqual((await reader.poll(rows, { pod })).records, []);
+  }
+});
+
 test("container log polls advance past a Driver cut without widening the requested window", async () => {
   const reader = pollReader();
   const start = Date.parse("2026-09-30T12:10:00Z");
@@ -328,6 +346,20 @@ test("container clock rollover keeps a confirmed tail through a quiet poll", asy
   assert.deepEqual((await reader.poll(rows.slice(1, 3))).records, []);
   assert.deepEqual(rowIds(await reader.poll(rows.slice(1))), [3]);
   assert.deepEqual((await reader.poll(rows.slice(1))).records, []);
+});
+
+test("container log polls resume bounded reads when a roll restores ordered progress", async () => {
+  const reader = pollReader();
+  const now = Date.parse("2026-09-30T12:10:00Z");
+  const rows = [-2000, -4000, -3000, 0].map((ms, i) => ({
+    time: iso(now + ms),
+    raw: `row=${i}; event`,
+  }));
+  await reader.poll(rows.slice(0, 3), { query: { sinceSeconds: 3600 } });
+  assert.deepEqual(rowIds(await reader.poll(rows.slice(1))), [3]);
+  const quiet = await reader.poll(rows.slice(-1), { elapsed: 1000 });
+  assert.equal(reader.requests.at(-1)?.sinceSeconds, 3);
+  assert.deepEqual(quiet.records, []);
 });
 
 test("container log polls keep a reordered prefix across an empty read until replacement", async () => {
@@ -414,6 +446,12 @@ test("container log polls bound the cursor after hash recovery on a growing page
     const second = await reader.poll(grown, options);
     assert.equal(second.truncated, true);
     assert.ok(second.cursor && second.cursor.split(".")[1]!.length <= 1900);
+    // A v2 reader must see incomplete history, never a null count or positional proof.
+    const wire = cursorPayload(second.cursor);
+    assert.ok(typeof wire === "object" && wire !== null && "fn" in wire);
+    assert.ok(typeof wire.fn === "number" && wire.fn > reader.position.lastHashes.length);
+    assert.ok(!("fc" in wire) || wire.fc !== true);
+    assert.equal(reader.position.frontierCount, null);
     const last = await reader.poll(grown, options);
     assert.deepEqual([...rowIds(first), ...rowIds(second), ...rowIds(last)], range(155));
     const rolled = await reader.poll([...grown.slice(1), row(155)], options);
@@ -1080,30 +1118,76 @@ test("container checkpoints preserve the existing overlap through backend proces
   assert.deepEqual([...rowIds(first.data), ...rowIds(next.data)], range(60));
 });
 
+async function filteredContainerLogs(skew: number) {
+  const reads: { sinceSeconds: number; count: number }[] = [];
+  const route = await logsRoute({
+    label: "container-relative-window",
+    wrap: (underlying) => {
+      assert.ok(underlying.readAgentRuntimeLogs);
+      const read = underlying.readAgentRuntimeLogs.bind(underlying);
+      return {
+        ...underlying,
+        async readAgentRuntimeLogs(binding, request) {
+          const chunk = await read(binding, request);
+          if (request.sinceSeconds === undefined) {
+            return chunk;
+          }
+          const floor = Date.now() - skew - request.sinceSeconds * 1000;
+          const lines = chunk.lines.filter(
+            ({ time }) => time === null || Date.parse(time) >= floor,
+          );
+          reads.push({ sinceSeconds: request.sinceSeconds, count: lines.length });
+          return { ...chunk, lines };
+        },
+      };
+    },
+  });
+  return { ...route, reads };
+}
+
+test("container ordered follow rereads only the overlap after an hour-long query", async () => {
+  const route = await filteredContainerLogs(0);
+  const now = Date.now();
+  const last = now - 10_000;
+  route.state.lines = range(150).map((i) => ({
+    time: iso(last - (149 - i) * 10_000),
+    raw: `row=${i}; ${"x".repeat(2048)}`,
+  }));
+  const first = await readPage(route, { sinceSeconds: 3600 });
+  assert.deepEqual(rowIds(first.data), range(150));
+  const quiet = await readPage(route, { cursor: first.data.cursor });
+  assert.deepEqual(quiet.data.records, []);
+  assert.ok(route.reads[1]!.sinceSeconds <= Math.ceil((Date.now() - last) / 1000) + 2);
+
+  // The previous 150 rows age out of the overlap once the new row is delivered.
+  const appended = Date.now();
+  route.state.lines.push({ time: iso(appended), raw: "row=150; new" });
+  const next = await readPage(route, { cursor: quiet.data.cursor });
+  assert.deepEqual(rowIds(next.data), [150]);
+  const unchanged = await readPage(route, { cursor: next.data.cursor });
+  assert.deepEqual(unchanged.data.records, []);
+  assert.equal(route.reads[0]!.sinceSeconds, 3600);
+  assert.ok(route.reads[3]!.sinceSeconds <= Math.ceil((Date.now() - appended) / 1000) + 2);
+  assert.deepEqual(
+    route.reads.map(({ count }) => count),
+    [150, 1, 2, 1],
+  );
+
+  // A visible step restores the interval. Its older history precedes the
+  // signed overlap and must not replay when the next append arrives.
+  route.state.lines.push({ time: iso(appended - 1000), raw: "row=151; step" });
+  const step = await readPage(route, { cursor: unchanged.data.cursor });
+  assert.deepEqual(rowIds(step.data), [151]);
+  route.state.lines.push({ time: iso(appended - 8000), raw: "row=152; earlier" });
+  const wider = await readPage(route, { cursor: step.data.cursor });
+  assert.deepEqual(rowIds(wider.data), [152]);
+  assert.equal(gapCount(wider.data, "window_exceeded"), 0);
+});
+
 test("container checkpoint windows remain stable when relative seconds round outward", async (t) => {
   freezeClock(t);
   for (const skew of [0, 2000]) {
-    const route = await logsRoute({
-      label: "container-relative-window",
-      wrap: (underlying) => {
-        assert.ok(underlying.readAgentRuntimeLogs);
-        const read = underlying.readAgentRuntimeLogs.bind(underlying);
-        return {
-          ...underlying,
-          async readAgentRuntimeLogs(binding, request) {
-            const chunk = await read(binding, request);
-            if (request.sinceSeconds === undefined) {
-              return chunk;
-            }
-            const floor = Date.now() - skew - request.sinceSeconds * 1000;
-            return {
-              ...chunk,
-              lines: chunk.lines.filter(({ time }) => time === null || Date.parse(time) >= floor),
-            };
-          },
-        };
-      },
-    });
+    const route = await filteredContainerLogs(skew);
     const now = Date.now();
     const rows = wireContainerRows(iso(now - (skew === 0 ? 1000 : 11000)));
     route.state.lines = [
@@ -1131,8 +1215,7 @@ test("container checkpoint windows remain stable when relative seconds round out
     const same = await readPage(route, { cursor: short.data.cursor });
     assert.deepEqual(rowIds(same.data), []);
 
-    // A short first page must keep the requested minute, not the smaller
-    // overlap around its last row. The Driver filters each request above.
+    // A step inside the moving overlap restores the requested minute.
     const end = Date.now();
     route.state.lines = [{ time: iso(end - 1000), raw: "row=0; start" }];
     const minute = await readPage(route, { sinceSeconds: 60 });
@@ -1149,6 +1232,10 @@ test("container checkpoint windows remain stable when relative seconds round out
     assert.deepEqual(rowIds(followed.data), [2, 3]);
     const stableMinute = await readPage(route, { cursor: followed.data.cursor });
     assert.deepEqual(stableMinute.data.records, []);
+    assert.deepEqual(
+      route.reads.slice(-4).map(({ sinceSeconds }) => sinceSeconds),
+      [60, 3, 62, 62],
+    );
   }
 });
 
