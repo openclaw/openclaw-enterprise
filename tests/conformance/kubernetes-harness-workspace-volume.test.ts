@@ -1,10 +1,7 @@
 import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
-  ConfigurationValidationError,
-  type AgentRevision,
-} from "../../packages/contracts/src/index.ts";
+import { ConfigurationValidationError } from "../../packages/contracts/src/index.ts";
 import {
   checkDedicatedHarnessClaim,
   checkScratchRequirements,
@@ -32,34 +29,11 @@ const render: Parameters<typeof checkDedicatedHarnessClaim>[1] = (
   scratch,
 ) => {
   const driver = createTestKubernetesComputeDriver("harness-workspace", { channelRuntime: true });
-  const revision: AgentRevision = {
+  const revision = routedRevision(driver, {
     id: owner.revisionId,
-    namespaceId: owner.namespaceId,
     agentId: owner.agentId,
-    development: true,
-    revision: 1,
-    backendId: null,
-    configurationId: "configuration-test",
-    configurationKind: "agent",
-    configurationGeneration: 1,
-    configuration: { agents: { defaults: {} } },
-    gatewayManagedMode: true,
-    harness: {
-      id: node === "native" ? "openclaw" : "codex",
-      version: "1",
-      mode: "dedicated",
-      overrides: {},
-      configuration: {},
-    },
-    harnessAuth: { method: "runtime" },
-    compute: { id: driver.id, implementation: driver.implementation },
-    servicePrincipalId: "service-principal-test",
-    createdAt: "2026-08-18T00:00:00.000Z",
-  };
-  const program =
-    node === "native"
-      ? { kind: "native-worker" as const, configuration: "{}" }
-      : { kind: "codex-app-server" as const };
+    namespaceId: owner.namespaceId,
+  });
   const deployment = driver["deployment"]({
     name: "test-agent",
     ownership: owner,
@@ -71,10 +45,10 @@ const render: Parameters<typeof checkDedicatedHarnessClaim>[1] = (
     harnessAuth: { loginMode, environment: [] },
     enabledChannels: [],
     workspaceSetup: initialSetup ? setup : undefined,
-    program,
+    program: { kind: "codex-app-server" },
     node: driver["harnessNode"](
       revision,
-      program.kind,
+      "codex-app-server",
       "kubernetes",
       node === "none" ? undefined : { name: nodeName },
     ),

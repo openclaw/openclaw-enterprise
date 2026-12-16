@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { openClawProgram } from "../../apps/controller/src/drivers/compute/openclaw-program.ts";
 import {
   createKubernetesComputeDriver,
   harnessWorkspacePreparationScript,
@@ -687,23 +686,16 @@ export function checkGatewayAndHarnessStorage() {
     ),
   );
 
-  // Node credentials survive Pod and revision changes, isolated by Harness on the same claim.
-  const revision = routedRevision(driver, {
-    agentId,
-    id: "revision-node-state",
-    configuration: {},
-    harness: { id: "openclaw", mode: "dedicated" },
-  });
-  const withNode = (candidate: typeof revision) => {
-    const nodeName = driver["workspaceNodeName"](candidate);
-    const kind = openClawProgram(candidate.harness);
-    assert.ok(kind === "native-worker" || kind === "codex-app-server");
+  // A replacement Codex Pod reuses the same private node directory.
+  const withNode = (id: string) => {
+    const revision = routedRevision(driver, { agentId, id });
+    const nodeName = driver["workspaceNodeName"](revision);
     const workload = driver["deployment"]({
       ...harnessInput,
-      ownership: { ...ownership, revisionId: candidate.id },
-      program: kind === "native-worker" ? { kind, configuration: "{}" } : { kind },
-      harnessAuth: { loginMode: "api_key", environment: [] },
-      node: driver["harnessNode"](candidate, kind, "kubernetes", { name: nodeName }),
+      ownership: { ...ownership, revisionId: id },
+      program: { kind: "codex-app-server" },
+      harnessAuth: preparedAuth(driver, name, false),
+      node: driver["harnessNode"](revision, "codex-app-server", "kubernetes", { name: nodeName }),
     });
     const { security, initialization, volumes, mounts } = storagePod(workload);
     assert.deepEqual(security, rendered.security);
@@ -715,13 +707,8 @@ export function checkGatewayAndHarnessStorage() {
     const node = sandboxMounts.at(-1);
     assert.ok(node && node.mountPath === "/home/node/.openclaw-node");
     assert.equal(node.readOnly, false);
-    assert.ok(typeof node.subPath === "string" && !node.subPath.includes("/"));
-    return { mounts: sandboxMounts, node };
+    assert.equal(node.subPath, nodeName);
+    return sandboxMounts;
   };
-  const original = withNode(revision);
-  assert.deepEqual(withNode(revision), original);
-  assert.deepEqual(withNode({ ...revision, id: "replacement-node-state" }), original);
-  const other = withNode({ ...revision, harness: { ...revision.harness, id: "codex" } });
-  assert.notEqual(other.node.subPath, original.node.subPath);
-  assert.deepEqual(other.mounts.slice(0, -1), original.mounts.slice(0, -1));
+  assert.deepEqual(withNode("replacement-node-state"), withNode("revision-node-state"));
 }

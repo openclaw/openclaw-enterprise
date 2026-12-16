@@ -326,6 +326,7 @@ import {
 } from "./kubernetes-revision-stop-cases.ts";
 import {
   assertExecStringsWithinBudget,
+  EXEC_STRING_BUDGET,
   checkEmbeddedGatewayRecoveryKey,
   checkEmbeddedMainRosterWorkspace,
   checkLinuxProgramLoader,
@@ -525,6 +526,7 @@ function dedicatedFirstDeployFixture({
   modelEndpoint,
   modelProtocol = "openai-responses",
   standaloneWebSearch,
+  nativeOpenClawSessionCapacity,
   sandboxDriver,
   openShellGit,
   credentialDeliveryRegistration,
@@ -554,6 +556,7 @@ function dedicatedFirstDeployFixture({
       runtime: {
         transportSecretPrefix: "transport",
         gatewayStorageClassName: "local-path",
+        ...(nativeOpenClawSessionCapacity === undefined ? {} : { nativeOpenClawSessionCapacity }),
         ...(modelEndpoint === undefined
           ? {}
           : {
@@ -3718,10 +3721,25 @@ test("native OpenClaw preparation and activation use only outbound Sandbox enrol
   markReady(gatewayName);
   assert.equal((await prepare()).ready, false);
   assert.equal(provisions.length, 1);
+  // A replacement reconnects with the Agent's native identity, never its Codex predecessor's.
+  const nodeName = `workspace-node-${suffix}-${digest("harness:openclaw")}`;
+  const { retainedDirectories, environment } = provisions[0].requirements;
+  assert.deepEqual(
+    retainedDirectories.filter(({ purpose }) => purpose === "node-state"),
+    [
+      {
+        purpose: "node-state",
+        name: nodeName,
+        path: "/home/node/.openclaw-node",
+        environment: "OPENCLAW_NODE_STATE_DIR",
+      },
+    ],
+  );
+  assert.deepEqual(environment.find(({ name }) => name === "OPENCLAW_NODE_SETUP_CODE")?.valueFrom, {
+    secretKeyRef: { name: nodeName, key: "setupCode" },
+  });
   const nativeConfig = JSON.parse(
-    provisions[0].requirements.environment.find(
-      ({ name }) => name === "OPENCLAW_NATIVE_INFERENCE_CONFIG",
-    ).value,
+    environment.find(({ name }) => name === "OPENCLAW_NATIVE_INFERENCE_CONFIG").value,
   );
   assert.equal(nativeConfig.models.providers.openai.baseUrl, "https://api.openai.com/v1");
   assert.deepEqual(nativeConfig.models.providers.openai.apiKey, {
@@ -3745,9 +3763,7 @@ test("native OpenClaw preparation and activation use only outbound Sandbox enrol
   // unchecked provider baseUrl never reaches the probe. The row carries no baseUrl of its own:
   // the runtime's upfront credential check skips rows that do (finding 2904).
   const probeConfig = JSON.parse(
-    provisions[0].requirements.environment.find(
-      ({ name }) => name === "OPENCLAW_HARNESS_PROBE_CONFIG",
-    ).value,
+    environment.find(({ name }) => name === "OPENCLAW_HARNESS_PROBE_CONFIG").value,
   );
   const { baseUrl: workerEndpoint, ...workerPrimary } =
     nativeConfig.models.providers.openai.models[0];
@@ -3796,7 +3812,7 @@ test("native OpenClaw preparation and activation use only outbound Sandbox enrol
   state.redeemedDeviceId = "node-1";
   assert.equal((await prepare()).pendingReason, "WORKSPACE_NODE_PENDING");
   assert.equal(withdrawals.length, 0, "a disconnected receipt must keep diagnostics available");
-  const nodeSecret = read("Secret", driver.workspaceNodeName(revision));
+  const nodeSecret = read("Secret", nodeName);
   assert.equal(
     Buffer.from(nodeSecret.data.setupReceiptDeviceId, "base64").toString("utf8"),
     "node-1",
@@ -3816,7 +3832,7 @@ test("native OpenClaw preparation and activation use only outbound Sandbox enrol
   // Retry withdrawal on the admitted target. Readiness still waits for its Gateway.
   withdrawalFailure = undefined;
   assert.equal((await prepare()).ready, false);
-  const confirmedNodeSecret = read("Secret", driver.workspaceNodeName(revision));
+  const confirmedNodeSecret = read("Secret", nodeName);
   assert.equal(confirmedNodeSecret.data.setupReceiptDeviceId, undefined);
   assert.equal(Buffer.from(confirmedNodeSecret.data.deviceId, "base64").toString("utf8"), "node-1");
   assert.equal(
@@ -5860,40 +5876,19 @@ test("dedicated OpenClaw gateway receives Agent plugin approvers without plugin 
 });
 
 test("dedicated OpenClaw renders an enrolled Harness without exposing model credentials to its gateway", async () => {
-  const driverOptions = routedOptions({
-    runtime: {
-      transportSecretPrefix: "transport",
-      gatewayStorageClassName: "local-path",
-      nativeOpenClawSessionCapacity: 12,
-    },
+  const provisions = [];
+  const sandboxDriver = recordingNativeSandbox(provisions);
+  const fixture = nativeFirstDeployFixture({
+    sandboxDriver,
+    revision: nativeSandboxRevision(sandboxDriver.id, "info"),
+    nativeOpenClawSessionCapacity: 12,
   });
-  const native = nativeModelAdmission();
-  const driver = new KubernetesComputeDriver(driverOptions, { ...native, nodeEnrollment: {} });
-  const namespace = kubernetesNamespaceName(tenant.id);
+  const { driver, namespace, revision } = fixture;
+  const { agentId, configuration } = revision;
   const namespaceAddress = { name: namespace, plane: "execution" };
-  const agentId = "agent-native-worker";
-  const configuration = admitLoggingConfiguration(
-    createHarnessConfiguration("openclaw", "gpt-5"),
-    "info",
-  );
-  const revision = {
-    id: "revision-native-worker",
-    namespaceId: tenant.id,
-    agentId,
-    development: true,
-    revision: 1,
-    configurationId: "cfg-native-worker",
-    configurationKind: "agent",
-    configurationGeneration: 1,
-    gatewayManagedMode: true,
-    configuration,
-    harness: { id: "openclaw", version: "1.0.0", mode: "dedicated" },
-    sandboxDriverId: native.sandboxDriver.id,
-    ...native.revision,
-    compute: { id: driver.id, implementation: driver.implementation },
-    servicePrincipalId: "service-principal-native-worker",
-    createdAt: tenant.createdAt,
-  };
+  const driverOptions = routedOptions({
+    runtime: { transportSecretPrefix: "transport", gatewayStorageClassName: "local-path" },
+  });
   assert.throws(
     () =>
       createKubernetesComputeDriver(driverOptions).validateHarnessAuth(
@@ -6194,6 +6189,7 @@ test("dedicated OpenClaw renders an enrolled Harness without exposing model cred
           apiKey: { source: "env", provider: "model", id: "OPENAI_API_KEY" },
           models: [
             {
+              baseUrl: "https://api.openai.com/v1",
               id: "gpt-5",
               name: "gpt-5",
               api: "openai-responses",
@@ -6220,47 +6216,26 @@ test("dedicated OpenClaw renders an enrolled Harness without exposing model cred
     loggingLevel: "info",
     configuration: driver.gatewayConfiguration(revision, deviceId, namespaceAddress),
   });
-  const nativeProgram = {
-    kind: "native-worker",
-    configuration: JSON.stringify(nativeInference),
-  };
-  const workerDeployment = driver.deployment({
-    name: "agent-native-worker",
-    ownership: { ...ownership, revisionId: revision.id },
-    namespace: namespaceAddress,
-    images: { runtime: "gateway:local", workspaceSetup: driver.options.images.gateway },
-    serviceAccountName: "agent-native-worker",
-    environment: {},
-    loggingLevel: "info",
-    harnessAuth: driver.harnessAuthForRevision(revision, native.context, namespaceAddress),
-    enabledChannels: [],
-    program: nativeProgram,
-    node: driver.harnessNode(revision, nativeProgram.kind, "kubernetes", {
-      name: "workspace-node-native-worker",
-    }),
-  });
-  assertExecStringsWithinBudget([gatewayDeployment, workerDeployment]);
+  assertExecStringsWithinBudget([gatewayDeployment]);
   const gateway = gatewayDeployment.spec.template.spec.containers[0];
-  const worker = workerDeployment.spec.template.spec.containers[0];
   assert.ok(gateway);
-  assert.ok(worker);
   assert.deepEqual(gateway.readinessProbe, {
     httpGet: { path: "/readyz", port: "plugin-status" },
     periodSeconds: 2,
   });
-  assert.deepEqual(worker.readinessProbe, {
-    httpGet: { path: "/readyz", port: "plugin-status" },
-    periodSeconds: 2,
-    timeoutSeconds: 3,
-  });
-  const workerProgram = containerProgram(worker);
+  await fixture.prepare();
+  fixture.markReady(fixture.gatewayName);
+  await fixture.prepare();
+  const { command, environment } = provisions[0].requirements;
+  assert.ok(command.every((argument) => Buffer.byteLength(argument) <= EXEC_STRING_BUDGET));
+  const workerProgram = containerProgram({ args: command.slice(command.lastIndexOf("-e") + 1) });
   assert.equal(
     gateway.env.some(({ name }) => name === "OPENAI_API_KEY"),
     false,
   );
   // The Sandbox installs the approved placeholder after Compute hands it the requirements.
   assert.equal(
-    worker.env.some(({ name }) => name === "OPENAI_API_KEY"),
+    environment.some(({ name }) => name === "OPENAI_API_KEY"),
     false,
   );
   assert.equal(workerProgram.includes('"runtime-server"'), false);
@@ -6274,11 +6249,11 @@ test("dedicated OpenClaw renders an enrolled Harness without exposing model cred
     true,
   );
   assert.equal(
-    worker.env.find(({ name }) => name === "TMPDIR")?.value,
+    environment.find(({ name }) => name === "TMPDIR")?.value,
     "/tmp/openclaw-native-worker",
   );
   assert.equal(
-    worker.env.find(({ name }) => name === "NODE_COMPILE_CACHE")?.value,
+    environment.find(({ name }) => name === "NODE_COMPILE_CACHE")?.value,
     "/home/node/.openclaw-node/.cache/node-compile",
   );
   assert.equal(workerProgram.includes("chmodSync(temporary, 0o700)"), true);
@@ -6286,7 +6261,7 @@ test("dedicated OpenClaw renders an enrolled Harness without exposing model cred
   assert.equal(workerProgram.includes("OPENCLAW_BUNDLED_SKILLS_DIR"), true);
   assert.equal(workerProgram.includes('publishImageTree("/app/custodian-skills"'), true);
   assert.equal(
-    worker.env.find(({ name }) => name === "OPENCLAW_NATIVE_WORKER_CAPACITY")?.value,
+    environment.find(({ name }) => name === "OPENCLAW_NATIVE_WORKER_CAPACITY")?.value,
     "12",
     "the dedicated native node must receive its configured session capacity.",
   );
@@ -6298,22 +6273,10 @@ test("dedicated OpenClaw renders an enrolled Harness without exposing model cred
     gateway.env.find(({ name }) => name === "OPENCLAW_WORKSPACE_NODE_ID")?.value,
     deviceId,
   );
-  assert.equal(
-    worker.env.find(({ name }) => name === "OPENCLAW_NODE_SETUP_CODE")?.valueFrom.secretKeyRef.name,
-    "workspace-node-native-worker",
-  );
-  assert.equal(
-    worker.volumeMounts.some(
-      ({ name, mountPath }) =>
-        name === "openclaw-workspace" && mountPath === "/home/node/.openclaw-node",
-    ),
-    true,
-  );
   assert.deepEqual(
-    JSON.parse(worker.env.find(({ name }) => name === "OPENCLAW_NATIVE_INFERENCE_CONFIG").value),
+    JSON.parse(environment.find(({ name }) => name === "OPENCLAW_NATIVE_INFERENCE_CONFIG").value),
     nativeInference,
   );
-  assert.equal(worker.readinessProbe.timeoutSeconds, 3);
 
   // Execute the production launcher with the admitted worker identity and the
   // candidate image's source identity; native image tests qualify its binary.
