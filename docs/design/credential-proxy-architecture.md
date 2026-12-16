@@ -34,8 +34,7 @@ including [Gateway startup credentials](../reference/drivers/kubernetes-compute/
    custody. Sandbox enforces network access. Credential Proxy configures
    substitution only for requests that match the binding's rule, including
    caller, destination, operation and header. See the
-   [current enforcement limits](../reference/drivers/credential-proxy.md#limits),
-   including accepted OpenShell exceptions.
+   [current enforcement limits](../reference/drivers/credential-proxy.md#limits).
 
 See the [Driver contract](../reference/drivers/credential-proxy.md) and
 [current support](../reference/credential-sources.md#implementation-status).
@@ -137,12 +136,10 @@ See [renewal](../reference/credential-sources.md#request-renewal) and
 
 ## Credential-free requests and retired exchanges
 
-OpenShell can grant [public repository metadata access](../reference/repository-credentials/access-levels.md#public-repository-metadata)
-without injecting a credential. If the Installation ceiling permits
-`/usr/bin/curl` to reach `api.github.com:443`, OpenShell adds a rule for each
-admitted repository. For example, the rule for `acme/widgets` allows
-`GET /repos/acme/widgets`. GitHub decides what the caller can read.
-Withdrawing the Git Source leaves this separate network rule in place.
+A repository grant authorizes the [public metadata GET](../reference/repository-credentials/access-levels.md#public-repository-metadata)
+for every process in that Agent's OpenShell or managed stock Strands Box Sandbox.
+This rule needs no Installation network ceiling entry. OCC supplies no credential.
+GitHub decides what the caller can read.
 
 The retired legacy credential-egress Driver filtered metadata responses,
 authorized each protected send through OCC, and enforced its Git ref and pull

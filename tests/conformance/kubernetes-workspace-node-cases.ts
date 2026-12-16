@@ -482,7 +482,7 @@ export async function checkActivationWorkspaceNodeRefusals() {
     namespace: { name: kubernetesNamespaceName(tenant.id), plane: "control" },
     images: { runtime: options().images.gateway, workspaceSetup: options().images.gateway },
     serviceAccountName: gatewayName,
-    role: "gateway",
+    program: { kind: "gateway" },
     environment: {},
     loggingLevel: "info",
     configuration: driver["gatewayConfiguration"](revision, "previous-device", {

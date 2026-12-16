@@ -10,7 +10,6 @@ import { repositoryCredentials } from "../fixtures/repository-credentials/sessio
 import {
   assertCreatedRevision,
   identifier,
-  postgresOwnershipViolation,
   storeRefusal,
   type PlatformStateSeed,
 } from "./platform-state-contract-fixture.ts";
@@ -143,7 +142,7 @@ export async function verifyStagedCredentialStateContract(
   const refusal = storeRefusal(
     "ScopeViolationError",
     "An AgentRevision requires valid Configuration metadata, a native document, and pinned Harness and Compute descriptors.",
-    postgresOwnershipViolation,
+    "The AgentRevision credential binding is inconsistent.",
   );
   // The Worker cannot dispatch staged delivery without the admitted Sandbox identity.
   await assert.rejects(
@@ -178,11 +177,7 @@ export async function verifyStagedCredentialStateContract(
         },
       });
     }),
-    storeRefusal(
-      "ScopeViolationError",
-      "An AgentRevision requires valid Configuration metadata, a native document, and pinned Harness and Compute descriptors.",
-      "The AgentRevision belongs to an unavailable Agent.",
-    ),
+    refusal,
   );
   // The second Source has no corresponding binding in this revision.
   await assert.rejects(

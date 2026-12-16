@@ -390,7 +390,8 @@
           "a refused direct grant stays distinct from an unanswered grant on the current page": "drivers/iam/grant-access",
           "generated: tests/browser/console-direct-credential-sources.test.ts :: `an interrupted grant body preserves a received ${status} while an unreadable success stays unconfirmed`": "drivers/iam/grant-access",
           "a direct API credential save with an unknown outcome holds the page until Reload": "credentials/manage-source",
-          "a member Direct API save receipt follows Deploy permission": "drivers/iam/grant-access"
+          "a member Direct API save receipt follows Deploy permission": "drivers/iam/grant-access",
+          "Agent network review shows the approved requests on protected ports and saves both ports for deployment": "network/enforce-egress"
         }
       }
     },

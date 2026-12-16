@@ -1107,7 +1107,6 @@ export const ERROR_CODES = Object.freeze([
   "CREDENTIAL_WITHDRAWAL_IN_PROGRESS",
   "CREDENTIAL_TOKEN_UNSETTLED",
   "SANDBOX_HARNESS_CONFLICT",
-  "SANDBOX_POLICY_PROTECTED_EXECUTION",
   "REPOSITORY_GIT_SENDER_UNQUALIFIED",
   "REPOSITORY_GIT_PROFILE_UNSUPPORTED",
   "SERVICE_ACCOUNT_DRIVER_NOT_CONFIGURED",
@@ -1198,10 +1197,6 @@ export const ErrorResponse = Type.Object(
           Type.Literal("SANDBOX_HARNESS_CONFLICT", {
             description:
               "The Sandbox changed the selected Harness. After correction, retry the accepted provisioning job if one exists.",
-          }),
-          Type.Literal("SANDBOX_POLICY_PROTECTED_EXECUTION", {
-            description:
-              "The active version has a fixed network policy. The controller refuses new additions and live changes to its network rules.",
           }),
           Type.Literal("REPOSITORY_GIT_SENDER_UNQUALIFIED", {
             description:

@@ -183,7 +183,7 @@ export function registerKubernetesDeployment(): void {
       namespace: target,
       images: { runtime: "gateway:local", workspaceSetup: "gateway:local" },
       serviceAccountName: "gateway-plugin-compute",
-      role: "gateway",
+      program: { kind: "gateway" },
       environment: {},
       loggingLevel: "info",
       configuration: driver.gatewayConfiguration(candidate, undefined, target),
@@ -310,7 +310,7 @@ export function registerKubernetesDeployment(): void {
       namespace: target,
       images: { runtime: "gateway:local", workspaceSetup: "gateway:local" },
       serviceAccountName: "gateway-plugin-compute",
-      role: "gateway",
+      program: { kind: "gateway" },
       environment: {},
       loggingLevel: "info",
       configuration: driver.gatewayConfiguration(candidate, undefined, target),
@@ -363,7 +363,7 @@ export function registerKubernetesDeployment(): void {
         workspaceSetup: "openclaw-enterprise/gateway-fixture:local",
       },
       serviceAccountName: "agent-plugin-compute",
-      role: "agent",
+      program: { kind: "codex-app-server" },
       environment: {},
       loggingLevel: "info",
       harnessAuth: driver.harnessAuthForRevision(candidate, harnessAuthContext(candidate), {
@@ -451,7 +451,7 @@ export function registerKubernetesDeployment(): void {
           workspaceSetup: "openclaw-enterprise/gateway-fixture:local",
         },
         serviceAccountName: "gateway-plugin-compute",
-        role: "gateway",
+        program: { kind: "gateway" },
         environment: {},
         loggingLevel: "info",
         configuration: driver.gatewayConfiguration(revision(), undefined, {
@@ -719,7 +719,7 @@ export function registerKubernetesDeployment(): void {
         workspaceSetup: "openclaw-enterprise/gateway-fixture:local",
       },
       serviceAccountName: "gateway-plugin-compute",
-      role: "gateway",
+      program: { kind: "gateway" },
       environment: {},
       loggingLevel: "info",
       configuration: driver.gatewayConfiguration(revision(), undefined, {
@@ -801,7 +801,7 @@ export function registerKubernetesDeployment(): void {
           workspaceSetup: "openclaw-enterprise/gateway-fixture:local",
         },
         serviceAccountName: "gateway-plugin-compute",
-        role: "gateway",
+        program: { kind: "gateway" },
         environment: {},
         loggingLevel: "info",
         configuration: driver.gatewayConfiguration(candidate, undefined, {

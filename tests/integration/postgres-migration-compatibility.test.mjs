@@ -265,6 +265,7 @@ test(
         ["agent_revisions", "agent_revisions_credential_deployment"],
         ["agent_revisions", "agent_revisions_deployment_network_grants_valid"],
         ["agent_revisions", "agent_revisions_repository_policy_version"],
+        ["agent_revisions", "agent_revisions_network_selectors"],
         ["credential_sources", "credential_sources_type_and_state_valid"],
         ["credential_sources", "credential_sources_git_cleanup_valid"],
         ["credential_sources", "credential_sources_github_app_scope_valid"],
@@ -291,8 +292,13 @@ test(
         assert.equal(checks.rowCount, 2, `Both tables must have ${constraint}`);
         const generated = checks.rows.find((row) => !row.stored);
         const stored = checks.rows.find((row) => row.stored);
-        // Existing snapshots remain available for cleanup; new writes need resolved settings.
-        const retainedUnsupportedSnapshots = constraint === "agent_revisions_admitted_snapshot";
+        // Keep immutable history while enforcing current settings and selectors on all new writes.
+        const retainedUnsupportedSnapshots = [
+          "agent_revisions_admitted_snapshot",
+          "agent_revisions_credential_deployment",
+          "agent_revisions_deployment_network_grants_valid",
+          "agent_revisions_network_selectors",
+        ].includes(constraint);
         assert.equal(stored.convalidated, !retainedUnsupportedSnapshots);
         assert.equal(
           stored.definition,
@@ -1071,6 +1077,7 @@ async function runHistoryCommand(
       "MIGRATION_LEGACY_CONFIGURATION_BINDINGS",
       "MIGRATION_LEGACY_HARNESS_BINDINGS",
       "MIGRATION_NAMESPACE_SECRETS_REMAIN",
+      "MIGRATION_SANDBOX_NETWORK_POLICY_PENDING",
     ]) {
       if (code === 1 && output.includes(`"code":"${reason}"`)) {
         if (expectedMessage !== undefined) {
@@ -1916,6 +1923,7 @@ test(
       [148, "preModelProviders"],
       [149, "preModelProviderBasePaths"],
       [150, "preCredentialDeploymentBindings"],
+      [151, "preSharedSandboxNetworkPolicy"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -1928,7 +1936,7 @@ test(
         const namespace = `ns_${randomUUID()}`;
         const { agent, revision } = await seedCanonicalAgent(db, namespace, {
           computeAdmission: true,
-          executionAdmission: true,
+          executionAdmission: prefix < 151,
           harnessSettings: true,
         });
         const applicationId = randomUUID();
@@ -2784,10 +2792,10 @@ test(
   },
 );
 
-async function assertAgentSubjects(spec, insert) {
-  const agent = { subject: "agent" };
+async function assertDeploymentBinaries(spec, insert) {
+  const agent = { binary: "/**" };
   const executable = { binary: "/usr/bin/model-client" };
-  const withSubjects = (network, injection) => {
+  const withBinaries = (network, injection) => {
     const candidate = structuredClone(spec);
     const policy = candidate.credential_deployment;
     for (const match of policy.networkAccessPolicy.allowed) {
@@ -2804,14 +2812,22 @@ async function assertAgentSubjects(spec, insert) {
       code: "23514",
       constraint: "agent_revisions_credential_deployment",
     });
-  const admitted = withSubjects(agent, agent);
-  for (const invalid of [{}, { subject: null }, { subject: "all" }, { ...agent, ...executable }]) {
-    await refused(withSubjects(invalid, invalid));
+  const admitted = withBinaries(agent, agent);
+  for (const invalid of [
+    {},
+    { binary: null },
+    { subject: "agent" },
+    { subject: null },
+    { subject: "all" },
+    { ...agent, subject: "agent" },
+  ]) {
+    await refused(withBinaries(invalid, invalid));
   }
-  await refused(withSubjects(agent, executable));
-  await refused(withSubjects(executable, agent));
+  await refused(withBinaries(agent, executable));
+  await refused(withBinaries(executable, agent));
 
   const mixed = structuredClone(admitted);
+  mixed.credential_deployment.driver.implementation = "strands-box";
   mixed.credential_deployment.networkAccessPolicy.allowed.push({
     ...executable,
     host: "other.example.org",
@@ -2819,10 +2835,10 @@ async function assertAgentSubjects(spec, insert) {
   });
   await refused(mixed);
 
-  // A raw allowance overlaps the HTTP selector even without an executable path.
+  // A whole-Agent HTTP limit also covers this specific executable.
   const overlapping = structuredClone(admitted);
   overlapping.credential_deployment.networkAccessPolicy.allowed.push({
-    ...agent,
+    ...executable,
     host: "api.openai.com",
     ports: [{ from: 443, to: 443 }],
   });
@@ -2839,6 +2855,315 @@ async function assertAgentSubjects(spec, insert) {
   await refused(admitted);
   second.requestPolicy = { ...second.requestPolicy, path: "/v1/exports" };
   await insert(admitted, 4);
+}
+
+async function assertSandboxPolicyUpgrade(
+  context,
+  db,
+  namespaceId,
+  original,
+  spec,
+  insert,
+  upgrade,
+) {
+  const { PostgresPlatformState } = await import("../../packages/occ/src/state/postgres-state.ts");
+  const { RetiredRevisionError } =
+    await import("../../packages/occ/src/state/postgres-revisions.ts");
+  const legacy = structuredClone(spec);
+  const policy = legacy.credential_deployment;
+  policy.driver.implementation = "strands-box";
+  policy.proxyDriverId = "sandbox";
+  const route = {
+    subject: "agent",
+    host: "api.openai.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
+  };
+  policy.networkAccessPolicy.allowed = [route];
+  policy.bindings[0].injectionPolicy.allowedRequests = [
+    { ...route, presentation: { header: "authorization" } },
+  ];
+  const agentId = original.agent_id;
+  const revisionAt = async (number) =>
+    (
+      await db.app.query(
+        "SELECT id FROM occ.agent_revisions WHERE agent_id=$1 AND revision_number=$2",
+        [agentId, number],
+      )
+    ).rows[0].id;
+  const receipts = await historyReceipts(db.migrator);
+  const queue = new PostgresWorkQueue(db.app);
+  const blocked = { ok: false, code: "MIGRATION_SANDBOX_NETWORK_POLICY_PENDING" };
+  const check = (reason) =>
+    runHistoryCommand(
+      db,
+      "production",
+      "--check",
+      new RegExp(`Sandbox policy blocker: ${namespaceId} ${agentId} ${reason}`, "u"),
+    );
+
+  // Exercise the predecessor's real queue and selection transitions without a live workload.
+  const activateAndStop = async (number) => {
+    const revisionId = await revisionAt(number);
+    await db.app.query("UPDATE occ.agents SET desired_runtime_state='running' WHERE id=$1", [
+      agentId,
+    ]);
+    await queue.enqueue({
+      idempotencyKey: `agent_revision:${revisionId}:reconcile`,
+      namespaceId,
+      agentId,
+      revisionId,
+      actorId: "migration-fixture",
+    });
+    // Original-Worker cleanup is mandatory even before an active pointer exists.
+    assert.deepEqual(await check("Settle pending work"), blocked);
+    const claim = await queue.claim();
+    assert.equal(claim?.revisionId, revisionId);
+    assert.deepEqual(
+      await runHistoryMigration(db, "production", undefined, undefined, (error) => {
+        assert.equal((error.cause ?? error).code, "55000");
+      }),
+      { ok: false, code: "MIGRATION_FAILED" },
+    );
+    assert.deepEqual(await historyReceipts(db.migrator), receipts);
+    await db.app.query("UPDATE occ.agents SET active_revision_id=$2 WHERE id=$1", [
+      agentId,
+      revisionId,
+    ]);
+    await queue.complete(claim, { code: "REVISION_ACTIVATED" });
+    assert.deepEqual(await check("Stop Agent"), blocked);
+    await db.app.query(
+      "UPDATE occ.agents SET active_revision_id=NULL,desired_runtime_state='stopped' WHERE id=$1",
+      [agentId],
+    );
+    return revisionId;
+  };
+
+  // Retire bundled OpenShell bindings and policies that lack the new address exclusions.
+  const plugins = {
+    driver: { id: "fixture", implementation: "fixture" },
+    plugins: { docs: { enabled: true }, help: { enabled: true } },
+  };
+  const request = { binary: "/**", host: "docs.example.org", ports: [{ from: 443, to: 443 }] };
+  const legacyPlugin = { ...structuredClone(spec), plugins };
+  legacyPlugin.credential_deployment.networkAccessPolicy.allowed.push(request);
+  await insert(legacyPlugin, 2);
+  const legacyPluginId = await activateAndStop(2);
+  await insert(legacy, 3);
+  const revisionId = await activateAndStop(3);
+  const snapshot = {
+    driverId: "sandbox",
+    implementation: "openshell",
+    version: 1,
+    additions: [],
+    defaults: {},
+  };
+  const withRule = (rule, implementation = "openshell") => ({
+    ...original.admitted_spec,
+    sandbox_driver_id: snapshot.driverId,
+    sandbox_policy: { ...snapshot, implementation, defaults: { docs: rule } },
+  });
+  const rule = { name: "docs", endpoints: [{ host: "docs.example.org", ports: [443] }] };
+  const specific = withRule({ ...rule, binaries: [{ path: "/usr/bin/curl" }] });
+  await insert(specific, 4);
+  await activateAndStop(4);
+  // An older application-role writer could omit selectors entirely. Preserve
+  // those bytes for history, but never regenerate a wildcard during recovery.
+  await insert(withRule(rule), 5);
+  const snapshotless = {
+    ...original.admitted_spec,
+    sandbox_driver_id: snapshot.driverId,
+    compute: {
+      id: "kubernetes",
+      implementation: "occ/kubernetes",
+      admission: "http-chat:v1:openshell-managed:v1:openshell-codex-launch:v2:",
+    },
+  };
+  await insert(snapshotless, 6);
+  await upgrade();
+  const selectorFailure = { code: "23514", constraint: "agent_revisions_network_selectors" };
+  const deploymentFailure = { code: "23514", constraint: "agent_revisions_credential_deployment" };
+  await assert.rejects(insert(legacy, 7), deploymentFailure);
+
+  // A public Plugin approval belongs to a specific staged revision. A model
+  // or another Plugin may also have approved the same network request.
+  await assert.rejects(insert(legacyPlugin, 7), deploymentFailure);
+  await assert.rejects(
+    insert({ ...specific, plugins: { ...plugins, publicNetworkRequests: [] } }, 7),
+    selectorFailure,
+  );
+  await assert.rejects(insert(snapshotless, 7), selectorFailure);
+  for (const implementation of ["openshell", "strands-box"]) {
+    for (const invalid of [
+      {},
+      { binaries: null },
+      { binaries: [] },
+      { binaries: [null] },
+      { binaries: [{ path: "/bad/../path" }] },
+      { binaries: [{ path: "/**", subject: "agent" }] },
+      { binaries: [{ path: "/**" }], subject: "agent" },
+      { binaries: [{ path: "/**" }], endpoints: [{ ...rule.endpoints[0], binary: "/**" }] },
+    ]) {
+      await assert.rejects(
+        insert(withRule({ ...rule, ...invalid }, implementation), 7),
+        selectorFailure,
+      );
+    }
+  }
+  await assert.rejects(
+    insert(withRule({ ...rule, binaries: [{ path: "/usr/bin/curl" }] }, "strands-box"), 7),
+    selectorFailure,
+  );
+  // Only the API may expand an omitted selector. A direct SQL writer cannot
+  // store missing, malformed or ambiguous selectors in the frozen additions.
+  const destination = { id: "docs", host: "docs.example.org", ports: [{ from: 8080, to: 8080 }] };
+  for (const selector of [
+    {},
+    { binary: null },
+    { binary: "/usr/../curl" },
+    { binary: "/**", subject: "agent" },
+  ]) {
+    await assert.rejects(
+      insert(
+        { ...spec, sandbox_policy: { ...snapshot, additions: [{ ...destination, ...selector }] } },
+        7,
+      ),
+      selectorFailure,
+    );
+  }
+
+  // Earlier Box interceptors and receivers had no policy to replay. A packaged
+  // policy-only Sandbox can share the receiver ID but has no provider launch.
+  const addStartup = (driverId, delivery, launch) =>
+    db.app.query(
+      `INSERT INTO occ.agent_revisions
+       (id,namespace_id,agent_id,revision_number,admitted_spec,development,admitted_at)
+       VALUES ($1,$2,$3,7,$4,$5,now())`,
+      [
+        `rev_${randomUUID()}`,
+        namespaceId,
+        agentId,
+        {
+          ...original.admitted_spec,
+          sandbox_driver_id: driverId,
+          compute: {
+            id: "kubernetes",
+            implementation: "occ/kubernetes",
+            admission: `http-chat:v1:model-provider:v1:${"a".repeat(64)}:${launch}`,
+          },
+          credential_sources: spec.credential_sources,
+          harness_auth: { ...spec.harness_auth, startup: { delivery, loginMode: "api_key" } },
+        },
+        delivery === "direct",
+      ],
+    );
+  const providerLaunch = "explicit-proxy-codex-launch:v1:";
+  await assert.rejects(
+    addStartup(
+      "strands-box-sandbox-stock-model-credential-preview-v1",
+      "interceptor",
+      providerLaunch,
+    ),
+    selectorFailure,
+  );
+  await assert.rejects(
+    addStartup("strands-box-sandbox", "direct", providerLaunch),
+    selectorFailure,
+  );
+  await addStartup("strands-box-sandbox", "direct", "");
+  // A packaged Driver owns the structure of its opaque defaults.
+  await insert(withRule({ subject: "internal" }, "sandbox-package@1.0.0"), 8);
+
+  // Exact grants interspersed with wildcard authority can split a single
+  // editable range into more than sixteen isolated public-only ports.
+  const addition = { ...destination, binary: "/**", ports: [{ from: 8080, to: 8112 }] };
+  const restriction = {
+    id: addition.id,
+    ports: Array.from({ length: 17 }, (_, i) => ({ from: 8080 + i * 2, to: 8080 + i * 2 })),
+  };
+  const restricted = (publicOnlyAdditions, grant = addition) => ({
+    ...specific,
+    sandbox_policy: { ...snapshot, additions: [grant], publicOnlyAdditions },
+  });
+  for (const malformed of [
+    [],
+    null,
+    [restriction, restriction],
+    [{ ...restriction, id: "other" }],
+    [{ ...restriction, ports: [{ from: 8080, to: 8113 }] }],
+    [
+      {
+        ...restriction,
+        ports: [
+          { from: 8080, to: 8081 },
+          { from: 8082, to: 8082 },
+        ],
+      },
+    ],
+  ]) {
+    await assert.rejects(insert(restricted(malformed), 9), selectorFailure);
+  }
+  for (const host of ["*.example.org", "192.0.2.5"]) {
+    await assert.rejects(
+      insert(restricted([restriction], { ...addition, host }), 9),
+      selectorFailure,
+    );
+  }
+  await insert(restricted([restriction]), 9);
+  const restrictedId = await revisionAt(9);
+
+  const approvals = ["docs", "help"].map((pluginId) => ({ pluginId, request }));
+  await insert({ ...legacyPlugin, plugins: { ...plugins, publicNetworkRequests: approvals } }, 10);
+  const currentPluginId = await revisionAt(10);
+
+  // A logical restore must retain the original bytes without making them executable.
+  const restored = await restoreHistoryArchive(context, db, await dumpHistoryArchive(db, db));
+  assert.deepEqual(
+    (
+      await restored.app.query("SELECT admitted_spec FROM occ.agent_revisions WHERE id=$1", [
+        revisionId,
+      ])
+    ).rows,
+    [{ admitted_spec: legacy }],
+  );
+  await withPool(
+    restored.applicationUrl,
+    async (pool) => {
+      const state = new PostgresPlatformState(pool);
+      await assert.rejects(
+        state.read((view) => view.revisions.findRevision(namespaceId, agentId, revisionId)),
+        RetiredRevisionError,
+      );
+      const historical = await state.read((view) =>
+        view.revisions.findRevision(namespaceId, agentId, legacyPluginId),
+      );
+      assert.deepEqual(historical?.plugins, plugins);
+      const current = await state.read((view) =>
+        view.revisions.findRevision(namespaceId, agentId, currentPluginId),
+      );
+      assert.deepEqual(current?.plugins?.publicNetworkRequests, approvals);
+      const readRestricted = await state.read((view) =>
+        view.revisions.findRevision(namespaceId, agentId, restrictedId),
+      );
+      assert.deepEqual(readRestricted?.sandboxPolicy?.publicOnlyAdditions, [restriction]);
+      const fifth = await revisionAt(5);
+      const sixth = await revisionAt(6);
+      for (const id of [fifth, sixth]) {
+        await assert.rejects(
+          state.read((view) => view.revisions.findRevision(namespaceId, agentId, id)),
+          RetiredRevisionError,
+        );
+      }
+      const runnable = await state.read((view) =>
+        view.revisions.listRevisionMetadata(namespaceId, agentId, { runtimeOnly: true }),
+      );
+      assert.deepEqual(
+        runnable.map(({ revision }) => revision),
+        [1, 2, 4, 7, 8, 9, 10],
+      );
+    },
+    { max: 1 },
+  );
 }
 
 async function assertOAuthSourcePublicationUpgrade(db, namespaceId, upgrade) {
@@ -3024,23 +3349,22 @@ async function assertDirectTemplateCredentialSourcesUpgrade(
   );
 
   const directSpec = ({
-    subjectKind = "binary",
+    box = false,
     method = "GET",
     path = "/v1/**",
     port = 443,
     host = "api.example.org",
   } = {}) => {
-    const modelSubject =
-      subjectKind === "agent" ? { subject: "agent" } : { binary: "/usr/bin/model-client" };
-    const apiSubject = subjectKind === "agent" ? { subject: "agent" } : { binary: "/usr/bin/curl" };
+    const modelBinary = box ? "/**" : "/usr/bin/model-client";
+    const apiBinary = box ? "/**" : "/usr/bin/curl";
     const modelReq = {
-      ...modelSubject,
+      binary: modelBinary,
       host: "api.openai.com",
       ports: [{ from: 443, to: 443 }],
       requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
     };
     const directReq = {
-      ...apiSubject,
+      binary: apiBinary,
       host,
       ports: [{ from: port, to: port }],
       requestPolicy: { type: "http", method, path },
@@ -3058,10 +3382,10 @@ async function assertDirectTemplateCredentialSourcesUpgrade(
     candidate.credential_deployment = {
       driver: {
         id: "sandbox",
-        implementation: subjectKind === "agent" ? "strands-box" : "openshell",
+        implementation: box ? "strands-box" : "openshell",
         configurationId: "a".repeat(64),
       },
-      proxyDriverId: subjectKind === "agent" ? "sandbox" : "staged-proxy",
+      proxyDriverId: box ? "sandbox" : "staged-proxy",
       networkAccessPolicy: { allowed: [modelReq, directReq] },
       bindings: [
         {
@@ -3247,7 +3571,7 @@ async function assertDirectTemplateCredentialSourcesUpgrade(
       { code: "23514", constraint: "oauth_connection_template_versions_destinations_valid" },
     );
 
-    const binaryDirect = directSpec({ subjectKind: "binary" });
+    const binaryDirect = directSpec();
     const binaryRevId = `rev_${randomUUID()}`;
     await db.app.query(
       `INSERT INTO occ.agent_revisions
@@ -3275,7 +3599,7 @@ async function assertDirectTemplateCredentialSourcesUpgrade(
       [{ header: "authorization" }],
     );
 
-    const agentDirect = directSpec({ subjectKind: "agent", method: "POST", path: "/v1/items" });
+    const agentDirect = directSpec({ box: true, method: "POST", path: "/v1/items" });
     await insert(agentDirect, 5);
 
     const refused = (candidate) =>
@@ -3466,6 +3790,7 @@ test(
       [148, "preModelProviders"],
       [149, "preModelProviderBasePaths"],
       [150, "preCredentialDeploymentBindings"],
+      [151, "preSharedSandboxNetworkPolicy"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -3810,8 +4135,8 @@ test(
         const namespaceId = await seedCanonicalData(db, {
           preset: prefix >= 25,
           computeAdmission: prefix >= 55,
-          // 0060 requires an execution admission on every revision written after it.
-          executionAdmission: prefix >= 62,
+          // Execution labels were required from 0060 until 0153 removed them.
+          executionAdmission: prefix >= 62 && prefix < 151,
           // 0072 requires settings on new rows; earlier prefixes retain their historical shape.
           harnessSettings: prefix >= 72,
         });
@@ -3838,6 +4163,7 @@ test(
         }
         const receipts = await historyReceipts(db.migrator);
         const beforeTemplates = history === "preDirectTemplateCredentialSources";
+        const beforeNetwork = history === "preSharedSandboxNetworkPolicy";
         const upgrade = async (policyVersion = 1) => {
           const before = await canonicalData(db);
           assert.deepEqual(await runHistoryMigration(db, "production", "--check"), {
@@ -3865,8 +4191,14 @@ test(
             ]);
           }
           await assertCompletedHistory(db, receipts, prefix === 94 ? 1 : 0, policyVersion);
-          await assertUpgradedRevisionReadable(db);
-          assert.deepEqual(await canonicalData(db), upgradedCanonicalData(before));
+          if (beforeNetwork) {
+            // 0154 leaves every inactive revision unchanged. Probe the new
+            // runtime filter separately after restoring this multi-revision fixture.
+            assert.deepEqual(await canonicalData(db), before);
+          } else {
+            await assertUpgradedRevisionReadable(db);
+            assert.deepEqual(await canonicalData(db), upgradedCanonicalData(before));
+          }
           if (history === "preRuntimeAudit") {
             // Verify that the application can also deny access to the saved message.
             const result = await db.app.query(
@@ -3887,7 +4219,7 @@ test(
         };
         if (history === "preOAuthSourcePublication") {
           await assertOAuthSourcePublicationUpgrade(db, namespaceId, upgrade);
-        } else if (!beforeTemplates) {
+        } else if (!beforeTemplates && !beforeNetwork) {
           await upgrade();
         }
         if (history === "preHumanAuthenticationResults") {
@@ -3949,7 +4281,7 @@ test(
           ).rows[0].allowed,
           true,
         );
-        if (history === "preCredentialDeploymentBindings" || beforeTemplates) {
+        if (history === "preCredentialDeploymentBindings" || beforeTemplates || beforeNetwork) {
           // An app-role writer can bypass OCC. A valid broader network allowance must still
           // cover every injected request, and a model binding alone cannot authorize repository access.
           const original = (
@@ -4041,6 +4373,18 @@ test(
               original,
               sourceId,
               instanceId,
+              spec,
+              insert,
+              upgrade,
+            );
+            return;
+          }
+          if (beforeNetwork) {
+            await assertSandboxPolicyUpgrade(
+              child,
+              db,
+              namespaceId,
+              original,
               spec,
               insert,
               upgrade,
@@ -4184,6 +4528,10 @@ test(
                   ...spec,
                   sandbox_policy: {
                     version: savedPolicy.version,
+                    driverId: "sandbox",
+                    implementation: "openshell",
+                    defaults: {},
+                    additions: [],
                     repositoryNetworkPolicy: {
                       version: 1,
                       grants: [],
@@ -4198,7 +4546,7 @@ test(
           } finally {
             await db.app.query("ROLLBACK");
           }
-          await assertAgentSubjects(spec, insert);
+          await assertDeploymentBinaries(spec, insert);
         }
       });
       subtests.push(subtest);
@@ -6291,6 +6639,7 @@ test(
       [148, "preModelProviders"],
       [149, "preModelProviderBasePaths"],
       [150, "preCredentialDeploymentBindings"],
+      [151, "preSharedSandboxNetworkPolicy"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6536,6 +6885,7 @@ test(
       [148, "preModelProviders"],
       [149, "preModelProviderBasePaths"],
       [150, "preCredentialDeploymentBindings"],
+      [151, "preSharedSandboxNetworkPolicy"],
     ]) {
       assert.ok(Object.hasOwn(catalogs, history), `Missing catalog for ${history}`);
       histories.set(prefix, history);
@@ -7383,6 +7733,7 @@ test(
       [148, "preModelProviders"],
       [149, "preModelProviderBasePaths"],
       [150, "preCredentialDeploymentBindings"],
+      [151, "preSharedSandboxNetworkPolicy"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -7425,7 +7776,7 @@ test(
           await seedCanonicalData(db, {
             preset: prefix >= 25,
             computeAdmission: prefix >= 55,
-            executionAdmission: prefix >= 62,
+            executionAdmission: prefix >= 62 && prefix < 151,
             harnessSettings: prefix >= 72,
           });
         }
@@ -7617,6 +7968,10 @@ test(
           // Fail validation after cleanup to check rollback of the rewrite and immutability trigger.
           failAt =
             "IF NOT EXISTS (SELECT FROM occ.agent_revisions WHERE admitted_spec ? 'retired') THEN RETURN; END IF;";
+        } else if (history === "preSharedSandboxNetworkPolicy") {
+          // Abort after replacing the validators. The prior selector format must be restored.
+          failAt =
+            "IF to_regprocedure('occ.sandbox_revision_network_is_current(jsonb)') IS NULL THEN RETURN; END IF;";
         } else if (history === "preCredentialDeploymentBindings") {
           // Abort after replacing the validator but before installing the new constraint.
           failAt =

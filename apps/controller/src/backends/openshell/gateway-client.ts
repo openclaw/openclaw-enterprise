@@ -31,9 +31,11 @@ import {
   gatewayEndpointRewritesIpv4,
 } from "@openclaw-enterprise/occ";
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
+import { createRequire } from "node:module";
 import { isIP } from "node:net";
 import { dirname, isAbsolute, join } from "node:path";
 import { checkServerIdentity, connect as tlsConnect, createSecureContext } from "node:tls";
@@ -87,6 +89,12 @@ type GatewayAuth =
   | OpenShellOidcClientCredentials;
 
 export interface OpenShellGatewayClientOptions {
+  /** The Sandbox and Credential Proxy share this installation's destination restrictions. */
+  readonly sandboxAddresses?: (
+    host: string,
+    ruleName: string,
+    withdrawing?: readonly string[],
+  ) => readonly string[];
   readonly endpoint: string;
   readonly auth?: GatewayAuth;
   readonly requestTimeoutMs?: number;
@@ -460,11 +468,29 @@ export function openShellSandboxObserver(
   });
 }
 
+const withdrawal = Symbol("OpenShell policy withdrawal");
+
 export interface OpenShellPolicyRequest {
   readonly workspace: string;
   readonly sandbox: string;
+  readonly [withdrawal]?: {
+    readonly target: OpenShellSandboxResponse;
+    retained?: ReadonlyMap<string, readonly string[]>;
+  };
 }
+
+/** Scope one reducing CAS and its readbacks to the observed, owned Sandbox. */
+export function openShellWithdrawalRequest(
+  target: OpenShellSandboxResponse,
+): OpenShellPolicyRequest {
+  if (!target.workspace || !target.resourceVersion || !target.id) {
+    throw new OpenShellGatewayFailure("Missing OpenShell policy withdrawal target.");
+  }
+  return { workspace: target.workspace, sandbox: target.name, [withdrawal]: { target } };
+}
+
 export interface OpenShellPolicyStatus {
+  readonly requiresReplacement?: true;
   readonly version: number;
   readonly activeVersion: number;
   readonly state: string;
@@ -526,6 +552,7 @@ export interface OpenShellGatewayClient
   getPolicyStatus?(
     request: OpenShellPolicyRequest,
     signal: AbortSignal,
+    purpose?: "replace-stopped",
   ): Promise<OpenShellPolicyStatus>;
   updatePolicy?(
     request: OpenShellPolicyRequest & {
@@ -563,7 +590,12 @@ export interface OpenShellGatewayClient
     signal: AbortSignal,
     provider?: string,
   ): Promise<boolean>;
-  getSandboxConfig?(workspace: string, sandbox: string, signal: AbortSignal): Promise<RecordValue>;
+  getSandboxConfig?(
+    workspace: string,
+    sandbox: string,
+    signal: AbortSignal,
+    reduction?: OpenShellPolicyRequest,
+  ): Promise<RecordValue>;
   getSandboxPolicyStatus?(
     workspace: string,
     sandbox: string,
@@ -1029,6 +1061,25 @@ function nonempty(value: unknown, description: string): string {
   return value;
 }
 
+type OpenShellInventoryListMethod = "ListSandboxes" | "ListProviderProfiles" | "ListProviders";
+
+// A missing token ends the list. A padded or repeated token would otherwise
+// keep the caller in this loop until its AbortSignal fires.
+function inventoryPageToken(
+  method: OpenShellInventoryListMethod,
+  token: unknown,
+  seen: Set<string>,
+): string {
+  const next = token ?? "";
+  if (typeof next !== "string" || (next !== "" && (next.trim() !== next || seen.has(next)))) {
+    throw new OpenShellGatewayFailure(`OpenShell ${method} returned an invalid page.`);
+  }
+  if (next !== "") {
+    seen.add(next);
+  }
+  return next;
+}
+
 function deadline(timeoutMs: number): Date {
   return new Date(Date.now() + timeoutMs);
 }
@@ -1367,6 +1418,141 @@ export function normalizeServiceUrl(value: unknown, endpoint: string): string {
   return normalized.toString();
 }
 
+// OpenShell v0.1.11 MAX_AUTHORED_POLICY_SIZE is a byte limit on the protobuf.
+const MAX_POLICY_BYTES = 262_144;
+let serializePolicy: ((policy: object) => Buffer) | undefined;
+
+function encodePolicy(policy: RecordValue): Buffer {
+  if (!serializePolicy) {
+    const path = join(dirname(fileURLToPath(import.meta.url)), "proto", "gateway.proto");
+    // Admission is synchronous. Keep the loader lazy for clients that only read policy.
+    const loader = createRequire(import.meta.url)(
+      LOADER_MODULE,
+    ) as typeof import("@grpc/proto-loader");
+    const definition = loader.loadSync(path, { keepCase: true })["openshell.v1.SandboxPolicy"];
+    if (!definition || !("serialize" in definition) || typeof definition.serialize !== "function") {
+      throw new OpenShellGatewayFailure("The OpenShell policy descriptor is unavailable.");
+    }
+    serializePolicy = definition.serialize;
+  }
+  return serializePolicy(policy);
+}
+
+export function requireOpenShellPolicyCapacity(
+  policy: Readonly<RecordValue>,
+  addresses: NonNullable<OpenShellGatewayClientOptions["sandboxAddresses"]>,
+): void {
+  sandboxPolicyAddresses({ policy }, addresses, "write");
+}
+
+// Keep the cluster inventory out of user-visible defaults. Verify each generated
+// allowlist before decoding a policy, including the effective policy after attachment.
+function sandboxPolicyAddresses(
+  document: RecordValue,
+  addresses: OpenShellGatewayClientOptions["sandboxAddresses"],
+  operation: "read" | "write",
+  target?: OpenShellPolicyRequest & { readonly expectedResourceVersion?: string },
+): RecordValue {
+  const policy = asRecord(document.policy);
+  const networks = asRecord(policy?.network_policies);
+  if (!addresses) {
+    return document;
+  }
+  const removal = target?.[withdrawal];
+  if (
+    removal &&
+    (target?.workspace !== removal.target.workspace ||
+      target?.sandbox !== removal.target.name ||
+      (operation === "write" &&
+        (!removal.retained || target.expectedResourceVersion !== removal.target.resourceVersion)))
+  ) {
+    throw new OpenShellGatewayFailure("OpenShell policy withdrawal target changed.");
+  }
+  if (!networks) {
+    if (removal?.retained?.size) {
+      throw new OpenShellGatewayFailure("Missing OpenShell withdrawal policy.");
+    }
+    return document;
+  }
+  // A later Installation can both add and remove protected ranges. Only a
+  // withdrawal can retain the exact wire lists observed before its reduction.
+  const observed = removal ? new Map<string, readonly string[]>() : undefined;
+  let addressBytes = 0;
+  const policies = Object.entries(networks).map(([name, value]) => {
+    const rule = asRecord(value);
+    // The platform binds and verifies its private Gateway route independently.
+    // OpenShell also derives empty rules for attached credential-only Providers.
+    if (name === "workspace-node-enrollment" || !Array.isArray(rule?.endpoints)) {
+      return [name, value];
+    }
+    const endpoints = rule.endpoints.map((item: unknown) => {
+      const endpoint = asRecord(item);
+      if (!endpoint || typeof endpoint.host !== "string") {
+        throw new OpenShellGatewayFailure("Invalid OpenShell network destination.");
+      }
+      const { allowed_ips: supplied, ...rest } = endpoint;
+      let expected: readonly string[] | undefined;
+      if (removal && observed) {
+        // Match the full executable and request, including ports, path, L7
+        // rules and Provider. The Gateway stamps only this derived marker.
+        const { provider_credentialed: _marker, ...request } = rest;
+        const identity = (entry: RecordValue) =>
+          encodePolicy({
+            network_policies: { [name]: { ...rule, endpoints: [entry] } },
+          }).toString("base64");
+        const key = identity(request);
+        if (!removal.retained && Array.isArray(supplied) && supplied.length) {
+          expected = observed.get(key) ?? addresses(endpoint.host, name, supplied);
+        } else {
+          expected = removal.retained?.get(key);
+          // Reduction can add HEAD denials to retained legacy Plugin reads.
+          if (!expected && operation === "write" && Array.isArray(request.deny_rules)) {
+            const { deny_rules: _stricter, ...previous } = request;
+            expected = removal.retained?.get(identity(previous));
+          }
+        }
+        if (!expected) {
+          throw new OpenShellGatewayFailure("Unrecognized OpenShell withdrawal endpoint.");
+        }
+        observed.set(key, expected);
+      } else {
+        expected = addresses(endpoint.host, name);
+      }
+      if (operation === "read" && isDeepStrictEqual(supplied, expected)) {
+        return rest;
+      }
+      if (operation === "write" && supplied === undefined && expected.length) {
+        // Stop large expansions before protobuf encoding. Each ASCII CIDR has
+        // one tag and one length byte. Gateway enforces the complete policy limit.
+        for (const address of expected) {
+          addressBytes += address.length + 2;
+          if (addressBytes > MAX_POLICY_BYTES) {
+            throw new OpenShellGatewayFailure(
+              "Destination addresses exceed OpenShell's 262144-byte policy limit.",
+            );
+          }
+        }
+        return { ...rest, allowed_ips: expected };
+      }
+      throw new OpenShellGatewayFailure(
+        "OpenShell destination addresses differ from the installed policy.",
+      );
+    });
+    return [name, { ...rule, endpoints }];
+  });
+  const result = { ...policy, network_policies: Object.fromEntries(policies) };
+  if (operation === "write" && encodePolicy(result).length > MAX_POLICY_BYTES) {
+    throw new OpenShellGatewayFailure("OpenShell's 262144-byte policy limit is exceeded.");
+  }
+  if (removal && observed) {
+    if (operation === "read" && removal.retained && observed.size !== removal.retained.size) {
+      throw new OpenShellGatewayFailure("An OpenShell withdrawal endpoint disappeared.");
+    }
+    removal.retained = observed;
+  }
+  return { ...document, policy: result };
+}
+
 function sandboxResponse(
   response: RecordValue,
   operation: string,
@@ -1399,6 +1585,8 @@ function sandboxResponse(
       : {}),
     labels: stringMap(metadata?.labels, "Sandbox labels"),
     annotations: stringMap(metadata?.annotations, "Sandbox annotations"),
+    // GetSandbox carries its original creation spec even after stopped replacement.
+    // Stop and Delete require ownership. GetPolicyStatus verifies execution.
     ...(spec === undefined ? {} : { spec: Object.freeze({ ...spec }) }),
     ...(typeof status?.configuration_activated === "boolean" && {
       configurationActivated: status.configuration_activated,
@@ -1709,6 +1897,7 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
   async getPolicyStatus(
     request: OpenShellPolicyRequest,
     signal: AbortSignal,
+    purpose?: "replace-stopped",
   ): Promise<OpenShellPolicyStatus> {
     const response = await this.unary(
       "GetSandboxPolicyStatus",
@@ -1724,12 +1913,55 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
     ) {
       throw new OpenShellGatewayFailure("Invalid Sandbox policy status.");
     }
-    return {
+    const status = {
       version: revision!.version as number,
       activeVersion: Number(response.active_version ?? 0),
       state: revision!.status as string,
-      policy,
     };
+    try {
+      const removal = request[withdrawal];
+      const firstRead = removal && !removal.retained;
+      const verified = sandboxPolicyAddresses(
+        revision!,
+        this.options.sandboxAddresses,
+        "read",
+        request,
+      );
+      // A stale desired policy must never replace narrower live addresses.
+      // Compare the effective limits before the CAS as well as after it.
+      if (
+        firstRead &&
+        removal.retained &&
+        removal.target.phase !== "SANDBOX_PHASE_STOPPED" &&
+        removal.target.phase !== 7
+      ) {
+        const active = await this.getSandboxConfig(
+          request.workspace,
+          request.sandbox,
+          signal,
+          request,
+        );
+        if (
+          active.workspace !== request.workspace ||
+          active.version !== status.version ||
+          active.configuration_admitted !== true ||
+          active.configuration_error
+        ) {
+          throw new OpenShellGatewayFailure(
+            "The active OpenShell withdrawal policy is unavailable.",
+          );
+        }
+      }
+      return { ...status, policy: asRecord(verified.policy)! };
+    } catch (error) {
+      if (purpose !== "replace-stopped") {
+        throw error;
+      }
+      // A stopped successor can compare static restrictions. It must replace
+      // unverified network rules and confirm strict readback before starting.
+      const { network_policies: _retired, ...fixed } = policy;
+      return { ...status, policy: fixed, requiresReplacement: true };
+    }
   }
 
   async updatePolicy(
@@ -1748,7 +1980,12 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
       {
         sandbox: request.sandbox,
         workspace_scope: { workspace: request.workspace },
-        policy: request.policy,
+        policy: sandboxPolicyAddresses(
+          { policy: request.policy },
+          this.options.sandboxAddresses,
+          "write",
+          request,
+        ).policy,
         expected_resource_version: request.expectedResourceVersion,
         request_id: request.requestId,
       },
@@ -1968,12 +2205,22 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
     );
   }
 
-  async getSandboxConfig(workspace: string, sandbox: string, signal: AbortSignal) {
-    return this.unary(
+  async getSandboxConfig(
+    workspace: string,
+    sandbox: string,
+    signal: AbortSignal,
+    reduction?: OpenShellPolicyRequest,
+  ) {
+    const config = await this.unary(
       "GetSandboxConfig",
       { name: sandbox, workspace_scope: { workspace } },
       signal,
     );
+    return sandboxPolicyAddresses(config, this.options.sandboxAddresses, "read", {
+      ...reduction,
+      workspace,
+      sandbox,
+    });
   }
 
   async getSandboxPolicyStatus(
@@ -1981,11 +2228,18 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
     sandbox: string,
     signal: AbortSignal,
   ): Promise<RecordValue> {
-    return this.unary(
+    const status = await this.unary(
       "GetSandboxPolicyStatus",
       { sandbox, workspace_scope: { workspace }, version: 0 },
       signal,
     );
+    const revision = asRecord(status.revision);
+    return revision
+      ? {
+          ...status,
+          revision: sandboxPolicyAddresses(revision, this.options.sandboxAddresses, "read"),
+        }
+      : status;
   }
 
   async getWorkspace(
@@ -2078,7 +2332,7 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
           request_id: request.requestId,
           labels: { ...request.labels },
           annotations: { ...request.annotations },
-          spec: request.spec,
+          spec: sandboxPolicyAddresses(request.spec, this.options.sandboxAddresses, "write"),
           service_exposures: request.serviceExposures.map(
             ({ service, targetPort, authorizationMode }) => ({
               service,
@@ -2227,14 +2481,10 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
         signal,
       );
       const page = response.sandboxes ?? [];
-      const next = response.next_page_token ?? "";
-      if (
-        !Array.isArray(page) ||
-        typeof next !== "string" ||
-        (next !== "" && (next.trim() !== next || tokens.has(next)))
-      ) {
+      if (!Array.isArray(page)) {
         throw new OpenShellGatewayFailure("OpenShell ListSandboxes returned an invalid page.");
       }
+      const next = inventoryPageToken("ListSandboxes", response.next_page_token, tokens);
       for (const value of page) {
         const sandbox = sandboxResponse(
           { sandbox: value },
@@ -2255,9 +2505,6 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
         ids.add(sandbox.id);
         names.add(sandbox.name);
         sandboxes.push(sandbox);
-      }
-      if (next) {
-        tokens.add(next);
       }
       pageToken = next;
     } while (pageToken);
@@ -2506,6 +2753,7 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
     signal: AbortSignal,
   ): Promise<readonly OpenShellStoredProviderProfile[]> {
     const profiles: OpenShellStoredProviderProfile[] = [];
+    const tokens = new Set<string>();
     let pageToken = "";
     do {
       const response = await this.unary(
@@ -2522,7 +2770,7 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
         }
         profiles.push(storedProviderProfile(profile, profile.id));
       }
-      pageToken = typeof response.next_page_token === "string" ? response.next_page_token : "";
+      pageToken = inventoryPageToken("ListProviderProfiles", response.next_page_token, tokens);
     } while (pageToken.length > 0);
     return Object.freeze(profiles);
   }
@@ -2652,6 +2900,7 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
     signal: AbortSignal,
   ): Promise<readonly OpenShellProviderResponse[]> {
     const providers: OpenShellProviderResponse[] = [];
+    const tokens = new Set<string>();
     let pageToken = "";
     do {
       const response = await this.unary(
@@ -2662,7 +2911,7 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
       for (const provider of Array.isArray(response.providers) ? response.providers : []) {
         providers.push(providerResponse(provider, "ListProviders"));
       }
-      pageToken = typeof response.next_page_token === "string" ? response.next_page_token : "";
+      pageToken = inventoryPageToken("ListProviders", response.next_page_token, tokens);
     } while (pageToken.length > 0);
     return Object.freeze(providers);
   }

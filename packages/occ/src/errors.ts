@@ -755,19 +755,9 @@ export class RepositoryPolicyDeploymentConflict extends ResourceStateConflictErr
  * repository route. OCC returns the message; the policy worker fails the application at once.
  */
 export class SandboxNetworkPolicyConflictError extends ResourceStateConflictError {
-  constructor(message: string) {
-    super(message);
+  constructor(message: string, path?: string) {
+    super(message, path === undefined ? undefined : [{ path, code: "INVALID_VALUE", message }]);
     this.name = "SandboxNetworkPolicyConflictError";
-  }
-}
-
-/** Keep the existing HTTP conflict code for versions that cannot accept live policy changes. */
-export class ProtectedExecutionNetworkPolicyError extends ResourceStateConflictError {
-  constructor() {
-    super(
-      "The active version has a fixed network policy. Clear the saved additions before deploying again.",
-    );
-    this.name = "ProtectedExecutionNetworkPolicyError";
   }
 }
 

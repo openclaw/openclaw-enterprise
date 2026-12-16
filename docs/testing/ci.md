@@ -128,6 +128,7 @@ It does not establish CI test coverage or staging installation readiness.
 
 - [Manual tests](manual-tests.md): select lanes without GitHub workflows and
   complete their setup requirements.
+- [Verify sandbox egress](sandbox-network-policy.md) on OpenShell and Strands Box.
 - Run [`openshift-restricted-v2`](openshift-restricted-v2.md) on a prepared,
   disposable OpenShift Installation. QA Advisory does not select this scenario.
 - Run [`scim-staging`](../guides/deploy/scim-users.md#test-a-disposable-staging-installation)

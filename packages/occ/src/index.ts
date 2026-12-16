@@ -218,7 +218,6 @@ export {
   SandboxGatewayUnavailableError,
   SandboxNamespaceRefusedError,
   SandboxNamespacePendingError,
-  ProtectedExecutionNetworkPolicyError,
   SandboxNetworkPolicyConflictError,
   SandboxRevisionUnsupportedError,
   SandboxPodQuotaExceededError,
@@ -490,7 +489,14 @@ export type {
 } from "./auth-persistence/schema-auth-boundary-v1.ts";
 export type { RuntimeLogReadGrant, RuntimeLogReadAdmission } from "./agent-runtime-observations.ts";
 export type { ControllerOptions, ReconciliationOperation } from "./controller-composition.ts";
+export type { SandboxPolicyPreview } from "./sandbox-policy.ts";
+export { checkedSandboxPolicySnapshot } from "./sandbox-policy-admission.ts";
+export {
+  effectiveSandboxAdditions,
+  pluginNetworkAuthorityRetained,
+} from "./agent-deployment-admission.ts";
 export type {
+  CredentialNetworkRestriction,
   ModelCredentialPreset,
   ModelCredentialPresetInput,
 } from "./agent-deployment-admission.ts";

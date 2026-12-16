@@ -50,7 +50,6 @@ import {
   ResourceStateConflictError,
   SandboxHarnessConflictError,
   RetryLaterError,
-  ProtectedExecutionNetworkPolicyError,
   RepositoryBindingSelectionError,
   RepositoryGitProfileUnsupportedError,
   RepositoryGitSenderUnqualifiedError,
@@ -984,10 +983,6 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
     // Finding 2199: raised only after the deploy grant, with a fixed message naming the
     // Installation capability and the supported alternatives.
     return failure(409, RepositoryGitSenderUnqualifiedError.code, error.message);
-  }
-  if (error instanceof ProtectedExecutionNetworkPolicyError) {
-    // Finding 2053: raised only after the caller's policy or deploy grants, with a fixed message.
-    return failure(409, "SANDBOX_POLICY_PROTECTED_EXECUTION", error.message);
   }
   if (error instanceof SandboxHarnessConflictError) {
     return failure(409, SandboxHarnessConflictError.code, error.message);

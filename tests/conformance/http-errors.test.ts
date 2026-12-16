@@ -48,7 +48,6 @@ import {
   PluginDiscoveryError,
   PluginPolicyValidationError,
   PostgresCommitOutcomeUnknownError,
-  ProtectedExecutionNetworkPolicyError,
   RepositoryBindingSelectionError,
   RepositoryGitProfileUnsupportedError,
   RepositoryGitSenderUnqualifiedError,
@@ -249,16 +248,6 @@ const cases = [
     "a Sandbox change to the selected Harness identifies a recoverable conflict",
     new SandboxHarnessConflictError(),
     { status: 409, code: "SANDBOX_HARNESS_CONFLICT", message: SANDBOX_HARNESS_CONFLICT },
-  ],
-  [
-    "network policy additions refused at save explain how to clear the rules",
-    new ProtectedExecutionNetworkPolicyError(),
-    {
-      status: 409,
-      code: "SANDBOX_POLICY_PROTECTED_EXECUTION",
-      message:
-        "The active version has a fixed network policy. Clear the saved additions before deploying again.",
-    },
   ],
   [
     "a git-write deploy on a Credential Proxy with no qualified sender names the alternatives",

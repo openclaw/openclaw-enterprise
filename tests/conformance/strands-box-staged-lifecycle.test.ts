@@ -45,7 +45,10 @@ import {
   supportsStrandsBoxCredentialDeployment,
 } from "../../apps/controller/src/composition/strands-box-credential-admission.ts";
 import { installTokenServiceDriver } from "../../apps/controller/src/composition/token-service.ts";
-import { SandboxNetworkPolicyConfiguration } from "../../packages/contracts/src/index.ts";
+import {
+  SandboxNetworkPolicyConfiguration,
+  type SandboxNetworkPolicyRule,
+} from "../../packages/contracts/src/index.ts";
 import { admitRepositoryNetworkPolicy } from "../../packages/contracts/src/repository-network-policy.ts";
 import {
   CredentialDeploymentFailedError,
@@ -65,11 +68,11 @@ import {
   credsdClient,
   credsdLease,
   credsdSocketPath,
+  managedBoxSelection,
   stagedStockFixture,
   stockGitAccess,
 } from "../fixtures/strands-box.ts";
 import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
-import { gatewayRouting } from "../helpers/kubernetes-routed-scenarios.mjs";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { listen } from "../helpers/listen.ts";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
@@ -240,7 +243,6 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
       await serviceAddress(...args);
       return "localhost:" + port;
     },
-    endpointAddresses: async () => [{ cidr: "192.0.2.1/32", port: 443 }],
     gatewayRoute: async () => ({ host: "gateway.oce.svc", port: 18789, egress: {} }),
   });
   const withoutAuthority = {
@@ -458,11 +460,8 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
     store,
   );
   const otherSandbox = new StrandsBoxSandboxDriver(stagedOptions, {
-    managed: true,
+    ...managedBoxSelection,
     id: "other-delivery",
-    authentication: { mode: "inCluster" },
-    routing: gatewayRouting,
-    dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
   });
   const otherProxy = new StrandsBoxCredentialProxyDriver(otherSandbox);
   controller.registerDriver(pair(otherSandbox, otherProxy));
@@ -1166,11 +1165,8 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
       }
       // An unpaired Strands Box Proxy with the exact same driver registration is rejected.
       const unpairedSandbox = new StrandsBoxSandboxDriver(stagedOptions, {
-        managed: true,
+        ...managedBoxSelection,
         id: driver.id,
-        authentication: { mode: "inCluster" },
-        routing: gatewayRouting,
-        dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
       });
       const unpairedProxy = new StrandsBoxCredentialProxyDriver(unpairedSandbox);
       const savedDelivery = Reflect.get(compute, "credentialDeliveryRegistration") as
@@ -1277,31 +1273,15 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   const repoSourceId = "cs_" + randomUUID();
   const secondRotatingSourceId = "cs_" + randomUUID();
   const namespaceId = staged.revision.namespaceId;
-  const multiOptions = {
-    ...stagedOptions,
-    policy: {
-      ...stagedOptions.policy,
-      network: {
-        endpoints: [
-          { host: "api.openai.com", ports: [443] },
-          { host: "github.com", ports: [443] },
-          { host: "api.github.com", ports: [443] },
-        ],
-      },
-    },
-  };
-  const driver = new StrandsBoxSandboxDriver(multiOptions, {
-    managed: true,
+  const driver = new StrandsBoxSandboxDriver(stagedOptions, {
+    ...managedBoxSelection,
     id: deployment.driver.id,
-    authentication: { mode: "inCluster" },
-    routing: gatewayRouting,
-    dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
   });
   driver.workspaceNodePeerLabels = async () => undefined;
   const proxy = new StrandsBoxCredentialProxyDriver(driver);
   const git = stockGitAccess(staged.revision, repoSourceId, {
     access: "write",
-    api: [githubPullRequestCreationRequest("acme/app", { subject: "agent" })],
+    api: [githubPullRequestCreationRequest("acme/app")],
   });
   const multiDeployment = git.credentialDeployment;
   const multiStaged = { ...staged, revision: { ...staged.revision, ...git } };
@@ -1353,7 +1333,6 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
       await serviceAddress(...args);
       return "localhost:" + port;
     },
-    endpointAddresses: async () => [{ cidr: "192.0.2.1/32", port: 443 }],
     gatewayRoute: async () => ({ host: "gateway.oce.svc", port: 18789, egress: {} }),
   });
   const context = {
@@ -2209,27 +2188,14 @@ async function stagedDirectBox(t: TestContext, oauthCount: number, sharedOAuthId
   );
   const staticDirectId = "cs_" + randomUUID();
   const namespaceId = staged.revision.namespaceId;
-  const options = {
-    ...stagedOptions,
-    policy: {
-      ...stagedOptions.policy,
-      network: {
-        endpoints: [
-          { host: "api.openai.com", ports: [443] },
-          { host: "api.stripe.com", ports: [443] },
-          { host: "api.linear.app", ports: [443] },
-        ],
-      },
-    },
-  };
   const stripeGet = {
-    subject: "agent" as const,
+    binary: "/**",
     host: "api.stripe.com",
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http" as const, method: "GET" as const, path: "/v1/charges/**" },
   };
   const linearPost = {
-    subject: "agent" as const,
+    binary: "/**",
     host: "api.linear.app",
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http" as const, method: "POST" as const, path: "/graphql" },
@@ -2284,12 +2250,9 @@ async function stagedDirectBox(t: TestContext, oauthCount: number, sharedOAuthId
   assert.equal(staged.revision.harnessAuth?.method, "credential_source");
   const tokenServiceInstanceId = staged.revision.credentialSources![0]!.tokenServiceInstanceId;
 
-  const driver = new StrandsBoxSandboxDriver(options, {
-    managed: true,
+  const driver = new StrandsBoxSandboxDriver(stagedOptions, {
+    ...managedBoxSelection,
     id: deployment.driver.id,
-    authentication: { mode: "inCluster" },
-    dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
-    routing: gatewayRouting,
   });
   const proxy = new StrandsBoxCredentialProxyDriver(driver);
 
@@ -2336,7 +2299,6 @@ async function stagedDirectBox(t: TestContext, oauthCount: number, sharedOAuthId
   });
   Object.assign(driver, {
     observer: Promise.resolve(objects),
-    endpointAddresses: async () => [{ cidr: "192.0.2.1/32", port: 443 }],
     gatewayRoute: async () => ({ host: "gateway.oce.svc", port: 18789, egress: {} }),
   });
 
@@ -3313,7 +3275,11 @@ test("staged Box accepts a 64 KiB refresh and keeps it when renewal grows by one
   assert.deepEqual(secret(), retained);
 });
 
-async function createBoxRenewalAuthorizerFixture(t: TestContext) {
+async function createBoxRenewalAuthorizerFixture(
+  t: TestContext,
+  replacementDefaults?: readonly SandboxNetworkPolicyRule[],
+  excludedCidrs: readonly string[] = managedBoxSelection.excludedCidrs,
+) {
   const installationId = "ins_" + randomUUID();
   const installation = {
     id: installationId,
@@ -3324,12 +3290,18 @@ async function createBoxRenewalAuthorizerFixture(t: TestContext) {
   await store.transact((unit) => unit.installations.createInstallation(installation));
   const secretDriver = createTestSecretDriver();
   const base = createInstallationDriverConfiguration();
-  const drivers = await loadInstallationFile(t, {
-    ...base,
-    drivers: { ...base.drivers, token_service: { id: "occ", configuration: {} } },
-  });
-  assert.ok(drivers);
-  const runtime = { ...drivers, secretDriver };
+  async function loadCompute(ranges: readonly string[]) {
+    const settings = structuredClone(base);
+    Object.assign(settings.drivers.compute.configuration.network, { excludedCidrs: ranges });
+    const drivers = await loadInstallationFile(t, {
+      ...settings,
+      drivers: { ...settings.drivers, token_service: { id: "occ", configuration: {} } },
+    });
+    assert.ok(drivers);
+    return drivers;
+  }
+  const originalCompute = (await loadCompute(managedBoxSelection.excludedCidrs)).computeDriver;
+  const runtime = { ...(await loadCompute(excludedCidrs)), secretDriver };
   const bootstrap = new OpenClawController(installation, { state: store });
   await installTokenServiceDriver(bootstrap, runtime, store);
   const owner = bootstrap.selectedDriver("token_service");
@@ -3450,47 +3422,44 @@ async function createBoxRenewalAuthorizerFixture(t: TestContext) {
     });
   });
 
-  const grantOptions = {
-    ...stagedOptions,
-    kubernetes: {
-      ...stagedOptions.kubernetes,
-      stockLauncher: {
-        ...stagedOptions.kubernetes.stockLauncher,
-        namespace: kubernetesNamespaceName(namespaceId),
+  function registerBox(
+    networkPolicies: readonly SandboxNetworkPolicyRule[],
+    ranges: readonly string[],
+  ) {
+    const configuration = {
+      ...stagedOptions,
+      kubernetes: {
+        ...stagedOptions.kubernetes,
+        stockLauncher: { namespace: kubernetesNamespaceName(namespaceId) },
       },
-    },
-    policy: {
-      ...stagedOptions.policy,
-      network: {
-        ...stagedOptions.policy.network,
-        endpoints: [
-          ...stagedOptions.policy.network.endpoints,
-          { host: "github.com", ports: [443] },
-          { host: "api.linear.app", ports: [443] },
-        ],
+      policy: { ...stagedOptions.policy, networkPolicies },
+    };
+    const sandbox = new StrandsBoxSandboxDriver(configuration, {
+      ...managedBoxSelection,
+      excludedCidrs: ranges,
+      id: driver.id,
+      sandboxNetworkPolicyDefaults: [],
+    });
+    const proxy = new StrandsBoxCredentialProxyDriver(sandbox);
+    const registration = new InstalledDriver(
+      {
+        id: sandbox.id,
+        implementation: sandbox.implementation,
+        configuration: { ...configuration, excludedCidrs: [...ranges].sort() },
       },
-    },
-  };
-  assert.deepEqual(StrandsBoxSandboxDriver.validateConfiguration(grantOptions), []);
-  const grantDriver = new StrandsBoxSandboxDriver(grantOptions, {
-    managed: true,
-    id: driver.id,
-    authentication: { mode: "inCluster" },
-    routing: gatewayRouting,
-    dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
-  });
-  const grantProxy = new StrandsBoxCredentialProxyDriver(grantDriver);
-  const registration = new InstalledDriver(
-    { id: grantDriver.id, implementation: grantDriver.implementation, configuration: grantOptions },
-    { capabilities: { sandbox: grantDriver, credential_proxy: grantProxy } },
-  );
+      { capabilities: { sandbox, credential_proxy: proxy } },
+    );
+    return { sandbox, proxy, registration };
+  }
+  const original = registerBox([], managedBoxSelection.excludedCidrs);
+  const { sandbox: grantDriver, proxy: grantProxy, registration } = original;
 
   const authorization = { header: "authorization" as const };
   const configurationId = "cfg_" + randomUUID();
   const repoGrants = [{ repository: "acme/app", access: "read" as const }];
-  const repoRequests = githubRepositoryGitRequests(repoGrants, { subject: "agent" });
+  const repoRequests = githubRepositoryGitRequests(repoGrants);
   const oauthRequest = {
-    subject: "agent" as const,
+    binary: "/**",
     host: "api.linear.app",
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http" as const, method: "POST" as const, path: "/graphql" },
@@ -3562,6 +3531,12 @@ async function createBoxRenewalAuthorizerFixture(t: TestContext) {
       },
     ],
   };
+
+  // Freeze the original Kubernetes exclusions before loading the replacement owner.
+  Object.assign(combinedRevision.compute, {
+    id: originalCompute.id,
+    admission: originalCompute.admitRevision!(combinedRevision),
+  });
 
   // Validate the deployment and revision through Strands Box's production admission path
   // before exercising renewal authorization and withdrawal checks.
@@ -3646,13 +3621,18 @@ async function createBoxRenewalAuthorizerFixture(t: TestContext) {
     });
   });
 
-  const renewalBinding = t.mock.method(grantProxy, "bindRenewalAuthorizer");
+  const {
+    sandbox: currentDriver,
+    proxy: currentProxy,
+    registration: currentRegistration,
+  } = replacementDefaults ? registerBox(replacementDefaults, excludedCidrs) : original;
+  const renewalBinding = t.mock.method(currentProxy, "bindRenewalAuthorizer");
   const controller = new OpenClawController(installation, {
     state: store,
     driverConfigurations: [
       {
         capability: "sandbox",
-        driverId: grantDriver.id,
+        driverId: currentDriver.id,
         implementation: "strands-box",
         definition: {
           configurationSchema: StrandsBoxSandboxDriver.configurationSchema,
@@ -3702,19 +3682,21 @@ async function createBoxRenewalAuthorizerFixture(t: TestContext) {
     ),
     ["iam"],
   );
-  controller.installDriver(registration, ["sandbox", "credential_proxy"]);
+  controller.registerDriver(runtime.computeDriver);
+  controller.selectDriver("compute", runtime.computeDriver.id);
+  controller.installDriver(currentRegistration, ["sandbox", "credential_proxy"]);
   await installTokenServiceDriver(
     controller,
     {
       ...runtime,
       nativeCredentialDelivery: {
         kind: "strands-box",
-        sandbox: grantDriver,
-        proxy: grantProxy,
+        sandbox: currentDriver,
+        proxy: currentProxy,
       },
-      sandboxDriver: grantDriver,
-      sandboxRegistration: registration,
-      credentialDeliveryRegistration: registration,
+      sandboxDriver: currentDriver,
+      sandboxRegistration: currentRegistration,
+      credentialDeliveryRegistration: currentRegistration,
     },
     store,
   );
@@ -3726,7 +3708,7 @@ async function createBoxRenewalAuthorizerFixture(t: TestContext) {
     store,
     installation,
     runtime,
-    grantOptions,
+    currentRegistration,
     grantDriver,
     grantProxy,
     registration,
@@ -4002,124 +3984,35 @@ test("Strands Box notifyCredentialUpdated scopes delivery to recipient when prov
   assert.equal(resolved, 0);
 });
 
-test("Strands Box renewal authorizer allows additive policy.network.endpoints changes and refuses removed endpoints", async (t) => {
-  const fixture = await createBoxRenewalAuthorizerFixture(t);
-  const { store, installation, runtime, grantOptions, grantDriver, agentId, revisionId, oauthRef } =
+test("Strands Box renewal preserves the frozen policy across a change to ordinary defaults", async (t) => {
+  const reordered = [...managedBoxSelection.excludedCidrs].reverse();
+  const fixture = await createBoxRenewalAuthorizerFixture(
+    t,
+    [{ name: "docs", endpoints: [{ host: "docs.example.com", ports: [8443] }] }],
+    reordered,
+  );
+  const { store, namespaceId, agentId, revisionId, authorize, oauthRef, combinedRevision } =
     fixture;
-
-  async function installWithEndpoints(
-    endpoints: readonly { readonly host: string; readonly ports: readonly number[] }[],
-  ) {
-    const updatedOptions = {
-      ...grantOptions,
-      policy: {
-        ...grantOptions.policy,
-        network: {
-          ...grantOptions.policy.network,
-          endpoints: [...endpoints],
-        },
-      },
-    };
-    assert.deepEqual(StrandsBoxSandboxDriver.validateConfiguration(updatedOptions), []);
-    const updatedSandbox = new StrandsBoxSandboxDriver(updatedOptions, {
-      managed: true,
-      id: grantDriver.id,
-      authentication: { mode: "inCluster" },
-      routing: gatewayRouting,
-      dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
-    });
-    const updatedProxy = new StrandsBoxCredentialProxyDriver(updatedSandbox);
-    const updatedRegistration = new InstalledDriver(
-      {
-        id: updatedSandbox.id,
-        implementation: updatedSandbox.implementation,
-        configuration: updatedOptions,
-      },
-      { capabilities: { sandbox: updatedSandbox, credential_proxy: updatedProxy } },
-    );
-    const renewalBinding = t.mock.method(updatedProxy, "bindRenewalAuthorizer");
-    const controller = new OpenClawController(installation, {
-      state: store,
-      driverConfigurations: [
-        {
-          capability: "sandbox",
-          driverId: updatedSandbox.id,
-          implementation: "strands-box",
-          definition: {
-            configurationSchema: StrandsBoxSandboxDriver.configurationSchema,
-            validateConfiguration: StrandsBoxSandboxDriver.validateConfiguration,
-            configurationContributions: [SandboxNetworkPolicyConfiguration],
-          },
-        },
-      ],
-    });
-    controller.installDriver(
-      new InstalledDriver(
-        { id: "allow-iam", implementation: "test/iam", configuration: {} },
-        {
-          capabilities: {
-            iam: {
-              capability: "iam",
-              id: "allow-iam",
-              implementation: "test/iam",
-              async lookupIdentity() {
-                return undefined;
-              },
-              async authorize() {
-                return {
-                  driverId: "allow-iam",
-                  allowed: true,
-                  reason: "test",
-                  evidence: { groupIds: [], bindingIds: [], roleIds: [], restrictionIds: [] },
-                };
-              },
-            },
-          },
-        },
-      ),
-      ["iam"],
-    );
-    controller.installDriver(updatedRegistration, ["sandbox", "credential_proxy"]);
-    await installTokenServiceDriver(
-      controller,
-      {
-        ...runtime,
-        nativeCredentialDelivery: {
-          kind: "strands-box",
-          sandbox: updatedSandbox,
-          proxy: updatedProxy,
-        },
-        sandboxDriver: updatedSandbox,
-        sandboxRegistration: updatedRegistration,
-        credentialDeliveryRegistration: updatedRegistration,
-      },
-      store,
-    );
-    const [authorize] = renewalBinding.mock.calls[0]!.arguments;
-    renewalBinding.mock.restore();
-    return { authorize, configurationId: updatedRegistration.ref.configurationId };
-  }
-
-  // 1. Additive endpoint change alters configurationId but keeps running Box renewals authorized.
-  const expanded = await installWithEndpoints([
-    ...grantOptions.policy.network.endpoints,
-    { host: "api.extra.example", ports: [443] },
-  ]);
-  assert.notEqual(expanded.configurationId, fixture.registration.ref.configurationId);
-  assert.equal(
-    await expanded.authorize(oauthRef, agentId, revisionId, t.signal),
-    true,
-    "adding a new host to policy.network.endpoints must keep running Box renewals authorized",
+  assert.notEqual(
+    fixture.currentRegistration.ref.configurationId,
+    fixture.registration.ref.configurationId,
   );
 
-  // 2. Removing an endpoint host used by the running Box revision immediately refuses renewals.
-  const narrowed = await installWithEndpoints(
-    grantOptions.policy.network.endpoints.filter((endpoint) => endpoint.host !== "api.linear.app"),
+  // The direct OAuth binding remains authorized even though neither Installation grants
+  // ordinary access to its host. The new documentation grant requires redeployment.
+  assert.equal(await authorize(oauthRef, agentId, revisionId, t.signal), true);
+  const retained = await store.read((view) =>
+    view.revisions.findRevision(namespaceId, agentId, revisionId),
   );
+  assert.deepEqual(retained?.sandboxPolicy?.defaults, {});
+  assert.deepEqual(retained?.credentialDeployment, combinedRevision.credentialDeployment);
+
+  // An existing Pod still enforces its original list. A DNS grant could now
+  // resolve to a newly protected address, even though the hostname is unchanged.
+  const drift = await createBoxRenewalAuthorizerFixture(t, [], [...reordered, "192.168.57.200/32"]);
   assert.equal(
-    await narrowed.authorize(oauthRef, agentId, revisionId, t.signal),
+    await drift.authorize(drift.oauthRef, drift.agentId, drift.revisionId, t.signal),
     false,
-    "removing a host used by the running Box revision must refuse renewals",
   );
 });
 
@@ -4286,26 +4179,11 @@ test("staticUpdateGuard bounds hung Kubernetes probes with DependencyUnavailable
 
 test("staged Box inspects and observes frozen oce-public-git-reads policy even after admin opts out for new revisions", async (t) => {
   const { staged, stagedOptions, deployment, configurationId } = await stagedStockFixture();
-  const githubOptions = {
-    ...stagedOptions,
-    policy: {
-      ...stagedOptions.policy,
-      network: {
-        endpoints: [
-          { host: "api.openai.com", ports: [443] },
-          { host: "github.com", ports: [443] },
-        ],
-      },
-    },
-  };
-  const publicDriver = new StrandsBoxSandboxDriver(githubOptions, {
-    managed: true,
+  const publicDriver = new StrandsBoxSandboxDriver(stagedOptions, {
+    ...managedBoxSelection,
     id: deployment.driver.id,
-    authentication: { mode: "inCluster" },
-    routing: gatewayRouting,
-    dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
   });
-  const admittedPolicy = publicDriver.admitNetworkPolicy!([], 1);
+  const admittedPolicy = publicDriver.admitNetworkPolicy([], 1);
   assert.deepEqual(admittedPolicy.defaults, {
     [STRANDS_BOX_PUBLIC_GIT_READ_RULE_NAME]: strandsBoxPublicGitReadRule(),
   });
@@ -4319,12 +4197,9 @@ test("staged Box inspects and observes frozen oce-public-git-reads policy even a
 
   // Switch to an opted-out driver (sandboxNetworkPolicyDefaults: []) to verify the saved revision
   // still provisions, passes inspectLauncher/stagedTarget, and observes its frozen public Git policy.
-  const optedOutDriver = new StrandsBoxSandboxDriver(githubOptions, {
-    managed: true,
+  const optedOutDriver = new StrandsBoxSandboxDriver(stagedOptions, {
+    ...managedBoxSelection,
     id: deployment.driver.id,
-    authentication: { mode: "inCluster" },
-    routing: gatewayRouting,
-    dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
     sandboxNetworkPolicyDefaults: [],
   });
   assert.equal(optedOutDriver.publicGitReadsEnabled, false);
@@ -4357,7 +4232,6 @@ test("staged Box inspects and observes frozen oce-public-git-reads policy even a
       await serviceAddress(...args);
       return "localhost:" + port;
     },
-    endpointAddresses: async () => [{ cidr: "192.0.2.1/32", port: 443 }],
     gatewayRoute: async () => ({ host: "gateway.oce.svc", port: 18789, egress: {} }),
   });
   const labels = {
