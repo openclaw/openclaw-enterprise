@@ -223,7 +223,6 @@ export function renderAgentAudit(
     void load(new Date(selected).toISOString());
   });
   const controls = element("div", { className: "audit-line" }, earlier, change, latest, refresh);
-  const warning = element("div");
   const feedback = element("div", { tabindex: -1 });
   const search = element("input", {
     type: "search",
@@ -262,7 +261,6 @@ export function renderAgentAudit(
     { className: "section agent-audit", "aria-label": "Agent audit log" },
     element("div", { className: "audit-header" }, element("div", {}, heading, scopeText), controls),
     windowForm,
-    warning,
     list,
     panel,
   );
@@ -367,7 +365,6 @@ export function renderAgentAudit(
       filter.replaceChildren();
     }
     count.textContent = "";
-    warning.replaceChildren();
     results.hidden = true;
     earlier.hidden = true;
     refresh.hidden = true;
@@ -436,16 +433,6 @@ export function renderAgentAudit(
       scopeText.textContent = `All versions · ${windowTime(page.window.start)} – ${windowTime(page.window.end)} UTC`;
       earlier.hidden = Date.parse(page.window.start) < Date.UTC(1970, 0, 2);
       refresh.hidden = false;
-      warning.replaceChildren();
-      if (page.historyCoverage === "legacy_incomplete") {
-        warning.append(
-          statusBlock(
-            "warning",
-            "Incomplete history",
-            "Some older records may be missing. This window cannot establish that an action never occurred.",
-          ),
-        );
-      }
       fillChoices(
         action,
         "All actions",

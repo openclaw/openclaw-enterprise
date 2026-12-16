@@ -78,8 +78,7 @@ export function auditPage(reply: unknown, end?: string, previous?: AgentAuditPag
   const window = page?.window;
   if (
     page?.projectionVersion !== 6 ||
-    (page.historyCoverage !== undefined &&
-      !["complete", "legacy_incomplete"].includes(page.historyCoverage)) ||
+    (page.historyCoverage !== undefined && page.historyCoverage !== "complete") ||
     typeof window?.start !== "string" ||
     typeof window.end !== "string" ||
     Date.parse(window.end) - Date.parse(window.start) !== day ||
@@ -102,9 +101,7 @@ export function auditPage(reply: unknown, end?: string, previous?: AgentAuditPag
   if (new Set(events.map((entry) => entry.id)).size !== events.length) {
     throw new Error("Duplicate Agent audit event.");
   }
-  return previous?.historyCoverage === "legacy_incomplete"
-    ? { ...page, events, historyCoverage: "legacy_incomplete" }
-    : { ...page, events };
+  return { ...page, events };
 }
 
 export function words(key: string) {
