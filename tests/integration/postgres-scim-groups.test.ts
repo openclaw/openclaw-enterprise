@@ -194,6 +194,7 @@ test(
       path: string,
       method = "GET",
       body?: Record<string, unknown>,
+      externalIdHeader?: string,
     ): Promise<Result> {
       const payload = body === undefined ? undefined : JSON.stringify(body);
       const response = await fetch(base + path, {
@@ -201,6 +202,7 @@ test(
         headers: {
           authorization: "Bearer " + token,
           "x-forwarded-host": "untrusted.example.test",
+          ...(externalIdHeader === undefined ? {} : { "x-occ-scim-external-id": externalIdHeader }),
           ...(method === "DELETE" ? { "content-type": "application/json" } : {}),
           ...(payload === undefined ? {} : { "content-type": "application/scim+json" }),
         },
@@ -1085,12 +1087,13 @@ test(
           return app;
         }
 
-        const externalId = "directory-editors";
+        const externalId = "directory-editors/é+1";
         const renamed = { displayName: "Senior Editors", externalId };
         const create = (name: string, id?: string) =>
           request("/Groups", "POST", groupInput(name, [first], id));
-        const rename = (value: string) =>
+        const rename = (value: string, id?: string) =>
           patch([
+            ...(id ? [{ op: "replace", path: "externalId", value: id }] : []),
             { op: "replace", path: "displayName", value },
             { op: "replace", path: "members", value: [] },
           ]);
@@ -1098,23 +1101,21 @@ test(
         const localGroup = (await nativeIAM()).groups.find((row) => row.id === native);
         assert.ok(localGroup);
         const allowed = ["Editors", "Authors", localGroup.name, "Finance", taken, renamed];
-        const running = await restart(allowed, [authorsGrant]);
-        const login = await oidcSignIn(
-          running,
-          consoleOrigin,
-          fixture.oidc,
-          { subject: "group-small-first-external" },
-          address(),
-        );
-        const cookie = await assertConsoleSignIn(running, login.callback, first);
-        const session = await currentSession(running, cookie);
-        const headers = { cookie, origin: consoleOrigin, "x-occ-session-key": session.sessionKey };
+        await restart(allowed, [authorsGrant]);
+        async function signIn(subject: string, principalId: string) {
+          assert.ok(app);
+          const login = await oidcSignIn(app, consoleOrigin, fixture.oidc, { subject }, address());
+          const cookie = await assertConsoleSignIn(app, login.callback, principalId);
+          const session = await currentSession(app, cookie);
+          return { cookie, origin: consoleOrigin, "x-occ-session-key": session.sessionKey };
+        }
+        const firstSession = await signIn("group-small-first-external", first);
         const namespace = (
           await fixture.pool.query<{ id: string }>(
             "SELECT id FROM occ.namespaces WHERE name='default'",
           )
         ).rows[0]!;
-        async function readNamespace() {
+        async function readNamespace(headers = firstSession) {
           assert.ok(app);
           return (await app.inject({ url: "/namespaces/" + namespace.id, headers })).statusCode;
         }
@@ -1207,6 +1208,8 @@ test(
         assert.deepEqual(await readGroup(authors.id), linked);
         const authorsId = synced.groups.find((row) => row.name === "Authors")?.id;
         assert.ok(authorsId);
+        assert.equal((await request(authorsPath, "DELETE", undefined, "other")).status, 403);
+        assert.equal(await readNamespace(), 200);
         assert.equal((await request(authorsPath, "DELETE")).status, 204);
         assert.equal(await readNamespace(), 403);
         assert.equal((await create("Authors", "other")).status, 409);
@@ -1244,12 +1247,14 @@ test(
         assert.equal((await request(path, "PUT", groupInput("Editors", [], "other"))).status, 403);
         assert.equal((await request(path, "PATCH", rename("Outside"))).status, 403);
         assert.equal((await request(path, "PATCH", rename("Authors"))).status, 403);
-        assert.equal((await request(path, "PATCH", rename(taken.displayName))).status, 409);
+        assert.equal(
+          (await request(path, "PATCH", rename(taken.displayName, externalId))).status,
+          409,
+        );
         assert.deepEqual(await readGroup(editors.id), editors);
         assert.deepEqual(await nativeIAM(), original);
-        const approved = patch([
-          { op: "replace", path: "displayName", value: renamed.displayName },
-        ]);
+        assert.equal((await request(path, "PATCH", rename(renamed.displayName))).status, 403);
+        const approved = patch([{ op: "replace", value: renamed }]);
         const moved = group(await request(path, "PATCH", approved));
         assert.equal(moved.id, editors.id);
         assert.equal(moved.displayName, renamed.displayName);
@@ -1270,10 +1275,8 @@ test(
           const replacement = { displayName: "Editors", externalId: "replacement" };
           await restart(["Writers", replacement, renamed]);
           const writers = group(await create("Writers", replacement.externalId), 201);
-          assert.equal(
-            (await request("/Groups/" + writers.id, "PATCH", rename("Editors"))).status,
-            409,
-          );
+          const move = rename("Editors", replacement.externalId);
+          assert.equal((await request("/Groups/" + writers.id, "PATCH", move)).status, 409);
           assert.deepEqual(await readGroup(writers.id), writers);
           await restart(undefined);
           assert.equal((await create("Editors", "another")).status, 409);
@@ -1294,7 +1297,79 @@ test(
         await restart([], []);
         assert.equal(await readNamespace(), 403);
         assert.deepEqual(await readGroup(editors.id), moved);
-        await createUser("users-remain-enabled");
+        const peer = await createUser("users-remain-enabled");
+
+        await scenario.test("a pinned Group requires the source ID on each write", async () => {
+          await restart([renamed]);
+          const peerSession = await signIn("users-remain-enabled-external", peer);
+          assert.equal(await readNamespace(), 200);
+          assert.equal(await readNamespace(peerSession), 403);
+          const before = await nativeIAM();
+          const started = new Date();
+          const replace = { op: "replace", path: "members", value: [{ value: peer }] };
+          const confirm = { op: "replace", path: groupSchema + ":externalId", value: externalId };
+          for (const changes of [
+            [replace],
+            [{ op: "remove", path: 'members[value eq "' + first + '"]' }],
+            [{ op: "replace", value: { externalId: "other" } }, confirm, replace],
+            [{ op: "remove", path: "externalId" }, confirm, replace],
+          ]) {
+            assert.equal((await request(path, "PATCH", patch(changes))).status, 403);
+          }
+          const remove = (id?: string) => request(path, "DELETE", undefined, id);
+          assert.equal((await remove()).status, 403);
+          assert.equal((await remove("other")).status, 403);
+          assert.equal((await remove("bad%")).status, 400);
+          assert.equal((await remove("one,two")).status, 400);
+          assert.deepEqual(await nativeIAM(), before);
+          assert.equal(await readNamespace(), 200);
+          assert.equal(await readNamespace(peerSession), 403);
+          await waitFor(
+            "denied writes identify the affected SCIM Group after rollback",
+            async () => {
+              const { rows } = await fixture.pool.query(
+                `SELECT DISTINCT action, details FROM occ.audit_events
+               WHERE actor_id=$1 AND occurred_at >= $2 AND kind='authorization_denial'
+                 AND outcome='denied' AND details->>'groupId'=$3 ORDER BY action`,
+                ["scim:" + sourceId, started, editors.id],
+              );
+              if (rows.length < 2) {
+                return undefined;
+              }
+              assert.deepEqual(
+                rows.map((row) => row.action),
+                ["authentication.scim.group.delete", "authentication.scim.group.update"],
+              );
+              assert.equal(JSON.stringify(rows).includes(externalId), false);
+              return true;
+            },
+          );
+
+          const byName = await request(
+            '/Groups?filter=displayName eq "Senior Editors"&attributes=id,externalId',
+          );
+          assert.deepEqual(object(byName.body).Resources, [
+            { id: editors.id, schemas: moved.schemas },
+          ]);
+          assert.equal((await readGroup(editors.id)).externalId, undefined);
+          const byId = await request(
+            "/Groups?filter=" + encodeURIComponent("externalId eq " + JSON.stringify(externalId)),
+          );
+          assert.deepEqual(object(byId.body).Resources, [moved]);
+
+          group(await request(path, "PATCH", patch([confirm, replace])));
+          assert.equal(await readNamespace(), 403);
+          assert.equal(await readNamespace(peerSession), 200);
+          const add = patch([{ op: "add", value: { members: [{ value: first }] } }]);
+          assert.equal((await request(path, "PATCH", add)).status, 403);
+          assert.equal(await readNamespace(), 403);
+          group(await request(path, "PUT", groupInput(renamed.displayName, [first], externalId)));
+          assert.equal(await readNamespace(), 200);
+          assert.equal(await readNamespace(peerSession), 403);
+          assert.equal((await remove(encodeURIComponent(externalId))).status, 204);
+          assert.equal((await request(path)).status, 404);
+          assert.equal(await readNamespace(), 403);
+        });
       },
     );
   },

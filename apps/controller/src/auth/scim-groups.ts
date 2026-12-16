@@ -9,6 +9,7 @@ import {
   entraGroup,
   groupRequestBytes,
   includesGroupMembers,
+  scimGroupDeleteId,
   scimGroupInput,
   scimGroupPage,
   scimGroupPatch,
@@ -158,6 +159,11 @@ function view(
 
 export function scimGroupHandlers(service: ScimGroupRouteService) {
   const { groups, baseUrl } = service;
+  // A name or target-ID lookup must not supply the pin for a later write.
+  function readView(record: ScimGroupRecord, selection: ScimGroupProjection, externalId?: string) {
+    const hideId = groups.isPinned(record.profile.displayName) && externalId !== record.externalId;
+    return view(hideId ? { ...record, externalId: null } : record, baseUrl, selection);
+  }
   const list = async (request: FastifyRequest) => {
     const page = scimGroupPage(request.query);
     const result = await service.authorized(request, (context) =>
@@ -169,7 +175,8 @@ export function scimGroupHandlers(service: ScimGroupRouteService) {
         includesGroupMembers(page.projection),
       ),
     );
-    const resources = result.records.map((record) => view(record, baseUrl, page.projection));
+    const externalId = page.filter?.find((term) => term.attribute === "externalId")?.value;
+    const resources = result.records.map((record) => readView(record, page.projection, externalId));
     return listResponse(resources, result.total, page.start);
   };
   const create = async (request: FastifyRequest, reply: FastifyReply) => {
@@ -186,7 +193,7 @@ export function scimGroupHandlers(service: ScimGroupRouteService) {
     const record = await service.authorized(request, (context) =>
       groups.get(context, request.params.id, includesGroupMembers(selection)),
     );
-    return view(record, baseUrl, selection);
+    return readView(record, selection);
   };
   const change = async (
     request: FastifyRequest<{ Params: { id: string } }>,
@@ -195,12 +202,16 @@ export function scimGroupHandlers(service: ScimGroupRouteService) {
     const record = await service.authorized(request, (context) =>
       groups.change(context, request.params.id, (current) => {
         if (request.method === "DELETE") {
-          return null;
+          return {
+            next: null,
+            suppliedExternalId: scimGroupDeleteId(request.headers["x-occ-scim-external-id"]),
+          };
         }
         if (request.method === "PATCH") {
           return scimGroupPatch(request.body, current, service.memberBaseUrls);
         }
-        return scimGroupInput(request.body, service.memberBaseUrls, current);
+        const next = scimGroupInput(request.body, service.memberBaseUrls, current);
+        return { next, suppliedExternalId: next.externalId };
       }),
     );
     if (record === null) {

@@ -167,24 +167,33 @@ auth:
 ```
 
 Without Helm, set `OCC_SCIM_GROUP_ALLOWLIST` to the same array in JSON.
-OCE trims surrounding whitespace and matches names exactly, including
-case, for both the allowlist and `displayName` filters. Omit the list to
-keep unrestricted provisioning. An empty list (`[]`) blocks all Group
-writes. Reads, User provisioning and User deletion still work.
+Names and `displayName` filters are case-sensitive after trimming. Omit
+the list for unrestricted provisioning. An empty list (`[]`) blocks Group
+writes. Reads and User provisioning continue.
 
-With a list, the first push creates a new Installation Group. A name
-collision with any existing Installation Group returns `409`, even if the
-names differ only in case or surrounding whitespace. This protects local
-Groups and Groups retained after deletion. A Group already linked to the
-directory keeps its link. Review its members and grants before listing it.
+First push creates a new Installation Group. Existing names, including
+case and whitespace variants and retained Groups, return `409`. Existing
+directory links survive. Review their members and grants before approval.
+Full replacements must retain any original `externalId`, even for name-only entries.
 
-To require a particular directory ID, replace a name with
-`{ displayName: Editors, externalId: directory-editors }`. This checks the
-ID supplied by the directory. Even for a name-only entry, full replacements
-must retain any original `externalId`. Adding, changing or removing that ID
-returns `403` and leaves membership unchanged. The bearer can manage every
-member of an approved Group. OCE cannot distinguish upstream Groups that
-the connector maps to the same SCIM ID.
+To pin a Group, use `{ displayName: Editors, externalId: directory-editors }`.
+Supply the exact directory ID on **every write**, including withdrawals.
+
+- POST and PUT include `externalId` in the Group.
+- PATCH includes an operation such as
+  `{"op":"replace","path":"externalId","value":"directory-editors"}`.
+- DELETE includes the OCE-specific header `X-OCC-SCIM-External-Id`.
+  Send one ID encoded with `encodeURIComponent`. OCE checks this header even without a pin.
+
+Reads hide a pinned ID unless you filter by `externalId eq "directory-editors"`.
+OCE trusts the connector to supply the source ID. Never copy it from the
+target or configure a fixed header for multiple Groups.
+
+A missing or mismatched pin returns `403` and **existing access remains**.
+Denied updates and deletions log the SCIM Group ID. If withdrawal fails,
+remove the Role binding and verify denial. Test additions, removals and
+deletion before granting access. Use name-only approval only if every sync
+channel restricts each approved name to one reviewed immutable directory ID.
 
 ### Grant a Role to an approved Group
 
@@ -226,11 +235,10 @@ auth:
         externalId: directory-editors
 ```
 
-Rename the existing Group in the directory. Verify the SCIM ID and members,
-then remove the old name from the allowlist. Keep `Editors` in the Role
-binding. The original name stays reserved. If the directory omitted `externalId` at creation,
-provision a new Group under the new name and review access separately.
-A name alone cannot authorize moving permissions between Groups.
+Include the source ID in the rename. Verify the SCIM ID and members,
+then remove the old name from the list. Keep `Editors` in the binding.
+The original name stays reserved. Without an ID from first sync, create
+a new Group and review access separately.
 
 **Removing a name preserves existing access.** To withdraw access, remove
 members or the Role binding and verify the result before removing the name.
@@ -267,7 +275,7 @@ the same directory. Requests allow 100 PATCH operations and 1 MiB of JSON.
 Filter by `id`, `externalId`, `displayName` or `members.value`. Select
 `attributes` or `excludedAttributes` to limit responses.
 
-When OCE receives `DELETE /Groups/{id}`, it removes the group's memberships
+When OCE accepts `DELETE /Groups/{id}`, it removes the group's memberships
 and keeps the empty native group and its role bindings. Members lose access
 from that group on their next request, including in existing sessions.
 Direct grants and access through other groups still apply. Disabling group

@@ -125,7 +125,7 @@ function edit(
   baseUrls: readonly string[],
   pathless: boolean,
   addedMembers: Set<string>,
-): void {
+): string | undefined {
   const parsed = parser.splitPath(inputPath);
   if (parsed.extension !== undefined) {
     const key = canonical(parsed.path, extensionFields);
@@ -200,23 +200,47 @@ function edit(
   } else {
     draft[key] = value;
   }
+  return key;
 }
 
 export function scimGroupPatch(
   input: unknown,
   current: ScimGroupRecord,
   baseUrls: readonly string[],
-): ScimGroupInput {
+) {
   const draft: Fields = {
     ...structuredClone(current.profile),
     externalId: current.externalId,
     members: structuredClone(current.members),
   };
   const addedMembers = new Set<string>();
+  const suppliedIds = new Set<unknown>();
   for (const { operation, path, value, pathless } of parser.patch(input, groupFields)) {
-    edit(draft, operation, path, value, current, baseUrls, pathless, addedMembers);
+    const key = edit(draft, operation, path, value, current, baseUrls, pathless, addedMembers);
+    if (key === "externalId") {
+      suppliedIds.add(draft.externalId);
+    }
   }
-  return { ...scimGroupInput(draft, baseUrls, current), addedMembers: [...addedMembers] };
+  const next = { ...scimGroupInput(draft, baseUrls, current), addedMembers: [...addedMembers] };
+  // An inherited ID or a series of conflicting edits cannot confirm the source.
+  return { next, suppliedExternalId: suppliedIds.size === 1 ? next.externalId : undefined };
+}
+
+export function scimGroupDeleteId(header: unknown): string | undefined {
+  if (header === undefined) {
+    return undefined;
+  }
+  // Node joins repeated headers with commas. A literal comma in an ID is encoded as %2C.
+  if (typeof header !== "string" || header.includes(",")) {
+    return invalid();
+  }
+  let id: string;
+  try {
+    id = decodeURIComponent(header);
+  } catch {
+    return invalid();
+  }
+  return text(id, 255);
 }
 
 function projectionPaths(value: unknown): string[] | undefined {

@@ -93,6 +93,10 @@ export class PostgresScimGroups {
     return this.allowlist !== undefined;
   }
 
+  isPinned(name: string): boolean {
+    return this.allowlist?.get(name) != null;
+  }
+
   /** Check new grants against the current directory and pin, even after a rename. */
   static resolveBindings(
     state: PostgresPlatformState,
@@ -294,6 +298,8 @@ export class PostgresScimGroups {
   private async denyGroup(
     context: AuthorizedScimContext,
     action: "create" | "update" | "delete",
+    groupId?: string,
+    detail = "The SCIM allowlist blocks this change. Ask your OCE administrator to check the Group name and externalId.",
   ): Promise<never> {
     // The write transaction rolls back. Deliver the denial independently of its receipt.
     await this.state.auditSink.append({
@@ -306,11 +312,9 @@ export class PostgresScimGroups {
       resource: { kind: "installation", id: context.installationId },
       outcome: "denied",
       reasonCode: "SCIM_GROUP_NOT_ALLOWED",
+      ...(groupId === undefined ? {} : { details: { groupId } }),
     });
-    throw new ScimError(
-      403,
-      "The SCIM allowlist blocks this change. Ask your OCE administrator to check the Group name and externalId.",
-    );
+    throw new ScimError(403, detail);
   }
 
   async create(context: AuthorizedScimContext, input: ScimGroupInput): Promise<ScimGroupRecord> {
@@ -402,11 +406,14 @@ export class PostgresScimGroups {
   async change(
     context: AuthorizedScimContext,
     id: string,
-    transform: (current: ScimGroupRecord) => ScimGroupInput | null,
+    transform: (current: ScimGroupRecord) => {
+      next: ScimGroupInput | null;
+      suppliedExternalId: string | undefined;
+    },
   ): Promise<ScimGroupRecord | null> {
     await this.holdMutation(context);
     const current = await this.get(context, id, true, true);
-    const next = transform(current);
+    const { next, suppliedExternalId } = transform(current);
     if (this.allowlist) {
       // Never move an existing Group's grants to another name on name approval alone.
       const rename = next !== null && next.profile.displayName !== current.profile.displayName;
@@ -418,8 +425,28 @@ export class PostgresScimGroups {
             this.allowlist.get(next.profile.displayName) !== current.externalId)) ||
         (await this.linkedGroup(context, id)) === null
       ) {
-        return this.denyGroup(context, next === null ? "delete" : "update");
+        return this.denyGroup(context, next === null ? "delete" : "update", current.id);
       }
+    }
+    // Check the request itself under the same lock as the roster and directory link.
+    const pinned = this.isPinned(next?.profile.displayName ?? current.profile.displayName);
+    if (
+      (pinned || (next === null && suppliedExternalId !== undefined)) &&
+      suppliedExternalId !== current.externalId
+    ) {
+      return next === null
+        ? this.denyGroup(
+            context,
+            "delete",
+            current.id,
+            "Send the Group's directory externalId in X-OCC-SCIM-External-Id to confirm deletion.",
+          )
+        : this.denyGroup(
+            context,
+            "update",
+            current.id,
+            "The SCIM allowlist requires the Group's directory externalId in each update.",
+          );
     }
     if (next === null) {
       await context.unit.installations.holdIAMConfiguration("exclusive");

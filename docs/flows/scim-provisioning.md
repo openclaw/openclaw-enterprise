@@ -1,7 +1,7 @@
 ---
 created: "2026-11-20"
-updated: "2026-12-15 10:22"
-last_updated_session: "authoring-run/4f3cb218-5c1d-4c42-805b-85d81b3f415b"
+updated: "2026-12-16 00:36"
+last_updated_session: "authoring-run/08eeee1c-2697-4f1b-b4bb-40c1ac0178d7"
 ---
 
 # SCIM provisioning flow
@@ -37,7 +37,7 @@ graph TD
   K -->|Group sync off| X["Return 404"]
   K -->|Group sync on| H{"Group change allowed?"}
   H -->|No| D1["Roll back and return 403"]
-  H -->|Yes or no list| DEL{"Delete Group?"}
+  H -->|Yes| DEL{"Delete Group?"}
   DEL -->|Yes| DET["Remove memberships, then detach the native group"]
   DET --> M
   DEL -->|No| W{"Group name available?"}
@@ -151,7 +151,8 @@ does not issue a human session.
 at API startup. Invalid entries or duplicate names prevent startup.
 With a list, `apps/controller/src/auth/scim-groups.ts:scimGroupDiscovery`
 advertises case-sensitive Group names. `PostgresScimGroups.list` matches
-the trimmed name exactly so a directory lookup finds the intended SCIM ID.
+the trimmed name exactly. In `apps/controller/src/auth/scim-groups.ts:scimGroupHandlers`,
+reads omit a pinned `externalId` unless the filter supplied it.
 
 `apps/controller/src/auth/scim-group-profile.ts:memberValues` treats
 PingFederate's `type: "value"` as a direct User reference. It checks any
@@ -182,12 +183,18 @@ Detached or unlisted Groups keep existing grants only.
 `PostgresScimGroups.change` checks the locked Group against the current
 list before changing members or deleting the Group. With a list, the
 directory cannot change `externalId`. A rename also requires an entry for
-the new name with the existing, nonempty `externalId`. Denials go to the
-audit sink independently of the write transaction.
+the new name with the existing, nonempty `externalId`. Changes to a
+pinned name require the exact ID in the current request.
+`apps/controller/src/auth/scim-group-profile.ts:scimGroupPatch` tracks
+explicit ID edits separately from inherited fields. Conflicting edits
+cannot confirm an ID. `scimGroupDeleteId` reads the percent-encoded
+`X-OCC-SCIM-External-Id` header. Missing confirmation on a pinned write
+returns `403` before changing either roster. The audit sink records
+denials independently of transaction rollback. Denied updates and deletions
+identify the target SCIM Group in `details.groupId`.
 
-Later renames use the saved ID. Statement triggers mirror direct
-memberships to native IAM and update resource timestamps. The group keeps
-its role bindings.
+Statement triggers mirror direct memberships to native IAM and update
+resource timestamps. The Group keeps its role bindings.
 
 `migrations/0136_scim_group_ownership.sql:lock_scim_group_ownership`
 coordinates the first sync with local membership changes. If a local grant
@@ -240,6 +247,7 @@ updated policy on their next request.
 
 ## Changelog
 
+- 2026-12-16 00:36: Trace explicit directory IDs on pinned Group writes and reads. (authoring-run/08eeee1c-2697-4f1b-b4bb-40c1ac0178d7 - 9f3acc0b5e229b3c222a07662ec0fd5266e0cc49)
 - 2026-12-15 10:22: Trace allowlist checks, pending grants and membership removal before group retirement. (authoring-run/4f3cb218-5c1d-4c42-805b-85d81b3f415b - dfbe49060e45028d003b3bb3c64d1045cbb5637f)
 - 2026-12-14 22:12: Note that OIDC group mapping removal also skips directory-managed Groups. (authoring-run/5770d02c-7033-4f24-8025-420e2e661671 - a11c7868583645006fdb0479cde3f31d4771136c)
 - 2026-12-10 19:02: Trace native membership removal for large Groups. (authoring-run/206770e4-b662-47a1-8688-cf06a0ef3442 - e2d7f633bb820a491e1ec7db604842f96ea81e81)
