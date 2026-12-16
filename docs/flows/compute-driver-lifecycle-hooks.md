@@ -206,8 +206,10 @@ with an exhausted, unpublished deployment. `releasePlatform` closes credentials 
 the exact revision. Compute deletes its copies and NetworkPolicy.
 Compute retries from frozen inputs even if the registration is gone.
 Worker `appendPlatformCleanup` records the revision and registration IDs
-when the owning transition commits. Rechecking historical revisions adds
-no cleanup events.
+when the owning transition commits. Exclusive replacement records the
+confirmed stop before the candidate starts. The `auditedStop` ID prevents a
+repeat if that candidate fails and the predecessor pointer remains. Rechecking
+historical revisions adds no cleanup events.
 See [Platform Driver verification](../testing/ci.md#platform-driver).
 
 ## Debugging and Verification
@@ -239,6 +241,8 @@ See [Platform Driver verification](../testing/ci.md#platform-driver).
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-15 16:25: Record confirmed predecessor stops before replacement startup. (01a2585b-a432-7670-aa3f-b280ae628f9e - 364c531f1)
 
 - 2026-12-15 16:17: Trace declarative Gateway composition and Compute cleanup audit. (01a2585b-a432-7670-aa3f-b280ae628f9e - 4b0e2f5f6)
 

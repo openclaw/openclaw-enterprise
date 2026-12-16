@@ -52,7 +52,7 @@ Stores Agent drafts, their desired runtime state, and the selected version refer
 - `model_provider_id` (optional Installation provider for the next deployment)
 - `backend_id`
 - `execution_mode`
-- `platform_drivers` (draft IDs), `platform_state` (last published detach and withdrawals)
+- `platform_drivers` (draft IDs), `platform_state` (last published detach, audited stop and withdrawals)
 - `gateway_managed_mode`
 - `network_proxy_url`
 - `network_proxy_credential_source_id`

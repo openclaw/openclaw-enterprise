@@ -1706,8 +1706,14 @@ revisionTest(
 
 // The transport pauses activation. The real controller and PostgreSQL Worker
 // own authorization, publication, claim recovery, and exact revision cleanup.
-for (const phase of ["deferred before stop", "published", "activation retry"] as const) {
-  test(`Platform detach denied when ${phase}`, requiresPostgres, async (t) => {
+for (const phase of [
+  "deferred before stop",
+  "published",
+  "activation retry",
+  "failed before publication",
+  "maintenance after Stop",
+] as const) {
+  test(`Platform replacement and cleanup: ${phase}`, requiresPostgres, async (t) => {
     const fixture = await setup(t);
     const owner = await fixture.agent("platform-detach", { executionMode: "dedicated" });
     const { controller, namespace, actor } = fixture;
@@ -1736,7 +1742,13 @@ for (const phase of ["deferred before stop", "published", "activation retry"] as
     );
     const registration = new KubernetesManifestPlatformDriver({ id: "reports", manifestPath });
     controller.installPlatformDrivers([registration]);
-    const driver = countingExclusiveCompute(fixture);
+    const driver = countingExclusiveCompute(fixture, {
+      onPrepare(revision) {
+        if (phase === "failed before publication" && revision.revision === 2) {
+          throw new SandboxRevisionUnsupportedError("SANDBOX_HARNESS_UNSUPPORTED", "test");
+        }
+      },
+    });
     let reachedPublication = false;
     const compute: ComputeDriver = {
       ...driver.compute,
@@ -1798,6 +1810,56 @@ for (const phase of ["deferred before stop", "published", "activation retry"] as
     await start();
     await fixture.work(first, "succeeded");
     await fixture.stop();
+    const checkCleanup = async () => {
+      const events = await waitForAuditRows(
+        fixture.waitForAudit,
+        "confirmed Platform stop",
+        async () => {
+          const { rows } = await fixture.observerPool.query(
+            `SELECT actor_id,namespace_id,resource_kind,outcome,details->'platformDrivers' AS drivers
+           FROM occ.audit_events WHERE resource_id=$1 AND action='openclaw.agents.platform.cleanup'`,
+            [first.id],
+          );
+          return rows.length ? rows : undefined;
+        },
+      );
+      assert.deepEqual(events, [
+        {
+          actor_id: actor.id,
+          namespace_id: namespace.id,
+          resource_kind: "agent_revision",
+          outcome: "success",
+          drivers: ["reports"],
+        },
+      ]);
+    };
+    if (phase === "maintenance after Stop") {
+      // Losing deploy authority does not revoke operate. A queued maintenance
+      // tick must not turn the completed Stop into another withdrawal.
+      await denyDeploy(fixture, owner);
+      await controller.stopAgent(actor.id, namespace.id, owner.id);
+      await start();
+      await waitFor("authorized Stop", async () =>
+        (await activeRevisionId(fixture, owner)) === null ? true : undefined,
+      );
+      const tick = await enqueueMaintenance(fixture, owner, first);
+      await fixture.work(tick, "succeeded");
+      assert.equal(
+        (await fixture.workResult(tick)).rows[0]?.reason_code,
+        "REVISION_MAINTENANCE_SUPERSEDED",
+      );
+      assert.equal(
+        (
+          await fixture.observerPool.query(
+            "SELECT 1 FROM occ.controller_work WHERE revision_id=$1 AND agent_target='credentials_withdrawn'",
+            [first.id],
+          )
+        ).rows.length,
+        0,
+      );
+      await checkCleanup();
+      return;
+    }
     const detach = await deploy([]);
     if (phase === "deferred before stop") {
       // The original claim lost its first-attempt marker during an outage.
@@ -1809,6 +1871,21 @@ for (const phase of ["deferred before stop", "published", "activation retry"] as
     }
     await start();
     await fixture.work(detach, "failed_permanent");
+    if (phase === "failed before publication") {
+      // A failed replacement leaves the original pointer in place. The stop
+      // must already be audited, even if a new Worker repeats that stop.
+      assert.equal(reachedPublication, false);
+      assert.equal(await activeRevisionId(fixture, owner), first.id);
+      assert.ok(driver.count(first) > 0);
+      await checkCleanup();
+      await fixture.stop();
+      const next = await deploy([]);
+      await start();
+      await fixture.work(next, "succeeded");
+      assert.equal(await activeRevisionId(fixture, owner), next.id);
+      await checkCleanup();
+      return;
+    }
     assert.equal(
       (await fixture.workResult(detach)).rows[0]?.reason_code,
       phase === "activation retry" ? "ACTOR_REVOKED" : "AUTHORIZATION_DENIED",

@@ -3135,6 +3135,17 @@ export class ControllerWorker {
             : error;
         }
       }
+      // A failed candidate may never publish. Record the serving predecessor's
+      // confirmed stop now, before any attempt to start its replacement.
+      if (previous.platform?.length && stopResult?.phase === "stopping") {
+        await this.state.transactWithQueue(async (unit, queue) => {
+          const current = await this.lockClaimAgent(unit, claim);
+          requireClaimRenewal(await queue.heartbeat(claim));
+          if (current?.activeRevisionId === previous.id) {
+            await this.appendPlatformCleanup(unit, claim, previous, "active-stop");
+          }
+        }, this.queueOptions);
+      }
       this.recordStopped(
         previous.id,
         record === undefined ? this.leaseDurationMs : record.restopAfterMs * 2,
@@ -4707,9 +4718,23 @@ export class ControllerWorker {
     unit: PlatformUnitOfWork,
     claim: ClaimedWork,
     revision: Readonly<AgentRevision> | undefined,
+    transition: "active-stop" | "retired" = "retired",
   ) {
     if (!revision?.platform?.length) {
       return;
+    }
+    const { namespaceId, agentId } = revision;
+    const saved = await unit.agents.platformState(namespaceId, agentId);
+    if (saved.auditedStop === revision.id) {
+      return;
+    }
+    // Only a stop that retains the active pointer can be retried by another
+    // owner. Keep one ID, independent of registration count and Agent history.
+    if (transition === "active-stop") {
+      await unit.agents.savePlatformState(namespaceId, agentId, {
+        ...saved,
+        auditedStop: revision.id,
+      });
     }
     await unit.audit.append({
       ...this.auditIdentity(this.installation!, claim),
@@ -4936,6 +4961,10 @@ export class ControllerWorker {
           // Committed only with the finalizer's claim check in this transaction.
           await unit.provisioning.settleEffect(abandoned.workId, abandoned.receipt);
         }
+        if (result.retiredActive?.platform?.length) {
+          await this.lockClaimAgent(unit, claim);
+          await this.appendPlatformCleanup(unit, claim, result.retiredActive, "active-stop");
+        }
         const completed = await queue.completeAgentDeletion(
           claim,
           claim.namespaceId,
@@ -4943,8 +4972,6 @@ export class ControllerWorker {
         );
         if (completed === "cleanup-pending") {
           await queue.defer(claim, { code: "REPOSITORY_CLEANUP_PENDING" });
-        } else {
-          await this.appendPlatformCleanup(unit, claim, result.retiredActive);
         }
         return completed;
       }, this.queueOptions);
@@ -6096,6 +6123,21 @@ export class ControllerWorker {
       // Like maintenance, unfinished activation withdraws instead of readmitting Git; cleanup
       // cannot complete setup, publish activation success or retire its predecessors.
       if (!withdrawnExecutionWork) {
+        // A maintenance tick queued before Stop or cutover has no deployment
+        // to authorize. Keep the existing repository supervision path intact.
+        if (
+          maintenance &&
+          revision.platform?.length &&
+          !revision.repositoryCredentials &&
+          (agent.activeRevisionId !== revision.id || agent.desiredRuntimeState === "stopped")
+        ) {
+          await this.completeStoppedRevisionWork(
+            claim,
+            revision,
+            "REVISION_MAINTENANCE_SUPERSEDED",
+          );
+          return;
+        }
         if (platform?.withdrawn.includes(revision.id)) {
           await this.finalizeRevision(claim, { outcome: "permanent", code: "PLATFORM_WITHDRAWN" });
           return;
@@ -6106,6 +6148,9 @@ export class ControllerWorker {
         if (denied !== undefined) {
           if (
             (revision.platform?.length || platform?.publishedDetach === revision.id) &&
+            (!maintenance ||
+              (agent.activeRevisionId === revision.id &&
+                agent.desiredRuntimeState === "running")) &&
             denied.outcome === "permanent"
           ) {
             await this.withdrawPlatform(claim, revision);
@@ -8754,13 +8799,6 @@ export class ControllerWorker {
             resolved.revision.id,
           );
           if (activeAgent !== undefined) {
-            // Exclusive preparation already drained the predecessor before publication.
-            if (
-              resolved.previous?.platform?.length &&
-              this.compute.requiresStoppedPredecessors?.(resolved.revision)
-            ) {
-              await this.appendPlatformCleanup(unit, claim, resolved.previous);
-            }
             if (resolved.previous?.platform?.length && !resolved.revision.platform?.length) {
               // After commit, previous is the candidate itself. Persist its
               // identity in the same transaction as the pointer so a crash
