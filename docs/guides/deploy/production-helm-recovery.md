@@ -8,8 +8,10 @@ image or reverse a database migration.
 
 Start from the original checkout and private evidence directory. The original
 run must contain an attempt-bound `helm-started` and `helm-attempts/<UUID>/`.
-Older evidence without that binding cannot use this procedure. Preserve its
-records and follow [manual reconciliation](production-upgrade-recovery.md#resume-an-unfinished-prepared-upgrade).
+Evidence without that binding cannot use this procedure. Resume also checks the
+original helper's hash: changing checkouts to pick up a verifier fix does not
+unblock a stopped run. Preserve its records and follow
+[manual reconciliation](production-upgrade-recovery.md#resume-an-unfinished-prepared-upgrade).
 
 ## Reconcile before recovery
 
@@ -45,13 +47,30 @@ must match its original attempt. The command verifies the attempt UUID on the
 live hooks, initializer Job and its successful owned Pod. It compares the Job
 and Pod specifications, including images and commands, with the candidate.
 Missing, deleting, failed or mismatched objects stop recovery. Added commands,
-inputs, mounts, probes or lifecycle handlers also stop recovery. Pod and container
-security settings must match exactly; absent or null settings match an empty
-context. Admission rewrites refuse recovery, even copying an inherited setting
-to a container without changing its effect. Declared CPU and memory
-requests and limits compare by value, so `1.5Gi` and `1536Mi` are equivalent.
-These checks allow API defaults on otherwise unspecified fields; they do not
-prove that no admission mutation occurred.
+inputs, mounts, probes or lifecycle handlers also stop recovery. Security
+settings on the live Job template must match exactly. Absent or null security
+contexts match an empty context. Declared CPU and memory requests and limits
+compare by value, so `1.5Gi` and `1536Mi` are equivalent.
+
+### OpenShift initializer security settings
+
+These exceptions apply only to fields the candidate omits on the retained Pod.
+They also apply when an upgrade
+[verifies an immutable Installation reference switch](immutable-installation-upgrade.md#preflight-upgrade-and-recover).
+
+- **Fixed Pod identity:** On a Pod with an OpenShift Security Context Constraint
+  (SCC) annotation, the command accepts a level-only SELinux label with two
+  distinct categories and one supplemental group. The group must already be
+  the primary group of every regular and init container.
+- **`controlPlane.podIdentity: admission`:** The command leaves `runAsUser`,
+  `runAsGroup`, and `seLinuxOptions` on the Pod and its containers to admission.
+  It also leaves the Pod's `fsGroup` and `supplementalGroups` to admission. It
+  does not check assigned values or look up the admission policy or Namespace
+  allocations.
+
+Changes to declared security settings and other security additions are refused.
+
+### Resource and ownership checks
 
 The command reads each resource in its declared namespace (defaulting to the
 release namespace), then checks Helm ownership against the original release.

@@ -108,6 +108,7 @@ export type RecoveryFixtureOptions = {
   candidates?: boolean;
   valuesExtension?: "json" | "yaml";
   controllerOnly?: boolean;
+  controlPlanePodIdentity?: "admission";
   channelTransition?: boolean;
   continuity?: { before: object; after: object } | null;
   repositoryCredentials?: boolean;
@@ -450,6 +451,7 @@ export function createRecoveryFixture(tools: RecoveryTools) {
       candidates = false,
       valuesExtension = "json",
       controllerOnly = false,
+      controlPlanePodIdentity,
       channelTransition = false,
       continuity = null,
       repositoryCredentials = false,
@@ -598,6 +600,7 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
     const collectorSecretName = "occ-demo-collector-config";
     let values = JSON.stringify({
       images: { controller },
+      ...(controlPlanePodIdentity && { controlPlane: { podIdentity: controlPlanePodIdentity } }),
       ...(collector
         ? { logging: { collector: { enabled: true, configSecretName: collectorSecretName } } }
         : {}),
