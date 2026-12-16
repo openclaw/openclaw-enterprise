@@ -1783,6 +1783,7 @@
           "profiles refuse gateway namespaces the compute driver refuses": "installation/initialize",
           "profiles refuse gateway storage class names the compute driver refuses": "installation/initialize",
           "preflight rejects Codex seccomp paths the compute driver refuses": "installation/initialize",
+          "Codex profile accepts an omitted seccomp profile": "installation/initialize",
           "both profiles carry the shared model endpoint under Compute startup's rule": "agent/switch-model",
           "profile transport Secret prefixes agree with controller startup admission": "credentials/start-gateway",
           "profiles explicitly opt guarded OIDC into host-only native admin": "agent/open-native-admin"
