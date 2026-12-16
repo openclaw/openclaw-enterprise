@@ -56,6 +56,13 @@ Reopen the provider and change **API format** to **OpenAI Chat Completions**.
 Check that the path changes to `/team/ai/chat/completions` and that the previous
 Template no longer matches.
 
+Open **Pages/Create Agent → Add a model provider in Create Agent**. Register a
+Chat Completions endpoint with its matching template and model. Save the
+provider and check that it is selected in the Agent draft. The Agent name
+stays in place. Choose a matching key, then check the model you added.
+In **Retry loading model provider templates**, retry the first
+failed template read and check that the provider editor opens.
+
 Open **Pages/Create Agent → Create Saved Provider**. Select **Research inference**,
 choose a Namespace key and switch from Codex to OpenClaw. Check **qwen3-coder**
 and set it as the default. Both models stay checked.
@@ -159,8 +166,8 @@ preview loads too quickly.
 In **Create a Credential Source**, choose **OpenAI API key**, **Codex PAT**, **Static credential**,
 or an approved static Connection Template. The static choices show **Source name** and
 **Credential value**. Enter a dummy value and select **Create Source**. Confirm that the
-Source appears in the inventory and its value is not returned. Dedicated model authentication
-excludes Template Sources. Qualified Embedded OpenClaw can use a ready static Template Source;
+Source appears in the inventory and its value is not returned. A saved provider
+offers Sources that use its Template. Qualified Embedded OpenClaw can use a ready static Template Source;
 the Gateway and its tools can use its key outside the Template routes.
 
 Open **Create with Codex OAuth** and confirm that the static fields are absent and
