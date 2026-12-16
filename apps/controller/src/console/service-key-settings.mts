@@ -1,11 +1,18 @@
+import type { Namespace } from "@openclaw-enterprise/contracts";
 import type { ConsolePageContext } from "./page-context.mjs";
-import { INSTALLATION_ADMINISTRATION, requestFailure, responseFields } from "./api-client.mjs";
+import {
+  INSTALLATION_ADMINISTRATION,
+  requestErrorDetails,
+  requestFailure,
+  responseFields,
+} from "./api-client.mjs";
 import {
   button,
   dismissOnBackdrop,
   element,
   field,
   mayReturnFocus,
+  setFieldError,
   statusBlock,
   validateOnSubmit,
 } from "./dom.mjs";
@@ -58,7 +65,10 @@ function keyDownload(metadata: KeyMetadata, key: string) {
   setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
-export function renderServiceKeySettings(context: Context) {
+export function renderServiceKeySettings(
+  context: Context,
+  namespaces: readonly Pick<Namespace, "id" | "name">[],
+) {
   const section = element(
     "section",
     {
@@ -69,18 +79,71 @@ export function renderServiceKeySettings(context: Context) {
   );
   const feedback = element("div");
   const results = element("div");
-  const principal = element("input", { type: "text", required: true, autocomplete: "off" });
-  const namespace = element("input", { type: "text", autocomplete: "off" });
-  const find = button("Load keys", () => {}, { type: "submit" });
+  const option = (value: string, label: string) => element("option", { value }, label);
+  const scope = element(
+    "select",
+    { id: "service-key-scope", required: true },
+    option("", "Choose a scope"),
+    ...[...namespaces]
+      .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
+      .map(({ id, name }) =>
+        option(
+          id,
+          namespaces.some((entry) => entry.id !== id && entry.name === name)
+            ? `${name} (${id})`
+            : name,
+        ),
+      ),
+    option("installation", "Installation"),
+    option("manual", "Enter a Namespace ID"),
+  );
+  const namespace = element("input", {
+    id: "service-key-namespace-id",
+    type: "text",
+    required: true,
+    "data-trim": true,
+    autocomplete: "off",
+  });
+  const namespaceField = field({ label: "Namespace ID", control: namespace });
+  const choice = element("select", { id: "service-key-principal", required: true });
+  const choiceField = field({
+    label: "ServicePrincipal",
+    control: choice,
+    help: "Keys use this identity’s IAM grants. Options show direct IAM roles when available.",
+  });
+  const search = element("input", {
+    id: "service-key-search",
+    type: "search",
+    autocomplete: "off",
+  });
+  const searchField = field({ label: "Search ServicePrincipals by role or ID", control: search });
+  const principal = element("input", {
+    id: "service-key-principal-id",
+    type: "text",
+    required: true,
+    "data-trim": true,
+    autocomplete: "off",
+  });
+  const principalField = field({
+    label: "ServicePrincipal ID",
+    control: principal,
+    help: "Paste the ID of the existing identity whose IAM grants the keys will use.",
+  });
+  const discoveryStatus = element("p", { role: "status", className: "hint" });
+  const find = element("button", { type: "submit" }, "Load keys");
   const lookup = element(
     "form",
     {},
-    field({ label: "ServicePrincipal ID", control: principal }),
     field({
-      label: "Namespace ID",
-      control: namespace,
-      help: "Leave blank for an Installation ServicePrincipal.",
+      label: "Scope",
+      control: scope,
+      help: "Choose the Namespace or Installation that owns the ServicePrincipal.",
     }),
+    namespaceField,
+    discoveryStatus,
+    searchField,
+    choiceField,
+    principalField,
     element("div", { className: "form-actions" }, find),
   );
   section.append(lookup, feedback, results);
@@ -91,9 +154,15 @@ export function renderServiceKeySettings(context: Context) {
   let writing = false;
   let keys: KeyMetadata[] = [];
 
+  let principalIds: string[] = [];
+  let roleNames = new Map<string, Set<string>>();
+  let discovering = false;
+  let discovery: AbortController | undefined;
+
   const current = () => canManage && context.isCurrent();
   function hideManagement() {
     canManage = false;
+    discovery?.abort();
     activeDialog?.close();
     activeDialog?.replaceChildren();
     section.hidden = true;
@@ -101,17 +170,181 @@ export function renderServiceKeySettings(context: Context) {
   }
   context.onAdministrationEnded?.(hideManagement);
 
-  lookup.addEventListener("input", () => {
+  function updateLookup() {
+    discoveryStatus.hidden = !discoveryStatus.textContent;
+    namespaceField.hidden = scope.value !== "manual";
+    choiceField.hidden = principalIds.length === 0;
+    searchField.hidden = principalIds.length < 2;
+    principalField.hidden =
+      !scope.value || discovering || (!choiceField.hidden && choice.value !== "manual");
+    scope.disabled = reading;
+    namespace.disabled = reading || namespaceField.hidden;
+    choice.disabled = reading || choiceField.hidden;
+    search.disabled = reading || searchField.hidden;
+    principal.disabled = reading || principalField.hidden;
+    find.disabled = reading || discovering;
+  }
+
+  function clearLookupResult() {
+    setFieldError(namespace, null);
+    setFieldError(principal, null);
+    setFieldError(choice, null);
     results.replaceChildren();
     feedback.replaceChildren();
+  }
+
+  function updateChoices(selected = choice.value) {
+    const query = search.value.trim().toLocaleLowerCase();
+    const matches = principalIds.flatMap((id) => {
+      const roles = [...(roleNames.get(id) ?? [])];
+      if (![id, ...roles].some((text) => text.toLocaleLowerCase().includes(query))) {
+        return [];
+      }
+      const label = roles.length ? `${roles.slice(0, 2).join(", ")} · ${id}` : id;
+      return [option(`id:${id}`, label)];
+    });
+    choice.replaceChildren(
+      option("", matches.length ? "Choose a ServicePrincipal" : "No matching ServicePrincipals"),
+      ...matches,
+      option("manual", "Enter an ID instead"),
+    );
+    choice.value = Array.from(choice.options).some((item) => item.value === selected)
+      ? selected
+      : "";
+    updateLookup();
+  }
+
+  async function discoverPrincipals(namespaceId: string, signal: AbortSignal) {
+    const path = `/namespaces/${encodeURIComponent(namespaceId)}/iam`;
+    const relevant = () => current() && !signal.aborted;
+    discovering = true;
+    discoveryStatus.textContent = "Loading ServicePrincipals…";
+    updateLookup();
+    try {
+      const data = await context.request(`${path}/service-principals`, { signal });
+      if (!relevant()) {
+        return;
+      }
+      if (!Array.isArray(data)) {
+        throw new Error("Expected a ServicePrincipal list");
+      }
+      principalIds = [
+        ...new Set(
+          data.flatMap((value) => {
+            const item = responseFields(value);
+            return typeof item.id === "string" && item.id && item.namespaceId === namespaceId
+              ? [item.id]
+              : [];
+          }),
+        ),
+      ].sort();
+      discoveryStatus.textContent = principalIds.length
+        ? ""
+        : "No ServicePrincipals were listed for this Namespace.";
+      updateChoices(principalIds.length === 1 ? `id:${principalIds[0]}` : "");
+    } catch (error) {
+      if (!relevant()) {
+        return;
+      }
+      if (requestFailure(error).status === 403) {
+        void recheckAdministration();
+      }
+      discoveryStatus.textContent = "Could not list ServicePrincipals. Enter an existing ID.";
+    } finally {
+      if (relevant()) {
+        discovering = false;
+        updateLookup();
+      }
+    }
+    if (!relevant() || !principalIds.length) {
+      return;
+    }
+    // These standard Namespace IAM reads give the picker context. Key authorization still uses
+    // the selected ServicePrincipal and the server's current effective grants.
+    const [roles, bindings] = await Promise.allSettled([
+      context.request(`${path}/roles`, { signal }),
+      context.request(`${path}/access-bindings`, { signal }),
+    ]);
+    if (!relevant()) {
+      return;
+    }
+    if (
+      roles.status !== "fulfilled" ||
+      bindings.status !== "fulfilled" ||
+      !Array.isArray(roles.value) ||
+      !Array.isArray(bindings.value)
+    ) {
+      return;
+    }
+    const names = new Map<string, string>();
+    for (const value of roles.value) {
+      const role = responseFields(value);
+      if (
+        role.namespaceId === namespaceId &&
+        typeof role.id === "string" &&
+        typeof role.name === "string" &&
+        role.name
+      ) {
+        names.set(role.id, role.name);
+      }
+    }
+    const byPrincipal = new Map(principalIds.map((id) => [id, new Set<string>()]));
+    for (const value of bindings.value) {
+      const binding = responseFields(value);
+      if (
+        binding.namespaceId === namespaceId &&
+        binding.subjectKind === "identity" &&
+        typeof binding.subjectId === "string" &&
+        typeof binding.roleId === "string"
+      ) {
+        const name = names.get(binding.roleId);
+        if (name) {
+          byPrincipal.get(binding.subjectId)?.add(name);
+        }
+      }
+    }
+    roleNames = byPrincipal;
+    updateChoices();
+  }
+
+  scope.addEventListener("change", () => {
+    clearLookupResult();
+    discovery?.abort();
+    discovering = false;
+    principalIds = [];
+    roleNames.clear();
+    choice.replaceChildren();
+    principal.value = namespace.value = search.value = discoveryStatus.textContent = "";
+    updateLookup();
+    if (namespaces.some(({ id }) => id === scope.value)) {
+      discovery = new AbortController();
+      void discoverPrincipals(scope.value, discovery.signal);
+    }
   });
+  namespace.addEventListener("input", clearLookupResult);
+  principal.addEventListener("input", clearLookupResult);
+  choice.addEventListener("change", () => {
+    clearLookupResult();
+    updateLookup();
+  });
+  search.addEventListener("input", () => {
+    const selected = choice.value;
+    updateChoices();
+    if (selected !== choice.value) {
+      clearLookupResult();
+    }
+  });
+  updateLookup();
   validateOnSubmit(lookup);
   lookup.addEventListener("submit", (event) => {
     event.preventDefault();
-    const namespaceId = namespace.value.trim();
+    if (discovering) {
+      return;
+    }
+    const namespaceId = scope.value === "manual" ? namespace.value.trim() : scope.value;
     void loadKeys({
-      servicePrincipalId: principal.value,
-      ...(namespaceId ? { namespaceId } : {}),
+      servicePrincipalId: principalField.hidden ? choice.value.slice(3) : principal.value,
+      ...(scope.value === "installation" ? {} : { namespaceId }),
     });
   });
 
@@ -145,7 +378,7 @@ export function renderServiceKeySettings(context: Context) {
       return;
     }
     reading = true;
-    principal.disabled = namespace.disabled = find.disabled = true;
+    updateLookup();
     results.replaceChildren();
     feedback.replaceChildren(statusBlock("info", null, "Loading service API keys…"));
     if (!offset) {
@@ -158,6 +391,7 @@ export function renderServiceKeySettings(context: Context) {
     if (offset) {
       query.set("offset", String(offset));
     }
+    let invalidField: HTMLInputElement | HTMLSelectElement | undefined;
     try {
       // A refusal for this principal does not settle Installation administration.
       const data = responseFields(await context.request(`${keysPath}?${query}`));
@@ -186,6 +420,20 @@ export function renderServiceKeySettings(context: Context) {
     } catch (error) {
       if (current()) {
         const { status, serverMessage } = requestFailure(error);
+        if (status === 400 && !offset) {
+          const invalidNamespace =
+            !namespaceField.hidden &&
+            requestErrorDetails(error).some(({ path }) => path === "/namespaceId");
+          invalidField = invalidNamespace ? namespace : principalField.hidden ? choice : principal;
+          feedback.replaceChildren();
+          setFieldError(
+            invalidField,
+            invalidNamespace
+              ? "Enter a valid Namespace ID."
+              : "Choose a ServicePrincipal that belongs to the selected scope.",
+          );
+          return;
+        }
         if (status === 403) {
           void recheckAdministration();
         }
@@ -201,7 +449,8 @@ export function renderServiceKeySettings(context: Context) {
       }
     } finally {
       reading = false;
-      principal.disabled = namespace.disabled = find.disabled = false;
+      updateLookup();
+      invalidField?.focus();
     }
   }
 

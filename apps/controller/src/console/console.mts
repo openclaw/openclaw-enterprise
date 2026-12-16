@@ -3240,11 +3240,14 @@ async function loadPage({
           isCurrent: viewIsCurrent,
           onAdministrationEnded: (handler) => viewState.administrationEnded.add(handler),
         });
-        const serviceKeys = renderServiceKeySettings({
-          request: viewRequest,
-          isCurrent: viewIsCurrent,
-          onAdministrationEnded: (handler) => viewState.administrationEnded.add(handler),
-        });
+        const serviceKeys = renderServiceKeySettings(
+          {
+            request: viewRequest,
+            isCurrent: viewIsCurrent,
+            onAdministrationEnded: (handler) => viewState.administrationEnded.add(handler),
+          },
+          namespaces,
+        );
         shell.view.querySelector(".settings-page")!.append(serviceKeys.section, ceiling.section);
         const guard: LeaveGuard = (options) => {
           if (ceiling.writing() || serviceKeys.writing()) {

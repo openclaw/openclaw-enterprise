@@ -57,6 +57,7 @@ type FixtureScenario = Parameters<typeof createCeilingFixture>[0] &
   Omit<Parameters<typeof installationFixture>[0], "pluginCapabilities"> &
   Parameters<typeof installationDriverConfigurations>[0] & {
     serviceKeys?: "populated" | "empty";
+    servicePrincipalChoices?: "multiple" | "unavailable";
     oauthCatalog?: string;
     group?: string;
     initialCredentialSources?: readonly CredentialSourceResponse["data"][];
@@ -500,6 +501,24 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
     servicePrincipalId: "sp_00000000-0000-4000-8000-000000000002",
     namespaceId: "ns_00000000-0000-4000-8000-000000000001",
   };
+  const serviceKeyPrincipals = [
+    {
+      id: keyTarget.servicePrincipalId,
+      namespaceId,
+      roleId: "storybook-reporting-role",
+      roleName: "Reporting reader",
+    },
+    ...(scenario.servicePrincipalChoices === "multiple"
+      ? [
+          {
+            id: "sp_00000000-0000-4000-8000-000000000003",
+            namespaceId,
+            roleId: "storybook-ci-role",
+            roleName: "CI deployer",
+          },
+        ]
+      : []),
+  ];
   const keyRecords =
     scenario.serviceKeys === "populated"
       ? [
@@ -569,6 +588,37 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
     if (path === "/api/auth/sign-out" && method === "POST") {
       signedIn = false;
       return response({});
+    }
+    if (scenario.serviceKeys && method === "GET") {
+      const serviceKeyIamPath = `/namespaces/${namespaceId}/iam`;
+      if (path === `${serviceKeyIamPath}/service-principals`) {
+        return scenario.servicePrincipalChoices === "unavailable"
+          ? error(503, "DEPENDENCY_UNAVAILABLE")
+          : response(serviceKeyPrincipals.map(({ id, namespaceId }) => ({ id, namespaceId })));
+      }
+      if (path === `${serviceKeyIamPath}/roles`) {
+        return response(
+          serviceKeyPrincipals.map(({ roleId, roleName }) => ({
+            id: roleId,
+            namespaceId,
+            name: roleName,
+            permissions: [{ action: "read", resourceKind: "namespace" }],
+          })),
+        );
+      }
+      if (path === `${serviceKeyIamPath}/access-bindings`) {
+        return response(
+          serviceKeyPrincipals.map(({ id, roleId }) => ({
+            id: `binding-${roleId}`,
+            namespaceId,
+            subjectId: id,
+            subjectKind: "identity",
+            roleId,
+            resourceKind: "namespace",
+            resourceId: namespaceId,
+          })),
+        );
+      }
     }
     if (path === "/api/auth/service-keys") {
       if (method === "GET") {

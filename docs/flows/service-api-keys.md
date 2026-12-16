@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
 updated: "2026-12-16"
-last_updated_session: "authoring-run/09aaf12c-d7c1-443a-8cbb-400debe0885a"
+last_updated_session: "authoring-run/271a5163-e38a-4113-ab51-d7fc1c75ab54"
 ---
 
 # Service API Keys Flow
@@ -29,7 +29,7 @@ optional Namespace at issuance, but it does not snapshot or grant permissions.
 ## Entry Points
 
 - **Settings → Service API keys** uses the signed-in session. The Console checks
-  feature availability and requests keys for the entered principal.
+  feature availability and requests keys for the selected principal.
 
 - `occ service-key create` validates an explicitly supplied `--expires-in-days`
   as 1–365 before opening the output file or requesting issuance. Omission keeps
@@ -101,8 +101,11 @@ graph TD
 
 The Console mounts the key card after it confirms Installation administration
 and `GET /api/auth/service-keys` confirms the selected IAM Driver supports
-coverage checks. A request for one ServicePrincipal uses the same scope and
-coverage checks as issuance.
+coverage checks. In a readable Namespace, the Console uses the existing
+Namespace IAM lists to suggest ServicePrincipals and show their directly bound
+role names. It selects the only identity when the list has one result. Manual
+entry covers Installation principals and unavailable Namespace lists. The
+subsequent key request uses the same scope and coverage checks as issuance.
 [`apps/controller/src/auth/index.ts:listServiceKeys`](../../apps/controller/src/auth/index.ts)
 reads one page through the Better Auth adapter. It selects metadata fields and
 checks each stored Installation and Namespace. The Console offers mutations
@@ -272,6 +275,8 @@ These commands describe the proof hooks, not a new runtime execution record.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-16 13:42: Trace Namespace IAM discovery and manual entry in Console Settings. (authoring-run/271a5163-e38a-4113-ab51-d7fc1c75ab54 - 4ec61c033edc4ed12565b03ee6bbc345464290ec)
 
 - 2026-12-16 10:33: Trace scoped key discovery and management from Console Settings. (authoring-run/09aaf12c-d7c1-443a-8cbb-400debe0885a - 9eecb8bf56161032e052935e40ce1f2815f71595)
 

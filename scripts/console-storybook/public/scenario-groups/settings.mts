@@ -13,6 +13,7 @@ type SettingsScenario = ScimFixtureScenario &
     path: "/console/settings";
     description: string;
     serviceKeys?: "populated" | "empty";
+    servicePrincipalChoices?: "multiple" | "unavailable";
     debugEnabled?: boolean;
     storageUnavailable?: boolean;
     steps?: readonly string[];
@@ -30,17 +31,11 @@ const serviceKeyBase = {
   serviceKeys: "populated",
 } as const;
 
-const keyLookup = [
-  {
-    selector: '[aria-labelledby="service-key-settings-title"] form input[required]',
-    value: "sp_00000000-0000-4000-8000-000000000002",
-  },
-  {
-    selector: '[aria-labelledby="service-key-settings-title"] form input:not([required])',
-    value: "ns_00000000-0000-4000-8000-000000000001",
-  },
-  { click: "Load keys" },
-] satisfies StoryAction[];
+const chooseServiceKeyNamespace = {
+  selector: "#service-key-scope",
+  value: "ns_00000000-0000-4000-8000-000000000001",
+} satisfies StoryAction;
+const keyLookup = [chooseServiceKeyNamespace, { click: "Load keys" }] satisfies StoryAction[];
 
 export const settingsScenarios = {
   serviceKeys: {
@@ -55,6 +50,24 @@ export const settingsScenarios = {
       "Download the key file, then close the dialog. The key appears in the list and its credential is available only in the download.",
       "Choose Revoke next to CI reader and confirm. The key disappears from the list.",
     ],
+  },
+  serviceKeysSearch: {
+    ...serviceKeyBase,
+    name: "Search ServicePrincipals by role",
+    servicePrincipalChoices: "multiple",
+    description:
+      "Choose Engineering, search the direct IAM role names, and select the matching ServicePrincipal.",
+    actions: [chooseServiceKeyNamespace],
+    steps: ["Search for Reporting, select the remaining match, and load its keys."],
+  },
+  serviceKeysManual: {
+    ...serviceKeyBase,
+    name: "Enter a ServicePrincipal ID manually",
+    servicePrincipalChoices: "unavailable",
+    description:
+      "The Namespace IAM list is unavailable. Key management can still validate an existing ID.",
+    actions: [chooseServiceKeyNamespace],
+    steps: ["Paste sp_00000000-0000-4000-8000-000000000002, then choose Load keys."],
   },
   serviceKeysEmpty: {
     ...serviceKeyBase,

@@ -30,10 +30,20 @@ async function keyManagerFixture(t: TestContext) {
   return { fixture, installation, namespace, servicePrincipalId };
 }
 
-async function loadKeys(section: Locator, servicePrincipalId: string, namespaceId: string) {
-  await section.getByLabel("ServicePrincipal ID").fill(servicePrincipalId);
-  await section.getByLabel("Namespace ID").fill(namespaceId);
-  await section.getByRole("button", { name: "Load keys", exact: true }).click();
+const loadKeysButton = (section: Locator) =>
+  section.getByRole("button", { name: "Load keys", exact: true });
+const principalPicker = (section: Locator) =>
+  section.getByRole("combobox", { name: "ServicePrincipal", exact: true });
+
+async function selectOnlyPrincipal(
+  section: Locator,
+  servicePrincipalId: string,
+  namespaceId: string,
+) {
+  await section.getByLabel("Scope", { exact: true }).selectOption(namespaceId);
+  const selected = principalPicker(section).locator("option:checked");
+  await selected.filter({ hasText: servicePrincipalId }).waitFor({ state: "attached" });
+  await loadKeysButton(section).click();
 }
 
 test("an administrator downloads a scoped service key and revokes its Agent API access from Settings", async (t) => {
@@ -47,7 +57,7 @@ test("an administrator downloads a scoped service key and revokes its Agent API 
   const { page } = await newPage(t, fixture, { browser });
   await login(page, fixture, settingsPath);
   const section = page.getByRole("region", { name: "Service API keys" });
-  await loadKeys(section, servicePrincipalId, namespace.id);
+  await selectOnlyPrincipal(section, servicePrincipalId, namespace.id);
   await section.getByText("No service API keys found.").waitFor();
   await section.getByRole("button", { name: "Issue service API key" }).click();
   const issue = page.getByRole("dialog", { name: "Issue service API key" });
@@ -84,7 +94,7 @@ test("an administrator downloads a scoped service key and revokes its Agent API 
   await page.reload();
   const keysQuery = `${keysPath}?${new URLSearchParams({ servicePrincipalId, namespaceId: namespace.id })}`;
   const listing = responseTo(page, "GET", fixture.origin + keysQuery);
-  await loadKeys(section, servicePrincipalId, namespace.id);
+  await selectOnlyPrincipal(section, servicePrincipalId, namespace.id);
   const { data } = await (await listing).json();
   assert.equal(data.keys.length, 2);
   assert.deepEqual(
@@ -136,16 +146,77 @@ test("Settings requires Installation administration and coverage of the target S
   const adminTab = await newPage(t, fixture, { browser });
   await login(adminTab.page, fixture, settingsPath, delegatedAdmin.credentials);
   const section = adminTab.page.getByRole("region", { name: "Service API keys" });
-  await loadKeys(section, servicePrincipalId, namespace.id);
+  const adminRequests = apiRequests(adminTab.page, fixture.origin);
+  await section
+    .getByLabel("Scope", { exact: true })
+    .selectOption({ label: "Enter a Namespace ID" });
+  await section.getByLabel("Namespace ID", { exact: true }).fill(namespace.id);
+  await section.getByLabel("ServicePrincipal ID", { exact: true }).fill(servicePrincipalId);
+  await loadKeysButton(section).click();
   await section
     .getByRole("alert")
     .getByText("The caller does not hold every grant of the target ServicePrincipal.")
     .waitFor();
   assert.equal(await section.getByRole("button", { name: "Issue service API key" }).count(), 0);
+  assert.ok(!adminRequests.some(({ path }) => path.endsWith("/iam/service-principals")));
   const session = await fixture.signIn(delegatedAdmin.credentials);
   const attempted = await fixture.request("POST", keysPath, {
     session,
     body: { servicePrincipalId, namespaceId: namespace.id, name: "Denied" },
   });
   assert.equal(attempted.status, 403);
+});
+
+test("Settings searches ServicePrincipals by direct IAM role and validates a manually entered scope", async (t) => {
+  const { fixture, namespace, servicePrincipalId } = await keyManagerFixture(t);
+  const iamPath = `/namespaces/${namespace.id}/iam`;
+  const other = await fixture.request("POST", `${iamPath}/service-principals`, { body: {} });
+  assert.equal(other.status, 201);
+  for (const [id, name] of [
+    [servicePrincipalId, "CI reader"],
+    [other.data.id, "Reporting reader"],
+  ] as const) {
+    const role = await fixture.request("POST", `${iamPath}/roles`, {
+      body: { name, permissions: [{ action: "read", resourceKind: "namespace" }] },
+    });
+    assert.equal(role.status, 201);
+    const binding = await fixture.request("POST", `${iamPath}/access-bindings`, {
+      body: {
+        subjectKind: "identity",
+        subjectId: id,
+        roleId: role.data.id,
+        resourceKind: "namespace",
+        resourceId: namespace.id,
+      },
+    });
+    assert.equal(binding.status, 201, JSON.stringify(binding.body));
+  }
+  const { page } = await newPage(t, fixture, { browser });
+  await login(page, fixture, settingsPath);
+  const section = page.getByRole("region", { name: "Service API keys" });
+  const scope = section.getByLabel("Scope", { exact: true });
+  await scope.selectOption({ label: namespace.name });
+  const picker = principalPicker(section);
+  const ci = picker.getByRole("option", { name: `CI reader · ${servicePrincipalId}` });
+  const reporting = picker.getByRole("option", { name: `Reporting reader · ${other.data.id}` });
+  // Search operates on role names read from the real IAM policy, along with the exact ID.
+  await ci.waitFor({ state: "attached" });
+  await reporting.waitFor({ state: "attached" });
+  await section.getByRole("searchbox").fill("reporting");
+  assert.equal(await ci.count(), 0);
+  await picker.selectOption({ label: `Reporting reader · ${other.data.id}` });
+  await loadKeysButton(section).click();
+  await section.getByText("No service API keys found.").waitFor();
+
+  // Changing scope clears the selected identity and the actions that were admitted for it.
+  await scope.selectOption({ label: "Installation" });
+  assert.equal(await section.getByLabel("Namespace ID", { exact: true }).isVisible(), false);
+  assert.equal(await section.getByRole("button", { name: "Issue service API key" }).count(), 0);
+  await loadKeysButton(section).click();
+  await section.getByText("ServicePrincipal ID is required.").waitFor();
+  await scope.selectOption({ label: "Enter a Namespace ID" });
+  await section.getByLabel("Namespace ID", { exact: true }).fill("engineering");
+  await section.getByLabel("ServicePrincipal ID", { exact: true }).fill(servicePrincipalId);
+  await loadKeysButton(section).click();
+  await section.getByText("Enter a valid Namespace ID.").waitFor();
 });

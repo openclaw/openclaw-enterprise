@@ -112,6 +112,8 @@ export const CeilingUncertain = { ...story("ceilingUncertain") };
 export const CeilingPermissionLost = { ...story("ceilingPermissionLost") };
 
 export const ServiceKeys = story("serviceKeys");
+export const ServiceKeysSearch = story("serviceKeysSearch");
+export const ServiceKeysManual = story("serviceKeysManual");
 export const ServiceKeysEmpty = story("serviceKeysEmpty");
 export const ServiceKeysLoading = story("serviceKeysLoading");
 export const ServiceKeysUnavailable = story("serviceKeysUnavailable");

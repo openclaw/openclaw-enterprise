@@ -27,11 +27,17 @@ upstream credentials managed by [Service accounts](../service-accounts.md).
 
 ## Manage keys in the Console
 
-Open **Settings → Service API keys**. Enter the existing ServicePrincipal ID
-and its Namespace ID. Leave **Namespace ID** blank for an Installation
-ServicePrincipal. Select **Load keys** to see each stored key's name, ID, and
-expiration. OCC checks your Installation `administer` grant and your coverage
-of the ServicePrincipal's grants before returning the list.
+Open **Settings → Service API keys** and choose a Namespace by name. The
+Console selects its ServicePrincipal if the Namespace lists just one. If it
+lists several, search by ID or the names of IAM roles bound directly to the
+identity, then select one. Select **Installation** for an Installation
+ServicePrincipal and enter its ID. Use **Enter a Namespace ID** if the
+Namespace is missing from the list. You can also enter a ServicePrincipal ID
+when the Console cannot list identities in that Namespace.
+
+Select **Load keys** to see each stored key's name, ID, and expiration. OCC
+checks your Installation `administer` grant and your coverage of the
+ServicePrincipal's grants before returning the list.
 
 Select **Issue service API key** and enter a name and a lifetime in days.
 Select **Download key file** before closing the confirmation. Point
