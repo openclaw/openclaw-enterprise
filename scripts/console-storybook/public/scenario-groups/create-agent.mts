@@ -411,9 +411,33 @@ export const createAgentFormScenarios = {
       { selector: "#agent-model-credential", value: researchCredential.id },
     ],
     steps: [
-      "For Research inference, switch from Codex to OpenClaw. Choose another offered model. In Configuration, check the selected model and return to Basics.",
+      "For Research inference, switch from Codex to OpenClaw. Check another model, set it as the default and inspect both IDs in Configuration. Return to Basics.",
       "Select Team gateway. Check that only OpenClaw is available, the previous credential is cleared and only compatible models are offered.",
     ],
+  },
+  createMultipleModels: {
+    ...providerForm,
+    name: "Two models with a new default",
+    description: "The Agent can select either model. New sessions start with qwen3-coder.",
+    actions: [
+      ...providerForm.actions,
+      { selector: "#model-provider", value: researchProvider },
+      { selector: "#agent-model-credential", value: researchCredential.id },
+      { selector: 'input[aria-label="Use qwen3-coder"]', click: true },
+      { selector: 'input[aria-label="Default qwen3-coder"]', click: true },
+    ],
+    steps: ["Check qwen3-32b. Switch the default with the arrow keys and uncheck another model."],
+  },
+  createBuiltInModels: {
+    ...providerForm,
+    name: "Choose multiple built-in models",
+    description: "Switch from a single model to the checklist without losing the selected model.",
+    actions: [
+      ...providerForm.actions,
+      { selector: "#agent-model", value: "gpt-6-sol" },
+      click("Choose multiple models"),
+    ],
+    steps: ["Check another model. Select Use only the default model to return to one choice."],
   },
   createSavedProviderMissingKey: {
     ...providerForm,

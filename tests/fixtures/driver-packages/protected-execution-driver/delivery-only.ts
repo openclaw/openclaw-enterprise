@@ -25,7 +25,12 @@ export const configurationContributions = [
   },
 ] satisfies readonly ConfigurationContribution[];
 
-export const observations = { namespaces: [] as string[], closed: 0, failClose: false };
+export const observations = {
+  namespaces: [] as string[],
+  retired: [] as { namespace: string; sourceId: string }[],
+  closed: 0,
+  failClose: false,
+};
 
 export function createDriver({
   id,
@@ -48,10 +53,13 @@ export function createDriver({
     configureDeployment: unavailable,
     getDeploymentStatus: unavailable,
     removeDeployment: unavailable,
+    async retireSource(namespace, source) {
+      observations.retired.push({ namespace: namespace.name, sourceId: source.id });
+    },
   } satisfies CredentialProxyDriver;
   if (configuration.contract === "missing-method") {
     // An installed package can advertise a contract it does not actually implement.
-    Reflect.deleteProperty(delivery, "getDeploymentStatus");
+    Reflect.deleteProperty(delivery, "retireSource");
   }
   return {
     ...(malformedRaw && { id, implementation, capability: "sandbox" }),

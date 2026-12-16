@@ -11,7 +11,6 @@ import {
   rejectCrossNamespaceSecretSources,
 } from "./configuration-operations.ts";
 import { providerTemplateApproved } from "./model-provider-operations.ts";
-import { isManagedTokenServiceSource } from "./credential-source-metadata.ts";
 import {
   isName,
   type PlannedModelAuth,
@@ -24,7 +23,7 @@ import {
   type BackendRef,
   type Configuration,
   type ConfigurationDriver,
-  type StoredCredentialSource,
+  type CredentialSource,
   type HarnessAuthBinding,
   type HarnessExecutionMode,
   type InitialWorkspaceFiles,
@@ -316,7 +315,7 @@ function assertDistinctBindingEnvironments(
   }
 }
 
-function rejectDraftRepositorySources(sources: readonly StoredCredentialSource[] | undefined) {
+function rejectDraftRepositorySources(sources: readonly CredentialSource[] | undefined) {
   if (sources?.some(({ type }) => type === "github-app-installation")) {
     throw new ResourceStateConflictError(
       "Choose a GitHub App Client and Repository grants. Deployment selects the Repository credential Source.",
@@ -332,8 +331,8 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
     driver: PluginDriver | undefined,
     plugins: PluginDesiredState | undefined,
     harnessAuth: HarnessAuthBinding | null | undefined,
-    resolveSource: (sourceId: string) => Promise<Readonly<StoredCredentialSource> | undefined>,
-    resolved: readonly StoredCredentialSource[] = [],
+    resolveSource: (sourceId: string) => Promise<Readonly<CredentialSource> | undefined>,
+    resolved: readonly CredentialSource[] = [],
     releases?: PluginReleaseMap,
   ) {
     const selected = selectedPluginBindings(driver, plugins);
@@ -1022,7 +1021,7 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
             namespace.id,
             previousAuth.sourceId,
           );
-          if (isManagedTokenServiceSource(source)) {
+          if (source !== undefined) {
             throw new ResourceStateConflictError(
               "This TokenService source must remain the selected Harness authentication source.",
             );

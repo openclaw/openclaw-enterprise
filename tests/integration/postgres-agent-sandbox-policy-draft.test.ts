@@ -222,10 +222,13 @@ test(
             rule.ports[0].to === alternate.to,
         ),
       );
-      const direct = stored.credentialDeployment.injectionPolicies.find(
+      const direct = stored.credentialDeployment.bindings.find(
         ({ bindingRef }) => bindingRef === `credential_source:${source.id}`,
       );
-      assert.deepEqual(direct?.allowedRequests, [
+      assert.ok(direct);
+      assert.deepEqual(direct.consumer, { kind: "credential_source" });
+      assert.equal(direct.sourceRef.id, source.id);
+      assert.deepEqual(direct.injectionPolicy.allowedRequests, [
         {
           binary: catalog.binary,
           host: catalog.host,

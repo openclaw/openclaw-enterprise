@@ -22,7 +22,6 @@ import {
   type ConnectionEndpoint,
 } from "./connection-templates.ts";
 import type {
-  CredentialInjectionPolicy,
   CredentialInjectionRule,
   CredentialProxyRouting,
   DeploymentCredentialBinding,
@@ -260,7 +259,6 @@ export interface DeploymentPolicy {
   readonly networkAccessPolicy: NetworkAccessPolicy;
   /** One authorized source binding and reviewed projection for each consumer. */
   readonly bindings: readonly DeploymentCredentialBinding[];
-  readonly injectionPolicies: readonly CredentialInjectionPolicy[];
 }
 
 /** OCC supplies the current authority and enforcement capabilities for this deployment. */
@@ -280,10 +278,7 @@ export function validateDeploymentPolicy(
 ): ErrorDetail[] {
   const { networkAccessPolicy } = policy;
   const { proxy } = context;
-  const unmatchedBindings = new Map<
-    string,
-    { binding: DeploymentCredentialBinding; authority: CredentialBindingAuthority }
-  >();
+  const authorities = new Map<string, CredentialBindingAuthority>();
   const environments = new Set<string>();
   const credentialSourceConsumers = new Set<string>();
   for (const [index, binding] of policy.bindings.entries()) {
@@ -291,7 +286,7 @@ export function validateDeploymentPolicy(
     if (
       typeof binding?.bindingRef !== "string" ||
       !binding.bindingRef.length ||
-      unmatchedBindings.has(binding.bindingRef)
+      authorities.has(binding.bindingRef)
     ) {
       return [invalid(path, "Each deployment binding needs a distinct identity.")];
     }
@@ -309,11 +304,9 @@ export function validateDeploymentPolicy(
       !["plugin", "credential_source", "model", "repository"].includes(consumer?.kind) ||
       Object.keys(projection).some((key) => key !== "environment") ||
       (consumer.kind === "credential_source" &&
-        (typeof consumer.sourceId !== "string" ||
-          !consumer.sourceId.length ||
-          consumer.sourceId !== binding.sourceRef?.id ||
-          Object.keys(consumer).some((key) => key !== "kind" && key !== "sourceId") ||
-          credentialSourceConsumers.has(consumer.sourceId)))
+        (!binding.sourceRef?.id ||
+          Object.keys(consumer).some((key) => key !== "kind") ||
+          credentialSourceConsumers.has(binding.sourceRef.id)))
     ) {
       return [invalid(path, "The binding needs a supported consumer and credential environment.")];
     }
@@ -340,10 +333,10 @@ export function validateDeploymentPolicy(
         ),
       ];
     }
-    unmatchedBindings.set(bindingRef, { binding, authority });
+    authorities.set(bindingRef, authority);
     environments.add(projection.environment);
     if (consumer.kind === "credential_source") {
-      credentialSourceConsumers.add(consumer.sourceId);
+      credentialSourceConsumers.add(sourceRef.id);
     }
   }
   const details = deploymentNetworkAccessDetails(
@@ -354,29 +347,29 @@ export function validateDeploymentPolicy(
   if (details.length) {
     return details;
   }
-  for (const [index, injectionPolicy] of policy.injectionPolicies.entries()) {
-    const path = `/injectionPolicies/${index}`;
-    const resolved = unmatchedBindings.get(injectionPolicy?.bindingRef);
+  for (const [index, binding] of policy.bindings.entries()) {
+    const authority = authorities.get(binding.bindingRef)!;
+    const { injectionPolicy } = binding;
+    const policyPath = "/bindings/" + index + "/injectionPolicy";
     if (
-      !resolved ||
-      !Array.isArray(injectionPolicy.allowedRequests) ||
+      !Array.isArray(injectionPolicy?.allowedRequests) ||
       !injectionPolicy.allowedRequests.length ||
-      Object.keys(injectionPolicy).some((key) => key !== "bindingRef" && key !== "allowedRequests")
+      Object.keys(injectionPolicy).some((key) => key !== "allowedRequests")
     ) {
-      return [invalid(path, "Supply one nonempty injection policy for each admitted binding.")];
+      return [
+        invalid(policyPath, "Supply one nonempty injection policy for each admitted binding."),
+      ];
     }
-    const { binding, authority } = resolved;
-    unmatchedBindings.delete(binding.bindingRef);
     if (typeof proxy?.supportsBindingRequest !== "function") {
-      return [invalid(path, "The selected proxy cannot qualify credential requests.")];
+      return [invalid(policyPath, "The selected proxy cannot qualify credential requests.")];
     }
     const allowedRequests = injectionPolicy.allowedRequests;
-    const issues = validateInjectionRules(allowedRequests, path + "/allowedRequests");
+    const issues = validateInjectionRules(allowedRequests, policyPath + "/allowedRequests");
     if (issues.length) {
       return issues;
     }
     for (const [i, rule] of allowedRequests.entries()) {
-      const pointer = `${path}/allowedRequests/${i}`;
+      const pointer = `${policyPath}/allowedRequests/${i}`;
       const sameHeader = (other: CredentialInjectionRule) =>
         other.presentation.header.toLowerCase() === rule.presentation.header.toLowerCase();
       if (
@@ -418,9 +411,6 @@ export function validateDeploymentPolicy(
         ];
       }
     }
-  }
-  if (unmatchedBindings.size) {
-    return [invalid("/injectionPolicies", "An admitted binding is missing its injection policy.")];
   }
   return [];
 }

@@ -359,6 +359,7 @@ test(
     // A matching Namespace template cannot authorize an Installation-wide provider.
     for (const change of [
       { connectionTemplateId: scoped.json().data.id },
+      { baseUrl: "https://models.example.test/api" },
       { protocol: "openai-completions" },
     ]) {
       const denied = await inject("POST", "/model-providers", { ...provider, ...change });
@@ -624,7 +625,6 @@ function reserveOAuthAccount(
         type,
         connectionTemplateId,
         credentialClientId: input.credentialClientId,
-        ownerCapability: "token_service",
         tokenServiceInstanceId: instanceId,
         state: "registering",
         createdAt: new Date().toISOString(),
@@ -635,7 +635,7 @@ function reserveOAuthAccount(
         },
       }),
     );
-    assert.ok(pending.ownerCapability === "token_service");
+    assert.ok(pending.tokenServiceInstanceId);
     if (retire) {
       await state.transact(({ credentialSources }) =>
         credentialSources.markCredentialSourceDeleting(namespaceId, id),

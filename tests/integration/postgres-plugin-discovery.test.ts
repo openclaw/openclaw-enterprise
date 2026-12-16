@@ -1419,10 +1419,7 @@ test(
         connection: "default",
       });
       assert.deepEqual(binding.projection, { environment });
-      const injection = deployment.injectionPolicies.find(
-        ({ bindingRef }) => bindingRef === binding.bindingRef,
-      );
-      assert.ok(injection);
+      const injection = binding.injectionPolicy;
       // Separate bindings for the same Source must retain their own endpoints and tools.
       let policies: DeploymentRequestPolicy[];
       if (toolName !== undefined) {
@@ -1481,8 +1478,8 @@ test(
       ),
     );
     assert.ok(
-      deployment.injectionPolicies.every(({ allowedRequests }) =>
-        allowedRequests.every(({ host }) => host !== publicStorage.host),
+      deployment.bindings.every(({ injectionPolicy }) =>
+        injectionPolicy.allowedRequests.every(({ host }) => host !== publicStorage.host),
       ),
     );
 
@@ -1521,8 +1518,8 @@ test(
       { id: graphTemplateId, version: 2 },
     );
     assert.deepEqual(
-      next.credentialDeployment.injectionPolicies
-        .flatMap(({ allowedRequests }) => allowedRequests)
+      next.credentialDeployment.bindings
+        .flatMap(({ injectionPolicy }) => injectionPolicy.allowedRequests)
         .filter(({ host }) => host === calendar.host)
         .map(({ requestPolicy }) => requestPolicy),
       [{ type: "http", method: "GET", path: inbox.path + "/**" }],
@@ -1686,9 +1683,7 @@ test(
     );
     assert.ok(managedBinding);
     assert.equal(managedBinding.consumer.kind, "plugin");
-    const importRules = selectedRevision.credentialDeployment!.injectionPolicies.find(
-      (policy) => policy.bindingRef === managedBinding.bindingRef,
-    )?.allowedRequests;
+    const importRules = managedBinding.injectionPolicy.allowedRequests;
     assert.ok(importRules?.length);
     const admittedCalls = importRules.filter(
       (rule) => rule.requestPolicy?.type === "mcp" && rule.requestPolicy.method === "tools/call",
@@ -1958,7 +1953,7 @@ test(
         const revision = await deployImport(id);
         assert.equal(revision.plugins?.driver.id, "occ-plugin");
         assert.deepEqual(revision.plugins?.plugins, plugins);
-        const { bindings, injectionPolicies } = revision.credentialDeployment!;
+        const { bindings } = revision.credentialDeployment!;
         const pluginBindings = bindings.filter(({ consumer }) => consumer.kind === "plugin");
         assert.equal(pluginBindings.length, 4);
         for (const [account, requirement, host, policy] of [
@@ -1989,9 +1984,7 @@ test(
               consumer.requirement === requirement,
           );
           assert.ok(binding);
-          const rules = injectionPolicies.find(
-            ({ bindingRef }) => bindingRef === binding.bindingRef,
-          )?.allowedRequests;
+          const rules = binding.injectionPolicy.allowedRequests;
           const calls = rules?.filter(
             ({ requestPolicy }) => requestPolicy?.method === "tools/call",
           );
@@ -2274,7 +2267,9 @@ test(
     assert.equal(selectedPair.statusCode, 200, selectedPair.body);
     const sharedRevision = await deployImport();
     const allowedTools = sharedRevision
-      .credentialDeployment!.injectionPolicies.flatMap(({ allowedRequests }) => allowedRequests)
+      .credentialDeployment!.bindings.flatMap(
+        ({ injectionPolicy }) => injectionPolicy.allowedRequests,
+      )
       .flatMap(({ host, requestPolicy }) =>
         requestPolicy?.type === "mcp" && requestPolicy.method === "tools/call"
           ? [[host, requestPolicy.toolName]]

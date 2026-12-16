@@ -1397,7 +1397,6 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       unit.revisions.findRevision(namespaceId, agentId, revisionId),
     );
     assert.ok(revision);
-    assert.deepEqual(revision.executionAdmission, { version: 8, mode: "standalone" });
     const deployment = revision.credentialDeployment;
     assert.ok(deployment);
     assert.deepEqual(deployment.bindings.map(({ consumer }) => consumer.kind).sort(), [
@@ -1470,13 +1469,24 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       ...match,
       presentation: { header: "authorization" },
     });
-    assert.deepEqual(deployment.injectionPolicies, [
-      { bindingRef: "model", allowedRequests: [authenticated(modelRoute)] },
-      { bindingRef: "repository", allowedRequests: repository.map(authenticated) },
-      ...(directBinding
-        ? [{ bindingRef: directBinding.bindingRef, allowedRequests: [authenticated(directRoute)] }]
-        : []),
-    ]);
+    assert.deepEqual(
+      deployment.bindings.map(({ bindingRef, injectionPolicy }) => ({
+        bindingRef,
+        ...injectionPolicy,
+      })),
+      [
+        { bindingRef: "model", allowedRequests: [authenticated(modelRoute)] },
+        { bindingRef: "repository", allowedRequests: repository.map(authenticated) },
+        ...(directBinding
+          ? [
+              {
+                bindingRef: directBinding.bindingRef,
+                allowedRequests: [authenticated(directRoute)],
+              },
+            ]
+          : []),
+      ],
+    );
 
     // Stored revision passes Compute execution admission validation cleanly.
     active.runtime.computeDriver.validateExecutionAdmission!(revision, "stored");
@@ -1484,9 +1494,11 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     // TokenService currentSourceVersion works for both static and github-app-installation Sources.
     const repoBinding = deployment.bindings.find(({ consumer }) => consumer.kind === "repository")!;
     assert.equal(revision.harnessAuth?.method, "credential_source");
-    assert.ok(revision.harnessAuth.tokenServiceInstanceId !== undefined);
-    const instanceId = revision.harnessAuth.tokenServiceInstanceId;
     const modelBinding = deployment.bindings.find(({ consumer }) => consumer.kind === "model")!;
+    const instanceId = revision.credentialSources?.find(
+      ({ sourceId }) => sourceId === modelBinding.sourceRef.id,
+    )?.tokenServiceInstanceId;
+    assert.ok(instanceId);
     const boxOwner = active.owner;
     assert.ok(boxOwner instanceof OCCTokenServiceDriver);
     const modelVersion = await boxOwner.currentSourceVersion(
@@ -2592,9 +2604,9 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
               const mutated = structuredClone(storedSpec);
               for (const list of [
                 mutated.credential_deployment.networkAccessPolicy.allowed,
-                mutated.credential_deployment.injectionPolicies.find(
+                mutated.credential_deployment.bindings.find(
                   (p: { bindingRef: string }) => p.bindingRef === "repository",
-                ).allowedRequests,
+                )?.injectionPolicy.allowedRequests,
               ]) {
                 const entry = list.find(
                   (r: { requestPolicy?: { path?: string } }) => r.requestPolicy?.path === path,
@@ -2606,7 +2618,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             const validSpec = async (spec: unknown) =>
               (
                 await pool.query(
-                  "SELECT occ.standalone_credential_deployment_is_valid($1::jsonb, $2) AS valid",
+                  "SELECT occ.credential_deployment_is_valid($1::jsonb, $2) AS valid",
                   [JSON.stringify(spec), namespaceId],
                 )
               ).rows[0].valid;
@@ -2663,13 +2675,13 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
               const valid = async (edit: (rules: StoredRule[]) => StoredRule[]) => {
                 const mutated = structuredClone(storedSpec);
                 const policy = mutated.credential_deployment;
-                const injection = policy.injectionPolicies.find(
+                const injection = policy.bindings.find(
                   (p: { bindingRef: string }) => p.bindingRef === "repository",
-                );
+                )?.injectionPolicy;
                 policy.networkAccessPolicy.allowed = edit(policy.networkAccessPolicy.allowed);
                 injection.allowedRequests = edit(injection.allowedRequests);
                 const { rows } = await pool.query(
-                  "SELECT occ.standalone_credential_deployment_is_valid($1::jsonb, $2) AS valid",
+                  "SELECT occ.credential_deployment_is_valid($1::jsonb, $2) AS valid",
                   [JSON.stringify(mutated), namespaceId],
                 );
                 return rows[0].valid as boolean;
@@ -2802,7 +2814,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
               !/^\/repos\/.+\/(commits|check-runs|check-suites)\/\*\*$/u.test(
                 r.requestPolicy?.path ?? "",
               );
-            for (const p of numericOnly.credential_deployment.injectionPolicies) {
+            for (const { injectionPolicy: p } of numericOnly.credential_deployment.bindings) {
               p.allowedRequests = p.allowedRequests.filter(keepNumeric);
             }
             numericOnly.credential_deployment.networkAccessPolicy.allowed =
@@ -4855,10 +4867,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     const verifyDirect = (sourceId: string, route: ReturnType<typeof request>) => {
       const binding = coexistPolicy.bindings.find(({ sourceRef }) => sourceRef.id === sourceId);
       assert.ok(binding?.consumer.kind === "credential_source");
-      const injection = coexistPolicy.injectionPolicies.find(
-        ({ bindingRef }) => bindingRef === binding.bindingRef,
-      );
-      assert.deepEqual(injection?.allowedRequests, [authenticated(route)]);
+      assert.deepEqual(binding.injectionPolicy.allowedRequests, [authenticated(route)]);
     };
     verifyDirect(ghUserSource.json().data.id, directRoute);
     verifyDirect(unlistedSource.json().data.id, request("api.unlisted.example", "GET", "/v1/**"));

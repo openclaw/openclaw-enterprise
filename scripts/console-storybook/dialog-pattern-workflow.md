@@ -164,8 +164,13 @@ tab. The same page should appear. The catalog is simulated. Do not save selectio
 Open **Pages / Agent detail / Create a Google template from a plugin**.
 Check that all three server URLs and their six scopes are checked.
 Clear Calendar and inspect **Enable required Google APIs**. The link should list
-only Gmail and Drive. Keep each read-only scope and save the template. Check
-that the account dialog shows the missing OAuth client.
+only Gmail and Drive. Keep only the read-only scopes. Under **Configure OAuth
+scopes**, choose **Copy**. Paste into a text editor and check for two full
+scope URLs, one per line. Check that the links point to Google Auth Platform’s
+**Data Access** and **Clients** pages. Do not change a Google project.
+Clear both servers and check that the setup steps disappear. Select Gmail and
+Drive again, then save the template. The account dialog should show the missing
+OAuth client.
 
 In **Choose a Microsoft Graph template**, select **Connect account**.
 Check that **Create from plugin** lists the three Graph examples. Choose

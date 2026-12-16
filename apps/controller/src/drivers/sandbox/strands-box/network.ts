@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   ANY_EXECUTABLE,
   hostPatternsMayOverlap,
+  mergedPortRanges,
   sandboxNetworkPolicyBinaries,
   SandboxNetworkPoliciesSchema,
   type DeploymentRequestMatch,
@@ -93,7 +94,24 @@ export function executionGrants(
     throw new Error("Strands Box requires whole-Agent network rules.");
   }
   const additions = effectiveSandboxAdditions(policy, revision.credentialDeployment);
-  return [...defaults, ...additions.filter(({ ports }) => ports.length > 0)];
+  if (!revision.credentialDeployment) {
+    return [...defaults, ...additions];
+  }
+  // Box numbers ordinary permits in first-seen order. Compact repeated hosts
+  // without letting a public-only port borrow a private address approval.
+  const groups = new Map<string, Destination>();
+  for (const { host, publicOnly, ports } of additions) {
+    const key = JSON.stringify([host, publicOnly]);
+    const group = groups.get(key) ?? { host, publicOnly, ports: [] };
+    group.ports.push(...ports);
+    groups.set(key, group);
+  }
+  return [
+    ...defaults,
+    ...[...groups.values()]
+      .filter(({ ports }) => ports.length)
+      .map((grant) => ({ ...grant, ports: mergedPortRanges(grant.ports) })),
+  ];
 }
 
 /** Read only explicit selectors from snapshots, including the derived Git rule. */

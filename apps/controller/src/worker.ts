@@ -69,7 +69,7 @@ import type {
   Agent,
   AgentRevision,
   AgentRevisionMetadata,
-  StoredCredentialSource as CredentialSource,
+  CredentialSource,
   CredentialDeploymentConfiguration,
   CredentialProjection,
   CredentialSourceReference,
@@ -1339,8 +1339,6 @@ function credentialActivationPrepared(
   compute: ComputeDriver,
 ): boolean {
   return (
-    revision.executionAdmission.version === 8 &&
-    revision.executionAdmission.mode === "standalone" &&
     revision.credentialDeployment !== undefined &&
     compute.activationOrder !== "beforeCommit" &&
     typeof compute.activateRevision === "function" &&
@@ -2738,7 +2736,7 @@ export class ControllerWorker {
     revision: Readonly<AgentRevision>,
     verifyMembership = false,
   ): Promise<ReadonlySet<string> | undefined> {
-    if (revision.executionAdmission.mode !== "standalone") {
+    if (revision.credentialDeployment === undefined) {
       await this.assertRepositoryAuthority(claim, revision);
       this.repositoryCredentials.validate(revision);
       return undefined;
@@ -2990,7 +2988,7 @@ export class ControllerWorker {
     let prepared = context;
     let preparedSourceIds: ReadonlySet<string> | undefined;
     if (revision.repositoryCredentials !== undefined) {
-      if (revision.executionAdmission.mode === "standalone") {
+      if (revision.credentialDeployment !== undefined) {
         // This recipient never opens a repository session. It must independently satisfy
         // the current Repo, issuer, Source, IAM and frozen native policy checks first.
         preparedSourceIds = await this.assertCurrentRepositoryAuthority(claim, revision);
@@ -3365,7 +3363,7 @@ export class ControllerWorker {
       if (expiry === undefined || expiry === "retiring") {
         return { withdrawal: "pending" };
       }
-      if (revision.executionAdmission.mode === "standalone") {
+      if (revision.credentialDeployment !== undefined) {
         if (!isNativeStagedRepositoryRevision(revision)) {
           return { withdrawal: "retire-runtime" };
         }
@@ -3507,10 +3505,7 @@ export class ControllerWorker {
       const source = await this.state.read((view) =>
         view.credentialSources.findCredentialSource(revision.namespaceId, binding.sourceRef.id),
       );
-      if (
-        source?.ownerCapability !== "token_service" ||
-        source.type !== "github-app-installation"
-      ) {
+      if (!source || source.type !== "github-app-installation") {
         return "retire-runtime";
       }
       this.assertCredentialWithdrawalOwner(revision, source);
@@ -4463,7 +4458,6 @@ export class ControllerWorker {
     deployment: NonNullable<AgentRevision["credentialDeployment"]>,
   ): Promise<void> {
     if (
-      revision.executionAdmission.version !== 8 ||
       deployment.bindings.length === 0 ||
       deployment.bindings.some((binding) => binding.sourceRef.namespaceId !== revision.namespaceId)
     ) {
@@ -5286,7 +5280,7 @@ export class ControllerWorker {
       this.repositoryGitMaterial !== undefined &&
       revision.repositoryCredentials !== undefined &&
       !isNativeStagedRepositoryRevision(revision) &&
-      revision.executionAdmission.mode === "unprotected" &&
+      revision.credentialDeployment === undefined &&
       isCandidateDeployment(claim)
     );
   }
@@ -5521,12 +5515,12 @@ export class ControllerWorker {
 
   private assertCredentialWithdrawalOwner(revision: AgentRevision, source: CredentialSource): void {
     const snapshot = revisionCredentialSourceSnapshot(revision, source.id);
-    const ownerMatches =
-      source.ownerCapability === "token_service" &&
-      source.tokenServiceInstanceId !== undefined &&
-      source.tokenServiceInstanceId ===
-        this.provisioningController?.currentTokenServiceInstanceId();
-    if (!ownerMatches || !credentialSourceMatchesSnapshot(source, snapshot)) {
+    const ownerId = this.provisioningController?.currentTokenServiceInstanceId();
+    if (
+      ownerId === undefined ||
+      source.tokenServiceInstanceId !== ownerId ||
+      !credentialSourceMatchesSnapshot(source, snapshot)
+    ) {
       throw new CredentialWithdrawalRefusedError(
         "CREDENTIAL_WITHDRAWAL_OWNERSHIP_CONFLICT",
         "The source and selected owner must match the revision's credential source admission.",
@@ -7024,13 +7018,14 @@ export class ControllerWorker {
     if (exported.length === 0 && model === undefined) {
       return context;
     }
-    const instanceId = revision.gatewayTokenServiceInstanceId ?? model?.tokenServiceInstanceId;
+    const snapshot = model && revisionCredentialSourceSnapshot(revision, model.sourceId);
+    const instanceId = revision.gatewayTokenServiceInstanceId ?? snapshot?.tokenServiceInstanceId;
     if (
       !this.startupSourceOwner ||
       !instanceId ||
       (exported.length !== 0 && !revision.gatewayTokenServiceInstanceId) ||
       (model !== undefined &&
-        (model.sourceType !== "static" || model.tokenServiceInstanceId !== instanceId))
+        (snapshot?.sourceType !== "static" || snapshot.tokenServiceInstanceId !== instanceId))
     ) {
       throw new DependencyUnavailableError("Gateway credential export is not qualified.");
     }
@@ -7107,12 +7102,13 @@ export class ControllerWorker {
   ): Promise<{ readonly owner: TokenServiceDriver; readonly instanceId: string }> {
     const exactSource = target.source;
     const model = startupModelSourceAuth(revision.harness, revision.harnessAuth);
+    const modelSource = model && revisionCredentialSourceSnapshot(revision, model.sourceId);
     const owners = {
       gateway:
         revision.gatewayTokenServiceInstanceId ??
-        (model?.startup ? undefined : model?.tokenServiceInstanceId),
+        (model?.startup ? undefined : modelSource?.tokenServiceInstanceId),
       network_proxy: revision.networkProxyTokenServiceInstanceId,
-      harness: model?.tokenServiceInstanceId,
+      harness: modelSource?.tokenServiceInstanceId,
     };
     const instanceId = owners[target.kind];
     const destination = { gateway: "Gateway", network_proxy: "Network proxy", harness: "Harness" }[
@@ -7153,6 +7149,16 @@ export class ControllerWorker {
       ) {
         return undefined;
       }
+      if (
+        model &&
+        target.kind !== "network_proxy" &&
+        (target.kind === "harness" || !model.startup) &&
+        (modelSource?.sourceType !== "static" ||
+          modelSource.tokenServiceInstanceId !== instanceId ||
+          !isDeepStrictEqual(revisionCredentialSourceSnapshot(stored, model.sourceId), modelSource))
+      ) {
+        return undefined;
+      }
       const isCurrentSource = async (sourceId: string) => {
         const value = await view.credentialSources.findCredentialSource(
           revision.namespaceId,
@@ -7167,7 +7173,6 @@ export class ControllerWorker {
           value?.namespaceId === revision.namespaceId &&
           value.state === "ready" &&
           value.type === "static" &&
-          value.ownerCapability === "token_service" &&
           value.tokenServiceInstanceId === instanceId &&
           (target.kind !== "harness" ||
             (model?.startup !== undefined &&
@@ -7358,8 +7363,6 @@ export class ControllerWorker {
     const policy = revision.credentialDeployment;
     if (
       !policy ||
-      revision.executionAdmission.version !== 8 ||
-      revision.executionAdmission.mode !== "standalone" ||
       claim.namespaceId !== revision.namespaceId ||
       claim.agentId !== revision.agentId ||
       claim.revisionId !== revision.id ||
@@ -7396,8 +7399,6 @@ export class ControllerWorker {
       agent.servicePrincipalId !== revision.servicePrincipalId ||
       newest?.id !== revision.id ||
       current?.configurationId !== revision.configurationId ||
-      current.executionAdmission.version !== 8 ||
-      current.executionAdmission.mode !== "standalone" ||
       !isDeepStrictEqual(current.credentialDeployment, policy) ||
       !isDeepStrictEqual(
         current.plugins?.publicNetworkRequests,
@@ -7444,12 +7445,7 @@ export class ControllerWorker {
       ) {
         continue;
       }
-      if (
-        withdrawal !== undefined ||
-        !source ||
-        source.ownerCapability !== "token_service" ||
-        source.tokenServiceInstanceId !== instanceId
-      ) {
+      if (withdrawal !== undefined || !source || source.tokenServiceInstanceId !== instanceId) {
         throw new DependencyUnavailableError("The staged source is unavailable or withdrawn.");
       }
       sources.set(source.id, source);
@@ -7461,7 +7457,7 @@ export class ControllerWorker {
       agent: current,
       sandbox: this.sandbox,
       harness: current.harness,
-      source: model?.ownerCapability === "token_service" ? model : undefined,
+      source: model,
     });
     if (
       agentGrant &&
@@ -7488,7 +7484,7 @@ export class ControllerWorker {
         !isNativeStagedRepositoryRevision(revision) ||
         !repository ||
         !grants ||
-        source?.ownerCapability !== "token_service" ||
+        !source ||
         source.type !== "github-app-installation" ||
         !(owner instanceof OCCTokenServiceDriver || owner instanceof OpenShellTokenServiceDriver) ||
         !repositoryAccessAuthorizesStagedRevision(
@@ -7603,7 +7599,7 @@ export class ControllerWorker {
       }
     }
     signal.throwIfAborted();
-    return { namespace, owner, instanceId, sources, policy, bindings };
+    return { namespace, owner, instanceId, sources, bindings };
   }
 
   private async configureCredentialDeployment(
@@ -7647,68 +7643,61 @@ export class ControllerWorker {
         throw new DependencyUnavailableError("The staged configuration operation has ended.");
       }
     };
-    const bindings = current.bindings.map((binding) => ({
-      binding,
-      resolveCredential: async () => {
-        requireOpen();
-        const source = current.sources.get(binding.sourceRef.id);
-        if (
-          !source ||
-          source.ownerCapability !== "token_service" ||
-          source.tokenServiceInstanceId !== current.instanceId
-        ) {
-          throw new DependencyUnavailableError("The authorized staged source is unavailable.");
-        }
-        await this.withStagedHandoffFence(
-          claim,
-          revision,
-          false,
-          preparedSourceIds,
-          async () => {},
+    const resolveCredential = async (sourceRef: CredentialSourceReference) => {
+      requireOpen();
+      const source = current.sources.get(sourceRef.id);
+      if (!source || source.tokenServiceInstanceId !== current.instanceId) {
+        throw new DependencyUnavailableError("The authorized staged source is unavailable.");
+      }
+      await this.withStagedHandoffFence(
+        claim,
+        revision,
+        false,
+        preparedSourceIds,
+        async () => {},
+        signal,
+      );
+      requireOpen();
+      const cached = settled.get(sourceRef.id);
+      if (cached !== undefined) {
+        return cached;
+      }
+      let value = resolved.get(sourceRef.id);
+      if (!value) {
+        value = current.owner.resolveCredential(
+          {
+            sourceRef,
+            tokenServiceInstanceId: current.instanceId,
+          },
           signal,
         );
-        requireOpen();
-        const cached = settled.get(binding.sourceRef.id);
-        if (cached !== undefined) {
-          return cached;
-        }
-        let value = resolved.get(binding.sourceRef.id);
-        if (!value) {
-          value = current.owner.resolveCredential(
-            {
-              sourceRef: binding.sourceRef,
-              tokenServiceInstanceId: current.instanceId,
-            },
-            signal,
-          );
-          resolved.set(binding.sourceRef.id, value);
-        }
-        const credential = await value;
-        settled.set(binding.sourceRef.id, credential);
-        requireOpen();
-        await this.withStagedHandoffFence(
-          claim,
-          revision,
-          false,
-          preparedSourceIds,
-          async () => {},
-          signal,
-        );
-        return credential;
-      },
-    }));
+        resolved.set(sourceRef.id, value);
+      }
+      const credential = await value;
+      settled.set(sourceRef.id, credential);
+      requireOpen();
+      await this.withStagedHandoffFence(
+        claim,
+        revision,
+        false,
+        preparedSourceIds,
+        async () => {},
+        signal,
+      );
+      return credential;
+    };
     try {
       // Native attachment checks the authoritative Provider without exporting a token.
       // Other Proxies can reuse a copy, so first verify the OAuth grant is still usable.
-      for (const binding of bindings) {
+      for (const binding of current.bindings) {
         if (
           current.owner instanceof OpenShellTokenServiceDriver ||
-          current.sources.get(binding.binding.sourceRef.id)?.type !== "oauth2-refresh-token"
+          current.sources.get(binding.sourceRef.id)?.type !== "oauth2-refresh-token"
         ) {
           continue;
         }
         try {
-          await binding.resolveCredential();
+          await resolveCredential(binding.sourceRef);
         } catch (error) {
           if (!(error instanceof ResourceStateConflictError)) {
             throw error;
@@ -7749,8 +7738,10 @@ export class ControllerWorker {
             } satisfies CredentialDeploymentContext,
             {
               ...expected,
-              injectionPolicies: current.policy.injectionPolicies,
-              bindings,
+              bindings: current.bindings.map(({ bindingRef, sourceRef }) => ({
+                bindingRef,
+                resolveCredential: () => resolveCredential(sourceRef),
+              })),
             },
           ),
         signal,
@@ -7785,7 +7776,6 @@ export class ControllerWorker {
           }
           const account =
             binding.consumer.kind === "model" &&
-            source.ownerCapability === "token_service" &&
             source.type === "oauth2-refresh-token" &&
             source.consent.kind === "builtin_codex"
               ? source.consent.account
@@ -9237,7 +9227,7 @@ export class ControllerWorker {
       const repository = revision.repositoryCredentials;
       if (
         repository &&
-        (revision.executionAdmission.mode === "standalone"
+        (revision.credentialDeployment !== undefined
           ? !isNativeStagedRepositoryRevision(revision)
           : repository.authorization === "credential_source" ||
             (repository.standingApprovalId === undefined &&
@@ -9287,7 +9277,7 @@ export class ControllerWorker {
     const repository = revision.repositoryCredentials;
     if (
       repository &&
-      (revision.executionAdmission.mode === "standalone"
+      (revision.credentialDeployment !== undefined
         ? !isNativeStagedRepositoryRevision(revision)
         : repository.authorization === "credential_source" ||
           (repository.standingApprovalId === undefined && Date.now() >= repository.deadlineWallMs))

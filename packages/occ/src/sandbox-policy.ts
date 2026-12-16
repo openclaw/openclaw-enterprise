@@ -110,8 +110,8 @@ function requireNetworkPolicyFacet(facet: SandboxFacet): void {
   }
 }
 
-export function unprotectedPolicyRevision(revision: Readonly<AgentRevision> | undefined): boolean {
-  if (revision?.executionAdmission?.mode !== "unprotected") {
+export function revisionAllowsPolicyEdits(revision: Readonly<AgentRevision> | undefined): boolean {
+  if (!revision || revision.credentialDeployment !== undefined) {
     return false;
   }
   try {
@@ -391,7 +391,7 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
       policy.repositoryNetworkPolicy === undefined &&
       revision?.sandboxPolicy?.repositoryNetworkPolicy === undefined &&
       agent.desiredRuntimeState === "running" &&
-      unprotectedPolicyRevision(revision) &&
+      revisionAllowsPolicyEdits(revision) &&
       revision?.sandboxPolicy !== undefined &&
       revision.sandboxDriverId === driver.id;
     const href = `/namespaces/${encodeURIComponent(agent.namespaceId)}/agents/${encodeURIComponent(agent.id)}/sandbox-policy/${facet}`;
@@ -523,7 +523,7 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
         ),
         editingEnabled: agent.sandboxPolicyEditing === true,
         protectedExecution:
-          revision === null ? null : revision !== undefined && !unprotectedPolicyRevision(revision),
+          revision === null ? null : revision !== undefined && !revisionAllowsPolicyEdits(revision),
         capability: revision === null ? null : (driver?.networkPolicy ?? null),
         ...(unavailableReason === undefined ? {} : { unavailableReason }),
         ceiling: (await requireInstallationCeiling(state)).rules,
@@ -877,7 +877,7 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
         }
         if (
           driver === undefined ||
-          !unprotectedPolicyRevision(revision) ||
+          !revisionAllowsPolicyEdits(revision) ||
           revision?.sandboxPolicy === undefined ||
           revision.sandboxDriverId !== driver.id ||
           driver.networkPolicy?.live !== true ||

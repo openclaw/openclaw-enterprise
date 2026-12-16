@@ -1,7 +1,7 @@
 ---
 created: 2026-10-15
-updated: "2026-12-15"
-last_updated_session: "authoring-run/1d2a62a8-4ce6-4b82-8421-be2f45a394c5"
+updated: "2026-12-16"
+last_updated_session: "authoring-run/615f9994-366f-4a60-9e32-d5340a65e78a"
 ---
 
 # Agent sandbox policy flow
@@ -85,7 +85,7 @@ Apply also requires policy `read`. Admission repeats these checks.
 `packages/contracts/src/sandbox-policy.ts:sandboxNetworkPolicyBinaries`
 expands omitted Installation rule selectors to `/**`.
 `SandboxNetworkAdditionsSchema` permits omission in Agent input.
-`SandboxNetworkGrantsSchema` and [PostgreSQL](../../migrations/0152_shared_sandbox_network_policy.sql)
+`SandboxNetworkGrantsSchema` and [PostgreSQL](../../migrations/0154_shared_sandbox_network_policy.sql)
 require explicit selectors in stored grants. See [limits](../reference/sandbox-policies.md#installation-ceiling).
 
 `internal/occcli/agent_policy.go:agentPolicyCommand` reads JSON and rejects
@@ -107,9 +107,10 @@ Drivers must keep wildcard-delegated ports public-only.
 Nonempty edits need a readable active revision if one exists.
 `packages/occ/src/agent-deployment-admission.ts:reviewCredentialNetwork`
 uses the draft's Configuration and Sources for the next deployment.
-Running bindings remain frozen. `narrowCredentialPorts` rejects covering wildcards.
-It removes each protected port from all exact additions in the compiled policy.
-The saved additions keep those ports. `canReviewRequests` limits preview details
+Preview and deployment use `compileSandboxAdditions` to reject covering wildcards
+and remove protected ports from each address scope. Saved additions keep those ports.
+`effectiveSandboxAdditions` gives both Drivers the remaining ports and address
+limits from the frozen revision. `canReviewRequests` limits preview details
 to [authorized readers](../reference/sandbox-policies.md#discovery-and-preview).
 
 Preview writes nothing. Save takes the shared ceiling lock, then locks Namespace
@@ -123,6 +124,8 @@ when `validateSandboxNetworkAdmission` detects a changed digest.
 Stop and withdrawal can still reduce access without widening retained routes.
 
 `buildCredentialPolicy` requires exact ceiling coverage for exact Plugin hosts.
+It records each Plugin's public requests before combining identical rules.
+Credential bindings retain their own injection rules.
 The preset or Template approves model and direct requests.
 `requireCredentialPolicySupport` checks nonempty edits and deployments.
 Unsupported credential delivery returns a refusal without preview restrictions.
@@ -223,9 +226,9 @@ CLI `--file` sends checked JSON.
 ### 3. Reconcile provider effects
 
 `apps/controller/src/worker.ts:holdNetworkAuthority` rechecks saved additions
-and frozen Plugin requests under the shared ceiling lock before dispatch and
-publication. Losing exact authority blocks a queued Plugin even without
-additions. The repository grant still authorizes its exact metadata GET.
+and each Plugin's recorded requests under the shared ceiling lock before
+dispatch and publication. Losing exact authority blocks the Plugin even if
+a repository grant permits the same metadata GET.
 
 `apps/controller/src/worker/sandbox-policy.ts:reconcileSandboxPolicy` locks the
 same lifecycle owners and rechecks current authority, ceiling, Driver identity,
@@ -352,6 +355,8 @@ credentialed hosts, ports and paths before persistence.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-16 10:45: Trace shared port restrictions and per-Plugin authority through deployment and recovery. (authoring-run/615f9994-366f-4a60-9e32-d5340a65e78a - 7421698ec64263cd0930a9658e30a0b5b3fe5740)
 
 - 2026-12-15 23:14: Trace Plugin authority, policy size and renewal after exclusion changes. (authoring-run/1d2a62a8-4ce6-4b82-8421-be2f45a394c5 - 2a7d1ba08e5f8892e3a41781ebdcf330f64dbe6d)
 

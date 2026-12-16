@@ -200,6 +200,7 @@ async function createDirectSourceFixture(
                 return { state: "ready" as const };
               },
               async removeDeployment() {},
+              async retireSource() {},
             },
           },
         },

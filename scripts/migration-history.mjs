@@ -317,6 +317,12 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preModelProviders";
   }
   if (count === 149 && completedCount > 149) {
+    return "preModelProviderBasePaths";
+  }
+  if (count === 150 && completedCount > 150) {
+    return "preCredentialDeploymentBindings";
+  }
+  if (count === 151 && completedCount > 151) {
     return "preSharedSandboxNetworkPolicy";
   }
   if (count === completedCount) {

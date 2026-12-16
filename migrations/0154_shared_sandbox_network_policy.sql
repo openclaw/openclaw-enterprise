@@ -18,8 +18,12 @@ BEGIN
     WHERE admitted_spec #>> '{sandbox_policy,implementation}' IN ('openshell','strands-box')
        OR admitted_spec #>> '{credential_deployment,driver,implementation}' = 'openshell'
        OR admitted_spec @? '$.credential_deployment.networkAccessPolicy.allowed[*].subject'
-       OR admitted_spec @? '$.credential_deployment.injectionPolicies[*].allowedRequests[*].subject'
+       OR admitted_spec @? '$.credential_deployment.bindings[*].injectionPolicy.allowedRequests[*].subject'
        OR admitted_spec @? '$.sandbox_policy.deploymentGrants[*].subject'
+       OR (admitted_spec ? 'credential_deployment' AND admitted_spec ? 'plugins'
+           AND jsonb_typeof(admitted_spec #> '{plugins,publicNetworkRequests}') IS DISTINCT FROM 'array')
+       OR (NOT (admitted_spec ? 'credential_deployment')
+           AND admitted_spec #> '{plugins,publicNetworkRequests}' IS NOT NULL)
        OR (NOT (admitted_spec ? 'sandbox_policy') AND admitted_spec ? 'sandbox_driver_id'
            AND admitted_spec #>> '{compute,implementation}' = 'occ/kubernetes'
            AND admitted_spec #>> '{compute,admission}' ~ 'openshell-(managed:v1|codex-launch:v[12]):')
@@ -398,8 +402,10 @@ DECLARE
   executable jsonb;
 BEGIN
   IF admitted_spec @? '$.credential_deployment.networkAccessPolicy.allowed[*].subject'
-       OR admitted_spec @? '$.credential_deployment.injectionPolicies[*].allowedRequests[*].subject'
+       OR admitted_spec @? '$.credential_deployment.bindings[*].injectionPolicy.allowedRequests[*].subject'
        OR admitted_spec @? '$.sandbox_policy.deploymentGrants[*].subject'
+       OR (NOT (admitted_spec ? 'credential_deployment')
+           AND admitted_spec #> '{plugins,publicNetworkRequests}' IS NOT NULL)
        OR (NOT (admitted_spec ? 'sandbox_policy') AND admitted_spec ? 'sandbox_driver_id'
            AND admitted_spec #>> '{compute,implementation}' = 'occ/kubernetes'
            AND admitted_spec #>> '{compute,admission}' ~ 'openshell-(managed:v1|codex-launch:v[12]):')
@@ -472,8 +478,7 @@ BEGIN
   IF jsonb_typeof(grants) IS DISTINCT FROM 'array' THEN RETURN false; END IF;
   IF jsonb_array_length(grants) NOT BETWEEN 1 AND 256
     OR (SELECT count(DISTINCT entry->>'id') FROM jsonb_array_elements(grants) entry) <> jsonb_array_length(grants)
-    OR spec #> '{execution_admission,version}' IS DISTINCT FROM '8'::jsonb
-    OR spec #> '{execution_admission,mode}' IS DISTINCT FROM '"standalone"'::jsonb THEN RETURN false; END IF;
+    OR NOT (spec ? 'credential_deployment') THEN RETURN false; END IF;
   FOR grant_entry IN SELECT value FROM jsonb_array_elements(grants) LOOP
     IF jsonb_typeof(grant_entry) IS DISTINCT FROM 'object'
       OR NOT (grant_entry ?& ARRAY['id','binary','host','ports','bindingRef','requestPolicy'])
@@ -485,8 +490,8 @@ BEGIN
       OR grant_entry #>> '{requestPolicy,type}' IS DISTINCT FROM 'http' THEN RETURN false; END IF;
     -- A public route cannot overlap a credentialed host/port/path, regardless of method or executable.
     IF EXISTS (
-      SELECT 1 FROM jsonb_array_elements(spec #> '{credential_deployment,injectionPolicies}') injection
-      CROSS JOIN LATERAL jsonb_array_elements(injection->'allowedRequests') credential
+      SELECT 1 FROM jsonb_array_elements(spec #> '{credential_deployment,bindings}') binding
+      CROSS JOIN LATERAL jsonb_array_elements(binding #> '{injectionPolicy,allowedRequests}') credential
       WHERE occ.sandbox_hosts_may_overlap(grant_entry->>'host', credential->>'host')
         AND EXISTS (
           SELECT 1 FROM jsonb_array_elements(grant_entry->'ports') a
@@ -514,7 +519,7 @@ BEGIN
   RETURN true;
 END $$;
 --> statement-breakpoint
-CREATE OR REPLACE FUNCTION occ.standalone_credential_deployment_is_valid(spec jsonb, owner_namespace text) RETURNS boolean
+CREATE OR REPLACE FUNCTION occ.credential_deployment_is_valid(spec jsonb, owner_namespace text) RETURNS boolean
 LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, occ, pg_temp AS $$
 DECLARE
   policy jsonb := spec->'credential_deployment';
@@ -537,8 +542,8 @@ BEGIN
   IF jsonb_typeof(spec->'sandbox_driver_id') IS DISTINCT FROM 'string'
     OR COALESCE(btrim(spec->>'sandbox_driver_id'), '') = ''
     OR jsonb_typeof(policy) IS DISTINCT FROM 'object'
-    OR NOT (policy ?& ARRAY['driver', 'proxyDriverId', 'networkAccessPolicy', 'bindings', 'injectionPolicies'])
-    OR policy - 'driver' - 'proxyDriverId' - 'networkAccessPolicy' - 'bindings' - 'injectionPolicies' <> '{}'::jsonb
+    OR NOT (policy ?& ARRAY['driver', 'proxyDriverId', 'networkAccessPolicy', 'bindings'])
+    OR policy - 'driver' - 'proxyDriverId' - 'networkAccessPolicy' - 'bindings' <> '{}'::jsonb
     OR jsonb_typeof(policy->'driver') IS DISTINCT FROM 'object'
     OR NOT ((policy->'driver') ?& ARRAY['id', 'implementation', 'configurationId'])
     OR (policy->'driver') - 'id' - 'implementation' - 'configurationId' <> '{}'::jsonb
@@ -554,7 +559,6 @@ BEGIN
     OR (policy->'networkAccessPolicy') - 'allowed' <> '{}'::jsonb
     OR NOT occ.deployment_request_matches_have_valid_shape(policy #> '{networkAccessPolicy,allowed}')
     OR jsonb_typeof(policy->'bindings') IS DISTINCT FROM 'array'
-    OR jsonb_typeof(policy->'injectionPolicies') IS DISTINCT FROM 'array'
     OR jsonb_typeof(snapshots) IS DISTINCT FROM 'array'
     OR jsonb_typeof(auth) IS DISTINCT FROM 'object'
     OR NOT occ.harness_auth_is_valid(auth, owner_namespace, true)
@@ -577,12 +581,11 @@ BEGIN
   END IF;
   IF policy #>> '{driver,implementation}' = 'strands-box'
     AND policy @? '$.networkAccessPolicy.allowed[*] ? (@.binary != "/**")' THEN RETURN false; END IF;
-  IF jsonb_array_length(policy->'bindings') = 0
-    OR jsonb_array_length(policy->'bindings') <> jsonb_array_length(policy->'injectionPolicies') THEN RETURN false; END IF;
+  IF jsonb_array_length(policy->'bindings') = 0 THEN RETURN false; END IF;
   FOR binding IN SELECT value FROM jsonb_array_elements(policy->'bindings') LOOP
     IF jsonb_typeof(binding) IS DISTINCT FROM 'object'
-      OR NOT (binding ?& ARRAY['bindingRef', 'sourceRef', 'consumer', 'projection'])
-      OR binding - 'bindingRef' - 'sourceRef' - 'consumer' - 'projection' <> '{}'::jsonb
+      OR NOT (binding ?& ARRAY['bindingRef', 'sourceRef', 'consumer', 'projection', 'injectionPolicy'])
+      OR binding - 'bindingRef' - 'sourceRef' - 'consumer' - 'projection' - 'injectionPolicy' <> '{}'::jsonb
       OR jsonb_typeof(binding->'bindingRef') IS DISTINCT FROM 'string'
       OR COALESCE(btrim(binding->>'bindingRef'), '') = ''
       OR (binding->>'bindingRef') = ANY(binding_refs)
@@ -606,8 +609,7 @@ BEGIN
       model_bindings := model_bindings + 1;
       IF model_bindings <> 1 OR auth->>'method' IS DISTINCT FROM 'credential_source'
         OR snapshot->>'sourceId' IS DISTINCT FROM auth->>'sourceId'
-        OR snapshot->>'sourceType' IS DISTINCT FROM auth->>'sourceType'
-        OR snapshot->>'tokenServiceInstanceId' IS DISTINCT FROM auth->>'tokenServiceInstanceId'
+        OR snapshot->>'sourceType' NOT IN ('static','oauth2-refresh-token')
         OR NOT ((binding->'consumer') ?& ARRAY['kind', 'providerId'])
         OR (binding->'consumer') - 'kind' - 'providerId' <> '{}'::jsonb
         OR jsonb_typeof(binding #> '{consumer,providerId}') IS DISTINCT FROM 'string'
@@ -630,14 +632,11 @@ BEGIN
     ELSIF binding #>> '{consumer,kind}' = 'credential_source' THEN
       IF snapshot->>'sourceType' NOT IN ('static', 'oauth2-refresh-token')
         OR NOT (snapshot ? 'connectionTemplate')
-        OR NOT ((binding->'consumer') ?& ARRAY['kind', 'sourceId'])
-        OR (binding->'consumer') - 'kind' - 'sourceId' <> '{}'::jsonb
-        OR jsonb_typeof(binding #> '{consumer,sourceId}') IS DISTINCT FROM 'string'
-        OR (binding #>> '{consumer,sourceId}') IS DISTINCT FROM (snapshot->>'sourceId')
+        OR binding->'consumer' <> '{"kind":"credential_source"}'::jsonb
         OR (auth->>'method' = 'credential_source' AND snapshot->>'sourceId' = auth->>'sourceId')
         OR char_length(binding #>> '{projection,environment}') NOT BETWEEN 1 AND 128
         OR (binding #>> '{projection,environment}') !~ '^[A-Z][A-Z0-9_]*$' THEN RETURN false; END IF;
-      consumer_key := jsonb_build_array('credential_source', binding #>> '{consumer,sourceId}')::text;
+      consumer_key := jsonb_build_array('credential_source', snapshot->>'sourceId')::text;
       IF consumer_key = ANY(consumer_keys) THEN RETURN false; END IF;
       consumer_keys := array_append(consumer_keys, consumer_key);
     ELSIF binding #>> '{consumer,kind}' = 'repository' THEN
@@ -647,14 +646,15 @@ BEGIN
         OR binding->'consumer' IS DISTINCT FROM '{"kind":"repository"}'::jsonb
         OR binding->'projection' IS DISTINCT FROM '{"environment":"GITHUB_TOKEN"}'::jsonb
         OR snapshot->>'sourceType' IS DISTINCT FROM 'github-app-installation'
-        OR snapshot->>'tokenServiceInstanceId' IS DISTINCT FROM auth->>'tokenServiceInstanceId'
+        OR NOT EXISTS (SELECT FROM jsonb_array_elements(snapshots) model
+          WHERE model->>'sourceId'=auth->>'sourceId'
+            AND model->>'tokenServiceInstanceId'=snapshot->>'tokenServiceInstanceId')
         OR spec #>> '{harness,mode}' IS DISTINCT FROM 'dedicated'
         OR NOT COALESCE(occ.repository_credentials_are_valid(spec->'repository_credentials'), false)
         OR (spec->'repository_credentials') ? 'standingApprovalId'
         OR jsonb_array_length(spec #> '{repository_credentials,bindings}') = 0
         OR EXISTS (SELECT 1 FROM jsonb_array_elements(spec #> '{repository_credentials,bindings}') AS member(value)
           WHERE value->>'profile' IS DISTINCT FROM 'github-repository')
-        OR spec #> '{execution_admission,repositoryNetworkPolicyVersion}' IS DISTINCT FROM '1'::jsonb
         OR spec #> '{sandbox_policy,repositoryNetworkPolicy,version}' IS DISTINCT FROM '1'::jsonb
         OR jsonb_typeof(repository_grants) IS DISTINCT FROM 'array'
         OR jsonb_array_length(repository_grants) = 0
@@ -664,12 +664,10 @@ BEGIN
              OR COALESCE(value #>> '{apiLimits,pull_requests}', 'none') <> 'none')
       THEN RETURN false; END IF;
     ELSE RETURN false; END IF;
-    SELECT value INTO injection FROM jsonb_array_elements(policy->'injectionPolicies')
-      WHERE value->>'bindingRef' = binding->>'bindingRef';
-    IF injection IS NULL OR jsonb_typeof(injection) IS DISTINCT FROM 'object'
-      OR NOT (injection ?& ARRAY['bindingRef', 'allowedRequests'])
-      OR injection - 'bindingRef' - 'allowedRequests' <> '{}'::jsonb
-      OR jsonb_typeof(injection->'bindingRef') IS DISTINCT FROM 'string'
+    injection := binding->'injectionPolicy';
+    IF jsonb_typeof(injection) IS DISTINCT FROM 'object'
+      OR NOT (injection ? 'allowedRequests')
+      OR injection - 'allowedRequests' <> '{}'::jsonb
       OR NOT occ.credential_injection_rules_are_valid(injection->'allowedRequests') THEN RETURN false; END IF;
     FOR requested IN SELECT value FROM jsonb_array_elements(injection->'allowedRequests') LOOP
       IF binding #>> '{consumer,kind}' = 'plugin'
@@ -812,10 +810,8 @@ BEGIN
   END LOOP;
   IF repository_bindings = 0 AND (
     spec ? 'repository_credentials' OR repository_grants IS NOT NULL
-    OR (spec->'execution_admission') ? 'repositoryNetworkPolicyVersion'
   ) THEN RETURN false; END IF;
-  IF auth->>'method' = 'credential_source' AND auth ? 'tokenServiceInstanceId'
-    AND model_bindings <> 1 THEN RETURN false; END IF;
+  IF auth->>'method' = 'credential_source' AND model_bindings <> 1 THEN RETURN false; END IF;
   FOR snapshot IN SELECT value FROM jsonb_array_elements(snapshots) LOOP
     IF NOT EXISTS (SELECT 1 FROM jsonb_array_elements(policy->'bindings') AS b(value)
       WHERE b.value #>> '{sourceRef,id}' = snapshot->>'sourceId') THEN RETURN false; END IF;
@@ -824,57 +820,31 @@ BEGIN
 END;
 $$;
 --> statement-breakpoint
--- Keep the execution decision validated across all history. Apply the new
--- network and credential checks to all new writes without converting old
--- revisions. A logical restore installs NOT VALID checks after loading data.
+-- Retain the 0153 binding checks on new writes. Superseded revisions remain
+-- readable after logical restore without rewriting their admitted snapshots.
 ALTER TABLE occ.agent_revisions
-  DROP CONSTRAINT agent_revisions_execution_admission,
+  DROP CONSTRAINT agent_revisions_credential_deployment,
   DROP CONSTRAINT agent_revisions_deployment_network_grants_valid,
-  ADD CONSTRAINT agent_revisions_execution_admission CHECK (
-    admitted_spec ? 'retired' OR COALESCE(
-      jsonb_typeof(admitted_spec->'execution_admission') = 'object'
-      AND (admitted_spec->'execution_admission') ?& ARRAY['version', 'mode']
-      AND ((admitted_spec->'execution_admission') - 'version' - 'mode' - 'repositoryNetworkPolicyVersion') = '{}'::jsonb
-      AND (
-        (admitted_spec->'execution_admission'->>'mode' = 'unprotected'
-          AND admitted_spec #> '{execution_admission,version}' = '2'::jsonb
-          AND NOT (admitted_spec ? 'egress_plan')
-          AND NOT ((admitted_spec->'harness_auth') ? 'protectedExecutionVersion'))
-        OR (admitted_spec #>> '{execution_admission,mode}' = 'standalone'
-          AND admitted_spec #> '{execution_admission,version}' = '8'::jsonb
-          AND NOT (admitted_spec ? 'egress_plan')
-          AND NOT ((admitted_spec->'harness_auth') ? 'protectedExecutionVersion')
-          AND NOT ((admitted_spec->'harness_auth') ? 'startup')
-          AND jsonb_typeof(admitted_spec->'credential_deployment') = 'object')
-      )
-      AND (admitted_spec #>> '{execution_admission,mode}' = 'standalone' OR (
-        NOT (admitted_spec ? 'credential_deployment')
-        AND (
-          (NOT ((admitted_spec->'harness_auth') ? 'tokenServiceInstanceId')
-            AND NOT COALESCE(jsonb_path_exists(admitted_spec->'credential_sources', '$[*] ? (exists(@.tokenServiceInstanceId))'), false))
-          OR (admitted_spec #>> '{execution_admission,mode}' = 'unprotected'
-            AND ((admitted_spec #>> '{harness,id}' = 'openclaw'
-                AND admitted_spec #>> '{harness,mode}' = 'embedded'
-                AND NOT ((admitted_spec->'harness_auth') ? 'startup'))
-              OR (admitted_spec #>> '{harness,id}' = 'codex'
-                AND admitted_spec #>> '{harness,mode}' = 'dedicated'
-                AND (admitted_spec->'harness_auth') ? 'startup'))
-            AND admitted_spec #>> '{harness_auth,method}' = 'credential_source'
-            AND admitted_spec #>> '{harness_auth,sourceType}' = 'static'
-            AND jsonb_typeof(admitted_spec #> '{harness_auth,tokenServiceInstanceId}') = 'string'
-            AND COALESCE(jsonb_path_query_array(admitted_spec->'credential_sources', '$[*] ? (exists(@.tokenServiceInstanceId))'), '[]'::jsonb) IN (
-              '[]'::jsonb,
-              jsonb_build_array(jsonb_build_object(
-                'sourceId', admitted_spec #> '{harness_auth,sourceId}',
-                'sourceType', 'static',
-                'tokenServiceInstanceId', admitted_spec #> '{harness_auth,tokenServiceInstanceId}'
-              ))))
-        )
-      )), false)
-  ),
-  ADD CONSTRAINT agent_revisions_standalone_credential_deployment CHECK (
-    NOT (admitted_spec ? 'credential_deployment') OR
-    occ.standalone_credential_deployment_is_valid(admitted_spec, namespace_id)
+  ADD CONSTRAINT agent_revisions_credential_deployment CHECK (
+    CASE
+    WHEN admitted_spec ? 'retired' THEN true
+    WHEN admitted_spec ? 'credential_deployment' THEN
+      NOT ((admitted_spec->'harness_auth') ? 'startup')
+      AND occ.credential_deployment_is_valid(admitted_spec, namespace_id)
+    WHEN admitted_spec #>> '{harness_auth,method}' = 'credential_source' THEN
+      occ.harness_auth_is_valid(admitted_spec->'harness_auth', namespace_id, true)
+      AND jsonb_array_length(admitted_spec->'credential_sources') = 1
+      AND admitted_spec #>> '{credential_sources,0,sourceId}' = admitted_spec #>> '{harness_auth,sourceId}'
+      AND admitted_spec #>> '{credential_sources,0,sourceType}' = 'static'
+      AND NOT ((admitted_spec #> '{credential_sources,0}') ? 'connectionTemplate')
+      AND ((admitted_spec #>> '{harness,id}' = 'openclaw'
+          AND admitted_spec #>> '{harness,mode}' = 'embedded'
+          AND NOT ((admitted_spec->'harness_auth') ? 'startup'))
+        OR (admitted_spec #>> '{harness,id}' = 'codex'
+          AND admitted_spec #>> '{harness,mode}' = 'dedicated'
+          AND (admitted_spec->'harness_auth') ? 'startup'))
+    ELSE NOT (admitted_spec ? 'credential_sources')
+  END IS TRUE
   ) NOT VALID,
   ADD CONSTRAINT agent_revisions_deployment_network_grants_valid CHECK (
     occ.sandbox_deployment_network_grants_are_valid(admitted_spec)

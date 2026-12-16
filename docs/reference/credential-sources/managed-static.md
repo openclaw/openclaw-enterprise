@@ -33,9 +33,10 @@ web search also permits `POST api.openai.com:443/v1/alpha/search`.
 
 ### Custom OpenAI-compatible endpoints
 
-On OpenShell, a static Source enrolled with an approved Static Template can authenticate a Dedicated Codex or Dedicated OpenClaw Agent against a custom HTTPS
-OpenAI-compatible endpoint whose base URL ends in `/v1`. The Template must be
-Installation-wide or belong to the Agent's Namespace.
+On OpenShell, a static Source with an approved Static Template can authenticate
+a Dedicated Codex or Dedicated OpenClaw Agent at a custom OpenAI-compatible
+HTTPS endpoint. The Template must be Installation-wide or belong to the
+Agent's Namespace.
 
 Use a DNS name or private IPv4 address in dotted decimal form (RFC 1918).
 Both Harnesses use the HTTPS port in the URL or 443 if you omit it. The

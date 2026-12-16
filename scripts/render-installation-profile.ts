@@ -519,7 +519,7 @@ function sharedModelBaseUrl(runtime: InputRecord, diagnostics: Diagnostics) {
   if (url === undefined && value !== "") {
     diagnostics.errors.push(
       openAiBaseUrlSpellingMessage(field, value) ??
-        `${field} requires HTTPS, a nonzero port, and a path ending in /v1 without credentials, wildcards, query, or fragment.`,
+        `${field} requires HTTPS, a nonzero port, and no credentials, wildcards, query, or fragment.`,
     );
   }
   // Compute startup warns too: an operator's own NetworkPolicy can admit it (finding 2284).

@@ -468,8 +468,8 @@ async function controlledRetirementTransport(
       initialProviders?: string[],
     ) {
       assert.ok(revision.credentialDeployment && revision.sandboxPolicy);
-      const { bindings, injectionPolicies } = revision.credentialDeployment;
-      const request = injectionPolicies[0]!.allowedRequests[0]!;
+      const { bindings } = revision.credentialDeployment;
+      const request = bindings[0]!.injectionPolicy.allowedRequests[0]!;
       // The fixture starts after activation. Keep the create-time idle baseline so the
       // real Driver can verify the policy before it removes an attached Provider route.
       const { idle, admitted } = stagedCredentialPolicies(
@@ -899,13 +899,7 @@ test(
       assert.deepEqual(value.config, { provider_preset: "openai" });
       assert.equal(Object.hasOwn(value, "connectionTemplateId"), false);
       assert.equal(Object.hasOwn(value, "connectionTemplateVersion"), false);
-      for (const privateField of [
-        "secret",
-        "secrets",
-        "ownerCapability",
-        "driverId",
-        "tokenServiceInstanceId",
-      ]) {
+      for (const privateField of ["secret", "secrets", "driverId", "tokenServiceInstanceId"]) {
         assert.equal(Object.hasOwn(value, privateField), false, privateField);
       }
     };
@@ -921,7 +915,7 @@ test(
     const recorded = await state.read((view) =>
       view.credentialSources.findCredentialSource(namespaceId, sourceId),
     );
-    assert.ok(recorded?.ownerCapability === "token_service");
+    assert.ok(recorded);
     assert.equal(JSON.stringify(recorded).includes(enrollmentMaterial), false);
     const resolve = async () =>
       (
@@ -1565,7 +1559,7 @@ test(
           binding.resourceKind === "credential_source" && binding.resourceId === sourceId,
       ),
     );
-    // Once retirement removes the Source, a retry must report absence without selecting a legacy owner.
+    // Once retirement removes the Source, a retry must report absence.
     const retried = remember(await inject("DELETE", sourcePath));
     assert.equal(retried.statusCode, 404, retried.body);
     assert.equal(retried.json().error.code, "NOT_FOUND");
@@ -2291,29 +2285,30 @@ test(
       unit.revisions.findRevision(namespaceId, dedicatedId, admittedRevision.id),
     );
     assert.ok(revision);
-    assert.equal(revision.executionAdmission.version, 8);
     // Persist the distinct installed identities so Worker startup and cleanup resolve each owner.
     assert.equal(revision.sandboxDriverId, sandbox.id);
     assert.equal(revision.credentialDeployment?.proxyDriverId, proxy.id);
     assert.deepEqual(revision.credentialDeployment?.driver, credentialDeliveryRegistration.ref);
-    assert.deepEqual(revision?.credentialDeployment?.injectionPolicies, [
-      {
-        bindingRef: "model",
-        allowedRequests: [
-          {
-            presentation: { header: "authorization" },
-            binary: ANY_EXECUTABLE,
-            host: grant.host,
-            ports: grant.ports,
-            requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
-          },
-        ],
-      },
-    ]);
+    assert.deepEqual(
+      revision?.credentialDeployment?.bindings.map(({ injectionPolicy }) => injectionPolicy),
+      [
+        {
+          allowedRequests: [
+            {
+              presentation: { header: "authorization" },
+              binary: ANY_EXECUTABLE,
+              host: grant.host,
+              ports: grant.ports,
+              requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
+            },
+          ],
+        },
+      ],
+    );
 
     assert.deepEqual(
       revision?.credentialDeployment?.networkAccessPolicy.allowed,
-      revision?.credentialDeployment?.injectionPolicies[0]?.allowedRequests.map(
+      revision?.credentialDeployment?.bindings[0]?.injectionPolicy.allowedRequests.map(
         ({ presentation: _presentation, ...match }) => match,
       ),
     );
@@ -2332,6 +2327,9 @@ test(
     };
     const pluginBinding = {
       bindingRef: "plugin-structural-check",
+      injectionPolicy: {
+        allowedRequests: [{ ...pluginRequest, presentation: { header: "authorization" } }],
+      },
       sourceRef: { kind: "credential_source", namespaceId, id: graphSource.id },
       consumer: {
         kind: "plugin",
@@ -2356,16 +2354,12 @@ test(
     });
     mixedSpec.credential_deployment.networkAccessPolicy.allowed.push(pluginRequest);
     mixedSpec.credential_deployment.bindings.push(pluginBinding);
-    mixedSpec.credential_deployment.injectionPolicies.push({
-      bindingRef: pluginBinding.bindingRef,
-      allowedRequests: [{ ...pluginRequest, presentation: { header: "authorization" } }],
-    });
     const structurallyValid = async (spec: unknown) =>
       (
-        await pool.query(
-          "SELECT occ.standalone_credential_deployment_is_valid($1::jsonb,$2) AS valid",
-          [JSON.stringify(spec), namespaceId],
-        )
+        await pool.query("SELECT occ.credential_deployment_is_valid($1::jsonb,$2) AS valid", [
+          JSON.stringify(spec),
+          namespaceId,
+        ])
       ).rows[0].valid;
     assert.equal(
       await structurallyValid(mixedSpec),
@@ -2395,7 +2389,6 @@ test(
     );
     const missingModel = structuredClone(mixedSpec);
     missingModel.credential_deployment.bindings.shift();
-    missingModel.credential_deployment.injectionPolicies.shift();
     missingModel.credential_sources.shift();
     assert.equal(
       await structurallyValid(missingModel),
@@ -2403,16 +2396,11 @@ test(
       "managed Harness auth requires its model binding",
     );
     const numericRef = structuredClone(mixedSpec);
-    numericRef.credential_deployment.bindings[1].bindingRef = "1";
-    numericRef.credential_deployment.injectionPolicies[1].bindingRef = 1;
-    assert.equal(
-      await structurallyValid(numericRef),
-      false,
-      "an injection bindingRef must be a JSON string",
-    );
+    numericRef.credential_deployment.bindings[1].bindingRef = 1;
+    assert.equal(await structurallyValid(numericRef), false, "a bindingRef must be a JSON string");
     const missingSelector = structuredClone(mixedSpec);
     delete missingSelector.credential_deployment.networkAccessPolicy.allowed.at(-1).requestPolicy;
-    delete missingSelector.credential_deployment.injectionPolicies[1].allowedRequests[0]
+    delete missingSelector.credential_deployment.bindings[1].injectionPolicy.allowedRequests[0]
       .requestPolicy;
     // The network grant covers the whole destination, but injecting a Plugin credential
     // still requires a request selector.
@@ -2420,7 +2408,9 @@ test(
       "SELECT occ.deployment_request_matches_have_valid_shape($1::jsonb) AS network, occ.credential_injection_rules_are_valid($2::jsonb) AS injection",
       [
         JSON.stringify(missingSelector.credential_deployment.networkAccessPolicy.allowed),
-        JSON.stringify(missingSelector.credential_deployment.injectionPolicies[1].allowedRequests),
+        JSON.stringify(
+          missingSelector.credential_deployment.bindings[1].injectionPolicy.allowedRequests,
+        ),
       ],
     );
     assert.deepEqual(requestShape.rows[0], { network: true, injection: true });
@@ -2434,10 +2424,6 @@ test(
       ...pluginBinding,
       bindingRef: "duplicate",
       projection: { environment: "OTHER_TOKEN" },
-    });
-    duplicatePluginConsumer.credential_deployment.injectionPolicies.push({
-      bindingRef: "duplicate",
-      allowedRequests: [{ ...pluginRequest, presentation: { header: "authorization" } }],
     });
     assert.equal(
       await structurallyValid(duplicatePluginConsumer),
@@ -2528,24 +2514,26 @@ test(
       kind: "model",
       providerId: "codex",
     });
-    assert.deepEqual(codexRevision?.credentialDeployment?.injectionPolicies, [
-      {
-        bindingRef: "model",
-        allowedRequests: [
-          {
-            presentation: { header: "authorization" },
-            binary: ANY_EXECUTABLE,
-            host: codexGrant.host,
-            ports: codexGrant.ports,
-            requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
-          },
-        ],
-      },
-    ]);
+    assert.deepEqual(
+      codexRevision?.credentialDeployment?.bindings.map(({ injectionPolicy }) => injectionPolicy),
+      [
+        {
+          allowedRequests: [
+            {
+              presentation: { header: "authorization" },
+              binary: ANY_EXECUTABLE,
+              host: codexGrant.host,
+              ports: codexGrant.ports,
+              requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
+            },
+          ],
+        },
+      ],
+    );
 
     assert.deepEqual(
       codexRevision?.credentialDeployment?.networkAccessPolicy.allowed,
-      codexRevision?.credentialDeployment?.injectionPolicies[0]?.allowedRequests.map(
+      codexRevision?.credentialDeployment?.bindings[0]?.injectionPolicy.allowedRequests.map(
         ({ presentation: _presentation, ...match }) => match,
       ),
     );
@@ -2623,23 +2611,27 @@ test(
       )?.supportsStandaloneWebSearch,
       true,
     );
-    assert.deepEqual(searchableRevision?.credentialDeployment?.injectionPolicies, [
-      {
-        bindingRef: "model",
-        allowedRequests: ["/v1/responses", "/v1/alpha/search"]
-          .map((path) => ({
-            binary: ANY_EXECUTABLE,
-            host: codexGrant.host,
-            ports: codexGrant.ports,
-            requestPolicy: { type: "http", method: "POST", path },
-          }))
-          .map((request) => ({ ...request, presentation: { header: "authorization" } })),
-      },
-    ]);
+    assert.deepEqual(
+      searchableRevision?.credentialDeployment?.bindings.map(
+        ({ injectionPolicy }) => injectionPolicy,
+      ),
+      [
+        {
+          allowedRequests: ["/v1/responses", "/v1/alpha/search"]
+            .map((path) => ({
+              binary: ANY_EXECUTABLE,
+              host: codexGrant.host,
+              ports: codexGrant.ports,
+              requestPolicy: { type: "http", method: "POST", path },
+            }))
+            .map((request) => ({ ...request, presentation: { header: "authorization" } })),
+        },
+      ],
+    );
 
     assert.deepEqual(
       searchableRevision?.credentialDeployment?.networkAccessPolicy.allowed,
-      searchableRevision?.credentialDeployment?.injectionPolicies[0]?.allowedRequests.map(
+      searchableRevision?.credentialDeployment?.bindings[0]?.injectionPolicy.allowedRequests.map(
         ({ presentation: _presentation, ...match }) => match,
       ),
     );
@@ -3087,7 +3079,29 @@ test(
         201,
       );
       const sourcePath = (id: string) => `${twoSourcePath}/credential-sources/${id}`;
-      // The authorized operator opens the claim. A second requester adds a model withdrawal
+      // OpenShell detaches the optional Provider, but its supervisor has not
+      // confirmed revocation. A new Worker must resume without reattaching it.
+      nativeTransport.receiptRevoked = false;
+      try {
+        await request("POST", `${sourcePath(slackSource.id)}/withdraw`, undefined, 202);
+        await withWorker(runtime, async () => {
+          await waitUntil("the pending Plugin revocation receipt", async () => {
+            const status = await request(
+              "GET",
+              `${sourcePath(slackSource.id)}/withdrawal`,
+              undefined,
+              200,
+            );
+            return status.state === "pending" && status.reason === "DEPENDENCY_UNAVAILABLE";
+          });
+        });
+        assert.deepEqual((nativeTransport.sandbox(sandboxName)!.spec as Wire).providers, [
+          modelProvider,
+        ]);
+      } finally {
+        nativeTransport.receiptRevoked = true;
+      }
+      // The authorized operator retries. A second requester adds a model withdrawal
       // to that claim, then loses the only grant that allowed them to operate this Agent.
       await request("POST", `${sourcePath(slackSource.id)}/withdraw`, undefined, 202);
       const chat = await nativeController.resolveAgentChat(
@@ -3148,12 +3162,16 @@ test(
         t.signal,
       );
       assert.equal(loaded.state, "POLICY_STATUS_LOADED");
+      const endpoints = Object.values(
+        (loaded.policy as Wire).network_policies as Record<string, Wire>,
+      ).flatMap(({ endpoints }) => endpoints as Wire[]);
+      const publicEndpoint = endpoints.find(({ host }) => host === "baseline.example.test");
+      assert.ok(publicEndpoint);
+      assert.equal(publicEndpoint.credential_binding, undefined);
       assert.deepEqual(
-        Object.values((loaded.policy as Wire).network_policies as Record<string, Wire>)
-          .flatMap(({ endpoints }) => endpoints as Wire[])
-          .flatMap(({ credential_binding }) =>
-            credential_binding ? [(credential_binding as Wire).provider] : [],
-          ),
+        endpoints.flatMap(({ credential_binding }) =>
+          credential_binding ? [(credential_binding as Wire).provider] : [],
+        ),
         [modelProvider],
       );
       assert.equal(
@@ -3167,7 +3185,15 @@ test(
          WHERE namespace_id=$1 AND resource_id=$2 AND action='openclaw.agents.lifecycle.credentials_withdraw'`,
         [namespaceId, twoSourceAgent.id],
       );
-      assert.equal(audit.length, 2);
+      assert.equal(audit.length, 3);
+      assert.deepEqual(
+        audit.find(({ outcome }) => outcome === "failure"),
+        {
+          outcome: "failure",
+          actor_id: principal.id,
+          sources: [slackSource.id],
+        },
+      );
       assert.deepEqual(
         audit.find(({ outcome }) => outcome === "success"),
         {
@@ -4062,18 +4088,16 @@ test(
               requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
             },
           ];
-          assert.deepEqual(next.credentialDeployment.injectionPolicies, [
-            {
-              bindingRef: "model",
-              allowedRequests: requests.map((request) => ({
-                ...request,
-                presentation: { header: "authorization" },
-              })),
-            },
-          ]);
           assert.deepEqual(
-            next.credentialDeployment.injectionPolicies,
-            revision.credentialDeployment.injectionPolicies,
+            next.credentialDeployment.bindings.map(({ injectionPolicy }) => injectionPolicy),
+            [
+              {
+                allowedRequests: requests.map((request) => ({
+                  ...request,
+                  presentation: { header: "authorization" },
+                })),
+              },
+            ],
           );
           // The saved exact rule loses port 443 to the model route, so only the route remains.
           assert.deepEqual(next.credentialDeployment.networkAccessPolicy.allowed, requests);
@@ -5226,9 +5250,9 @@ test(
           );
 
         const withoutRule = await deployOpenClaw();
-        const directRoutes = withoutRule.injectionPolicies
+        const directRoutes = withoutRule.bindings
           .filter(({ bindingRef }) => bindingRef.startsWith("credential_source:"))
-          .flatMap(({ allowedRequests }) => allowedRequests);
+          .flatMap(({ injectionPolicy }) => injectionPolicy.allowedRequests);
         assert.ok(directRoutes.length >= 2);
         for (const request of directRoutes) {
           assert.equal(request.binary, ANY_EXECUTABLE);
@@ -5695,9 +5719,6 @@ test(
           view.revisions.findRevision(directNamespaceId, openclawAgent.id, admittedOpenClaw.id),
         );
         assert.ok(storedOpenClaw?.credentialDeployment);
-        assert.equal(storedOpenClaw.executionAdmission.version, 8);
-        assert.equal(storedOpenClaw.executionAdmission.mode, "standalone");
-
         assert.deepEqual(
           storedOpenClaw.credentialSources?.find(({ sourceId }) => sourceId === crmSource.id),
           {
@@ -5718,9 +5739,9 @@ test(
         );
 
         assert.deepEqual(
-          storedOpenClaw.credentialDeployment.bindings.filter(
-            ({ consumer }) => consumer.kind === "credential_source",
-          ),
+          storedOpenClaw.credentialDeployment.bindings
+            .filter(({ consumer }) => consumer.kind === "credential_source")
+            .map(({ injectionPolicy: _rules, ...binding }) => binding),
           [
             {
               bindingRef: `credential_source:${crmSource.id}`,
@@ -5729,7 +5750,7 @@ test(
                 namespaceId: directNamespaceId,
                 id: crmSource.id,
               },
-              consumer: { kind: "credential_source", sourceId: crmSource.id },
+              consumer: { kind: "credential_source" },
               projection: { environment: "CRM_API_TOKEN" },
             },
             {
@@ -5739,7 +5760,7 @@ test(
                 namespaceId: directNamespaceId,
                 id: billingSource.id,
               },
-              consumer: { kind: "credential_source", sourceId: billingSource.id },
+              consumer: { kind: "credential_source" },
               projection: { environment: "BILLING_API_TOKEN" },
             },
           ],
@@ -5769,11 +5790,10 @@ test(
           ],
         );
         assert.deepEqual(
-          storedOpenClaw.credentialDeployment.injectionPolicies.find(
+          storedOpenClaw.credentialDeployment.bindings.find(
             ({ bindingRef }) => bindingRef === `credential_source:${crmSource.id}`,
-          ),
+          )?.injectionPolicy,
           {
-            bindingRef: `credential_source:${crmSource.id}`,
             allowedRequests: [
               {
                 binary: ANY_EXECUTABLE,
@@ -5793,11 +5813,10 @@ test(
           },
         );
         assert.deepEqual(
-          storedOpenClaw.credentialDeployment.injectionPolicies.find(
+          storedOpenClaw.credentialDeployment.bindings.find(
             ({ bindingRef }) => bindingRef === `credential_source:${billingSource.id}`,
-          ),
+          )?.injectionPolicy,
           {
-            bindingRef: `credential_source:${billingSource.id}`,
             allowedRequests: [
               {
                 binary: ANY_EXECUTABLE,
@@ -6054,9 +6073,9 @@ test(
         );
         const sharedGrantPolicy = storedSharedGrant?.credentialDeployment;
         assert.ok(sharedGrantPolicy);
-        const modelRequests = sharedGrantPolicy.injectionPolicies.find(
+        const modelRequests = sharedGrantPolicy.bindings.find(
           ({ bindingRef }) => bindingRef === "model",
-        )?.allowedRequests;
+        )?.injectionPolicy.allowedRequests;
         assert.ok(modelRequests && modelRequests.length > 0);
         assert.ok(modelRequests.every(({ binary }) => binary === ANY_EXECUTABLE));
         assert.equal(
@@ -6682,9 +6701,9 @@ test(
             const directRef = `credential_source:${crmSource.id}`;
             const billingRef = `credential_source:${billingSource.id}`;
             assert.deepEqual(
-              saved.credentialDeployment.bindings.filter(
-                ({ bindingRef }) => bindingRef !== billingRef,
-              ),
+              saved.credentialDeployment.bindings
+                .filter(({ bindingRef }) => bindingRef !== billingRef)
+                .map(({ injectionPolicy: _rules, ...binding }) => binding),
               [
                 {
                   bindingRef: "model",
@@ -6703,7 +6722,7 @@ test(
                     namespaceId: directNamespaceId,
                     id: crmSource.id,
                   },
-                  consumer: { kind: "credential_source", sourceId: crmSource.id },
+                  consumer: { kind: "credential_source" },
                   projection: { environment: "CRM_API_TOKEN" },
                 },
               ],
@@ -6721,9 +6740,9 @@ test(
               requestPolicy: { type: "http", method: "GET", path: "/v1/contacts/current" },
             };
             assert.deepEqual(
-              saved.credentialDeployment.injectionPolicies.filter(
-                ({ bindingRef }) => bindingRef !== billingRef,
-              ),
+              saved.credentialDeployment.bindings
+                .filter(({ bindingRef }) => bindingRef !== billingRef)
+                .map(({ bindingRef, injectionPolicy }) => ({ bindingRef, ...injectionPolicy })),
               [
                 {
                   bindingRef: "model",
@@ -6845,11 +6864,18 @@ test(
         sourceType: "static",
         connectionTemplate: { id: templateId, version },
       });
-      const modelBinding = (sourceId: string, providerId: string) => ({
+      const modelBinding = (
+        sourceId: string,
+        providerId: string,
+        route: ReturnType<typeof modelRequest>,
+      ) => ({
         bindingRef: "model",
         sourceRef: { kind: "credential_source", namespaceId, id: sourceId },
         consumer: { kind: "model", providerId },
         projection: { environment: "OPENAI_API_KEY" },
+        injectionPolicy: {
+          allowedRequests: [{ ...route, presentation: { header: "authorization" } }],
+        },
       });
       const modelRequest = (binary: string, host: string, port: number, path: string) => ({
         binary,
@@ -6863,26 +6889,26 @@ test(
         async () => {
           const host = "inference.models.svc.cluster.local";
           const nextHost = "192.168.57.12";
-          const destinations = [post(host, 443, "/v1/**"), post(nextHost, 8443, "/v1/**")];
+          const chatPath = "/team/ai/chat/completions";
+          const destinations = [post(host, 443, "/**"), post(nextHost, 8443, chatPath)];
           const template = await createTemplate("Inference", undefined, destinations);
           const source = await createStaticSource("Inference key", {
             connectionTemplateId: template.id,
           });
           const settings = {
             displayName: "Internal inference",
-            baseUrl: `https://${host}/v1`,
+            baseUrl: `https://${host}`,
             protocol: "openai-responses",
             connectionTemplateId: template.id,
-            models: [
-              {
-                id: "custom-chat",
-                name: "Custom chat",
-                contextWindow: 32768,
-                maxTokens: 4096,
-                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-              },
-            ],
+            models: ["custom-chat", "vendor/fast", "unselected"].map((id) => ({
+              id,
+              name: `Internal ${id}`,
+              contextWindow: 32768,
+              maxTokens: id === "vendor/fast" ? 2048 : 4096,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            })),
           };
+          const selectedModels = settings.models.slice(0, 2);
           const provider = await request("POST", "/model-providers", settings, 201);
           const selection = {
             modelProviderId: provider.id,
@@ -6890,8 +6916,10 @@ test(
             harnessAuth: { method: "credential_source", sourceId: source.id },
           };
           // The draft need not copy the admin's endpoint or model limits.
-          const configuration = (harness: string) => {
+          const configuration = (harness: string, alternative = "vendor/fast") => {
             const values = createHarnessConfiguration(harness, "custom-chat");
+            const key = harness === "codex" ? "codex" : "openai";
+            const ref = `${key}/${alternative}`;
             return {
               kind: "agent",
               values: {
@@ -6902,13 +6930,17 @@ test(
                   defaults: {
                     ...values.agents.defaults,
                     utilityModel: "",
-                    ...(harness === "codex" ? { modelPolicy: { allow: ["codex/*"] } } : {}),
+                    models: {
+                      ...values.agents.defaults.models,
+                      [ref]: { agentRuntime: { id: harness } },
+                    },
+                    modelPolicy: { allow: [values.agents.defaults.model, ref, `${key}/*`] },
                   },
                 },
                 models: {
                   providers: {
-                    [harness === "codex" ? "codex" : "openai"]: {
-                      models: [{ id: "custom-chat", name: "custom-chat" }],
+                    [key]: {
+                      models: ["custom-chat", alternative].map((id) => ({ id, name: id })),
                     },
                   },
                 },
@@ -6925,6 +6957,19 @@ test(
             },
             204,
           );
+          // Every selected row needs catalog metadata, including a non-default choice.
+          const unknown = await inject(
+            "POST",
+            `${base}/agents/validate`,
+            {
+              ...selection,
+              configuration: configuration("codex", "unknown"),
+              harnessAuth: { method: "api_key" },
+            },
+            nativeApp,
+          );
+          assert.equal(unknown.statusCode, 400, unknown.body);
+          assert.match(unknown.json().error.message, /offered by the named Model Provider/);
           // Guided provisioning must remember the provider as part of the request identity.
           // Retrying the same request without it would otherwise use the Installation default.
           nativeController.selectDriver("configuration", guidedConfigurationDriver.id);
@@ -6982,17 +7027,15 @@ test(
           );
           const original = await deploy(first.id);
           assert.equal(original.harness.modelProviderId, provider.id);
+          assert.partialDeepStrictEqual(original.configuration, {
+            agents: { defaults: { model: "codex/custom-chat" } },
+            models: { providers: { codex: { models: selectedModels } } },
+          });
           assert.deepEqual(original.credentialSources, [sourceSnapshot(source.id, template.id, 1)]);
-          assert.deepEqual(original.credentialDeployment?.bindings, [
-            modelBinding(source.id, "codex"),
-          ]);
-          const route = modelRequest(ANY_EXECUTABLE, host, 443, "/v1/responses");
+          const route = modelRequest(ANY_EXECUTABLE, host, 443, "/responses");
           assert.deepEqual(original.credentialDeployment?.networkAccessPolicy.allowed, [route]);
-          assert.deepEqual(original.credentialDeployment?.injectionPolicies, [
-            {
-              bindingRef: "model",
-              allowedRequests: [{ ...route, presentation: { header: "authorization" } }],
-            },
+          assert.deepEqual(original.credentialDeployment?.bindings, [
+            modelBinding(source.id, "codex", route),
           ]);
 
           // An Agent saved before a catalog edit cannot deploy a model the admin has removed.
@@ -7013,7 +7056,7 @@ test(
           // A later deployment gets the new route. Recovery of the old one keeps the original.
           const replacement = {
             ...settings,
-            baseUrl: `https://${nextHost}:8443/v1`,
+            baseUrl: `https://${nextHost}:8443/team/ai`,
             protocol: "openai-completions",
           };
           await request(
@@ -7052,19 +7095,22 @@ test(
             201,
           );
           const revision = await deploy(second.id);
-          const nextRoute = modelRequest(ANY_EXECUTABLE, nextHost, 8443, "/v1/chat/completions");
+          const nextRoute = modelRequest(ANY_EXECUTABLE, nextHost, 8443, chatPath);
           assert.deepEqual(revision.credentialDeployment?.networkAccessPolicy.allowed, [nextRoute]);
-          assert.deepEqual(revision.credentialDeployment?.injectionPolicies, [
-            {
-              bindingRef: "model",
-              allowedRequests: [{ ...nextRoute, presentation: { header: "authorization" } }],
-            },
-          ]);
+          assert.deepEqual(
+            revision.credentialDeployment?.bindings.map(({ injectionPolicy }) => injectionPolicy),
+            [
+              {
+                allowedRequests: [{ ...nextRoute, presentation: { header: "authorization" } }],
+              },
+            ],
+          );
           assert.partialDeepStrictEqual(revision.configuration, {
+            agents: { defaults: { model: "openai/custom-chat" } },
             models: {
               providers: {
                 openai: {
-                  models: settings.models,
+                  models: selectedModels,
                   baseUrl: replacement.baseUrl,
                   api: replacement.protocol,
                 },
@@ -7076,7 +7122,7 @@ test(
             `/connection-templates/${template.id}`,
             {
               mode: "static",
-              destinations: [destinations[0]],
+              destinations: [post(nextHost, 8443, "/v1/chat/completions")],
             },
             200,
           );
@@ -7187,15 +7233,9 @@ test(
             },
           });
           assert.deepEqual(revision.credentialSources, [sourceSnapshot(source.id, template.id, 1)]);
-          assert.deepEqual(revision.credentialDeployment?.bindings, [
-            modelBinding(source.id, "codex"),
-          ]);
           const route = modelRequest(ANY_EXECUTABLE, "llm.example.test", 8443, "/v1/responses");
-          assert.deepEqual(revision.credentialDeployment?.injectionPolicies, [
-            {
-              bindingRef: "model",
-              allowedRequests: [{ ...route, presentation: { header: "authorization" } }],
-            },
+          assert.deepEqual(revision.credentialDeployment?.bindings, [
+            modelBinding(source.id, "codex", route),
           ]);
           assert.deepEqual(revision.credentialDeployment?.networkAccessPolicy.allowed, [route]);
 
@@ -7253,12 +7293,16 @@ test(
             responses(`https://${privateHost}/v1`),
           );
           const privateRoute = modelRequest(ANY_EXECUTABLE, privateHost, 443, "/v1/responses");
-          assert.deepEqual(privateRevision.credentialDeployment?.injectionPolicies, [
-            {
-              bindingRef: "model",
-              allowedRequests: [{ ...privateRoute, presentation: { header: "authorization" } }],
-            },
-          ]);
+          assert.deepEqual(
+            privateRevision.credentialDeployment?.bindings.map(
+              ({ injectionPolicy }) => injectionPolicy,
+            ),
+            [
+              {
+                allowedRequests: [{ ...privateRoute, presentation: { header: "authorization" } }],
+              },
+            ],
+          );
           assert.deepEqual(privateRevision.credentialDeployment?.networkAccessPolicy.allowed, [
             privateRoute,
           ]);
@@ -7269,12 +7313,14 @@ test(
             responses("https://192.168.57.12:8443/v1"),
           );
           const ipRoute = modelRequest(ANY_EXECUTABLE, "192.168.57.12", 8443, "/v1/responses");
-          assert.deepEqual(ipRevision.credentialDeployment?.injectionPolicies, [
-            {
-              bindingRef: "model",
-              allowedRequests: [{ ...ipRoute, presentation: { header: "authorization" } }],
-            },
-          ]);
+          assert.deepEqual(
+            ipRevision.credentialDeployment?.bindings.map(({ injectionPolicy }) => injectionPolicy),
+            [
+              {
+                allowedRequests: [{ ...ipRoute, presentation: { header: "authorization" } }],
+              },
+            ],
+          );
           assert.deepEqual(ipRevision.credentialDeployment?.networkAccessPolicy.allowed, [ipRoute]);
           await assertRefused(privateAgent.id, responses("https://192.168.57.13:8443/v1"));
           await assertRefused(privateAgent.id, responses("https://192.168.57.12/v1"));
@@ -7366,17 +7412,19 @@ test(
           await assertRefused(agent.id, codexRoute);
           const next = await deploy(agent.id, responses("https://llm-v2.example.test:8443/v1"));
           assert.deepEqual(next.credentialSources, [sourceSnapshot(source.id, template.id, 2)]);
-          assert.deepEqual(next.credentialDeployment?.injectionPolicies, [
-            {
-              bindingRef: "model",
-              allowedRequests: [
-                {
-                  ...modelRequest(ANY_EXECUTABLE, "llm-v2.example.test", 8443, "/v1/responses"),
-                  presentation: { header: "authorization" },
-                },
-              ],
-            },
-          ]);
+          assert.deepEqual(
+            next.credentialDeployment?.bindings.map(({ injectionPolicy }) => injectionPolicy),
+            [
+              {
+                allowedRequests: [
+                  {
+                    ...modelRequest(ANY_EXECUTABLE, "llm-v2.example.test", 8443, "/v1/responses"),
+                    presentation: { header: "authorization" },
+                  },
+                ],
+              },
+            ],
+          );
         },
       );
 
@@ -7438,23 +7486,16 @@ test(
             sourceSnapshot(source.id, template.id, 1),
           ]);
           assert.deepEqual(completions.credentialDeployment?.bindings, [
-            modelBinding(source.id, "openai"),
-          ]);
-          assert.deepEqual(completions.credentialDeployment?.injectionPolicies, [
-            {
-              bindingRef: "model",
-              allowedRequests: [
-                {
-                  ...modelRequest(
-                    ANY_EXECUTABLE,
-                    "model.tenant.svc.cluster.local",
-                    8443,
-                    "/v1/chat/completions",
-                  ),
-                  presentation: { header: "authorization" },
-                },
-              ],
-            },
+            modelBinding(
+              source.id,
+              "openai",
+              modelRequest(
+                ANY_EXECUTABLE,
+                "model.tenant.svc.cluster.local",
+                8443,
+                "/v1/chat/completions",
+              ),
+            ),
           ]);
 
           const agentPath = `${base}/agents/${agent.id}`;
@@ -7462,17 +7503,19 @@ test(
           const override = responses("https://192.168.58.8:9443/v1");
           await assertRefused(agent.id, responses("https://192.168.58.8:8443/v1"));
           const overridden = await deploy(agent.id, override);
-          assert.deepEqual(overridden.credentialDeployment?.injectionPolicies, [
-            {
-              bindingRef: "model",
-              allowedRequests: [
-                {
-                  ...modelRequest(ANY_EXECUTABLE, "192.168.58.8", 9443, "/v1/responses"),
-                  presentation: { header: "authorization" },
-                },
-              ],
-            },
-          ]);
+          assert.deepEqual(
+            overridden.credentialDeployment?.bindings.map(({ injectionPolicy }) => injectionPolicy),
+            [
+              {
+                allowedRequests: [
+                  {
+                    ...modelRequest(ANY_EXECUTABLE, "192.168.58.8", 9443, "/v1/responses"),
+                    presentation: { header: "authorization" },
+                  },
+                ],
+              },
+            ],
+          );
 
           const completionsOnly = await createTemplate("Completions only", namespaceId, [
             post("192.168.58.8", 9443, "/v1/chat/completions"),

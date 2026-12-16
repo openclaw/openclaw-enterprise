@@ -6,7 +6,7 @@ import {
   type SandboxNetworkEndpoint,
   type SandboxNetworkPolicyRule,
   assertExecutionAdmission,
-  bindingUsesHeader,
+  revisionCredentialSourceSnapshot,
   isNativeStagedRepositoryRevision,
 } from "@openclaw-enterprise/contracts";
 import { destinationLimits } from "../../compute/kubernetes/sandbox-destinations.ts";
@@ -177,6 +177,7 @@ import {
   compareResourceQuantities,
   isNonNegativeResourceQuantity,
 } from "../../compute/kubernetes/resource-quantities.ts";
+import { stagedCodexLogin } from "../../compute/staged-codex-login.ts";
 import { nodeProgramArguments, prependNodeProgramArguments } from "../../compute/node-program.ts";
 import {
   requireWorkspaceSetupConfiguration,
@@ -193,13 +194,11 @@ function directCredentialBindings(policy?: DeploymentPolicy) {
   if (!policy) {
     return [];
   }
-  return policy.bindings.filter(({ consumer, bindingRef }) => {
+  return policy.bindings.filter(({ consumer, injectionPolicy }) => {
     if (consumer.kind !== "plugin") {
       return consumer.kind === "credential_source";
     }
-    const requests = policy.injectionPolicies.find(
-      (injection) => injection.bindingRef === bindingRef,
-    )?.allowedRequests;
+    const requests = injectionPolicy.allowedRequests;
     return requests?.length && requests.every(({ binary }) => binary === ANY_EXECUTABLE);
   });
 }
@@ -827,8 +826,7 @@ export async function harnessRuntimeCredentials(
         (context.revision.harness.id !== "codex" &&
           !(
             context.revision.harness.id === "openclaw" &&
-            context.revision.executionAdmission.version === 8 &&
-            context.revision.executionAdmission.mode === "standalone"
+            context.revision.credentialDeployment !== undefined
           )) ||
         context.revision.harness.mode !== "dedicated"
       : routes.length !== 0
@@ -2175,8 +2173,8 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
         const accountRequired =
           binding?.consumer.kind === "model" &&
           auth.method === "credential_source" &&
-          auth.tokenServiceInstanceId !== undefined &&
-          auth.sourceType === "oauth2-refresh-token" &&
+          revisionCredentialSourceSnapshot(context.revision, auth.sourceId)?.sourceType ===
+            "oauth2-refresh-token" &&
           binding.sourceRef.id === auth.sourceId;
         const account = projection.account;
         return (
@@ -2281,7 +2279,6 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     if (
       context.namespace.id !== context.revision.namespaceId ||
       context.revision.sandboxDriverId !== this.id ||
-      context.revision.executionAdmission.mode !== "standalone" ||
       context.revision.credentialDeployment === undefined ||
       context.revision.sandboxPolicy === undefined ||
       context.revision.harness.mode !== "dedicated"
@@ -2804,27 +2801,12 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       // code and serves the failure itself on the status path.
       const auth = context.revision.harnessAuth;
       if (context.revision.harness.id === "codex") {
-        const stagedPat =
-          context.revision.executionAdmission.version === 8 &&
-          context.revision.executionAdmission.mode === "standalone" &&
-          context.revision.harness.mode === "dedicated" &&
-          auth.method === "credential_source" &&
-          auth.tokenServiceInstanceId !== undefined &&
-          auth.sourceType === "static" &&
-          context.revision.credentialDeployment?.bindings.some(
-            ({ bindingRef, consumer, sourceRef, projection }) =>
-              consumer.kind === "model" &&
-              consumer.providerId === "codex" &&
-              sourceRef.kind === "credential_source" &&
-              sourceRef.namespaceId === context.revision.namespaceId &&
-              sourceRef.id === auth.sourceId &&
-              projection.environment === "CODEX_ACCESS_TOKEN" &&
-              bindingUsesHeader(context.revision.credentialDeployment, bindingRef, "authorization"),
-          ) === true;
+        const stagedPat = stagedCodexLogin(context.revision) === "codex_pat";
         const status = await client.serviceCodexReadinessStatus(
           service.url,
           context.transportToken,
-          stagedPat || (auth?.method === "credential_source" && auth.loginMode === "codex_pat"),
+          stagedPat ||
+            (auth?.method === "credential_source" && auth.startup?.loginMode === "codex_pat"),
           context.signal,
         );
         context.signal.throwIfAborted();
@@ -3176,8 +3158,6 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       !snapshot ||
       snapshot.driverId !== this.id ||
       snapshot.implementation !== this.implementation ||
-      context.revision.executionAdmission.version !== 8 ||
-      context.revision.executionAdmission.mode !== "standalone" ||
       !deployment ||
       !binding
     ) {
@@ -3279,7 +3259,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
         "This Sandbox uses the retired Plugin request guard. Deploy a new revision.",
       );
     }
-    if (revision.executionAdmission.mode !== "standalone" || !revision.credentialDeployment) {
+    if (!revision.credentialDeployment) {
       if (deploymentForRevision(revision.plugins).some((p) => p.skillAccounts.length)) {
         throw new SandboxNetworkPolicyConflictError(
           "A managed skill account requires staged Credential Proxy delivery.",

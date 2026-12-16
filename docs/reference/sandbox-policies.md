@@ -94,10 +94,10 @@ validate, save and apply return the same 409 right after authorization. Policy G
 then returns `capability: null` and the cause in `unavailableReason`.
 
 Policy GET reports `capability.distinguishesExecutable`. If false, only
-`/**` is available. Live application needs `capability.live` and an
-eligible `unprotected` v2 revision. For a `standalone` v8 revision, GET reports `protectedExecution: true`.
-Nonempty edits fail for an unreadable active revision or unsupported
-draft bindings. Authorized editors can still clear additions.
+`/**` is available. Live application requires `capability.live` and a valid
+revision without staged credentials. With `credentialDeployment`, GET reports
+`protectedExecution: true`. Nonempty edits fail for an unreadable active
+revision or unsupported draft bindings. Authorized editors can still clear additions.
 
 If the controller cannot read the active revision of an Agent with saved
 repository grants, GET returns the saved policy with `protectedExecution`,

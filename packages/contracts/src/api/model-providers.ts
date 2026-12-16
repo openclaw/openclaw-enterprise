@@ -5,7 +5,7 @@ export const InferenceBaseUrlSchema = Type.String({
   maxLength: 2048,
   pattern: "^https://",
   description:
-    "Exact HTTPS inference URL with a DNS hostname or private IPv4 address and a path ending in /v1.",
+    "HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation.",
 });
 export const InferenceProtocolSchema = Type.Union([
   Type.Literal("openai-responses"),
