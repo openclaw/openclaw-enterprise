@@ -35,25 +35,12 @@ design resolves it and the user approves.
 
 ## Keep one contract per Driver capability
 
-Use the [proposed Driver checklist](../../../specs/rfcs/20261216-driver-contract-parity.md#review-a-new-implementation)
-before adding or changing a Driver. Start with a working request for a
-shared feature. Change only the Installation's Driver selection and
-connection settings. The same request must still produce the result the
-contract guarantees. For the first implementation, record the request
-and expected result with the contract.
-
-- Reuse the API, response fields, configuration schema, CLI flags and
-  Console workflow. Define defaults, units, limits and the meaning of
-  omitted, empty and null values once in the shared contract.
-- Let the resource owner validate and authorize the request. Share the
-  decision logic across preview, save, deployment, supported live changes
-  and recovery. Preserve each approval and restriction. Never ask an operator
-  to grant the same access twice.
-- Keep native translation and enforcement in the Driver. Distinguish saved
-  settings from confirmed effects. Preserve error, retry, revocation, audit
-  and cleanup behavior. Declare limits through capability discovery. Refuse
-  unsupported requests without dropping fields or widening access. Follow
-  the Driver RFC rule above if the contract must change.
+Before adding or changing a Driver, follow the
+[Driver development guide](../../../docs/contributing/driver-development.md#keep-one-contract-per-capability).
+Start with the same request across implementations. Reuse the API,
+configuration, defaults, validation and decision logic for shared features.
+Keep backend setup, translation and enforcement in the Driver. Report
+unsupported requests explicitly and preserve the contract's guarantees.
 
 ## Workflow
 
