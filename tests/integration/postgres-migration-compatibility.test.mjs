@@ -2809,19 +2809,44 @@ test(
       )
     ).rows[0];
     const sourceId = `cs_${randomUUID()}`;
+    const githubSourceId = `cs_${randomUUID()}`;
+    const githubTemplateId = `ctp_${randomUUID()}`;
     const instanceId = randomUUID();
     await db.app.query(
       `INSERT INTO occ.token_service_instances(installation_id,id,driver_id,store_identity)
      SELECT id,$1,'fixture-token-service','fixture-store' FROM occ.installation`,
       [instanceId],
     );
+    const githubHost = "api.github.com";
+    const githubPath = "/repos/example/project";
+    await db.app.query(
+      `WITH template AS (
+         INSERT INTO occ.connection_templates
+           (id,namespace_id,display_name,current_version,created_at,static_key)
+         VALUES ($1,$2,'GitHub REST API',1,now(),true) RETURNING id
+       )
+       INSERT INTO occ.static_key_template_versions (template_id,version,destinations,created_at)
+       SELECT id,1,$3::jsonb,now() FROM template`,
+      [
+        githubTemplateId,
+        namespaceId,
+        JSON.stringify([{ host: githubHost, port: 443, method: "GET", path: githubPath }]),
+      ],
+    );
     await db.app.query(
       `INSERT INTO occ.credential_sources
-       (id,namespace_id,name,type,config,owner_capability,token_service_instance_id,state,created_at)
-     VALUES ($1,$2,'Model key','static','{"provider_preset":"openai"}','token_service',$3,'ready',now())`,
-      [sourceId, namespaceId, instanceId],
+       (id,namespace_id,name,type,config,owner_capability,token_service_instance_id,state,created_at,connection_template_id)
+     VALUES ($1,$2,'Model key','static','{"provider_preset":"openai"}','token_service',$3,'ready',now(),NULL),
+            ($4,$2,'GitHub key','static','{}','token_service',$3,'ready',now(),$5)`,
+      [sourceId, namespaceId, instanceId, githubSourceId, githubTemplateId],
     );
     const source = { sourceId, sourceType: "static", tokenServiceInstanceId: instanceId };
+    const githubSource = {
+      sourceId: githubSourceId,
+      sourceType: "static",
+      tokenServiceInstanceId: instanceId,
+      connectionTemplate: { id: githubTemplateId, version: 1 },
+    };
     const request = {
       binary: "/usr/bin/model-client",
       host: "api.openai.com",
@@ -2835,21 +2860,42 @@ test(
       projection: { environment: "OPENAI_API_KEY" },
     };
     const allowedRequests = [{ ...request, presentation: { header: "authorization" } }];
+    const githubRequest = {
+      binary: "/usr/bin/curl",
+      host: githubHost,
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http", method: "GET", path: githubPath },
+    };
+    const githubBinding = {
+      bindingRef: `credential_source:${githubSourceId}`,
+      sourceRef: { kind: "credential_source", namespaceId, id: githubSourceId },
+      projection: { environment: "GITHUB_PAT" },
+    };
+    const githubPolicy = {
+      allowedRequests: [{ ...githubRequest, presentation: { header: "authorization" } }],
+    };
     const deployment = {
       driver: { id: "sandbox", implementation: "openshell", configurationId: "a".repeat(64) },
       proxyDriverId: "staged-proxy",
-      networkAccessPolicy: { allowed: [request] },
+      networkAccessPolicy: { allowed: [request, githubRequest] },
     };
     const spec = {
       ...original.admitted_spec,
       sandbox_driver_id: "sandbox",
       execution_admission: { version: 8, mode: "standalone" },
-      credential_sources: [source],
+      credential_sources: [source, githubSource],
       harness_auth: { method: "credential_source", ...source },
       credential_deployment: {
         ...deployment,
-        bindings: [binding],
-        injectionPolicies: [{ bindingRef: "model", allowedRequests }],
+        bindings: [
+          binding,
+          { ...githubBinding, consumer: { kind: "credential_source", sourceId: githubSourceId } },
+        ],
+        // The policy order differs from the bindings. Each credential must keep its own authority.
+        injectionPolicies: [
+          { bindingRef: githubBinding.bindingRef, ...githubPolicy },
+          { bindingRef: binding.bindingRef, allowedRequests },
+        ],
       },
     };
     const revisionId = `rev_${randomUUID()}`;
@@ -2876,13 +2922,18 @@ test(
       history: "preCredentialDeploymentBindings",
     });
     await assertCompletedHistory(db, receipts);
-    // The same revision and source retain the exact executable, destination, request and header.
+    // Both Sources retain their exact requests and headers. The direct binding keeps its Source
+    // identity in sourceRef and drops the duplicate legacy identity from the consumer.
+    const upgradedBindings = [
+      { ...binding, injectionPolicy: { allowedRequests } },
+      { ...githubBinding, consumer: { kind: "credential_source" }, injectionPolicy: githubPolicy },
+    ];
     assert.deepEqual(await read(), {
       ...spec,
       harness_auth: { method: "credential_source", sourceId },
       credential_deployment: {
         ...deployment,
-        bindings: [{ ...binding, injectionPolicy: { allowedRequests } }],
+        bindings: upgradedBindings,
       },
     });
     const { PostgresPlatformState } =
@@ -2893,9 +2944,7 @@ test(
         view.revisions.findRevision(namespaceId, original.agent_id, revisionId),
       );
       assert.equal(restored?.id, revisionId);
-      assert.deepEqual(restored.credentialDeployment?.bindings, [
-        { ...binding, injectionPolicy: { allowedRequests } },
-      ]);
+      assert.deepEqual(restored.credentialDeployment?.bindings, upgradedBindings);
     });
     const upgraded = await read();
     assert.deepEqual(await runHistoryCommand(db, "production"), { ok: true, history: "completed" });
