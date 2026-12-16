@@ -1,3 +1,4 @@
+import { modelCatalogChoices } from "@openclaw-enterprise/occ";
 import { asRecord, splitModelRef } from "@openclaw-enterprise/utils";
 
 /** A model reference a Dedicated OpenClaw Configuration selects, split at its first slash. */
@@ -14,11 +15,9 @@ export interface NativeOpenAiModelSelection {
 }
 
 /**
- * The models a Dedicated OpenClaw Configuration selects (`agents.defaults.model` and every
- * `agents.entries.*.model`, primary and fallbacks, once each) and the catalog entries each
- * names. Compute renders only these entries into the native worker's catalog, so the
- * Credential Gateway checks only their endpoints (finding 1686). Undefined when a selection
- * is not a nonblank string.
+ * Primary and fallback models, then session alternatives with catalog rows. Compute
+ * checks the destinations of the same entries it renders for the native worker.
+ * Undefined when a selection is not a nonblank string.
  */
 export function nativeOpenAiModelSelections(
   configuration: Readonly<Record<string, unknown>>,
@@ -64,7 +63,15 @@ export function nativeOpenAiModelSelections(
       }
     }
   }
-  return [...new Set(references as string[])].map((reference) => {
+  const selected = new Set(references as string[]);
+  const choices = modelCatalogChoices(agents);
+  for (const id of byTrimmedId.keys()) {
+    // A full primary or fallback reference is already claimed by that selection.
+    if (!selected.has(id) && choices.get(`openai/${id}`)?.runtime === "openclaw") {
+      selected.add(`openai/${id}`);
+    }
+  }
+  return [...selected].map((reference) => {
     const { provider, id } = splitModelRef(reference);
     const refKey = reference.trim();
     const idKey = id?.trim();

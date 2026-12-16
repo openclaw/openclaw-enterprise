@@ -983,7 +983,7 @@ test("Configuration save refuses an agents roster every deployment refuses, with
 
 test("Configuration save refuses a provider catalog row that no model selection names, with deployment's text", async () => {
   // Finding 3019. Every deployment resolves the Harness from the model policy and first refuses a
-  // models.providers.<p>.models row whose id names no primary or fallback model. Save accepted
+  // models.providers.<p>.models row whose id names no selected model. Save accepted
   // such a row, so the draft looked ready until Deploy answered 400.
   const context = await kubernetesRuleFixture("compute-catalog-integration", "validateHarnessAuth");
   const withCatalog = (rows, agents = { defaults: runtimeDefaults }) => ({
@@ -1013,6 +1013,26 @@ test("Configuration save refuses a provider catalog row that no model selection 
     catalogRowNoModel("models.providers.openai"),
   );
 
+  // Session choices can carry metadata without giving automatic fallback permission.
+  const alternate = "openai/team/large";
+  const choices = {
+    ...runtimeDefaults.models,
+    [alternate]: { agentRuntime: { id: "openclaw" } },
+  };
+  const rows = [{ id: "gpt-4.1" }, { id: "team/large" }];
+  await refusedAtSaveAndDeploy(
+    context,
+    agent,
+    withCatalog(rows, {
+      defaults: {
+        ...runtimeDefaults,
+        models: choices,
+        modelPolicy: { allow: [runtimeDefaults.model] },
+      },
+    }),
+    catalogRule,
+  );
+
   // Rows that name a selected model save: the primary by its id or its complete ref, a fallback,
   // and an Agent entry's own model.
   const fallback = { primary: "openai/gpt-4.1", fallbacks: ["openai/gpt-4.1-mini"] };
@@ -1025,6 +1045,43 @@ test("Configuration save refuses a provider catalog row that no model selection 
   ]) {
     await updateSaved(context, agent.item, values, JSON.stringify(values));
   }
+
+  const switchable = withCatalog(rows, { defaults: { ...runtimeDefaults, models: choices } });
+  await updateSaved(context, agent.item, switchable);
+  await deployAccepted(context, agent.agentPath, "selectable model without an explicit allow list");
+
+  // A roster can also define choices on one entry that inherits the primary.
+  const entry = { models: choices, modelPolicy: { allow: [runtimeDefaults.model, alternate] } };
+  await updateSaved(
+    context,
+    agent.item,
+    withCatalog(rows, { defaults: runtimeDefaults, entries: { main: entry } }),
+  );
+  await deployAccepted(context, agent.agentPath, "roster session model");
+
+  // The same policy works for built-in Embedded OpenClaw without OpenAI metadata.
+  const anthropic = ["anthropic/claude-haiku-4-5", "anthropic/claude-sonnet-4-5"];
+  await updateSaved(context, agent.item, {
+    agents: {
+      defaults: {
+        model: anthropic[0],
+        models: Object.fromEntries(
+          anthropic.map((ref) => [ref, { agentRuntime: { id: "openclaw" } }]),
+        ),
+        modelPolicy: { allow: anthropic },
+      },
+    },
+    models: {
+      providers: {
+        anthropic: {
+          api: "anthropic-messages",
+          baseUrl: "https://api.anthropic.com",
+          models: anthropic.map((ref) => ({ id: ref.split("/")[1] })),
+        },
+      },
+    },
+  });
+  await deployAccepted(context, agent.agentPath, "Embedded OpenClaw with Anthropic choices");
 
   // A Preset whose model or catalog row waits on a variable names no model yet: a launch can fill
   // both with one model. It saves; the Configuration a launch creates gets Configuration save's
