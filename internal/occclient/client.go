@@ -364,11 +364,12 @@ func uncertainStatus(status int) bool {
 }
 
 func (client *Client) postCreation(segments []string, body any) (any, error) {
-	data, err := client.send(http.MethodPost, segments, body)
-	if response, ok := err.(*APIError); ok && uncertainStatus(response.Status) {
-		return nil, &UnconfirmedMutationError{response: response}
+	status, header, responseBody, err := client.execute(http.MethodPost, segments, body)
+	// A proxy can forward the POST and send the status and delay before the body read fails.
+	if uncertainStatus(status) {
+		return nil, &UnconfirmedMutationError{response: client.apiError(status, header, responseBody), readErr: err}
 	}
-	return data, err
+	return client.handleResponse(status, header, responseBody, err)
 }
 
 func (client *Client) unconfirmedDeploy(status int, header http.Header, body []byte, readErr error) *UnconfirmedMutationError {
@@ -407,7 +408,7 @@ func (err *UnconfirmedMutationError) Unwrap() []error {
 func (err *UnconfirmedMutationError) Error() string {
 	var message string
 	if err.readErr != nil {
-		message = fmt.Sprintf("Could not read the deployment response (HTTP %d).", err.response.Status)
+		message = fmt.Sprintf("Could not read the OCC response (HTTP %d).", err.response.Status)
 	} else {
 		display := *err.response
 		display.RetryAfter = 0

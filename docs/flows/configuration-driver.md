@@ -1,7 +1,7 @@
 ---
 created: 2026-08-19
 updated: 2026-12-16
-last_updated_session: authoring-run/19109c61-856d-4482-bf44-80d2c9bb903f
+last_updated_session: authoring-run/7adf458e-df22-43f0-b282-18faae15dd1f
 ---
 
 # Configuration Driver and Agent Revision Flow
@@ -177,16 +177,14 @@ and the [rendered Gateway ConfigMap size](../reference/drivers/compute-admission
 
 ## Debugging and Verification
 
-`tests/integration/occ-api.test.mjs` listens on loopback and uses Slack validation
-with a synthetic sender. It covers one revision/work/success audit,
+`tests/integration/occ-api.test.mjs` runs on loopback. It checks Slack
+validation, one revision/work/success audit,
 receipt recovery without extra calls, ordinary and disabled-Slack deployment,
 Secret authority, Configuration/Driver drift, and late dependency failures.
 
-`tests/integration/postgres-platform-state.test.ts` separately proves persisted
-recovery through a reopened adapter, reconcile counts, and one successful deploy
-audit. Its sender is synthetic.
-
-Run Configuration checks:
+`tests/integration/postgres-platform-state.test.ts` checks persisted recovery
+through a reopened adapter, reconcile counts, and one successful deploy audit.
+Both tests use synthetic senders.
 
 ```bash
 node --test tests/conformance/configuration-occ.test.ts tests/conformance/kubernetes-configuration.test.ts tests/conformance/filesystem-configuration.test.ts
@@ -230,6 +228,8 @@ its optional integration is skipped.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-16 19:05: Trace unreadable `deploy-first` responses. (authoring-run/7adf458e-df22-43f0-b282-18faae15dd1f - 6888942ec998ee2d36a9a07c50f3cf9685403d28)
 
 - 2026-12-16 18:51: Clarify `deploy-first` recovery. (authoring-run/19109c61-856d-4482-bf44-80d2c9bb903f - 44c75db49efb0e5e53662bcee8289cd18d3ae354)
 
