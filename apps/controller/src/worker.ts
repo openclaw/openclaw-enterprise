@@ -350,10 +350,25 @@ function isScopedDeployment(claim: ClaimedWork, revision: Readonly<AgentRevision
   );
 }
 
+function approvedRepositoryMetadata(revision: Readonly<AgentRevision>) {
+  const policy = revision.sandboxPolicy?.repositoryNetworkPolicy;
+  return policy && isNativeStagedRepositoryRevision(revision)
+    ? publicRepositoryMetadataRequests(policy.grants)
+    : [];
+}
+
 function needsNetworkAuthority(revision: Readonly<AgentRevision>): boolean {
-  return !!(
-    revision.sandboxPolicy?.additions.length ||
-    (revision.credentialDeployment && revision.plugins)
+  if (revision.sandboxPolicy?.additions.length) {
+    return true;
+  }
+  if (!revision.credentialDeployment) {
+    return false;
+  }
+  // A missing Plugin section cannot exempt an orphan request. Bypass the
+  // ceiling lock only if independent authorities cover every request.
+  return (
+    !!revision.plugins ||
+    !pluginNetworkAuthorityRetained(revision, [], approvedRepositoryMetadata(revision))
   );
 }
 
@@ -369,13 +384,7 @@ async function holdNetworkAuthority(unit: PlatformUnitOfWork, revision: Readonly
   return (
     ceiling !== undefined &&
     (!policy || sandboxNetworkAuthorityRetained(policy, ceiling.rules)) &&
-    pluginNetworkAuthorityRetained(
-      revision,
-      ceiling.rules,
-      policy?.repositoryNetworkPolicy && isNativeStagedRepositoryRevision(revision)
-        ? publicRepositoryMetadataRequests(policy.repositoryNetworkPolicy.grants)
-        : [],
-    )
+    pluginNetworkAuthorityRetained(revision, ceiling.rules, approvedRepositoryMetadata(revision))
   );
 }
 

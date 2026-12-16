@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import { OpenClawController } from "../../packages/occ/src/index.ts";
+import {
+  OpenClawController,
+  pluginNetworkAuthorityRetained,
+} from "../../packages/occ/src/index.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { FakeSecretCoreV1Api } from "../helpers/kubernetes-secret-core.ts";
@@ -209,6 +212,24 @@ test(
     const active = await state.transact(async (unit) => {
       const stored = await unit.revisions.findRevision(namespace.id, agent.id, deployment.id);
       assert.ok(stored?.credentialDeployment);
+      // A model and a direct binding need no Plugin approval. Dropping the
+      // entire Plugin snapshot must not leave an unrelated public GET usable.
+      assert.equal(stored.plugins, undefined);
+      assert.equal(pluginNetworkAuthorityRetained(stored, []), true);
+      const orphan = structuredClone(stored);
+      const network = orphan.credentialDeployment!.networkAccessPolicy;
+      Object.assign(network, {
+        allowed: [
+          ...network.allowed,
+          {
+            binary: catalog.binary,
+            host: "docs.example.org",
+            ports: catalog.ports,
+            requestPolicy: { type: "http", method: "GET", path: "/index" },
+          },
+        ],
+      });
+      assert.equal(pluginNetworkAuthorityRetained(orphan, []), false);
       assert.deepEqual(stored.sandboxPolicy?.publicOnlyAdditions, [
         { id: catalog.id, ports: catalog.ports },
       ]);

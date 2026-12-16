@@ -492,12 +492,12 @@ export function pluginNetworkAuthorityRetained(
   repositoryMetadata: readonly DeploymentRequestMatch[] = [],
 ): boolean {
   const deployment = revision.credentialDeployment;
-  if (!deployment || !revision.plugins) {
+  if (!deployment) {
     return true;
   }
   // Older snapshots lack the public Plugin approvals. Keep history readable,
   // but never treat missing authority as an empty list at a Worker handoff.
-  const { publicNetworkRequests } = revision.plugins;
+  const publicNetworkRequests = revision.plugins ? revision.plugins.publicNetworkRequests : [];
   if (!publicNetworkRequests) {
     return false;
   }
