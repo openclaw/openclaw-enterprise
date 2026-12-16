@@ -1,7 +1,7 @@
 ---
 created: 2026-10-20
-updated: 2026-12-04
-last_updated_session: authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82
+updated: 2026-12-15
+last_updated_session: authoring-run/f1c0b9e3-4b04-4f71-8a2e-4640aa8f010f
 ---
 
 # Console Agent creation
@@ -25,25 +25,15 @@ operator procedure.
 ## Flow
 
 ```mermaid
----
-config:
-  htmlLabels: true
-  theme: base
-  themeVariables:
-    fontSize: 15px
-    lineColor: "#747e89"
-  flowchart:
-    nodeSpacing: 24
-    rankSpacing: 32
----
-flowchart TB
+graph TD
   Form["<b>Create Agent</b><br/>Model, Plugins, Git"] --> Gate{"<b>Check selections</b>"}
   Gate -->|Required Git missing| Refused["<b>Explain missing access</b>"]
-  Gate -->|Enroll a model Source| Source["<b>TokenService</b><br/>Enroll credential"]
-  Gate -->|Pick model Source,<br/>scoped Git, or other draft| Config["<b>Save Configuration</b>"]
+  Form --> Source["<b>Add new credential</b><br/>TokenService saves the Source"]
+  Gate -->|Save draft| Config["<b>Save Configuration</b>"]
   Gate -->|Eligible guided setup| Queue["<b>Queue provisioning</b><br/>Inline Configuration"]
-  Source --> Config
-  Source -->|Unknown| Locked["<b>Creation locked</b><br/>Check original save"]
+  Source -->|Select saved Source| Form
+  Source -->|Unknown| Check["<b>Check Credentials</b><br/>before creating another"]
+  Locked["<b>Creation locked</b><br/>Check original save"]
   Config -->|Confirmed| Draft["<b>Save Agent draft</b><br/>Bindings"]
   Config -->|Unknown| Locked
   Draft -->|Unknown| Locked
@@ -57,7 +47,7 @@ flowchart TB
   classDef gate fill:#fbefdc,stroke:#9d733b,color:#52370e
   class Form,Config,Draft,Queue stored
   class Source,Worker,Grants action
-  class Gate,Refused,Locked,Recover gate
+  class Gate,Refused,Locked,Recover,Check gate
 ```
 
 ## Execution Trace
@@ -80,17 +70,7 @@ filtering is local. Credential, provider, and Harness changes invalidate pending
 Catalog `403` clears cached choices, details, setup, and pagination but retains the draft and query. The refusal shows the request ID and **Load plugins**.
 Check Namespace Agent `create` or hosted Credential Source `operate`. Submission checks still apply.
 
-Model Secrets use the shared [Secret picker](agent-editing.md#4-render-draft-revision-or-channels).
-On first opening, `renderCreateAgent` reads `GET /namespaces/:namespaceId/permissions/secrets`,
-which reports readable Secrets denied `operate` to callers with Namespace read and Agent
-`create`. Agent creation refuses denied direct Harness Secrets. Fields and **Use existing Secret**
-disable them with reasons; **Use Preset** refuses them. Permission rereads, refused creates,
-and inline Secret creation refresh the answer. A failed read retains the last answer, or
-marks none if no answer exists.
-
-`secret-picker.mts:bindSecret` waits for permission and blocks submission during selection.
-Provider or authentication changes clear the choice and hint; late answers cannot restore
-or replace it. Accepting a choice marks the draft edited.
+`credential-source-picker.mts:createCredentialSourcePicker` discovers readable Sources in the Agent Namespace. Selection retains the canonical ID; the save checks exact Source `operate`. Discovery failure does not prove that a known Source is missing. Credential and Harness changes clear incompatible choices and pending discovery.
 
 ### 2. Choose a model and starter Configuration
 
@@ -104,13 +84,10 @@ deletions persist. Server preflight and provisioning
 admission still apply. A refusal leaves the editable Configuration unchanged.
 See [runtime admission](../../reference/harness-execution.md#native-runtime-selection).
 
-`create.mts:MODEL_CHOICES` supplies unauthenticated static lists and manual entry.
-`renderAgentForm` toggles `manualModel`, updates Configuration and controls, and moves
-focus. Manual mode preserves `model.value` and clears the dropdown. `resetModelChoices`
-restores the provider list after JSON changes, retaining listed models or clearing both
-inputs. Provider and authentication changes normally reset the model. Returning preserves
-credentials and unrelated Configuration; a saved Configuration or pending request locks
-the toggle. `updateControls` sets the label, visibility, and required input.
+Saved providers show a checklist. Built-ins offer **Choose multiple models**.
+`applyModelChoices` updates the catalog and model policies. The radio button
+sets `agents.defaults.model` without changing fallbacks. Saved Configurations
+and pending requests lock the picker.
 
 When `setModelFieldValue` replaces edited Model ID or Configuration JSON, it
 clears that field’s Undo and Redo history, including unrelated edits. This
@@ -129,11 +106,9 @@ If malformed, the form keeps the typed JSON, opens **Configuration**,
 focuses **Configuration JSON**, and names `models.providers.<provider>.models` in
 the warning. It sends no write request. [Correct the list and retry](../../reference/console/create-and-deploy.md#create-an-agent).
 
-Before a model rewrite, `readModelConfiguration` rejects infinite values, including
-nested numbers such as `1e400`, which serialization would replace with `null`.
-The form retains the raw draft and focuses **Configuration JSON** with an inline
-error. The check also stops **Create Agent** before writes. Replace the number with one
-closer to zero and retry.
+Before a rewrite or save, `readModelConfiguration` rejects infinite values such as
+`1e400` that serialization would replace with `null`. The form keeps the draft
+and focuses **Configuration JSON**. Enter a finite value and retry.
 
 Submission still matches the primary Configuration model to `model.value` and
 uses the normal server validation.
@@ -144,13 +119,16 @@ Compute supplies gateway authentication; Presets replace the starter unchanged.
 
 ### 3. Load repository options
 
-`agents/repositories.mts:createRepositoryFields` loads `GET /namespaces/:namespaceId/agents/repository-options`,
-authorized by Agent create, after permission allows create or Installation read succeeds
-without an answer. A known refusal prevents the read and retry. Discovery requests optional
-visible-ref descriptions. [Repository admission](../agent-repository-credentials.md) resolves
-`repositoryAccess`. Failed discovery retains selections; retry rechecks policy. Only `503
-REPOSITORY_OPTIONS_UNAVAILABLE` or `meta.notConfigured` (no `repository` settings), with no
-retained selections, allows creation without bindings. Other failures block submission.
+`agents/repositories.mts:createRepositoryFields` loads `GET /namespaces/:namespaceId/agents/repository-options`
+after Agent create permission is confirmed or Installation read succeeds without an answer.
+A known refusal blocks discovery and retry. Requests can include visible-ref descriptions.
+[Repository admission](../agent-repository-credentials.md) resolves `repositoryAccess`.
+Discovery failure retains selections; retry rechecks policy. Only `503 REPOSITORY_OPTIONS_UNAVAILABLE`
+or `meta.notConfigured`, with no selections, allows creation without bindings.
+Other failures block submission.
+
+`create.mts:captureDraft` retains the shared Git choice separately from removed
+repositories' Read history. Refresh restores both.
 
 Native Git uses its GitHub App Client and repository grants independently of
 [model Source admission](../credential-source-lifecycle.md).
@@ -160,38 +138,47 @@ Native Git uses its GitHub App Client and repository grants independently of
 `apps/controller/src/console/agents/create.mts:renderAgentForm`
 
 [Per-repository access](../../guides/topics/agent-sandbox-policy.md#set-github-access-before-the-first-deployment)
-defaults to delegated limits. Add a repository to **Save Agent draft**. If you skip
-available repositories, **Create Agent** warns that adding access later can require
-a new Agent. Deployment rejects stale policy versions with `409`.
+defaults to delegated limits. Add a repository to **Save Agent draft**.
+**Create Agent** warns when you skip available repositories. Select them
+in the draft before deployment to request access. Agent creation accepts
+`repositoryAccess` and rejects a separate `repositoryNetworkPolicy`.
 
 Guided provisioning requires Dedicated support and a ready Namespace. It accepts
-fixed Preset model Sources and Configuration bindings. Picking a model Source,
-setting `agent.credentialSources` directly or adding scoped Git saves a draft.
+a selected or fixed Preset model Source and Configuration bindings. Binding a Plugin
+account, setting other `agent.credentialSources` directly or adding scoped Git saves a draft.
+Guided creation sends the unchecked-by-default **Development mode** choice to
+`/agents/provision`.
+Saving a stopped draft omits the choice. A Preset cannot set it.
 **Retry provisioning request** calls `/retry` for a known job or resends the request.
-Recovery reuses the request ID. Retrying a failed job after `409` uses a new ID.
+Recovery reuses the request ID and the original development choice. Retrying a failed job after `409` uses a new ID.
+
+`agents/named-provider-choices.mts:namedProviderChoices` loads usable providers.
+Preflight and save send `modelProviderId`. [OCC](../harness-execution-topology.md#1-freeze-gateway-and-harness-settings)
+resolves models and endpoint at admission.
 
 **Model credential** lists readable, ready Namespace Sources.
 
-- Dedicated filters by API key or PAT preset and supports built-in Codex device login.
+- Dedicated filters by delivery profile and authentication method. Saved providers require a static Source matching their Template ID. Built-ins use managed presets or supported Codex device login. Interceptor keys use plain static Sources. Direct Codex accepts static keys or imported `codex-pat` Sources.
 - With `openclaw.embeddedModelSources`, Embedded accepts static Sources, including
   Connection Template Sources. This testing mode gives the Gateway the key directly.
   Redeploy after rotation.
 
-**Add new credential…** calls `enrollModelSource` and clears the input. Save records
-the ID in `harnessAuth.sourceId` and `credentialSources`. Known bindings need exact
-Source `operate` without discovery `read`.
+**Add new credential…** calls `create.mts:openModelCredentialDialog`. The Console
+checks placement before it sends the value to the [Source dialog’s create route](credential-sources.md#3-register-a-static-source).
+Cancel keeps the previous selection. After a confirmed save, the picker selects
+the new Source. The Agent request records its ID in `harnessAuth.sourceId` and
+`credentialSources`. Known bindings need exact Source `operate` without discovery `read`.
 
 For a Preset's fixed `runtime`, `checkRuntimeBinding` checks Compute support. A
 `harnessAuth.method` refusal disables **Create Agent** and explains the remedy.
 
-Before writes, `presets.mts:refuseUnused` and `repositories.mts:blocksCreate` reject
+Before the Agent save, `presets.mts:refuseUnused` and `repositories.mts:blocksCreate` reject
 invalid selections. `renderAgentForm` checks names and workspace files. File errors
-select their tab. Denied Secret `operate` blocks creating model Secrets. Reuse,
-Source enrollment and OAuth remain available.
+select their tab. Source enrollment and selection remain separate from OAuth login.
 
 `POST /namespaces/:namespaceId/agents/validate` checks name, unsaved values, staged channel
-`secretBindings`, plugins, and planned `harnessAuth` (method only before enrollment; omitted
-for ChatGPT sign-in). OCC authorizes Agent create, rejects cross-Namespace bindings, and
+`secretBindings`, plugins, and planned `harnessAuth` for a draft.
+The earlier placement check supplies the method before the Source exists. OCC authorizes Agent create, rejects cross-Namespace bindings, and
 checks Configuration size, content, Driver admission, plugins, topology, and name conflicts
 (`409`). Unbound channels return `400`. Validation writes nothing; saves check credential
 existence and exact `operate`. A timeout retains entries; retry **Create Agent**.
@@ -202,7 +189,7 @@ Slack derives native credential names through `createSlackCredentialBindingField
 Console posts `{kind: "agent", values, secretBindings}` to `.../configurations`,
 confirms the response, then submits its ID, repository intent, plugins,
 `initialWorkspaceFiles` and `workspaceDefaultsId` to `.../agents`. It checks the
-returned Secret name and Namespace, Configuration values and bindings, and Agent
+returned Source name and Namespace, Configuration values and bindings, and Agent
 name, Namespace, Configuration and principal. An uncertain Configuration save locks
 creation before Agent POST. Ask a [platform operator](../../guides/topics/audit-log.md#access-and-limitations)
 to trace `openclaw.configurations.create` by Namespace, time and any request ID,
@@ -211,28 +198,17 @@ Follow [creation recovery](../../reference/console/create-and-deploy.md#create-a
 An unrecognized success or uncertain Agent POST also locks creation.
 
 Without repository bindings, Agent POST `403` uses `create.mts:agentSaveAccessReason`
-to match Namespace Agent create, Configuration read/browser setup update, Harness Secret
-operate, ServiceAccount read, or CredentialSource operate. Unnamed Secrets expose only
-the permission; unmatched denials stay generic. The alert retains the request ID. Check
+to match Namespace Agent create, Configuration read/browser setup update, ServiceAccount read, or exact Credential Source operate. Unmatched denials stay generic. The alert retains the request ID. Check
 grants and Restrictions with an Installation administrator. With repository bindings, a
 known rejection instead requires reloading current repository choices before retrying, or
 starting a new draft; the Configuration remains saved and may be duplicated. An offered same-draft retry reuses
-it. **Cancel** also leaves it saved. Unknown Source creation clears the key and stops the
-save; check Credential Sources. Confirmed Sources survive failures. Success opens
+it. **Cancel** also leaves it saved. An uncertain Source write clears the key and blocks repeat creation. Check Credentials. Confirmed Sources survive failures. Success opens
 `revision=draft`. OCC stages all four workspace textareas, including unchanged or empty values, outside Agent/Configuration for
 [workspace setup](../workspace-files.md).
 
-### 5. Grant Secret access and edit authentication
+### 5. Delegate credential access and edit authentication
 
-Known non-administrators skip IAM. Console rereads the Agent before grants, verifies its
-principal against Agent POST on creation, and uses the fresh principal on retry. For a
-model Secret or Source, it creates or reuses an exact `operate` AccessBinding. Deployment
-checks effective access; a deny Restriction can still block use.
-
-Configuration bindings use Sources only. Configuration save checks exact Source `operate`;
-the Console does not grant Configuration credential access. [Transactional native IAM delegates at deployment](../namespace-iam-policy.md#6-default-users-owners-and-deploy-time-grants)
-when the caller can operate the Source. A failed direct Harness grant retains the Agent;
-**Retry credential access** repeats verification when offered.
+Deployment admission checks the caller's exact Source `operate` and, with transactional native IAM, delegates that exact access to the Agent principal. Direct model and Configuration bindings use this owner; the Console sends no direct Source grant mutation. Preserve the existing managed Proxy grant and retry workflow where the profile requires explicit Agent access. An administrator verifies the freshly read Agent principal before that grant. A denied Restriction can still prevent use.
 
 After a refused Installation read, **Your access** shows whether Agent `create`
 is allowed, refused, or unchecked. When allowed,
@@ -244,7 +220,7 @@ if an authorized request names a missing Namespace. The lookup needs no
 Namespace `read` grant.
 
 The form applies these capabilities as it applies the Installation's. The
-Namespace response retains `modelCredentialSourcePresets` and device authorization, but
+Namespace response retains the selected model delivery hint, `modelCredentialSourcePresets` and device authorization, but
 omits `agentProvisioning`, so the form saves a draft. When browser access is enabled,
 the response includes `nativeAdmin` and the form offers **Enable browser chat**.
 [Agent browser access](../../reference/agent-native-admin.md) owns the later
@@ -253,11 +229,11 @@ rereads only that answer. A retry that refuses create shows the refusal a fresh 
 without the form. Failed Agent writes retain Configuration ID
 and lock JSON/Harness for explicit reuse. First legacy GitHub drafts with saved grants
 require **Review saved GitHub access**; failed or unconfirmed review blocks deployment
-until review succeeds or the draft is reloaded and checked. Automatic GitHub App access
-skips this legacy review. Writes never retry automatically; drafts save no version and start no runtime.
+until review succeeds or the draft is reloaded and checked. Deployment rejects
+a stale policy version with `409`. Automatic GitHub App access skips this review. Writes never retry automatically; drafts save no version and start no runtime.
 
 `agents/harness-auth.mjs` edits bindings and shows
-[Secret identities](agent-editing.md#4-render-draft-revision-or-channels),
+[Credential Source identities](credential-sources.md),
 never values. Authentication source uses the shared form-field presentation;
 issued-account lookup feedback stays inside its conditionally visible account field.
 Switching methods hides that feedback without changing the lookup or saved choice.
@@ -282,6 +258,12 @@ Switching methods hides that feedback without changing the lookup or saved choic
 
 ## Changelog
 
+- 2026-12-15 21:12: Trace the model checklist and the default for new sessions. (authoring-run/f1c0b9e3-4b04-4f71-8a2e-4640aa8f010f - 45711434f13cbd676c99b4026f9410bd8fc03915)
+- 2026-12-15 03:39: Preserve shared Git access on refresh. (authoring-run/b7028b67-e384-43d0-adc7-a716ecfe3588 - 340b293db24f370cce5732247fb51db954f1971c)
+- 2026-12-14 19:00: Trace saved provider selection and Source matching. (authoring-run/998545ab-3c6e-40d5-99e7-2a7fac0b2de5 - 882dc0f3c3739aa85b0fe4a8c5d93caa84bc5c13)
+- 2026-12-14 14:48: Clarify repository selection and the first deployment warning. (authoring-run/f647b437-7471-4106-b2f0-5e33b8823187 - e924021564)
+- 2026-12-10 16:38: Trace separate Source creation and selection before the Agent save. (authoring-run/60329860-9d80-4706-9de8-dcbf76b589c3 - 066513055089a6f5f3123afedfd881fd00e3934d)
+- 2026-12-07 22:26: Trace development opt-in during guided creation and recovery. (authoring-run/18e3f57f-f405-4556-99ad-9fe40049c439 - cf05ac70fe37e165ddec22b873720724e2b373c3)
 - 2026-12-04 16:47: Trace Configuration Source selection and preserve guided Preset provisioning. (authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82 - 30f02fe5be7b2bd8c4220b0b4a4ea361c926c695)
 - 2026-12-04 16:47: Explain Embedded model Source selection and keep guided Preset eligibility. (authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82 - 30f02fe5be7b2bd8c4220b0b4a4ea361c926c695)
 - 2026-12-04 08:00: Trace fixed model Sources. (authoring-run/1e6a74c3-3a5f-4c42-90aa-77cbec6d6150 - 204c08269b31b4e90eacaea8c68c4ba249dc6910)

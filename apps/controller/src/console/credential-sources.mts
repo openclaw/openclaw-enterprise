@@ -1,18 +1,10 @@
 import type { ConnectionTemplate, Namespace, OAuthClient } from "@openclaw-enterprise/contracts";
-import { namedDenial, requestFailure, responseFields } from "./api-client.mjs";
+import { requestFailure, responseFields } from "./api-client.mjs";
 import {
   readCredentialSourceMetadata,
   type CredentialSourceSummary,
 } from "./credential-source-metadata.mjs";
-import {
-  button,
-  dismissOnBackdrop,
-  element,
-  field,
-  setUnavailable,
-  statusBlock,
-  validateFields,
-} from "./dom.mjs";
+import { button, element, field, setUnavailable, statusBlock, validateFields } from "./dom.mjs";
 import { createDeviceLogin, type DeviceLogin } from "./agents/device-login.mjs";
 import {
   authorizeInNewTab,
@@ -23,9 +15,14 @@ import {
   type OAuthTemplate,
   isOAuthTemplate,
 } from "./credential-consent.mjs";
-import { namespaceNameProblem, type NamespacePageContext } from "./namespaces.mjs";
+import type { NamespacePageContext } from "./namespaces.mjs";
 import type { ConsolePageContext } from "./page-context.mjs";
-import { credentialValueControl } from "./credential-value.mjs";
+import {
+  createFailure,
+  createSourceDialog,
+  createSourceForm,
+  type SourceDialog,
+} from "./credential-source-dialog.mjs";
 import { createCredentialSourceActions } from "./credential-source-actions.mjs";
 
 type Context = NamespacePageContext &
@@ -58,8 +55,6 @@ const sourceStateLabel: Record<InventorySource["state"], string> = {
   ready: "Ready",
   deleting: "Deleting",
 };
-const CREATE_DENIED =
-  "Creating a Credential Source needs Credential Source create in this Namespace. Ask an Installation administrator for access.";
 const CONFLICT_RECOVERY = "source-create-conflict";
 const DEVICE_LOGIN_RECOVERY = "source-device-login";
 
@@ -150,29 +145,6 @@ function usableTemplates(value: unknown, namespaceId: string): UsableTemplate[] 
     }
     return [entry as UsableTemplate];
   });
-}
-
-function createFailure(cause: unknown): string {
-  const { status } = requestFailure(cause);
-  if (status === 403) {
-    return namedDenial(cause) ?? CREATE_DENIED;
-  }
-  if (status === 501) {
-    return "The selected credential owner does not support this operation.";
-  }
-  if (status === 503) {
-    return "A required dependency is unavailable and the request outcome is unknown. Close this dialog and select Refresh to check the Source inventory before submitting again.";
-  }
-  if (status === 429) {
-    return "The request was rate limited. Try again later.";
-  }
-  if (status === 400 || status === 404) {
-    return "The Source was refused. Check the name, value, and selected preset or Template.";
-  }
-  if (status === 409) {
-    return "The request outcome is unknown. The credential owner may already hold the value. Close this dialog and select Refresh to check the Source inventory. If the Source is absent, ask an operator to check the credential owner before trying again.";
-  }
-  return "The request outcome is unknown. Close this dialog and select Refresh to check the Source inventory before submitting again.";
 }
 
 export function renderCredentialSources(context: Context) {
@@ -417,43 +389,11 @@ export function renderCredentialSources(context: Context) {
     if (create.getAttribute("aria-disabled") === "true" || dialog) {
       return;
     }
-    const current = element("dialog", {
-      className: "dialog dialog--framed secret-dialog",
-      "aria-labelledby": "source-dialog-title",
-    });
-    dialog = current;
-    const heading = element(
-      "h2",
-      { id: "source-dialog-title", tabindex: "-1" },
-      "Create Credential Source",
-    );
-    const body = element("div", { className: "dialog-body" });
-    const cancel = button("Cancel", closeDialog);
-    const actions = element("div", { className: "dialog-actions" }, cancel);
-    current.append(
-      element(
-        "header",
-        { className: "dialog-header" },
-        element("p", {}, `${context.namespace?.name ?? context.namespaceId} / Credentials`),
-        heading,
-      ),
-      body,
-      actions,
-    );
-    current.addEventListener("cancel", (event) => {
-      event.preventDefault();
-      closeDialog();
-    });
-    dismissOnBackdrop(current);
-    current.addEventListener(
-      "close",
+    const modal = createSourceDialog(
+      context.view,
+      `${context.namespace?.name ?? context.namespaceId} / Credentials`,
+      closeDialog,
       () => {
-        for (const input of current.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
-          "input, textarea",
-        )) {
-          input.value = "";
-        }
-        current.remove();
         if (dialog === current) {
           dialog = null;
         }
@@ -461,11 +401,9 @@ export function renderCredentialSources(context: Context) {
           create.focus();
         }
       },
-      { once: true },
     );
-    context.view.append(current);
-    current.showModal();
-    heading.focus();
+    const { current, body } = modal;
+    dialog = current;
     body.append(
       element("p", { role: "status" }, "Checking Source creation access and available templates…"),
     );
@@ -474,7 +412,7 @@ export function renderCredentialSources(context: Context) {
       if (dialog !== current || !current.open || !context.isCurrent()) {
         return;
       }
-      renderForm(current, heading, body, actions, cancel, templates);
+      renderForm(modal, templates);
     } catch (cause) {
       if (dialog !== current || !current.open || !context.isCurrent()) {
         return;
@@ -485,7 +423,7 @@ export function renderCredentialSources(context: Context) {
         return;
       }
       if (failure.status !== 403) {
-        renderForm(current, heading, body, actions, cancel, [], true);
+        renderForm(modal, [], true);
         return;
       }
       body.replaceChildren(
@@ -537,105 +475,70 @@ export function renderCredentialSources(context: Context) {
   }
 
   function renderForm(
-    current: HTMLDialogElement,
-    heading: HTMLHeadingElement,
-    body: HTMLElement,
-    actions: HTMLElement,
-    cancel: HTMLButtonElement,
+    modal: SourceDialog,
     templates: UsableTemplate[],
     templateDiscoveryFailed = false,
   ) {
-    const choice = element(
-      "select",
-      { id: "credential-source-choice", required: true },
-      element("option", { value: "" }, "Choose a preset or Template"),
-      element(
-        "optgroup",
-        { label: "Built-in presets" },
-        element("option", { value: "model:openai" }, "OpenAI API key"),
-        element("option", { value: "model:codex-pat" }, "Codex PAT"),
-        element("option", { value: "builtin:codex-oauth" }, "Codex OAuth"),
-        element("option", { value: "plain" }, "Static credential"),
-      ),
-      ...(templates.length
-        ? [
-            element(
-              "optgroup",
-              { label: "Connection Templates" },
-              ...templates.map((template) =>
-                element("option", { value: `template:${template.id}` }, template.displayName),
-              ),
-            ),
-          ]
-        : []),
-    );
-    const name = element("input", {
-      id: "credential-source-name",
-      required: true,
-      autocomplete: "off",
-      "data-trim": "",
-    });
-    name.addEventListener("input", () => name.setCustomValidity(namespaceNameProblem(name.value)));
-    const { value, reveal, multiline, reset } = credentialValueControl("credential-source-value");
-    const valueField = field({
-      label: "Credential value",
-      control: value,
-      className: "secret-value-field",
-      help: multiline ? "Spaces kept; line breaks normalized." : "Enter a single-line value.",
-    });
-    value.before(reveal);
-    const staticFields = element(
-      "div",
-      { className: "stack" },
-      field({ label: "Source name", control: name }),
-      valueField,
-      element("p", { className: "hint" }, "The value is write-only and cannot be read back."),
-    );
-    const details = element("div", { className: "stack" });
-    const result = element("div", { role: "status" });
-    const form = element(
-      "form",
-      { id: "credential-source-form", novalidate: "" },
-      field({ label: "Preset or Connection Template", control: choice }),
-      details,
-    );
-    const submit = element(
-      "button",
-      { type: "submit", form: form.id, className: "button button--primary" },
-      "Create Source",
-    );
-    submit.hidden = true;
-    actions.append(submit);
-    body.replaceChildren(
-      ...(templateDiscoveryFailed
-        ? [
-            statusBlock(
-              "warning",
-              "Templates unavailable",
-              "Unable to discover Templates. You can still try a built-in preset; the API checks authorization and support.",
-              [],
-              { role: null },
-            ),
-          ]
-        : []),
+    const { current, cancel } = modal;
+    const {
+      choice,
       form,
+      submit,
+      details,
       result,
-    );
-    if (document.activeElement === heading) {
-      choice.focus();
-    }
+      reset,
+      showStatic,
+      createStaticSource,
+      updateSubmit: updateStaticSubmit,
+    } = createSourceForm(context, modal, {
+      templates,
+      templateDiscoveryFailed,
+      onBusy(busy) {
+        pending = busy;
+      },
+      onCreated: (source) =>
+        refreshCreated(
+          source.id,
+          `${source.name} is ready. Agent access and deployment are separate steps.`,
+        ),
+      onBlocked(sourceName, cause) {
+        const failure = requestFailure(cause);
+        const denied = failure.status === 403;
+        if (failure.status === 409) {
+          const capture = () => sourceName;
+          context.drafts.track(CONFLICT_RECOVERY, capture);
+          context.drafts.unsavedWhen(CONFLICT_RECOVERY, () => false);
+          context.drafts.record(CONFLICT_RECOVERY, capture);
+        }
+
+        const notice = element(
+          "p",
+          {
+            className: "muted",
+            role: "status",
+            id: denied ? "source-create-denied" : "source-create-unknown",
+          },
+          denied
+            ? createFailure(cause)
+            : "Refresh Credential Sources to check the inventory before creating another Source.",
+        );
+        toolbar.after(notice);
+        setUnavailable(create, true, notice);
+      },
+    });
     let client: HTMLSelectElement | null = null;
     let selectedScopes: string[] | null | undefined;
     let selectionNumber = 0;
-    let submissionBlocked = false;
     const selectedTemplate = () =>
       templates.find((template) => `template:${template.id}` === choice.value);
     const updateSubmit = () => {
       const template = selectedTemplate();
-      submit.disabled =
+      updateStaticSubmit(
         pending ||
-        submissionBlocked ||
-        (template && isOAuthTemplate(template) ? !client?.value || selectedScopes === null : false);
+          (template && isOAuthTemplate(template)
+            ? !client?.value || selectedScopes === null
+            : false),
+      );
     };
     function renderCodexLogin() {
       const hint =
@@ -767,17 +670,7 @@ export function renderCredentialSources(context: Context) {
         return;
       }
       if (!template || template.current.mode === "static") {
-        details.append(staticFields);
-        if (template) {
-          details.append(
-            element(
-              "p",
-              { className: "hint" },
-              "This Source uses the selected Connection Template.",
-            ),
-          );
-        }
-        updateSubmit();
+        showStatic(template?.id);
         return;
       }
       if (!isOAuthTemplate(template)) {
@@ -808,6 +701,7 @@ export function renderCredentialSources(context: Context) {
               signal: active.signal,
               body: {
                 connectionTemplateId: template.id,
+                expectedTemplateVersion: template.current.version,
                 oauthClientId: client!.value,
                 ...(selectedScopes === undefined ? {} : { selectedScopes }),
               },
@@ -873,121 +767,16 @@ export function renderCredentialSources(context: Context) {
       }
     }
 
-    async function createStaticSource(template: UsableTemplate | undefined) {
-      const preset =
-        choice.value === "model:openai"
-          ? "openai"
-          : choice.value === "model:codex-pat"
-            ? "codex-pat"
-            : undefined;
-      const templateId = template?.current.mode === "static" ? template.id : undefined;
-      if ((!preset && !templateId && choice.value !== "plain") || !validateFields([name, value])) {
-        return;
-      }
-      const sourceName = name.value.trim();
-      pending = true;
-      cancel.disabled = true;
-      submit.disabled = true;
-      name.disabled = true;
-      choice.disabled = true;
-      value.disabled = true;
-      reveal.disabled = true;
-      result.replaceChildren(element("p", {}, "Creating Source…"));
-      let created = false;
-      try {
-        const request = context.request(path, {
-          method: "POST",
-          expectedStatus: 201,
-          body: {
-            name: sourceName,
-            type: "static",
-            ...(preset
-              ? { config: { provider_preset: preset } }
-              : templateId
-                ? { connectionTemplateId: templateId }
-                : {}),
-            secret: value.value,
-          },
-        });
-        value.value = "";
-        const response = await request;
-        const source = readCredentialSourceMetadata(response, context.namespaceId);
-        const returnedPreset = responseFields(responseFields(response).config).provider_preset;
-        if (
-          !source ||
-          source.name !== sourceName ||
-          source.type !== "static" ||
-          source.state !== "ready" ||
-          source.modelPreset !== preset ||
-          returnedPreset !== preset ||
-          source.connectionTemplateId !== templateId
-        ) {
-          throw new Error("Unconfirmed Credential Source creation");
-        }
-        created = true;
-        await refreshCreated(
-          source.id,
-          `${source.name} is ready. Agent access and deployment are separate steps.`,
-        );
-      } catch (cause) {
-        value.value = "";
-        const failure = requestFailure(cause);
-        if (failure.status === 401) {
-          context.onExpired();
-        } else if (current.open && context.isCurrent()) {
-          result.replaceChildren(
-            statusBlock("danger", "Source not confirmed", createFailure(cause)),
-          );
-          const outcomeUnknown = ![400, 403, 404, 429, 501].includes(failure.status ?? 0);
-          const denied = failure.status === 403;
-          submissionBlocked = outcomeUnknown || denied;
-          if (failure.status === 409) {
-            const capture = () => sourceName;
-            context.drafts.track(CONFLICT_RECOVERY, capture);
-            context.drafts.unsavedWhen(CONFLICT_RECOVERY, () => false);
-            context.drafts.record(CONFLICT_RECOVERY, capture);
-          }
-          if (outcomeUnknown || denied) {
-            const notice = element(
-              "p",
-              {
-                className: "muted",
-                role: "status",
-                id: denied ? "source-create-denied" : "source-create-unknown",
-              },
-              denied
-                ? createFailure(cause)
-                : "Refresh Credential Sources to check the inventory before creating another Source.",
-            );
-            toolbar.after(notice);
-            setUnavailable(create, true, notice);
-          }
-        }
-      } finally {
-        pending = false;
-        cancel.disabled = false;
-        name.disabled = false;
-        choice.disabled = false;
-        value.disabled = false;
-        reveal.disabled = false;
-        if (created) {
-          closeDialog();
-        } else {
-          updateSubmit();
-        }
-      }
-    }
-
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
-      if (pending || submissionBlocked || dialog !== current || !validateFields([choice])) {
+      if (pending || submit.disabled || dialog !== current || !validateFields([choice])) {
         return;
       }
       const template = selectedTemplate();
       if (template && isOAuthTemplate(template)) {
         await startOAuthConsent(template);
       } else {
-        await createStaticSource(template);
+        await createStaticSource(template?.id);
       }
     });
   }

@@ -2,15 +2,15 @@ min_version = "2026.4.0"
 
 [settings]
 auto_install = false
-# package.json remains the owner of the exact pnpm version.
-idiomatic_version_file_enable_tools = ["pnpm"]
+# Read pnpm from package.json and Bun from .bun-version.
+idiomatic_version_file_enable_tools = ["pnpm", "bun"]
 
 [tools]
 # Keep CI-covered pins aligned with the workflow Node version and setup-tools.sh.
 node = "24.22.1"
 python = "3.14.10"
 go = "1.27.3"
-gh = "2.103.2"
+gh = "2.106.1"
 actionlint = "1.7.7"
 helm = "3.19.2"
 k3d = "5.8.3"

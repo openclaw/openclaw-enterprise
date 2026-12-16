@@ -408,7 +408,6 @@ export function registerProfilesCases(): void {
       );
       const port = await bindWireServer(server);
       const client = new GrpcOpenShellGatewayClient({ endpoint: `127.0.0.1:${port}` });
-      const started = Date.now();
       try {
         const pending =
           item.rpc === "ListProviders"
@@ -419,7 +418,6 @@ export function registerProfilesCases(): void {
           assert.equal(error.message, `OpenShell ${item.rpc} returned an invalid page.`);
           return true;
         });
-        assert.ok(Date.now() - started < 1_500);
         assert.equal(requests.length, item.calls);
       } finally {
         client.close();

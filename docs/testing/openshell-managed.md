@@ -1,9 +1,9 @@
 # Managed OpenShell tests
 
 The local tests exercise the real Sandbox Driver with fixture transports and
-run the image bootstrap on a filesystem. They cover `service` selection, the
-`legacy` default, storage ownership, workload rendering, protobuf messages and
-the required Envoy route.
+run the image bootstrap on a filesystem. They cover managed selection, refusal
+of the removed settings, storage ownership, workload rendering, protobuf messages
+and the required Envoy route.
 
 ```sh
 node --test \

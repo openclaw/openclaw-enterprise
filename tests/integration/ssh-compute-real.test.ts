@@ -321,6 +321,7 @@ test(
       id: `revision-${randomUUID()}`,
       namespaceId: namespace.id,
       agentId: agent.id,
+      development: true,
       revision: 1,
       backendId: null,
       harnessAuth: { method: "runtime" },
@@ -328,7 +329,6 @@ test(
       configurationKind: "agent",
       configurationGeneration: 1,
       configuration: admitLoggingConfiguration(configuration, "info"),
-      executionAdmission: { version: 2, mode: "unprotected" },
       gatewayManagedMode: false,
       harness: {
         id: "openclaw",
@@ -478,6 +478,7 @@ test(
       id: `revision-${randomUUID()}`,
       namespaceId: namespace.id,
       agentId,
+      development: true,
       revision: 1,
       backendId: null,
       harnessAuth: { method: "runtime" },
@@ -485,7 +486,6 @@ test(
       configurationKind: "agent",
       configurationGeneration: 1,
       configuration,
-      executionAdmission: { version: 2, mode: "unprotected" },
       gatewayManagedMode: false,
       harness: {
         id: "openclaw",

@@ -30,6 +30,7 @@ import { gatewayRouting } from "../helpers/kubernetes-routed-options.ts";
 import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 import { deviceTestSandbox } from "./device-authorization-api-fixture.ts";
 import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
 
@@ -248,8 +249,7 @@ test(
       return result.rows[0];
     }
     const creates = t.mock.method(secretDriver, "create");
-    const privateCreates = () =>
-      creates.mock.calls.filter((call) => "installationId" in call.arguments[0]).length;
+    const privateCreates = () => creates.mock.callCount();
     const { id, userCode, verificationUrl } = await start();
     const pending = await row(id);
     assert.equal(pending.device_source_id, null, "pending login has no Source result");
@@ -263,7 +263,6 @@ test(
       "starting device login creates no Source",
     );
     assert.equal(privateCreates(), 0, "pending login creates no private custody");
-    assert.equal(secretDriver.calls.length, 0, "pending login creates no tenant Secret");
     assert.equal(
       pending.duplicated_source,
       false,
@@ -355,13 +354,7 @@ test(
     assert.equal(pending.contents.includes(userCode), false);
     assert.equal(pending.contents.includes(verificationUrl), false);
     assert.equal(pending.contents.includes("device-private-handle-"), false);
-    // A login is actor-owned transient state, not a Secret or an IAM grant target.
-    const authority = await first.pool.query(
-      `SELECT EXISTS (SELECT 1 FROM occ.secrets WHERE namespace_id = $1 AND id = $2) AS has_secret,
-              EXISTS (SELECT 1 FROM occ.iam_access_bindings WHERE resource_kind = 'secret' AND resource_id = $2) AS has_binding`,
-      [namespaceId, id],
-    );
-    assert.deepEqual(authority.rows, [{ has_secret: false, has_binding: false }]);
+    // Pending login IDs cannot receive Source grants.
     const pendingGrants = await first.pool.query(
       "SELECT 1 FROM occ.iam_access_bindings WHERE resource_kind='credential_source' AND namespace_id=$1",
       [namespaceId],
@@ -369,15 +362,15 @@ test(
     assert.equal(pendingGrants.rowCount, 0, "pending login creates no Source grant");
     const policy = `/namespaces/${namespaceId}/iam`;
     const role = await first.inject("POST", `${policy}/roles`, {
-      name: "Secret operator",
-      permissions: [{ action: "operate", resourceKind: "secret" }],
+      name: "Source operator",
+      permissions: [{ action: "operate", resourceKind: "credential_source" }],
     });
     assert.equal(role.statusCode, 201, role.body);
     const deniedBinding = await first.inject("POST", `${policy}/access-bindings`, {
       subjectKind: "identity",
       subjectId: first.principal.id,
       roleId: role.json().data.id,
-      resourceKind: "secret",
+      resourceKind: "credential_source",
       resourceId: id,
     });
     assert.equal(deniedBinding.statusCode, 400, deniedBinding.body);
@@ -413,14 +406,13 @@ test(
     assert.equal(ready.private_state, null);
     assert.equal(ready.device_source_id, completed.json().data.source.id);
     const createdSources = await first.pool.query(
-      "SELECT id,type,owner_capability,token_service_instance_id,oauth_provenance FROM occ.credential_sources WHERE namespace_id=$1",
+      "SELECT id,type,token_service_instance_id,oauth_provenance FROM occ.credential_sources WHERE namespace_id=$1",
       [namespaceId],
     );
     assert.deepEqual(createdSources.rows, [
       {
         id: ready.device_source_id,
         type: "oauth2-refresh-token",
-        owner_capability: "token_service",
         token_service_instance_id: instanceId,
         oauth_provenance: "builtin_codex",
       },
@@ -445,10 +437,13 @@ test(
       { resource_kind: "credential_source", resource_id: ready.device_source_id },
     ]);
     async function sourceAudit(sourceId: string) {
-      const evidence = await first.pool.query(
-        "SELECT actor_id,resource_kind,resource_id,details->>'phase' AS phase,details->>'sourceId' AS source_id FROM occ.audit_events WHERE action='openclaw.agents.device_authorization.poll' AND resource_kind='credential_source' AND resource_id=$1",
-        [sourceId],
-      );
+      const evidence = await waitFor("device authorization source audit", async () => {
+        const result = await first.pool.query(
+          "SELECT actor_id,resource_kind,resource_id,details->>'phase' AS phase,details->>'sourceId' AS source_id FROM occ.audit_events WHERE action='openclaw.agents.device_authorization.poll' AND resource_kind='credential_source' AND resource_id=$1",
+          [sourceId],
+        );
+        return result.rows.length > 0 ? result : undefined;
+      });
       assert.deepEqual(evidence.rows, [
         {
           actor_id: first.principal.id,
@@ -606,6 +601,16 @@ test(
     app.controller.registerDriver(runtime.computeDriver);
     app.controller.selectDriver("compute", runtime.computeDriver.id);
     installSelectedSandboxDrivers(app.controller, runtime);
+    // Bootstrap saved an empty ceiling. Only an authorized owner update can
+    // delegate these routes; a later controller's startup seed preserves saved state.
+    const ceiling = await app.controller.getInstallationSandboxNetworkPolicyCeiling(
+      app.principal.id,
+    );
+    await app.controller.updateInstallationSandboxNetworkPolicyCeiling(
+      app.principal.id,
+      ceiling.version,
+      [grant],
+    );
 
     const base = `/namespaces/${namespaceId}`;
     const loginPath = `${base}/agents/device-authorizations`;
@@ -670,7 +675,7 @@ test(
     assert.ok(revision?.credentialDeployment);
     assert.deepEqual(revision.sandboxPolicy?.additions ?? [], []);
     assert.deepEqual(
-      revision.credentialDeployment.injectionPolicies[0]?.allowedRequests,
+      revision.credentialDeployment.bindings[0]?.injectionPolicy.allowedRequests,
       revision.credentialDeployment.networkAccessPolicy.allowed.map((request) => ({
         ...request,
         presentation: { header: "authorization" },
@@ -685,7 +690,7 @@ test(
       [{ bindingRef: "model", sourceId, consumer: { kind: "model", providerId: "codex" } }],
     );
     assert.deepEqual(
-      revision.credentialDeployment.injectionPolicies[0]?.allowedRequests.map(
+      revision.credentialDeployment.bindings[0]?.injectionPolicy.allowedRequests.map(
         ({ binary, host, ports, requestPolicy }) => [binary, host, ports, requestPolicy],
       ),
       [
@@ -720,9 +725,7 @@ test(
       const retained = await app.state.read((view) =>
         view.credentialSources.findCredentialSource(namespaceId, sourceId),
       );
-      assert.ok(
-        retained?.ownerCapability === "token_service" && retained.type === "oauth2-refresh-token",
-      );
+      assert.ok(retained?.type === "oauth2-refresh-token");
       assert.equal(retained.state, "ready");
       assert.equal(retained.consent.revocationRequestedBy, undefined);
       assert.deepEqual(

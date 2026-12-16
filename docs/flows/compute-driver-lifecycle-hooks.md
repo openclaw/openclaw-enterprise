@@ -1,7 +1,7 @@
 ---
 created: 2026-08-20
-updated: 2026-12-05
-last_updated_session: authoring-run/0239529e-971c-4904-a8b8-c80b4c115067
+updated: 2026-12-07
+last_updated_session: authoring-run/8a94a2dd-de4d-4ba5-b630-14695ab40261
 ---
 
 # Compute Driver Lifecycle Hooks Flow
@@ -98,9 +98,9 @@ checks the UID, owner, Gateway membership, lifecycle, and six Pod Security label
 Compute leaves Namespace metadata to the operator, reconciles tenant resources,
 and verifies the binding again before reporting readiness.
 `apps/controller/src/drivers/compute/kubernetes/index.ts:resolveKubernetesControlNamespace`
-uses the same check for Configuration and Secret storage. A mismatch stops the
-operation before the Drivers access namespaced resources. Both deletion paths
-refuse the bound Namespace. See the
+checks the same binding before the Configuration Driver accesses a tenant
+ConfigMap. The Secret Driver stores Source and Client values in a separate
+Installation namespace. Both deletion paths refuse the bound tenant. See the
 [operator sequence](../reference/drivers/kubernetes-compute/configuration.md#guarded-stock-box-tenant).
 
 ### 4. Validate launch contributions before starting a workload
@@ -121,7 +121,7 @@ gateway Deployment and Service, then checks gateway readiness.
 `runtime.gatewayNodeSelector` and run in the logical Namespace's managed control-plane runtime
 namespace. With `runtime` set, `validateHarnessAuth` refuses a dedicated Harness without that
 selector, gateway routing or node enrollment: at deployment admission, before the replacement stops
-its predecessors, and at Agent save, where it runs with `null` Secret bindings. The Pod-level selector also schedules the Gateway's private-state initializer
+its predecessors, and at Agent save, which passes `null` for `secretBindings`. The Pod-level selector also schedules the Gateway's private-state initializer
 there. At deployment admission it also refuses a Configuration draft that selects no model,
 naming `agents.defaults.model`; Agent save skips that check until a model is selected.
 Compute owns both targets through the same version lifecycle; teardown selects each resource's
@@ -191,6 +191,7 @@ after the remaining resources. The worker settles deletion only from the resulti
 
 ## Changelog
 
+- 2026-12-07 18:29: Distinguish tenant Configuration checks from Installation credential storage. (authoring-run/8a94a2dd-de4d-4ba5-b630-14695ab40261 - e369f91b42961fd937bd3877534e20d5dbe400d3)
 - 2026-12-05 00:58: Trace guarded Namespace verification through Compute and tenant storage. (authoring-run/0239529e-971c-4904-a8b8-c80b4c115067 - 01ed803af1f27b45d0d4a11e750e60b24bc52ae9)
 
 - 2026-11-22 21:57: Correct Namespace readiness and workload hook cleanup branches. (authoring-run/e2bf3c80-1ad0-4e71-b380-f12048c9fc37 - 51156ad89111a818a4515e3f902d7e6fbc09f065)

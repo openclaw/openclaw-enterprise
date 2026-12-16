@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import sys
@@ -201,6 +202,53 @@ def resource_key(value, namespace=""):
     return value["apiVersion"], value["kind"], metadata.get("namespace", namespace), metadata["name"]
 
 
+def flat_oidc_literals(resources, namespace, *, live=False):
+    target = ("apps/v1", "Deployment", namespace, "openclaw-enterprise-api")
+    # Helm can omit the release namespace. The live inventory spans all namespaces.
+    deployment, = (item for item in resources if isinstance(item, dict)
+                   and item.get("kind") == "Deployment"
+                   and resource_key(item, "" if live else namespace) == target)
+    containers = deployment["spec"]["template"]["spec"]["containers"]
+    api, = (item for item in containers if item["name"] == "api")
+    result = {}
+    for entry in api.get("env", []):
+        name = entry["name"]
+        if name not in ("OCC_AUTH_OIDC_ISSUER", "OCC_AUTH_OIDC_AUTHORIZATION_URL",
+                        "OCC_AUTH_OIDC_TOKEN_URL", "OCC_AUTH_OIDC_JWKS_URL",
+                        "OCC_AUTH_OIDC_DISPLAY_NAME", "OCC_AUTH_OIDC_ENROLLMENT",
+                        "OCC_AUTH_OIDC_SCOPES"):
+            continue
+        value = entry["value"]
+        require(name not in result and isinstance(value, str) and "valueFrom" not in entry,
+                "expected a unique literal OIDC setting")
+        # Kubelet consumes each $$ once. Ignore pairs when detecting references
+        # and lone dollars before UTF-8 characters that older kubelets can change.
+        unescaped = value.replace("$$", "")
+        start = unescaped.find("$(")
+        reference = start >= 0 and ")" in unescaped[start:]
+        require(not reference and not re.search(r"\$[^\x00-\x7f]", unescaped),
+                "cannot determine the literal OIDC setting")
+        result[name] = value.replace("$$", "$")
+    return result
+
+
+def check_oidc(directory, namespace):
+    try:
+        lines = read(directory / "preflight-rendered.jsonl").splitlines()
+        rendered = (json.loads(line) for line in lines if line.strip() not in (b"", b"---"))
+        candidate = flat_oidc_literals(rendered, namespace)
+        if not any("$" in value for value in candidate.values()):
+            return
+        manifest = load(directory / "before-helm-status.json")["manifest"]
+        installed = flat_oidc_literals(documents(manifest.encode()), namespace)
+        workloads = load(directory / "before-workloads.json")["items"]
+        live = flat_oidc_literals(workloads, namespace, live=True)
+    except (AttributeError, KeyError, OSError, RecursionError, TypeError, ValueError, subprocess.SubprocessError):
+        # Parser diagnostics can include protected values. Never resolve references.
+        raise ValueError("cannot verify literal OIDC settings in the API Deployments") from None
+    require(installed == live == candidate, "single-provider OIDC settings differ after dollar expansion")
+
+
 def resource_map(values):
     result = {resource_key(value): value for value in values}
     require(len(result) == len(values), "duplicate Helm resources")
@@ -284,6 +332,12 @@ def workload_changes(submission, candidate, namespace):
     return changes
 
 
+def env_var(entry):
+    # Kubernetes omits EnvVar.value when empty. Keep the entry: even an empty
+    # variable overrides envFrom. None here means the whole entry is absent.
+    return {"value": "", **entry} if entry is not None else None
+
+
 def verify_workload_changes(changes, kubeconfig, context, namespace, retired_only=False):
     for resource, field, container_name, selections in changes:
         selected = None if selections is None else {
@@ -300,7 +354,7 @@ def verify_workload_changes(changes, kubeconfig, context, namespace, retired_onl
         entries = matches[0].get("env", [])
         actual = {item["name"]: item for item in entries}
         require(len(actual) == len(entries), "duplicate live environment selections")
-        require(all(actual.get(name) == value for name, value in selected.items()),
+        require(all(env_var(actual.get(name)) == env_var(value) for name, value in selected.items()),
                 "live environment differs from a changed candidate selection; reconcile before recovery")
 
 
@@ -336,9 +390,15 @@ def pod_matches(actual, expected):
             if not same_security_context(live, candidate):
                 return False
             candidate.pop("securityContext", None)
+            if "env" in live or "env" in candidate:
+                observed, desired = live.get("env"), candidate.pop("env", None)
+                if not isinstance(observed, list) or not isinstance(desired, list):
+                    return False
+                if [env_var(item) for item in observed] != [env_var(item) for item in desired]:
+                    return False
             # These fields are not harmless API defaults: additions change
             # executed code, its inputs, filesystem or execution location.
-            for key in ("command", "args", "env", "envFrom", "volumeMounts", "volumeDevices",
+            for key in ("command", "args", "envFrom", "volumeMounts", "volumeDevices",
                         "workingDir", "lifecycle", "livenessProbe", "readinessProbe", "startupProbe"):
                 if live.get(key) != candidate.get(key):
                     return False
@@ -679,6 +739,8 @@ def main():
     directory = Path(location)
     if action == "new":
         new_attempt(directory, args[0], Path(args[1]), args[2:])
+    elif action == "check-oidc":
+        check_oidc(directory, *args)
     elif action == "select":
         print(attempt(directory)[1]["nonce"])
     elif action == "predecessor":

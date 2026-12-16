@@ -4,6 +4,8 @@ import { button, element, focusSaveOutcome, requestIdLine, setUnavailable } from
 import {
   connectionTemplatesPage,
   credentialClientsPage,
+  modelProvidersPage,
+  namespacePage,
   type createNavigation,
   type pages,
 } from "./navigation.mjs";
@@ -602,7 +604,7 @@ export function createShell({
       return;
     }
     const scope = app.querySelector(".content .scope");
-    if (scope && ["agents", "secrets"].includes(route().feature)) {
+    if (scope && namespacePage(route().feature, false)) {
       scope.textContent = `Namespace · ${readable.find((item) => item.id === namespaceId)?.name ?? "No available selection"}`;
     }
   }
@@ -677,16 +679,24 @@ export function createShell({
     const icons = {
       agents:
         "M12 3v3M4 9a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3z M9 11v2m6-2v2M2 12v3m20-3v3",
-      secrets: "M15 14a6 6 0 1 0-5-5l-7 7v5h5v-3h3v-3l1.5-1.5Q14 14 15 14z M17 7h.01",
+      plugins: "M8 3h8v4a3 3 0 1 1 0 6v4h-4a3 3 0 1 1-6 0H3v-5a3 3 0 1 0 0-6V3z",
+      [modelProvidersPage]: "M4 4h16v6H4zM4 14h16v6H4zM7 7h.01M7 17h.01",
+      credentials: "M15 14a6 6 0 1 0-5-5l-7 7v5h5v-3h3v-3l1.5-1.5Q14 14 15 14z M17 7h.01",
       namespaces: "m3 7 9-5 9 5-9 5z M3 12l9 5 9-5M3 17l9 5 9-5",
     };
-    for (const name of ["agents", "secrets", "namespaces"] as const) {
+    for (const name of [
+      "agents",
+      "plugins",
+      modelProvidersPage,
+      "credentials",
+      "namespaces",
+    ] as const) {
       const link = element(
         "a",
         {
           href: pageUrl(name),
           "data-nav": name,
-          ...(feature === name || (credentialSection && name === "secrets")
+          ...(feature === name || (credentialSection && name === "credentials")
             ? { "aria-current": "page" }
             : {}),
         },
@@ -754,17 +764,21 @@ export function createShell({
     );
     const main = element("main", { className: "content", id: "main" });
     const selected = namespaces.find((item) => item.id === namespaceId);
+    const providerAdmin = feature === modelProvidersPage && state.installationAdmin;
+    const namespaceScoped = namespacePage(feature, state.installationAdmin) !== null;
     const scope =
-      credentialSection || ["agents", "secrets"].includes(feature)
+      credentialSection || namespaceScoped
         ? `Namespace · ${selected?.name ?? (session && !namespaceAdmissionPending ? "No available selection" : "Checking access")}`
-        : feature === "settings"
-          ? "Your account"
-          : feature === "backends"
-            ? "Installation-wide · Experimental"
-            : "Installation-wide";
-    // Settings is about the account, and Namespaces lists them: neither has a Namespace scope.
+        : feature === "plugins" && selected
+          ? "Installation and selected Namespace"
+          : feature === "settings"
+            ? "Your account"
+            : feature === "backends"
+              ? "Installation-wide · Experimental"
+              : "Installation-wide";
+
     const scopeSelector =
-      feature === "namespaces" || feature === "settings"
+      feature === "namespaces" || feature === "settings" || providerAdmin
         ? null
         : namespaceSelector("Namespace", { compact: true });
     // Refresh rebuilds the page: one whose write must finish here stays and says why.
@@ -817,16 +831,17 @@ export function createShell({
         );
     const view = element("div", { "aria-live": "polite", "aria-busy": "true" });
     main.append(header);
-    if (feature === "secrets" || credentialSection) {
+    if (feature === "credentials" || credentialSection) {
       const sections = element("nav", {
         className: "credential-tabs",
         "aria-label": "Credential sections",
       });
-      for (const [name, label] of [
-        ["secrets", "Credentials"],
+      const tabs = [
+        ["credentials", "Credentials"],
         [connectionTemplatesPage, "Connection templates"],
         [credentialClientsPage, "Credential clients"],
-      ] as const) {
+      ] as const;
+      for (const [name, label] of tabs) {
         if (
           (name === connectionTemplatesPage || name === credentialClientsPage) &&
           !state.installationAdmin
@@ -847,20 +862,14 @@ export function createShell({
       }
       main.append(sections);
     }
-    if (
-      recovery &&
-      session &&
-      !["agents", "secrets"].includes(feature) &&
-      namespaceId !== null &&
-      !selected
-    ) {
+    if (recovery && session && !namespaceScoped && namespaceId !== null && !selected) {
       if (feature === "namespaces" && namespaces.length) {
         main.append(
           element(
             "section",
             { className: "state-panel namespace-recovery", role: "status" },
             element("h2", {}, "Namespace unavailable"),
-            // The reason Agents and Secrets give for the same unreadable ID (finding 2956).
+            // The reason Agents and Credentials give for the same unreadable ID (finding 2956).
             element("p", {}, `${NAMESPACE_UNAVAILABLE}. Choose another Namespace.`),
             namespaceSelector("Choose a valid Namespace"),
           ),

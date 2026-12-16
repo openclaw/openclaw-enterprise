@@ -1,3 +1,4 @@
+import type { BindingTarget } from "./ports/platform-read-view.ts";
 import type { GitHubAssignment, RepositoryPicker } from "./live-repository-policy.ts";
 import type { GitHubRepositoryUpdate } from "./github-administration.ts";
 import type { CredentialSourceManagementMetadata } from "./credential-source-metadata.ts";
@@ -5,8 +6,8 @@ import { ScopeViolationError } from "./errors.ts";
 import type { GitHubAppIntegration } from "./ports/github-app.ts";
 import type {
   GitHubAppInstallation,
-  RepositoryNetworkGrant,
   TokenServiceDriver,
+  PluginReleaseDetailsQuery,
 } from "@openclaw-enterprise/contracts";
 import {
   createControllerComposition,
@@ -24,7 +25,7 @@ import type {
   PushAgentCredentialsInput,
 } from "./agent-credential-retry.ts";
 import { type CreateNamespaceInput } from "./namespace-operations.ts";
-import type { PluginReleasePublication } from "./plugin-releases.ts";
+import type { PluginReleaseInput, PluginReleasePublication } from "./plugin-releases.ts";
 import {
   type CreateConnectionTemplateInput,
   type DiscoverMcp,
@@ -37,6 +38,7 @@ import type {
 import type { ClientCleanupWarning } from "./credential-client-cleanup.ts";
 import {
   type CompleteNamespaceConnectionInput,
+  type PluginTemplateFilter,
   type StartNamespaceConnectionInput,
 } from "./oauth-consent.ts";
 import {
@@ -76,11 +78,7 @@ import {
   type RuntimeLogReadAdmission,
   type RuntimeLogReadRequest,
 } from "./agent-runtime-observations.ts";
-import {
-  type ManagedMcpConnection,
-  type ManagedMcpToolReader,
-  type PluginDiscoveryCredential,
-} from "./plugin-discovery.ts";
+import type { McpToolReader, PluginCatalogInput, PluginDetailsInput } from "./plugin-discovery.ts";
 import { type DeviceAuthorizationAudit } from "./device-authorization-flow.ts";
 import type {
   Agent,
@@ -102,6 +100,7 @@ import type {
   OAuthConnectionClient,
   OAuthClient,
   ConnectionTemplate,
+  ModelProviderSettings,
   CredentialSourceReference,
   CredentialSourceMetadata,
   CredentialWithdrawalStatus,
@@ -109,9 +108,11 @@ import type {
   Driver,
   DriverCapability,
   Installation,
+  InstallationAuditCapturePolicy,
   InstallationCapabilities,
   InstallationDeploymentInventory,
   Namespace,
+  NamespaceAuditCapturePolicy,
   NamespaceDeleteResult,
   NamespaceEnsureResult,
   OpenClawConfigurationDocument,
@@ -124,11 +125,11 @@ import type {
   ChannelProviderDriver,
   ResourceRef,
   Role,
-  SecretDetail,
-  SecretMetadata,
   ServiceAccount,
   ServicePrincipal,
+  UpdateAuditMetadataRetention,
 } from "@openclaw-enterprise/contracts";
+import type { AuditContentSecret, SealedAuditContent } from "@openclaw-enterprise/audit";
 
 import type { ClaimedWork } from "./controller-work.ts";
 import { type AgentRevisionListPage, type ActiveAgentRevisionSelection } from "./agent-queries.ts";
@@ -154,7 +155,19 @@ import {
   type UpdateManagedCredentialSourceInput,
 } from "./managed-credential-sources.ts";
 
-import type { AgentAuditSelection } from "./ports/agent-audit.ts";
+import type {
+  AgentAuditMessageDisclosure,
+  AuditDeliveryHealthView,
+  AuditRetentionPolicyView,
+  NamespaceAuditPolicyView,
+  RetentionChangeReceipt,
+} from "./agent-audit-reader.ts";
+import type { CaptureItem } from "./audit-capture-observer.ts";
+import type {
+  AgentAuditDeletionJob,
+  AgentAuditSelection,
+  AuditPolicyRecord,
+} from "./ports/agent-audit.ts";
 import {
   type AuthorityFence,
   type AuthorizationSnapshot as DeployAgentAuthorization,
@@ -169,7 +182,6 @@ import {
   type AgentProvisioningWorkerOptions,
   type AgentProvisioningWorkerOutcome,
 } from "./agent-provisioning-worker.ts";
-import { type CreateSecretInput, type UpdateSecretInput } from "./secret-operations.ts";
 import {
   type CreateConfigurationInput,
   type UpdateConfigurationInput,
@@ -240,6 +252,10 @@ export class OpenClawController {
     return this.composition.validateBackendConfiguration();
   }
 
+  modelDeliveryForAgent() {
+    return this.composition.installationCapabilityQueries.modelDeliveryForAgent();
+  }
+
   async getInstallation(principalId: string): Promise<Readonly<Installation>> {
     return this.composition.installationCapabilityQueries.getInstallation(principalId);
   }
@@ -251,7 +267,7 @@ export class OpenClawController {
   async getNamespaceAgentCapabilities(
     principalId: string,
     namespaceId: string,
-  ): Promise<Readonly<Omit<InstallationCapabilities, "agentProvisioning">>> {
+  ): Promise<Readonly<InstallationCapabilities>> {
     return this.composition.installationCapabilityQueries.getNamespaceAgentCapabilities(
       principalId,
       namespaceId,
@@ -272,8 +288,12 @@ export class OpenClawController {
     return this.composition.namespaces.getNamespace(principalId, namespaceId);
   }
 
-  async listIAMRoles(principalId: string, namespaceId: string): Promise<readonly Readonly<Role>[]> {
-    return this.composition.iamPolicy.listIAMRoles(principalId, namespaceId);
+  async listIAMRoles(
+    principalId: string,
+    namespaceId: string,
+    ids?: readonly string[],
+  ): Promise<readonly Readonly<Role>[]> {
+    return this.composition.iamPolicy.listIAMRoles(principalId, namespaceId, ids);
   }
 
   async createIAMRole(principalId: string, input: CreateIAMRoleInput): Promise<Readonly<Role>> {
@@ -300,8 +320,9 @@ export class OpenClawController {
   async listIAMAccessBindings(
     principalId: string,
     namespaceId: string,
+    target?: BindingTarget,
   ): Promise<readonly Readonly<AccessBinding>[]> {
-    return this.composition.iamPolicy.listIAMAccessBindings(principalId, namespaceId);
+    return this.composition.iamPolicy.listIAMAccessBindings(principalId, namespaceId, target);
   }
 
   /**
@@ -310,6 +331,15 @@ export class OpenClawController {
    */
   get defaultUserGroupIds(): readonly string[] {
     return this.composition.iamPolicy.defaultUserGroupIds();
+  }
+
+  /**
+   * Whether an Agent deploy writes the Agent's operate grant on each source the deployer may
+   * operate (RFC-0040). The Agent permission summary reports it so the console promises a
+   * deploy-time grant only where the deploy writes one.
+   */
+  deployGrantsAgentSources(): boolean {
+    return this.composition.iamPolicy.deployGrantsAgentSources();
   }
 
   async createIAMAccessBinding(
@@ -486,13 +516,190 @@ export class OpenClawController {
     );
   }
 
+  getDeletedAgent(
+    principalId: string,
+    namespaceId: string,
+    agentId: string,
+    holdSession: AuthorityFence,
+  ) {
+    return this.composition.agentAuditReader.getDeletedAgent(
+      principalId,
+      namespaceId,
+      agentId,
+      holdSession,
+    );
+  }
+
+  listDeletedAgents(
+    principalId: string,
+    namespaceId: string,
+    limit: number,
+    after: import("./ports/agent-audit.ts").DeletedAgentPosition | undefined,
+    holdSession: AuthorityFence,
+  ) {
+    return this.composition.agentAuditReader.listDeletedAgents(
+      principalId,
+      namespaceId,
+      limit,
+      after,
+      holdSession,
+    );
+  }
+
+  agentAuditDeletion(
+    principalId: string,
+    namespaceId: string,
+    agentId: string,
+    holdSession: AuthorityFence,
+    request: boolean,
+    observation?: (decision: DeployAgentAuthorization, job: AgentAuditDeletionJob) => AuditEvent,
+  ) {
+    return this.composition.agentAuditReader.agentAuditDeletion(
+      principalId,
+      namespaceId,
+      agentId,
+      holdSession,
+      request,
+      observation,
+    );
+  }
+
+  installationAuditDeliveryHealth(
+    principalId: string,
+    holdSession: AuthorityFence,
+    observation?: (
+      decision: DeployAgentAuthorization,
+      target: ResourceRef,
+      result: AuditDeliveryHealthView,
+    ) => AuditEvent,
+  ) {
+    return this.composition.agentAuditReader.installationAuditDeliveryHealth(
+      principalId,
+      holdSession,
+      observation,
+    );
+  }
+  installationAuditStorageStatus(principalId: string, holdSession: AuthorityFence) {
+    return this.composition.agentAuditReader.installationAuditStorageStatus(
+      principalId,
+      holdSession,
+    );
+  }
+
+  installationAuditRetentionPolicy(
+    principalId: string,
+    holdSession: AuthorityFence,
+    observation?: (
+      decision: DeployAgentAuthorization,
+      target: ResourceRef,
+      result: AuditRetentionPolicyView,
+    ) => AuditEvent,
+  ) {
+    return this.composition.agentAuditReader.installationAuditRetentionPolicy(
+      principalId,
+      holdSession,
+      observation,
+    );
+  }
+
+  updateInstallationAuditRetentionPolicy(
+    principalId: string,
+    holdSession: AuthorityFence,
+    update: UpdateAuditMetadataRetention,
+    receipt: RetentionChangeReceipt,
+  ) {
+    return this.composition.agentAuditReader.updateInstallationAuditRetentionPolicy(
+      principalId,
+      holdSession,
+      update,
+      receipt,
+    );
+  }
+
+  installationCapturePolicy(
+    principalId: string,
+    holdSession: AuthorityFence,
+    policy?: InstallationAuditCapturePolicy,
+    observation?: (
+      decision: DeployAgentAuthorization,
+      target: ResourceRef,
+      saved: AuditPolicyRecord<InstallationAuditCapturePolicy>,
+    ) => AuditEvent,
+  ) {
+    return this.composition.agentAuditReader.installationCapturePolicy(
+      principalId,
+      holdSession,
+      policy,
+      observation,
+    );
+  }
+
+  namespaceCapturePolicy(
+    principalId: string,
+    namespaceId: string,
+    holdSession: AuthorityFence,
+    policy?: NamespaceAuditCapturePolicy,
+    observation?: (
+      decision: DeployAgentAuthorization,
+      target: ResourceRef,
+      saved: NamespaceAuditPolicyView,
+    ) => AuditEvent,
+  ) {
+    return this.composition.agentAuditReader.namespaceCapturePolicy(
+      principalId,
+      namespaceId,
+      holdSession,
+      policy,
+      observation,
+    );
+  }
+
+  observeAgentAuditContent(
+    event: AuditEvent,
+    items: readonly CaptureItem[],
+    secret: AuditContentSecret,
+  ): boolean {
+    return this.composition.agentAuditReader.observeContent(event, items, secret);
+  }
+  prewarmAgentAuditCapturePolicy(): Promise<void> {
+    return this.composition.agentAuditReader.prewarm();
+  }
+  stopAgentAuditCapturePolicyRefresh(): void {
+    this.composition.agentAuditReader.stopRefresh();
+  }
+  agentAuditCaptureMaximum(namespaceId: string): number | undefined {
+    return this.composition.agentAuditReader.captureMaximum(namespaceId);
+  }
+
+  async readAgentAuditContent<T>(
+    principalId: string,
+    namespaceId: string,
+    agentId: string,
+    auditEventId: string,
+    ref: string,
+    holdSession: AuthorityFence,
+    open: (payload: SealedAuditContent) => T,
+    disclosure: (decision: DeployAgentAuthorization) => AuditEvent,
+  ) {
+    return this.composition.agentAuditReader.readAgentAuditContent(
+      principalId,
+      namespaceId,
+      agentId,
+      auditEventId,
+      ref,
+      holdSession,
+      open,
+      disclosure,
+    );
+  }
+
   async selectAgentAuditMessage(
     principalId: string,
     namespaceId: string,
     agentId: string,
     auditEventId: string,
     holdSession: AuthorityFence,
-    disclosure?: (decision: DeployAgentAuthorization) => AuditEvent,
+    disclosure?: AgentAuditMessageDisclosure,
   ) {
     return this.composition.agentAuditReader.selectAgentAuditMessage(
       principalId,
@@ -671,10 +878,12 @@ export class OpenClawController {
   async listUsableConnectionTemplates(
     principalId: string,
     namespaceId: string,
+    slot?: PluginTemplateFilter,
   ): Promise<readonly Readonly<ConnectionTemplate>[]> {
     return this.composition.credentials.oauthConsent.listUsableConnectionTemplates(
       principalId,
       namespaceId,
+      slot,
     );
   }
 
@@ -742,7 +951,7 @@ export class OpenClawController {
     const source = await this.composition.transactions.read((state) =>
       state.credentialSources.findCredentialSource(namespaceId, sourceId),
     );
-    if (source?.ownerCapability !== "token_service" || source.type === "static") {
+    if (source === undefined || source.type === "static") {
       throw new ScopeViolationError("The renewable Source is unavailable.");
     }
     const driver = this.composition.credentials.managedCredentialSources.ownedTokenServiceDriver(
@@ -757,6 +966,30 @@ export class OpenClawController {
       signal,
     );
     return driver.getRefreshStatus(operation, signal);
+  }
+
+  async listModelProviders(principalId: string, namespaceId?: string) {
+    return this.composition.modelProviders.listModelProviders(principalId, namespaceId);
+  }
+
+  async getModelProvider(principalId: string, id: string) {
+    return this.composition.modelProviders.getModelProvider(principalId, id);
+  }
+
+  async saveModelProvider(
+    principalId: string,
+    previous: { id: string; expectedSettingsFingerprint: string } | undefined,
+    input: ModelProviderSettings,
+    audit: (id: string) => AuditEvent,
+    holdSession?: (unit: PlatformUnitOfWork) => Promise<void>,
+  ) {
+    return this.composition.modelProviders.saveModelProvider(
+      principalId,
+      previous,
+      input,
+      audit,
+      holdSession,
+    );
   }
 
   async listConnectionTemplates(
@@ -800,23 +1033,8 @@ export class OpenClawController {
       principalId,
       input,
       discover,
-      "configured",
       audit,
       holdSession,
-    );
-  }
-
-  /** An administrator must save the starter settings before anyone can connect an account. */
-  async seedBootstrapConnectionTemplate(
-    principalId: string,
-    input: CreateConnectionTemplateInput,
-    discover: DiscoverMcp,
-  ): Promise<Readonly<ConnectionTemplate>> {
-    return this.composition.credentials.connectionAdministration.createConnectionTemplate(
-      principalId,
-      input,
-      discover,
-      "starter",
     );
   }
 
@@ -1220,78 +1438,6 @@ export class OpenClawController {
     );
   }
 
-  async createSecret(
-    principalId: string,
-    input: CreateSecretInput,
-  ): Promise<Readonly<SecretMetadata>> {
-    return this.composition.secretOperations.createSecret(principalId, input);
-  }
-
-  async readSecret(
-    principalId: string,
-    namespaceId: string,
-    secretId: string,
-  ): Promise<Readonly<SecretDetail>> {
-    return this.composition.secretOperations.readSecret(principalId, namespaceId, secretId);
-  }
-
-  async listSecrets(
-    principalId: string,
-    namespaceId: string,
-  ): Promise<readonly Readonly<SecretMetadata>[]> {
-    return this.composition.secretOperations.listSecrets(principalId, namespaceId);
-  }
-
-  /**
-   * The IDs of the Namespace's Secrets the principal may read but not operate, sorted: an
-   * advisory answer for clients that bind Secrets, which needs operate on each (finding 2453).
-   * Each decision is the one binding makes. One read unit makes them all, so the selected IAM
-   * Driver reads its policy once, not once per Secret; a false decision is an answer, not an
-   * audited attempt. The caller checks Namespace read first.
-   */
-  async listSecretsOperateDenied(
-    principalId: string,
-    namespaceId: string,
-  ): Promise<readonly string[]> {
-    return (await this.secretsOperateDenied(principalId, namespaceId, new Set())).readable;
-  }
-
-  /**
-   * The Namespace's Secrets the principal may read but not operate (`readable`, sorted IDs), and
-   * how many of its Secrets in `unreadableAmong` the principal may neither read nor operate
-   * (`unreadableCount`): an advisory count for a client that deploys a draft binding them, which
-   * needs operate on each (finding D756). The count names none, since the principal may not read
-   * them. One read unit and one Secret scan; a false decision is an answer, not an audited
-   * attempt. The caller checks Namespace read first.
-   */
-  async secretsOperateDenied(
-    principalId: string,
-    namespaceId: string,
-    unreadableAmong: ReadonlySet<string>,
-  ): Promise<{ readonly readable: readonly string[]; readonly unreadableCount: number }> {
-    return this.composition.secretOperations.secretsOperateDenied(
-      principalId,
-      namespaceId,
-      unreadableAmong,
-    );
-  }
-
-  async updateSecret(
-    principalId: string,
-    input: UpdateSecretInput,
-  ): Promise<Readonly<SecretMetadata>> {
-    return this.composition.secretOperations.updateSecret(principalId, input);
-  }
-
-  /** Returns the AccessBindings removed with the Secret, for its deletion audit. */
-  async deleteSecret(
-    principalId: string,
-    namespaceId: string,
-    secretId: string,
-  ): Promise<readonly RemovedAccessBinding[]> {
-    return this.composition.secretOperations.deleteSecret(principalId, namespaceId, secretId);
-  }
-
   /** Bind the configured adapter to the actual durable credential store before use. */
   async activateTokenServiceInstance(driverId: string, storeIdentity: string): Promise<string> {
     return this.composition.credentials.managedCredentialSources.activateTokenServiceInstance(
@@ -1447,13 +1593,10 @@ export class OpenClawController {
   }
 
   /**
-   * The Secret each binding name of a Configuration binds now, from its record alone. Each save
-   * of the Configuration authorizes Secret operate on every Secret it submits, or on every bound
-   * Secret when it submits no bindings, so the caller-permissions answer checks these. Requires
-   * Configuration read. Unlike getConfiguration it skips the provisioning guard, so it also
-   * answers before provisioning has written the Configuration. That is safe: saves are refused
-   * while the Agent is provisioning, so the answer enables no save, and the guard's 409 would
-   * fail the whole caller-permissions answer.
+   * Permission advice uses these bindings to check whether the caller can
+   * operate each saved Credential Source. Require Configuration read, but allow
+   * the lookup during provisioning so the permissions response stays available.
+   * The provisioning guard still blocks saves.
    */
   async getConfigurationSecretBindingSources(
     principalId: string,
@@ -1547,29 +1690,56 @@ export class OpenClawController {
   async discoverAgentPlugins(
     principalId: string,
     namespaceId: string,
-    input: PluginDiscoveryCredential & {
-      readonly harnessId: string;
-      readonly cursor?: string;
-      readonly q?: string;
-    },
+    input: PluginCatalogInput & { readonly harnessId: string },
     signal?: AbortSignal,
   ): Promise<PluginCatalogPage> {
-    return this.composition.pluginDiscovery.discoverAgentPlugins(
+    return this.composition.pluginDiscovery.discoverPlugins(
       principalId,
       namespaceId,
+      { harnessId: input.harnessId },
       input,
       signal,
     );
   }
 
-  async authorizePluginPublication(principalId: string, namespaceId: string): Promise<void> {
+  async listPluginReleases(principalId: string, namespaceId: string | null) {
+    return this.composition.pluginReleases.listPluginReleases(principalId, namespaceId);
+  }
+
+  async getPluginReleaseDetails(
+    principalId: string,
+    namespaceId: string | null,
+    query: PluginReleaseDetailsQuery,
+  ) {
+    return this.composition.pluginReleases.getPluginReleaseDetails(principalId, namespaceId, query);
+  }
+
+  async unpublishPluginRelease(
+    principalId: string,
+    namespaceId: string | null,
+    digest: string,
+    audit: AuditEvent,
+  ) {
+    return this.composition.pluginReleases.unpublishPluginRelease(
+      principalId,
+      namespaceId,
+      digest,
+      audit,
+    );
+  }
+
+  async authorizePluginPublication(principalId: string, namespaceId: string | null): Promise<void> {
     return this.composition.pluginReleases.authorizePluginPublication(principalId, namespaceId);
+  }
+
+  async requirePluginPackageImport(principalId: string, namespaceId: string | null): Promise<void> {
+    return this.composition.pluginReleases.requirePluginPackageImport(principalId, namespaceId);
   }
 
   async importPluginRelease(
     principalId: string,
-    namespaceId: string,
-    input: { readonly archiveBase64: string; readonly marketplaceEntry?: string },
+    namespaceId: string | null,
+    input: PluginReleaseInput,
     publication?: PluginReleasePublication,
   ) {
     return this.composition.pluginReleases.importPluginRelease(
@@ -1597,17 +1767,14 @@ export class OpenClawController {
   async discoverAgentPluginDetails(
     principalId: string,
     namespaceId: string,
-    input: PluginDiscoveryCredential & {
-      readonly harnessId: string;
-      readonly pluginId: string;
-      readonly managedConnection?: ManagedMcpConnection;
-    },
+    input: PluginDetailsInput & { readonly harnessId: string },
     signal?: AbortSignal,
-    readMcpTools?: ManagedMcpToolReader,
+    readMcpTools?: McpToolReader,
   ): Promise<PluginCatalogEntry> {
-    return this.composition.pluginDiscovery.discoverAgentPluginDetails(
+    return this.composition.pluginDiscovery.discoverPluginDetails(
       principalId,
       namespaceId,
+      { harnessId: input.harnessId },
       input,
       signal,
       readMcpTools,
@@ -1630,17 +1797,13 @@ export class OpenClawController {
     principalId: string,
     namespaceId: string,
     agentId: string,
-    input: {
-      readonly cursor?: string;
-      readonly q?: string;
-      readonly credentialSource?: CredentialSourceReference;
-    },
+    input: PluginCatalogInput,
     signal?: AbortSignal,
   ): Promise<PluginCatalogPage> {
-    return this.composition.pluginDiscovery.discoverSavedAgentPlugins(
+    return this.composition.pluginDiscovery.discoverPlugins(
       principalId,
       namespaceId,
-      agentId,
+      { agentId },
       input,
       signal,
     );
@@ -1650,18 +1813,14 @@ export class OpenClawController {
     principalId: string,
     namespaceId: string,
     agentId: string,
-    input: {
-      readonly pluginId: string;
-      readonly credentialSource?: CredentialSourceReference;
-      readonly managedConnection?: ManagedMcpConnection;
-    },
+    input: PluginDetailsInput,
     signal?: AbortSignal,
-    readMcpTools?: ManagedMcpToolReader,
+    readMcpTools?: McpToolReader,
   ): Promise<PluginCatalogEntry> {
-    return this.composition.pluginDiscovery.discoverSavedAgentPluginDetails(
+    return this.composition.pluginDiscovery.discoverPluginDetails(
       principalId,
       namespaceId,
-      agentId,
+      { agentId },
       input,
       signal,
       readMcpTools,
@@ -1673,6 +1832,54 @@ export class OpenClawController {
     context: ConfigurationContext,
   ): Promise<readonly DriverConfigurationDescriptor[]> {
     return this.composition.setupDiscovery.discoverConfigurations(principalId, context);
+  }
+
+  async initializeSandboxNetworkPolicyCeiling(actorId?: string) {
+    return this.composition.sandboxPolicyOperations.initializeSandboxNetworkPolicyCeiling(actorId);
+  }
+  async getInstallationSandboxNetworkPolicyCeiling(principalId: string) {
+    return this.composition.sandboxPolicyOperations.getInstallationSandboxNetworkPolicyCeiling(
+      principalId,
+    );
+  }
+  async validateInstallationSandboxNetworkPolicyCeiling(
+    principalId: string,
+    expectedVersion: number,
+    rules: unknown,
+  ) {
+    return this.composition.sandboxPolicyOperations.validateInstallationSandboxNetworkPolicyCeiling(
+      principalId,
+      expectedVersion,
+      rules,
+    );
+  }
+  async updateInstallationSandboxNetworkPolicyCeiling(
+    principalId: string,
+    expectedVersion: number,
+    rules: readonly SandboxNetworkGrant[],
+  ) {
+    return this.composition.sandboxPolicyOperations.updateInstallationSandboxNetworkPolicyCeiling(
+      principalId,
+      expectedVersion,
+      rules,
+    );
+  }
+
+  /** Authorize large policy requests before HTTP reads their body; admission repeats this check. */
+  async authorizeAgentSandboxPolicyWrite(
+    principalId: string,
+    namespaceId: string,
+    agentId: string,
+    facet: SandboxFacet,
+    operation: "save" | "apply" = "save",
+  ): Promise<void> {
+    return this.composition.sandboxPolicyOperations.authorizeAgentSandboxPolicyWrite(
+      principalId,
+      namespaceId,
+      agentId,
+      facet,
+      operation,
+    );
   }
 
   async validateAgentSandboxPolicy(
@@ -1693,12 +1900,19 @@ export class OpenClawController {
     );
   }
 
+  /** Check only the policy grant after the caller has read the Agent. */
+  canReadAgentSandboxPolicy(
+    principalId: string,
+    agent: Pick<Agent, "id" | "namespaceId">,
+  ): Promise<boolean> {
+    return this.composition.sandboxPolicyOperations.canReadAgentSandboxPolicy(principalId, agent);
+  }
+
   async getAgentSandboxPolicy(
     principalId: string,
     namespaceId: string,
     agentId: string,
     facet: SandboxFacet,
-    _resolveHarness?: HarnessResolver,
   ) {
     return this.composition.sandboxPolicyOperations.getAgentSandboxPolicy(
       principalId,
@@ -1732,9 +1946,6 @@ export class OpenClawController {
     facet: SandboxFacet,
     expectedVersion: number,
     additions: readonly SandboxNetworkGrant[],
-    repositoryNetworkPolicy?: readonly RepositoryNetworkGrant[],
-    _resolveHarness?: HarnessResolver,
-    resetLegacyRepositoryPolicy = false,
   ): Promise<Readonly<SandboxPolicy>> {
     return this.composition.sandboxPolicyOperations.updateAgentSandboxPolicy(
       principalId,
@@ -1743,8 +1954,6 @@ export class OpenClawController {
       facet,
       expectedVersion,
       additions,
-      repositoryNetworkPolicy,
-      resetLegacyRepositoryPolicy,
     );
   }
 

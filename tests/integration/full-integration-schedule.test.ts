@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { decideAdmission } from "../../scripts/ci/full-integration-admission.ts";
@@ -135,6 +135,12 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
     const jobs = [
       ...(split
         ? [
+            // GitHub can record a skipped job's completion before its start.
+            {
+              ...job("Approve manual integration", null, startedAgo + 3),
+              started_at: earlier(startedAgo + 2.9),
+              conclusion: "skipped",
+            },
             {
               ...job("Dispatch Preflight", null, startedAgo + 1),
               started_at: earlier(startedAgo + 2),
@@ -400,11 +406,10 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
     started_at: start === null ? null : earlier(start),
     completed_at: finish === null ? null : earlier(finish),
   });
-  const reuseName = "Execute / Reuse successful same-SHA CI";
+  const matrixName = "Execute / Same-SHA Checks and Conformance 1";
   const imageName = "Execute / Shared Runtime Image / Build ordinary CI runtime";
   const approved = job("Approve manual integration", 125, 124);
   const preflight = job("Execute / Dispatch Preflight", 123, 122);
-  const skippedReuse = job(reuseName, 121, 121, "skipped");
   const admitted = { selectedLane: "all", runAll: true };
   const skipped = (reason: string) => ({ selectedLane: "skip", runAll: false, reason });
 
@@ -413,13 +418,17 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
       await t.test(
         `targeted ${lane} with shared image: ${active ? "live" : "completed"}`,
         async () => {
-          // Both targeted lanes can build the image while the full-only job is skipped.
+          // Both targeted lanes can build the shared image. Only preflight distinguishes this work.
           const jobs = [
             approved,
             {
               ...preflight,
               steps: [
-                { name: "Prepare fresh lane fallback", status: "completed", conclusion: "skipped" },
+                {
+                  name: "Inspect selected full-suite manifest",
+                  status: "completed",
+                  conclusion: "skipped",
+                },
                 {
                   name: "Prepare full admission marker",
                   status: "completed",
@@ -427,7 +436,6 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
                 },
               ],
             },
-            skippedReuse,
             job(imageName, 40, 35),
             job("Execute / " + lane, 34, active ? null : 10, active ? null : "success"),
           ];
@@ -443,8 +451,8 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
     }
   }
 
-  await t.test("completed skipped reuse still requires a run conclusion", async () => {
-    const github = manualHistory([preflight, skippedReuse, job(imageName, 8, 4)], {
+  await t.test("completed manual work still requires a run conclusion", async () => {
+    const github = manualHistory([preflight, job(imageName, 8, 4)], {
       active: false,
       finishedAgo: 3,
       result: {},
@@ -461,11 +469,12 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
     [100, 20, admitted],
   ] as const) {
     await t.test(`unmarked full clock: start ${startedAgo}m, finish ${finishedAgo}m`, async () => {
-      // Start is measured from suite work, excluding early preflight and CI reuse.
+      // Start is measured from suite work. Older runs can include an earlier CI lookup.
       const jobs = [
         approved,
         preflight,
-        job(reuseName, 121, 110, startedAgo === 40 ? "failure" : "success"),
+        job("Execute / Reuse successful same-SHA CI", 121, 110),
+        job(matrixName, startedAgo, startedAgo - 5),
         job(imageName, startedAgo, startedAgo - 5),
         job("Execute / Gateway Routing", startedAgo - 4, finishedAgo + 1),
       ];
@@ -479,14 +488,14 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
     });
   }
 
-  await t.test("completed full without reuse metadata keeps its cooldown", async () => {
+  await t.test("the runtime fixture starts the full suite cooldown", async () => {
     const jobs = [preflight, job(imageName, 30, 25), job("Execute / Runtime Image Fixture", 28, 2)];
     const github = manualHistory(jobs, { active: false, finishedAgo: 1 });
     assert.deepEqual(await validateFullIntegrationPreflight({ env, github }), skipped("cooldown"));
   });
 
   await t.test(
-    "completed shared work without reuse metadata holds during the possible cooldown",
+    "shared work without selection evidence holds during the possible cooldown",
     async () => {
       const gateway = job("Execute / Gateway Routing", 39, 30);
       const recent = manualHistory([preflight, job(imageName, 45, 40), gateway], {
@@ -506,10 +515,10 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
     },
   );
 
-  // Marker upload is best effort. A skipped reuse job cannot undo earlier full selection.
+  // A failed marker upload cannot undo earlier full selection.
   const preparation = job("Execute / Dispatch Preflight", 11, 10);
   const steps = [
-    ["Prepare fresh lane fallback", "success"],
+    ["Inspect selected full-suite manifest", "success"],
     ["Prepare full admission marker", "success"],
     ["Upload full admission marker", "failure"],
   ].map(([name, conclusion]) => ({
@@ -518,11 +527,7 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
     conclusion,
     completed_at: preparation.completed_at,
   }));
-  const preparedFullJobs = [
-    { ...preparation, steps },
-    job(imageName, 8, 4),
-    job(reuseName, 3, 3, "skipped"),
-  ];
+  const preparedFullJobs = [{ ...preparation, steps }, job(imageName, 8, 4)];
 
   for (const [name, metadata] of [
     ["absent", {}],
@@ -530,7 +535,6 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
     ["incomplete", { steps: [{ ...steps[0], conclusion: "skipped" }] }],
   ] as const) {
     await t.test(`live shared work with ${name} preparation metadata stays active`, async () => {
-      // Cancellation can skip reuse before the run reaches its final conclusion.
       // Missing full-only steps do not establish that the caller selected a targeted lane.
       const jobs = [{ ...preparation, ...metadata }, ...preparedFullJobs.slice(1)];
       assert.deepEqual(
@@ -546,7 +550,7 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
     ["null conclusion", false, { conclusion: null }],
     ["still active", true, { conclusion: null }],
   ] as const) {
-    await t.test(`skipped reuse after full preparation and shared work: ${name}`, async () => {
+    await t.test(`shared work after full preparation: ${name}`, async () => {
       const github = manualHistory(preparedFullJobs, { active, finishedAgo: 3, result });
       const admission = validateFullIntegrationPreflight({ env, github });
       if (active) {
@@ -579,7 +583,7 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
     ["unapproved manual run", [], admitted],
     [
       "live true full",
-      [approved, preflight, job(reuseName, 110, null, null)],
+      [approved, preflight, job(matrixName, 110, null, null)],
       skipped("active-full"),
     ],
     [
@@ -588,12 +592,12 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
       skipped("active-full"),
     ],
     [
-      "shared build without a reuse record leaves selection uncertain",
+      "shared build without preparation steps leaves selection uncertain",
       [approved, preflight, job(imageName, 40, 35)],
       skipped("active-full"),
     ],
     ["approved manual run with no visible selection", [approved], null],
-    ["duplicate same-SHA CI reuse metadata", [preflight, skippedReuse, { ...skippedReuse }], null],
+    ["duplicate execution preflight metadata", [preflight, { ...preflight }], null],
   ] as const) {
     await t.test(name, async () => {
       const result = validateFullIntegrationPreflight({ env, github: manualHistory(jobs) });
@@ -618,7 +622,7 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
     finishedAgo: number,
     step: Record<string, unknown> = {},
     laneStartedAgo = startedAgo,
-  ): GithubReader => {
+  ) => {
     const history = previousRun({
       startedAgo,
       finishedAgo,
@@ -626,7 +630,7 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
       headSha: "b".repeat(40),
       finishedLane: { startedAgo: laneStartedAgo, step },
     });
-    return async (request) => {
+    return async (request: Parameters<GithubReader>[0]) => {
       const response = await history(request);
       return "artifacts" in response ? { ...response, total_count: 2 } : response;
     };
@@ -700,7 +704,22 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
           return { ...response, ...fields };
         };
       };
+      // Keep a valid executed lane alongside a second job with an invalid clock.
+      const changeApproval = (fields: Record<string, unknown>): GithubReader => {
+        const history = shortFinished(100, 5);
+        return async (request) => {
+          const response = await history(request);
+          if ("jobs" in response) {
+            const approval = response.jobs.find((job) => job.name === "Approve manual integration");
+            assert.ok(approval);
+            Object.assign(approval, fields);
+          }
+          return response;
+        };
+      };
       for (const [name, github] of [
+        ["reversed executed job", changeApproval({ conclusion: "success" })],
+        ["skipped job starts after run completion", changeApproval({ started_at: earlier(4) })],
         ["at the start boundary", shortFinished(60, 30)],
         ["at the finish boundary", shortFinished(100, 15)],
         ["after both boundaries", shortFinished(101, 16)],
@@ -1403,57 +1422,81 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
     }),
     /Scheduled integration reruns are refused/,
   );
+
+  // Reach each read through the scheduled CLI. Its public failure step must distinguish
+  // the final failed request without exposing a response or authorizing execution.
+  const page = { total_count: 1, artifacts: [originalMarker] };
+  const run = await markerHistory({
+    path: "/actions/runs/99/attempts/1",
+    repository: env.GITHUB_REPOSITORY,
+    token: env.GITHUB_TOKEN,
+  });
+  for (const [responses, failure] of [
+    [[main(), 404], "artifacts-http-404"],
+    [[main(), "broken-body"], "artifacts-body"],
+    [[main(), page, 503, "offline"], "attempt-retry-transport"],
+    [[main(), page, run, { code: "ECONNRESET" }], "jobs-transport-connection-reset"],
+    [[main(), page, run, { code: "UND_ERR_CONNECT_TIMEOUT" }], "jobs-transport-connect-timeout"],
+    [[main(), page, run, { code: "CERT_HAS_EXPIRED" }], "jobs-transport-certificate-expired"],
+    [[main(), page, run, { code: "synthetic-private-response" }], "jobs-transport"],
+    [[main(), page, run, 503, { code: "ECONNRESET" }], "jobs-retry-transport-connection-reset"],
+    [[main(), page, run, 503, 403], "jobs-retry-http-403"],
+  ] as const) {
+    await t.test(failure, (t) => {
+      checkFailedRead(t, responses, `admission-markers-request-failed-${failure}`);
+    });
+  }
 });
 
 test("failed scheduled preflight reports the final read outcome without authorizing execution", async (t) => {
+  for (const [responses, failure] of [
+    [["offline"], "request-failed-transport"],
+    [[503, "malformed"], "invalid-metadata"],
+    [[503, 504], "request-failed-retry-http-504"],
+  ] as const) {
+    await t.test(failure, (t) => checkFailedRead(t, responses, `main-ref-${failure}`));
+  }
+});
+
+function checkFailedRead(t: TestContext, responses: readonly unknown[], failure: string) {
   const dir = mkdtempSync(join(tmpdir(), "preflight-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const cli = fileURLToPath(
     new URL("../../scripts/ci/full-integration-preflight.ts", import.meta.url),
   );
+  const output = join(dir, "output");
   const privateText = "synthetic-private-response";
-  for (const [name, retryOutcome, failure] of [
-    ["original transport failure", null, "request-failed"],
-    ["malformed retry JSON", "new Response(privateText)", "invalid-metadata"],
-    ["forbidden retry", `new Response(privateText, { status: 403 })`, "request-failed-http-403"],
-    ["failed retry transport", "transportFailure()", "request-failed"],
-    [
-      "persistent gateway failure",
-      `new Response(privateText, { status: 504 })`,
-      "request-failed-http-504",
-    ],
-  ] as const) {
-    await t.test(name, () => {
-      const output = join(dir, name);
-      const stub = `
-        const privateText = ${JSON.stringify(privateText)};
-        const transportFailure = () => { throw new Error(privateText); };
-        let calls = 0;
-        globalThis.fetch = async () => {
-          if (++calls === 1 && ${retryOutcome !== null}) {
-            return new Response(privateText, { status: 503 });
-          }
-          return ${retryOutcome ?? "transportFailure()"};
-        };
-      `;
-      const child = spawnSync(
-        process.execPath,
-        ["--import", "data:text/javascript," + encodeURIComponent(stub), cli],
-        {
-          env: {
-            ...mainRun,
-            GITHUB_EVENT_NAME: "schedule",
-            GITHUB_SHA: "a".repeat(40),
-            GITHUB_OUTPUT: output,
-          },
-          timeout: 10_000,
-          encoding: "utf8",
-        },
-      );
-      assert.equal(child.status, 1);
-      assert.doesNotMatch(child.stdout + child.stderr, new RegExp(privateText));
-      assert.match(child.stderr, /Full Integration schedule could not verify admission metadata/);
-      assert.equal(readFileSync(output, "utf8"), `failure_stage=history-main-ref-${failure}\n`);
-    });
-  }
-});
+  const stub = `
+    const privateText = ${JSON.stringify(privateText)};
+    const responses = ${JSON.stringify(responses)};
+    globalThis.fetch = async () => {
+      const next = responses.shift();
+      if (next === "offline") throw new Error(privateText);
+      if (next?.code) throw new TypeError(privateText, { cause: { code: next.code } });
+      if (next === "broken-body") {
+        return new Response(new ReadableStream({ start(c) { c.error(new Error(privateText)); } }));
+      }
+      if (next === "malformed") return new Response(privateText);
+      if (typeof next === "number") return new Response(privateText, { status: next });
+      return Response.json(next);
+    };
+  `;
+  const child = spawnSync(
+    process.execPath,
+    ["--import", "data:text/javascript," + encodeURIComponent(stub), cli],
+    {
+      env: {
+        ...mainRun,
+        GITHUB_EVENT_NAME: "schedule",
+        GITHUB_SHA: "a".repeat(40),
+        GITHUB_OUTPUT: output,
+      },
+      timeout: 10_000,
+      encoding: "utf8",
+    },
+  );
+  assert.equal(child.status, 1);
+  assert.doesNotMatch(child.stdout + child.stderr, new RegExp(privateText));
+  assert.match(child.stderr, /Full Integration schedule could not verify admission metadata/);
+  assert.equal(readFileSync(output, "utf8"), `failure_stage=history-${failure}\n`);
+}

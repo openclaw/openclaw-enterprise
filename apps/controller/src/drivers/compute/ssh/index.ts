@@ -6,8 +6,10 @@ import { stat } from "node:fs/promises";
 import { posix } from "node:path";
 import type {
   AgentRevision,
+  ExecutionAdmissionRevision,
   ConfigurationValidationOptions,
   HarnessAuthSnapshot,
+  PlannedModelAuth,
   OpenClawConfigurationDocument,
   OpenClawConfigurationValue,
   RevisionHarnessDescriptor,
@@ -662,7 +664,7 @@ export class SshComputeDriver implements ComputeDriver {
 
   validateHarnessAuth(
     harness: RevisionHarnessDescriptor,
-    auth: HarnessAuthSnapshot,
+    auth: HarnessAuthSnapshot | PlannedModelAuth,
     _configuration?: OpenClawConfigurationDocument,
     secretBindings?: SecretBindings | null,
   ): void {
@@ -677,7 +679,10 @@ export class SshComputeDriver implements ComputeDriver {
       throw new ConfigurationFailure("SSH Compute requires operator-managed runtime credentials.");
     }
     // An Agent setting the caller owns: Agent save and deployment answer 400.
-    requireHarnessAuthMethod(SSH_HARNESS_AUTH_METHODS, auth.method);
+    requireHarnessAuthMethod(
+      SSH_HARNESS_AUTH_METHODS,
+      auth.method === "planned" ? "credential_source" : auth.method,
+    );
     if (Object.keys(auth).length !== 1) {
       throw new ConfigurationFailure("SSH Compute requires operator-managed runtime credentials.");
     }
@@ -690,9 +695,7 @@ export class SshComputeDriver implements ComputeDriver {
     }
   }
 
-  validateExecutionAdmission(
-    revision: Pick<AgentRevision, "executionAdmission" | "egressPlan">,
-  ): void {
+  validateExecutionAdmission(revision: ExecutionAdmissionRevision): void {
     assertExecutionReleaseAllowed(revision);
   }
 

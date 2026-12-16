@@ -94,7 +94,9 @@ for (const [scenario, command] of [
         }
       });
 
-      const postgres = loadYaml(await readFile(join(repository, "compose.postgres.yaml"), "utf8"));
+      const postgres = loadYaml(
+        await readFile(join(repository, "compose.postgres.service.yaml"), "utf8"),
+      );
       const image = postgres.services.postgres.image;
       // Before migration can start, the launcher runs Node in the bootstrap image
       // to identify its non-root credential reader and assign private mount copies.

@@ -215,31 +215,6 @@ func (client *Client) DeleteServiceAccount(namespaceID, serviceAccountID string,
 	}
 }
 
-// CreateSecret creates a Secret in a Namespace and returns metadata only.
-func (client *Client) CreateSecret(namespaceID string, body jsontext.Value) (any, error) {
-	return client.send(http.MethodPost, []string{"namespaces", namespaceID, "secrets"}, body)
-}
-
-// ListSecrets lists Secret metadata in a Namespace without material.
-func (client *Client) ListSecrets(namespaceID string) (any, error) {
-	return client.get("namespaces", namespaceID, "secrets")
-}
-
-// GetSecret fetches Secret metadata without material.
-func (client *Client) GetSecret(namespaceID, secretID string) (any, error) {
-	return client.get("namespaces", namespaceID, "secrets", secretID)
-}
-
-// UpdateSecret replaces Secret material and returns stable metadata.
-func (client *Client) UpdateSecret(namespaceID, secretID string, body jsontext.Value) (any, error) {
-	return client.send(http.MethodPatch, []string{"namespaces", namespaceID, "secrets", secretID}, body)
-}
-
-// DeleteSecret deletes an unbound Secret.
-func (client *Client) DeleteSecret(namespaceID, secretID string) error {
-	return client.sendEmpty(http.MethodDelete, []string{"namespaces", namespaceID, "secrets", secretID})
-}
-
 // ListPresets lists the Presets in a Namespace that the caller can read.
 func (client *Client) ListPresets(namespaceID string) (any, error) {
 	return client.get("namespaces", namespaceID, "presets")
@@ -432,13 +407,18 @@ func (err *UnconfirmedDeployError) Error() string {
 	return message
 }
 
-// DeployAgent deploys an Agent and creates an immutable revision. Without
-// overrides it sends no body, which OCC treats as no overrides; servers that
-// predate Harness overrides refuse any body.
-func (client *Client) DeployAgent(namespaceID, agentID string, overrides map[string]any) (any, error) {
+// DeployAgent creates an immutable revision with this request's settings.
+func (client *Client) DeployAgent(namespaceID, agentID string, overrides map[string]any, development bool) (any, error) {
 	var body any
-	if len(overrides) > 0 {
-		body = map[string]any{"harnessOverrides": overrides}
+	if len(overrides) > 0 || development {
+		settings := map[string]any{}
+		if len(overrides) > 0 {
+			settings["harnessOverrides"] = overrides
+		}
+		if development {
+			settings["development"] = true
+		}
+		body = settings
 	}
 	status, header, responseBody, err := client.execute(
 		http.MethodPost,
@@ -467,6 +447,7 @@ func (client *Client) DeployAgent(namespaceID, agentID string, overrides map[str
 // FirstDeploymentIntent identifies the reviewed saved Configuration and one caller intent.
 // Key is nonsecret and must be reused unchanged for exact recovery.
 type FirstDeploymentIntent struct {
+	Development             *bool          `json:"development,omitempty"`
 	HarnessOverrides        map[string]any `json:"harnessOverrides,omitempty"`
 	Key                     string         `json:"key"`
 	ExpectedConfigurationID string         `json:"expectedConfigurationId"`
@@ -512,6 +493,9 @@ func (client *Client) RecoverAgentFirstDeployment(namespaceID, agentID string, i
 		return nil, err
 	}
 	query := url.Values{}
+	if intent.Development != nil {
+		query.Set("development", strconv.FormatBool(*intent.Development))
+	}
 	if intent.HarnessOverrides != nil {
 		encoded, err := json.Marshal(intent.HarnessOverrides)
 		if err != nil {

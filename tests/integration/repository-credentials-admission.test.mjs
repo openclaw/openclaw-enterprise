@@ -1,6 +1,7 @@
+import { modelAdmission } from "./sandbox-driver-installation-fixture.ts";
+import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import { repositoryAccessSelections } from "../../packages/contracts/src/index.ts";
 import { fixtureRelease } from "../helpers/inspected-workspace-release.ts";
-import { sandboxNamespaceLifecycleBinding } from "../../apps/controller/src/composition/namespace-lifecycle.ts";
 import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -43,6 +44,7 @@ import {
 import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
+import { ensureStaticTokenService } from "../helpers/static-token-service.ts";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 import { grantRole, liftRestriction, restrict } from "../helpers/iam-grants.ts";
@@ -69,16 +71,15 @@ const sandboxRegistration = (driverId) => ({
 });
 
 function repositorySandbox(registry, id = "repository-admission-openshell", userNamespaces) {
-  return new OpenShellSandboxDriver(
+  return new ManagedOpenShellSandbox(
     {
-      integrationMode: "legacy",
       gateway: {},
       kubernetes: {
         ...(userNamespaces === undefined ? {} : { userNamespaces }),
         serviceAccount: { mode: "gatewayConfigured" },
         sandboxDataMount: {
           subPath: "workspace",
-          mountPath: "/sandbox/enterprise",
+          mountPath: "/sandbox/oce/workspace",
           readOnly: false,
         },
       },
@@ -263,6 +264,7 @@ async function fixture(
     },
   });
   const secretDriver = createTestSecretDriver();
+  const storeIdentity = randomUUID();
   const backends = repositories
     ? [
         {
@@ -280,6 +282,8 @@ async function fixture(
    */
   async function compose(registry, Driver) {
     const options = {
+      gatewayStartupSourceDelivery: (selected, tokens) =>
+        selected === compute && tokens.implementation === "occ/token-service",
       state,
       backends,
       ...controllerOptions,
@@ -293,10 +297,12 @@ async function fixture(
             ...(repositoryAdmission === "built-in" && { policyMode: "built-in" }),
           })
         : new OpenClawController(installation, options);
+    await controller.initializeSandboxNetworkPolicyCeiling(auth.seed.principal.id);
     for (const driver of [iam, compute, configurationDriver, secretDriver]) {
       controller.registerDriver(driver);
       controller.selectDriver(driver.capability, driver.id);
     }
+    await ensureStaticTokenService(controller, state, storeIdentity);
     if (repository !== undefined && repositoryAdmission !== "built-in") {
       controller.registerDriver(repository);
       controller.selectDriver(repository.capability, repository.id);
@@ -363,11 +369,17 @@ async function fixture(
     if (agent.harnessAuth?.method === "runtime") {
       return;
     }
-    const secret = await composed.request("POST", `/namespaces/${namespace.id}/secrets`, {
-      name: `model-${agent.id}`,
-      value: "synthetic-admission-model-key",
-    });
-    assert.equal(secret.status, 201, JSON.stringify(secret));
+    const source = await composed.request(
+      "POST",
+      `/namespaces/${namespace.id}/credential-sources`,
+      {
+        name: `model-${agent.id}`,
+        type: "static",
+        config: { provider_preset: "openai" },
+        secret: "synthetic-admission-model-key",
+      },
+    );
+    assert.equal(source.status, 201, JSON.stringify(source));
     const internal = await composed.controller.getAgent(
       auth.seed.principal.id,
       namespace.id,
@@ -382,12 +394,13 @@ async function fixture(
     grantRole(iamState, internal.servicePrincipalId, {
       id: roleId,
       namespaceId: namespace.id,
-      permissions: { secret: ["operate"] },
-      resource: { kind: "secret", id: secret.data.id },
+      permissions: { credential_source: ["operate"] },
+      resource: { kind: "credential_source", id: source.data.id },
     });
     const updated = await composed.request("PATCH", `${collection}/${agent.id}`, {
       configurationId: configuration.id,
-      harnessAuth: { method: "api_key", source: secret.data.ref },
+      harnessAuth: { method: "credential_source", sourceId: source.data.id },
+      credentialSources: [{ sourceId: source.data.id }],
     });
     assert.equal(updated.status, 200, JSON.stringify(updated));
   }
@@ -700,7 +713,7 @@ test("Repository admission refuses retired Installation-wide access at save and 
     ),
   );
   assert.deepEqual(repositoryAccessSelections(stored.repositoryAccess), [installation]);
-  const deployed = await f.request("POST", `${path}/deploy`);
+  const deployed = await f.request("POST", `${path}/deploy`, { development: true });
   assert.equal(deployed.status, 409, JSON.stringify(deployed));
   assert.equal(deployed.error.message, retired);
   assert.deepEqual((await f.request("GET", `${path}/revisions`)).data, []);
@@ -812,17 +825,19 @@ test("Provisioning refuses repository bindings on a topology Agent create refuse
   await f.state.transact((unit) =>
     unit.namespaces.transitionNamespaceStatus(f.namespace.id, "provisioning", "ready"),
   );
-  const secret = await f.request("POST", `/namespaces/${f.namespace.id}/secrets`, {
+  const source = await f.request("POST", `/namespaces/${f.namespace.id}/credential-sources`, {
     name: "Provisioning model",
-    value: "synthetic-model-key",
+    type: "static",
+    secret: "synthetic-model-key",
   });
-  assert.equal(secret.status, 201);
+  assert.equal(source.status, 201);
   const plan = (name) => ({
     requestId: `req_${randomUUID()}`,
+    development: true,
     name,
     executionMode: "dedicated",
     configuration: { kind: "agent", values: f.configuration.values },
-    harnessAuth: { method: "api_key", source: secret.data.ref },
+    harnessAuth: { method: "credential_source", sourceId: source.data.id },
     repositoryAccess: { defaultProfile: "git-write", repositories: selection },
   });
   // Without a Sandbox the plan passes admission and reaches the provisioning queue, which
@@ -882,30 +897,24 @@ test("the SandboxPolicy read shows only current Namespace repository approvals",
     environment: { OCC_CONFIG_PATH: path },
   });
   assert.ok(loaded);
+  const model = await modelAdmission(t);
   const f = await fixture(t, {
     harness: "codex",
     repositoryAdmission: "selected",
     extraRepositories: ["manual"],
+    compute: kubernetesCompute(KubernetesComputeDriver, model.selection),
     controllerOptions: {
       ...installationControllerOptions(loaded),
-      driverConfigurations: [sandboxRegistration("repository-admission-openshell")],
+      ...model.options,
     },
   });
-  const sandbox = repositorySandbox();
-  Object.assign(sandbox, {
-    namespaceLifecycleHooks: sandboxNamespaceLifecycleBinding(
-      f.controller.selectedDriver("compute"),
-      sandbox,
-    ).hooks,
-  });
-  f.controller.registerDriver(sandbox);
-  f.controller.selectDriver("sandbox", sandbox.id);
+  const sandbox = model.selection.sandboxDriver;
+  model.install(f.controller);
   const agent = await f.createAgent({ executionMode: "dedicated" });
   const policyPath = `${f.collection}/${agent.id}/sandbox-policy/networking`;
   await f.prepareDeployment(agent);
   const initial = await f.request("GET", policyPath);
   assert.equal(initial.status, 200, JSON.stringify(initial));
-  assert.equal(initial.data.repositoryNetworkPolicySaveSupported, false);
   assert.deepEqual(initial.data.repositoryNetworkPolicyCeiling, repositoryNetworkPolicyCeiling);
   const repository = f.controller.selectedDriver("repo");
 
@@ -1022,7 +1031,9 @@ test("the SandboxPolicy read shows only current Namespace repository approvals",
           (await f.request("PATCH", `${policyPath}/editing`, { enabled: true })).status,
           200,
         );
-        const deployed = await f.request("POST", `${f.collection}/${agent.id}/deploy`);
+        const deployed = await f.request("POST", `${f.collection}/${agent.id}/deploy`, {
+          development: true,
+        });
         assert.equal(deployed.status, 202, JSON.stringify(deployed));
         const revisionId = deployed.data.id;
         assert.ok(
@@ -1110,22 +1121,22 @@ test("the SandboxPolicy read shows only current Namespace repository approvals",
         } finally {
           legacyRevision.mock.restore();
         }
-        const applied = await f.request("POST", applyPath, apply);
-        assert.equal(applied.status, 202, JSON.stringify(applied));
-        const current = await readPolicy();
-        assert.equal(current?.version, before.version + (input.additions === undefined ? 0 : 1));
-        assert.equal(current?.application?.revisionId, revisionId);
-        assert.equal(current?.application?.state, "pending");
-        assert.equal(applied.data.application.id, current?.application?.id);
-        const workAfter = await readWork();
-        assert.equal(workAfter.length, workBefore.length + 1);
-        assert.ok(workAfter.some((work) => work.operationId === current?.application?.id));
+        // With the historical discrepancy removed, the staged model still requires
+        // a deployment. A live apply cannot replace its admitted injection policy.
+        const staged = await f.request("POST", applyPath, apply);
+        assert.equal(staged.status, 409, JSON.stringify(staged));
+        assert.match(
+          staged.error.message,
+          /Live policy application is unavailable for this revision/,
+        );
+        assert.deepEqual(await readPolicy(), before);
+        assert.deepEqual(await readWork(), workBefore);
       },
     );
   }
 
   await t.test(
-    "editing denial conceals whether the saved policy has a repository list",
+    "a saved repository policy cannot enable editing on an unsupported Sandbox Driver",
     async () => {
       const agent = await f.createAgent({ executionMode: "dedicated" });
       const policyPath = `${f.collection}/${agent.id}/sandbox-policy/networking`;
@@ -1142,30 +1153,26 @@ test("the SandboxPolicy read shows only current Namespace repository approvals",
       };
       f.controller.registerDriver(unsupported);
       f.controller.selectDriver("sandbox", unsupported.id);
-      const scope = { namespaceId: f.namespace.id, resourceId: initial.data.policy.id };
       const editing = () => f.request("PATCH", `${policyPath}/editing`, { enabled: true });
-      const withoutRead = async () => {
-        const unreadable = restrict(f.iamState, "read", "sandbox_policy", scope);
-        try {
-          const denied = await editing();
-          assert.equal(denied.status, 403, JSON.stringify(denied));
-          assert.equal(denied.error.code, "FORBIDDEN");
-          assert.equal(denied.data, undefined);
-          return denied.error;
-        } finally {
-          liftRestriction(f.iamState, unreadable);
-        }
-      };
       try {
-        const before = await withoutRead();
-        assert.equal((await editing()).status, 409);
+        const before = await editing();
+        assert.equal(before.status, 409);
         // Seed policy that could have been saved before the selected Driver changed.
         await seedRepositoryPolicy(f, agent, repositoryNetworkPolicyCeiling);
         const saved = await f.request("GET", policyPath);
         assert.deepEqual(saved.data.policy.repositoryNetworkPolicy, repositoryNetworkPolicyCeiling);
-        assert.deepEqual(await withoutRead(), before);
+        const unreadable = restrict(f.iamState, "read", "sandbox_policy", {
+          namespaceId: f.namespace.id,
+          resourceId: initial.data.policy.id,
+        });
+        try {
+          const after = await editing();
+          assert.equal(after.status, 409);
+          assert.deepEqual(after.error, before.error);
+        } finally {
+          liftRestriction(f.iamState, unreadable);
+        }
         assert.equal((await f.request("GET", policyPath)).data.editingEnabled, false);
-        assert.equal((await editing()).status, 200);
       } finally {
         f.controller.selectDriver("sandbox", sandbox.id);
       }
@@ -1174,7 +1181,7 @@ test("the SandboxPolicy read shows only current Namespace repository approvals",
 });
 
 test("the SandboxPolicy read preserves saved grants when the built-in repository owner fails", async (t) => {
-  const savedGrants = [{ repository: "example/project", access: "read" }];
+  const savedGrants = /** @type {const} */ ([{ repository: "example/project", access: "read" }]);
   for (const ceiling of [savedGrants, []]) {
     await t.test(ceiling.length ? "configured ceiling" : "empty ceiling", async (t) => {
       const f = await fixture(t, {
@@ -1183,22 +1190,12 @@ test("the SandboxPolicy read preserves saved grants when the built-in repository
       });
       const agent = await f.createAgent();
       const policyPath = `${f.collection}/${agent.id}/sandbox-policy/networking`;
-      // This controller can read saved grants from a compatible writer but cannot create them.
-      await f.state.transact(async (unit) => {
-        const policy = await unit.sandboxPolicies.find(f.namespace.id, agent.id);
-        assert.ok(policy);
-        const saved = {
-          ...policy,
-          version: policy.version + 1,
-          repositoryNetworkPolicy: savedGrants,
-        };
-        assert.deepEqual(await unit.sandboxPolicies.save(saved, policy.version), saved);
-      });
+      await seedRepositoryPolicy(f, agent, savedGrants);
       const initial = await f.request("GET", policyPath);
       assert.equal(initial.status, 200, JSON.stringify(initial));
       assert.deepEqual(initial.data.repositoryNetworkPolicyCeiling, ceiling);
       assert.deepEqual(initial.data.policy.repositoryNetworkPolicy, savedGrants);
-      assert.equal(initial.data.repositoryNetworkPolicySaveSupported, true);
+      assert.equal(Object.hasOwn(initial.data, "repositoryNetworkPolicySaveSupported"), false);
 
       const privateDiagnostic = "synthetic private repository owner diagnostic";
       const resolve = t.mock.fn(() => {
@@ -1251,6 +1248,15 @@ async function policyWorkerPass({
     additions: [grant],
     application,
   };
+  // Exercise the actual Installation state ports for the saved ceiling. The remaining
+  // controlled provider/queue observations isolate failure classification, not runtime proof.
+  const installationId = `ins_${randomUUID()}`;
+  const ceilingState = new InMemoryPlatformState();
+  const ceilingOwner = new OpenClawController(
+    { id: installationId, name: "Driver policy refusal", createdAt: new Date().toISOString() },
+    { state: ceilingState, sandboxNetworkPolicyCeiling: [grant] },
+  );
+  await ceilingOwner.initializeSandboxNetworkPolicyCeiling("principal");
   const outcomes = [];
   const unit = {
     namespaces: { lockNamespace: async () => ({ status: "ready" }) },
@@ -1269,7 +1275,6 @@ async function policyWorkerPass({
       findRevision: async () => ({
         id: application.revisionId,
         sandboxDriverId: "sandbox",
-        executionAdmission: { version: 2, mode: "unprotected" },
         compute: { id: "compute", implementation: "kubernetes" },
         repositoryCredentials: {},
       }),
@@ -1299,7 +1304,10 @@ async function policyWorkerPass({
   const outcome = await reconcileSandboxPolicy(
     {
       configurations,
-      state: { transactWithQueue: (operation) => operation(unit, queue) },
+      state: {
+        transactWithQueue: (operation) =>
+          ceilingState.transact((actual) => operation({ ...actual, ...unit }, queue)),
+      },
       driver,
       compute: {
         id: "compute",
@@ -1307,8 +1315,7 @@ async function policyWorkerPass({
         resolveSandboxNamespace: async (namespace) => namespace,
       },
       iam: { id: "iam", authorize: async () => ({ allowed: true }) },
-      installationId: "ins-2144",
-      ceiling: [grant],
+      installationId,
       signal,
       maxAttempts: 5,
       deadlineMs: 600_000,

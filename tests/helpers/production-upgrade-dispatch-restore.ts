@@ -101,7 +101,19 @@ export function registerDispatchRestoreTests(
         JSON.parse((await readFile(journal, "utf8")).trimEnd().split("\n").at(-1)!);
 
       await selectNextDeployment(revisionA, "failed");
-      await assert.rejects(f.run(), failure);
+      if (outcome === "succeeded") {
+        // A lost reply leaves only the send in the journal, even after the
+        // operator identifies the failed revision and saves its receipt.
+        await f.failNext("lost-agent-response");
+        await assert.rejects(f.run(), /Do not replace a failed revision until resume/);
+        await writeFile(receipt, JSON.stringify({ id: revisionA }), { mode: 0o600 });
+        assert.deepEqual(await lastEntry(), ["send", namespaceId, agentId]);
+        await assert.rejects(f.run("--resume"), failure);
+        assert.deepEqual(await lastEntry(), ["accept", namespaceId, agentId, revisionA]);
+        assert.equal((await f.state()).dispatches, 1);
+      } else {
+        await assert.rejects(f.run(), failure);
+      }
       assert.equal(await projectedRevision(), revisionA);
       const backup = join(f.directory, "evidence-before-replacement");
       await cp(f.evidence, backup, { recursive: true });

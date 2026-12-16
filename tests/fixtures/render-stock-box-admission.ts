@@ -29,7 +29,7 @@ import {
   render,
   stockTenantPins,
 } from "../../scripts/prepare-stock-box-transition.ts";
-import { apiKeyAuth, tenant } from "../helpers/kubernetes-routed-scenarios.mjs";
+import { tenant } from "../helpers/kubernetes-routed-scenarios.mjs";
 import { preparedHarness } from "./strands-box.ts";
 
 const usage =
@@ -71,10 +71,9 @@ async function deployment(
   assert.deepEqual(compute.stockTenantAdmission, pins);
   assert.deepEqual(options.kubernetes.stockLauncher, { namespace: pins.namespaceName });
 
-  // This CLI runs once in its own process. Seed both in-memory fixture references
-  // before Compute prepares the synthetic revision. No live tenant or Secret lookup.
+  // This CLI runs once in its own process. Pin the fixture tenant before Compute
+  // prepares the synthetic revision. No live tenant or Secret lookup.
   tenant.id = pins.namespaceId;
-  apiKeyAuth.source.namespaceId = pins.namespaceId;
   const source = await preparedHarness();
   assert.equal(source.namespace.name, pins.namespaceName);
   assert.equal(source.revision.credentialDeployment, undefined);

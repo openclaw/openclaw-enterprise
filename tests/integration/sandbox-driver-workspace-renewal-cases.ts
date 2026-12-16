@@ -55,6 +55,7 @@ export function registerSandboxDriverWorkspaceRenewalCases({
           labels: structuredClone(request.labels),
           annotations: structuredClone(request.annotations),
           spec: structuredClone(request.spec),
+          phase: "SANDBOX_PHASE_READY",
           serviceUrls: {},
         };
         return {

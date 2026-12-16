@@ -29,6 +29,7 @@ import {
   ResourceConflictError,
   ScopeViolationError,
 } from "./errors.ts";
+import type { BindingTarget } from "./ports/platform-read-view.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import { exactNamespace, lockNamespace, namespaceIdentity } from "./resource-scope.ts";
 
@@ -76,7 +77,6 @@ const NAMESPACE_POLICY_RESOURCE_KINDS: ReadonlySet<ResourceKind> = new Set<Resou
   "credential_source",
   "sandbox_policy",
   "preset",
-  "secret",
   "service_account",
 ]);
 
@@ -285,13 +285,22 @@ export function createIAMPolicyOperations({
   async function listIAMRoles(
     principalId: string,
     namespaceId: string,
+    roleIds?: readonly string[],
   ): Promise<readonly Readonly<Role>[]> {
     const namespace = await admitIAMPolicyOperation(principalId, namespaceId);
     const driver = iamPolicyDriver("listNamespaceRoles");
+    const ids = roleIds && new Set(roleIds);
+    // Scope the store read, then enforce the same selection for Drivers that supply their own rows.
     return transactions.read((state) =>
-      iamPolicyOperation(() =>
-        driver.listNamespaceRoles!({ policy: state.iamPolicy }, namespace.id),
-      ),
+      iamPolicyOperation(async () => {
+        const policy = ids
+          ? { ...state.iamPolicy, listRoles: (id: string) => state.iamPolicy.listRoles(id, ids) }
+          : state.iamPolicy;
+        const rows = await driver.listNamespaceRoles!({ policy }, namespace.id);
+        return ids
+          ? rows.filter((role) => role.namespaceId === namespace.id && ids.has(role.id))
+          : rows;
+      }),
     );
   }
 
@@ -379,13 +388,28 @@ export function createIAMPolicyOperations({
   async function listIAMAccessBindings(
     principalId: string,
     namespaceId: string,
+    target?: BindingTarget,
   ): Promise<readonly Readonly<AccessBinding>[]> {
     const namespace = await admitIAMPolicyOperation(principalId, namespaceId);
     const driver = iamPolicyDriver("listNamespaceAccessBindings");
     return transactions.read((state) =>
-      iamPolicyOperation(() =>
-        driver.listNamespaceAccessBindings!({ policy: state.iamPolicy }, namespace.id),
-      ),
+      iamPolicyOperation(async () => {
+        const policy = target
+          ? {
+              ...state.iamPolicy,
+              listAccessBindings: (id: string) => state.iamPolicy.listAccessBindings(id, target),
+            }
+          : state.iamPolicy;
+        const rows = await driver.listNamespaceAccessBindings!({ policy }, namespace.id);
+        return target
+          ? rows.filter(
+              (binding) =>
+                binding.namespaceId === namespace.id &&
+                binding.resourceKind === target.resourceKind &&
+                binding.resourceId === target.resourceId,
+            )
+          : rows;
+      }),
     );
   }
 
@@ -395,6 +419,23 @@ export function createIAMPolicyOperations({
       return Object.freeze([]);
     }
     return Object.freeze(groups.map(configuredGroupId));
+  }
+
+  /**
+   * Whether an Agent deploy writes the Agent's operate grant on each source the deployer may
+   * operate (RFC-0040). It does not when decisions come from the `authorize` option, or when the
+   * IAM Driver cannot write Namespace access bindings in this controller's State.
+   */
+  function deployGrantsAgentSources(): boolean {
+    try {
+      return occBindingDriver("createNamespaceAccessBinding") !== undefined;
+    } catch (error) {
+      // A Driver without transactional policy support makes the deploy itself unavailable.
+      if (error instanceof DependencyUnavailableError) {
+        return false;
+      }
+      throw error;
+    }
   }
 
   async function createIAMAccessBinding(
@@ -416,25 +457,53 @@ export function createIAMPolicyOperations({
       );
     }
     const namespace = await admitIAMPolicyOperation(principalId, input.namespaceId);
-    await authority.authorize(principalId, "read", {
-      kind: resourceKind,
-      id: input.resourceId,
-      namespaceId: namespace.id,
-    });
-    const driver = iamPolicyDriver("createNamespaceAccessBinding");
-    const roles = iamPolicyDriver("getNamespaceRole");
-    return transactions.transact(async (state) => {
-      await holdIAMPolicyAuthority(state, principalId, namespace.id, {
+    const deletedTarget =
+      resourceKind === "agent" &&
+      (await transactions.read(
+        async (state) =>
+          (await state.agents.hasDeletedAgent?.(namespace.id, input.resourceId)) === true,
+      ));
+    if (!deletedTarget) {
+      await authority.authorize(principalId, "read", {
         kind: resourceKind,
         id: input.resourceId,
         namespaceId: namespace.id,
       });
+    }
+    const driver = iamPolicyDriver("createNamespaceAccessBinding");
+    const roles = iamPolicyDriver("getNamespaceRole");
+    return transactions.transact(async (state) => {
+      await holdIAMPolicyAuthority(
+        state,
+        principalId,
+        namespace.id,
+        deletedTarget
+          ? undefined
+          : {
+              kind: resourceKind,
+              id: input.resourceId,
+              namespaceId: namespace.id,
+            },
+      );
       await verifyNamespacePolicyResource(namespace.id, resourceKind, input.resourceId);
       const role = await iamPolicyOperation(() =>
         roles.getNamespaceRole!({ policy: state.iamPolicy }, namespace.id, input.roleId),
       );
       if (role !== undefined) {
         assertAccessBindingRoleApplies(role, resourceKind);
+        if (
+          deletedTarget &&
+          role.permissions.some(
+            (permission) =>
+              permission.resourceKind !== "agent" ||
+              !["read_audit", "read_audit_content", "delete_audit"].includes(permission.action),
+          )
+        ) {
+          throw new IAMPolicyValidationError(
+            "/roleId",
+            "A deleted Agent binding can grant only audit permissions.",
+          );
+        }
       }
       return iamPolicyOperation(() =>
         driver.createNamespaceAccessBinding!(
@@ -945,7 +1014,10 @@ export function createIAMPolicyOperations({
         return;
       }
       if (resourceKind === "agent") {
-        if ((await state.agents.findAgent(namespaceId, resourceId)) === undefined) {
+        if (
+          (await state.agents.findAgent(namespaceId, resourceId)) === undefined &&
+          (await state.agents.hasDeletedAgent?.(namespaceId, resourceId)) !== true
+        ) {
           throw new IAMPolicyValidationError(
             "/resourceId",
             "The IAM target Agent does not belong to the Namespace.",
@@ -968,7 +1040,8 @@ export function createIAMPolicyOperations({
         const agents = await state.agents.listAgents(namespaceId);
         for (const agent of agents) {
           if (
-            (await state.revisions.findRevision(namespaceId, agent.id, resourceId)) !== undefined
+            (await state.revisions.findRevisionForBrowsing(namespaceId, agent.id, resourceId)) !==
+            undefined
           ) {
             return;
           }
@@ -992,15 +1065,6 @@ export function createIAMPolicyOperations({
           throw new IAMPolicyValidationError(
             "/resourceId",
             "The IAM target Configuration does not belong to the Namespace.",
-          );
-        }
-        return;
-      }
-      if (resourceKind === "secret") {
-        if ((await state.secrets.findSecret(namespaceId, resourceId)) === undefined) {
-          throw new IAMPolicyValidationError(
-            "/resourceId",
-            "The IAM target Secret does not belong to the Namespace.",
           );
         }
         return;
@@ -1037,6 +1101,7 @@ export function createIAMPolicyOperations({
     deleteIAMRole,
     listIAMAccessBindings,
     defaultUserGroupIds,
+    deployGrantsAgentSources,
     createIAMAccessBinding,
     getIAMAccessBinding,
     deleteIAMAccessBinding,

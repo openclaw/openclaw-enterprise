@@ -76,8 +76,8 @@ For a custom Helm installation, follow these pages in order:
    with `occ installation install`. Keep the bootstrap key in the installation shell.
    Use it there to authenticate to the production API.
 2. [Prepare Namespaces and deploy Agents](deploy/production-agents.md).
-   Grant tenant RoleBindings, choose embedded OpenClaw or dedicated Codex,
-   and grant access to the model Secret. Switch to the [Namespace service key in a separate shell](deploy/production-agents.md#prepare-transport-credentials-and-deploy)
+   Grant tenant RoleBindings, choose the Harness, and authorize the model Source.
+   Switch to the [Namespace service key in a separate shell](deploy/production-agents.md#prepare-transport-credentials-and-deploy)
    before deploying the reviewed Configuration with `occ agent deploy-first`.
 3. [Verify the production workload](deploy/production-agents.md#verify-production-workloads).
    Confirm the selected version and require a real model response. The guide

@@ -131,8 +131,8 @@ It explains an origin refusal separately. Other password refusals keep the
 same message to avoid disclosing account state.
 
 When login interrupts a recognized Console route, `navigation.mts` keeps
-the page, validated Namespace ID, recognized Agent version and tab, and a
-Secrets link's validated Secret ID. It drops unrelated query parameters.
+the page, validated Namespace ID, recognized Agent version and tab.
+It drops unrelated query parameters.
 Password sign-in carries this destination in the current view. A new link
 can supply its own destination even if an older attempt remains or the tab
 cannot read storage. Unreadable storage requires a fresh sign-in. A refusal
@@ -218,6 +218,8 @@ reads. After **Retry**, Namespace and Agent reads carry the confirmed binding.
 - 2026-12-07 13:00: Show the sign-in and session checks before destination recovery. (authoring-run/56f72f53-2fe7-44d3-a532-68faac5bd104 - 0db22fdc29a8c44d3ced669fc738caf3f8830b3c)
 
 - 2026-12-07 10:53: Explain how the Console confirms sign-in across Back, reload and storage failures. (authoring-run/5ad6db94-60b5-44dd-82a6-279a905820cb - 0db22fdc29a8c44d3ced669fc738caf3f8830b3c)
+
+- 2026-12-04 23:33: Remove the retired Secret detail link from sign-in return. (authoring-run/bb321b99-dc14-445a-b6d1-6f09838da4ba - aaf482fc9c7fca05a96a50d53f22b18891680724)
 
 - 2026-11-24 10:03: Distinguish the session cookie and origin checks for sign-in and sign-out. (authoring-run/9f7e7f75-a9d9-41c1-9261-57b348b67fa5 - 265dfda012f6c161342bcc7a2f6c98d6fe0b919f)
 

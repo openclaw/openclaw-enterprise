@@ -15,6 +15,7 @@ import { generateInstallationCheck } from "../../deploy/helm/src/generate-instal
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 import {
   acceptedStartupCase,
+  argoReconciliationCase,
   gatewayRoutingCase,
   leftoverBrokerPeerCase,
   malformedComputeCase,
@@ -32,6 +33,12 @@ const checkScript = await readFile(
   "utf8",
 );
 const tooling = await chartTooling();
+test(
+  "Argo sync retains bootstrap evidence and verifies the incumbent before rollout",
+  tooling,
+  argoReconciliationCase,
+);
+
 const repositoryCredentialValues = {
   "repositoryCredentials.enabled": "true",
   "repositoryCredentials.authority": "prepared-git",
