@@ -63,15 +63,12 @@ import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.
 import {
   AGENT_CREATE_ACCESS_CHECK,
   ACCESS_TAB_UNAVAILABLE,
-  AGENT_DELETE_DENIED,
-  AGENT_STOP_AND_DELETE_DENIED,
   AGENT_STOP_DENIED,
   askForGrant,
   GENERIC_DENIAL,
   MALFORMED_REQUEST,
   RESOURCE_CONFLICT,
   requestedVersionUnavailable,
-  stopRefused,
   STOP_UNKNOWN_DEPLOYMENT_CONFIRMATION,
   VERSION_UNAVAILABLE,
   VERSION_READ_DENIED_HEADING,
@@ -1046,8 +1043,7 @@ test("Only an administrator's session probes Installation administration and rea
     url,
   );
   assert.deepEqual([...new Set(adminReads(adminRequests))].sort(), [
-    `GET /namespaces/${namespace.id}/iam/access-bindings`,
-    `GET /namespaces/${namespace.id}/iam/roles`,
+    `GET /namespaces/${namespace.id}/iam/access-bindings?resourceKind=agent&resourceId=${agent.id}`,
     "GET /observability",
   ]);
   assert.deepEqual(adminDenials(), []);
@@ -1168,15 +1164,10 @@ test("A Restriction on Agent create leaves an administrator's Installation pages
   await page.goto(String(detailUrl(fixture, namespace.id, agent.id, "draft", "configuration")));
   await page.getByRole("heading", { name: "Restricted Agent" }).waitFor();
   await page.getByRole("tab", { name: "Access", exact: true }).waitFor();
-  // The advisory permission result tells the administrator which access to check.
   await page.goto(`${fixture.origin}/console/agents?namespace=${namespace.id}`);
-  const create = page.getByRole("button", {
-    name: "Create Agent",
-    exact: true,
-    description: AGENT_CREATE_ACCESS_CHECK,
-  });
-  await create.waitFor();
-  assert.equal(await create.isDisabled(), true);
+  await page.getByRole("link", { name: agent.name, exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Create Agent" }).count(), 0);
+  assert.equal(await page.getByText(AGENT_CREATE_ACCESS_CHECK, { exact: true }).count(), 0);
   await page.goto(`${fixture.origin}/console/agents/new?namespace=${namespace.id}`);
   await page.getByRole("heading", { name: "Creating Agents is not available" }).waitFor();
   await page.getByRole("status").getByText(AGENT_CREATE_ACCESS_CHECK, { exact: true }).waitFor();
@@ -1570,7 +1561,7 @@ test("Settings distinguishes the configured Strands Box Proxy from its revision 
 });
 
 // Settle all the Installation reads on Settings before revoking the administrator. A pending
-// template, OAuth client, SCIM, or Driver configuration read would exercise a different race.
+// template, OAuth client, SCIM, ceiling, or Driver configuration read would exercise a different race.
 async function waitForDriverConfigurations(page: Page) {
   await page.getByText(/^Inspect startup values accepted by the selected Drivers\./).waitFor();
   await waitForIdleFetches(page);
@@ -1634,6 +1625,7 @@ test("Installation-administration reads after a revoke are refused and audited o
         0,
       );
       assert.equal(await driverSchemas.count(), 0);
+      assert.equal(await page.locator(".network-policy-ceiling").count(), 0);
       assert.equal(await page.getByRole("alert").count(), 0);
     },
     templates: async () => {
@@ -1670,10 +1662,22 @@ test("Installation-administration reads after a revoke are refused and audited o
     await pages[first]();
     assert.equal(await observability.count(), 0, first);
     assert.equal(adminDenials().length, round + 1, first);
+    if (first === "settings") {
+      assert.equal(
+        adminDenials().at(-1)?.action,
+        "openclaw.installation.sandbox_network_policy_ceiling.get",
+      );
+    }
+    const ceilingReads = reads("/installation/sandbox-network-policy-ceiling");
     for (const other of ["access", "agent", "settings", "backends", "templates"] as const) {
       await pages[other]();
     }
     assert.equal(adminDenials().length, round + 1, first);
+    assert.equal(
+      reads("/installation/sandbox-network-policy-ceiling"),
+      ceilingReads,
+      "known nonadministrators send no more ceiling reads",
+    );
   }
 });
 
@@ -1967,6 +1971,183 @@ test("Reads waiting behind a pending administration read end with their page", a
   }
 });
 
+test("Access groups exact Agent grants and removes only the selected binding", async (t) => {
+  const fixture = await createConsoleAppFixture(t, {
+    provisionedPeople: ["roster-user", "roster-reader"],
+  });
+  await fixture.bootstrap();
+  const [person, reader] = fixture.provisionedAccounts;
+  assert.ok(person && reader);
+  const namespace = await fixture.createNamespace("Grant roster", { ready: true });
+  const agent = await fixture.createAgent(namespace.id, "Roster Agent", nativeValues("roster"));
+  const sibling = await fixture.createAgent(namespace.id, "Other Agent", nativeValues("sibling"));
+  const policyPath = `/namespaces/${namespace.id}/iam`;
+  async function grant(
+    subjectId: string,
+    name: string,
+    permissions: readonly [Permission, ...Permission[]],
+    resourceId: string,
+  ) {
+    const role = await fixture.request("POST", `${policyPath}/roles`, {
+      body: { name, permissions },
+    });
+    assert.equal(role.status, 201);
+    const { id: roleId } = identifiedResource(role.data);
+    const binding = await fixture.request("POST", `${policyPath}/access-bindings`, {
+      body: {
+        subjectKind: "identity",
+        subjectId,
+        roleId,
+        resourceKind: permissions[0].resourceKind,
+        resourceId,
+      },
+    });
+    assert.equal(binding.status, 201);
+    return { roleId, bindingId: identifiedResource(binding.data).id };
+  }
+  const admin = await grant(
+    person.principal.id,
+    "Runtime administration",
+    [{ action: "administer", resourceKind: "agent" }],
+    agent.id,
+  );
+  const chat = await grant(
+    person.principal.id,
+    "Research chat",
+    [{ action: "operate", resourceKind: "agent" }],
+    agent.id,
+  );
+  // A familiar role name and an operate grant on another Agent do not authorize native chat here.
+  const editing = await grant(
+    reader.principal.id,
+    "Open chat",
+    [
+      { action: "read", resourceKind: "agent" },
+      { action: "update", resourceKind: "agent" },
+    ],
+    agent.id,
+  );
+  await grant(
+    reader.principal.id,
+    "Other Agent chat",
+    [{ action: "operate", resourceKind: "agent" }],
+    sibling.id,
+  );
+  await grant(
+    person.principal.id,
+    "Discovery",
+    [{ action: "read", resourceKind: "namespace" }],
+    namespace.id,
+  );
+  const service = await fixture.request("POST", `${policyPath}/service-principals`, { body: {} });
+  assert.equal(service.status, 201);
+  const serviceId = identifiedResource(service.data).id;
+  const automation = await grant(
+    serviceId,
+    "Automation",
+    [{ action: "operate", resourceKind: "agent" }],
+    agent.id,
+  );
+  // Two subjects reference Research chat. The panel needs its permissions only once.
+  const sharedRole = await fixture.request("POST", `${policyPath}/access-bindings`, {
+    body: {
+      subjectKind: "identity",
+      subjectId: serviceId,
+      roleId: chat.roleId,
+      resourceKind: "agent",
+      resourceId: agent.id,
+    },
+  });
+  assert.equal(sharedRole.status, 201);
+
+  const { page } = await newPage(t, fixture);
+  const requests = apiRequests(page, fixture.origin);
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "access"));
+  const panel = page.getByRole("region", { name: "Share Agent", exact: true });
+  await panel.getByText("Current policy loaded.", { exact: true }).waitFor();
+  assert.deepEqual(iamReads(requests), [
+    `GET /iam/access-bindings?resourceKind=agent&resourceId=${agent.id}`,
+    `GET /iam/roles?ids=${[admin, chat, editing, automation].map(({ roleId }) => roleId).join(",")}`,
+  ]);
+  const principals = panel.getByRole("list", { name: "Principal grants", exact: true });
+  assert.equal(await principals.locator(":scope > li").count(), 2, "one row per Principal");
+  const summary = principals.locator("summary").filter({ hasText: "Open Agent UI · administer" });
+  assert.equal(await summary.count(), 1);
+  const readerSummary = principals.locator(":scope > li > details > summary").filter({
+    hasText: reader.principal.id,
+  });
+  await readerSummary.getByText("View Agent in OCC", { exact: true }).waitFor();
+  assert.deepEqual(
+    await principals
+      .locator(":scope > li > details > summary [data-principal-label]")
+      .allTextContents(),
+    [person.principal.id, reader.principal.id].sort((left, right) => left.localeCompare(right)),
+  );
+  await readerSummary.click();
+  const readerRow = principals.locator(":scope > li > details[open]");
+  await readerRow.getByText("agent:update", { exact: true }).waitFor();
+  await readerRow.getByText(/Edit Agent/).waitFor();
+  assert.equal(await readerRow.locator(".agent-access-subject-id").isVisible(), false);
+  await readerSummary.click();
+  const otherSubjects = panel.getByRole("list", { name: "Other binding subjects", exact: true });
+  const serviceRow = otherSubjects.locator("summary").filter({ hasText: "Service Principal" });
+  await serviceRow.waitFor();
+  assert.doesNotMatch(await serviceRow.innerText(), /Open chat|Open Agent UI/);
+  await serviceRow.click();
+  assert.equal(await otherSubjects.getByText("Operate Agent", { exact: true }).count(), 2);
+
+  await summary.focus();
+  await page.keyboard.press("Enter");
+  const row = principals.locator(":scope > li > details[open]");
+  await summary.getByText(person.principal.id, { exact: true }).waitFor();
+  const bindingRows = row.getByRole("list", { name: "Direct bindings", exact: true });
+  assert.equal(
+    await bindingRows.getByRole("listitem").count(),
+    2,
+    "Namespace discovery is not an Agent binding",
+  );
+  const administration = bindingRows
+    .getByRole("listitem")
+    .filter({ hasText: "Runtime administration" });
+  const researchChat = bindingRows.getByRole("listitem").filter({ hasText: "Research chat" });
+  await administration.getByText("Administer Agent", { exact: true }).waitFor();
+  await researchChat.getByText("Chat access · Stop Agent", { exact: true }).waitFor();
+  assert.equal(await bindingRows.getByText("View Agent in OCC", { exact: true }).count(), 0);
+  // Exact permissions are readable before opening the IDs disclosure.
+  await administration.getByText("agent:administer", { exact: true }).waitFor();
+  await researchChat.getByText("agent:operate", { exact: true }).waitFor();
+  await administration.getByText("Role and binding IDs", { exact: true }).click();
+  await researchChat.getByText("Role and binding IDs", { exact: true }).click();
+  await administration.getByText(admin.roleId, { exact: true }).waitFor();
+  await administration.getByText(admin.bindingId, { exact: true }).waitFor();
+  const actions = administration.getByRole("button", {
+    name: "Actions for Runtime administration",
+  });
+  await actions.click();
+  await administration.getByRole("button", { name: "Remove binding", exact: true }).click();
+  const confirmation = panel.getByRole("dialog", { name: "Remove binding?" });
+  await confirmation.getByText(/Runtime administration/).waitFor();
+  await confirmation.getByRole("button", { name: "Cancel", exact: true }).click();
+  assert.equal(await actions.evaluate((button) => button === document.activeElement), true);
+  await administration.getByText(admin.bindingId, { exact: true }).waitFor();
+
+  await actions.click();
+  await administration.getByRole("button", { name: "Remove binding", exact: true }).click();
+  const deleted = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === `${policyPath}/access-bindings/${admin.bindingId}` &&
+      response.request().method() === "DELETE",
+  );
+  await confirmation.getByRole("button", { name: "Remove binding", exact: true }).click();
+  assert.equal((await deleted).status(), 204);
+  await panel.getByText("Binding removed.", { exact: false }).waitFor();
+  const summaryLabel = row.locator(":scope > summary");
+  await summaryLabel.getByText("Chat access · operate", { exact: true }).waitFor();
+  assert.equal(await summaryLabel.getByRole("link").count(), 0);
+  await researchChat.getByText(chat.bindingId, { exact: true }).waitFor();
+  assert.equal(await administration.count(), 0);
+});
+
 // Finding D790. The Access tab's panel is built once per page. An administrator who opened it,
 // lost administration with the page open and came back to the tab found the panel read before:
 // "Current policy loaded." and an enabled Remove binding, while nothing said the policy reads were
@@ -2004,16 +2185,20 @@ test("A return to the Access tab after a revoke shows the member notice, audited
   const accessTab = page.getByRole("tab", { name: "Access", exact: true });
   const configurationTab = page.getByRole("tab", { name: "Configuration", exact: true });
   const loaded = page.getByText("Current policy loaded.", { exact: true });
-  const remove = page.getByRole("button", { name: "Remove binding", exact: true });
+  const bindingActions = page.getByRole("button", { name: /^Actions for / });
   await accessTab.click();
   await loaded.waitFor();
-  await waitForEnabled(remove.first());
+  await page
+    .getByRole("list", { name: "Principal grants" })
+    .locator(":scope > li > details > summary")
+    .click();
+  await waitForEnabled(bindingActions.first());
   await configurationTab.click();
   await waitForIdleFetches(page);
   // An administrator's return reads the policy again and shows it as before.
   let sent = requests.length;
   await accessTab.click();
-  await waitForEnabled(remove.first());
+  await waitForEnabled(bindingActions.first());
   await waitForIdleFetches(page);
   assert.equal(await loaded.isVisible(), true);
   assert.equal(policyReads(sent).length, 2);
@@ -2031,7 +2216,7 @@ test("A return to the Access tab after a revoke shows the member notice, audited
   await waitForIdleFetches(page);
   sent = requests.length;
   await accessTab.click();
-  await waitForEnabled(remove.first());
+  await waitForEnabled(bindingActions.first());
   await waitForIdleFetches(page);
   assert.equal(policyReads(sent).length, 2);
   assert.equal(await shared.isVisible(), true);
@@ -2048,7 +2233,7 @@ test("A return to the Access tab after a revoke shows the member notice, audited
   await waitForIdleFetches(page);
   assert.equal(await accessTab.count(), 0);
   assert.equal(await loaded.count(), 0);
-  assert.equal(await remove.count(), 0);
+  assert.equal(await bindingActions.count(), 0);
   assert.equal(policyReads(sent).length, 1);
   assert.equal(iamDenials().length, 1);
 
@@ -2070,7 +2255,12 @@ test("A return to the Access tab after a revoke shows the member notice, audited
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
   await accessTab.click();
   await loaded.waitFor();
-  await waitForEnabled(remove.first());
+  await panel
+    .getByRole("list", { name: "Principal grants" })
+    .locator(":scope > li > details > summary")
+    .first()
+    .click();
+  await waitForEnabled(bindingActions.first());
   assert.equal(iamDenials().length, 1);
 });
 
@@ -2101,20 +2291,20 @@ test("A first Access open after a revoke shows the member notice, audited once",
   await page.getByRole("tab", { name: "Configuration", selected: true }).waitFor();
   await waitForIdleFetches(page);
   assert.equal(await accessTab.count(), 0);
-  assert.deepEqual(deniedActionsSince(fixture, audited), ["openclaw.iam.roles.list"]);
+  assert.deepEqual(deniedActionsSince(fixture, audited), ["openclaw.iam.access_bindings.list"]);
   assert.deepEqual(
     requests
       .slice(sent)
       .filter(({ path }) => path.includes("/iam/"))
       .map(({ path }) => path),
-    [`/namespaces/${namespace.id}/iam/roles`],
+    [`/namespaces/${namespace.id}/iam/access-bindings?resourceKind=agent&resourceId=${agent.id}`],
   );
 });
 
 // Finding D804, the reread before a write. A share or removal reads the policy again before it
 // writes. An administrator revoked with the Access tab open was refused, and audited, twice when
 // she shared: that reread sent both lists at once. It reads one list at a time, so the revoke
-// costs one audited refusal, no write is sent, and the panel asks for Refresh sharing.
+// costs one audited refusal, no write is sent, and the panel asks for Retry.
 test("A share after a revoke rereads the policy one list at a time, audited once", async (t) => {
   // No write is sent, so the Principal ID only has to pass the console's format check.
   const { fixture, page, requests, panel, audited, sent } = await shareRefusedAfterRevoke(
@@ -2129,7 +2319,7 @@ test("A share after a revoke rereads the policy one list at a time, audited once
     ["openclaw.iam.roles.list"],
   );
   assert.deepEqual(iamReads(requests.slice(sent)), ["GET /iam/roles"]);
-  // The form waits for Refresh sharing. Its controls stay in the Tab order, described by the
+  // The form waits for Retry. Its controls stay in the Tab order, described by the
   // refusal that says so, and send nothing (class of finding 2899).
   const refusal = (await panel.getByRole("alert").textContent())?.trim();
   // The Principal ID keeps its own help first.
@@ -2149,9 +2339,9 @@ test("A share after a revoke rereads the policy one list at a time, audited once
 });
 
 // Finding 2943. A share after a revoke is refused once, settles "not an administrator" and the
-// page follows the member's answer (D795). Administration granted again, Refresh sharing sent
+// page follows the member's answer (D795). Administration granted again, Retry sent
 // nothing: the tab knew she was no administrator, so it hid the Access tab and the page stayed
-// read-only until the page's Refresh. Refresh sharing now rereads the Agent's permission answer
+// read-only until the page's Refresh. Retry now rereads the Agent's permission answer
 // and the Namespace's, neither audited, and then the policy, one list at a time. Still revoked,
 // it sends no policy read and adds no audited refusal.
 async function shareRefusedAfterRevoke(
@@ -2185,14 +2375,14 @@ function permissionReads(requests: Requests, namespaceId: string, permissionsPat
     .sort();
 }
 
-test("Refresh sharing after administration is granted again rereads access, then the policy", async (t) => {
+test("Retry after administration is granted again rereads access, then the policy", async (t) => {
   const { fixture, page, requests, regrant, stop, remove, panel, audited, ...opened } =
     await shareRefusedAfterRevoke(t, "Regranted share");
   const accessTab = page.getByRole("tab", { name: "Access", exact: true });
 
   regrant();
   const sent = requests.length;
-  await panel.getByRole("button", { name: "Refresh sharing", exact: true }).click();
+  await panel.getByRole("button", { name: "Retry", exact: true }).click();
   await panel.getByText("Current policy loaded.", { exact: true }).waitFor();
   await waitForIdleFetches(page);
   assert.equal(await accessTab.getAttribute("aria-selected"), "true");
@@ -2215,7 +2405,9 @@ test("Refresh sharing after administration is granted again rereads access, then
     after.slice(0, firstPolicyRead).filter(({ path }) => path.endsWith("/permissions")).length,
     2,
   );
-  assert.deepEqual(iamReads(after), ["GET /iam/roles", "GET /iam/access-bindings"]);
+  assert.deepEqual(iamReads(after), [
+    `GET /iam/access-bindings?resourceKind=agent&resourceId=${opened.agentId}`,
+  ]);
   // The share's refusal is the only audited one.
   assert.deepEqual(deniedActionsSince(fixture, audited), ["openclaw.iam.roles.list"]);
   await page.getByRole("tab", { name: "Configuration", exact: true }).click();
@@ -2223,14 +2415,14 @@ test("Refresh sharing after administration is granted again rereads access, then
   await waitForEnabled(remove);
 });
 
-test("Refresh sharing while still revoked sends no policy read and adds no audited refusal", async (t) => {
+test("Retry while still revoked sends no policy read and adds no audited refusal", async (t) => {
   const { fixture, page, requests, panel, audited, ...opened } = await shareRefusedAfterRevoke(
     t,
     "Still revoked share",
   );
   const accessTab = page.getByRole("tab", { name: "Access", exact: true });
   const sent = requests.length;
-  await panel.getByRole("button", { name: "Refresh sharing", exact: true }).click();
+  await panel.getByRole("button", { name: "Retry", exact: true }).click();
   await page.getByText(ACCESS_TAB_UNAVAILABLE, { exact: true }).waitFor();
   await page.getByRole("tab", { name: "Configuration", selected: true }).waitFor();
   await waitForIdleFetches(page);
@@ -2311,7 +2503,7 @@ test("A revoke the Access tab settles takes away administrator controls without 
     authorizationDenials(fixture.auditSink)
       .slice(audited)
       .map(({ action }: AuditEvent) => action),
-    ["openclaw.iam.roles.list"],
+    ["openclaw.iam.access_bindings.list"],
   );
 });
 
@@ -2364,7 +2556,7 @@ test("A revoke the Access tab settles drops the Namespaces only administration c
   assert.equal(await heading.isVisible(), true);
   assert.equal(listReads(sent).length, 1);
   // The Access tab's refused policy read is the only audited refusal; the list read adds none.
-  assert.deepEqual(deniedActionsSince(fixture, audited), ["openclaw.iam.roles.list"]);
+  assert.deepEqual(deniedActionsSince(fixture, audited), ["openclaw.iam.access_bindings.list"]);
 
   // Administration returns at Refresh, and then ends together with her own Namespace read
   // while the list read is in flight: the page gives way to the Namespace unavailable panel.
@@ -2622,6 +2814,7 @@ async function openAsRevocableAdministrator(
     revoke,
     stop,
     remove,
+    agentId: agent.id,
     agentUrl: `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}`,
     permissionsPath,
     permissionsUrl: `${fixture.origin}${permissionsPath}`,
@@ -2765,7 +2958,7 @@ test("Plugins opened while a newer permission reread is in flight waits for it",
     0,
   );
   // The Access tab's refused policy read is the only audited refusal.
-  assert.deepEqual(deniedActionsSince(fixture, audited), ["openclaw.iam.roles.list"]);
+  assert.deepEqual(deniedActionsSince(fixture, audited), ["openclaw.iam.access_bindings.list"]);
 });
 
 // Finding D792. A refusal after the page confirmed administration settles nothing until the
@@ -2882,7 +3075,7 @@ test("A refused sharing read moves focus off the hidden Access tab", async (t) =
   const read = await holdRequests(
     t,
     page,
-    `${fixture.origin}/namespaces/${namespace.id}/iam/roles`,
+    `${fixture.origin}/namespaces/${namespace.id}/iam/access-bindings?resourceKind=agent&resourceId=${agent.id}`,
     { method: "GET", once: true, fulfill: FORBIDDEN },
   );
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"));
@@ -2914,7 +3107,7 @@ test("Back to a refused Access tab opens Configuration", async (t) => {
   const read = await holdRequests(
     t,
     page,
-    `${fixture.origin}/namespaces/${namespace.id}/iam/roles`,
+    `${fixture.origin}/namespaces/${namespace.id}/iam/access-bindings?resourceKind=agent&resourceId=${agent.id}`,
     { method: "GET", once: true, fulfill: FORBIDDEN },
   );
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"));
@@ -4086,10 +4279,8 @@ test("Agents list row actions explain missing access and still report a refused 
   const stop = row.getByRole("button", { name: "Stop Guarded Agent" });
   const remove = row.getByRole("button", { name: "Delete Guarded Agent" });
 
-  // A refusal that arrives while the dialog is open disables confirmation and moves focus to
-  // Cancel. The redraw replaced the icon that opened the dialog, so closing it must land focus
-  // on the row's new Stop rather than dropping it to the page: Stop is unavailable with its
-  // reason, so it stays focusable and says why (finding 2926).
+  // A late permission denial disables confirmation and moves focus to Cancel.
+  // Closing the dialog returns focus to the Agent link because Stop has disappeared.
   await stop.click();
   const dialog = page.getByRole("dialog", { name: "Stop Guarded Agent?" });
   await dialog.waitFor();
@@ -4105,54 +4296,24 @@ test("Agents list row actions explain missing access and still report a refused 
   await expectReachableReason(page, confirm, AGENT_STOP_DENIED);
   await cancel.click();
   await dialog.waitFor({ state: "hidden" });
-  await page.waitForFunction(() => {
-    const focused = globalThis.document.activeElement;
-    return (
-      focused?.getAttribute("aria-label") === "Stop Guarded Agent" &&
-      focused.getAttribute("aria-disabled") === "true"
-    );
-  });
-
-  // The Agent's real permission read reports neither action, so both icons are disabled with a
-  // visible reason before any confirmation, and nothing is sent. The row's one line names the
-  // grants; the whole reason, with who gives them, is its tooltip and the icons' description.
-  const bothDenied = AGENT_STOP_AND_DELETE_DENIED;
-  await row.getByText(bothDenied, { exact: true }).waitFor();
-  const note = row.locator(".row-action-note");
-  const line = note.locator("[aria-hidden=true]");
-  assert.equal(await line.textContent(), "Needs operate and delete");
-  // The reserved line fits the grant: it is not cut short with an ellipsis.
-  assert.equal(
-    await note.evaluate((node) => node.scrollWidth <= node.clientWidth),
-    true,
-    "the row's note line fits",
+  const name = row.getByRole("link", { name: "Guarded Agent", exact: true });
+  await page.waitForFunction(
+    () => globalThis.document.activeElement?.textContent === "Guarded Agent",
   );
-  assert.equal(await note.getAttribute("title"), bothDenied);
-
-  // On a narrow desktop the table scrolls to the icons. Their full descriptions
-  // must stay inside the table even when the actions column is off screen.
-  await page.setViewportSize({ width: 800, height: 844 });
-  await row.getByRole("link", { name: "Guarded Agent", exact: true }).focus();
-  assert.ok(
-    await page.evaluate(
-      () => globalThis.document.documentElement.scrollWidth <= globalThis.innerWidth,
-    ),
-    "unavailable actions do not widen the page",
-  );
-  for (const action of [stop, remove]) {
-    await expectReachableReason(page, action, bothDenied);
-    assert.equal(await page.getByRole("dialog").count(), 0);
-  }
-  assert.ok(await page.locator(".table-scroll").evaluate((node) => node.scrollLeft > 0));
-  assert.equal(await page.evaluate(() => globalThis.scrollX), 0);
+  assert.equal(await name.evaluate((node) => node.ownerDocument.activeElement === node), true);
+  await stop.waitFor({ state: "detached" });
+  assert.equal(await remove.count(), 0);
+  const actions = page.getByRole("columnheader", { name: "Actions", exact: true });
+  assert.equal(await actions.count(), 0);
+  assert.equal(await row.getByText("Needs Agent operate", { exact: true }).count(), 0);
   assert.deepEqual(nonAuthWriteRequests(requests), []);
 
-  // An operate grant shows after Refresh: Stop becomes available while Delete stays explained.
+  // A grant for operate makes Stop available after Refresh.
   const operate = await bind([{ action: "operate", resourceKind: "agent" }], "agent", agent.id);
   await refresh.click();
-  await row.getByText(AGENT_DELETE_DENIED, { exact: true }).waitFor();
   await stopEnabled();
-  assert.equal(await remove.isDisabled(), true);
+  await remove.waitFor({ state: "detached" });
+  await actions.waitFor();
 
   // The read is advice, not authorization: once the grant is removed, the controller refuses the
   // confirmed write and the row reports that refusal without changing the Agent.
@@ -4163,7 +4324,11 @@ test("Agents list row actions explain missing access and still report a refused 
     .getByRole("dialog", { name: "Stop Guarded Agent?" })
     .getByRole("button", { name: "Stop Agent" })
     .click();
-  await page.getByRole("alert").getByText(stopRefused("Guarded Agent")).waitFor();
+  await page
+    .getByRole("alert")
+    .getByText(/Could not stop Guarded Agent/)
+    .waitFor();
+  await stop.waitFor({ state: "detached" });
   assert.equal(agentStopRequests(requests, namespace.id, agent.id).length, 1);
   assert.equal(
     agentState((await fixture.request("GET", agentPath)).data).desiredRuntimeState,
@@ -4263,46 +4428,36 @@ test("Agents list permission advice updates its own row without moving focus els
   // arrives. Guarded Agent's icons must update, and focus must stay where it was.
   let release = await holdGuardedAdvice();
   await login(page, fixture, listUrl(namespace.id), person.credentials);
-  await otherRow.getByText(AGENT_STOP_AND_DELETE_DENIED, { exact: true }).waitFor();
   const otherLink = otherRow.getByRole("link", { name: "Other Agent" });
+  await otherLink.waitFor();
+  await otherRow.getByRole("button", { name: "Stop Other Agent" }).waitFor({ state: "detached" });
   await otherLink.focus();
   release();
-  await guardedRow.getByText(AGENT_STOP_AND_DELETE_DENIED, { exact: true }).waitFor();
-  assert.equal(
-    await guardedRow.getByRole("button", { name: "Stop Guarded Agent" }).isDisabled(),
-    true,
-  );
+  const actions = page.getByRole("columnheader", { name: "Actions", exact: true });
+  await actions.waitFor({ state: "detached" });
   assert.equal(await otherLink.evaluate((node) => node.ownerDocument.activeElement === node), true);
 
-  // When the focused icon is the one the refusal disables, focus stays on it: the refused icon is
-  // still focusable, and its description says why (finding 2899).
+  // Other Agent can keep the Actions column even when the focused Stop disappears.
+  // On a narrow table, focus must reveal the Guarded Agent link to the left of that column.
+  await bind([{ action: "delete", resourceKind: "agent" }], "agent", other.id);
+  await page.setViewportSize({ width: 800, height: 844 });
   release = await holdGuardedAdvice();
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
   const guardedStop = guardedRow.getByRole("button", { name: "Stop Guarded Agent" });
-  // The rebuilt row's Stop, live until the held answer: the refused one before Refresh is
-  // aria-disabled, not natively disabled (finding 2899).
-  await page.waitForFunction(() => {
-    const stop = globalThis.document.querySelector('[aria-label="Stop Guarded Agent"]');
-    return (
-      stop instanceof HTMLButtonElement &&
-      stop.disabled === false &&
-      stop.getAttribute("aria-disabled") !== "true"
-    );
-  });
+  const name = guardedRow.getByRole("link", { name: "Guarded Agent", exact: true });
+  const linkWithinTable = () =>
+    name.evaluate((node) => {
+      const link = node.getBoundingClientRect();
+      const table = node.closest(".table-scroll")!.getBoundingClientRect();
+      return link.left >= table.left && link.right <= table.right;
+    });
   await guardedStop.focus();
+  await guardedStop.scrollIntoViewIfNeeded();
+  assert.equal(await linkWithinTable(), false, "the table clips the Agent link before the denial");
   release();
-  await guardedRow.getByText(AGENT_STOP_AND_DELETE_DENIED, { exact: true }).waitFor();
-  await page.waitForFunction(() => {
-    const focused = globalThis.document.activeElement;
-    return (
-      focused?.getAttribute("aria-label") === "Stop Guarded Agent" &&
-      focused.getAttribute("aria-disabled") === "true"
-    );
-  });
-  assert.equal(
-    await guardedStop.evaluate((node) => node === globalThis.document.activeElement),
-    true,
-  );
-  assert.ok((await accessibleDescription(guardedStop)).includes(AGENT_STOP_AND_DELETE_DENIED));
+  await guardedStop.waitFor({ state: "detached" });
+  assert.equal(await name.evaluate((node) => node.ownerDocument.activeElement === node), true);
+  assert.equal(await linkWithinTable(), true, "the focused Agent link is visible");
+  assert.equal(await actions.count(), 1);
   assert.deepEqual(nonAuthWriteRequests(requests), []);
 });

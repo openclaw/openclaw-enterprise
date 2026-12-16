@@ -391,8 +391,9 @@ test("production image upgrades preserve controller/runtime ownership and wait f
 
   const bin = join(directory, "bin");
   await mkdir(bin);
-  // Use real JSON operations for the comparison files, dispatch journal and receipts.
-  const dispatchJson = `if [[ "$*" == '-e .profiled == true' || "$*" == *'egressCidrs'* || "\${!#}" == */before-helm-submission.json || "\${!#}" == */*-guard.json ]]; then
+  // Evaluate the candidate's Sandbox settings before the generic fixture replies for .id.
+  const dispatchJson = `if [[ "$*" == '-e .drivers.sandbox '* || "$*" == '-e .sandboxNetworkPolicyDefaults '* ||
+    "$*" == '-e .profiled == true' || "$*" == *'egressCidrs'* || "\${!#}" == */before-helm-submission.json || "\${!#}" == */*-guard.json ]]; then
   PATH="$ORIGINAL_TOOL_PATH" exec jq "$@"
 fi
 if [[ "\${!#}" == */before-helm-status.json || "\${!#}" == */after-helm-status.json || "$*" == *'repositoryWorkerRestart'* || "$*" == *'def identifier:'* || "$*" == '-e .spec.replicas == 1 '* || "$*" == '-e .spec.replicas == 0 '* || "$*" == *'.revisionId'* || "$*" == *'.harness.overrides'* || "$*" == *'revisionId: .activeRevisionId'* || "$*" == *'.evidenceDirectory.path'* || "$*" == *'.dispatchJournal'* || "$*" == *'.agentId, .state'* || "$*" == *'.baselineRevisionId'* || "$*" == *'.preconditions.uid'* || "$*" == *'propagationPolicy'* || "$*" == '-er .metadata.name' || "$*" == '-er .metadata.uid' || "$*" == *'.metadata.ownerReferences'* || "$*" == *'.status.initContainerStatuses'* || "\${!#}" == */preflight-cleanup-dependency.json || "$1" == '-cs' || "$1" == '-ser' || "$1" == '-cser' || "$1" == '-Rse' ]]; then
@@ -1831,8 +1832,11 @@ fi
 `,
     { interpreter: "bash" },
   );
+  // The fixture strips inherited shell options. Exercise allexport and nocasematch explicitly.
+  const bashOptions = ["--noprofile", "--norc", "-a", "-O", "nocasematch"];
   for (const [left, right, status, partial] of [
     ['{"value":"synthetic-private","n":1}', '{"n":1,"value":"synthetic-private"}', 0],
+    ['{"value":"synthetic-private-A"}', '{"value":"synthetic-private-a"}', 1],
     ['{"n":1}', '{"n":2}', 1],
     ["{}", "{}", 0],
     ['{"n":true}', '{"n":"true"}', 1],
@@ -1846,10 +1850,9 @@ fi
   ] satisfies [string, string, number, string?][]) {
     await writeFile(protectedFile, left);
     await writeFile(observedFile, right);
-    // Exercise deliberate allexport without importing ambient shell startup options.
     const result = await execute(
       "bash",
-      ["--noprofile", "--norc", "-a", compareScript, protectedFile, observedFile],
+      [...bashOptions, compareScript, protectedFile, observedFile],
       {
         cwd: repository,
         env: {
@@ -1862,6 +1865,9 @@ fi
     ).then((result) => ({ ...result, code: 0 }), processFailure);
     assert.equal(result.code, status);
     assert.equal(result.stdout, status === 0 ? "Configurations match.\n" : "");
+    if (status === 1) {
+      assert.match(result.stderr, /^Configurations differ:/u);
+    }
     assert.doesNotMatch(result.stderr, /synthetic-private/);
   }
 });

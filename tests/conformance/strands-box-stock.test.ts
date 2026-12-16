@@ -3,7 +3,6 @@ import {
   githubRepositoryGitRequests,
   githubRepositoryMetadataRequest,
   githubPullRequestCreationRequest,
-  githubRepositoryReadForAgent,
   githubRepositoryReadRequests,
   githubRepositoryWriteRequests,
 } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
@@ -51,11 +50,11 @@ import {
   compileStockRoutes,
   gitRoute,
   httpDestinations,
-  parseStrandsBoxExcludedCidr,
   responsesRoute,
   workspacePolicy,
 } from "../../apps/controller/src/drivers/sandbox/strands-box/config.ts";
 import {
+  ConfigurationValidationError,
   injectionRequestMatch,
   type CredentialInjectionRule,
   type DeploymentPolicy,
@@ -63,10 +62,7 @@ import {
 } from "../../packages/contracts/src/index.ts";
 import { supportsStrandsBoxCredentialDeployment } from "../../apps/controller/src/composition/strands-box-credential-admission.ts";
 import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts";
-import {
-  supportsStockPolicy,
-  validStockConfiguration,
-} from "../../apps/controller/src/drivers/sandbox/strands-box/model.ts";
+import { supportsStockPolicy } from "../../apps/controller/src/drivers/sandbox/strands-box/model.ts";
 import { githubActionsDownloadGrants } from "../../apps/controller/src/drivers/repo/github/actions-downloads.ts";
 import {
   PUBLIC_GIT_READ_CEDAR_PREDICATES,
@@ -77,11 +73,8 @@ import {
   validateStockRevision,
 } from "../../apps/controller/src/drivers/sandbox/strands-box/model.ts";
 import {
-  STRANDS_BOX_PUBLIC_HTTPS_443_IPV4_EXCEPT,
-  STRANDS_BOX_PUBLIC_HTTPS_443_IPV6_EXCEPT,
   strandsBoxEndpointEgress,
   strandsBoxGatewayEgress,
-  strandsBoxPublicHttps443Egress,
   strandsBoxResources,
   strandsBoxResourceInputs,
 } from "../../apps/controller/src/drivers/sandbox/strands-box/resources.ts";
@@ -94,6 +87,7 @@ import { startStockCredsd } from "../../deploy/runtime/strands-box/stock-credsd.
 import { stockGitConfig } from "../../deploy/runtime/strands-box/stock-guard.mjs";
 import type { OpenClawConfigurationDocument } from "../../packages/contracts/src/index.ts";
 import {
+  managedBoxSelection,
   boxWorkspaceProgram,
   credsdClient,
   credsdLease,
@@ -102,6 +96,8 @@ import {
   preparedHarnessFixture,
   selection,
   stagedStockFixture,
+  stockDeploymentCandidate,
+  stockGitAccess,
 } from "../fixtures/strands-box.ts";
 import {
   gatewayRouting,
@@ -374,7 +370,7 @@ test("standalone stock Git renders only admitted repositories and refuses execut
     });
   }
   const delegation = (ceiling: unknown) => ({
-    subject: "agent",
+    binary: "/**",
     repositoryNetworkPolicyCeiling: ceiling,
   });
   const accepted = await renderFiles(policy, delegation(grants));
@@ -515,15 +511,18 @@ test("boxConfigFiles assigns unique Cedar @id annotations across combined model 
   });
   const policyIds = [...files["policy.dw"].matchAll(/^@id\("([^"]+)"\)/gmu)].map(([, id]) => id);
   assert.equal(policyIds.length, new Set(policyIds).size);
-  assert.deepEqual(policyIds, [
-    "connect_0_443",
-    "request_0_443",
-    "connect_1_443",
-    "request_1_443",
-    "workspace_shell",
-    "workspace_files",
-    "dev_null",
-  ]);
+  assert.deepEqual(
+    policyIds.filter((id) => !id?.startsWith("protected_")),
+    [
+      "connect_0_443",
+      "request_0_443",
+      "connect_1_443",
+      "request_1_443",
+      "workspace_shell",
+      "workspace_files",
+      "dev_null",
+    ],
+  );
   assert.match(
     files["policy.dw"],
     /@id\("request_0_443"\)[\s\S]*?api\.openai\.com[\s\S]*?\/v1\/responses/u,
@@ -605,19 +604,40 @@ test("gitRoute validates canonical repository grants and permits only none apiLi
   }
 });
 
-test("stock configuration rejects overlapping destinations and foreign profiles", () => {
+test("stock configuration accepts whole-Agent HTTP ports and rejects unsupported rules and profiles", () => {
   const options = selection("oce-tenant");
   assert.deepEqual(validateConfiguration(options), []);
-  const endpoint = options.policy.network.endpoints[0]!;
-  for (const endpoints of [
-    [],
-    [endpoint, endpoint],
-    [endpoint, { host: "github.com", ports: [80] }],
-    [{ host: "*.openai.com", ports: [443] }],
-    [{ ...endpoint, ports: [443, 80] }],
+  const rule = {
+    name: "docs",
+    endpoints: [{ host: "docs.example.com", ports: [80, 8080, 443, 8443] }],
+  };
+  const configure = (networkPolicies: typeof options.policy.networkPolicies) =>
+    new StrandsBoxSandboxDriver(
+      { ...options, policy: { networkPolicies } },
+      { ...managedBoxSelection, id: "box" },
+    );
+  const defaults = configure([rule]).admitNetworkPolicy([], 1).defaults;
+  assert.deepEqual(defaults.docs, { ...rule, binaries: [{ path: "/**" }] });
+  assert.deepEqual(defaults[STRANDS_BOX_PUBLIC_GIT_READ_RULE_NAME], strandsBoxPublicGitReadRule());
+  for (const endpoint of [
+    { host: "*.openai.com", ports: [443] },
+    { host: "127.0.0.1", ports: [80] },
+    { host: "10.42.0.1", ports: [8443] },
+    { host: "169.254.169.254", ports: [443] },
+    { host: "api.example.test", ports: [443], tls: "skip" as const },
+    { host: "api.example.test", ports: [443], protocol: "tcp" },
   ]) {
-    assert.ok(validateConfiguration({ ...options, policy: { network: { endpoints } } }).length);
+    assert.throws(
+      () => configure([{ ...rule, endpoints: [endpoint] }]),
+      ConfigurationValidationError,
+    );
   }
+  assert.throws(() => configure([rule, rule]), ConfigurationValidationError);
+  assert.throws(
+    () => configure([{ ...rule, binaries: [{ path: "/usr/bin/curl" }] }]),
+    ConfigurationValidationError,
+  );
+  assert.throws(() => configure([{ ...rule, binaries: [] }]), ConfigurationValidationError);
   assert.ok(
     validateConfiguration({
       ...options,
@@ -776,28 +796,86 @@ test("a held stock revision projects material only on its launcher and refuses m
     () => render({ ...staged, requirements: context.requirements }, stagedOptions),
     refused,
   );
+  // One saved rule spans the managed model port, an exact approval and
+  // a public-only approval. Only the last two are ordinary permits.
+  const alternate = { binary: "/**", host: route.host, ports: [{ from: 8443, to: 8443 }] };
+  const delegated = { ...alternate, ports: [{ from: 9443, to: 9443 }] };
+  const snapshot = staged.revision.sandboxPolicy!;
+  const restricted = {
+    ...staged.revision,
+    sandboxPolicy: {
+      ...snapshot,
+      additions: [
+        {
+          ...alternate,
+          id: "catalog",
+          ports: [...route.ports, ...alternate.ports, ...delegated.ports],
+        },
+      ],
+      publicOnlyAdditions: [{ id: "catalog", ports: [...route.ports, ...delegated.ports] }],
+    },
+    credentialDeployment: {
+      ...deployment,
+      networkAccessPolicy: { allowed: [alternate, delegated, ...allowed] },
+    },
+  };
+  const narrowed = render({ ...staged, revision: restricted }, stagedOptions).data;
+  // A second saved approval for the same ordinary port must not consume
+  // another pair of permits or renumber the public-only rules on replay.
+  const repeated = {
+    ...restricted,
+    sandboxPolicy: {
+      ...restricted.sandboxPolicy,
+      additions: [...restricted.sandboxPolicy.additions, { ...alternate, id: "catalog-copy" }],
+    },
+  };
+  assert.equal(
+    render({ ...staged, revision: repeated }, stagedOptions).data["policy.dw"],
+    narrowed["policy.dw"],
+  );
+  const ordinary = narrowed["policy.dw"]!.split("@id").filter((rule) => rule.includes("ordinary_"));
+  assert.equal(ordinary.length, 4);
+  for (const rule of ordinary) {
+    assert.ok(!rule.includes("context.input.port == 443"));
+    const publicOnly = rule.includes("context.input.port == 9443");
+    assert.equal(rule.includes("context.input.port == 8443"), !publicOnly);
+    if (rule.includes("ordinary_connect")) {
+      assert.equal(rule.includes('context.input.ip4 like "10.*"'), publicOnly);
+      assert.equal(rule.includes("context.input has ip6"), publicOnly);
+    }
+  }
+  assert.doesNotMatch(narrowed["box.toml"]!, /api\.openai\.com:(8443|9443)/u);
+  assert.throws(
+    () =>
+      render({ ...staged, revision: { ...restricted, sandboxPolicy: snapshot } }, stagedOptions),
+    refused,
+  );
+
   // An executable-only authorization cannot become a grant to every process.
   for (const grants of [
     [{ ...route, binary: "/usr/bin/codex" }],
+    [{ ...route, binary: "/**", subject: "agent" }],
     [
       {
         ...route,
-        subject: "agent" as const,
+        binary: "/**" as const,
         requestPolicy: { ...route.requestPolicy, path: "/v1/**" },
       },
     ],
-    [...allowed, { subject: "agent" as const, host: route.host, ports: route.ports }],
+    [...allowed, { binary: "/**" as const, host: route.host, ports: route.ports }],
   ]) {
     for (const override of [
       { networkAccessPolicy: { allowed: grants } },
       {
-        injectionPolicies: [
+        bindings: [
           {
-            bindingRef: "model",
-            allowedRequests: grants.map((request) => ({
-              ...request,
-              presentation: { header: "authorization" },
-            })),
+            ...deployment.bindings[0]!,
+            injectionPolicy: {
+              allowedRequests: grants.map((request) => ({
+                ...request,
+                presentation: { header: "authorization" },
+              })),
+            },
           },
         ],
       },
@@ -987,145 +1065,26 @@ test("receiver seccomp generator script accepts ARM64 and AMD64 RuntimeDefault b
 });
 
 test("staged Box with repository access renders GitHub Git, PR API, gitconfig, and refresh Secret while refusing plugin bindings", async () => {
-  const { staged, stagedOptions, route, deployment, sourceId, configurationId } =
-    await stagedStockFixture();
+  const { staged, stagedOptions, sourceId, configurationId } = await stagedStockFixture();
   const repoSourceId = "src-github-app-1";
-  const repoOptions = {
-    ...stagedOptions,
-    policy: {
-      ...stagedOptions.policy,
-      network: {
-        endpoints: [
-          { host: "api.openai.com", ports: [443] },
-          { host: "github.com", ports: [443] },
-          { host: "api.github.com", ports: [443] },
-        ],
-      },
-    },
-  };
-  assert.deepEqual(validateConfiguration(repoOptions), []);
-
-  const gitInfo = {
-    subject: "agent" as const,
-    host: "github.com",
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: {
-      type: "http" as const,
-      method: "GET" as const,
-      path: "/acme/app.git/info/refs",
-    },
-  };
-  const gitUpload = {
-    subject: "agent" as const,
-    host: "github.com",
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: {
-      type: "http" as const,
-      method: "POST" as const,
-      path: "/acme/app.git/git-upload-pack",
-    },
-  };
-  const gitReceive = {
-    subject: "agent" as const,
-    host: "github.com",
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: {
-      type: "http" as const,
-      method: "POST" as const,
-      path: "/acme/app.git/git-receive-pack",
-    },
-  };
-  const ghPrCreate = {
-    subject: "agent" as const,
-    host: "api.github.com",
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: {
-      type: "http" as const,
-      method: "POST" as const,
-      path: "/repos/acme/app/pulls",
-    },
-  };
-  const ghIssueCreate = {
-    ...ghPrCreate,
-    requestPolicy: { ...ghPrCreate.requestPolicy, path: "/repos/acme/app/issues" },
-  };
+  const repoOptions = stagedOptions;
+  const ghPrCreate = githubPullRequestCreationRequest("acme/app");
   function repositoryReads(repository: string, id: number) {
-    return [`/repos/${repository}`, `/repositories/${id}`].flatMap((base) =>
-      ["issues", "pulls"].map((family) => ({
-        ...ghPrCreate,
-        requestPolicy: {
-          type: "http" as const,
-          method: "GET" as const,
-          path: `${base}/${family}/**`,
-        },
-      })),
-    );
+    return [
+      ...githubRepositoryReadRequests("repos", repository),
+      ...githubRepositoryReadRequests("repositories", String(id)),
+    ];
   }
-  const ghReads = repositoryReads("acme/app", 42);
-  const ghPublicMeta = {
-    subject: "agent" as const,
-    host: "api.github.com",
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: { type: "http" as const, method: "GET" as const, path: "/repos/acme/app" },
-  };
-
   const namespaceId = staged.revision.namespaceId;
-  const repoDeployment = {
-    ...deployment,
-    bindings: [
-      deployment.bindings[0]!,
-      {
-        bindingRef: "repository",
-        sourceRef: { kind: "credential_source" as const, namespaceId, id: repoSourceId },
-        consumer: { kind: "repository" as const },
-        projection: {
-          environment: "GITHUB_TOKEN",
-        },
-      },
-    ],
-    injectionPolicies: [
-      deployment.injectionPolicies[0]!,
-      {
-        bindingRef: "repository",
-        allowedRequests: [
-          { ...gitInfo, presentation: { header: "authorization" } },
-          { ...gitUpload, presentation: { header: "authorization" } },
-          { ...gitReceive, presentation: { header: "authorization" } },
-          { ...ghPrCreate, presentation: { header: "authorization" } },
-          { ...ghIssueCreate, presentation: { header: "authorization" } },
-          ...ghReads.map((request) => ({
-            ...request,
-            presentation: { header: "authorization" as const },
-          })),
-        ],
-      },
-    ],
-    networkAccessPolicy: {
-      allowed: [
-        { ...route, subject: "agent" as const },
-        gitInfo,
-        gitUpload,
-        gitReceive,
-        ghPrCreate,
-        ghIssueCreate,
-        ...ghReads,
-        ghPublicMeta,
-      ],
-    },
-  };
-
-  assert.equal(staged.revision.harnessAuth?.method, "credential_source");
-  const tokenServiceInstanceId = staged.revision.harnessAuth.tokenServiceInstanceId!;
+  const git = stockGitAccess(staged.revision, repoSourceId, {
+    access: "write",
+    api: [ghPrCreate, githubIssueCreationRequest("acme/app"), ...repositoryReads("acme/app", 42)],
+    publicRequests: [githubRepositoryMetadataRequest("acme/app")],
+  });
+  const repoDeployment = git.credentialDeployment;
   const repoContext: Context = {
     ...staged,
-    revision: {
-      ...staged.revision,
-      credentialDeployment: repoDeployment,
-      credentialSources: [
-        { sourceId, sourceType: "static", tokenServiceInstanceId },
-        { sourceId: repoSourceId, sourceType: "github-app-installation", tokenServiceInstanceId },
-      ],
-    },
+    revision: { ...staged.revision, ...git },
     requirements: {
       ...staged.requirements,
       environment: [
@@ -1248,46 +1207,57 @@ test("staged Box with repository access renders GitHub Git, PR API, gitconfig, a
       access: "write" as const,
     })).sort((a, b) => a.repository.localeCompare(b.repository));
     const requests = [
-      ...githubRepositoryGitRequests(repos, { subject: "agent" }),
+      ...githubRepositoryGitRequests(repos),
       ...(reads
         ? repos.flatMap(({ repository }, index) => repositoryReads(repository, index + 1))
         : []),
     ];
     const credentialDeployment = {
       ...repoDeployment,
-      injectionPolicies: [
-        repoDeployment.injectionPolicies[0]!,
+      bindings: [
+        repoDeployment.bindings[0]!,
         {
-          bindingRef: "repository",
-          allowedRequests: requests.map((request) => ({
-            ...request,
-            presentation: { header: "authorization" as const },
-          })),
+          ...repoDeployment.bindings[1]!,
+          injectionPolicy: {
+            allowedRequests: requests.map((request) => ({
+              ...request,
+              presentation: { header: "authorization" as const },
+            })),
+          },
         },
       ],
       networkAccessPolicy: {
         allowed: [
           repoDeployment.networkAccessPolicy.allowed[0]!,
-          ...repos.map(({ repository }) =>
-            githubRepositoryMetadataRequest(repository, { subject: "agent" }),
-          ),
+          ...repos.map(({ repository }) => githubRepositoryMetadataRequest(repository)),
           ...requests,
         ],
       },
     };
-    return render(
-      { ...repoContext, revision: { ...repoContext.revision, credentialDeployment } },
-      repoOptions,
-    ).data;
+    const revision = {
+      ...repoContext.revision,
+      sandboxPolicy: {
+        ...repoContext.revision.sandboxPolicy!,
+        repositoryNetworkPolicy: admitRepositoryNetworkPolicy(repos, repos)!,
+      },
+      credentialDeployment,
+    };
+    const data = render({ ...repoContext, revision }, repoOptions).data;
+    // Recovery checks the actual ConfigMap against a fresh compilation of the frozen policy.
+    assert.equal(
+      data["policy.dw"],
+      compileStockPolicy(
+        structuredClone(credentialDeployment),
+        undefined,
+        revision.credentialSources,
+      ),
+    );
+    return data;
   }
 
-  // Restart compares the saved policy byte for byte. Repository reads left this rendering
-  // unchanged; the digest moved once, when the skills rule moved to the home path.
   const beforeReads = renderRepositories(5, false);
-  assert.equal(
-    createHash("sha256").update(beforeReads["policy.dw"]!).digest("hex"),
-    "18377652f322a3bcfe928fba9ddd4cd86aab51f4f88c9a3f2ced249f16bf5f8c",
-  );
+  assert.ok(beforeReads["policy.dw"]!.includes('context.input.path == "/repos/acme/repo5"'));
+  assert.doesNotMatch(beforeReads["box.toml"]!, /api\.github\.com/u);
   // All 16 repositories must keep their named and numeric families in the rendered policy.
   const full = renderRepositories(16, true);
   for (let i = 1; i <= 16; i++) {
@@ -1300,10 +1270,12 @@ test("staged Box with repository access renders GitHub Git, PR API, gitconfig, a
     }
   }
 
+  // An otherwise well-formed metadata route still needs a grant for that repository.
+  const unselected = structuredClone(repoDeployment);
+  unselected.networkAccessPolicy.allowed.push(githubRepositoryMetadataRequest("acme/another"));
+  assert.equal(supportsStockPolicy(unselected), false);
+
   // Frozen rules must keep the canonical repository and read-only method.
-  const capabilities = {
-    endpoints: repoOptions.policy.network.endpoints,
-  };
   for (const [method, path] of [
     ["POST", "/repositories/42/issues/**"],
     ["HEAD", "/repositories/42/pulls/**"],
@@ -1319,13 +1291,13 @@ test("staged Box with repository access renders GitHub Git, PR API, gitconfig, a
     const forged = structuredClone(repoDeployment);
     for (const request of [
       ...forged.networkAccessPolicy.allowed,
-      ...forged.injectionPolicies[1]!.allowedRequests,
+      ...forged.bindings[1]!.injectionPolicy.allowedRequests,
     ]) {
       if (request.requestPolicy?.path === "/repositories/42/issues/**") {
         Object.assign(request.requestPolicy, { method, path });
       }
     }
-    assert.equal(supportsStockPolicy(forged, capabilities), false, method + " " + path);
+    assert.equal(supportsStockPolicy(forged), false, method + " " + path);
   }
   // GitHub's pagination links for checks and statuses use the numeric repository ID.
   const checkReads = ["/repos/acme/app", "/repositories/42"].flatMap((base) =>
@@ -1339,18 +1311,21 @@ test("staged Box with repository access renders GitHub Git, PR API, gitconfig, a
     })),
   );
   const checksDeployment = structuredClone(repoDeployment);
-  checksDeployment.injectionPolicies[1] = {
-    ...checksDeployment.injectionPolicies[1]!,
-    allowedRequests: [
-      ...checksDeployment.injectionPolicies[1]!.allowedRequests,
-      ...checkReads.map((request) => ({
-        ...request,
-        presentation: { header: "authorization" as const },
-      })),
-    ],
+  checksDeployment.bindings[1] = {
+    ...checksDeployment.bindings[1]!,
+    injectionPolicy: {
+      ...checksDeployment.bindings[1]!.injectionPolicy,
+      allowedRequests: [
+        ...checksDeployment.bindings[1]!.injectionPolicy.allowedRequests,
+        ...checkReads.map((request) => ({
+          ...request,
+          presentation: { header: "authorization" as const },
+        })),
+      ],
+    },
   };
   checksDeployment.networkAccessPolicy.allowed.push(...checkReads);
-  assert.equal(supportsStockPolicy(checksDeployment, capabilities), true);
+  assert.equal(supportsStockPolicy(checksDeployment), true);
   const checksData = render(
     {
       ...repoContext,
@@ -1369,21 +1344,20 @@ test("staged Box with repository access renders GitHub Git, PR API, gitconfig, a
     );
   }
   const publicRead = structuredClone(repoDeployment);
-  publicRead.injectionPolicies[1] = {
-    ...publicRead.injectionPolicies[1]!,
-    allowedRequests: publicRead.injectionPolicies[1]!.allowedRequests.filter(
-      (request) => request.requestPolicy?.path !== "/repositories/42/issues/**",
-    ),
+  publicRead.bindings[1] = {
+    ...publicRead.bindings[1]!,
+    injectionPolicy: {
+      ...publicRead.bindings[1]!.injectionPolicy,
+      allowedRequests: publicRead.bindings[1]!.injectionPolicy.allowedRequests.filter(
+        (request) => request.requestPolicy?.path !== "/repositories/42/issues/**",
+      ),
+    },
   };
-  assert.equal(
-    supportsStockPolicy(publicRead, capabilities),
-    false,
-    "repository read must stay credentialed",
-  );
+  assert.equal(supportsStockPolicy(publicRead), false, "repository read must stay credentialed");
 
   // Plugin-bound managed API Sources are refused by stock Strands Box.
   const vendorRequest = {
-    subject: "agent" as const,
+    binary: "/**" as const,
     host: "api.vendor.example",
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http" as const, method: "GET" as const, path: "/v1/items" },
@@ -1402,28 +1376,16 @@ test("staged Box with repository access renders GitHub Git, PR API, gitconfig, a
           connection: "default",
         },
         projection: { environment: "VENDOR_API_KEY" },
-      },
-    ],
-    injectionPolicies: [
-      ...repoDeployment.injectionPolicies,
-      {
-        bindingRef: "plugin:vendor:api-key",
-        allowedRequests: [{ ...vendorRequest, presentation: { header: "authorization" } }],
+        injectionPolicy: {
+          allowedRequests: [{ ...vendorRequest, presentation: { header: "authorization" } }],
+        },
       },
     ],
     networkAccessPolicy: {
       allowed: [...repoDeployment.networkAccessPolicy.allowed, vendorRequest],
     },
   };
-  assert.equal(
-    supportsStockPolicy(pluginDeployment, {
-      endpoints: [
-        ...repoOptions.policy.network.endpoints,
-        { host: "api.vendor.example", ports: [443] },
-      ],
-    }),
-    false,
-  );
+  assert.equal(supportsStockPolicy(pluginDeployment), false);
 });
 
 test("a managed Box Gateway defaults to an empty bundled list without Repository access", async () => {
@@ -1775,19 +1737,19 @@ test("stock-credsd leases a rotating token for 30 seconds so Box asks again and 
 
 test("httpDestinations deduplicates trailing-slash equivalent paths and retains the broader path in both orderings", () => {
   const getItems = {
-    subject: "agent" as const,
+    binary: "/**" as const,
     host: "api.vendor.test",
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http" as const, method: "GET" as const, path: "/v1/items" },
   };
   const postItemsSlash = {
-    subject: "agent" as const,
+    binary: "/**" as const,
     host: "api.vendor.test",
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http" as const, method: "POST" as const, path: "/v1/items/" },
   };
   const postItemsChild = {
-    subject: "agent" as const,
+    binary: "/**" as const,
     host: "api.vendor.test",
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http" as const, method: "POST" as const, path: "/v1/items/create" },
@@ -2693,12 +2655,6 @@ process.exit(1);
 });
 
 test("custom Dedicated Codex configurations reach the revision listener in stock and receiver modes", async () => {
-  const driver = new StrandsBoxSandboxDriver(selection("oce-tenant"), {
-    id: "strands",
-    authentication: { mode: "inCluster" },
-    dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
-    routing: gatewayRouting,
-  });
   const baseGateway = { ...routedGatewayConfiguration(), controlUi: { enabled: false } };
   const cases: readonly [string, OpenClawConfigurationDocument, string | undefined][] = [
     [
@@ -2746,7 +2702,7 @@ test("custom Dedicated Codex configurations reach the revision listener in stock
   ];
 
   for (const [, raw, expectedApprovalLine] of cases) {
-    const { context, objects } = await preparedHarnessFixture(raw, driver);
+    const { context, objects } = await preparedHarnessFixture(raw);
     // Compute renders the Gateway's document from the revision: only references to the
     // listener, its token and its certificate, and no caller header on that connection.
     const gatewayDocument = [...objects.values()].find(
@@ -2788,61 +2744,18 @@ test("custom Dedicated Codex configurations reach the revision listener in stock
     assert.match(stock.data["box.toml"]!, /secret\.inject = "phantom"/u);
 
     const receiver = render(
-      (await preparedHarnessFixture(raw, driver, { delivery: "direct" })).context,
+      (await preparedHarnessFixture(raw, undefined, { delivery: "direct" })).context,
       selection(),
     );
     assert.match(receiver.data["box.toml"]!, /container-agent = true/u);
   }
 });
 
-test("staged Box routes static and rotating direct APIs via credsd://, permits /usr/bin/curl only with direct bindings, and refuses prefix overlaps", async () => {
+test("Strands Box limits static and rotating direct APIs to approved requests and refuses prefix overlaps", async () => {
   const { staged, stagedOptions, route, deployment, sourceId, configurationId } =
     await stagedStockFixture();
-  const apiOptions = {
-    ...stagedOptions,
-    policy: {
-      ...stagedOptions.policy,
-      network: {
-        endpoints: [
-          { host: "api.openai.com", ports: [443] },
-          { host: "api.stripe.com", ports: [443] },
-          { host: "api.linear.app", ports: [443] },
-        ],
-      },
-    },
-  };
-  assert.deepEqual(validateConfiguration(apiOptions), []);
-  assert.equal(validStockConfiguration(apiOptions), true);
-
-  // Only managed delivery may configure additional endpoints.
-  assert.throws(
-    () =>
-      new StrandsBoxSandboxDriver(apiOptions, {
-        id: "stock",
-        authentication: { mode: "inCluster" },
-        routing: gatewayRouting,
-        dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
-      }),
-    /dedicated-key/,
-  );
-  for (const invalidEndpoint of [
-    { host: "10.0.0.10", ports: [443] },
-    { host: "127.0.0.1", ports: [443] },
-    { host: "*.stripe.com", ports: [443] },
-    { host: "api.stripe.com", ports: [8443] },
-  ]) {
-    assert.notEqual(
-      validateConfiguration({
-        ...apiOptions,
-        policy: {
-          network: { endpoints: [{ host: "api.openai.com", ports: [443] }, invalidEndpoint] },
-        },
-      }).length,
-      0,
-    );
-  }
-
-  // Model-only revisions do NOT admit /usr/bin/curl even when extra endpoints are configured.
+  const apiOptions = stagedOptions;
+  // A model-only revision has no other HTTP destination.
   const modelOnlyRendered = render(staged, apiOptions);
   assert.equal(modelOnlyRendered.data["box.toml"]!.includes('"/usr/bin/curl"'), false);
   assert.equal(modelOnlyRendered.data["policy.dw"]!.includes('"/usr/bin/curl"'), false);
@@ -2852,19 +2765,19 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
   const staticDirectId = "cs_direct_static_1";
   const oauthDirectId = "cs_direct_oauth_1";
   const stripeGet = {
-    subject: "agent" as const,
+    binary: "/**" as const,
     host: "api.stripe.com",
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http" as const, method: "GET" as const, path: "/v1/charges/**" },
   };
   const stripePost = {
-    subject: "agent" as const,
+    binary: "/**" as const,
     host: "api.stripe.com",
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http" as const, method: "POST" as const, path: "/v1/charges" },
   };
   const linearPost = {
-    subject: "agent" as const,
+    binary: "/**" as const,
     host: "api.linear.app",
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http" as const, method: "POST" as const, path: "/graphql" },
@@ -2873,36 +2786,37 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
   const staticDirectBinding = {
     bindingRef: `credential_source:${staticDirectId}`,
     sourceRef: { kind: "credential_source" as const, namespaceId, id: staticDirectId },
-    consumer: { kind: "credential_source" as const, sourceId: staticDirectId },
+    consumer: { kind: "credential_source" as const },
     projection: { environment: "STRIPE_API_KEY" },
   };
   const oauthDirectBinding = {
     bindingRef: `credential_source:${oauthDirectId}`,
     sourceRef: { kind: "credential_source" as const, namespaceId, id: oauthDirectId },
-    consumer: { kind: "credential_source" as const, sourceId: oauthDirectId },
+    consumer: { kind: "credential_source" as const },
     projection: { environment: "LINEAR_TOKEN" },
   };
 
   assert.equal(staged.revision.harnessAuth?.method, "credential_source");
-  const tokenServiceInstanceId = staged.revision.harnessAuth.tokenServiceInstanceId!;
+  const tokenServiceInstanceId = staged.revision.credentialSources![0]!.tokenServiceInstanceId;
 
   // Static-only direct Source: renders credsd://api_0 + secret.type = "token" + secret.env,
   // enables secret-sources = true, grants /usr/bin/curl without git/gh, and mounts NO stock-refresh Secret.
   const staticOnlyDeployment = {
     ...deployment,
-    bindings: [deployment.bindings[0]!, staticDirectBinding],
-    injectionPolicies: [
-      deployment.injectionPolicies[0]!,
+    bindings: [
+      deployment.bindings[0]!,
       {
-        bindingRef: staticDirectBinding.bindingRef,
-        allowedRequests: [
-          { ...stripeGet, presentation: authorization },
-          { ...stripePost, presentation: authorization },
-        ],
+        ...staticDirectBinding,
+        injectionPolicy: {
+          allowedRequests: [
+            { ...stripeGet, presentation: authorization },
+            { ...stripePost, presentation: authorization },
+          ],
+        },
       },
     ],
     networkAccessPolicy: {
-      allowed: [{ ...route, subject: "agent" as const }, stripeGet, stripePost],
+      allowed: [{ ...route, binary: "/**" as const }, stripeGet, stripePost],
     },
   };
   const staticOnlyContext: Context = {
@@ -2993,12 +2907,11 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
   // api_1 uses credsd://api_1 (rotating: true) with stock-refresh Secret mounted RO only on box-workload.
   const combinedDeployment = {
     ...staticOnlyDeployment,
-    bindings: [...staticOnlyDeployment.bindings, oauthDirectBinding],
-    injectionPolicies: [
-      ...staticOnlyDeployment.injectionPolicies,
+    bindings: [
+      ...staticOnlyDeployment.bindings,
       {
-        bindingRef: oauthDirectBinding.bindingRef,
-        allowedRequests: [{ ...linearPost, presentation: authorization }],
+        ...oauthDirectBinding,
+        injectionPolicy: { allowedRequests: [{ ...linearPost, presentation: authorization }] },
       },
     ],
     networkAccessPolicy: {
@@ -3044,29 +2957,17 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
     credsd: ["api_1"],
   });
 
-  // Policy admission: works without any extra opt-in boolean when every destination host is listed,
-  // and refuses unlisted hosts and cross-binding prefix overlaps.
-  assert.equal(
-    supportsStockPolicy(combinedDeployment, {
-      endpoints: apiOptions.policy.network.endpoints,
-    }),
-    true,
-  );
+  // A reviewed binding needs no ordinary network default. A covering default
+  // would permit unapproved methods on the same protected port.
+  assert.equal(supportsStockPolicy(combinedDeployment), true);
   const reasons: string[] = [];
   const explain = (reason: string) => reasons.push(reason);
   assert.equal(
     supportsStockPolicy(combinedDeployment, {
-      endpoints: [
-        { host: "api.openai.com", ports: [443] },
-        { host: "api.stripe.com", ports: [443] },
-      ],
-      explain,
+      defaults: [{ host: "*.linear.app", ports: [{ from: 443, to: 443 }] }],
     }),
     false,
   );
-  assert.deepEqual(reasons.splice(0), [
-    "Strands Box does not list api.linear.app:443 in policy.network.endpoints. An Installation administrator must add it to the Strands Box Driver configuration.",
-  ]);
   // A saved policy is checked by name shape only: a name the reserved-name rule now blocks still
   // passes (admission refuses it first), while a malformed name is refused.
   assert.equal(isAllowedDirectCredentialEnvironment("OCE_RESERVED"), false);
@@ -3076,16 +2977,13 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
     [`A${"B".repeat(128)}`, false],
   ] as const) {
     assert.equal(
-      supportsStockPolicy(
-        {
-          ...staticOnlyDeployment,
-          bindings: [
-            staticOnlyDeployment.bindings[0]!,
-            { ...staticDirectBinding, projection: { environment } },
-          ],
-        },
-        { endpoints: apiOptions.policy.network.endpoints },
-      ),
+      supportsStockPolicy({
+        ...staticOnlyDeployment,
+        bindings: [
+          staticOnlyDeployment.bindings[0]!,
+          { ...staticOnlyDeployment.bindings[1]!, projection: { environment } },
+        ],
+      }),
       expected,
       environment,
     );
@@ -3094,33 +2992,31 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
   const conflictingMethodBinding = {
     bindingRef: "credential_source:cs_conflict",
     sourceRef: { kind: "credential_source" as const, namespaceId, id: "cs_conflict" },
-    consumer: { kind: "credential_source" as const, sourceId: "cs_conflict" },
+    consumer: { kind: "credential_source" as const },
     projection: { environment: "STRIPE_CONFLICT_KEY" },
   };
   const stripeDelete = {
-    subject: "agent" as const,
+    binary: "/**" as const,
     host: "api.stripe.com",
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http" as const, method: "DELETE" as const, path: "/v1/charges/ch_1" },
   };
   assert.equal(
-    supportsStockPolicy(
-      {
-        ...staticOnlyDeployment,
-        bindings: [...staticOnlyDeployment.bindings, conflictingMethodBinding],
-        injectionPolicies: [
-          ...staticOnlyDeployment.injectionPolicies,
-          {
-            bindingRef: conflictingMethodBinding.bindingRef,
+    supportsStockPolicy({
+      ...staticOnlyDeployment,
+      bindings: [
+        ...staticOnlyDeployment.bindings,
+        {
+          ...conflictingMethodBinding,
+          injectionPolicy: {
             allowedRequests: [{ ...stripeDelete, presentation: authorization }],
           },
-        ],
-        networkAccessPolicy: {
-          allowed: [...staticOnlyDeployment.networkAccessPolicy.allowed, stripeDelete],
         },
+      ],
+      networkAccessPolicy: {
+        allowed: [...staticOnlyDeployment.networkAccessPolicy.allowed, stripeDelete],
       },
-      { endpoints: apiOptions.policy.network.endpoints },
-    ),
+    }),
     false,
   );
   // Box matches a destination path on a segment boundary, so sibling paths on one host deploy
@@ -3138,23 +3034,22 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
       supportsStockPolicy(
         {
           ...deployment,
-          bindings: [deployment.bindings[0]!, staticDirectBinding, conflictingMethodBinding],
-          injectionPolicies: [
-            deployment.injectionPolicies[0]!,
+          bindings: [
+            deployment.bindings[0]!,
             {
-              bindingRef: staticDirectBinding.bindingRef,
-              allowedRequests: [{ ...reports, presentation: authorization }],
+              ...staticDirectBinding,
+              injectionPolicy: { allowedRequests: [{ ...reports, presentation: authorization }] },
             },
             {
-              bindingRef: conflictingMethodBinding.bindingRef,
-              allowedRequests: [{ ...other, presentation: authorization }],
+              ...conflictingMethodBinding,
+              injectionPolicy: { allowedRequests: [{ ...other, presentation: authorization }] },
             },
           ],
           networkAccessPolicy: {
-            allowed: [{ ...route, subject: "agent" as const }, reports, other],
+            allowed: [{ ...route, binary: "/**" as const }, reports, other],
           },
         },
-        { endpoints: apiOptions.policy.network.endpoints, explain },
+        { explain },
       ),
       expected,
       path,
@@ -3170,38 +3065,31 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
   }
   // Direct binding overlapping model prefix on api.openai.com is refused.
   const openaiOverlap = {
-    subject: "agent" as const,
+    binary: "/**" as const,
     host: "api.openai.com",
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http" as const, method: "GET" as const, path: "/v1/**" },
   };
   assert.equal(
-    supportsStockPolicy(
-      {
-        ...deployment,
-        bindings: [deployment.bindings[0]!, staticDirectBinding],
-        injectionPolicies: [
-          deployment.injectionPolicies[0]!,
-          {
-            bindingRef: staticDirectBinding.bindingRef,
+    supportsStockPolicy({
+      ...deployment,
+      bindings: [
+        deployment.bindings[0]!,
+        {
+          ...staticDirectBinding,
+          injectionPolicy: {
             allowedRequests: [{ ...openaiOverlap, presentation: authorization }],
           },
-        ],
-        networkAccessPolicy: {
-          allowed: [{ ...route, subject: "agent" as const }, openaiOverlap],
         },
+      ],
+      networkAccessPolicy: {
+        allowed: [{ ...route, binary: "/**" as const }, openaiOverlap],
       },
-      { endpoints: apiOptions.policy.network.endpoints },
-    ),
+    }),
     false,
   );
-  const ghEndpoints = [
-    { host: "api.openai.com", ports: [443] },
-    { host: "github.com", ports: [443] },
-    { host: "api.github.com", ports: [443] },
-  ];
   const repository = "acme/app";
-  const ghMeta = githubRepositoryMetadataRequest(repository, { subject: "agent" });
+  const ghMeta = githubRepositoryMetadataRequest(repository);
   const repoBinding = {
     bindingRef: "repository",
     sourceRef: { kind: "credential_source" as const, namespaceId, id: "cs_repo_1" },
@@ -3214,8 +3102,8 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
     { access: "write", publish: true },
   ] as const) {
     const repoRequests = [
-      ...githubRepositoryGitRequests([{ repository, access }], { subject: "agent" }),
-      ...(publish ? [githubPullRequestCreationRequest(repository, { subject: "agent" })] : []),
+      ...githubRepositoryGitRequests([{ repository, access }]),
+      ...(publish ? [githubPullRequestCreationRequest(repository)] : []),
     ];
     for (const [path, expected] of [
       ["/user", true],
@@ -3231,35 +3119,33 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
       };
       // The saved network union has only one copy of an identical public and injected GET.
       assert.equal(
-        supportsStockPolicy(
-          {
-            ...deployment,
-            bindings: [deployment.bindings[0]!, repoBinding, staticDirectBinding],
-            injectionPolicies: [
-              deployment.injectionPolicies[0]!,
-              {
-                bindingRef: "repository",
+        supportsStockPolicy({
+          ...deployment,
+          bindings: [
+            deployment.bindings[0]!,
+            {
+              ...repoBinding,
+              injectionPolicy: {
                 allowedRequests: repoRequests.map((item) => ({
                   ...item,
                   presentation: authorization,
                 })),
               },
-              {
-                bindingRef: staticDirectBinding.bindingRef,
-                allowedRequests: [{ ...direct, presentation: authorization }],
-              },
-            ],
-            networkAccessPolicy: {
-              allowed: [
-                { ...route, subject: "agent" as const },
-                ...repoRequests,
-                ghMeta,
-                ...(path === "/repos/acme/app" ? [] : [direct]),
-              ],
             },
+            {
+              ...staticDirectBinding,
+              injectionPolicy: { allowedRequests: [{ ...direct, presentation: authorization }] },
+            },
+          ],
+          networkAccessPolicy: {
+            allowed: [
+              { ...route, binary: "/**" as const },
+              ...repoRequests,
+              ghMeta,
+              ...(path === "/repos/acme/app" ? [] : [direct]),
+            ],
           },
-          { endpoints: ghEndpoints },
-        ),
+        }),
         expected,
         `${access} publish=${publish} direct=${path}`,
       );
@@ -3279,51 +3165,36 @@ test("strands-box-model rejects duplicate sourceId entries in revision.credentia
       namespaceId: staged.namespace.id,
       id: directSourceId,
     },
-    consumer: { kind: "credential_source" as const, sourceId: directSourceId },
+    consumer: { kind: "credential_source" as const },
     projection: { environment: "STRIPE_API_KEY" },
   };
   const directRequest = {
-    subject: "agent" as const,
+    binary: "/**" as const,
     host: "api.stripe.com",
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http" as const, method: "GET" as const, path: "/v1/charges" },
   };
-  const apiDriver = new StrandsBoxSandboxDriver(
-    {
-      ...stagedOptions,
-      policy: {
-        network: {
-          endpoints: [
-            ...stagedOptions.policy.network.endpoints,
-            { host: "api.stripe.com", ports: [443] },
-          ],
-        },
-      },
-    },
-    {
-      managed: true,
-      id: staged.revision.sandboxDriverId!,
-      authentication: { mode: "inCluster" },
-      dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
-      routing: gatewayRouting,
-    },
-  );
+  const apiDriver = new StrandsBoxSandboxDriver(stagedOptions, {
+    ...managedBoxSelection,
+    id: staged.revision.sandboxDriverId!,
+  });
   const tokenServiceInstanceId =
     staged.revision.harnessAuth.method === "credential_source"
-      ? staged.revision.harnessAuth.tokenServiceInstanceId!
+      ? staged.revision.credentialSources![0]!.tokenServiceInstanceId
       : "ts";
   const dupRevision = {
     ...staged.revision,
     credentialDeployment: {
       ...baseDeployment,
-      bindings: [baseDeployment.bindings[0]!, directBinding],
-      injectionPolicies: [
-        baseDeployment.injectionPolicies[0]!,
+      bindings: [
+        baseDeployment.bindings[0]!,
         {
-          bindingRef: directBinding.bindingRef,
-          allowedRequests: [
-            { ...directRequest, presentation: { header: "authorization" as const } },
-          ],
+          ...directBinding,
+          injectionPolicy: {
+            allowedRequests: [
+              { ...directRequest, presentation: { header: "authorization" as const } },
+            ],
+          },
         },
       ],
       networkAccessPolicy: {
@@ -3385,7 +3256,7 @@ test("stock-credsd uses Object.hasOwn when looking up refresh tokens and ignores
 });
 
 test("the Box credential deployment hook returns false for a refusal it names", async () => {
-  const { sandbox, deployment } = await stagedStockFixture();
+  const { sandbox, deployment } = await stockDeploymentCandidate();
   const proxy = new StrandsBoxCredentialProxyDriver(sandbox);
   assert.equal(
     supportsStrandsBoxCredentialDeployment({ sandbox, proxy, policy: deployment }),
@@ -3393,7 +3264,7 @@ test("the Box credential deployment hook returns false for a refusal it names", 
   );
   const id = "cs_unlisted";
   const request = {
-    subject: "agent" as const,
+    binary: "/**" as const,
     host: "api.unlisted.example",
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http" as const, method: "GET" as const, path: "/v1/**" },
@@ -3406,94 +3277,91 @@ test("the Box credential deployment hook returns false for a refusal it names", 
       {
         bindingRef,
         sourceRef: { ...deployment.bindings[0]!.sourceRef, id },
-        consumer: { kind: "credential_source" as const, sourceId: id },
+        consumer: { kind: "credential_source" as const },
         projection: { environment: "UNLISTED_TOKEN" },
+        injectionPolicy: {
+          allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
+        },
       },
-    ],
-    injectionPolicies: [
-      ...deployment.injectionPolicies,
-      { bindingRef, allowedRequests: [{ ...request, presentation: { header: "authorization" } }] },
     ],
     networkAccessPolicy: { allowed: [...deployment.networkAccessPolicy.allowed, request] },
   };
-  // The Worker rechecks a staged revision with this hook and refuses unless it returns true.
-  assert.equal(supportsStrandsBoxCredentialDeployment({ sandbox, proxy, policy }), false);
-  const reasons: string[] = [];
+  // The direct binding authorizes this route independently of ordinary grants.
+  assert.equal(supportsStrandsBoxCredentialDeployment({ sandbox, proxy, policy }), true);
+  const refusals: string[] = [];
   assert.equal(
     supportsStrandsBoxCredentialDeployment({
       sandbox,
       proxy,
-      policy,
-      explain: (reason) => reasons.push(reason),
+      policy: {
+        ...policy,
+        networkAccessPolicy: {
+          allowed: [
+            ...policy.networkAccessPolicy.allowed,
+            { binary: "/**", host: "*.unlisted.example", ports: request.ports },
+          ],
+        },
+      },
+      explain: (reason) => refusals.push(reason),
     }),
     false,
   );
-  assert.deepEqual(reasons, [
-    "Strands Box does not list api.unlisted.example:443 in policy.network.endpoints. An Installation administrator must add it to the Strands Box Driver configuration.",
-  ]);
+  assert.match(refusals[0]!, /overlaps a protected port/u);
+  assert.equal(
+    supportsStrandsBoxCredentialDeployment({
+      sandbox,
+      proxy,
+      policy: {
+        ...policy,
+        networkAccessPolicy: {
+          allowed: [
+            ...deployment.networkAccessPolicy.allowed,
+            { ...request, binary: "/usr/bin/curl" },
+          ],
+        },
+      },
+    }),
+    false,
+  );
 });
 
-test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-except egress, and compiles grouped GET-only Actions downloads without egress credential blocks", async () => {
-  const base = selection("oce-tenant");
-  const stockWithRepo = {
-    ...base,
-    policy: {
-      network: {
-        endpoints: [
-          { host: "api.openai.com", ports: [443] },
-          { host: "github.com", ports: [443] },
-          { host: "api.github.com", ports: [443] },
-        ],
-        egressMode: "public-https-443" as const,
-        excludedCidrs: ["11.64.0.0/16", "198.19.0.0/16", "2001:DB8:1::/48"],
-      },
-    },
-  };
-  assert.deepEqual(validateConfiguration(stockWithRepo), []);
-
-  const driverSelection = {
-    id: "strands-box-sandbox",
-    authentication: { mode: "inCluster" as const },
-    dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
-    routing: gatewayRouting,
-  };
-
-  // Stock Box defaults to public-https-443 with omitted egressMode and omitted excludedCidrs,
-  // enabling Actions downloads by default for eligible repositories.
-  const defaultStockWithRepo = {
-    ...stockWithRepo,
-    policy: {
-      network: {
-        endpoints: stockWithRepo.policy.network.endpoints,
-      },
-    },
-  };
-  assert.deepEqual(validateConfiguration(defaultStockWithRepo), []);
-  const defaultStockDriver = new StrandsBoxSandboxDriver(defaultStockWithRepo, {
-    ...driverSelection,
-    managed: true,
-  });
-  assert.equal(defaultStockDriver.networkEgressMode, "public-https-443");
+test("Strands Box rejects retired network settings and admits only credential-free GET requests for Actions downloads", async () => {
+  const driverSelection = { ...managedBoxSelection, id: "strands-box-sandbox" };
+  const stock = selection("oce-tenant");
+  const defaultStockDriver = new StrandsBoxSandboxDriver(stock, driverSelection);
   assert.equal(defaultStockDriver.deploymentNetworkGrantsEnabled, true);
+  // Neither legacy mode nor a second Box-specific cluster inventory is valid.
+  for (const network of [
+    { egressMode: "public-https-443" },
+    { egressMode: "pinned-endpoints" },
+    { excludedCidrs: ["10.0.0.0/8"] },
+    { endpoints: [] },
+  ]) {
+    const unknownPolicy = { ...stock.policy, network };
+    assert.throws(
+      () => new StrandsBoxSandboxDriver({ ...stock, policy: unknownPolicy }, driverSelection),
+      ConfigurationValidationError,
+    );
+  }
   const genericGrant = {
-    ...githubActionsDownloadGrants("agent")[0]!,
+    ...githubActionsDownloadGrants("/**")[0]!,
     host: "assets-*.downloads.example.test",
   };
   assert.equal(
-    defaultStockDriver.admitNetworkPolicy!([], 1, undefined, { deploymentGrants: [genericGrant] })
+    defaultStockDriver.admitNetworkPolicy([], 1, undefined, { deploymentGrants: [genericGrant] })
       .deploymentGrants?.[0]?.host,
     genericGrant.host,
   );
   assert.throws(
     () =>
-      defaultStockDriver.admitNetworkPolicy!([], 1, undefined, {
+      defaultStockDriver.admitNetworkPolicy([], 1, undefined, {
         deploymentGrants: [{ ...genericGrant, host: "assets-**.example.test" }],
       }),
-    { name: "Error", message: /whole-Agent HTTPS access/ },
+    /whole-Agent/,
   );
   assert.throws(
     () =>
-      defaultStockDriver.admitNetworkPolicy!(
+      defaultStockDriver.admitNetworkPolicy(
         [
           {
             id: "ordinary",
@@ -3504,223 +3372,12 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
         ],
         1,
       ),
-    { name: "Error", message: "Staged Box admits only its configured whole-Agent profile." },
+    /whole-Agent/,
   );
 
-  // Explicit egressMode: "public-https-443" also accepts omitted excludedCidrs (built-in ranges still apply).
-  const explicitPublicNoCidrs = {
-    ...stockWithRepo,
-    policy: {
-      network: {
-        endpoints: stockWithRepo.policy.network.endpoints,
-        egressMode: "public-https-443" as const,
-      },
-    },
-  };
-  assert.deepEqual(validateConfiguration(explicitPublicNoCidrs), []);
-  assert.equal(
-    new StrandsBoxSandboxDriver(explicitPublicNoCidrs, { ...driverSelection, managed: true })
-      .networkEgressMode,
-    "public-https-443",
-  );
-
-  // Explicit pinned-endpoints hardening opt-out disables Actions downloads on Stock Box.
-  const pinnedOptOut = {
-    ...stockWithRepo,
-    policy: {
-      network: {
-        endpoints: stockWithRepo.policy.network.endpoints,
-        egressMode: "pinned-endpoints" as const,
-      },
-    },
-  };
-  assert.deepEqual(validateConfiguration(pinnedOptOut), []);
-  const pinnedOptOutDriver = new StrandsBoxSandboxDriver(pinnedOptOut, {
-    ...driverSelection,
-    managed: true,
-  });
-  assert.equal(pinnedOptOutDriver.networkEgressMode, "pinned-endpoints");
-  assert.equal(pinnedOptOutDriver.deploymentNetworkGrantsEnabled, false);
-
-  // Receiver mode (no stockLauncher) still defaults to pinned-endpoints and accepts non-443 ports.
-  const receiverDefault = {
-    ...selection(),
-    policy: {
-      network: {
-        endpoints: [{ host: "model.example.test", ports: [31443] }],
-      },
-    },
-  };
-  assert.deepEqual(validateConfiguration(receiverDefault), []);
-  assert.equal(
-    new StrandsBoxSandboxDriver(receiverDefault, driverSelection).networkEgressMode,
-    "pinned-endpoints",
-  );
-  // Receiver mode with omitted egressMode still rejects excludedCidrs because receiver defaults to pinned-endpoints.
-  assert.ok(
-    validateConfiguration({
-      ...selection(),
-      policy: {
-        network: {
-          endpoints: [{ host: "api.openai.com", ports: [443] }],
-          excludedCidrs: ["11.64.0.0/16"],
-        },
-      },
-    }).length > 0,
-  );
-
-  // Empty excludedCidrs array [] is still rejected under public-https-443 (both explicit and stock default).
-  const emptyExcludedCidrs = {
-    ...stockWithRepo,
-    policy: {
-      network: {
-        endpoints: stockWithRepo.policy.network.endpoints,
-        egressMode: "public-https-443" as const,
-        excludedCidrs: [],
-      },
-    },
-  };
-  assert.ok(validateConfiguration(emptyExcludedCidrs).length > 0);
-  assert.throws(() => new StrandsBoxSandboxDriver(emptyExcludedCidrs, driverSelection), {
-    name: "ConfigurationValidationError",
-  });
-  assert.throws(
-    () => strandsBoxPublicHttps443Egress(["not-a-cidr"]),
-    /Invalid Strands Box excluded/u,
-  );
-
-  // Built-in IPv4/IPv6 exclusions must each be a canonical strict subset under Kubernetes CIDR rules
-  // (no IPv4-mapped IPv6 CIDRs like ::ffff:0:0/96, which Kubernetes parses as IPv4 and rejects under ::/0).
-  assert.ok(!STRANDS_BOX_PUBLIC_HTTPS_443_IPV6_EXCEPT.some((cidr) => /ffff/iu.test(cidr)));
-  for (const cidr of STRANDS_BOX_PUBLIC_HTTPS_443_IPV4_EXCEPT) {
-    assert.deepEqual(parseStrandsBoxExcludedCidr(cidr), { family: 4, canonical: cidr });
-  }
-  for (const cidr of STRANDS_BOX_PUBLIC_HTTPS_443_IPV6_EXCEPT) {
-    assert.deepEqual(parseStrandsBoxExcludedCidr(cidr), { family: 6, canonical: cidr });
-  }
-
-  // Built-in IPv4/IPv6 exclusions always render when excludedCidrs is omitted or empty.
-  assert.deepEqual(strandsBoxPublicHttps443Egress(), [
-    {
-      to: [
-        {
-          ipBlock: {
-            cidr: "0.0.0.0/0",
-            except: [...STRANDS_BOX_PUBLIC_HTTPS_443_IPV4_EXCEPT],
-          },
-        },
-      ],
-      ports: [{ protocol: "TCP", port: 443 }],
-    },
-    {
-      to: [
-        {
-          ipBlock: {
-            cidr: "::/0",
-            except: [...STRANDS_BOX_PUBLIC_HTTPS_443_IPV6_EXCEPT],
-          },
-        },
-      ],
-      ports: [{ protocol: "TCP", port: 443 }],
-    },
-  ]);
-
-  // Invalid excludedCidrs and non-443 ports are rejected.
-  assert.ok(
-    validateConfiguration({
-      ...stockWithRepo,
-      policy: {
-        network: {
-          endpoints: stockWithRepo.policy.network.endpoints,
-          egressMode: "pinned-endpoints",
-          excludedCidrs: ["11.64.0.0/16"],
-        },
-      },
-    }).length > 0,
-  );
-  for (const badCidr of [
-    "0.0.0.0/0",
-    "::/0",
-    "10.0.0.1/8",
-    "fc00::1/7",
-    "not-a-cidr",
-    "10.0.0.0/33",
-    "::ffff:0:0/96",
-    "::ffff:0.0.0.0/96",
-    "::ffff:10.0.0.0/104",
-    "::FFFF:192.0.2.0/120",
-    "0:0:0:0:0:ffff:a00:0/104",
-    "::ffff:192.0.2.1/128",
-    "::ffff:0:0/32",
-  ]) {
-    assert.equal(parseStrandsBoxExcludedCidr(badCidr), undefined, `expected ${badCidr} rejected`);
-    assert.throws(
-      () => strandsBoxPublicHttps443Egress([badCidr]),
-      /Invalid Strands Box excluded/u,
-      `expected ${badCidr} to throw in strandsBoxPublicHttps443Egress`,
-    );
-    assert.ok(
-      validateConfiguration({
-        ...stockWithRepo,
-        policy: { network: { ...stockWithRepo.policy.network, excludedCidrs: [badCidr] } },
-      }).length > 0,
-      `expected ${badCidr} to fail validation`,
-    );
-  }
-  // Non-IPv4-mapped IPv6 CIDRs adjacent to ::ffff:0:0/96 remain valid strict subsets of ::/0.
-  assert.deepEqual(parseStrandsBoxExcludedCidr("0:0:0:0:1:ffff:0:0/96"), {
-    family: 6,
-    canonical: "::1:ffff:0:0/96",
-  });
-  assert.deepEqual(parseStrandsBoxExcludedCidr("::fffe:0:0/96"), {
-    family: 6,
-    canonical: "::fffe:0:0/96",
-  });
-  assert.ok(
-    validateConfiguration({
-      ...stockWithRepo,
-      policy: {
-        network: {
-          ...stockWithRepo.policy.network,
-          excludedCidrs: ["2001:db8:1::/48", "2001:DB8:1:0::/48"],
-        },
-      },
-    }).length > 0,
-  );
-  const publicEgress = strandsBoxPublicHttps443Egress([
-    "10.0.0.0/8",
-    "198.19.0.0/16",
-    "FC00::/7",
-    "2001:DB8:1::/48",
-  ]);
-  assert.deepEqual(publicEgress, [
-    {
-      to: [
-        {
-          ipBlock: {
-            cidr: "0.0.0.0/0",
-            except: [...STRANDS_BOX_PUBLIC_HTTPS_443_IPV4_EXCEPT, "198.19.0.0/16"],
-          },
-        },
-      ],
-      ports: [{ protocol: "TCP", port: 443 }],
-    },
-    {
-      to: [
-        {
-          ipBlock: {
-            cidr: "::/0",
-            except: [...STRANDS_BOX_PUBLIC_HTTPS_443_IPV6_EXCEPT, "2001:db8:1::/48"],
-          },
-        },
-      ],
-      ports: [{ protocol: "TCP", port: 443 }],
-    },
-  ]);
-
-  const actionsMatches = sandboxDeploymentNetworkRequests(githubActionsDownloadGrants("agent"));
+  const actionsMatches = sandboxDeploymentNetworkRequests(githubActionsDownloadGrants("/**"));
   const gitReadMatch = {
-    subject: "agent" as const,
+    binary: "/**" as const,
     host: "github.com",
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http" as const, method: "GET", path: "/acme/app.git/info/refs" },
@@ -3735,57 +3392,33 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
         sourceRef: { kind: "credential_source" as const, namespaceId: "ns-1", id: "source-1" },
         consumer: { kind: "model" as const, providerId: "openai" },
         projection: { environment: "OPENAI_API_KEY" },
+        injectionPolicy: {
+          allowedRequests: [
+            { ...STOCK_RESPONSES_MATCH, presentation: { header: "authorization" as const } },
+          ],
+        },
       },
       {
         bindingRef: "repository",
         sourceRef: { kind: "credential_source" as const, namespaceId: "ns-1", id: "repo-1" },
         consumer: { kind: "repository" as const },
         projection: { environment: "GITHUB_TOKEN" },
-      },
-    ],
-    injectionPolicies: [
-      {
-        bindingRef: "model",
-        allowedRequests: [
-          { ...STOCK_RESPONSES_MATCH, presentation: { header: "authorization" as const } },
-        ],
-      },
-      {
-        bindingRef: "repository",
-        allowedRequests: [{ ...gitReadMatch, presentation: { header: "authorization" as const } }],
+        injectionPolicy: {
+          allowedRequests: [
+            { ...gitReadMatch, presentation: { header: "authorization" as const } },
+          ],
+        },
       },
     ],
   };
 
-  // Admitted by default (egressMode omitted or public-https-443), refused under pinned-endpoints or explicit opt-out.
   assert.equal(
-    supportsStockPolicy(policy, {
-      deploymentGrants: githubActionsDownloadGrants("agent"),
-      endpoints: stockWithRepo.policy.network.endpoints,
-    }),
+    supportsStockPolicy(policy, { deploymentGrants: githubActionsDownloadGrants("/**") }),
     true,
   );
   assert.equal(
     supportsStockPolicy(policy, {
-      deploymentGrants: githubActionsDownloadGrants("agent"),
-      endpoints: stockWithRepo.policy.network.endpoints,
-      egressMode: "public-https-443",
-    }),
-    true,
-  );
-  assert.equal(
-    supportsStockPolicy(policy, {
-      deploymentGrants: githubActionsDownloadGrants("agent"),
-      endpoints: stockWithRepo.policy.network.endpoints,
-      egressMode: "pinned-endpoints",
-    }),
-    false,
-  );
-  assert.equal(
-    supportsStockPolicy(policy, {
-      deploymentGrants: githubActionsDownloadGrants("agent"),
-      endpoints: stockWithRepo.policy.network.endpoints,
-      egressMode: "public-https-443",
+      deploymentGrants: githubActionsDownloadGrants("/**"),
       allowActionsDownloads: false,
     }),
     false,
@@ -3800,7 +3433,7 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
             STOCK_RESPONSES_MATCH,
             gitReadMatch,
             {
-              subject: "agent",
+              binary: "/**",
               host: "results-receiver.actions.githubusercontent.com",
               ports: [{ from: 443, to: 443 }],
               requestPolicy: { type: "http", method: "POST", path: "/**" },
@@ -3809,9 +3442,7 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
         },
       },
       {
-        deploymentGrants: githubActionsDownloadGrants("agent"),
-        endpoints: stockWithRepo.policy.network.endpoints,
-        egressMode: "public-https-443",
+        deploymentGrants: githubActionsDownloadGrants("/**"),
       },
     ),
     false,
@@ -3856,17 +3487,7 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
   } = await stagedStockFixture();
   const optedOutOptions = {
     ...stagedOptions,
-    policy: {
-      ...stagedOptions.policy,
-      deploymentNetworkGrants: false,
-      network: {
-        endpoints: [
-          { host: "api.openai.com", ports: [443] },
-          { host: "github.com", ports: [443] },
-          { host: "api.github.com", ports: [443] },
-        ],
-      },
-    },
+    policy: { ...stagedOptions.policy, deploymentNetworkGrants: false },
   };
   assert.deepEqual(validateConfiguration(optedOutOptions), []);
   const savedNamespaceId = staged.revision.namespaceId;
@@ -3886,27 +3507,25 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
         projection: {
           environment: "GITHUB_TOKEN",
         },
-      },
-    ],
-    injectionPolicies: [
-      stagedDeployment.injectionPolicies[0]!,
-      {
-        bindingRef: "repository",
-        allowedRequests: [{ ...gitReadMatch, presentation: { header: "authorization" as const } }],
+        injectionPolicy: {
+          allowedRequests: [
+            { ...gitReadMatch, presentation: { header: "authorization" as const } },
+          ],
+        },
       },
     ],
     networkAccessPolicy: {
-      allowed: [{ ...route, subject: "agent" as const }, gitReadMatch, ...actionsMatches],
+      allowed: [{ ...route, binary: "/**" as const }, gitReadMatch, ...actionsMatches],
     },
   };
   assert.equal(staged.revision.harnessAuth?.method, "credential_source");
-  const tokenServiceInstanceId = staged.revision.harnessAuth.tokenServiceInstanceId!;
+  const tokenServiceInstanceId = staged.revision.credentialSources![0]!.tokenServiceInstanceId;
   const savedContext: Context = {
     ...staged,
     revision: {
       ...staged.revision,
       sandboxPolicy: {
-        deploymentGrants: githubActionsDownloadGrants("agent"),
+        deploymentGrants: githubActionsDownloadGrants("/**"),
         ...staged.revision.sandboxPolicy!,
         repositoryNetworkPolicy: admitRepositoryNetworkPolicy(
           [{ repository: "acme/app", access: "read" }],
@@ -3962,7 +3581,7 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
       sandbox: optedOutDriver,
       proxy: optedOutProxy,
       policy: savedPolicy,
-      deploymentGrants: githubActionsDownloadGrants("agent"),
+      deploymentGrants: githubActionsDownloadGrants("/**"),
     }),
     false,
   );
@@ -3971,7 +3590,7 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
       sandbox: optedOutDriver,
       proxy: optedOutProxy,
       policy: savedPolicy,
-      deploymentGrants: githubActionsDownloadGrants("agent"),
+      deploymentGrants: githubActionsDownloadGrants("/**"),
       enforceAdmissionOptOut: false,
     }),
     true,
@@ -3983,7 +3602,7 @@ test("Strands Box compiles GitHub commit checks and statuses reads with guardRep
   const repoSourceId = "src-repo-checks";
   const checksMatches = [
     {
-      subject: "agent" as const,
+      binary: "/**" as const,
       host: "api.github.com",
       ports: [{ from: 443, to: 443 }],
       requestPolicy: {
@@ -3994,7 +3613,7 @@ test("Strands Box compiles GitHub commit checks and statuses reads with guardRep
       presentation: { header: "authorization" as const },
     },
     {
-      subject: "agent" as const,
+      binary: "/**" as const,
       host: "api.github.com",
       ports: [{ from: 443, to: 443 }],
       requestPolicy: {
@@ -4005,7 +3624,7 @@ test("Strands Box compiles GitHub commit checks and statuses reads with guardRep
       presentation: { header: "authorization" as const },
     },
     {
-      subject: "agent" as const,
+      binary: "/**" as const,
       host: "api.github.com",
       ports: [{ from: 443, to: 443 }],
       requestPolicy: {
@@ -4018,7 +3637,7 @@ test("Strands Box compiles GitHub commit checks and statuses reads with guardRep
   ];
   const gitMatches = [
     {
-      subject: "agent" as const,
+      binary: "/**" as const,
       host: "github.com",
       ports: [{ from: 443, to: 443 }],
       requestPolicy: {
@@ -4029,7 +3648,7 @@ test("Strands Box compiles GitHub commit checks and statuses reads with guardRep
       presentation: { header: "authorization" as const },
     },
     {
-      subject: "agent" as const,
+      binary: "/**" as const,
       host: "github.com",
       ports: [{ from: 443, to: 443 }],
       requestPolicy: {
@@ -4054,35 +3673,26 @@ test("Strands Box compiles GitHub commit checks and statuses reads with guardRep
         sourceRef: { kind: "credential_source", namespaceId: "ns-checks", id: sourceId },
         consumer: { kind: "model", providerId: "openai" },
         projection: { environment: "OPENAI_API_KEY" },
+        injectionPolicy: {
+          allowedRequests: [
+            { ...STOCK_RESPONSES_MATCH, presentation: { header: "authorization" } },
+          ],
+        },
       },
       {
         bindingRef: "repository",
         sourceRef: { kind: "credential_source", namespaceId: "ns-checks", id: repoSourceId },
         consumer: { kind: "repository" },
         projection: { environment: "GITHUB_TOKEN" },
-      },
-    ],
-    injectionPolicies: [
-      {
-        bindingRef: "model",
-        allowedRequests: [{ ...STOCK_RESPONSES_MATCH, presentation: { header: "authorization" } }],
-      },
-      {
-        bindingRef: "repository",
-        allowedRequests: [...gitMatches, ...repoRequests],
+        injectionPolicy: { allowedRequests: [...gitMatches, ...repoRequests] },
       },
     ],
   });
-  const endpoints = [
-    { host: "api.openai.com", ports: [443] },
-    { host: "github.com", ports: [443] },
-    { host: "api.github.com", ports: [443] },
-  ];
 
-  // Both checks+statuses (3 routes) and statuses-only (commits only) are supported in pinned-endpoints mode.
+  // Both checks+statuses (3 routes) and statuses-only (commits only) are supported.
   for (const subset of [checksMatches, [checksMatches[0]!]]) {
     const policy = makePolicy(subset);
-    assert.equal(supportsStockPolicy(policy, { egressMode: "pinned-endpoints", endpoints }), true);
+    assert.equal(supportsStockPolicy(policy), true);
     const compiled = compileStockRoutes(policy);
     assert.ok(compiled.expectedPhantomEnvs.includes("GITHUB_TOKEN"));
     const cedar = compileStockPolicy(policy);
@@ -4114,7 +3724,7 @@ test("Strands Box compiles GitHub commit checks and statuses reads with guardRep
     for (const resource of ["commits", "check-runs", "check-suites"] as const) {
       const badPolicy = makePolicy([
         {
-          subject: "agent",
+          binary: "/**",
           host: "api.github.com",
           ports: [{ from: 443, to: 443 }],
           requestPolicy: { type: "http", method, path: `/repos/acme/app/${resource}/**` },
@@ -4122,7 +3732,7 @@ test("Strands Box compiles GitHub commit checks and statuses reads with guardRep
         },
       ]);
       assert.equal(
-        supportsStockPolicy(badPolicy, { egressMode: "public-https-443", endpoints }),
+        supportsStockPolicy(badPolicy),
         false,
         `must reject ${method} /repos/acme/app/${resource}/**`,
       );
@@ -4131,21 +3741,19 @@ test("Strands Box compiles GitHub commit checks and statuses reads with guardRep
 });
 
 test("Strands Box renders Write as guarded issue and pull request write subtrees", () => {
-  const agent = { subject: "agent" } as const;
   const rule = (match: DeploymentRequestMatch): CredentialInjectionRule => ({
     ...match,
     presentation: { header: "authorization" },
   });
-  const reads = (repository: string, id: string) =>
-    [
-      ...githubRepositoryReadRequests("repos", repository),
-      ...githubRepositoryReadRequests("repositories", id),
-    ].map(githubRepositoryReadForAgent);
+  const reads = (repository: string, id: string) => [
+    ...githubRepositoryReadRequests("repos", repository),
+    ...githubRepositoryReadRequests("repositories", id),
+  ];
   const makePolicy = (
     grants: readonly RepositoryNetworkGrant[],
     api: readonly DeploymentRequestMatch[],
   ): DeploymentPolicy => {
-    const repository = [...githubRepositoryGitRequests(grants, agent), ...api].map(rule);
+    const repository = [...githubRepositoryGitRequests(grants), ...api].map(rule);
     return {
       networkAccessPolicy: {
         allowed: [STOCK_RESPONSES_MATCH, ...repository.map(injectionRequestMatch)],
@@ -4156,22 +3764,19 @@ test("Strands Box renders Write as guarded issue and pull request write subtrees
           sourceRef: { kind: "credential_source", namespaceId: "ns-writes", id: "src-model" },
           consumer: { kind: "model", providerId: "openai" },
           projection: { environment: "OPENAI_API_KEY" },
+          injectionPolicy: {
+            allowedRequests: [
+              { ...STOCK_RESPONSES_MATCH, presentation: { header: "authorization" } },
+            ],
+          },
         },
         {
           bindingRef: "repository",
           sourceRef: { kind: "credential_source", namespaceId: "ns-writes", id: "src-repository" },
           consumer: { kind: "repository" },
           projection: { environment: "GITHUB_TOKEN" },
+          injectionPolicy: { allowedRequests: repository },
         },
-      ],
-      injectionPolicies: [
-        {
-          bindingRef: "model",
-          allowedRequests: [
-            { ...STOCK_RESPONSES_MATCH, presentation: { header: "authorization" } },
-          ],
-        },
-        { bindingRef: "repository", allowedRequests: repository },
       ],
     };
   };
@@ -4179,10 +3784,10 @@ test("Strands Box renders Write as guarded issue and pull request write subtrees
   const uniform = makePolicy(
     [{ repository: "acme/app", access: "write" }],
     [
-      githubPullRequestCreationRequest("acme/app", agent),
-      ...githubRepositoryWriteRequests("acme/app", "pulls", agent),
-      githubIssueCreationRequest("acme/app", agent),
-      ...githubRepositoryWriteRequests("acme/app", "issues", agent),
+      githubPullRequestCreationRequest("acme/app"),
+      ...githubRepositoryWriteRequests("acme/app", "pulls"),
+      githubIssueCreationRequest("acme/app"),
+      ...githubRepositoryWriteRequests("acme/app", "issues"),
       ...reads("acme/app", "1001"),
     ],
   );
@@ -4192,16 +3797,11 @@ test("Strands Box renders Write as guarded issue and pull request write subtrees
       { repository: "acme/docs", access: "read" },
     ],
     [
-      githubPullRequestCreationRequest("acme/app", agent),
+      githubPullRequestCreationRequest("acme/app"),
       ...reads("acme/app", "1001"),
       ...reads("acme/docs", "1002"),
     ],
   );
-  const endpoints = [
-    { host: "api.openai.com", ports: [443] },
-    { host: "github.com", ports: [443] },
-    { host: "api.github.com", ports: [443] },
-  ];
   const cedarLike = (value: string, pattern: string) =>
     new RegExp(
       `^${pattern.replace(/[.+?^${}()|[\]\\]/gu, "\\$&").replace(/\*/gu, ".*")}$`,
@@ -4233,7 +3833,7 @@ test("Strands Box renders Write as guarded issue and pull request write subtrees
     admitted: readonly GitHubWriteCase[],
     refused: readonly GitHubWriteCase[],
   ) => {
-    assert.equal(supportsStockPolicy(policy, { egressMode: "public-https-443", endpoints }), true);
+    assert.equal(supportsStockPolicy(policy), true);
     const evaluate = admits(policy);
     for (const [method, path] of admitted) {
       assert.equal(evaluate(method, path), true, `admit ${method} ${path}`);
@@ -4252,18 +3852,7 @@ test("Strands Box renders Write as guarded issue and pull request write subtrees
 
 test("Strands Box public Git reads render Cedar predicates, scope managed gitconfig/destinations, and reject direct github.com conflicts", async (t) => {
   const { staged, deployment, stagedOptions, route, sourceId } = await stagedStockFixture();
-  const githubOptions = {
-    ...stagedOptions,
-    policy: {
-      ...stagedOptions.policy,
-      network: {
-        endpoints: [
-          { host: "api.openai.com", ports: [443] },
-          { host: "github.com", ports: [443] },
-        ],
-      },
-    },
-  };
+  const githubOptions = stagedOptions;
   const publicDefaults = {
     [STRANDS_BOX_PUBLIC_GIT_READ_RULE_NAME]: strandsBoxPublicGitReadRule(),
   };
@@ -4278,12 +3867,8 @@ test("Strands Box public Git reads render Cedar predicates, scope managed gitcon
     },
   };
 
-  // Accepted with github.com:443; refused without github.com:443 or with tampered defaults.
+  // A generated Git rule needs no Installation endpoint. Reject forged variants.
   validateStockRevision(modelWithPublicGit.revision, githubOptions);
-  assert.throws(
-    () => validateStockRevision(modelWithPublicGit.revision, stagedOptions),
-    /cannot preserve/,
-  );
   assert.throws(
     () =>
       validateStockRevision(
@@ -4304,7 +3889,7 @@ test("Strands Box public Git reads render Cedar predicates, scope managed gitcon
     /cannot preserve/,
   );
 
-  // Older revision with defaults: {} is never retrofitted with public Git reads even when github.com:443 is configured.
+  // A revision deployed with defaults disabled retains that choice.
   const olderRendered = render(staged, githubOptions);
   assert.equal(
     olderRendered.data["policy.dw"]!.includes('context.input.host == "github.com"'),
@@ -4370,9 +3955,7 @@ test("Strands Box public Git reads render Cedar predicates, scope managed gitcon
   // strictly scoped to acme/app.git, and scopes inner.mjs gitconfig to acme/app.git only.
   const namespaceId = staged.revision.namespaceId;
   const repoSourceId = "src-github-public-coexist";
-  const gitRequests = githubRepositoryGitRequests([{ repository: "acme/app", access: "write" }], {
-    subject: "agent",
-  });
+  const gitRequests = githubRepositoryGitRequests([{ repository: "acme/app", access: "write" }]);
   const repoDeployment = {
     ...deployment,
     bindings: [
@@ -4382,24 +3965,20 @@ test("Strands Box public Git reads render Cedar predicates, scope managed gitcon
         sourceRef: { kind: "credential_source" as const, namespaceId, id: repoSourceId },
         consumer: { kind: "repository" as const },
         projection: { environment: "GITHUB_TOKEN" },
-      },
-    ],
-    injectionPolicies: [
-      deployment.injectionPolicies[0]!,
-      {
-        bindingRef: "repository",
-        allowedRequests: gitRequests.map((req) => ({
-          ...req,
-          presentation: { header: "authorization" as const },
-        })),
+        injectionPolicy: {
+          allowedRequests: gitRequests.map((req) => ({
+            ...req,
+            presentation: { header: "authorization" as const },
+          })),
+        },
       },
     ],
     networkAccessPolicy: {
-      allowed: [{ ...route, subject: "agent" as const }, ...gitRequests],
+      allowed: [{ ...route, binary: "/**" as const }, ...gitRequests],
     },
   };
   assert.equal(staged.revision.harnessAuth?.method, "credential_source");
-  const tokenServiceInstanceId = staged.revision.harnessAuth.tokenServiceInstanceId!;
+  const tokenServiceInstanceId = staged.revision.credentialSources![0]!.tokenServiceInstanceId;
   const mixedContext: Context = {
     ...modelWithPublicGit,
     revision: {
@@ -4519,7 +4098,7 @@ test("Strands Box public Git reads render Cedar predicates, scope managed gitcon
   // Direct API Source on github.com:443 conflicts with github-public-git default, but succeeds with [].
   const directGitHubId = "cs_direct_github_1";
   const directGitHubReq = {
-    subject: "agent" as const,
+    binary: "/**" as const,
     host: "github.com",
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http" as const, method: "GET" as const, path: "/custom/endpoint" },
@@ -4531,28 +4110,20 @@ test("Strands Box public Git reads render Cedar predicates, scope managed gitcon
       {
         bindingRef: `credential_source:${directGitHubId}`,
         sourceRef: { kind: "credential_source" as const, namespaceId, id: directGitHubId },
-        consumer: { kind: "credential_source" as const, sourceId: directGitHubId },
+        consumer: { kind: "credential_source" as const },
         projection: { environment: "CUSTOM_GH_TOKEN" },
-      },
-    ],
-    injectionPolicies: [
-      deployment.injectionPolicies[0]!,
-      {
-        bindingRef: `credential_source:${directGitHubId}`,
-        allowedRequests: [
-          { ...directGitHubReq, presentation: { header: "authorization" as const } },
-        ],
+        injectionPolicy: {
+          allowedRequests: [
+            { ...directGitHubReq, presentation: { header: "authorization" as const } },
+          ],
+        },
       },
     ],
     networkAccessPolicy: {
-      allowed: [{ ...route, subject: "agent" as const }, directGitHubReq],
+      allowed: [{ ...route, binary: "/**" as const }, directGitHubReq],
     },
   };
-  const driverSelection = {
-    authentication: { mode: "inCluster" as const },
-    routing: gatewayRouting,
-    dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
-  };
+  const driverSelection = managedBoxSelection;
   const enabledDriver = new StrandsBoxSandboxDriver(githubOptions, {
     ...driverSelection,
     managed: true,

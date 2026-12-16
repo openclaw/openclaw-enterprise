@@ -16,8 +16,10 @@ import {
   validateSandboxNetworkGrants,
 } from "../../packages/contracts/src/sandbox-policy.ts";
 import { ConfigurationValidationError } from "../../packages/contracts/src/configuration-definition.ts";
-import { SandboxPolicyValidateBody } from "../../packages/contracts/src/api/sandbox-policy.ts";
-import { ConfigurationValidationResponse } from "../../packages/contracts/src/api/driver-configurations.ts";
+import {
+  SandboxPolicyValidateBody,
+  SandboxPolicyValidateResponse,
+} from "../../packages/contracts/src/api/sandbox-policy.ts";
 import networkPolicySchema from "../../scripts/console-storybook/public/network-policy-schema.mts";
 import { createFixtureFetch } from "../../scripts/console-storybook/public/preview-rules.mts";
 
@@ -87,6 +89,25 @@ const scenarios = [
     changed: ["scripts/console-storybook/flows.stories.ts"],
     builds: true,
   },
+  // Asset preparation imports the shared schema through the controller's workspace
+  // dependency graph, so its sources and dependency inputs affect both event types.
+  ...[
+    "packages/contracts/src/workspace-defaults.ts",
+    "packages/contracts/src/sandbox-policy.ts",
+    "packages/contracts/src/configuration-definition.ts",
+    "packages/contracts/src/index.ts",
+    "packages/utils/src/objects.ts",
+    "apps/controller/package.json",
+    "packages/contracts/package.json",
+    "packages/utils/package.json",
+    "package.json",
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+  ].map((path) => ({
+    name: `asset generation dependency: ${path}`,
+    changed: [path],
+    builds: true,
+  })),
   {
     name: "unrelated OCC source",
     changed: ["packages/occ/src/deployment-diagnostics.ts"],
@@ -232,7 +253,6 @@ test("shared preview inputs select the Storybook build only on pushes to main", 
   for (const path of [
     "apps/controller/src/console-theme.ts",
     "apps/controller/src/composition/console-theme.ts",
-    "packages/contracts/src/workspace-defaults.ts",
     "packages/occ/src/environment-references.ts",
     "packages/occ/src/gateway-security-defaults.ts",
     "packages/occ/src/stored-configuration-rules.ts",
@@ -679,7 +699,7 @@ test("Storybook creation routes preserve persistence, recovery and malformed ter
     });
   });
 
-  await t.test("Repository collaborator stories serve the legacy network policy", async () => {
+  await t.test("Collaborator stories keep Git separate from network rules", async () => {
     const { scenarios } = await import("../../scripts/console-storybook/public/scenarios.mts");
     for (const story of [
       "repositoryCollaborator",
@@ -772,7 +792,7 @@ test("Storybook creation routes preserve persistence, recovery and malformed ter
         const result = await request(`${policyPath}/validate`, "POST", body);
         assert.equal(result.status, 200);
         const envelope = await result.json();
-        assert.equal(Check(ConfigurationValidationResponse, envelope), true);
+        assert.equal(Check(SandboxPolicyValidateResponse, envelope), true);
         assert.deepEqual(envelope, {
           data: { success: false, error: { details: [detail] } },
           meta: { requestId: id("req", 1) },
@@ -799,11 +819,11 @@ test("Storybook creation routes preserve persistence, recovery and malformed ter
         const result = await request(`${policyPath}/validate`, "POST", body);
         assert.equal(result.status, 200);
         const wire = await result.text();
-        assert.equal(Check(ConfigurationValidationResponse, JSON.parse(wire)), true);
+        assert.equal(Check(SandboxPolicyValidateResponse, JSON.parse(wire)), true);
         assert.equal(
           wire,
           JSON.stringify({
-            data: { success: true, data: { additions } },
+            data: { success: true, data: { additions, restrictions: [] } },
             meta: { requestId: id("req", 1) },
           }),
         );

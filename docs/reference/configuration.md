@@ -19,9 +19,10 @@ Every Agent Configuration has the required, immutable `kind: "agent"`. Its
 SecretRefs. The optional `secretBindings` field maps Gateway environment variables to
 ready static Credential Sources in the same Namespace. The selected TokenService
 stores the values separately. A reviewed Configuration Driver, bundled or installed, stores
-the native document in development and production. The bundled Kubernetes Driver stores
-`values` in one `openclaw.json` ConfigMap entry. At 1 MiB or more of serialized
-UTF-8 JSON, saves return `400 INVALID_REQUEST` with the limit. Shorten the settings and retry.
+the native document in development and production. Kubernetes stores `values`
+in one `openclaw.json` ConfigMap entry. Saves of 1 MiB or more of UTF-8 JSON
+return `400 INVALID_REQUEST`. Shorten the settings and retry. Deployment checks
+the [rendered Gateway ConfigMap](drivers/compute-admission.md#gateway-configmap-size) separately.
 
 The default Configuration POST/PATCH limit is 6,488,064 bytes,
 6 × (1 MiB + 32 KiB), allowing six-byte JSON escapes throughout.
@@ -57,10 +58,13 @@ unsupported settings, and unavailable Drivers stop startup before requests run.
 
 [`sandboxNetworkPolicyDefaults`](repository-credentials/public-git-reads.md#select-the-default)
 selects optional Driver rules (`[]` disables them; omission uses Driver defaults).
-`sandboxNetworkPolicyCeiling` delegates bounded per-Agent network additions; it
-grants no access, and omission or `[]` delegates none. See
-[Sandbox policies](sandbox-policies.md#authority-and-admission) and
-[repository delegation](sandbox-policies.md#repository-network-policy).
+
+`sandboxNetworkPolicyCeiling` seeds the persistent network ceiling once. Later
+starts preserve saved rules; administrators change them through the API or
+Console. `sandboxNetworkPolicyCeilingOverwriteOnStartup` is rejected.
+See [Installation ceiling](sandbox-policies.md#installation-ceiling)
+for ownership, grant limits, and authorization.
+See [repository delegation](sandbox-policies.md#repository-network-policy).
 
 The optional `iam` block declares the
 [Default users](authorization/default-users.md#installation-iam-configuration)

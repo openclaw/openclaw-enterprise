@@ -12,6 +12,7 @@ import {
   InMemoryPlatformState,
   OpenClawController,
   ScopeViolationError,
+  SecretBackendMissingError,
 } from "../../packages/occ/src/index.ts";
 import { createBootstrapAdministratorSeed, NativeIAMDriver } from "../../packages/iam/src/index.ts";
 import {
@@ -27,6 +28,7 @@ import {
 import { createGitHubAppSourceIssuer } from "../../apps/controller/src/connections/github-app-issuer.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { createSystemClock } from "../../apps/controller/src/drivers/repo/access/clock.ts";
+import { startupDependencyFailure } from "../../apps/controller/src/startup-failure.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import {
   createCredentialProxyInstallationConfiguration,
@@ -161,7 +163,21 @@ test("TokenService startup checks the identity marker in the selected Secret Dri
   }
 
   // Worker startup must never initialize private custody using its read/delete role.
-  await assert.rejects(start("secret-a", "worker"), SecretBackendUnavailableError);
+  await assert.rejects(start("secret-a", "worker"), (error) => {
+    assert.ok(error instanceof SecretBackendMissingError);
+    assert.deepEqual(startupDependencyFailure(error), {
+      code: "TOKEN_SERVICE_STORE_MARKER_MISSING",
+      reason: "Check API startup and confirm the Worker reads the same Secret store.",
+    });
+    return true;
+  });
+  core.readSecretFailureCodes.push(403);
+  await assert.rejects(start("secret-a", "worker"), (error) => {
+    assert.ok(error instanceof SecretBackendUnavailableError);
+    assert.equal(startupDependencyFailure(error), undefined);
+    return true;
+  });
+  assert.equal(startupDependencyFailure(new SecretBackendMissingError()), undefined);
   assert.equal(core.secrets.size, 0);
   const initial = await start("secret-a");
   const initialInstance = initial.currentTokenServiceInstanceId();

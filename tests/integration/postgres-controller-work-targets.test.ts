@@ -81,7 +81,6 @@ test(
           configuration_generation: 1,
           draft_spec: {},
           harness_auth: harnessAuth,
-          execution_admission: { version: 2, mode: "unprotected" },
           harness: {
             id: "openclaw",
             version: "1.0.0",

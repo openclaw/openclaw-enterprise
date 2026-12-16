@@ -10,6 +10,7 @@ function sourceSnapshot() {
   const entries: string[] = [];
   const sourceRoots = new Set([
     "docs",
+    "scripts/ci/qa-scenarios.json",
     "scripts/docs-site",
     "packages/contracts/openapi",
     "deploy/examples",

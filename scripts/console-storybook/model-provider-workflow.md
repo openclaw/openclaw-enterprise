@@ -35,6 +35,43 @@ fixes the Source.
 **Pages/Settings → Shared model provider** remains a read-only view of Installation
 startup configuration; Source creation does not change that configuration.
 
+## Reuse an Installation provider
+
+Open **Pages/Model providers → Agent Creator**. Select **Agents** and return
+through **Model providers** in the sidebar. In Engineering, check that
+**Research inference** lists `qwen3-8b` as the default and `qwen3-32b` by ID.
+The page has no **Add model provider** or **Edit** buttons. Switch to Research,
+where the member cannot create Agents. The provider list should disappear.
+Switch back to Engineering to restore it. In **Creator Unavailable**,
+retry the request and check that both providers appear.
+
+Open **Pages/Model providers → Administrator**. Edit **Team gateway**. Check
+that the POST request uses `10.42.0.12:8443` and that the form lists Dedicated
+OpenClaw for Chat Completions. Cancel. Select **Add model provider** and
+enter a name and `https://models.example.com/team/ai/`. For **OpenAI Responses**,
+check that the preview shows `POST https://models.example.com/team/ai/responses`.
+Select **Create connection template** and verify the host, port 443 and the same
+POST path. Save the Template. Add a model, choose the default and save the provider.
+Reopen the provider and change **API format** to **OpenAI Chat Completions**.
+Check that the path changes to `/team/ai/chat/completions` and that the previous
+Template no longer matches.
+
+Open **Pages/Create Agent → Create Saved Provider**. Select **Research inference**,
+choose a Namespace key and switch from Codex to OpenClaw. Check **qwen3-coder**
+and set it as the default. Both models stay checked.
+Select **Team gateway**. Both providers use port 8443, but only **Research
+inference** uses Responses. Check that only OpenClaw is available for
+**Team gateway** and the previous key clears. Choose
+**Add new credential…** and check the Template before canceling. In **Create
+Saved Provider Missing Key**, confirm the form offers to create a credential.
+These scenarios use simulated responses.
+
+In **Create Multiple Models**, use the arrow keys on the default radio buttons.
+Only checked models can become the default. To remove the current default,
+select another default first. Check **Configuration** for the selected models.
+In **Create Built In Models**, check another model. Choose **Use only the default
+model** to return to the single model picker.
+
 ## Import a template from JSON
 
 Open **Pages/Credentials → Manual OAuth template**. The form opens blank.
@@ -47,11 +84,18 @@ Check the error and restore the brace. Select **Use JSON** again and inspect
 the Reports settings. Cancel and confirm the list stays empty. Repeat with a
 sample JSON file that contains no credentials.
 
+Open **Import a shared MCP template** and choose **Use JSON**. Check that
+both server URLs and the warning about the full token are visible. Clear
+`reports.write` and `tickets.write`, then choose **Create template**.
+Edit **Team operations** and verify that each server still lists `read`.
+This preview simulates OAuth discovery and storage.
+
 Open **Import Google Workspace**. Choose the
 [Google Workspace example](../../apps/controller/plugins/oce-google-workspace/ai.openclaw.oce/connection-templates/google-workspace.json)
 and select **Use JSON**. Check that all three servers and six scopes are selected.
 Clear the Gmail server. Under Drive, clear `drive` and keep `drive.readonly`.
-Choose **Create template**. Reopen it and check that only `drive.readonly`
+Check that **Selected scopes** shows the full URLs for `drive.readonly`
+and both Calendar scopes. Choose **Create template**. Reopen it and check that only `drive.readonly`
 and both Calendar scopes are selected. Storybook simulates discovery and saving.
 
 Open **Edit Google Workspace servers and scopes**. Leave only `gmail.modify`

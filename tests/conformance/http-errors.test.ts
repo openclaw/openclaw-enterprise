@@ -48,7 +48,6 @@ import {
   PluginDiscoveryError,
   PluginPolicyValidationError,
   PostgresCommitOutcomeUnknownError,
-  ProtectedExecutionNetworkPolicyError,
   RepositoryBindingSelectionError,
   RepositoryGitProfileUnsupportedError,
   RepositoryGitSenderUnqualifiedError,
@@ -63,7 +62,6 @@ import {
   ServiceAccountBackendBindingError,
   ServiceAccountCredentialSecretExistsError,
   ServiceAccountDriverNotConfiguredError,
-  StoredCredentialSourceConfigError,
   TokenServiceSourceInputError,
   type TokenServiceSourceInputReason,
 } from "../../packages/occ/src/index.ts";
@@ -78,7 +76,6 @@ import {
   namespaceListDenied,
   RESOURCE_CONFLICT,
   RESOURCE_NOT_FOUND,
-  storedCredentialSourceConfig,
   dedicatedOpenClawSandboxRefusal,
 } from "../helpers/refusal-text.mjs";
 import {
@@ -246,16 +243,6 @@ const cases = [
     },
   ],
   [
-    "network policy additions refused at deploy under protected execution name the rule",
-    new ProtectedExecutionNetworkPolicyError("deploy"),
-    {
-      status: 409,
-      code: "SANDBOX_POLICY_PROTECTED_EXECUTION",
-      message:
-        "Protected execution keeps only the Credential Proxy egress policy, so this Agent's network policy additions are refused. Remove them, then deploy.",
-    },
-  ],
-  [
     "a git-write deploy on a Credential Proxy with no qualified sender names the alternatives",
     new RepositoryGitSenderUnqualifiedError(),
     {
@@ -333,25 +320,6 @@ const cases = [
       code: "DEPENDENCY_UNAVAILABLE",
       message:
         "GitHub access could not be prepared. Verify that the registered GitHub App is installed for the selected repositories, then retry.",
-    },
-  ],
-  [
-    "a stored credential source that breaks a later Gateway rule names the replacement",
-    new StoredCredentialSourceConfigError("token_url"),
-    {
-      status: 409,
-      code: "RESOURCE_CONFLICT",
-      message: storedCredentialSourceConfig("token_url"),
-    },
-  ],
-  [
-    "a stored openai credential source with removed base_url names the supported replacement and rollout order",
-    new StoredCredentialSourceConfigError("base_url"),
-    {
-      status: 409,
-      code: "RESOURCE_CONFLICT",
-      message:
-        "Saved config.base_url was removed. If supported, register a replacement for the same URL. Its config.authorized_base_url must permit the destination selected by the Agent revision. Rebind and redeploy Agents, then delete the old source once unused.",
     },
   ],
   [
@@ -1186,6 +1154,7 @@ const NOT_PROVISIONING_REFUSALS = [
   // meets it before its revision commits and names it with its own text.
   "RUNTIME_CREDENTIALS_CLUSTER_RBAC",
   // Raised by other routes themselves, outside this mapping.
+  "AUDIT_CAPACITY_EXCEEDED", // PUT /installation/audit-retention-policy cannot store its receipt.
   "INSTALLATION_EXISTS",
   "METHOD_NOT_ALLOWED",
   "NATIVE_ADMIN_RETURN_RATE_LIMITED",

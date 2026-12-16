@@ -4,12 +4,16 @@ import {
   ConfigurationValidationResponse,
 } from "./driver-configurations.ts";
 import {
+  InstallationSandboxNetworkPolicyCeilingResponse,
+  InstallationSandboxNetworkPolicyCeilingUpdateBody,
+  InstallationSandboxNetworkPolicyCeilingValidateBody,
   SandboxPolicyParams,
   SandboxPolicyRevisionParams,
   SandboxPolicyResponse,
   SandboxPolicyViewResponse,
   SandboxPolicyUpdateBody,
   SandboxPolicyValidateBody,
+  SandboxPolicyValidateResponse,
   SandboxPolicyApplyBody,
   SandboxPolicyEditingBody,
   SandboxPolicyRecommendationsResponse,
@@ -38,6 +42,7 @@ import {
   InstallationAuditDeliveryHealthResponse,
   InstallationAuditRetentionPolicyResponse,
   InstallationAuditStorageStatusResponse,
+  UpdateAuditMetadataRetentionSchema,
 } from "./audit-policy.ts";
 import {
   InstallationAuditCapturePolicySchema,
@@ -123,6 +128,7 @@ import {
   AgentRevisionListQuery,
   DeploymentParams,
   EmptyQuery,
+  NamespacePolicyResourceKindSchema,
   IAMAccessBindingParams,
   IAMRoleParams,
   IAMServicePrincipalParams,
@@ -635,6 +641,53 @@ export const occApiRoutes = [
   },
 
   {
+    operationId: "getInstallationSandboxNetworkPolicyCeiling",
+    method: "GET",
+    path: "/installation/sandbox-network-policy-ceiling",
+    action: "openclaw.installation.sandbox_network_policy_ceiling.get",
+    iamAction: "administer",
+    resourceKind: "installation",
+    authorizationTarget: "installation",
+    summary: "Get the Installation network policy ceiling",
+    tags: ["Installation"],
+    schema: {
+      querystring: EmptyQuery,
+      response: { 200: InstallationSandboxNetworkPolicyCeilingResponse, ...readErrors },
+    },
+  },
+  {
+    operationId: "validateInstallationSandboxNetworkPolicyCeiling",
+    method: "POST",
+    path: "/installation/sandbox-network-policy-ceiling/validate",
+    action: "openclaw.installation.sandbox_network_policy_ceiling.validate",
+    iamAction: "administer",
+    resourceKind: "installation",
+    authorizationTarget: "installation",
+    summary: "Validate proposed Installation network policy ceiling rules",
+    tags: ["Installation"],
+    schema: {
+      querystring: EmptyQuery,
+      body: InstallationSandboxNetworkPolicyCeilingValidateBody,
+      response: { 200: ConfigurationValidationResponse, ...createErrors },
+    },
+  },
+  {
+    operationId: "updateInstallationSandboxNetworkPolicyCeiling",
+    method: "PUT",
+    path: "/installation/sandbox-network-policy-ceiling",
+    action: "openclaw.installation.sandbox_network_policy_ceiling.update",
+    iamAction: "administer",
+    resourceKind: "installation",
+    authorizationTarget: "installation",
+    summary: "Update the Installation network policy ceiling",
+    tags: ["Installation"],
+    schema: {
+      querystring: EmptyQuery,
+      body: InstallationSandboxNetworkPolicyCeilingUpdateBody,
+      response: { 200: InstallationSandboxNetworkPolicyCeilingResponse, ...createErrors },
+    },
+  },
+  {
     operationId: "bootstrapInstallation",
     method: "POST",
     path: "/installation/bootstrap",
@@ -683,7 +736,7 @@ export const occApiRoutes = [
     iamAction: "administer",
     resourceKind: "installation",
     authorizationTarget: "installation",
-    summary: "Get this controller process's audit writer health",
+    summary: "Get this controller process's audit writer and cleanup health",
     tags: ["Installation"],
     schema: {
       querystring: EmptyQuery,
@@ -728,6 +781,26 @@ export const occApiRoutes = [
       response: {
         200: InstallationAuditRetentionPolicyResponse,
         ...readErrors,
+        501: ErrorResponseRef,
+      },
+    },
+  },
+  {
+    operationId: "updateInstallationAuditRetentionPolicy",
+    method: "PUT",
+    path: "/installation/audit-retention-policy",
+    action: "audit.retention_policy.updated",
+    iamAction: "administer",
+    resourceKind: "installation",
+    authorizationTarget: "installation",
+    summary: "Set version-checked audit metadata retention",
+    tags: ["Installation"],
+    schema: {
+      querystring: EmptyQuery,
+      body: UpdateAuditMetadataRetentionSchema,
+      response: {
+        200: InstallationAuditRetentionPolicyResponse,
+        ...createErrors,
         501: ErrorResponseRef,
       },
     },
@@ -1270,10 +1343,22 @@ export const occApiRoutes = [
     iamAction: "administer",
     resourceKind: "installation",
     authorizationTarget: "namespace_iam",
-    summary: "List exact Namespace IAM Roles",
+    summary: "List Namespace IAM Roles, optionally filtered by ID",
     tags: ["IAM"],
     schema: {
-      querystring: EmptyQuery,
+      querystring: Type.Object(
+        {
+          ids: Type.Optional(
+            Type.String({
+              description:
+                "Comma-separated Role IDs, each up to 200 characters. Missing IDs are omitted.",
+              maxLength: 4000,
+              pattern: "^[^,\\s\\u0000]{1,200}(,[^,\\s\\u0000]{1,200})*$",
+            }),
+          ),
+        },
+        { additionalProperties: false },
+      ),
       params: NamespaceParams,
       response: { 200: IAMRoleListResponse, ...readErrors },
     },
@@ -1335,10 +1420,22 @@ export const occApiRoutes = [
     iamAction: "administer",
     resourceKind: "installation",
     authorizationTarget: "namespace_iam",
-    summary: "List exact Namespace IAM AccessBindings",
+    summary: "List Namespace IAM AccessBindings, optionally filtered by resource kind and ID",
     tags: ["IAM"],
     schema: {
-      querystring: EmptyQuery,
+      querystring: Type.Object(
+        {
+          resourceKind: Type.Optional(NamespacePolicyResourceKindSchema),
+          resourceId: Type.Optional(
+            Type.String({
+              description: "Exact target ID. Supply both resourceKind and resourceId or neither.",
+              maxLength: 200,
+              pattern: "^[^\\s\\u0000]+$",
+            }),
+          ),
+        },
+        { additionalProperties: false },
+      ),
       params: NamespaceParams,
       response: { 200: IAMAccessBindingListResponse, ...readErrors },
     },
@@ -2227,12 +2324,14 @@ export const occApiRoutes = [
     resourceKind: "agent",
     authorizationTarget: "agent",
     summary: "Preview Agent network policy admission without saving or applying",
+    description:
+      "Omit binary to select every process in the Agent's sandbox (/**). A successful preview returns explicit selectors and any request restrictions on protected ports.",
     tags: ["Agents"],
     schema: {
       params: SandboxPolicyParams,
       querystring: EmptyQuery,
       body: SandboxPolicyValidateBody,
-      response: { 200: ConfigurationValidationResponse, ...createErrors },
+      response: { 200: SandboxPolicyValidateResponse, ...createErrors },
     },
   },
   {
@@ -2259,7 +2358,9 @@ export const occApiRoutes = [
     iamAction: "manage_policy",
     resourceKind: "agent",
     authorizationTarget: "agent",
-    summary: "Replace one Agent network policy additions",
+    summary: "Replace an Agent's network policy additions",
+    description:
+      "Omit binary to select every process in the Agent's sandbox (/**). Saving preserves the running policy until deployment or a successful live application.",
     tags: ["Agents"],
     schema: {
       params: SandboxPolicyParams,
@@ -2278,6 +2379,8 @@ export const occApiRoutes = [
     authorizationTarget: "agent",
     summary:
       "Queue policy application to the running Agent revision, optionally replacing saved additions",
+    description:
+      "For a Sandbox that supports live application, omit binary in an addition to select every process in the Agent's sandbox (/**).",
     tags: ["Agents"],
     schema: {
       params: SandboxPolicyParams,

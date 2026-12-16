@@ -16,7 +16,6 @@ import {
   type AgentPluginCredentialSlot,
   type Configuration,
   type ConnectionTemplateVersion,
-  type StoredCredentialSource,
   type CredentialSource,
   type CredentialSourceReference,
   type HarnessExecutionMode,
@@ -520,11 +519,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
       if (agent && source?.state !== "ready") {
         throw new ScopeViolationError("The Agent's plugin credential source is unavailable.");
       }
-      if (
-        namespace.status !== "ready" ||
-        source?.state !== "ready" ||
-        source.ownerCapability !== "token_service"
-      ) {
+      if (namespace.status !== "ready" || source?.state !== "ready") {
         throw new ResourceStateConflictError(
           "Choose a ready TokenService account Source for this catalog.",
         );
@@ -658,7 +653,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
           namespaceId,
           credentialSource.id,
         );
-        if (source?.ownerCapability !== "token_service") {
+        if (source === undefined) {
           return undefined;
         }
         const account = driver.discoveryAccount?.(source);
@@ -734,12 +729,11 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     ) {
       return [];
     }
-    const sources: StoredCredentialSource[] = [];
+    const sources: CredentialSource[] = [];
     const templates = new Map<string, ConnectionTemplateVersion>();
     for (const source of await state.credentialSources.listCredentialSources(namespaceId)) {
       const ref = { kind: "credential_source" as const, namespaceId, id: source.id };
       if (
-        source.ownerCapability !== "token_service" ||
         source.state !== "ready" ||
         !source.connectionTemplateId ||
         !(await canRead(principalId, ref))
@@ -855,31 +849,25 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
       if (!accountsForSlot || !bound) {
         return undefined;
       }
-      const sources = new Map<string, StoredCredentialSource>();
+      const sources = new Map<string, CredentialSource>();
       const templates = new Map<string, ConnectionTemplateVersion>();
-      const bindings = release ? [accountsForSlot] : Object.values(selected);
-      for (const accounts of bindings) {
-        for (const sourceId of Object.values(accounts)) {
-          if (sources.has(sourceId)) {
-            continue;
-          }
-          const ref = { kind: "credential_source" as const, namespaceId, id: sourceId };
-          if (
-            !(await authorizationDecision(agent.servicePrincipalId, "operate", ref)).decision
-              .allowed
-          ) {
-            return undefined;
-          }
-          const source = await state.credentialSources.findCredentialSource(namespaceId, sourceId);
-          if (source?.ownerCapability !== "token_service" || source.state !== "ready") {
-            return undefined;
-          }
-          templates.set(
-            sourceId,
-            await dependencies.qualifyPluginCredentialSource(state, namespaceId, source),
-          );
-          sources.set(sourceId, source);
+      // Saved discovery authorizes just this slot. Deployment still checks every account.
+      for (const sourceId of new Set(Object.values(accountsForSlot))) {
+        const ref = { kind: "credential_source" as const, namespaceId, id: sourceId };
+        if (
+          !(await authorizationDecision(agent.servicePrincipalId, "operate", ref)).decision.allowed
+        ) {
+          return undefined;
         }
+        const source = await state.credentialSources.findCredentialSource(namespaceId, sourceId);
+        if (source === undefined || source.state !== "ready") {
+          return undefined;
+        }
+        templates.set(
+          sourceId,
+          await dependencies.qualifyPluginCredentialSource(state, namespaceId, source),
+        );
+        sources.set(sourceId, source);
       }
       const modelBinding = harnessAuthBinding(agent.harnessAuth);
       await credentials.validate(
@@ -888,7 +876,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
         modelBinding?.method === "credential_source" ? modelBinding.sourceId : undefined,
         templates,
         release ? { [pluginId]: release } : undefined,
-        release ? slot : undefined,
+        slot,
       );
       return bound;
     } catch (error) {
@@ -943,7 +931,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
       binding?.method === "credential_source"
         ? await state.credentialSources.findCredentialSource(agent.namespaceId, binding.sourceId)
         : undefined;
-    if (source?.ownerCapability !== "token_service" || source.state !== "ready") {
+    if (source === undefined || source.state !== "ready") {
       return "credential_required";
     }
     // The read path qualifies the Source again before resolving any token.
@@ -1071,7 +1059,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
       sourceRef: CredentialSourceReference,
     ) => {
       const source = await state.credentialSources.findCredentialSource(namespace.id, sourceRef.id);
-      if (source?.ownerCapability !== "token_service" || source.state !== "ready") {
+      if (source === undefined || source.state !== "ready") {
         throw new ResourceStateConflictError(
           "Choose a ready, compatible credential source for this Plugin slot.",
         );
@@ -1139,7 +1127,8 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
         : mcpMethods;
     const catalogInput = {
       pluginId,
-      ...(target.release && { release: target.release, slotId: connection.slot }),
+      slotId: connection.slot,
+      ...(target.release && { release: target.release }),
     };
     const selection = { [pluginId]: { enabled: true } };
     const staged = new Set([pluginId]);

@@ -127,6 +127,7 @@ async function fixture({
     backends: selectServiceAccountDriver ? [backend] : [],
     ...(configuredServiceAccountDriverId === undefined ? {} : { configuredServiceAccountDriverId }),
   });
+  await controller.initializeSandboxNetworkPolicyCeiling(administrator);
   const compute = createDevelopmentComputeDriver();
   const configuration = createTestConfigurationDriver();
   const externalAccounts = new Set<string>();
@@ -184,7 +185,6 @@ async function seedIssuedSource(controller: OpenClawController, account: Service
       namespaceId: account.namespaceId,
       name: `Managed credential for ${account.name}`,
       type: "static",
-      ownerCapability: "token_service",
       tokenServiceInstanceId,
       state: "ready",
       config: { provider_preset: "codex-pat" },

@@ -33,10 +33,27 @@ Never enter a real key. Repeat the account review and repository edit at phone w
 5. In **Pages / Create Agent / Assigned GitHub repositories**, check that
    **Website** selects `acme/site` with **Read/write Git**. Add `acme/docs`.
    Both should describe issue and PR writes, including approvals and merges where permitted.
-   Choose **Read-only Git** for both. Remove `acme/site` and select **Undo**. Uncheck and
+   Check that one **Git access for all selected repositories** selector controls
+   both rows. Choose **Read-only Git** once. Remove `acme/site` and select **Undo**. Uncheck and
    recheck **Website**. Both actions should keep `acme/site` at **Read-only Git**.
+   Remove `acme/docs`, choose **Read/write Git**, then **Refresh** and open
+   **Repositories**. The shared choice should stay Write. Recheck `acme/docs`:
+   its remembered Read choice should narrow the list back to Read.
    Select **No GitHub account** to clear the choices. Selecting `acme` again
    loads its repositories without granting access.
+6. In **Assigned GitHub repositories with different PR permissions**, check that
+   the shared selector shows Read and disables Write. Its description explains
+   the different pull request creation permissions. Remove `acme/docs`: Write
+   becomes available but Read stays selected.
+
+## Preserve shared access through Refresh
+
+Open **Pages / Create Agent / Shared Git access after Refresh**
+(`createAssignedGitHubRefresh`). Add `acme/docs` and choose Read-only Git.
+Remove `acme/docs`, then explicitly choose Read/write Git for `acme/site`.
+Select **Refresh** and open **Repositories**. Add `acme/tools`: the shared
+choice must remain Write. Recheck `acme/docs`: its remembered Read choice
+must narrow all three selections to Read.
 
 ## Retry after removing the last GitHub repository
 
@@ -86,7 +103,8 @@ draft** appears.
 Select **Reload draft** and confirm that only `acme/docs` is selected. Select
 **Website** (`acme/site`) again, choose **Read-only Git** if needed, then
 select **Save repository access**. Confirm **Repository access saved.** and both
-selections. The preview simulates the API and keeps its state in memory.
+selections. Check that the single Git access selector changes both rows and that
+the Agent PATCH retains an access field for each repository. The preview simulates the API and keeps its state in memory.
 
 ## Review GitHub choices after a refused save
 
@@ -224,15 +242,18 @@ Open **GitHub repository access** under **Pages / Create Agent**
 the model credential. Leave the form open while you compare these choices.
 
 1. Choose **Repository automation** as the **GitHub App Client**. Check that
-   **Save Agent draft** becomes available. Read the hint about public metadata
-   and pull requests. Only **Read-only Git** is available for `example/application`.
+   **Save Agent draft** becomes available. Verify that the hint explains which
+   processes can read public metadata without credentials at both access levels.
+   Check that pull requests require separate approval.
+   Only **Read-only Git** is available for `example/application`.
    Give `example/tooling` **Read-only Git**, remove it and select **Undo**.
    Check that it returns with the narrower access.
 2. Uncheck both repositories. **Create Agent** now requests deployment. Check
-   the warning that adding per-repository access later may require a new Agent.
-   Switch to **Access profiles** and read its hint. Return to **Per-repository
-   access** and check that the warning returns. Select `example/application`
-   again. The warning disappears and **Save Agent draft** returns.
+   the reminder to select repositories before deploying. Switch to **Access
+   profiles** and read how the default permissions work. Return to
+   **Per-repository access** and check that the reminder returns. Select
+   `example/application` again. The reminder disappears and **Save Agent
+   draft** returns.
 
 To try the simulated save, reset the story, repeat step 1 and save the draft.
 The Agent request carries the Client and repository grants. In the preview
@@ -245,9 +266,7 @@ offers the Installation-wide Client and the Client registered in Engineering.
 Select **Engineering repository App** and save the draft. This story simulates
 the Console. It does not mint a token or deploy a Source.
 
-Open **Set permissions on a saved draft** under **Pages / Agent detail**
-(`repositoryPermissionsDraft`). Read the conditional warning before **Deploy new
-version**, then follow **Set repository permissions**. This story has a profile
-binding and simulated policy data; it does not cover an empty-binding draft or a
-confirmed deny-all policy. Neither story establishes real deployment, policy
-persistence, authorization, or runtime repository access.
+Open **Edit inherited and custom repository access** under **Pages / Agent
+detail** (`repositoryEditor`). In **Repositories**, check the default access
+and the override for `example/handbook`. Change a selection and choose
+**Cancel**. Check that the saved choices return.

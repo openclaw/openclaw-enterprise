@@ -14,19 +14,24 @@ import {
 } from "../fixtures/repository-credentials/github/protocol.ts";
 import { loadedProxyInstallation } from "../helpers/loaded-proxy-installation.ts";
 import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
-import googleExample from "../../apps/controller/plugins/oce-google-workspace/ai.openclaw.oce/connection-templates/google.json" with { type: "json" };
 import {
   DependencyUnavailableError,
   PostgresCommitOutcomeUnknownError,
   type PostgresPlatformState,
+  RepositoryCredentialAuthorityError,
   ResourceConflictError,
 } from "../../packages/occ/src/index.ts";
 import { discoverMcpAuthorization } from "../../apps/controller/src/connections/mcp-discovery.ts";
 import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.ts";
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
-import { waitFor, waitUntil } from "../helpers/wait-for.ts";
-import { waitForLockWaiter, withNamespaceLockHeld } from "../helpers/postgres-locks.ts";
+import { waitFor, waitUntil, within } from "../helpers/wait-for.ts";
+import {
+  waitForLockWaiter,
+  withNamespaceChildInsert,
+  withNamespaceLockHeld,
+} from "../helpers/postgres-locks.ts";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { createPostgresControllerAuth } from "../helpers/password-hasher.ts";
 import { signedInHeaders } from "../helpers/production-sign-in.mjs";
 import {
@@ -317,28 +322,165 @@ test(
 );
 
 test(
-  "an administrator creates a Google OAuth template from the bundled example and preserves saved destination versions",
+  "Agent creators see shared model providers only while the current static template approves the route",
+  requiresPostgres,
+  async (t) => {
+    const { app, controller, inject, pool, principal, state } = await createPostgresAgentApp(
+      t,
+      options,
+    );
+    const created = await inject("POST", "/namespaces", { name: `Inference ${randomUUID()}` });
+    assert.equal(created.statusCode, 201, created.body);
+    const namespaceId: string = created.json().data.id;
+    await controller.handleNamespaceLifecycle(principal.id, namespaceId, "ready");
+
+    const settings = {
+      mode: "static",
+      displayName: "Team inference",
+      destinations: [
+        { method: "POST", host: "models.example.test", port: 443, path: "/api/v1/responses" },
+      ],
+    };
+    const shared = await inject("POST", "/connection-templates", settings);
+    assert.equal(shared.statusCode, 201, shared.body);
+    const scoped = await inject("POST", "/connection-templates", { ...settings, namespaceId });
+    assert.equal(scoped.statusCode, 201, scoped.body);
+    const provider = {
+      displayName: "Team provider",
+      baseUrl: "https://models.example.test/api/v1",
+      protocol: "openai-responses",
+      models: [
+        { id: "chat", name: "Chat" },
+        { id: "code", maxTokens: 1024 },
+      ],
+      defaultModelId: "chat",
+      connectionTemplateId: shared.json().data.id,
+    };
+    // A matching Namespace template cannot authorize an Installation-wide provider.
+    for (const change of [
+      { connectionTemplateId: scoped.json().data.id },
+      { baseUrl: "https://models.example.test/api" },
+      { protocol: "openai-completions" },
+    ]) {
+      const denied = await inject("POST", "/model-providers", { ...provider, ...change });
+      assert.equal(denied.statusCode, 409, denied.body);
+    }
+    for (const change of [
+      { models: [{ id: "chat" }, { id: "chat" }] },
+      { defaultModelId: "unknown" },
+    ]) {
+      const invalid = await inject("POST", "/model-providers", { ...provider, ...change });
+      assert.equal(invalid.statusCode, 400, invalid.body);
+    }
+    const saved = await inject("POST", "/model-providers", {
+      ...provider,
+      baseUrl: provider.baseUrl + "/",
+    });
+    assert.equal(saved.statusCode, 201, saved.body);
+    const { id, settingsFingerprint } = saved.json().data;
+    const path = `/model-providers/${id}`;
+    assert.deepEqual((await inject("GET", path)).json().data, {
+      ...provider,
+      id,
+      settingsFingerprint,
+    });
+    const templatePath = `/connection-templates/${provider.connectionTemplateId}`;
+    assert.equal((await inject("DELETE", templatePath)).statusCode, 409);
+
+    // Replacement can clear the default. An older editor must reload instead of overwriting it.
+    const { defaultModelId: _default, ...withoutDefault } = provider;
+    const update = { ...withoutDefault, expectedSettingsFingerprint: settingsFingerprint };
+    const replaced = await inject("PUT", path, update);
+    assert.equal(replaced.statusCode, 200, replaced.body);
+    assert.equal("defaultModelId" in replaced.json().data, false);
+    assert.equal((await inject("PUT", path, update)).statusCode, 409);
+    const changes = await pool.query(
+      "SELECT action FROM occ.audit_events WHERE details->>'modelProviderId'=$1 AND outcome='success' ORDER BY action",
+      [id],
+    );
+    assert.deepEqual(changes.rows, [
+      { action: "openclaw.model_providers.create" },
+      { action: "openclaw.model_providers.update" },
+    ]);
+
+    // A creator can discover providers from the Namespace without gaining catalog administration.
+    const account = { email: `creator-${randomUUID()}@example.test`, password: randomUUID() };
+    const auth = await createPostgresControllerAuth({
+      mode: "development",
+      installationId: controller.installation.id,
+      baseURL: options.appOptions.publicOrigin,
+      agentDomain: "agents.oce.localhost",
+      secret: options.authSecret,
+      pool,
+    });
+    const creator = await auth.createAccount({ ...account, name: "Agent creator" });
+    const seed = auth.principalSeed(creator, { grant: "none" });
+    await state.appendNativeIAMPrincipal(seed);
+    const headers = await signedInHeaders(app, options.appOptions.publicOrigin, account);
+    const list = () =>
+      app.inject({ method: "GET", url: `/namespaces/${namespaceId}/model-providers`, headers });
+    assert.equal((await list()).statusCode, 403);
+    // Collection permissions come from Installation policy. Namespace Roles bind exact resources.
+    const roleId = `role-${randomUUID()}`;
+    await pool.query("INSERT INTO occ.iam_roles (id,name,permissions) VALUES ($1,$2,$3::jsonb)", [
+      roleId,
+      "Create Agents",
+      JSON.stringify([{ action: "create", resourceKind: "agent" }]),
+    ]);
+    await pool.query(
+      "INSERT INTO occ.iam_access_bindings (id,namespace_id,identity_subject_id,role_id) VALUES ($1,$2,$3,$4)",
+      [`binding-${randomUUID()}`, namespaceId, seed.principal.id, roleId],
+    );
+    const eligible = await list();
+    assert.equal(eligible.statusCode, 200, eligible.body);
+    const byId = (entry: { id: string }) => entry.id === id;
+    assert.deepEqual(eligible.json().data.find(byId), replaced.json().data);
+    assert.equal(
+      (await app.inject({ method: "PUT", url: path, headers, payload: update })).statusCode,
+      403,
+    );
+
+    const revoked = await inject("PATCH", templatePath, {
+      ...settings,
+      destinations: [{ ...settings.destinations[0], path: "/api/v1/chat/completions" }],
+    });
+    assert.equal(revoked.statusCode, 200, revoked.body);
+    assert.equal((await list()).json().data.some(byId), false);
+    assert.deepEqual(
+      (await inject("GET", "/model-providers")).json().data.find(byId),
+      replaced.json().data,
+    );
+  },
+);
+
+test(
+  "an administrator creates a manual OAuth template and preserves saved destination versions",
   requiresPostgres,
   async (t) => {
     const { inject, controller, principal, state, pool } = await createPostgresAgentApp(t, options);
-    const { destinations: defaults, ...google } = googleExample;
-    const ns = await inject("POST", "/namespaces", { name: "Google API test " + randomUUID() });
+    const settings = {
+      ...manual,
+      authorizationParameters: { access_type: "offline", prompt: "consent" },
+    };
+    const defaults = [{ host: "mail.example.test", port: 443, path: "/v1/**" }];
+    const ns = await inject("POST", "/namespaces", { name: "Mail API test " + randomUUID() });
     assert.equal(ns.statusCode, 201, ns.body);
     const namespaceId = ns.json().data.id;
     await controller.handleNamespaceLifecycle(principal.id, namespaceId, "ready");
     await installClientOwner(controller, state);
     const matching = await inject("POST", "/credential-clients", {
       kind: "oauth2",
-      issuer: google.issuer,
+      issuer,
       clientId: randomUUID(),
-      displayName: "Google client",
-      allowedTokenUrls: [google.tokenUrl],
+      displayName: "Mail client",
+      allowedTokenUrls: [tokenUrl],
       tokenEndpointAuthMethod: "none",
     });
     assert.equal(matching.statusCode, 201, matching.body);
     const connections = "/namespaces/" + namespaceId + "/connections";
     const created = await inject("POST", "/connection-templates", {
-      ...googleExample,
+      ...settings,
+      destinations: defaults,
       namespaceId,
     });
     assert.equal(created.statusCode, 201, created.body);
@@ -375,14 +517,14 @@ test(
       { host: "files.example.test", port: 8443, path: "/v2/**" },
     ];
     const edited = await inject("PATCH", url, {
-      ...google,
+      ...settings,
       destinations: [expected[2], { host: "API.example.test" }, expected[1], expected[0]],
     });
     assert.equal(edited.statusCode, 200, edited.body);
     assert.equal(edited.json().data.current.version, 2);
     assert.deepEqual(edited.json().data.current.destinations, expected);
     const reordered = await inject("PATCH", url, {
-      ...google,
+      ...settings,
       destinations: [...expected].reverse(),
     });
     assert.equal(reordered.statusCode, 200, reordered.body);
@@ -396,7 +538,10 @@ test(
       [{ host: "*.example.test" }],
       [{ host: "api.example.test", path: "/v1?token" }],
     ]) {
-      assert.equal((await inject("PATCH", url, { ...google, destinations: bad })).statusCode, 400);
+      assert.equal(
+        (await inject("PATCH", url, { ...settings, destinations: bad })).statusCode,
+        400,
+      );
     }
     // A caller bypassing normal HTTP writes still cannot insert duplicate routes in a version.
     await assert.rejects(
@@ -480,7 +625,6 @@ function reserveOAuthAccount(
         type,
         connectionTemplateId,
         credentialClientId: input.credentialClientId,
-        ownerCapability: "token_service",
         tokenServiceInstanceId: instanceId,
         state: "registering",
         createdAt: new Date().toISOString(),
@@ -491,7 +635,7 @@ function reserveOAuthAccount(
         },
       }),
     );
-    assert.ok(pending.ownerCapability === "token_service");
+    assert.ok(pending.tokenServiceInstanceId);
     if (retire) {
       await state.transact(({ credentialSources }) =>
         credentialSources.markCredentialSourceDeleting(namespaceId, id),
@@ -1289,7 +1433,8 @@ test(
   "MCP discovery selects one advertised issuer and saves the scopes the administrator chose",
   requiresPostgres,
   async (t) => {
-    const serverUrl = "https://mcp.example.test/mcp";
+    const serverUrl = "https://mcp.example.test/mcp?client=desktop";
+    const mobileUrl = "https://mcp.example.test/mcp?client=mobile";
     const resource = "https://mcp.example.test";
     const second = "https://second.example.test/tenant";
     const metadataUrl = resource + "/metadata";
@@ -1298,20 +1443,27 @@ test(
       authorization_endpoint: issuer + "/authorize",
       token_endpoint: issuer + "/token?tenant=acme",
     };
-    let advertised = endpoints;
+    const archiveUrl = "https://archive.example.test/mcp";
+    let archiveResource = archiveUrl;
+    let nextMetadata = endpoints;
     const fetched: string[] = [];
     const transport = {
       resolveHost: async () => [{ address: "1.1.1.1", family: 4 }],
       async fetchMetadata(value: string | URL) {
         const url = String(value);
         fetched.push(url);
-        if (url === serverUrl) {
+        if (url === serverUrl || url === mobileUrl || url === archiveUrl) {
+          const metadata = url === archiveUrl ? archiveUrl + "/metadata" : metadataUrl;
           return new Response(null, {
             status: 401,
             headers: {
-              "WWW-Authenticate": `Bearer resource_metadata="${metadataUrl}", scope="messages.read"`,
+              "WWW-Authenticate": `Bearer resource_metadata="${metadata}", scope="messages.read"`,
             },
           });
+        }
+        if (url === archiveUrl + "/metadata") {
+          // The archive advertises its scope only in the challenge.
+          return Response.json({ resource: archiveResource, authorization_servers: [issuer] });
         }
         if (url === metadataUrl) {
           return Response.json({
@@ -1321,8 +1473,10 @@ test(
           });
         }
         assert.equal(url, issuer + "/.well-known/oauth-authorization-server");
+        const metadata = nextMetadata;
+        nextMetadata = endpoints;
         return Response.json({
-          ...advertised,
+          ...metadata,
           response_types_supported: ["code"],
           scopes_supported: ["messages.read", "messages.write"],
           token_endpoint_auth_methods_supported: ["none"],
@@ -1364,13 +1518,12 @@ test(
       [{ authorization_endpoint: issuer + "?prompt=untrusted" }, "/authorizationUrl"],
       [{ authorization_endpoint: issuer + "/authorize?state=untrusted" }, "/authorizationUrl"],
     ] as const) {
-      advertised = { ...endpoints, ...override };
+      nextMetadata = { ...endpoints, ...override };
       const invalid = await inject("POST", "/connection-templates/discover", { serverUrl, issuer });
       assert.equal(invalid.statusCode, 400);
       assert.deepEqual(invalid.json().error.details, [{ path, code: "INVALID_VALUE" }]);
       assert.doesNotMatch(invalid.body, /untrusted/);
     }
-    advertised = endpoints;
 
     const config = {
       mode: "mcp_discovery",
@@ -1418,6 +1571,55 @@ test(
     assert.deepEqual(current.destinations, [{ host: "mcp.example.test", port: 443, path: "/mcp" }]);
     assert.deepEqual(current.mcp, { serverUrl, resource });
     assert.equal(current.tokenUrl, issuer + "/token?tenant=acme");
+
+    // Two independently configured servers can share a scope. The first
+    // resource protects a subtree, not just its exact server URL.
+    const inbox = { serverUrl, scopes: ["messages.read"] };
+    const archive = { serverUrl: archiveUrl, scopes: ["messages.read"] };
+    const saveShared = (peer = archive) =>
+      inject("POST", "/connection-templates", {
+        mode: config.mode,
+        displayName: "Team messaging and archive",
+        issuer: endpoints.issuer,
+        mcpServers: [inbox, peer],
+      });
+
+    // Query parameters do not distinguish credential delivery destinations.
+    const duplicate = await saveShared({ ...inbox, serverUrl: mobileUrl });
+    assert.equal(duplicate.statusCode, 400, duplicate.body);
+    assert.deepEqual(duplicate.json().error.details, [
+      { path: "/mcpServers", code: "INVALID_VALUE" },
+    ]);
+
+    // Neither a resource from the wrong origin nor conflicting token endpoints
+    // during an issuer rollout can authorize the pair.
+    nextMetadata = { ...endpoints, token_endpoint: issuer + "/new-token" };
+    const changedEndpoint = await saveShared();
+    assert.equal(changedEndpoint.statusCode, 400, changedEndpoint.body);
+    assert.deepEqual(changedEndpoint.json().error.details, [
+      { path: "/mcpServers", code: "INVALID_VALUE" },
+    ]);
+    archiveResource = resource;
+    const wrongResource = await saveShared();
+    assert.equal(wrongResource.statusCode, 400, wrongResource.body);
+    assert.deepEqual(wrongResource.json().error.details, [
+      { path: "/serverUrl", code: "INVALID_VALUE" },
+    ]);
+    archiveResource = archiveUrl;
+
+    // The issuer supports writes, but the archive challenge only asks for reads.
+    const write = await saveShared({ ...archive, scopes: ["messages.read", "messages.write"] });
+    assert.equal(write.statusCode, 400, write.body);
+    assert.deepEqual(write.json().error.details, [{ path: "/scopes", code: "INVALID_VALUE" }]);
+
+    const shared = await saveShared();
+    assert.equal(shared.statusCode, 201, shared.body);
+    const saved = await inject("GET", "/connection-templates/" + shared.json().data.id);
+    assert.equal(saved.statusCode, 200, saved.body);
+    assert.deepEqual(saved.json().data.current.mcpServers, [
+      { ...inbox, resource, requestedScopes: ["messages.read"] },
+      { ...archive, resource: archiveUrl, requestedScopes: ["messages.read"] },
+    ]);
   },
 );
 
@@ -1592,6 +1794,8 @@ test(
       { apiOrigin, ca: tls.cert, clock },
       admission.live,
     );
+    const signSpy = t.mock.method(owner, "signClientAssertion");
+    const keyReadSpy = t.mock.method(driver, "withValue");
     controller.registerDriver(owner);
     controller.selectDriver("token_service", owner.id);
     bindGitHubApp(controller, owner, undefined, { apiOrigin, ca: tls.cert, clock });
@@ -1821,6 +2025,249 @@ test(
     );
     const refreshed = await lookup;
     assert.equal(refreshed.statusCode, 200, refreshed.body);
+
+    // GitHub discovery holds FOR SHARE on assigned Namespaces so Agent stop
+    // (lockNamespace FOR NO KEY UPDATE) cannot commit between the running check
+    // and JWT signing, while concurrent FK checks (FOR KEY SHARE) still proceed.
+    const stopConfig = await inject("POST", `/namespaces/${namespaceId}/configurations`, {
+      kind: "agent",
+      values: createHarnessConfiguration("openclaw", "gpt-4.1"),
+    });
+    assert.equal(stopConfig.statusCode, 201, stopConfig.body);
+    const stopAgentCreated = await inject("POST", `/namespaces/${namespaceId}/agents`, {
+      name: `Discovery stop race ${randomUUID()}`,
+      configurationId: stopConfig.json().data.id,
+      harnessAuth: { method: "runtime" },
+    });
+    assert.equal(stopAgentCreated.statusCode, 201, stopAgentCreated.body);
+    const stopAgentId: string = stopAgentCreated.json().data.id;
+    const stopAgentDeployed = await inject(
+      "POST",
+      `/namespaces/${namespaceId}/agents/${stopAgentId}/deploy`,
+      { development: true },
+    );
+    assert.equal(stopAgentDeployed.statusCode, 202, stopAgentDeployed.body);
+
+    let stopFinished = false;
+    let pendingStop: ReturnType<typeof inject> | undefined;
+    const discoveryPaused = Promise.withResolvers<number>();
+    const releaseDiscovery = Promise.withResolvers<void>();
+    t.after(() => releaseDiscovery.resolve());
+    const signsBeforeRace = signSpy.mock.callCount();
+    const keyReadsBeforeRace = keyReadSpy.mock.callCount();
+    const tokensBeforeRace = github.issuesOfTokens.length;
+    const discovery = controller.verifyGitHubMembership(
+      client.id,
+      fixtureInstallationId,
+      t.signal,
+      principal.id,
+      async (unit) => {
+        const running = await unit.agents.findAgent(namespaceId, stopAgentId);
+        assert.equal(running?.desiredRuntimeState, "running");
+        const { rows } = await state.queryInTransaction(unit, "SELECT pg_backend_pid() AS pid");
+        discoveryPaused.resolve(Number((rows[0] as { pid: number }).pid));
+        await releaseDiscovery.promise;
+      },
+    );
+    try {
+      const discoveryPid = await Promise.race([
+        discoveryPaused.promise,
+        discovery.then(() => {
+          throw new Error("verifyGitHubMembership finished before pausing in beforeRead");
+        }),
+      ]);
+      pendingStop = inject("POST", `/namespaces/${namespaceId}/agents/${stopAgentId}/stop`).then(
+        (response) => {
+          stopFinished = true;
+          return response;
+        },
+      );
+      await waitForLockWaiter(
+        pool,
+        discoveryPid,
+        "Agent stop waiting behind GitHub discovery FOR SHARE lock",
+        { queryLike: "%FROM occ.namespaces%FOR NO KEY UPDATE%" },
+      );
+      assert.equal(stopFinished, false, "stopAgent must not commit before discovery signs");
+      // Foreign-key FOR KEY SHARE checks must remain unblocked while discovery holds FOR SHARE.
+      await withNamespaceChildInsert(
+        t,
+        state,
+        { namespaceId, agentId: stopAgentId, actorId: principal.id },
+        async () => {},
+      );
+      releaseDiscovery.resolve();
+      await discovery;
+      assert.equal(signSpy.mock.callCount(), signsBeforeRace + 1);
+      assert.ok(keyReadSpy.mock.callCount() > keyReadsBeforeRace);
+      assert.equal(github.issuesOfTokens.length, tokensBeforeRace + 1);
+      const stopResponse = await pendingStop;
+      assert.equal(stopResponse.statusCode, 202, stopResponse.body);
+      assert.equal(stopFinished, true);
+    } finally {
+      releaseDiscovery.resolve();
+      await discovery.catch(() => {});
+      await pendingStop?.catch(() => {});
+    }
+
+    // Reverse direction: a running Agent stops inside a lockNamespace() (FOR NO KEY UPDATE)
+    // transaction while verifyGitHubMembership() waits on FOR SHARE. This proves lock
+    // serialization, fresh READ COMMITTED visibility in beforeRead, and that a beforeRead refusal
+    // aborts before reading the private key, signing a JWT, or calling GitHub (the Worker's own
+    // checkAssignment refusal is exercised in postgres-staged-strands-github-admission.test.ts).
+    const reverseAgentCreated = await inject("POST", `/namespaces/${namespaceId}/agents`, {
+      name: `Discovery reverse stop race ${randomUUID()}`,
+      configurationId: stopConfig.json().data.id,
+      harnessAuth: { method: "runtime" },
+    });
+    assert.equal(reverseAgentCreated.statusCode, 201, reverseAgentCreated.body);
+    const reverseAgentId: string = reverseAgentCreated.json().data.id;
+    const reverseAgentDeployed = await inject(
+      "POST",
+      `/namespaces/${namespaceId}/agents/${reverseAgentId}/deploy`,
+      { development: true },
+    );
+    assert.equal(reverseAgentDeployed.statusCode, 202, reverseAgentDeployed.body);
+
+    const lockHeld = Promise.withResolvers<number>();
+    const releaseLock = Promise.withResolvers<void>();
+    const holdNamespace = state.transact(async (unit) => {
+      await unit.namespaces.lockNamespace(namespaceId);
+      const lockedAgent = await unit.agents.lockAgent(namespaceId, reverseAgentId);
+      assert.equal(lockedAgent?.desiredRuntimeState, "running");
+      const { rows } = await state.queryInTransaction(unit, "SELECT pg_backend_pid() AS pid");
+      lockHeld.resolve(Number((rows[0] as { pid: number }).pid));
+      await releaseLock.promise;
+      const stopped = await unit.agents.transitionAgentDesiredRuntimeState(
+        namespaceId,
+        reverseAgentId,
+        "running",
+        "stopped",
+      );
+      assert.equal(stopped?.desiredRuntimeState, "stopped");
+    });
+    t.after(() => releaseLock.resolve());
+    const signsBeforeStopped = signSpy.mock.callCount();
+    const keyReadsBeforeStopped = keyReadSpy.mock.callCount();
+    const traceBeforeStopped = github.trace.length;
+    const tokensBeforeStopped = github.issuesOfTokens.length;
+    let blockedDiscovery: Promise<ReadonlyMap<string, string>> | undefined;
+    try {
+      const holderPid = await Promise.race([
+        lockHeld.promise,
+        holdNamespace.then(() => {
+          throw new Error("lockNamespace holder finished before pausing");
+        }),
+      ]);
+      blockedDiscovery = controller.verifyGitHubMembership(
+        client.id,
+        fixtureInstallationId,
+        t.signal,
+        principal.id,
+        async (unit) => {
+          const currentAgent = await unit.agents.findAgent(namespaceId, reverseAgentId);
+          if (currentAgent?.desiredRuntimeState !== "running") {
+            throw new RepositoryCredentialAuthorityError("REPOSITORY_BINDING_UNAVAILABLE");
+          }
+        },
+      );
+      await waitForLockWaiter(
+        pool,
+        holderPid,
+        "GitHub discovery waiting behind lockNamespace FOR NO KEY UPDATE",
+        { queryLike: "%FROM occ.namespaces%FOR SHARE%" },
+      );
+      releaseLock.resolve();
+      await holdNamespace;
+      await assert.rejects(blockedDiscovery, RepositoryCredentialAuthorityError);
+      assert.equal(
+        signSpy.mock.callCount(),
+        signsBeforeStopped,
+        "discovery must not sign a GitHub App JWT when beforeRead refuses after the lock wait",
+      );
+      assert.equal(
+        keyReadSpy.mock.callCount(),
+        keyReadsBeforeStopped,
+        "discovery must not read the GitHub App private key when beforeRead refuses after the lock wait",
+      );
+      assert.equal(
+        github.trace.length,
+        traceBeforeStopped,
+        "discovery must not send authenticated GitHub requests when stop commits during the lock wait",
+      );
+      assert.equal(
+        github.issuesOfTokens.length,
+        tokensBeforeStopped,
+        "discovery must not mint an installation token when stop commits during the lock wait",
+      );
+    } finally {
+      releaseLock.resolve();
+      await holdNamespace.catch(() => {});
+      await blockedDiscovery?.catch(() => {});
+    }
+
+    // Repository-assignment and installation-limit edits lock affected and target Namespaces
+    // with FOR NO KEY UPDATE before the Client: they must neither wait for nor block concurrent
+    // foreign-key FOR KEY SHARE child inserts while still serializing behind lockNamespace().
+    const beforeEdit = (await inject("GET", path + "?savedOnly=true")).json().data;
+    const afterChildInsertVersion = await withNamespaceChildInsert(
+      t,
+      state,
+      { namespaceId, agentId: stopAgentId, actorId: principal.id },
+      async () => {
+        const assignmentEdit = await within(
+          inject("PUT", path, {
+            version: beforeEdit.version,
+            changes: [{ ...repositories[0], namespaces: [{ namespaceId, access: "read" }] }],
+          }),
+          "GitHub repository-assignment edit while a concurrent child insert holds FOR KEY SHARE",
+          5_000,
+        );
+        assert.equal(assignmentEdit.statusCode, 200, assignmentEdit.body);
+        const limitEdit = await within(
+          inject("PUT", path, {
+            version: assignmentEdit.json().data.version,
+            installationLimits: [{ ...repositories[0], access: "read" }],
+          }),
+          "GitHub installation-limit edit while a concurrent child insert holds FOR KEY SHARE",
+          5_000,
+        );
+        assert.equal(limitEdit.statusCode, 200, limitEdit.body);
+        return limitEdit.json().data.version as string;
+      },
+    );
+    const expandedNamespaces = [
+      { namespaceId, access: "read" },
+      { namespaceId: peerId, access: "read" },
+    ];
+    const { peerAssign } = await withNamespaceLockHeld(
+      pool,
+      peerId,
+      async ({ waitForBlocked, assertNotHeld }) => {
+        const peerAssign = inject("PUT", path, {
+          version: afterChildInsertVersion,
+          changes: [{ ...repositories[0], namespaces: expandedNamespaces }],
+        });
+        await waitForBlocked(
+          "GitHub repository-assignment edit waiting behind lockNamespace FOR NO KEY UPDATE",
+          { queryLike: "%FROM occ.namespaces%FOR NO KEY UPDATE%" },
+        );
+        await assertNotHeld(
+          "SELECT id FROM occ.oauth_clients WHERE id=$1 FOR UPDATE NOWAIT",
+          [client.id],
+          "repository-assignment edit must lock target Namespaces before the Client",
+        );
+        return { peerAssign };
+      },
+    );
+    const addedPeer = await peerAssign;
+    assert.equal(addedPeer.statusCode, 200, addedPeer.body);
+    const restoredPeer = await inject("PUT", path, {
+      version: addedPeer.json().data.version,
+      changes: [{ ...repositories[0], namespaces: [{ namespaceId, access: "read" }] }],
+    });
+    assert.equal(restoredPeer.statusCode, 200, restoredPeer.body);
+
     // Cancellation after a complete observation must refuse the caller and
     // preserve the removal, even if token cleanup succeeds after cancellation.
     github.setRepositories([]);

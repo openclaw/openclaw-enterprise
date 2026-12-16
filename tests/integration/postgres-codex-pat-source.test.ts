@@ -316,10 +316,7 @@ test(
         return `${requestPolicy.method} ${host}${requestPolicy.path}`;
       });
       assert.deepEqual(routes.toSorted(), expected.toSorted());
-      assert.equal(policy.injectionPolicies.length, 1);
-      const [injection] = policy.injectionPolicies;
-      assert.ok(injection);
-      assert.equal(injection.bindingRef, binding.bindingRef);
+      const injection = binding.injectionPolicy;
       assert.deepEqual(
         new Set(injection.allowedRequests),
         new Set(
@@ -347,10 +344,12 @@ test(
       assert.deepEqual([...discovery], [login]);
       discovery.clear();
       assertModelRequests(linked, id, [...expectedBase, ...hostedRequests]);
-      assert.deepEqual(
-        linked.credentialDeployment?.bindings,
-        revision.credentialDeployment?.bindings,
-      );
+      // Hosted tools extend the approved requests, not the model identity or its projection.
+      const { injectionPolicy: _base, ...originalBinding } =
+        revision.credentialDeployment!.bindings[0]!;
+      const { injectionPolicy: _hosted, ...linkedBinding } =
+        linked.credentialDeployment!.bindings[0]!;
+      assert.deepEqual(linkedBinding, originalBinding);
       assert.deepEqual(linked.sandboxPolicy?.defaults[artifactName], {
         name: artifactName,
         binaries,
@@ -428,8 +427,9 @@ test(
         undefined,
         writableApp,
       );
-      assert.equal(refusedDeploy.statusCode, 500, refusedDeploy.body);
-      assert.equal(refusedDeploy.json().error.code, "INTERNAL_ERROR");
+      assert.equal(refusedDeploy.statusCode, 400, refusedDeploy.body);
+      assert.equal(refusedDeploy.json().error.code, "INVALID_REQUEST");
+      assert.equal(refusedDeploy.json().error.details[0]?.path, "/policy/codexArtifactRuleNames");
       assert.deepEqual(
         await state.read((view) => view.revisions.listRevisions(namespaceId, writableAgentId)),
         [],

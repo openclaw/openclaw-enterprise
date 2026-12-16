@@ -1,7 +1,7 @@
 import {
   resolveGitHubRepositorySourceBinding,
   admitGitHubRepositoryCredentials,
-  stagedRepositoryRequestsApproved,
+  stagedRepositoryAccessApproved,
 } from "./github-repository-admission.ts";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -18,6 +18,7 @@ import {
 import {
   CredentialWithdrawalRefusedError,
   ResourceStateConflictError,
+  SecretBackendMissingError,
   DependencyUnavailableError,
   repositoryAccessAuthorizesStagedRevision,
   type OpenClawController,
@@ -55,6 +56,7 @@ import {
 } from "./staged-recipient-authority.ts";
 
 import { emitOccLogEvent, type OccLogger } from "../logging.ts";
+import { MissingTokenServiceMarkerError } from "../startup-failure.ts";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const STATIC_UPDATE_PROBE_TIMEOUT_MS = 15_000;
@@ -90,6 +92,9 @@ async function credentialStoreIdentity(
     value = await read();
   } catch (error) {
     if (role === "worker") {
+      if (error instanceof SecretBackendMissingError) {
+        throw new MissingTokenServiceMarkerError("The TokenService store marker is missing.");
+      }
       throw error;
     }
     try {
@@ -257,6 +262,25 @@ export async function installTokenServiceDriver(
   const resolveBinding = (input: Parameters<typeof resolveGitHubRepositorySourceBinding>[1]) =>
     resolveGitHubRepositorySourceBinding(drivers.repositoryRegistry, input);
 
+  // Both Proxies reauthorize each recipient before resolving a credential and
+  // before updating its copy. Keep retirement independent of this delivery check.
+  const currentSandboxNetwork = (revision: Readonly<AgentRevision>): boolean => {
+    const compute = drivers.computeDriver;
+    if (
+      !(compute instanceof KubernetesComputeDriver) ||
+      compute.id !== revision.compute.id ||
+      controller.selectedDriver("compute") !== compute
+    ) {
+      return false;
+    }
+    try {
+      compute.validateSandboxNetworkAdmission(revision);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   // A repository can lose a route while the shared token's aggregate permissions stay
   // the same. Recompute the allowed requests before each delivery to a running revision.
   async function repositoryDeliveryApproved(
@@ -286,11 +310,7 @@ export async function installTokenServiceDriver(
       sandbox,
       enforceAdmissionOptOut: false,
     });
-    return stagedRepositoryRequestsApproved(
-      revision.credentialDeployment,
-      bindingRef,
-      approved?.credentialRequests,
-    );
+    return stagedRepositoryAccessApproved(revision, bindingRef, approved);
   }
 
   owner.bindStaticUpdateGuard(async (source, signal, revisions) => {
@@ -388,8 +408,7 @@ export async function installTokenServiceDriver(
         proxyDriverId: delivery.id,
         tokenServiceInstanceId: instanceId,
         deliveryDriverRef: drivers.credentialDeliveryRegistration?.ref,
-        // A Driver configuration change does not withdraw a running revision's authority
-        // as long as the live sandbox policy still admits the revision's saved endpoints.
+        // Recheck authority against the frozen requests across Driver configuration changes.
         matchesDriver: sameStagedDriverAcrossConfiguration,
         defaultWarningEvent: "credential-source.delivery-recipient-warning",
         requireReadyNamespace: true,
@@ -419,10 +438,7 @@ export async function installTokenServiceDriver(
         }
         const { agent, revision, deployment, source } = resolved;
         try {
-          validateStockRevision(revision, {
-            ...sandbox.stockPolicyCapabilities,
-            allowActionsDownloads: sandbox.networkEgressMode === "public-https-443",
-          });
+          validateStockRevision(revision, sandbox.stockPolicyCapabilities);
         } catch {
           return refuseRenewal("revision_or_source_invalid", warningEvent);
         }
@@ -480,6 +496,9 @@ export async function installTokenServiceDriver(
             return refuseRenewal("repository_policy_changed", warningEvent);
           }
         }
+        if (!currentSandboxNetwork(revision)) {
+          return refuseRenewal("sandbox_network_changed", warningEvent);
+        }
         // Recheck live operate only on the pushed Source; any pending withdrawal on this revision
         // is already refused above.
         if (!(await authority.authorize(agent.servicePrincipalId, [pushedBinding]))) {
@@ -512,8 +531,7 @@ export async function installTokenServiceDriver(
       }));
       if (
         namespace?.status !== "ready" ||
-        source?.ownerCapability !== "token_service" ||
-        source.state !== "ready" ||
+        source?.state !== "ready" ||
         source.tokenServiceInstanceId !== instanceId ||
         controller.selectedDriver("token_service") !== owner
       ) {
@@ -680,6 +698,9 @@ export async function installTokenServiceDriver(
           }
         } else {
           refuseDelivery("revision_or_source_invalid", warningEvent);
+        }
+        if (!currentSandboxNetwork(resolved.revision)) {
+          refuseDelivery("sandbox_network_changed", warningEvent);
         }
         // A static or OAuth push checks only the pushed Source: a recipient's lost grant on
         // another Source is that Source's withdrawal, not a reason to stop its peers' rotation.

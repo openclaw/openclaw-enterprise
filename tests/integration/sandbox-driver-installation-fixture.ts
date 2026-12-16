@@ -1,3 +1,4 @@
+import { channelEgressOptions } from "../helpers/channel-egress.ts";
 import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
 import { installationControllerOptions } from "../../apps/controller/src/composition/installation-config.ts";
@@ -67,6 +68,10 @@ export function buildSandboxInstallation() {
         ...base.drivers.compute,
         configuration: {
           ...base.drivers.compute.configuration,
+          network: {
+            ...base.drivers.compute.configuration.network,
+            excludedCidrs: [...channelEgressOptions.excludedCidrs],
+          },
           servicePrincipalCredentials: { mode: "disabled" },
         },
       },

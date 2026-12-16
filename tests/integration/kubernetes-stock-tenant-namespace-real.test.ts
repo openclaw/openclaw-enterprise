@@ -6,6 +6,7 @@ import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compu
 import type { Namespace } from "../../packages/contracts/src/index.ts";
 import { selection as stockBoxSelection } from "../fixtures/strands-box.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
+import { realClusterExclusions } from "../helpers/kubernetes-real.ts";
 import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
 import {
   assertKubernetesFixtureAvailable,
@@ -116,6 +117,7 @@ test(
             authentication,
             network: {
               ...productionNetwork,
+              excludedCidrs: await realClusterExclusions(kubectl),
               providerHarness: { mode: "namespace", port: 18790 },
             },
           },

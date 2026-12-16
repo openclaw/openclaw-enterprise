@@ -155,7 +155,7 @@ function requiredPermissions(operation: OccApiRoute): readonly RequiredPermissio
       return [
         requirement("create", "agent", "namespace"),
         requirement("create", "configuration", "namespace"),
-        requirement("administer", "installation"),
+        requirement("administer", "installation", "installation", "gateway_managed_mode_disabled"),
         ...(["read", "operate", "deploy"] as const).map((action) =>
           requirement(action, "agent", "requested", "provisioning_work"),
         ),
@@ -247,7 +247,7 @@ function requiredPermissions(operation: OccApiRoute): readonly RequiredPermissio
     if (provisioning) {
       permissions.push(
         requirement("create", "configuration", "namespace"),
-        requirement("administer", "installation"),
+        requirement("administer", "installation", "installation", "gateway_managed_mode_disabled"),
       );
     } else {
       permissions.push(requirement("read", "configuration"));
@@ -356,7 +356,7 @@ function permissionDescription(
   if (operationId === "getAgentProvisioning" || operationId === "retryAgentProvisioning") {
     const verb = operationId === "getAgentProvisioning" ? "read" : "retry";
     // The provisioning_work rows are described here, not per row.
-    return `Requires create permission for Agent and Configuration resources in the requested Namespace and administer permission on the Installation. These are checked from the request path before any lookup, so a caller without them gets 403 whether or not the Namespace or work item exists. Only the principal that started the work can ${verb} it. Once the work creates the Agent and Configuration, the caller needs read, operate and deploy on the Agent and read and update on the Configuration. The caller needs operate on each Credential Source in the saved Configuration, Harness and network proxy bindings. If saved work names a ServiceAccount, the caller also needs read on that account. OCC re-checks these grants against the initiator while the work runs.`;
+    return `Requires create permission for Agent and Configuration resources in the requested Namespace. These are checked from the request path before any lookup, so a caller without them gets 403 whether or not the Namespace or work item exists. Only the principal that started the work can ${verb} it. After loading the work, OCC requires Installation administer if the saved plan sets gatewayManagedMode to false. Once the work creates the Agent and Configuration, the caller needs read, operate and deploy on the Agent and read and update on the Configuration. The caller needs operate on each Credential Source in the saved Configuration, Harness and network proxy bindings. If saved work names a ServiceAccount, the caller also needs read on that account. OCC re-checks these grants against the initiator while the work runs.`;
   }
   const names: Record<ResourceKind, string> = {
     installation: "Installation",
