@@ -1164,6 +1164,8 @@
           "OpenShell client fails permanent policy safety and middleware rejections without leaking supplier details": "drivers/sandbox/openshell/enforce-policy",
           "OpenShell client serializes v0.1.5 credential providers, profiles, and attachment status": "drivers/sandbox/openshell/rotate-credential",
           "OpenShell client lists a Workspace's provider profiles across pages": "drivers/sandbox/openshell/rotate-credential",
+          "OpenShell client lists a Workspace's providers across pages": "drivers/sandbox/openshell/rotate-credential",
+          "OpenShell client rejects a repeated or padded provider inventory page": "drivers/sandbox/openshell/rotate-credential",
           "OpenShell client retries setup after a failed first connection": "drivers/sandbox/openshell/provision",
           "OpenShell client names only an unanswered gateway request a Sandbox gateway outage": "drivers/sandbox/openshell/provision",
           "OpenShell client verifies a TLS gateway at an IP endpoint against that IP and sends no SNI": "drivers/sandbox/openshell/provision",

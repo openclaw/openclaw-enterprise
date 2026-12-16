@@ -1,7 +1,7 @@
 ---
 created: "2026-11-20"
-updated: 2026-12-09
-last_updated_session: authoring-run/ed18f596-5f3e-40bf-aef6-6754e98a71cb
+updated: 2026-12-16
+last_updated_session: authoring-run/0559520f-ae4e-4d23-9b0f-0dce8dc1c045
 ---
 
 # Managed static credential source custody flow
@@ -93,6 +93,10 @@ After exact IAM authorization, OCC reads Source metadata directly from the share
 
 For a credential change, OCC commits intent and releases its locks before it calls TokenService, including when an active staged Agent revision uses the Source. TokenService commits the new credential, then notifies the selected Credential Proxy with the exact Source reference and version. The notification contains no credential. The Proxy can resolve that Source through the same TokenService instance when it needs the value. The native Proxy updates an existing Provider; if no Provider exists, it returns without resolving or creating one. OCC records completion after the owner returns. If delivery fails, OCC audits the committed Source update and the `CREDENTIAL_DELIVERY_FAILED` outcome separately. The new credential remains in custody. Driver failures are sanitized before responses, logs, or audit.
 
+For OCC-owned Sources on OpenShell, `notifyCredentialUpdated` calls
+`listProviders` before it updates delivery copies. An invalid page token
+stops that update after TokenService has committed the new credential.
+
 The Vault Driver verifies the exact owner and reads the current key version.
 Vault accepts the update only if that version is still current. If PostgreSQL
 rolls back after Vault accepts the write, the next read can return the new value.
@@ -102,6 +106,14 @@ rolls back after Vault accepts the write, the next read can return the new value
 `packages/occ/src/managed-credential-sources.ts:deleteCredentialSource`, `apps/controller/src/drivers/token-service/occ/driver.ts:removeSource`
 
 OCC authorizes exact DELETE, refuses blocking references, and commits `deleting` and retirement intent. It releases its locks before Driver calls. If a Proxy is selected, OCC asks it to retire the owned delivery copy and profile first. If that call fails, the Source stays `deleting` and TokenService keeps custody for a retry. After retirement succeeds, or when no Proxy is selected, TokenService locks the Namespace and Source in its own transaction, rechecks references, erases private material, and deletes the Source and its IAM bindings. TokenService returns the actual removed AccessBindings, and OCC records them in completion audit separately. An uncertain removal can leave `deleting` for retry. If TokenService commits before completion audit fails, the Source and its exact IAM bindings are gone. A retry can return `403` if the caller lost delete authority, or `404` if still authorized. Retirement intent remains.
+
+For an OCC-owned Source with an existing OpenShell Workspace,
+`apps/controller/src/drivers/credential-proxy/openshell/driver.ts:retireSource`
+awaits `listProviders` and `listProviderProfiles` before deleting delivery copies.
+`apps/controller/src/backends/openshell/gateway-client.ts:inventoryPageToken`
+ends each list on an empty, null or omitted `next_page_token`. It rejects
+repeated, whitespace-padded or other non-string tokens with `OpenShellGatewayFailure`.
+The Source stays `deleting` for retry.
 
 TokenService calls the selected Driver’s `delete` method once per static Source retirement attempt.
 The Kubernetes Driver erases the value before the API requests deletion.
@@ -139,9 +151,13 @@ See [Vault verification](../testing/vault.md) for custody, Gateway and Proxy che
 
 ## Changelog
 
+- 2026-12-16 11:45: Trace failed OpenShell inventory during Source updates and retirement. (authoring-run/0559520f-ae4e-4d23-9b0f-0dce8dc1c045 - e8b43e25c284bffb9fd7d8e2f4d9d970a4cca667)
+
 - 2026-12-09 14:22: Trace native Vault version checks and the effect of a PostgreSQL rollback. (authoring-run/ed18f596-5f3e-40bf-aef6-6754e98a71cb - ca44c8f9f7b8a25e1d7696d0f6031f2d328222de)
 
 - 2026-12-08 17:45: Trace the Vault Secret Driver and its receipt checks. (authoring-run/86d44b1e-e8eb-4c0c-806f-0b5e801ad8a0 - 77476ac691a0059d03f5fec824488fc5c2903ba1)
+
+- 2026-12-07 08:51: Record that a repeated or padded provider inventory page fails Source retirement and leaves the Source deleting. (authoring-run/bd56724b-121c-488a-86fc-8683b73eaf14 - c16a93bb176db03cbc3d80a7cb6683330414e045)
 
 - 2026-12-04 20:08: Trace Workspace ownership and Embedded startup without native attachment. (authoring-run/90646dab-8bfe-44f0-8ec0-f724552ef1ec - 3419b61ba44a048995c3f51d9510e5757dfc9bc4)
 
