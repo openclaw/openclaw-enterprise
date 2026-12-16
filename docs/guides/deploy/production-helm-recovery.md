@@ -54,21 +54,25 @@ compare by value, so `1.5Gi` and `1536Mi` are equivalent.
 
 ### OpenShift initializer security settings
 
-These exceptions apply only to fields the candidate omits on the retained Pod.
-They also apply when an upgrade
+These exceptions apply only to fields the candidate omits on a retained Pod
+with an OpenShift Security Context Constraint (SCC) annotation. They also apply
+when an upgrade
 [verifies an immutable Installation reference switch](immutable-installation-upgrade.md#preflight-upgrade-and-recover).
 
-- **Fixed Pod identity:** On a Pod with an OpenShift Security Context Constraint
-  (SCC) annotation, the command accepts a level-only SELinux label with two
-  distinct categories and one supplemental group. The group must already be
+- **Fixed Pod identity:** The command accepts a level-only SELinux label with
+  two distinct categories and one supplemental group. The group must already be
   the primary group of every regular and init container.
-- **`controlPlane.podIdentity: admission`:** The command leaves `runAsUser`,
-  `runAsGroup`, and `seLinuxOptions` on the Pod and its containers to admission.
-  It also leaves the Pod's `fsGroup` and `supplementalGroups` to admission. It
-  does not check assigned values or look up the admission policy or Namespace
-  allocations.
+- **`controlPlane.podIdentity: admission`:** The command leaves to SCC admission
+  every field that SCC admission sets. On the Pod, these are `fsGroup`,
+  `supplementalGroups`, `seLinuxOptions`, and `seccompProfile`. On each
+  container, these are `runAsUser`, `runAsNonRoot`, `seLinuxOptions`,
+  `capabilities`, `readOnlyRootFilesystem`, and `allowPrivilegeEscalation`.
+  The command does not check assigned values or look up the admission policy
+  or Namespace allocations.
 
-Changes to declared security settings and other security additions are refused.
+Changes to declared security settings and other security additions are
+refused. This includes Pod `runAsUser` and any `runAsGroup`, which SCC
+admission does not set.
 
 ### Resource and ownership checks
 

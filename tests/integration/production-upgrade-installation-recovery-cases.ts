@@ -422,8 +422,8 @@ export function registerInstallationRecoveryCases({
         mappingAt(container, "securityContext").runAsUser = 1000830000;
       }
     }
-    // Delegation applies to the retained Pod, not the Job template. It does
-    // not extend to settings the chart declares or to unrelated additions.
+    // Delegation covers only fields SCC admission sets on a Pod it admitted.
+    // It excludes the Job template, declared settings, and other additions.
     for (const [name, mutate, refusal] of [
       [
         "delegated field on the Job template",
@@ -437,6 +437,29 @@ export function registerInstallationRecoveryCases({
         "changed declared filesystem group policy",
         (value: RecoveryState) => {
           mappingAt(podOf(value), "spec", "securityContext").fsGroupChangePolicy = "Always";
+        },
+        /initializer Pod identity/,
+      ],
+      [
+        "retained Pod without SCC admission",
+        (value: RecoveryState) => {
+          delete mappingAt(podOf(value), "metadata", "annotations")["openshift.io/scc"];
+        },
+        /initializer Pod identity/,
+      ],
+      [
+        // SCC assigns container UIDs, never a Pod-level UID or any primary group.
+        "added Pod user",
+        (value: RecoveryState) => {
+          mappingAt(podOf(value), "spec", "securityContext").runAsUser = 1000830000;
+        },
+        /initializer Pod identity/,
+      ],
+      [
+        "added container group",
+        (value: RecoveryState) => {
+          const init = firstMapping(mapping(podOf(value).spec).initContainers);
+          mappingAt(init, "securityContext").runAsGroup = 0;
         },
         /initializer Pod identity/,
       ],

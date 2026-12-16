@@ -243,7 +243,8 @@ For [same-candidate recovery](../guides/deploy/production-helm-recovery.md),
 `scripts/upgrade-helm-state.py:recover` checks the Helm payload, ownership and
 initializer completion. `verify_hook` compares the Job template strictly.
 `retained_initializer_matches` permits [SCC additions](../guides/deploy/production-helm-recovery.md#openshift-initializer-security-settings)
-on the Pod only. Admission mode does not compare delegated values. Recheck the
+on the Pod only; admission mode skips omitted `SCC_POD_FIELDS` and
+`SCC_CONTAINER_FIELDS`. Recheck the
 attempt before preflight and rollback, with both application identities before
 rollback. Accepted or uncertain recovery is read-only.
 
@@ -408,7 +409,7 @@ requires no Agents or Secrets.
 
 ## Changelog
 
-- 2026-12-16 11:42: Respect delegated identity on the retained initializer Pod. (authoring-run/bfeb1fad-badb-4bec-a9db-e41ded62f87e - 9a76b2ebe404bd8207512b5aaf765aecb60023c4)
+- 2026-12-16 11:42: Defer SCC-set fields on the retained initializer Pod in admission mode. (authoring-run/bfeb1fad-badb-4bec-a9db-e41ded62f87e - 9a76b2ebe404bd8207512b5aaf765aecb60023c4)
 
 - 2026-12-14 13:32: Identify blocked deliveries and policy resets. (authoring-run/ef12d718-a611-455f-ac60-a0b127205b17 - 16cde93432)
 

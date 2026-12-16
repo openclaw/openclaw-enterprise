@@ -380,9 +380,16 @@ def same_security_context(actual, expected, *, delegated=(), defaults=None):
     return left == right
 
 
+# Fields OpenShift SCC admission sets when the Pod omits them (sccmatching
+# CreatePodSecurityContext and CreateContainerSecurityContext).
+SCC_POD_FIELDS = ("supplementalGroups", "fsGroup", "seLinuxOptions", "seccompProfile")
+SCC_CONTAINER_FIELDS = ("runAsUser", "runAsNonRoot", "seLinuxOptions", "capabilities",
+                        "readOnlyRootFilesystem", "allowPrivilegeEscalation")
+
+
 def pod_matches(actual, expected, *, admission_identity=False, pod_defaults=None):
-    container_identity = ("runAsUser", "runAsGroup", "seLinuxOptions") if admission_identity else ()
-    pod_identity = (*container_identity, "fsGroup", "supplementalGroups") if admission_identity else ()
+    pod_identity = SCC_POD_FIELDS if admission_identity else ()
+    container_identity = SCC_CONTAINER_FIELDS if admission_identity else ()
     if not same_security_context(actual, expected, delegated=pod_identity, defaults=pod_defaults):
         return False
     normalized = json.loads(json.dumps(expected))
@@ -469,10 +476,10 @@ def admission_owns_pod_identity(release):
 
 def retained_initializer_matches(pod, expected, admission_identity):
     actual = pod["spec"]
-    if admission_identity:
-        return pod_matches(actual, expected, admission_identity=True)
     if not pod["metadata"].get("annotations", {}).get("openshift.io/scc"):
         return pod_matches(actual, expected)
+    if admission_identity:
+        return pod_matches(actual, expected, admission_identity=True)
 
     # Fixed identity: accept a level-only MCS label and a group that gives no
     # container access it does not already have through its primary group.
