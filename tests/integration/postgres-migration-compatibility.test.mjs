@@ -2792,6 +2792,117 @@ test(
   },
 );
 
+test(
+  "Migration 0153 preserves saved credential binding authority",
+  requiresHistoryPostgres,
+  async (context) => {
+    const fixture = await migrationHistoryFixture();
+    const db = await historyDatabase(context, fixture, "binding_upgrade", { prefix: 150 });
+    const namespaceId = await seedCanonicalData(db, {
+      harnessSettings: true,
+      executionAdmission: true,
+    });
+    const original = (
+      await db.app.query(
+        "SELECT id, agent_id, admitted_spec FROM occ.agent_revisions WHERE namespace_id=$1",
+        [namespaceId],
+      )
+    ).rows[0];
+    const sourceId = `cs_${randomUUID()}`;
+    const instanceId = randomUUID();
+    await db.app.query(
+      `INSERT INTO occ.token_service_instances(installation_id,id,driver_id,store_identity)
+     SELECT id,$1,'fixture-token-service','fixture-store' FROM occ.installation`,
+      [instanceId],
+    );
+    await db.app.query(
+      `INSERT INTO occ.credential_sources
+       (id,namespace_id,name,type,config,owner_capability,token_service_instance_id,state,created_at)
+     VALUES ($1,$2,'Model key','static','{"provider_preset":"openai"}','token_service',$3,'ready',now())`,
+      [sourceId, namespaceId, instanceId],
+    );
+    const source = { sourceId, sourceType: "static", tokenServiceInstanceId: instanceId };
+    const request = {
+      binary: "/usr/bin/model-client",
+      host: "api.openai.com",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
+    };
+    const binding = {
+      bindingRef: "model",
+      sourceRef: { kind: "credential_source", namespaceId, id: sourceId },
+      consumer: { kind: "model", providerId: "openai" },
+      projection: { environment: "OPENAI_API_KEY" },
+    };
+    const allowedRequests = [{ ...request, presentation: { header: "authorization" } }];
+    const deployment = {
+      driver: { id: "sandbox", implementation: "openshell", configurationId: "a".repeat(64) },
+      proxyDriverId: "staged-proxy",
+      networkAccessPolicy: { allowed: [request] },
+    };
+    const spec = {
+      ...original.admitted_spec,
+      sandbox_driver_id: "sandbox",
+      execution_admission: { version: 8, mode: "standalone" },
+      credential_sources: [source],
+      harness_auth: { method: "credential_source", ...source },
+      credential_deployment: {
+        ...deployment,
+        bindings: [binding],
+        injectionPolicies: [{ bindingRef: "model", allowedRequests }],
+      },
+    };
+    const revisionId = `rev_${randomUUID()}`;
+    // Admit the released schema's shape through its real constraints before exercising production migration.
+    await db.app.query(
+      `INSERT INTO occ.agent_revisions (id, namespace_id, agent_id, revision_number, backend_id, admitted_spec, admitted_at)
+     SELECT $1, namespace_id, agent_id, 2, backend_id, $2::jsonb, now() FROM occ.agent_revisions WHERE id=$3`,
+      [revisionId, JSON.stringify(spec), original.id],
+    );
+    const read = async () =>
+      (
+        await db.app.query("SELECT admitted_spec FROM occ.agent_revisions WHERE id=$1", [
+          revisionId,
+        ])
+      ).rows[0].admitted_spec;
+    const receipts = await historyReceipts(db.migrator);
+    assert.deepEqual(await runHistoryCommand(db, "production", "--check"), {
+      ok: true,
+      history: "preCredentialDeploymentBindings",
+    });
+    assert.deepEqual(await read(), spec);
+    assert.deepEqual(await runHistoryCommand(db, "production"), {
+      ok: true,
+      history: "preCredentialDeploymentBindings",
+    });
+    await assertCompletedHistory(db, receipts);
+    // The same revision and source retain the exact executable, destination, request and header.
+    assert.deepEqual(await read(), {
+      ...spec,
+      harness_auth: { method: "credential_source", sourceId },
+      credential_deployment: {
+        ...deployment,
+        bindings: [{ ...binding, injectionPolicy: { allowedRequests } }],
+      },
+    });
+    const { PostgresPlatformState } =
+      await import("../../packages/occ/src/state/postgres-state.ts");
+    await withPool(db.applicationUrl, async (pool) => {
+      const state = new PostgresPlatformState(pool);
+      const restored = await state.read((view) =>
+        view.revisions.findRevision(namespaceId, original.agent_id, revisionId),
+      );
+      assert.equal(restored?.id, revisionId);
+      assert.deepEqual(restored.credentialDeployment?.bindings, [
+        { ...binding, injectionPolicy: { allowedRequests } },
+      ]);
+    });
+    const upgraded = await read();
+    assert.deepEqual(await runHistoryCommand(db, "production"), { ok: true, history: "completed" });
+    assert.deepEqual(await read(), upgraded);
+  },
+);
+
 async function assertDeploymentBinaries(spec, insert) {
   const agent = { binary: "/**" };
   const executable = { binary: "/usr/bin/model-client" };
