@@ -17,24 +17,25 @@ export function registerWorkerCases(): void {
     t.mock.method(Date, "now", () => wall);
     t.mock.method(performance, "now", () => elapsed);
 
+    // Both preparations round down separately, but their 30.75 ms total rounds up.
     timings.beginPass(workId);
     const first = timings.beginPreparation(workId);
     assert.ok(first);
-    elapsed += 10;
+    elapsed += 10.375;
     first.observeReadiness({ ready: false });
     first.finish();
     timings.completionFields(workId, false, () => elapsed);
 
-    elapsed += 100;
+    elapsed += 100.5;
     timings.beginPass(workId);
     const next = timings.beginPreparation(workId);
     assert.ok(next);
     wall -= 60_000;
-    elapsed += 20;
+    elapsed += 20.375;
     next.observeReadiness({ ready: true });
     next.finish();
     wall += 60_000;
-    elapsed += 5;
+    elapsed += 5.75;
     emit({
       event: "worker.completed",
       workId,
@@ -44,10 +45,10 @@ export function registerWorkerCases(): void {
     });
 
     const line = logAt(output.lines, 0);
-    assert.equal(line.durationMs, 25);
-    assert.equal(line.prepareMs, 30);
-    assert.equal(line.readinessWaitMs, 120);
-    assert.equal(line.activationMs, 5);
+    assert.equal(line.durationMs, 26);
+    assert.equal(line.prepareMs, 31);
+    assert.equal(line.readinessWaitMs, 121);
+    assert.equal(line.activationMs, 6);
     assert.equal(line.elapsedMs, elapsed);
   });
 
