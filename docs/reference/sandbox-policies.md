@@ -32,16 +32,17 @@ every process in the Agent's Sandbox access (`/**`). Only
 [OpenShell](drivers/openshell-sandbox.md#configuration) accepts narrower
 paths and patterns. [Box](drivers/strands-box.md#network-rules) cannot distinguish executables.
 
-Only explicit approval for an exact DNS name permits private answers,
-including after a DNS change. A [wildcard ceiling](settings/installation-network-policy-ceiling.md)
-delegates public addresses only, even for an exact addition. One `*` per
-label matches zero or more characters in that label. A canonical IPv4
-literal permits only that address. Cloud metadata, loopback, link-local addresses and
-[protected cluster ranges](drivers/kubernetes-compute/configuration.md#network)
-must remain unreachable through these rules, even for an exact name.
+Private DNS answers require exact name approval, even after DNS changes.
+A [wildcard ceiling](settings/installation-network-policy-ceiling.md)
+permits only public addresses, even for exact additions. One `*` per label
+matches zero or more characters within that label. A canonical IPv4 literal
+permits only that address. Exact names cannot bypass restrictions on cloud
+metadata, loopback, link-local addresses or
+[protected cluster ranges](drivers/kubernetes-compute/configuration.md#network).
+Check the [stock Box limitation for private HTTPS on port 443](drivers/strands-box.md#known-limitation-for-private-https-on-port-443).
 
-OpenShell and both Box launchers support ordinary Agent additions. Each
-addition uses one `binary`. Omitting it also means `/**`. OCC makes it explicit before preview, ceiling checks and
+OpenShell and both Box launchers accept Agent additions. Each uses one
+`binary`, which OCC defaults to `/**` before preview, ceiling checks and
 save. Ceilings, generated grants and revision snapshots require explicit
 selectors. Empty binary lists, null selectors and network `subject` fields
 are invalid.

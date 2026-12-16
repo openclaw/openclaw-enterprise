@@ -63,30 +63,32 @@ authentication for the model and workspace workflow.
 
 ## Network rules
 
-Set [`policy.networkPolicies`](../sandbox-policies.md#network-rules) for ordinary
-access. Each rule applies to every process in the Agent's Box. Omit `protocol`,
-`access` and `enforcement`. Box terminates HTTPS. It rejects `tls: skip`,
-arbitrary TCP and the old `policy.network` settings. Use ports 1–65535.
-A port allows both HTTP and HTTPS. Both launchers support
-[ordinary Agent additions](../../guides/topics/agent-sandbox-policy.md)
-within the Installation ceiling. Each deployment freezes the defaults and
-additions in the Agent revision. Changes require redeployment.
+Set [`policy.networkPolicies`](../sandbox-policies.md#network-rules) for all
+processes. Omit `protocol`, `access` and `enforcement`. Ports 1–65535 allow
+HTTP and HTTPS. Box terminates HTTPS and rejects `tls: skip`, arbitrary TCP
+and legacy `policy.network`. Both launchers accept
+[Agent additions](../../guides/topics/agent-sandbox-policy.md) within the
+Installation ceiling. Redeploy to change defaults or additions.
 
-Stock Box rejects Installation defaults covering `api.openai.com:443`.
-With a dedicated key it also rejects Agent additions covering that port.
-With [managed credentials](#use-a-managed-openai-source), OCC
-[restricts exact additions](../sandbox-policies.md#managed-requests)
-to approved requests. GitHub and direct API bindings require managed stock Box.
+Stock Box rejects defaults covering `api.openai.com:443` and, with dedicated
+keys, Agent additions covering that endpoint. With [managed credentials](#use-a-managed-openai-source),
+OCC [narrows exact additions](../sandbox-policies.md#managed-requests).
+GitHub and direct API bindings require managed stock Box.
 
-Box requires a private address pin for each exact name and port. On a shared
-port, every name eligible for private access must resolve to each pinned
-address, including a private literal. Wildcards and public-only rules cannot
-supply pins. Incompatible overlaps cause `SANDBOX_HARNESS_UNSUPPORTED` at
-deployment. Use separate ports. On stock Box, choose a different private
-service port from the fixed model port 443.
+### Known limitation for private HTTPS on port 443
+
+On stock Box, `intranet.example.com:443` can pass validation but fail deployment
+with `SANDBOX_HARNESS_UNSUPPORTED` when it resolves privately and
+`api.openai.com:443` resolves publicly. Use a separate port such as 8443
+in the service, Installation ceiling and Agent rule.
+
+Kubernetes NetworkPolicy allows an IP address and port for the entire Pod.
+It cannot restrict that access to one hostname. On shared ports, Box
+requires every exact hostname eligible for private access to resolve to
+each allowed private address, including private literals. Wildcards and
+public-only rules cannot authorize private addresses.
 [Maintenance](../../flows/strands-box-companion.md#resource-adoption-and-endpoint-refresh)
-removes conflicting pins before reporting failure. Keep Worker and Box DNS
-consistent.
+removes conflicting addresses before reporting failure. Keep Worker and Box DNS consistent.
 
 ## Default container receiver
 
