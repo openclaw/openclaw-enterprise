@@ -154,10 +154,10 @@ settings, including the GitHub Backend, registry path, Repo Driver and Compute c
 Select images with their flags; do not edit image fields or the managed
 Installation checksum in candidate files.
 
-Keep the referenced repository registry ConfigMap, broker trust Secrets and
-other external credential-service configuration unchanged through release
-and recovery. The helper compares references, not contents; review them first
-with the [repository installation guide](../repository-credentials/installation.md).
+Before Stop, the helper compares installed, live and candidate writers, brokers,
+registry mounts, ConfigMap names and keys. Resolve differences separately.
+[Verify contents](../repository-credentials/installation.md). Keep the ConfigMap,
+broker trust Secrets and external credential-service settings unchanged through recovery.
 
 Add either or both flags:
 

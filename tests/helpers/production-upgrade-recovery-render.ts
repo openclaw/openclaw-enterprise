@@ -39,8 +39,8 @@ export const testCertificate = {
   },
 };
 
-// Unless a case selects the real chart, a stand-in renders only what the startup
-// preflight reads: controller images, Installation mounts, and initializer identity.
+// The stand-in supplies the startup inputs and writer roles used before Stop.
+// Real chart cases exercise the registry volumes and mounts.
 export async function standInChart(
   { repository }: Pick<RecoveryTools, "repository">,
   file: string,
@@ -70,9 +70,13 @@ export async function standInChart(
               secret: { secretName, items: [{ key, path: "installation.yaml" }] },
             },
           ],
+          ...(placement === "initContainers"
+            ? { containers: [{ name: "repository-credentials", image: "broker" }] }
+            : {}),
           [placement]: [
             {
               name: component,
+              ...(placement === "initContainers" ? { restartPolicy: "Always" } : {}),
               image,
               args: [`apps/controller/src/${component === "api" ? "server" : "worker"}.mjs`],
               env: [
