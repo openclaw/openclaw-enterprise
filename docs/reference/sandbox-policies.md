@@ -39,7 +39,7 @@ matches zero or more characters within that label. A canonical IPv4 literal
 permits only that address. Exact names cannot bypass restrictions on cloud
 metadata, loopback, link-local addresses or
 [protected cluster ranges](drivers/kubernetes-compute/configuration.md#network).
-Check the [stock Box limitation for private HTTPS on port 443](drivers/strands-box.md#known-limitation-for-private-https-on-port-443).
+Review how [Box shares private addresses on a port](drivers/strands-box.md#private-addresses-on-shared-ports).
 
 OpenShell and both Box launchers accept Agent additions. Each uses one
 `binary`, which OCC defaults to `/**` before preview, ceiling checks and

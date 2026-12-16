@@ -1,7 +1,7 @@
 ---
 created: "2026-11-18"
-updated: "2026-12-15"
-last_updated_session: "authoring-run/a075746a-72dd-488f-a764-4deb0b43e237"
+updated: "2026-12-16"
+last_updated_session: "authoring-run/eb1b331e-5a41-41a3-8ae1-738bbaf36a90"
 ---
 
 # Run the Strands Box companion
@@ -251,13 +251,12 @@ checks `net:connect` and `http:request`. [Destination checks](../../apps/control
 exclude [protected ranges](../../apps/controller/src/drivers/compute/kubernetes/sandbox-destinations.ts)
 and keep wildcards and `publicOnlyAdditions` off private routes.
 
-`networkEndpointEgress` allows public ranges on hostname ports and exact IP
-literals. A private pin requires every eligible name on overlapping ports
-to resolve to the same address. This includes pins for private literals.
-Deployment rejects conflicts. Maintenance removes conflicting pins from
-the [Pod policy](../../apps/controller/src/drivers/sandbox/strands-box/resources.ts)
-before reporting failure. `refreshEndpointPolicy` uses UID and `resourceVersion`
-preconditions and verifies readback.
+`networkEndpointEgress` allows public ranges on hostname ports. It combines
+private answers for eligible exact names and private literals into
+[Pod-wide address and port pairs](../reference/drivers/strands-box.md#private-addresses-on-shared-ports).
+`refreshRetainedPolicy` recomputes the pairs from the frozen grants and current
+DNS answers. `refreshEndpointPolicy` replaces stale rules using UID and
+`resourceVersion` preconditions and verifies readback.
 
 On reuse the Driver checks Deployment metadata, refreshes policy and verifies
 or recreates diagnostics. It skips ConfigMap rendering and full Pod comparison.
@@ -316,6 +315,8 @@ Inspect revision and Pod status. Keep bearer headers and Secret values out of lo
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-16 19:38: Trace private addresses shared across approved Box routes. (authoring-run/eb1b331e-5a41-41a3-8ae1-738bbaf36a90 - 2f8e9e4b2a7a41823ad1c05d60ba3e5024d603a8)
 
 - 2026-12-15 22:57: Distinguish bound credential injection from forwarding a placeholder. (authoring-run/a075746a-72dd-488f-a764-4deb0b43e237 - 8e06d5ad9120e99ed47ac5a87894e5182d0ea842)
 

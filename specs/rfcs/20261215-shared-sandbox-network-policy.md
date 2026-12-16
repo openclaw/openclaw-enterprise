@@ -1,6 +1,6 @@
 ---
 status: Proposed
-implementation_status: Partially implemented
+implementation_status: Implemented
 author: kevinlin-openai
 ---
 
@@ -138,9 +138,8 @@ even if the Worker has not created the first Pod. Cleanup remains available.
 Derive Box Pod egress from admitted routes. Permit public ranges on hostname
 ports and specific address and port pairs for literals and private answers to
 exact names. Keep DNS, control-plane and Gateway access and ingress isolation.
-Overlapping Pod rules
-cannot substitute for the per-connection check in Box. If a provider cannot
-enforce a required check, refuse the affected policy.
+Box must still check each connection when Pod rules overlap. If a provider
+cannot enforce a required check, refuse the affected policy.
 
 ### Share private addresses on a Box Pod
 
@@ -243,8 +242,11 @@ settings. A restart must never widen a grant.
 The [implementation](https://github.com/openclaw/openclaw-enterprise/pull/8805)
 connects the shared selector to [Agent policy](../../docs/reference/sandbox-policies.md),
 the selected Drivers and PostgreSQL. The decision remains under review.
-The [Box shared-port amendment](#share-private-addresses-on-a-box-pod)
-awaits implementation and verification.
+The [Box amendment](https://github.com/openclaw/openclaw-enterprise/pull/8867)
+allows [private addresses on shared ports](../../docs/reference/drivers/strands-box.md#private-addresses-on-shared-ports).
+The [Agent workflow check](../../tests/integration/postgres-staged-strands-credential-binding.test.ts)
+uses PostgreSQL, controlled DNS answers and a Kubernetes fixture to verify
+deployment, reuse and withdrawal. It does not send HTTPS traffic.
 
 The revised contract permits managed delivery, recovery and renewal with
 the following [provider limits](../../docs/reference/drivers/credential-proxy.md#limits).
@@ -283,7 +285,8 @@ provider refusals. First Agent Smoke used a simulated model.
 - **AC-2.** A native OpenShell Sandbox enforced distinct public and private port
   ranges on one name. Both native gateways reached controlled HTTP and HTTPS
   listeners. The Box DNS refresh test used real DNS with a simulated Kubernetes
-  client. It denied an unrefreshed name at another route's private pin.
+  client. Before the [Box amendment](#share-private-addresses-on-a-box-pod),
+  it denied an unrefreshed name at another route's private pin.
 - **AC-3.** Anonymous Git clone and fetch passed on OpenShell with the default
   and failed with `[]`. The control plane verified a read-only GitHub App
   assignment. The earlier scope blocked managed requests before deployment.

@@ -140,23 +140,15 @@ function endpoint(cidr: string, port = 31443) {
 }
 
 test("Strands Box adopts wire policy and refreshes only stale endpoint addresses", async () => {
-  // A name with no matching address must not be able to borrow a literal's
-  // pin on the same port if it changes its DNS answer before the next refresh.
-  const conflict = harness(undefined, gatewayRouting, receiver(literal, named));
-  await assert.rejects(conflict.provision(), {
-    code: "SANDBOX_HARNESS_UNSUPPORTED",
-    message: /different private DNS answers on overlapping ports/u,
-  });
-  assert.deepEqual(conflict.creates, []);
-
-  const f = harness(undefined, gatewayRouting, receiver({ ...literal, ports: [31444] }, named));
+  // Losing the name's DNS answer must preserve the literal on the same port.
+  const f = harness(undefined, gatewayRouting, receiver(literal, named));
   assert.deepEqual(await f.provision(), f.ref);
   const policy = f.resources.get(f.policy);
   assert.ok(policy?.spec?.egress);
   const staticEgress = structuredClone(policy.spec.egress);
   assert.deepEqual(
     staticEgress.find((rule) => rule.to?.[0]?.ipBlock?.cidr === "10.57.0.2/32"),
-    endpoint("10.57.0.2/32", 31444),
+    endpoint("10.57.0.2/32"),
   );
   assert.deepEqual(await f.provision(), f.ref);
   assert.equal(f.patches.length, 0);

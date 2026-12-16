@@ -123,6 +123,8 @@ policy admission and pending applications use the saved limits.
    To allow private DNS answers, specify the exact host and ports in
    the ceiling. A [wildcard ceiling](../../reference/settings/installation-network-policy-ceiling.md)
    delegates public addresses only, even when the Agent addition names one host.
+   On Strands Box, check who controls DNS for each exact name that can use
+   [a shared private address and port](../../reference/drivers/strands-box.md#private-addresses-on-shared-ports).
 2. Select **Review changes** and inspect the complete proposal. Removing rules or
    clearing the ceiling reduces future delegation; check the warning before saving.
 3. Save and wait for the confirmed version. A later Agent policy change still

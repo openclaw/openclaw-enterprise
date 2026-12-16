@@ -75,20 +75,19 @@ keys, Agent additions covering that endpoint. With [managed credentials](#use-a-
 OCC [narrows exact additions](../sandbox-policies.md#managed-requests).
 GitHub and direct API bindings require managed stock Box.
 
-### Known limitation for private HTTPS on port 443
+<a id="known-limitation-for-private-https-on-port-443"></a>
 
-On stock Box, `intranet.example.com:443` can pass validation but fail deployment
-with `SANDBOX_HARNESS_UNSUPPORTED` when it resolves privately and
-`api.openai.com:443` resolves publicly. Use a separate port such as 8443
-in the service, Installation ceiling and Agent rule.
+### Private addresses on shared ports
 
-Kubernetes NetworkPolicy allows an IP address and port for the entire Pod.
-It cannot restrict that access to one hostname. On shared ports, Box
-requires every exact hostname eligible for private access to resolve to
-each allowed private address, including private literals. Wildcards and
-public-only rules cannot authorize private addresses.
-[Maintenance](../../flows/strands-box-companion.md#resource-adoption-and-endpoint-refresh)
-removes conflicting addresses before reporting failure. Keep Worker and Box DNS consistent.
+Stock Box can use a private `intranet.example.com` and public `api.openai.com`
+on port 443. Kubernetes allows each private address and port for the entire Pod.
+If another exact name approved for private access on that port resolves to the
+address, it can use it immediately. Trust the DNS for each such name.
+
+[Worker refresh](../../flows/strands-box-companion.md#resource-adoption-and-endpoint-refresh)
+adds new pairs and removes those no exact name or literal needs. Wildcards and
+wildcard-only delegations remain public-only. Hostname, TLS, credential and
+protected-address checks still apply.
 
 ## Default container receiver
 
