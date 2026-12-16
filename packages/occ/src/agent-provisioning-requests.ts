@@ -61,7 +61,11 @@ import {
 } from "./agent-provisioning.ts";
 import type { AgentProvisioningRecord } from "./ports/agent-provisioning.ts";
 import type { createAgentDeploymentAdmission } from "./agent-deployment-admission.ts";
-import { resolveConfiguredHarnessId, type ModelPolicyAgent } from "./configured-harness.ts";
+import {
+  resolveConfiguredHarness,
+  resolveConfiguredHarnessId,
+  type ModelPolicyAgent,
+} from "./configured-harness.ts";
 import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
 import { workMatchesRevision, type ControllerWork } from "./controller-work.ts";
@@ -99,7 +103,7 @@ import {
   type createRepositoryPolicyOperations,
 } from "./repository-policy.ts";
 import { validRepositoryAccess } from "./repository-credential-validation.ts";
-import { refuseTakenAgentName } from "./agent-drafts.ts";
+import { authorizeGatewayManagedModeChange, refuseTakenAgentName } from "./agent-drafts.ts";
 import type { PlatformReadView } from "./ports/platform-read-view.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 
@@ -192,6 +196,12 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     const gatewayManagedMode = normalizeGatewayManagedMode(input.gatewayManagedMode, true);
     const networkProxy =
       input.networkProxy === undefined ? undefined : requestNetworkProxy(input.networkProxy);
+    await authorizeGatewayManagedModeChange(
+      authority,
+      dependencies.installationId,
+      principalId,
+      !gatewayManagedMode,
+    );
     const backendId = dependencies.backendId(input.backendId);
     const plugins = normalizeAgentPlugins(input.plugins);
     const pluginApprovers = normalizeAgentPluginApprovers(input.pluginApprovers);
@@ -238,6 +248,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       namespaceId: input.namespaceId,
       name: input.name,
       configuration: originalConfiguration,
+      ...(input.modelProviderId === undefined ? {} : { modelProviderId: input.modelProviderId }),
       ...(configurationPreparation === undefined
         ? {}
         : { configurationPreparation: configurationPreparation.key }),
@@ -307,11 +318,12 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       // text) with its generic binding refusal (finding 2506). Admission repeats them below.
       await validateContent(configurationInput);
       dependencies.channels.assertEnabledChannelsInstalled(configurationInput.values);
+      const configured = resolveConfiguredHarness(
+        configurationInput.values,
+        dependencies.modelPolicyAgent(executionMode),
+      );
       const harness = {
-        id: resolveConfiguredHarnessId(
-          configurationInput.values,
-          dependencies.modelPolicyAgent(executionMode),
-        ),
+        id: configured.harnessId,
         version: "provisioning",
         mode: executionMode,
       };
@@ -351,7 +363,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
           harnessOperations.credentialSourceHarnessAuthSnapshot(source, harness),
           compute,
           harness,
-          configurationInput.values,
+          configured,
           configurationInput.secretBindings,
         );
       });
@@ -498,6 +510,9 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
             name: input.name,
             ...(reservedAgentId === undefined ? {} : { reservedAgentId }),
             configuration: configurationInput,
+            ...(input.modelProviderId === undefined
+              ? {}
+              : { modelProviderId: input.modelProviderId }),
             harnessAuth,
             executionMode,
             development,
@@ -714,7 +729,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
   /**
    * The provisioning grants that need only the requested Namespace. Status and retry check them
    * before any lookup, so a caller without them gets the same audited denial whether or not the
-   * Namespace or work item exists.
+   * Namespace or work item exists. The gatewayManagedMode check needs the request or saved plan.
    */
   async function authorizeProvisioningRequest(
     principalId: string,
@@ -730,10 +745,6 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       kind: "configuration",
       namespaceId,
       id: namespaceId,
-    });
-    await authority.authorize(principalId, "administer", {
-      kind: "installation",
-      id: dependencies.installationId,
     });
   }
 
@@ -767,6 +778,12 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       }
     }
     const plan = parseProvisioningPlan(record);
+    await authorizeGatewayManagedModeChange(
+      authority,
+      dependencies.installationId,
+      principalId,
+      !plan.gatewayManagedMode,
+    );
     if (dependencies.selectedIAM().namespacePolicyTransaction !== "platform-unit-of-work") {
       throw new DependencyUnavailableError(
         "Agent provisioning requires transactional Namespace policy management.",
@@ -836,11 +853,12 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     if (record.agentId !== undefined && agent === undefined) {
       throw new ScopeViolationError("The provisioning Agent is unavailable.");
     }
+    const configured = resolveConfiguredHarness(
+      plan.configuration.values,
+      dependencies.modelPolicyAgent(plan.executionMode),
+    );
     const harness = {
-      id: resolveConfiguredHarnessId(
-        plan.configuration.values,
-        dependencies.modelPolicyAgent(plan.executionMode),
-      ),
+      id: configured.harnessId,
       version: "provisioning",
       mode: plan.executionMode,
     };
@@ -901,7 +919,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
         auth,
         compute,
         harness,
-        plan.configuration.values,
+        configured,
         plan.configuration.secretBindings,
       );
       if (asRecord(record.plan)?.initialWorkspaceFiles !== undefined) {

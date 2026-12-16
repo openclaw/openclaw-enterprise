@@ -8,6 +8,13 @@ contract.
 
 ## Choose the path before changing an installation
 
+Review the [Credential Proxy limits](../reference/drivers/credential-proxy.md#limits)
+before granting access. OpenShell can inject a credential on a matching
+plaintext request. Stock Box can forward an opaque placeholder without the
+credential on a different allowed route.
+
+- For [managed stock Box](../reference/drivers/strands-box.md#use-a-managed-openai-source),
+  select OCC TokenService and the matching Box Sandbox and Credential Proxy.
 - For staged OpenShell model delivery, select OCC or OpenShell TokenService, the
   OpenShell Sandbox, and its [Credential Proxy](../reference/drivers/selection.md#select-a-credential-proxy).
 - For [OpenShell custody](../reference/credential-sources/openshell.md),
@@ -16,10 +23,9 @@ contract.
 - For native Git, follow [GitHub App setup](repository-credentials.md#set-github-app-access-for-an-openshell-agent).
   TokenService renews the GitHub installation token, and Credential Proxy
   injects it only on requests admitted for the Agent.
-- For public metadata on a native Git Agent, allow `/usr/bin/curl` to reach
-  `api.github.com:443` in the Installation's Sandbox network ceiling. OpenShell
-  limits the derived rule to the Agent's admitted repositories.
-  [Public repository metadata](../reference/repository-credentials/access-levels.md#public-repository-metadata)
+- For [public metadata](../reference/repository-credentials/access-levels.md#public-repository-metadata),
+  select **Read** or **Read/write** on the repository. Every Sandbox process
+  can send the metadata GET. Leave the network ceiling unchanged.
 - For the separate Kubernetes prepared Git path without a Sandbox or
   Credential Proxy, use the [prepared native Git reference](../reference/repository-credentials/prepared-native-git.md).
 
@@ -33,7 +39,7 @@ contract.
 2. [Register a static Source](../reference/credential-sources/managed-static.md#register-a-source)
    in the Agent's Namespace with the `openai` provider preset.
 3. Select the Source in Harness authentication, grant the Agent permission to
-   use it, and use the stock preset request grant when available. Save an explicit network grant for a custom runtime.
+   use it, and confirm that the preset or Connection Template approves the model request.
    [Agent deployment](../reference/credential-sources/managed-static.md#deploy-an-agent-with-the-source)
 
 For a dedicated Codex example, see [first Agent setup](deploy/deploy-first-agent.md).

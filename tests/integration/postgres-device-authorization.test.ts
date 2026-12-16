@@ -406,14 +406,13 @@ test(
     assert.equal(ready.private_state, null);
     assert.equal(ready.device_source_id, completed.json().data.source.id);
     const createdSources = await first.pool.query(
-      "SELECT id,type,owner_capability,token_service_instance_id,oauth_provenance FROM occ.credential_sources WHERE namespace_id=$1",
+      "SELECT id,type,token_service_instance_id,oauth_provenance FROM occ.credential_sources WHERE namespace_id=$1",
       [namespaceId],
     );
     assert.deepEqual(createdSources.rows, [
       {
         id: ready.device_source_id,
         type: "oauth2-refresh-token",
-        owner_capability: "token_service",
         token_service_instance_id: instanceId,
         oauth_provenance: "builtin_codex",
       },
@@ -676,7 +675,7 @@ test(
     assert.ok(revision?.credentialDeployment);
     assert.deepEqual(revision.sandboxPolicy?.additions ?? [], []);
     assert.deepEqual(
-      revision.credentialDeployment.injectionPolicies[0]?.allowedRequests,
+      revision.credentialDeployment.bindings[0]?.injectionPolicy.allowedRequests,
       revision.credentialDeployment.networkAccessPolicy.allowed.map((request) => ({
         ...request,
         presentation: { header: "authorization" },
@@ -691,7 +690,7 @@ test(
       [{ bindingRef: "model", sourceId, consumer: { kind: "model", providerId: "codex" } }],
     );
     assert.deepEqual(
-      revision.credentialDeployment.injectionPolicies[0]?.allowedRequests.map(
+      revision.credentialDeployment.bindings[0]?.injectionPolicy.allowedRequests.map(
         ({ binary, host, ports, requestPolicy }) => [binary, host, ports, requestPolicy],
       ),
       [
@@ -726,9 +725,7 @@ test(
       const retained = await app.state.read((view) =>
         view.credentialSources.findCredentialSource(namespaceId, sourceId),
       );
-      assert.ok(
-        retained?.ownerCapability === "token_service" && retained.type === "oauth2-refresh-token",
-      );
+      assert.ok(retained?.type === "oauth2-refresh-token");
       assert.equal(retained.state, "ready");
       assert.equal(retained.consent.revocationRequestedBy, undefined);
       assert.deepEqual(

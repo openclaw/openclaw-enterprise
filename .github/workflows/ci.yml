@@ -137,9 +137,9 @@ jobs:
       # length. Part 3 also runs the CPU-contended model probe case beside
       # them; it waits out the 110 s probe cap at 500m on any runner and sets
       # part 3's length (it was a job of its own, Image Model Probes).
-      # The test runner caps parallel files to available CPUs. Keep 8 CPUs
-      # for the browser lanes' eight-file concurrency and the runtime image
-      # startup lanes' 15–20 GiB memory peaks. k3d needs Blacksmith's kernel
+      # Console Browser limits parallel files to reduce CPU contention between
+      # Node and Chromium. Keep 8 CPUs for both browser lanes and for the runtime
+      # image startup lanes' 15–20 GiB memory peaks. k3d needs Blacksmith's kernel
       # for NetworkPolicy. k3d and Logging Collector starve on two CPUs.
       - id: matrix
         name: Build lane matrix
@@ -171,7 +171,39 @@ jobs:
             ]
         run: |
           table=$(jq -ce 'if type == "array" and length > 0 then . else error("invalid lane table") end' <<<"$LANE_TABLE")
-          if [ "$SELECT_MODE" = tests ]; then
+          if [ "$SELECT_MODE" = full ]; then
+            # Read only data from the tested commit. The workflow owns runner
+            # settings and the required set must still cover every ordinary job.
+            SELECT_LANES=$(node --input-type=commonjs <<'NODE'
+          const assert = require("node:assert/strict");
+          const { execFileSync } = require("node:child_process");
+          const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
+          const head = git("rev-parse", "--verify", "HEAD^{commit}");
+          assert.equal(head, process.env.GITHUB_SHA, "CI matrix checkout mismatch");
+          const path = "scripts/ci/test-suites.json";
+          assert.match(git("ls-tree", head, "--", path), /^100644 blob /, "Expected a regular suite index");
+          const { version, lanes, groups, runTags } = JSON.parse(git("cat-file", "blob", head + ":" + path));
+          assert.ok(version === 1 && lanes && groups && runTags, "Incomplete CI suite index");
+          const names = Object.keys(lanes).sort();
+          assert.deepEqual(Object.keys(runTags).sort(), names, "Each lane needs an explicit tag list");
+          const merge = "require-on-every-merge";
+          for (const tags of Object.values(runTags)) {
+            assert.deepEqual(tags, [merge, "full-integ"].filter(tag => tags.includes(tag)), "Invalid run tags");
+          }
+          const selected = tag => names.filter(lane => runTags[lane].includes(tag));
+          const required = selected(merge);
+          // The OpenShell caller also selects the private model files when present.
+          const full = groups.full.flatMap(lane => lane === "openshell" && Object.hasOwn(lanes, "openshell-private-model")
+            ? [lane, "openshell-private-model"] : [lane]);
+          assert.deepEqual(selected("full-integ"), full.sort(), "Full Integration tag mismatch");
+          assert.deepEqual(required, groups.ci.toSorted(), "CI tag mismatch");
+          const jobs = JSON.parse(process.env.LANE_TABLE).map(row => row.lane);
+          assert.deepEqual(required, [...jobs, "runtime-image-fixture"].sort(), "CI runner mismatch");
+          console.log(JSON.stringify(required));
+          NODE
+            )
+          fi
+          if [ "$SELECT_MODE" = tests ] || [ "$SELECT_MODE" = full ]; then
             lanes=$(jq -ce 'if type == "array" and length > 0 and all(.[]; type == "string") then . else error("invalid lanes") end' <<<"$SELECT_LANES")
             # Every selected lane needs a runner; CI Required checks each one's results.
             jq -e --argjson table "$table" 'all(.[]; . as $lane | $lane == "runtime-image-fixture" or ($table | any(.[]; .lane == $lane)))' <<<"$lanes" >/dev/null
@@ -444,6 +476,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/run-ci-lane
         with:
+          qa-request: ci
           lane: ${{ matrix.lane }}
           profile: ${{ matrix.profile }}
           node-version: ${{ env.NODE_VERSION }}
@@ -487,6 +520,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/run-ci-lane
         with:
+          qa-request: ci
           lane: ${{ matrix.lane }}
           # Startup 3 needs the images profile's Buildx setup only when building from source.
           profile: ${{ matrix.lane == 'images-runtime-startup-3' && needs.runtime-artifact.outputs.artifact-id != '' && 'docker-only' || matrix.profile }}
@@ -520,6 +554,7 @@ jobs:
         run: bash scripts/ci/docker-hub-mirror.sh setup
       - uses: ./.github/actions/run-ci-lane
         with:
+          qa-request: ci
           lane: runtime-image-fixture
           profile: postgres
           node-version: ${{ env.NODE_VERSION }}

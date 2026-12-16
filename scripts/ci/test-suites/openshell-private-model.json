@@ -1,0 +1,56 @@
+{
+  "env": {
+    "OCC_TEST_OPENSHELL_K3D_REAL": "1"
+  },
+  "prepare": {
+    "postgres": true,
+    "k3d": true,
+    "requiresPreparedStateForFile": true,
+    "immutableOptionalEnvImages": [
+      "OCC_TEST_KUBERNETES_GATEWAY_IMAGE",
+      "OCC_TEST_KUBERNETES_AGENT_IMAGE",
+      "OCC_TEST_OPENSHELL_GATEWAY_IMAGE",
+      "OCC_TEST_OPENSHELL_SANDBOX_IMAGE",
+      "OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE"
+    ],
+    "selfProvisionedFiles": []
+  },
+  "requiredEnv": [
+    "OCC_TEST_KUBERNETES_KUBECONFIG",
+    "OCC_TEST_KUBERNETES_CONTEXT",
+    "OCC_TEST_KUBERNETES_GATEWAY_IMAGE",
+    "OCC_TEST_KUBERNETES_AGENT_IMAGE",
+    "OCC_TEST_OPENSHELL_GATEWAY_IMAGE",
+    "OCC_TEST_OPENSHELL_SANDBOX_IMAGE",
+    "OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE",
+    "OCC_TEST_OPENSHELL_HELM",
+    "OCC_TEST_OPENSHELL_HELM_CHART",
+    "OCC_TEST_GATEWAY_CA_CERT_PATH",
+    "OCC_TEST_GATEWAY_CA_KEY_PATH"
+  ],
+  "fileConcurrency": 2,
+  "parallelFiles": [
+    "tests/integration/openshell-private-model-codex-real.test.ts",
+    "tests/integration/openshell-private-model-openclaw-real.test.ts"
+  ],
+  "files": [
+    {
+      "path": "tests/integration/openshell-private-model-codex-real.test.ts",
+      "needsBrowser": false,
+      "expectedTests": ["OpenShell codex reaches a private model by IP and Service DNS"],
+      "ownership": {
+        "scenario": "drivers/sandbox/openshell/enforce-policy",
+        "isolationReason": "The Harness is selected at process startup. Each test needs its own Installation and database to stop and redeploy its Agent against a synthetic endpoint without live model credentials."
+      }
+    },
+    {
+      "path": "tests/integration/openshell-private-model-openclaw-real.test.ts",
+      "needsBrowser": false,
+      "expectedTests": ["OpenShell openclaw reaches a private model by IP and Service DNS"],
+      "ownership": {
+        "scenario": "drivers/sandbox/openshell/enforce-policy",
+        "isolationReason": "The Harness is selected at process startup. Each test needs its own Installation and database to stop and redeploy its Agent against a synthetic endpoint without live model credentials."
+      }
+    }
+  ]
+}

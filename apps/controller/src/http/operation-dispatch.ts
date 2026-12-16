@@ -11,6 +11,7 @@ import type { ControllerAuth } from "../auth/index.ts";
 import { discoverMcpAuthorization } from "../connections/mcp-discovery.ts";
 import { isAgentAutomationOperation, relayAgentAutomation } from "./agent-automations.ts";
 import { isAuditOperation, type AuditRoutes } from "./audit-routes.ts";
+import { modelProviderHandlers } from "./model-providers.ts";
 import { connectionTemplateHandlers } from "./connection-templates.ts";
 import {
   extraJsonDepthBelow,
@@ -105,28 +106,6 @@ export function createOperationDispatcher(deps: OperationDispatcherDeps) {
       );
     }
 
-    // TODO(RFC-0034): Remove this guard when the ModelProvider implementation is available.
-    if (
-      (body &&
-        "modelProviderId" in body &&
-        ["createAgent", "provisionAgent", "validateAgentCreate", "updateAgent"].includes(
-          operation.operationId,
-        )) ||
-      [
-        "listModelProviders",
-        "getModelProvider",
-        "createModelProvider",
-        "updateModelProvider",
-        "listUsableModelProviders",
-      ].includes(operation.operationId)
-    ) {
-      throw failure(
-        501,
-        "NOT_IMPLEMENTED",
-        "Named model providers are unavailable on this controller.",
-      );
-    }
-
     if (operation.operationId === "bootstrapInstallation") {
       return installationHandlers.bootstrapInstallation({
         operation,
@@ -148,15 +127,17 @@ export function createOperationDispatcher(deps: OperationDispatcherDeps) {
       return;
     }
 
-    const templateHandler = connectionTemplateHandlers[operation.operationId];
-    if (templateHandler) {
+    const handler =
+      modelProviderHandlers[operation.operationId] ??
+      connectionTemplateHandlers[operation.operationId];
+    if (handler) {
       const admitted = getAdmission(request);
       if (!admitted) {
         throw failure(503, "DEPENDENCY_UNAVAILABLE", "The request admission is unavailable.");
       }
       const session = admitted.method === "session" ? admitted.session : undefined;
       const run = () =>
-        templateHandler({
+        handler({
           ...(session && {
             holdSession: (unit: PlatformUnitOfWork) => auth.holdSession(unit, session, request),
           }),

@@ -20,7 +20,6 @@ import type {
   PluginRelease,
   PreparedTokenCurrentProof,
 } from "@openclaw-enterprise/contracts";
-import { postgresEgressSendReceipts } from "./egress-send-receipts.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createPostgresAuthTransactionBinding } from "../auth-persistence/postgres-auth-binding.ts";
 import type { SchemaAuthBoundaryV1 } from "../auth-persistence/schema-auth-boundary-v1.ts";
@@ -33,6 +32,7 @@ import { bindPlatformUnitOfWork } from "../ports/platform-unit-of-work.ts";
 import { createPlatformReadView } from "../ports/platform-read-view.ts";
 import { postgresOAuthCredentials } from "./postgres-oauth-credentials.ts";
 import { postgresAuthenticationStates } from "./postgres-authentication-states.ts";
+import { postgresModelProviders } from "./postgres-model-providers.ts";
 import { postgresConnectionTemplates } from "./postgres-connection-templates.ts";
 import { postgresCredentialClients } from "./postgres-credential-clients.ts";
 import { postgresRepositorySessions } from "./postgres-repository-sessions.ts";
@@ -51,6 +51,7 @@ import {
   jsonObject,
   optionalText,
   queryAbandonedByClient,
+  queryTimeoutFailure,
   text,
   timestamp,
   type PostgresRow,
@@ -67,6 +68,7 @@ import {
   addLocalGroupMemberships,
   insertNativeIAMPrincipal,
   readNativeIAMState,
+  removeLocalGroupMemberships,
   type PersistedNativeIAMPrincipalSeed,
   type PersistedNativeIAMState,
 } from "./postgres-native-iam.ts";
@@ -85,7 +87,6 @@ import {
   observeAgentDeletionCompletion,
   observeProtectedAudit,
   observeReceiptAuthorization,
-  receiptAuthorizationEvent,
   type AgentDeletionAuditClaim,
   type ReceiptAuditDetails,
   type ReceiptAuditObserver,
@@ -165,7 +166,6 @@ export type {
 };
 
 export interface PostgresPlatformStateOptions {
-  readonly auditReceiptAuthorizations?: boolean;
   /** Installed Token Service binds its custody proof to this exact transaction. */
   readonly preparedTokenProof?:
     ((transaction: PostgresQueryClient) => PreparedTokenCurrentProof) | undefined;
@@ -325,7 +325,6 @@ export class PostgresPlatformState implements PlatformStateStore {
   private readonly auditPool: PostgresPool;
   private readonly auditLifecycle: PostgresAuditLifecycle;
   private readonly runtimeAudit: ReturnType<typeof postgresRuntimeAudit>;
-  private readonly auditReceiptAuthorizations: boolean;
   private readonly queueOptions: PostgresWorkQueueOptions;
   private readonly preparedTokenProof: NonNullable<
     PostgresPlatformStateOptions["preparedTokenProof"]
@@ -340,7 +339,6 @@ export class PostgresPlatformState implements PlatformStateStore {
     this.auditPool = options.auditPool ?? pool;
     this.preparedTokenProof =
       options.preparedTokenProof ?? (() => ({ current: async () => false }));
-    this.auditReceiptAuthorizations = options.auditReceiptAuthorizations === true;
     this.queueOptions = Object.freeze({ ...(options.workQueue ?? {}) });
     this.bootstrapNativeIAM = options.bootstrapNativeIAM;
     this.auditDelivery = createBackgroundAuditDelivery({
@@ -502,6 +500,18 @@ export class PostgresPlatformState implements PlatformStateStore {
       throw new DependencyUnavailableError("The platform transaction is unavailable.");
     }
     return addLocalGroupMemberships(context.client, principalId, groupIds);
+  }
+
+  async removeLocalGroupMemberships(
+    unit: PlatformUnitOfWork,
+    principalId: string,
+    groupIds: readonly string[],
+  ): Promise<readonly string[]> {
+    const context = this.contexts.get(unit);
+    if (context === undefined) {
+      throw new DependencyUnavailableError("The platform transaction is unavailable.");
+    }
+    return removeLocalGroupMemberships(context.client, principalId, groupIds);
   }
 
   async close(): Promise<void> {
@@ -1213,6 +1223,14 @@ export class PostgresPlatformState implements PlatformStateStore {
     // A statement the client abandoned (query_timeout) may still run on this connection;
     // a ROLLBACK would only queue behind it, so the connection is discarded instead.
     let abandoned = false;
+    const assertUsable = () => {
+      if (transportError !== undefined) {
+        throw transportError;
+      }
+      if (abandoned) {
+        throw queryTimeoutFailure();
+      }
+    };
     let unit: PlatformUnitOfWork | undefined;
     let result: T;
     let committedAuditEvents: readonly AuditEvent[];
@@ -1225,9 +1243,7 @@ export class PostgresPlatformState implements PlatformStateStore {
         discard = true;
         throw error;
       }
-      if (transportError !== undefined) {
-        throw transportError;
-      }
+      assertUsable();
       try {
         await client.query(TRANSACTION_BEGIN[transaction.mode]);
       } catch (error) {
@@ -1237,17 +1253,13 @@ export class PostgresPlatformState implements PlatformStateStore {
         throw error;
       }
       started = true;
-      if (transportError !== undefined) {
-        throw transportError;
-      }
+      assertUsable();
       const runStatement = async <T>(query: () => Promise<T>): Promise<T> => {
         // Counted before anything can fail: a cached policy must not outlive a write
         // that was issued, even one whose outcome is unknown.
         context.statements += 1;
         lifetime.assertActive();
-        if (transportError !== undefined) {
-          throw transportError;
-        }
+        assertUsable();
         let result: T;
         try {
           result = await query();
@@ -1256,9 +1268,7 @@ export class PostgresPlatformState implements PlatformStateStore {
           throw error;
         }
         lifetime.assertActive();
-        if (transportError !== undefined) {
-          throw transportError;
-        }
+        assertUsable();
         return result;
       };
       const context: TransactionContext = {
@@ -1301,9 +1311,8 @@ export class PostgresPlatformState implements PlatformStateStore {
       }
       const committedResult = await this.currentTransaction.run(context, run);
       await lifetime.finish();
-      if (transportError) {
-        throw transportError;
-      }
+      // A caught failure or one observed only while draining still prevents COMMIT.
+      assertUsable();
       committing = true;
       let completion: unknown;
       try {
@@ -1337,12 +1346,16 @@ export class PostgresPlatformState implements PlatformStateStore {
       }
       committedAuditEvents = context.auditEvents;
     } catch (error) {
-      discard ||= committing || transportError !== undefined || abandoned;
+      discard ||= committing;
       await lifetime.finish();
       // An uncertain COMMIT, broken transport or abandoned statement must not be queried again.
       if (started && !committing && transportError === undefined && !abandoned) {
         try {
-          await client.query("ROLLBACK");
+          // Never pool a client without confirmation that its transaction ended.
+          const reply: unknown = await client.query("ROLLBACK");
+          if ((reply as { command?: unknown } | null)?.command !== "ROLLBACK") {
+            discard = true;
+          }
         } catch {
           discard = true;
         }
@@ -1372,7 +1385,8 @@ export class PostgresPlatformState implements PlatformStateStore {
         this.contexts.delete(unit);
       }
       try {
-        client.release(discard || transportError !== undefined);
+        // Draining can abandon a statement after the transaction callback has failed.
+        client.release(discard || transportError !== undefined || abandoned);
       } catch {
         cleanupFailed = true;
       }
@@ -2162,6 +2176,7 @@ export class PostgresPlatformState implements PlatformStateStore {
       namespaces,
       configurations,
       oauthCredentials: postgresOAuthCredentials(client),
+      modelProviders: postgresModelProviders(client, () => this.requireInitialized(context)),
       connectionTemplates: postgresConnectionTemplates(client, () =>
         this.requireInitialized(context),
       ),
@@ -2182,30 +2197,6 @@ export class PostgresPlatformState implements PlatformStateStore {
         this.observeWorkAudit(observation, context),
       ),
       preparedTokenProof: this.preparedTokenProof(client),
-      egressSendReceipts: postgresEgressSendReceipts(
-        client,
-        this.auditReceiptAuthorizations
-          ? async (input, authorization) => {
-              try {
-                const event = receiptAuthorizationEvent(authorization.association.execution, {
-                  policy: "egress_send",
-                  senderId: input.sender.id,
-                  senderGeneration: input.sender.generation,
-                  instanceId: input.instanceId,
-                  useId: input.useId,
-                  attemptId: input.attemptId,
-                });
-                if (event) {
-                  this.stageAudit(context, event);
-                } else {
-                  this.recordStagedDrop(context, "AUDIT_EVENT_INVALID");
-                }
-              } catch {
-                this.recordStagedDrop(context, "AUDIT_EVENT_INVALID");
-              }
-            }
-          : undefined,
-      ),
       provisioning: postgresProvisioning(client, {
         queue,
         requireInitialized: () => this.requireInitialized(context),

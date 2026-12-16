@@ -394,21 +394,33 @@ test(
       selection: selection.cells,
       executionFilters,
       concurrency,
-      exclusions: selection.scimStaging
-        ? selection.exclusions
-        : [
-            ...selection.exclusions,
-            ...(selection.linearRead
-              ? []
-              : ["OpenShell Linear READ requires the explicit openshell-linear-read scenario"]),
-            "Embedded OpenClaw Slack: unsupported",
-            "OpenClaw Codex-native approvals: not applicable",
-          ],
+      exclusions:
+        selection.scimStaging || selection.openshiftAdmission
+          ? selection.exclusions
+          : [
+              ...selection.exclusions,
+              ...(selection.linearRead
+                ? []
+                : ["OpenShell Linear READ requires the explicit openshell-linear-read scenario"]),
+              "Embedded OpenClaw Slack: unsupported",
+              "OpenClaw Codex-native approvals: not applicable",
+            ],
     });
     await save();
     context.diagnostic(`QA evidence: ${artifacts}`);
     for (const exclusion of selection.exclusions) {
       context.diagnostic(`Excluded: ${exclusion}`);
+    }
+    if (selection.openshiftAdmission) {
+      const { verifyQaOpenShiftAdmission } = await import("../helpers/qa-openshift-admission.ts");
+      await stage(
+        context,
+        selection.cells[0].cell,
+        "restricted-v2 Agent deployment and retained workspace",
+        () => verifyQaOpenShiftAdmission(selection.presets[0]),
+        "openshift-restricted-v2",
+      );
+      return;
     }
     if (selection.scimStaging) {
       const { verifyQaScimStaging } = await import("../helpers/qa-scim-staging.ts");
@@ -418,6 +430,19 @@ test(
         "SCIM User, Group and token lifecycle over verified HTTPS",
         verifyQaScimStaging,
         "scim-staging",
+      );
+      return;
+    }
+    if (selection.sandboxNetworkPolicy) {
+      const { verifySandboxNetworkPolicy } =
+        await import("../helpers/qa-sandbox-network-policy.ts");
+      const driver = process.env.OCC_TEST_QA_SANDBOX_DRIVER;
+      await stage(
+        context,
+        driver === "openshell" ? "kubernetes/Codex/OpenShell" : "kubernetes/Codex/StrandsBox",
+        "only admitted Agent traffic reaches a private test destination after redeployment",
+        () => verifySandboxNetworkPolicy(driver),
+        "sandbox-network-policy",
       );
       return;
     }

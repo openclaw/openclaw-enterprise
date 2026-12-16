@@ -252,6 +252,7 @@ export const DeploymentFailedCodexRequirementsSize = story("deploymentFailedCode
 export const DeploymentFailedGatewayCredentialDelivery = story(
   "deploymentFailedGatewayCredentialDelivery",
 );
+export const DeploymentFailedGatewayConfiguration = story("deploymentFailedGatewayConfiguration");
 export const DeploymentFailedStoredInconsistent = story("deploymentFailedStoredInconsistent");
 export const DeploymentModelProbeFailedDeployOnlyUnreadable = story(
   "deploymentModelProbeFailedDeployOnlyUnreadable",
@@ -445,6 +446,7 @@ export const PolicyDenialsReadDenied = story("policyDenialsReadDenied");
 export const PolicyDenialsLoading = story("policyDenialsLoading");
 export const PolicyDenialsNoCredential = story("policyDenialsNoCredential");
 export const PolicyDenialsProtected = story("policyDenialsProtected");
+export const PolicyWholeAgentBox = story("policyWholeAgentBox");
 export const PolicyDenialsWithheldOne = story("policyDenialsWithheldOne");
 export const PolicyDenialsWithheldMany = story("policyDenialsWithheldMany");
 

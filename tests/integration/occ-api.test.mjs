@@ -1100,11 +1100,9 @@ test("a publisher reviews one remote MCP URL and publishes only the reviewed end
   );
   assert.ok(managedBinding);
   assert.equal(managedBinding.consumer.kind, "plugin");
-  const admittedCalls = revision.credentialDeployment.injectionPolicies
-    .find((policy) => policy.bindingRef === managedBinding.bindingRef)
-    ?.allowedRequests.filter(
-      (rule) => rule.requestPolicy?.type === "mcp" && rule.requestPolicy.method === "tools/call",
-    );
+  const admittedCalls = managedBinding.injectionPolicy.allowedRequests.filter(
+    (rule) => rule.requestPolicy?.type === "mcp" && rule.requestPolicy.method === "tools/call",
+  );
   assert.equal(admittedCalls?.length, 1);
   assert.equal(admittedCalls[0].host, "notes.example.org");
   assert.deepEqual(admittedCalls[0].requestPolicy, {
@@ -2070,7 +2068,7 @@ test("an Installation-wide public MCP-only release deploys on standalone API-key
   const revision = await fixture.platformState.read((state) =>
     state.revisions.findRevision(namespace.id, agent.id, deployed.data.id),
   );
-  assert.equal(revision.executionAdmission.mode, "unprotected");
+  assert.equal(revision.credentialDeployment, undefined);
   assert.deepEqual(revision.plugins.plugins, plugins);
   assert.equal(revision.credentialDeployment, undefined);
 });
@@ -2902,14 +2900,16 @@ test("Agent provisioning validates a Configuration Source and a separate Harness
   };
   await assertPlanRefusalsDenied("without Agent create");
   fixture.state.restrictions.pop();
-  // Installation administer used to be checked only after the plan was validated and stored.
+  // Configuration create, the other Namespace grant provisioning needs, also precedes the plan.
   fixture.state.restrictions.push({
-    id: "deny-provisioning-installation-administer",
-    resourceKind: "installation",
-    action: "administer",
+    id: "deny-provisioning-configuration-create",
+    namespaceId: namespace.id,
+    resourceKind: "configuration",
+    resourceId: namespace.id,
+    action: "create",
     effect: "deny",
   });
-  await assertPlanRefusalsDenied("without Installation administer");
+  await assertPlanRefusalsDenied("without Configuration create");
   fixture.state.restrictions.pop();
   for (const { description, body, message } of planRefusals) {
     const refused = await provision(body);

@@ -19,7 +19,10 @@
       "path": "tests/integration/runtime-image-model-probe.test.ts",
       "expectedTests": [
         "runtime image embedded Gateway settles its model probe under CPU contention"
-      ]
+      ],
+      "ownership": {
+        "scenario": "delivery/start-images"
+      }
     },
     {
       "path": "tests/integration/runtime-image-native-worker.test.ts",
@@ -36,6 +39,12 @@
       ],
       "ownership": {
         "cases": {
+          "the dedicated worker verifies the Microsoft Graph skill and supplies its placeholder only through the direct reader": "drivers/plugin/use-tool",
+          "the dedicated worker configures Slack's hosted MCP server only for the selected release": "drivers/plugin/use-tool",
+          "the dedicated Gateway can remove and restore MCP approval with the same Agent state": "drivers/plugin/approve-action",
+          "runtime image recovers a lost workspace node hello and reconnects with saved credentials": "drivers/compute/reconnect",
+          "runtime image reaps descendants during workspace node and Codex restarts": "drivers/compute/reconnect",
+          "runtime image omits inactive Slack approvers and checks native compatibility before gateway launch": "drivers/plugin/approve-action",
           "the dedicated worker isolates Google Workspace MCP servers and tools alongside Slack": "drivers/plugin/use-tool",
           "the native Gateway discovers the Microsoft Graph instructions with Slack selected alongside it": "drivers/plugin/use-tool",
           "the node skill policy admits only the selected Microsoft Graph instructions": "drivers/plugin/use-tool"
@@ -46,7 +55,10 @@
       "path": "tests/integration/runtime-image-node-state-permissions.test.ts",
       "expectedTests": [
         "runtime image initializes and restarts private node state below a setgid parent"
-      ]
+      ],
+      "ownership": {
+        "scenario": "delivery/start-images"
+      }
     },
     {
       "path": "tests/integration/runtime-image-node-state-lock.test.ts",
@@ -55,7 +67,10 @@
         "a Harness Pod whose native setup still holds the node state keeps the next Pod out",
         "a Harness Pod stopped during Doctor leaves the node state to the next Pod",
         "a Harness Pod killed during Doctor holds the next Pod on the named state lock"
-      ]
+      ],
+      "ownership": {
+        "scenario": "agent/recover"
+      }
     },
     {
       "path": "tests/integration/runtime-image-state-migration.test.ts",
@@ -67,7 +82,18 @@
         "runtime image migrates a released agent database before the Docker development Gateway starts OpenClaw",
         "runtime image migrates an older workspace node's credentials before the dedicated Harness starts",
         "runtime image migrates an older workspace node's credentials before the dedicated OpenClaw worker connects"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "runtime image retains a pre-delegation native profile and conversation after upgrade": "installation/upgrade",
+          "Gateway replacement retains unfinished maintenance on its database mounts": "installation/upgrade",
+          "embedded Gateway restart recovers only its signed Pod owner": "agent/recover",
+          "runtime image migrates a released Gateway's agent database once before starting OpenClaw": "installation/upgrade",
+          "runtime image migrates a released agent database before the Docker development Gateway starts OpenClaw": "installation/upgrade",
+          "runtime image migrates an older workspace node's credentials before the dedicated Harness starts": "installation/upgrade",
+          "runtime image migrates an older workspace node's credentials before the dedicated OpenClaw worker connects": "installation/upgrade"
+        }
+      }
     },
     {
       "path": "tests/integration/runtime-image-native-listener.test.ts",
@@ -75,14 +101,19 @@
         "runtime image refuses native listener TLS that cannot satisfy Compute HTTP readiness",
         "runtime image Kubernetes admission refuses healthy native listeners that cannot serve Pod-IP traffic",
         "runtime image Gateway enforces routed scope ceilings for HTTP and WebSocket"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "runtime image refuses native listener TLS that cannot satisfy Compute HTTP readiness": "drivers/configuration/apply",
+          "runtime image Kubernetes admission refuses healthy native listeners that cannot serve Pod-IP traffic": "drivers/configuration/apply",
+          "runtime image Gateway enforces routed scope ceilings for HTTP and WebSocket": "drivers/iam/grant-access"
+        }
+      }
     },
     {
       "path": "tests/integration/runtime-image-codex-local-plugins.test.ts",
       "ownership": {
-        "cases": {
-          "stock Codex empty selection exposes no locally known fixture skills": "agent/install-skill"
-        }
+        "scenario": "agent/install-skill"
       },
       "expectedTests": [
         "stock Codex empty selection exposes no locally known fixture skills",
@@ -103,7 +134,10 @@
         "fixture cleanup owns containers left by a rejected launch",
         "relay cleanup waits for a delegated launch when setup is cancelled",
         "relay cleanup reports an interrupted delegated launch as indeterminate"
-      ]
+      ],
+      "ownership": {
+        "scenario": "network/change-routing"
+      }
     }
   ]
 }

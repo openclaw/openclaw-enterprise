@@ -4,6 +4,8 @@ Open `/console/` on your OCC address to manage Agents, supported Slack settings,
 workspace files, and credentials. Authorized operators can also open an Agent's
 [native admin UI](#open-the-native-admin-ui). The console has no rollback, live
 runtime health, or browser chat through OCE.
+Open [Model providers](drivers/kubernetes-compute/model-provider.md#saved-model-providers)
+in the sidebar to browse models before you create an Agent.
 Installation administrators manage [directory provisioning (SCIM)](../guides/deploy/scim-users.md) in **Settings**.
 
 See [Create and deploy Agents](console/create-and-deploy.md) or
@@ -69,6 +71,13 @@ Delete buttons retain their actions. In **Search Agents**, Enter opens a single
 match. Down Arrow focuses the first name. Up and Down browse, Enter opens, and
 Escape returns to search. Escape there clears the query. Agent headers show
 **Agent details** until an authorized read supplies the name.
+
+The Agents list hides **Create Agent** when Namespace permissions deny Agent
+`create`. It hides Stop or Delete when Agent permissions deny that action. If
+the server refuses a submitted action for access, the list shows its reason
+and request ID, then checks permissions again. The control remains visible
+unless the check denies it. The Actions column appears when a displayed row
+has a control.
 
 When you return to **Search Agents**, a 5xx response without `Retry-After`
 hides rows and moves focus from search to **Retry**. Press Enter to retry.

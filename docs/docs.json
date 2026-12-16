@@ -1102,6 +1102,7 @@
               "testing/docker",
               "testing/ssh",
               "testing/kubernetes",
+              "testing/openshift-restricted-v2",
               "testing/harness-restart-recovery",
               "testing/native-agent-browser",
               "testing/populated-controller-return",
@@ -1118,7 +1119,8 @@
               "testing/static-egress",
               "testing/static-egress-upgrade",
               "testing/protected-repository-custody",
-              "testing/sandbox-github-actions"
+              "testing/sandbox-github-actions",
+              "testing/sandbox-network-policy"
             ]
           },
           {
