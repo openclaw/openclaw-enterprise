@@ -238,6 +238,8 @@ the API's migrated PostgreSQL database, not its listener or authentication setti
 | `OCC_WORKER_LIVENESS_PATH`          | Optional absolute path.        | Writes a private marker as the run loop makes progress, even through database outages; the packaged liveness probe restarts a worker whose marker is stale.                      |
 
 Packaged worker probes require regular marker files and refuse directory paths.
+Use separate files for readiness and liveness. The worker rejects the same
+filename in the same directory, including through a directory symlink.
 
 The run loop writes the liveness marker at startup, at the start of every pass
 and on every claim renewal. A database outage keeps it moving; the packaged

@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
 updated: 2026-12-16
-last_updated_session: authoring-run/f9585022-ec97-4655-89a6-574d56b5765e
+last_updated_session: authoring-run/09979aa7-3f6d-4759-8f4e-49804c7b5e6c
 ---
 
 # Controller Worker Flow
@@ -61,9 +61,14 @@ graph TD
 `apps/controller/src/worker-startup.ts:startWorker`,
 `apps/controller/src/worker.ts:ControllerWorker.start`
 
-`startWorker` validates settings, clears stale readiness and creates `ControllerWorker`
-with an application-role pool. Development without `OCC_CONFIG_PATH` preflights
-Docker. Production requires explicit configuration.
+`startWorker` checks the marker paths before it clears stale files. It rejects
+matching filenames in the same directory, even through a directory symlink.
+Startup writes the liveness marker. Only a healthy queue observation writes
+the readiness marker.
+
+`startWorker` creates `ControllerWorker` with an application-role pool.
+Development without `OCC_CONFIG_PATH` preflights Docker. Production requires
+explicit configuration.
 
 `start()` loads the Installation, validates IAM, attaches lifecycle hooks and
 checks Compute support before `worker.started`. Unsupported selections abort.
@@ -431,6 +436,8 @@ runtime on failure). So does a deployment whose predecessor stop yielded
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-16 18:45: Separate worker health markers at startup. (authoring-run/09979aa7-3f6d-4759-8f4e-49804c7b5e6c - 44c75db49efb0e5e53662bcee8289cd18d3ae354)
 
 - 2026-12-16 00:53: Count unfinished stops. (authoring-run/f9585022-ec97-4655-89a6-574d56b5765e - a59dd81c5d51c654d5a7c8ced28e92a264073156)
 

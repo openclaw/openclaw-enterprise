@@ -1,4 +1,5 @@
-import { unlink, writeFile } from "node:fs/promises";
+import { stat, unlink, writeFile } from "node:fs/promises";
+import { basename, dirname } from "node:path";
 import {
   createPostgresPool,
   PostgresMetricsSnapshot,
@@ -85,6 +86,14 @@ function markerRefusal(name: string, cause?: unknown) {
   return new Error(`${name} must identify an absolute writable path.`, { cause });
 }
 
+async function markerDirectory(name: string, path: string) {
+  try {
+    return await stat(dirname(path), { bigint: true });
+  } catch (cause) {
+    throw markerRefusal(name, cause);
+  }
+}
+
 function missingFile(error: unknown): boolean {
   return error instanceof Error && "code" in error && error.code === "ENOENT";
 }
@@ -155,17 +164,33 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
       return undefined;
     });
     const readinessPath = environment.OCC_WORKER_READINESS_PATH;
-    cleanupReadinessPath = readinessPath;
     const livenessPath = environment.OCC_WORKER_LIVENESS_PATH;
-    for (const [name, marker] of [
+    const markers = [
       ["OCC_WORKER_READINESS_PATH", readinessPath],
       ["OCC_WORKER_LIVENESS_PATH", livenessPath],
-    ] as const) {
+    ] as const;
+    for (const [name, marker] of markers) {
+      if (marker !== undefined && !marker.startsWith("/")) {
+        throw markerRefusal(name);
+      }
+    }
+    // The files may not exist yet. Compare their parent directories through aliases before
+    // clearing either marker, so a progress write cannot signal queue health.
+    if (
+      readinessPath !== undefined &&
+      livenessPath !== undefined &&
+      basename(readinessPath) === basename(livenessPath)
+    ) {
+      const ready = await markerDirectory("OCC_WORKER_READINESS_PATH", readinessPath);
+      const live = await markerDirectory("OCC_WORKER_LIVENESS_PATH", livenessPath);
+      if (ready.dev === live.dev && ready.ino === live.ino) {
+        throw new Error("OCC_WORKER_LIVENESS_PATH must differ from OCC_WORKER_READINESS_PATH.");
+      }
+    }
+    cleanupReadinessPath = readinessPath;
+    for (const [name, marker] of markers) {
       if (marker === undefined) {
         continue;
-      }
-      if (!marker.startsWith("/")) {
-        throw markerRefusal(name);
       }
       try {
         await unlink(marker);

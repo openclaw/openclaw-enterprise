@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import type { SpawnOptions } from "node:child_process";
-import { chmod, cp, mkdir, readdir, rename, symlink, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, readdir, readFile, rename, symlink, writeFile } from "node:fs/promises";
 import { constants } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, sep, toNamespacedPath } from "node:path";
 import test, { type TestContext } from "node:test";
 
 import {
@@ -565,6 +565,45 @@ export function registerStartupProcessResolutionCases(
     );
     assert.deepEqual((await readdir(directory)).sort(), ["occupied"]);
     assert.deepEqual(await readdir(occupied), ["entry"]);
+  });
+
+  test("worker refuses shared readiness and liveness markers before clearing files", async (t) => {
+    const shared = productionEnvironment(await fixture(t));
+    // The worker requires slash-rooted paths, including when this test runs on Windows.
+    const root = await temporaryDirectory(t, "occ-worker-health-");
+    const directory = toNamespacedPath(root).replaceAll(sep, "/");
+    await mkdir(join(root, "ready"));
+    await mkdir(join(root, "live"));
+    await symlink(join(root, "ready"), join(root, "alias"), "junction");
+    const start = (ready: string, live: string) =>
+      boot("apps/controller/src/worker.mjs", {
+        ...shared,
+        OCC_WORKER_READINESS_PATH: `${directory}/${ready}`,
+        OCC_WORKER_LIVENESS_PATH: `${directory}/${live}`,
+      });
+
+    // The liveness write at startup would signal readiness before a healthy queue observation.
+    const marker = join(root, "ready", "marker");
+    await writeFile(marker, "previous observation");
+    for (const live of ["ready/marker", "ready/./marker", "alias/marker"]) {
+      const refused = await start("ready/marker", live);
+      assert.equal(refused.status, 1);
+      assert.equal(
+        startupDiagnostic(refused.stderr, "worker.startup-error").code,
+        "WORKER_LIVENESS_PATH_INVALID",
+        live,
+      );
+      assert.ok(!refused.stderr.includes(directory));
+      assert.equal(await readFile(marker, "utf8"), "previous observation");
+    }
+
+    // The same filename in two different directories still reaches PostgreSQL.
+    const distinct = await start("ready/marker", "live/marker");
+    assert.equal(distinct.status, 1);
+    assert.equal(
+      startupDiagnostic(distinct.stderr, "worker.startup-error").code,
+      "PERSISTENCE_UNAVAILABLE",
+    );
   });
 
   test("only the actual API process reads ChatGPT admin credentials and backend accounts require PostgreSQL", async (t) => {

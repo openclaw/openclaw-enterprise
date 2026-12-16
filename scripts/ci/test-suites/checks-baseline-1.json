@@ -1966,6 +1966,7 @@
           "development OCC_AUTH_BASE_URL must be a loopback origin or an HTTPS localhost subdomain": "identity/sign-in",
           "production server and worker resolve singleton startup without an Installation ID": "installation/initialize",
           "worker refuses an unwritable readiness or liveness path before opening PostgreSQL": "installation/initialize",
+          "worker refuses shared readiness and liveness markers before clearing files": "installation/initialize",
           "only the actual API process reads ChatGPT admin credentials and backend accounts require PostgreSQL": "drivers/service-account/connect",
           "API startup closes its installed registration when composition cannot start": "installation/initialize",
           "OpenShell custody only enables native delivery with an explicit Sandbox and Proxy": "drivers/sandbox/openshell/rotate-credential",
