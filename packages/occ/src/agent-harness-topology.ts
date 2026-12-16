@@ -475,7 +475,11 @@ export function createSavedAgentTopologyValidator(dependencies: AgentHarnessTopo
     if (approved?.id !== configured.harnessId) {
       return;
     }
-    const harness = Object.freeze({ ...approved, mode: agent.executionMode });
+    const harness = Object.freeze({
+      ...approved,
+      mode: agent.executionMode,
+      ...(agent.modelProvider && { modelProviderId: agent.modelProvider.id }),
+    });
     if (agent.pluginDriver) {
       dependencies.validatePluginPlacement(
         agent.pluginDriver,

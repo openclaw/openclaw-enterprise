@@ -1,3 +1,4 @@
+import type { ComputeDriver } from "@openclaw-enterprise/contracts";
 import { ModelDiscoveryError } from "@openclaw-enterprise/occ";
 import { asRecord, isNonEmptyString, readCappedBody } from "@openclaw-enterprise/utils";
 
@@ -34,29 +35,23 @@ async function readDiscoveryResponse(response: Response): Promise<Record<string,
   return page;
 }
 
-/** Native credential discovery; caller credentials never become stored platform state. */
-export async function discoverHarnessModels(input: {
-  readonly provider: string;
-  readonly authMethod: "api_key" | "codex_pat";
-  readonly apiKey: string;
-}): Promise<readonly { readonly id: string; readonly name: string }[]> {
-  if (input.provider !== "openai" && input.provider !== "anthropic") {
+/** Only OCC can supply a saved provider URL. Both API formats list models at the same path. */
+export const discoverHarnessModels: NonNullable<ComputeDriver["discoverHarnessModels"]> = async (
+  input,
+) => {
+  if ("provider" in input && input.provider !== "openai" && input.provider !== "anthropic") {
     throw new ModelDiscoveryError("unavailable");
   }
-  if (
-    input.authMethod === "codex_pat" &&
-    (input.provider !== "openai" || !input.apiKey.startsWith("at-"))
-  ) {
+  const pat = "authMethod" in input && input.authMethod === "codex_pat";
+  if (pat && (input.provider !== "openai" || !input.apiKey.startsWith("at-"))) {
     // Native --with-access-token treats tokens without the at- prefix as identity JWTs.
     throw new ModelDiscoveryError("credentials_rejected");
   }
   try {
     const signal = AbortSignal.timeout(10_000);
-    const pat = input.authMethod === "codex_pat";
-    const anthropic = input.provider === "anthropic";
-    const url = new URL(
-      anthropic ? "https://api.anthropic.com/v1/models" : "https://api.openai.com/v1/models",
-    );
+    const anthropic = "provider" in input && input.provider === "anthropic";
+    const nativeBase = anthropic ? "https://api.anthropic.com/v1" : "https://api.openai.com/v1";
+    const url = new URL(("baseUrl" in input ? input.baseUrl : nativeBase) + "/models");
     const headers: Record<string, string> = anthropic
       ? { "x-api-key": input.apiKey, "anthropic-version": "2023-06-01" }
       : { Authorization: `Bearer ${input.apiKey}` };
@@ -167,4 +162,4 @@ export async function discoverHarnessModels(input: {
       error instanceof ModelDiscoveryError ? error.reason : "unavailable",
     );
   }
-}
+};

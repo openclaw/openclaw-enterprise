@@ -1,4 +1,5 @@
 import type {
+  DiscoverAgentModelsBody,
   DiscoverAgentPluginDetailsBody,
   DiscoverAgentPluginsBody,
   DiscoverSavedAgentPluginDetailsBody,
@@ -255,11 +256,11 @@ export function createDiscoveryHandlers(deps: DiscoveryHandlersDeps) {
     namespaceId,
   }: DiscoveryHandlerInput): Promise<boolean> {
     if (operation.operationId === "discoverAgentModels") {
-      const models = await controller.discoverAgentModels(context.actorId, namespaceId, {
-        provider: body?.provider as string,
-        authMethod: body?.authMethod as "api_key" | "codex_pat",
-        apiKey: body?.apiKey as string,
-      });
+      const models = await controller.discoverAgentModels(
+        context.actorId,
+        namespaceId,
+        request.body as DiscoverAgentModelsBody,
+      );
       reply.header("cache-control", "no-store");
       reply.send({ data: models, meta: { requestId: request.id } });
       return true;

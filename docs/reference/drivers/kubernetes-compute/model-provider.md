@@ -24,18 +24,27 @@ Use a DNS name or a [private IPv4 address](../../credential-sources/managed-stat
 OCC retains the HTTPS port and base path. Check the request
 preview and select or create an Installation-wide Static Template that approves it.
 
-Enter each offered model ID and optionally select a default for new Agents.
-For Dedicated OpenClaw, enter the context window, maximum output tokens and
-all four cost values for each model you want to offer on that Harness. Enter
-zero for costs that do not apply. Choose **Save provider**. Each team
-[selects its own Namespace key](../../console/create-and-deploy.md#create-an-agent).
+Under **Models offered by this provider**, choose how to build the checklist:
+
+- **All discovered models** (`discovery: "all"`, the Console default) shows
+  every model the selected key lists. Leave `models` empty or add overrides.
+- **Specific models** (`discovery: "specific"`) shows only IDs in both the
+  saved list and the key's results. To use the saved list without discovery,
+  clear **Show only models listed for the selected credential**. The API omits
+  `discovery` for that setting. Existing providers keep it off until you enable it.
+
+Review the separate `GET <baseUrl>/models` request before saving. OCC sends it
+when an Agent creator [selects a Namespace key](../../console/create-and-deploy.md#create-an-agent),
+not when you publish the provider. The provider stores neither the key nor its results.
+An optional default applies only if the model is available. You can set names,
+token limits and prices. Dedicated OpenClaw uses its defaults for omitted metadata.
 
 Agent create and provisioning accept `modelProviderId`. On update, omit it to
 keep the selection or send `null` to clear it. The Source must use the selected
 Template even if another Template approves the same request. On each deployment,
-OCC loads the current provider and Template, validates the selected models and
-records the resolved settings on the revision. A removed model or withdrawn
-approval can block the next deployment. Running revisions keep their saved route.
+OCC resolves the selected IDs and current settings without listing models again.
+Removing a specific model or withdrawing Template approval can block the next
+deployment. Running revisions keep their saved route and models.
 A named provider rejects inline Harness overrides.
 
 ## Defaults without a saved provider
@@ -85,8 +94,9 @@ transport. Source authorization never overrides the inference endpoint.
 For OpenClaw, Compute replaces the default OpenAI URL in model metadata with
 the selected endpoint. Custom URLs and API adapters must match the selected
 provider, even with an override. Compute checks every Embedded model row and
-every row it renders for Dedicated OpenClaw. Dedicated OpenClaw requires
-complete model metadata and a Credential Source for custom endpoints.
+every row it renders for Dedicated OpenClaw. For a custom endpoint, Dedicated
+OpenClaw needs a Credential Source. Without a saved provider, also supply
+the context window, maximum output tokens and all four cost values.
 
 New deployments save requested overrides in `harness.overrides` and resolved
 settings in `harness.configuration`. Compute fingerprints the saved provider.

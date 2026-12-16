@@ -1968,6 +1968,7 @@ test(
       [147, "preOidcGroupMappingIat"],
       [148, "preModelProviders"],
       [149, "preModelProviderBasePaths"],
+      [150, "preModelProviderDiscovery"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3949,6 +3950,7 @@ test(
       [147, "preOidcGroupMappingIat"],
       [148, "preModelProviders"],
       [149, "preModelProviderBasePaths"],
+      [150, "preModelProviderDiscovery"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6930,6 +6932,7 @@ test(
       [147, "preOidcGroupMappingIat"],
       [148, "preModelProviders"],
       [149, "preModelProviderBasePaths"],
+      [150, "preModelProviderDiscovery"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7125,6 +7128,7 @@ test(
       [147, "preOidcGroupMappingIat"],
       [148, "preModelProviders"],
       [149, "preModelProviderBasePaths"],
+      [150, "preModelProviderDiscovery"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -8004,6 +8008,7 @@ test(
       [147, "preOidcGroupMappingIat"],
       [148, "preModelProviders"],
       [149, "preModelProviderBasePaths"],
+      [150, "preModelProviderDiscovery"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -8199,7 +8204,8 @@ test(
         } else if (
           history === "preAgentRevisionDevelopment" ||
           history === "preAdminSelectedMcpRecipients" ||
-          history === "preModelProviderBasePaths"
+          history === "preModelProviderBasePaths" ||
+          history === "preModelProviderDiscovery"
         ) {
           // Fail after the only ALTER to verify rollback of the new column or replaced constraint.
           rollbackEvent = "ddl_command_end";

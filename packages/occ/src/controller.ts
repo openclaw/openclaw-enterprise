@@ -5,6 +5,7 @@ import type { CredentialSourceManagementMetadata } from "./credential-source-met
 import { ScopeViolationError } from "./errors.ts";
 import type { GitHubAppIntegration } from "./ports/github-app.ts";
 import type {
+  DiscoverAgentModelsBody,
   GitHubAppInstallation,
   TokenServiceDriver,
   PluginReleaseDetailsQuery,
@@ -1678,11 +1679,7 @@ export class OpenClawController {
   async discoverAgentModels(
     principalId: string,
     namespaceId: string,
-    input: {
-      readonly provider: string;
-      readonly authMethod: "api_key" | "codex_pat";
-      readonly apiKey: string;
-    },
+    input: DiscoverAgentModelsBody,
   ) {
     return this.composition.setupDiscovery.discoverAgentModels(principalId, namespaceId, input);
   }

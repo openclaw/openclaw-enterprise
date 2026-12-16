@@ -884,6 +884,7 @@ export function createControllerComposition(
     selectCompute: selectedCompute,
     channelDriver: (provider) => drivers.channelDriver(provider),
     requireGatewaySourceDelivery,
+    ownedTokenServiceDriver: managedCredentialSources.ownedTokenServiceDriver,
   });
   const runtimeCredentials: AgentRuntimeCredentials = new AgentRuntimeCredentials({
     transactions,

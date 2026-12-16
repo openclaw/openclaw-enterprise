@@ -7855,6 +7855,22 @@ function assertDedicatedOpenClawCatalog() {
     "OpenAI model baseUrl must match the resolved Harness modelProvider.baseUrl.";
 
   assert.doesNotThrow(() => validate(nativeConfiguration));
+  // A saved provider may know only a model's ID and a single metadata override.
+  const { settings, values } = production.renderModelProvider(
+    {
+      protocol: "openai-responses",
+      baseUrl: "https://api.openai.com/v1",
+      models: [{ id: "gpt-5", contextWindow: 32768 }],
+    },
+    harness,
+    nativeConfiguration,
+  );
+  const saved = {
+    ...harness,
+    configuration: settings,
+    modelProviderId: "mpr_00000000-0000-4000-8000-000000000001",
+  };
+  production.validateHarnessAuth(saved, native.revision.harnessAuth, values);
   // The same destination check applies to a model selected only for session switching.
   const switching = structuredClone(nativeConfiguration);
   switching.agents.defaults.models["openai/team/other"] = { agentRuntime: { id: "openclaw" } };
