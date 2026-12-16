@@ -291,28 +291,28 @@ function destinationKeys(rows: readonly StaticKeyDestination[]) {
   );
 }
 
-const installationWide = "installation-wide";
-function availabilitySelect(
+export const installationWide = "installation-wide";
+export function availabilitySelect(
   namespaces: readonly TemplateNamespace[],
   currentNamespace: string | null,
-  template?: { namespaceId?: string },
+  saved?: { namespaceId?: string },
 ) {
   const scope = element(
     "select",
-    { disabled: !!template, required: true },
+    { disabled: !!saved, required: true },
     element("option", { value: "", disabled: true }, "Choose availability"),
     option(installationWide, "Installation-wide"),
     ...namespaces.map((item) => option(item.id, `Namespace · ${item.name}`)),
   );
-  if (template?.namespaceId && !namespaces.some((item) => item.id === template.namespaceId)) {
-    scope.append(option(template.namespaceId, template.namespaceId));
+  if (saved?.namespaceId && !namespaces.some((item) => item.id === saved.namespaceId)) {
+    scope.append(option(saved.namespaceId, saved.namespaceId));
   }
-  scope.value = template
-    ? (template.namespaceId ?? installationWide)
+  scope.value = saved
+    ? (saved.namespaceId ?? installationWide)
     : (namespaces.find((item) => item.id === currentNamespace)?.id ?? "");
   return scope;
 }
-function availabilityNamespace(scope: HTMLSelectElement) {
+export function availabilityNamespace(scope: HTMLSelectElement) {
   return scope.value === installationWide ? undefined : scope.value;
 }
 

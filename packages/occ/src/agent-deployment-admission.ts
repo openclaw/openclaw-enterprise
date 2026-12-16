@@ -525,7 +525,12 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     authority: ModelCredentialAuthority | undefined,
     agent: ModelGrantSubject,
   ) {
-    const provider = await selectedModelProvider(state, agent.modelProviderId, modelSource);
+    const provider = await selectedModelProvider(
+      state,
+      agent.namespaceId,
+      agent.modelProviderId,
+      modelSource,
+    );
     const resolved = renderNamedModelProvider(compute, provider, harness, configured);
     const values = resolved?.values ?? configured.values;
     const presetId = authority?.kind === "preset" ? authority.presetId : undefined;

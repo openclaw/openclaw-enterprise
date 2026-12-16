@@ -1,7 +1,7 @@
 ---
 created: 2026-08-21
-updated: 2026-12-15
-last_updated_session: authoring-run/789ff2da-0e6f-4f32-921c-f943f83bf9fd
+updated: 2026-12-16
+last_updated_session: authoring-run/caed05da-f1af-4249-9b88-5d52f31b3d9c
 ---
 
 # Harness Execution Topology Flow
@@ -67,8 +67,9 @@ their TokenService instance. In [Embedded testing](../reference/drivers/kubernet
 Gateway tools can read the key. Custom images declare native-worker support.
 
 For [saved providers](../reference/drivers/kubernetes-compute/model-provider.md),
-OCC checks the Source’s Template ID.
-`packages/occ/src/configured-harness.ts:resolveModelProvider` selects the primary, fallbacks and alternatives from the catalog.
+`packages/occ/src/agent-harness-topology.ts:selectedModelProvider` checks
+Namespace availability and Source Template identity.
+`packages/occ/src/configured-harness.ts:resolveModelProvider` selects catalog models (primary, fallbacks, alternatives).
 `apps/controller/src/drivers/compute/model-provider.ts:renderKubernetesModelProvider`
 renders those models, URL and protocol.
 `packages/contracts/src/model-providers.ts:inferenceKeyDestination` appends
@@ -351,6 +352,8 @@ removal.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-16 00:47: Trace provider scope. (authoring-run/caed05da-f1af-4249-9b88-5d52f31b3d9c - 9e2bf9c7e1e160a033d976bd96873933ac678019)
 
 - 2026-12-15 21:22: Trace custom inference paths. (authoring-run/789ff2da-0e6f-4f32-921c-f943f83bf9fd - 7e2efa3d957a8a0bbf05650737d4bb93599eb1f9)
 - 2026-12-14 21:39: Trace provider resolution in OCC. (authoring-run/42410a52-1f67-4770-a50c-a8c4bb7b878c - b0e5fc427e2161661f17d79571eb6b5c3c1c70bb)

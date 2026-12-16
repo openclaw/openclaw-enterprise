@@ -479,6 +479,7 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
           );
     const provider = await selectedModelProvider(
       state,
+      namespaceId,
       providerId,
       source,
       auth?.method === "planned" && auth.loginMode === "api_key",

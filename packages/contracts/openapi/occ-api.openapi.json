@@ -1899,7 +1899,7 @@
             "type": "string"
           },
           "connectionTemplateId": {
-            "description": "Installation-wide static-key Connection Template that approves the inference request.",
+            "description": "Static Template that approves this request and is available throughout the provider’s scope.",
             "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
             "type": "string"
           },
@@ -1921,6 +1921,11 @@
             "maxItems": 256,
             "minItems": 1,
             "type": "array"
+          },
+          "namespaceId": {
+            "description": "Offer this provider only in this Namespace. Omit for Installation-wide availability. Fixed at creation.",
+            "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "type": "string"
           },
           "protocol": {
             "anyOf": [
@@ -22792,7 +22797,7 @@
             "description": "A required dependency is unavailable."
           }
         },
-        "summary": "List Installation model providers",
+        "summary": "List all model providers across the Installation",
         "tags": ["Installation"],
         "x-openclaw-permissions": [
           { "action": "administer", "resourceKind": "installation", "scope": "requested" }
@@ -22827,7 +22832,7 @@
                     "type": "string"
                   },
                   "connectionTemplateId": {
-                    "description": "Installation-wide static-key Connection Template that approves the inference request.",
+                    "description": "Static Template that approves this request and is available throughout the provider’s scope.",
                     "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                     "type": "string"
                   },
@@ -22845,6 +22850,11 @@
                     "maxItems": 256,
                     "minItems": 1,
                     "type": "array"
+                  },
+                  "namespaceId": {
+                    "description": "Offer this provider only in this Namespace. Omit for Installation-wide availability. Fixed at creation.",
+                    "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                    "type": "string"
                   },
                   "protocol": {
                     "anyOf": [
@@ -22997,7 +23007,7 @@
             "description": "A required dependency is unavailable."
           }
         },
-        "summary": "Create an Installation model provider",
+        "summary": "Create a model provider for one Namespace or the whole Installation",
         "tags": ["Installation"],
         "x-openclaw-permissions": [
           { "action": "administer", "resourceKind": "installation", "scope": "requested" }
@@ -23180,7 +23190,7 @@
                     "type": "string"
                   },
                   "connectionTemplateId": {
-                    "description": "Installation-wide static-key Connection Template that approves the inference request.",
+                    "description": "Static Template that approves this request and is available throughout the provider’s scope.",
                     "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                     "type": "string"
                   },

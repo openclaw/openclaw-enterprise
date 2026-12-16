@@ -16,6 +16,7 @@ import {
   type RevisionHarnessDescriptor,
   type SandboxDriver,
 } from "@openclaw-enterprise/contracts";
+import { availableInNamespace } from "./resource-scope.ts";
 import type { PlatformReadView } from "./ports/platform-read-view.ts";
 import { asRecord } from "@openclaw-enterprise/utils";
 import {
@@ -362,6 +363,7 @@ export function agentRuntimeConfiguration(
 /** Match the approved credential by template identity, even when two templates allow the same host. */
 export async function selectedModelProvider(
   state: Pick<PlatformReadView, "modelProviders">,
+  namespaceId: string,
   id: string | undefined,
   source: Readonly<CredentialSource> | undefined,
   plannedApiKey = false,
@@ -370,7 +372,7 @@ export async function selectedModelProvider(
     return undefined;
   }
   const provider = await state.modelProviders.findModelProvider(id);
-  if (!provider) {
+  if (!provider || !availableInNamespace(provider, namespaceId)) {
     throw new ResourceStateConflictError("The selected Model Provider is unavailable.");
   }
   if (

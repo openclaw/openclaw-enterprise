@@ -1,7 +1,7 @@
 ---
 created: 2026-10-20
-updated: 2026-12-15
-last_updated_session: authoring-run/f1c0b9e3-4b04-4f71-8a2e-4640aa8f010f
+updated: 2026-12-16
+last_updated_session: authoring-run/caed05da-f1af-4249-9b88-5d52f31b3d9c
 ---
 
 # Console Agent creation
@@ -150,9 +150,10 @@ Guided creation sends the unchecked-by-default **Development mode** choice to
 `/agents/provision`.
 Saving a stopped draft omits the choice. A Preset cannot set it.
 **Retry provisioning request** calls `/retry` for a known job or resends the request.
-Recovery reuses the request ID and the original development choice. Retrying a failed job after `409` uses a new ID.
+Recovery reuses the request ID and development choice. Retrying after `409` requires a new ID.
 
-`agents/named-provider-choices.mts:namedProviderChoices` loads usable providers.
+`agents/named-provider-choices.mts:namedProviderChoices` loads shared and same-Namespace providers with current Template approval
+from `packages/occ/src/model-provider-operations.ts:listModelProviders`.
 Preflight and save send `modelProviderId`. [OCC](../harness-execution-topology.md#1-freeze-gateway-and-harness-settings)
 resolves models and endpoint at admission.
 
@@ -257,6 +258,8 @@ Switching methods hides that feedback without changing the lookup or saved choic
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-16 00:47: Trace Namespace provider discovery. (authoring-run/caed05da-f1af-4249-9b88-5d52f31b3d9c - 9e2bf9c7e1e160a033d976bd96873933ac678019)
 
 - 2026-12-15 21:12: Trace the model checklist and the default for new sessions. (authoring-run/f1c0b9e3-4b04-4f71-8a2e-4640aa8f010f - 45711434f13cbd676c99b4026f9410bd8fc03915)
 - 2026-12-15 03:39: Preserve shared Git access on refresh. (authoring-run/b7028b67-e384-43d0-adc7-a716ecfe3588 - 340b293db24f370cce5732247fb51db954f1971c)

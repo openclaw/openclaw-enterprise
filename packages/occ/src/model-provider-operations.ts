@@ -17,7 +17,7 @@ import {
   ScopeViolationError,
 } from "./errors.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
-import { exactNamespace } from "./resource-scope.ts";
+import { availableInNamespace, exactNamespace, lockNamespace } from "./resource-scope.ts";
 
 function providerView(provider: Readonly<ModelProvider>): ModelProviderView {
   // JSONB can reorder object keys between a write and the next read.
@@ -33,7 +33,7 @@ export function providerTemplateApproved(
 ): boolean {
   return (
     template?.id === provider.connectionTemplateId &&
-    template.namespaceId === undefined &&
+    availableInNamespace(template, provider.namespaceId) &&
     modelProviderRequestApproved(provider, template.current)
   );
 }
@@ -69,7 +69,9 @@ export function createModelProviderOperations({
         return (await state.modelProviders.listModelProviders()).map(providerView);
       }
       await exactNamespace(state, namespaceId);
-      const providers = await state.modelProviders.listModelProviders();
+      const providers = (await state.modelProviders.listModelProviders()).filter((provider) =>
+        availableInNamespace(provider, namespaceId),
+      );
       if (!providers.length) {
         return [];
       }
@@ -104,17 +106,26 @@ export function createModelProviderOperations({
   ): Promise<ModelProviderView> {
     return transactions.transact(async (state) => {
       await authorizeAdministration(principalId);
+      const { namespaceId: requestedNamespace, ...settings } = input;
+      let namespaceId = requestedNamespace;
       if (previous) {
         const current = await state.modelProviders.lockModelProvider(previous.id);
         if (!current) {
           throw new ScopeViolationError("The model provider does not exist.");
         }
+        namespaceId = current.namespaceId;
         if (providerView(current).settingsFingerprint !== previous.expectedSettingsFingerprint) {
           throw new ResourceStateConflictError(
             "Another administrator changed this model provider. Reload the settings before saving.",
             [{ path: "/expectedSettingsFingerprint", code: "INVALID_VALUE" }],
           );
         }
+      }
+      if (
+        namespaceId !== undefined &&
+        (await lockNamespace(state, namespaceId)).status === "deleting"
+      ) {
+        throw new ResourceStateConflictError("The Namespace is being deleted.");
       }
       const displayName = input.displayName.trim();
       if (!displayName) {
@@ -131,7 +142,8 @@ export function createModelProviderOperations({
         );
       }
       const provider = {
-        ...input,
+        ...settings,
+        ...(namespaceId !== undefined && { namespaceId }),
         displayName,
         baseUrl: normalizeInferenceBaseUrl(input.baseUrl),
         id: previous?.id ?? `mpr_${randomUUID()}`,
@@ -141,7 +153,7 @@ export function createModelProviderOperations({
       );
       if (!providerTemplateApproved(provider, template)) {
         throw new ResourceStateConflictError(
-          "Choose an Installation static Connection Template that approves this inference request.",
+          "Choose a Static Template that approves the request and is available throughout the provider’s scope.",
           [{ path: "/connectionTemplateId", code: "INVALID_VALUE" }],
         );
       }

@@ -1,5 +1,5 @@
 import { Type } from "typebox";
-import { ConnectionTemplateId, ModelProviderId, RequestId } from "./common.ts";
+import { ConnectionTemplateId, ModelProviderId, NamespaceId, RequestId } from "./common.ts";
 
 export const InferenceBaseUrlSchema = Type.String({
   maxLength: 2048,
@@ -52,21 +52,30 @@ const fields = {
   connectionTemplateId: Type.String({
     ...ConnectionTemplateId,
     description:
-      "Installation-wide static-key Connection Template that approves the inference request.",
+      "Static Template that approves this request and is available throughout the provider’s scope.",
   }),
 };
 const settingsFingerprint = Type.String({
   pattern: "^[a-f0-9]{64}$",
   description: "Fingerprint of the saved settings, used for conditional updates.",
 });
-export const ModelProviderBody = Type.Object(fields, strict);
+const availability = {
+  namespaceId: Type.Optional(
+    Type.String({
+      ...NamespaceId,
+      description:
+        "Offer this provider only in this Namespace. Omit for Installation-wide availability. Fixed at creation.",
+    }),
+  ),
+};
+export const ModelProviderBody = Type.Object({ ...fields, ...availability }, strict);
 export const UpdateModelProviderBody = Type.Object(
   { ...fields, expectedSettingsFingerprint: settingsFingerprint },
   strict,
 );
 export const ModelProviderParams = Type.Object({ modelProviderId: ModelProviderId }, strict);
 export const ModelProviderSchema = Type.Object(
-  { id: ModelProviderId, ...fields, settingsFingerprint },
+  { id: ModelProviderId, ...fields, ...availability, settingsFingerprint },
   { ...strict, $id: "ModelProvider", title: "Model Provider" },
 );
 const provider = Type.Ref("ModelProvider");

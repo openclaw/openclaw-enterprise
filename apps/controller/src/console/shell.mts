@@ -771,11 +771,13 @@ export function createShell({
         ? `Namespace · ${selected?.name ?? (session && !namespaceAdmissionPending ? "No available selection" : "Checking access")}`
         : feature === "plugins" && selected
           ? "Installation and selected Namespace"
-          : feature === "settings"
-            ? "Your account"
-            : feature === "backends"
-              ? "Installation-wide · Experimental"
-              : "Installation-wide";
+          : providerAdmin
+            ? "All Namespaces"
+            : feature === "settings"
+              ? "Your account"
+              : feature === "backends"
+                ? "Installation-wide · Experimental"
+                : "Installation-wide";
 
     const scopeSelector =
       feature === "namespaces" || feature === "settings" || providerAdmin

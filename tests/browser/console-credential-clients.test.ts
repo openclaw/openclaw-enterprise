@@ -646,11 +646,16 @@ test("editing a manual OAuth template in Console preserves saved destination HTT
 test("an administrator publishes a model provider with a matching static template for Agent creators to browse", async (t) => {
   const fixture = await createConsoleAppFixture(t);
   await fixture.bootstrap();
+  const team = await fixture.createNamespace("Research", { ready: true });
+  const other = await fixture.createNamespace("Operations", { ready: true });
   const { page } = await newPage(t, fixture, { browser });
   await login(page, fixture, "/console/model-providers");
   await page.getByRole("button", { name: "Add model provider" }).click();
   assert.equal(await page.locator("#namespace-selector").count(), 0);
   const editor = dialog(page, "Add model provider");
+  const scope = editor.getByLabel("Provider availability");
+  assert.equal(await scope.inputValue(), "installation-wide");
+  await scope.selectOption(team.id);
   await editor.getByLabel("Provider name").fill("Team gateway");
   await editor.getByLabel("Inference base URL").fill("https://10.42.0.12:8443/team/ai/");
   await editor
@@ -666,7 +671,7 @@ test("an administrator publishes a model provider with a matching static templat
   const created = await creatingTemplate;
   assert.equal(created.status(), 201, await created.text());
   const approved = (await created.json()).data;
-  assert.equal(approved.namespaceId, undefined);
+  assert.equal(approved.namespaceId, team.id);
   assert.deepEqual(approved.current.destinations, [
     { method: "POST", host: "10.42.0.12", port: 8443, path: "/team/ai/responses" },
   ]);
@@ -675,6 +680,10 @@ test("an administrator publishes a model provider with a matching static templat
   // Chat Completions on the same host needs a different request authorization.
   const format = editor.getByLabel("API format", { exact: true });
   const selected = editor.getByRole("combobox", { name: "Connection template", exact: true });
+  await scope.selectOption(other.id);
+  assert.equal(await selected.inputValue(), "");
+  await scope.selectOption(team.id);
+  assert.equal(await selected.inputValue(), approved.id);
   await format.selectOption("openai-completions");
   assert.equal(await selected.inputValue(), "");
   await editor.getByText("POST https://10.42.0.12:8443/team/ai/chat/completions").waitFor();
@@ -690,6 +699,8 @@ test("an administrator publishes a model provider with a matching static templat
   assert.equal(provider.status(), 201, await provider.text());
   await page.getByRole("button", { name: "Edit Team gateway" }).click();
   const edit = dialog(page, "Edit model provider");
+  assert.equal(await edit.getByLabel("Provider availability").inputValue(), team.id);
+  assert.equal(await edit.getByLabel("Provider availability").isDisabled(), true);
   assert.equal(await edit.getByLabel("Default model").inputValue(), "qwen3-32b");
   assert.equal(
     await edit.getByLabel("Connection template", { exact: true }).inputValue(),
@@ -697,8 +708,6 @@ test("an administrator publishes a model provider with a matching static templat
   );
 
   // The same member can create Agents in only one of two readable Namespaces.
-  const team = await fixture.createNamespace("Research", { ready: true });
-  const other = await fixture.createNamespace("Operations", { ready: true });
   const member = await fixture.createNamespaceMember("provider-reader", team.id, MEMBER_WRITE);
   grantRole(fixture.policy, member.principal.id, {
     id: "operations-reader",
@@ -725,7 +734,7 @@ test("an administrator publishes a model provider with a matching static templat
   assert.equal(pathRequests(requests, "GET", "/model-providers").length, 0);
   assert.equal(pathRequests(requests, "GET", "/connection-templates").length, 0);
 
-  // A denied switch must clear the previous Namespace's rows, even though providers are shared.
+  // A denied switch must clear the previous Namespace's rows, including scoped providers.
   await reader.locator("#namespace-selector").selectOption(other.id);
   await reader
     .getByText(

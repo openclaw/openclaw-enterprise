@@ -6790,7 +6790,19 @@ test(
             })),
           };
           const selectedModels = settings.models.slice(0, 2);
-          const provider = await request("POST", "/model-providers", settings, 201);
+          // Both providers share a Template. Its approval alone cannot grant access to a peer's catalog.
+          const provider = await request(
+            "POST",
+            "/model-providers",
+            { ...settings, namespaceId },
+            201,
+          );
+          const peer = await request(
+            "POST",
+            "/model-providers",
+            { ...settings, namespaceId: otherNamespaceId },
+            201,
+          );
           const selection = {
             modelProviderId: provider.id,
             executionMode: "dedicated",
@@ -6885,8 +6897,10 @@ test(
             configurationId: codex.id,
             credentialSources: [{ sourceId: source.id }],
           };
+          await request("POST", `${base}/agents`, { ...input, modelProviderId: peer.id }, 409);
           const first = await request("POST", `${base}/agents`, input, 201);
           assert.equal(first.modelProviderId, provider.id);
+          await request("PATCH", `${base}/agents/${first.id}`, { modelProviderId: peer.id }, 409);
           const path = `${base}/agents/${first.id}`;
           // The same URL on another template cannot authorize this provider.
           const other = await createTemplate("Different authority", undefined, destinations);

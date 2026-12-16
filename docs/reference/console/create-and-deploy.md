@@ -36,7 +36,7 @@ as the reason Dedicated OpenClaw is disabled.
 
    Other managed Credential Proxies accept matching model presets or supported Codex sign-in. The older interceptor accepts a plain API key Source. Direct Codex supports static API keys and imported `codex-pat` Sources. Where direct delivery is enabled, Embedded accepts only static Sources, including static Template Sources.
 
-   For a [saved provider](../drivers/kubernetes-compute/model-provider.md#saved-model-providers) on OpenShell, choose a compatible Dedicated Harness. Choose or create a Namespace key from the provider’s Connection Template. Under **Models offered by this provider**, check the models to offer and select one **Default** for new sessions. Choose another default before removing it. The endpoint controls model access.
+   For a shared or Namespace [saved provider](../drivers/kubernetes-compute/model-provider.md#saved-model-providers) on OpenShell, choose a compatible Dedicated Harness. Choose or create a Namespace key from the provider’s Connection Template. Under **Models offered by this provider**, check models and select one **Default** for new sessions. Choose another default before removing it. The endpoint controls model access.
 
    Built-in providers have no default. Choose a starter model, **Enter model ID manually** or **Choose multiple models**. Returning to the starter list clears unlisted IDs.
 

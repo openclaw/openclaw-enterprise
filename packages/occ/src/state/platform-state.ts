@@ -1,5 +1,6 @@
 import type { InstallationSandboxNetworkPolicyCeiling } from "@openclaw-enterprise/contracts";
 import { BackgroundAuditDelivery } from "@openclaw-enterprise/audit";
+import { availableInNamespace } from "../resource-scope.ts";
 import { GIT_SOURCE_GRACE_MS } from "../ports/credential-sources.ts";
 import { connectionCallbackPath, matchesOAuthTemplate } from "../oauth-template.ts";
 import type { SelectedPluginBinding } from "../plugin-credential-bindings.ts";
@@ -2157,8 +2158,13 @@ function repositories(
   };
   const storeProvider = (provider: ModelProvider) => {
     const template = snapshot.connectionTemplates.get(provider.connectionTemplateId);
-    if (template?.current.mode !== "static" || template.namespaceId !== undefined) {
-      throw new ScopeViolationError("The model provider needs an Installation static template.");
+    if (
+      template?.current.mode !== "static" ||
+      !availableInNamespace(template, provider.namespaceId)
+    ) {
+      throw new ScopeViolationError(
+        "The model provider needs a Static Template available in its scope.",
+      );
     }
     snapshot.modelProviders.set(provider.id, immutableCopy(provider));
   };

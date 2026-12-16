@@ -489,6 +489,7 @@ export function createConnectionTemplateFixture(
       });
       providers.set(id, {
         id,
+        ...(displayName === "Team gateway" && { namespaceId }),
         displayName,
         connectionTemplateId,
         baseUrl: `https://${host}:${port}/v1`,
@@ -514,7 +515,11 @@ export function createConnectionTemplateFixture(
       method === "GET" &&
       (path === "/model-providers" || path === `/namespaces/${namespaceId}/model-providers`)
     ) {
-      return response([...providers.values()]);
+      return response(
+        [...providers.values()].filter(
+          (p) => path === "/model-providers" || !p.namespaceId || p.namespaceId === namespaceId,
+        ),
+      );
     }
     if (
       isRecord(body) &&
@@ -531,6 +536,7 @@ export function createConnectionTemplateFixture(
       }
       const saved = {
         id,
+        ...(method === "PUT" && { namespaceId: providers.get(id)?.namespaceId }),
         ...settings,
         settingsFingerprint: crypto.randomUUID().replaceAll("-", "").repeat(2),
       };

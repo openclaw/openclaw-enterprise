@@ -5,12 +5,14 @@ import { decodeQueryRows, optionalText, text, type PostgresRow } from "./postgre
 import type { PostgresQueryClient } from "./postgres-work-queue.ts";
 
 const columns =
-  "id, display_name, base_url, protocol, models, default_model_id, connection_template_id";
+  "id, display_name, base_url, protocol, models, default_model_id, connection_template_id, namespace_id";
 
 function providerFromRow(row: PostgresRow): Readonly<ModelProvider> {
+  const namespaceId = optionalText(row, "namespace_id");
   const defaultModelId = optionalText(row, "default_model_id");
   return immutableCopy({
     id: text(row, "id"),
+    ...(namespaceId === undefined ? {} : { namespaceId }),
     displayName: text(row, "display_name"),
     baseUrl: text(row, "base_url"),
     protocol: text(row, "protocol") as ModelProvider["protocol"],
@@ -60,8 +62,8 @@ export function postgresModelProviders(
       await requireInitialized();
       await client.query(
         `INSERT INTO occ.model_providers (${columns})
-         VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7)`,
-        parameters(provider),
+         VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8)`,
+        [...parameters(provider), provider.namespaceId ?? null],
       );
     },
     updateModelProvider: async (provider) => {

@@ -4,13 +4,18 @@
 
 Open **Model providers** in the Console sidebar. If you can create Agents in
 the selected Namespace, you can browse saved providers, model names, IDs and
-defaults without a credential. The list includes providers whose Connection
-Template still approves the inference request. Your credential determines
-which models the endpoint lets you use.
+defaults without a credential. You see Installation-wide providers plus those
+published for this Namespace, provided the Connection Template still approves
+the inference request. This catalog controls saved provider selection, not
+which models the endpoint accepts for a key.
 
 Installation administrators see the full catalog, including providers that
 need a Template update. To publish a provider, choose **Add model provider**,
-name the endpoint and enter the server’s HTTPS base URL. Use the host root
+enter a name and choose **Provider availability**. Select **Installation-wide**
+or one Namespace. The scope is fixed when you save. In the API, send
+`namespaceId` on creation for one Namespace or omit it for the Installation.
+
+Enter the server’s HTTPS base URL. Use the host root
 (for example, `https://models.example.com`) or include the server’s base path.
 Include `/v1` only if the server uses it. Omit the operation path. The Console
 appends it to the base URL when you choose the API format.
@@ -22,7 +27,9 @@ appends it to the base URL when you choose the API format.
 
 Use a DNS name or a [private IPv4 address](../../credential-sources/managed-static.md#custom-openai-compatible-endpoints).
 OCC retains the HTTPS port and base path. Check the request
-preview and select or create an Installation-wide Static Template that approves it.
+preview and select a Static Template that approves it. All providers can use
+an Installation-wide Template. A Namespace provider can also use a Template
+in that Namespace. A Template created here inherits the provider’s scope.
 
 Enter each offered model ID and optionally select a default for new Agents.
 For Dedicated OpenClaw, enter the context window, maximum output tokens and

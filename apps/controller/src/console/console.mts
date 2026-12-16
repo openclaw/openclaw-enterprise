@@ -3185,7 +3185,9 @@ async function loadPage({
           "Refresh to see the providers available in your Namespace.",
         ),
       );
-      view.append(renderModelProviders({ request: viewRequest, isCurrent: viewIsCurrent }));
+      view.append(
+        renderModelProviders({ request: viewRequest, isCurrent: viewIsCurrent }, namespaces),
+      );
       markMountedRoute(current);
       return;
     }

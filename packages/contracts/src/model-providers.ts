@@ -36,6 +36,7 @@ export interface ModelProviderModel {
 }
 
 export interface ModelProviderSettings {
+  readonly namespaceId?: string;
   readonly displayName: string;
   readonly baseUrl: string;
   readonly protocol: InferenceProtocol;

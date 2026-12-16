@@ -11,6 +11,13 @@ export function namespaceIdentity(namespaceId: string): void {
   }
 }
 
+export function availableInNamespace(
+  resource: { readonly namespaceId?: string },
+  namespaceId: string | undefined,
+) {
+  return resource.namespaceId === undefined || resource.namespaceId === namespaceId;
+}
+
 export async function exactNamespace(
   state: Pick<PlatformReadView, "namespaces">,
   namespaceId: string,

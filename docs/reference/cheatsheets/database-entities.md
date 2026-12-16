@@ -49,7 +49,7 @@ Stores Agent drafts, their desired runtime state, and the selected version refer
 - `namespace_id`
 - `name`
 - `configuration_id`
-- `model_provider_id` (optional Installation provider for the next deployment)
+- `model_provider_id` (optional saved provider for the next deployment)
 - `backend_id`
 - `execution_mode`
 - `gateway_managed_mode`
@@ -164,14 +164,14 @@ Stores the scope, authentication method, and current version of each Connection 
 - `namespace_id`
 - `display_name`
 - `current_version`, `static_key`
-- `installation_static_template_id` (generated reference for shared providers)
 - `current_oauth_version`, `current_static_version` (generated current-version references)
 - `created_at`
 
 ### `model_providers`
 
-Stores the Installation catalog and the Template that approves each inference request.
+Stores saved providers and their Connection Templates.
 
+- `namespace_id` (null for Installation-wide availability)
 - `id`, `display_name`, `base_url`, `protocol`
 - `models`, `default_model_id`, `connection_template_id`
 

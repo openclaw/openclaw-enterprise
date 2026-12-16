@@ -322,7 +322,7 @@ test(
 );
 
 test(
-  "Agent creators see shared model providers only while the current static template approves the route",
+  "Agent creators see shared and same-Namespace providers with current Template approval",
   requiresPostgres,
   async (t) => {
     const { app, controller, inject, pool, principal, state } = await createPostgresAgentApp(
@@ -356,9 +356,14 @@ test(
       defaultModelId: "chat",
       connectionTemplateId: shared.json().data.id,
     };
-    // A matching Namespace template cannot authorize an Installation-wide provider.
+    const peer = await inject("POST", "/namespaces", { name: `Peer ${randomUUID()}` });
+    assert.equal(peer.statusCode, 201, peer.body);
+    const peerId = peer.json().data.id;
+    await controller.handleNamespaceLifecycle(principal.id, peerId, "ready");
+    // A narrower Template cannot authorize an Installation provider or another Namespace.
     for (const change of [
       { connectionTemplateId: scoped.json().data.id },
+      { namespaceId: peerId, connectionTemplateId: scoped.json().data.id },
       { baseUrl: "https://models.example.test/api" },
       { protocol: "openai-completions" },
     ]) {
@@ -372,6 +377,25 @@ test(
       const invalid = await inject("POST", "/model-providers", { ...provider, ...change });
       assert.equal(invalid.statusCode, 400, invalid.body);
     }
+    const teamSettings = {
+      ...provider,
+      displayName: "Team only",
+      connectionTemplateId: scoped.json().data.id,
+    };
+    const team = await inject("POST", "/model-providers", { ...teamSettings, namespaceId });
+    assert.equal(team.statusCode, 201, team.body);
+    const teamProvider = team.json().data;
+    const teamPath = `/model-providers/${teamProvider.id}`;
+    const edit = {
+      ...teamSettings,
+      displayName: "Team gateway",
+      expectedSettingsFingerprint: teamProvider.settingsFingerprint,
+    };
+    assert.equal((await inject("PUT", teamPath, { ...edit, namespaceId: peerId })).statusCode, 400);
+    const updated = await inject("PUT", teamPath, edit);
+    assert.equal(updated.statusCode, 200, updated.body);
+    assert.equal(updated.json().data.namespaceId, namespaceId);
+
     const saved = await inject("POST", "/model-providers", {
       ...provider,
       baseUrl: provider.baseUrl + "/",
@@ -379,6 +403,14 @@ test(
     assert.equal(saved.statusCode, 201, saved.body);
     const { id, settingsFingerprint } = saved.json().data;
     const path = `/model-providers/${id}`;
+    // The storage guard also rejects narrowing a shared provider to a team-only Template.
+    await assert.rejects(
+      pool.query("UPDATE occ.model_providers SET connection_template_id=$1 WHERE id=$2", [
+        scoped.json().data.id,
+        id,
+      ]),
+      { code: "23514" },
+    );
     assert.deepEqual((await inject("GET", path)).json().data, {
       ...provider,
       id,
@@ -435,6 +467,12 @@ test(
     assert.equal(eligible.statusCode, 200, eligible.body);
     const byId = (entry: { id: string }) => entry.id === id;
     assert.deepEqual(eligible.json().data.find(byId), replaced.json().data);
+    const teamOnly = (entry: { id: string }) => entry.id === teamProvider.id;
+    assert.deepEqual(eligible.json().data.find(teamOnly), updated.json().data);
+    const peerList = await inject("GET", `/namespaces/${peerId}/model-providers`);
+    assert.equal(peerList.statusCode, 200, peerList.body);
+    assert.equal(peerList.json().data.some(teamOnly), false);
+    assert.equal(peerList.json().data.some(byId), true);
     assert.equal(
       (await app.inject({ method: "PUT", url: path, headers, payload: update })).statusCode,
       403,
