@@ -211,6 +211,32 @@ test("container clock rollover keeps an already delivered high timestamp out of 
   assert.ok(gapCount(overlap.data, "window_exceeded") > 0);
 });
 
+test("container clock rollover distinguishes ambiguous and unique short-tail matches", async (t) => {
+  const start = Date.parse("2026-09-30T12:09:50Z");
+  const row = (raw: string, second: number) => ({ time: iso(start + second * 1000), raw });
+  const high = row("H", 10);
+  const b = row("B", 5);
+  const tail = [b, b, b, b, row("C", 6)];
+
+  await t.test("two or three rows may overlap", async () => {
+    const reader = pollReader();
+    await reader.poll([high, b, b, b]);
+    const page = await reader.poll(tail);
+    assert.deepEqual(messages(page), ["B", "C"]);
+    assert.equal(gapCount(page, "window_exceeded"), 1);
+    assert.deepEqual((await reader.poll(tail)).records, []);
+  });
+
+  await t.test("only two rows overlap", async () => {
+    const reader = pollReader();
+    await reader.poll([high, row("A", 5), b, b]);
+    const page = await reader.poll(tail);
+    assert.deepEqual(messages(page), ["B", "B", "C"]);
+    assert.equal(gapCount(page, "window_exceeded"), 0);
+    assert.deepEqual((await reader.poll(tail)).records, []);
+  });
+});
+
 test("container clock rollover does not hide a new row before a repeated pair", async () => {
   const route = await logsRoute({ label: "container-repeated-overlap" });
   const start = Date.now() - 1000;

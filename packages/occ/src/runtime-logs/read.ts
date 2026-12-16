@@ -468,13 +468,16 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
   // Only an exact suffix at the start of the tail proves overlap. A match
   // occurring later cannot vouch for intervening rows.
   let rolled = 0;
+  let matchingShifts = 0;
   if (checkpointLost && drained && checkpoint.suffix !== undefined) {
-    const priorHashes = checkpoint.suffix;
-    const shift = overlapDigests(codec, completeLines, checkpoint.seen, "next").findIndex(
-      (hash, index) => hash !== "" && hash === priorHashes.slice(index * 16, (index + 1) * 16),
-    );
-    if (shift >= 0) {
-      rolled = checkpoint.seen - shift - 1;
+    const digests = overlapDigests(codec, completeLines, checkpoint.seen, "next");
+    for (const [index, hash] of digests.entries()) {
+      if (hash !== "" && hash === checkpoint.suffix.slice(index * 16, (index + 1) * 16)) {
+        // Longest first: avoid replay, but a shorter match means some
+        // skipped occurrences might have been new.
+        rolled ||= checkpoint.seen - index - 1;
+        matchingShifts++;
+      }
     }
   }
   // A drained window has no outstanding suffix. Even when the tail rolls to a
@@ -639,7 +642,7 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
     compareRuntimeLogTime(completeLines[0]!.time!, dedupResume.lastTime!) < 0;
   if (
     checkpointLost &&
-    !(rolled && chunk.lines.length < query.tailLines && !chunk.truncated) &&
+    !(matchingShifts === 1 && chunk.lines.length < query.tailLines && !chunk.truncated) &&
     !recoveredFrontier &&
     !leading.some((record) => record.type === "gap" && record.reason === "window_exceeded")
   ) {

@@ -1,7 +1,7 @@
 ---
 created: 2026-09-30
 updated: "2026-12-16"
-last_updated_session: "authoring-run/f3f876af-4dc9-4753-acd0-dedacb7df27d"
+last_updated_session: "authoring-run/099e80b8-39e5-494f-8c1e-0d27ebef8222"
 ---
 
 # Agent runtime logs flow
@@ -132,8 +132,9 @@ blocks masked.
 Cursors use signatures and keyed hashes, not encryption. Verified `v1` cursors
 expire into new audited views. A page cut or observed clock step can restore
 the wider window. OCC skips prepended history only on a signed prefix match.
-After 1–8 rows roll off, the entire remaining suffix (at least two rows)
-must match. Empty, uncut polls preserve the position.
+After 1–8 rows roll off, OCC matches the entire suffix (at least two rows)
+against the new prefix. Multiple matching shifts retain `window_exceeded`.
+Empty, uncut polls preserve the position.
 
 An earlier timestamp or short uncut page establishes `frontierComplete` for
 ordered rows. With the group start and matching suffix hashes, OCC skips
@@ -187,7 +188,7 @@ Signed checkpoints retain prefix digest/count, query floor and baseline, with
 ambiguous replacements reset with gaps. Sandbox pins short/unordered windows,
 untimed rows and overflowing groups. Full timed groups use counted overlap;
 cuts retain a rollover witness. Uncertain context resets with a gap and replay;
-container recovery gaps once unless a short uncut window precedes the delivered frontier.
+container recovery omits the gap only for proven overlap on short, uncut reads.
 All-untimed Driver byte cuts retain progress;
 mixed cuts advance through time with an explicit reset that may replay untimed rows.
 Matching checkpoints retain positional proof. Stable windows drain overflowing groups. UID/restarts reset progress; PEM recovery
@@ -281,6 +282,8 @@ Driver failures use fixed `RUNTIME_LOGS_*` codes; requests have ten-second deadl
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-16 02:55: Warn on ambiguous rolls. (authoring-run/099e80b8-39e5-494f-8c1e-0d27ebef8222 - 9e2bf9c7e1e160a033d976bd96873933ac678019)
 
 - 2026-12-16 02:36: Explain moving overlap and rollback. (authoring-run/f3f876af-4dc9-4753-acd0-dedacb7df27d - 9e2bf9c7e1e160a033d976bd96873933ac678019)
 
