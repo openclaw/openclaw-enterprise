@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join } from "node:path/posix";
 
 import { qaSelectors, selectQaMatrix } from "../../tests/helpers/qa-selection.mjs";
 import { runtimeImageSmokeTests } from "./container-release/native-smoke.ts";

@@ -313,14 +313,19 @@ export function registerAdvisoryCases(repo: string) {
       join(source, go),
       'package chat\nimport "testing"\nfunc TestMain(m *testing.M) { m.Run() }\nfunc TestChat(t *testing.T) {}\n/*\nfunc TestComment(t *testing.T) {}\n*/\n',
     );
-    const register = async (ownership: object) => {
+    const lane = "./test-suites/checks-browser.json";
+    const register = async (ownership: object, separate = false) => {
       const files = [{ path, ownership }];
+      if (separate) {
+        await mkdir(join(source, manifestDirectory), { recursive: true });
+        await writeFile(join(dirname(manifest), lane), JSON.stringify({ files }));
+      }
       await writeFile(
         manifest,
         JSON.stringify({
           groups: { ci: ["checks-browser"], full: ["checks-browser"] },
           runTags: { "checks-browser": ["require-on-every-merge", "full-integ"] },
-          lanes: { "checks-browser": { files } },
+          lanes: { "checks-browser": separate ? lane : { files } },
         }),
       );
     };
@@ -341,6 +346,12 @@ export function registerAdvisoryCases(repo: string) {
     await register({ cases: { ...owners, [generated]: "agent/chat" } });
     check(/keep case owners/);
     await register({ scenario: "agent/chat" });
+    check(/keep case owners/);
+    // Editing only a separate lane must still compare owners with the Git baseline.
+    await register({ cases: owners }, true);
+    git(source, "add", ".");
+    git(source, "commit", "-m", "split lane");
+    await register({ scenario: "agent/chat" }, true);
     check(/keep case owners/);
     await writeFile(
       join(source, imported),
