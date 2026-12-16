@@ -1503,6 +1503,33 @@ function openShellGitCase(mode: "configured" | "live") {
         v.revisions.findRevision(namespaceId, id, result.json().data.id),
       );
       assert.ok(rev?.credentialDeployment && rev.sandboxPolicy);
+
+      // A mismatched Sandbox policy owner would make the revision unreadable and
+      // prevent the next deploy from loading the Agent's revision history.
+      const rejectedId = `rev_${randomUUID()}`;
+      const sandboxPolicy = { ...rev.sandboxPolicy, driverId: "other-sandbox" };
+      await assert.rejects(
+        state.transact((unit) =>
+          unit.revisions.createRevision({
+            ...rev,
+            id: rejectedId,
+            revision: rev.revision + 1,
+            sandboxPolicy,
+          }),
+        ),
+        {
+          name: "ScopeViolationError",
+          message: "The AgentRevision credential binding is inconsistent.",
+        },
+      );
+      const savedRevisions = await state.read((view) =>
+        view.revisions.listRevisions(namespaceId, id),
+      );
+      assert.deepEqual(
+        savedRevisions.map(({ id }) => id),
+        [rev.id],
+      );
+
       const routes = narrowOpenShellRepositoryRoutes(
         rev,
         compileOpenShellCredentialPolicy(rev.credentialDeployment, rev.sandboxPolicy.defaults)
