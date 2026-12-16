@@ -1154,22 +1154,30 @@ async function runHistoryCommand(
 /**
  * @param {{ migrationUrl: string }} db
  * @param {"development" | "production"} [mode]
- * @param {"--check" | "--expect-empty"} [flag]
+ * @param {"--check" | "--expect-empty" | "--require-current"} [flag]
  * @param {RegExp} [refusal]
  * @param {(error: unknown) => void} [assertFailure]
  * @returns {Promise<
  *   { ok: true, history: Awaited<ReturnType<typeof migrateWithHistory>> } |
- *   { ok: false, code: "MIGRATION_HISTORY_UNSUPPORTED" | "MIGRATION_HISTORY_NOT_EMPTY" | "MIGRATION_FAILED" }
+ *   {
+ *     ok: false,
+ *     code:
+ *       | "MIGRATION_HISTORY_UNSUPPORTED"
+ *       | "MIGRATION_HISTORY_NOT_EMPTY"
+ *       | "MIGRATION_HISTORY_PENDING"
+ *       | "MIGRATION_FAILED",
+ *   }
  * >}
  */
 async function runHistoryMigration(db, mode = "development", flag, refusal, assertFailure) {
   assert.ok(["development", "production"].includes(mode));
-  assert.ok([undefined, "--check", "--expect-empty"].includes(flag));
+  assert.ok([undefined, "--check", "--expect-empty", "--require-current"].includes(flag));
   const pool = await createPostgresPool(db.migrationUrl, { max: 1 });
   try {
     const history = await migrateWithHistory(pool, {
-      checkOnly: flag === "--check",
+      checkOnly: flag === "--check" || flag === "--require-current",
       expectEmpty: flag === "--expect-empty",
+      requireCurrent: flag === "--require-current",
     });
     return { ok: true, history };
   } catch (error) {
@@ -1185,6 +1193,12 @@ async function runHistoryMigration(db, mode = "development", flag, refusal, asse
         error.message.includes("use --check to inspect migration history without applying changes"),
       );
       return { ok: false, code: "MIGRATION_HISTORY_NOT_EMPTY" };
+    }
+    if (error?.code === "MIGRATION_HISTORY_PENDING") {
+      if (refusal !== undefined) {
+        assert.match(error.message, refusal);
+      }
+      return { ok: false, code: "MIGRATION_HISTORY_PENDING" };
     }
     // The command reports any other failure as MIGRATION_FAILED. Here only a PostgreSQL
     // error (SQLSTATE, possibly wrapped by Drizzle) counts, so a test bug cannot pass as one.
@@ -1824,6 +1838,7 @@ test(
     const manifest = JSON.parse(
       await readFile(join(migrationsDirectory, "meta/_canonical-history.json"), "utf8"),
     );
+    const latestPrefix = manifest.entries.length - 1;
     const subtests = [];
     for (const [prefix, history] of await coveringNewestPrefix("pending SandboxPolicy", 76, [
       [76, "preControlPlaneAudit"],
@@ -1981,16 +1996,22 @@ test(
         assert.equal(receipts.length, prefix);
         assert.equal(before.policy[0].document.application.state, "pending");
         assert.equal(before.work[0].state, "queued");
-        assert.deepEqual(await runHistoryCommand(db, "production", "--check"), {
+        // Keep the production CLI process contract on the 0076/0077 boundaries and newest
+        // predecessor; interior prefixes run the same migrateWithHistory calls in-process.
+        const runMigration =
+          prefix === 76 || prefix === 77 || prefix === latestPrefix
+            ? runHistoryCommand
+            : runHistoryMigration;
+        assert.deepEqual(await runMigration(db, "production", "--check"), {
           ok: true,
           history,
         });
-        assert.deepEqual(await runHistoryCommand(db, "production", "--require-current"), {
+        assert.deepEqual(await runMigration(db, "production", "--require-current"), {
           ok: false,
           code: "MIGRATION_HISTORY_PENDING",
         });
         assert.deepEqual(await custody(), before);
-        assert.deepEqual(await runHistoryCommand(db, "production"), {
+        assert.deepEqual(await runMigration(db, "production"), {
           ok: true,
           history,
         });
@@ -2020,7 +2041,7 @@ test(
           { code: "23514" },
         );
         assert.deepEqual(await custody(), upgradedCustody);
-        assert.deepEqual(await runHistoryCommand(db, "production", "--require-current"), {
+        assert.deepEqual(await runMigration(db, "production", "--require-current"), {
           ok: true,
           history: "completed",
         });
@@ -2033,7 +2054,7 @@ test(
         const unknownBefore = await historySnapshot(unknown);
         for (const flag of ["--check", undefined]) {
           assert.deepEqual(
-            await runHistoryCommand(
+            await runMigration(
               unknown,
               "production",
               flag,
@@ -6400,7 +6421,56 @@ test(
       assert.deepEqual(await logicalRestoreSnapshot(upgraded), current);
     }
 
-    // The production command must recognize archives from each predecessor.
+    // Start each hostile case from the accepted archive; never undo digest-sensitive DDL.
+    const catalogRefusal = /catalog objects or effective grants differ/;
+    for (const [query, refusal, expectedRows] of [
+      [
+        `ALTER TABLE occ.credential_sources DROP CONSTRAINT credential_sources_name_length,
+         ADD CONSTRAINT credential_sources_name_length
+         CHECK (char_length(name) BETWEEN 1 AND 201)`,
+        catalogRefusal,
+      ],
+      ["REVOKE SELECT ON occ.iam_identities FROM occ_app", catalogRefusal],
+      [
+        {
+          text: "UPDATE drizzle.__drizzle_migrations SET hash=repeat('0',64) WHERE id=$1 AND hash <> repeat('0',64)",
+          values: [native.receipts[14].id],
+        },
+        /applied receipts differ from canonical history/,
+        1,
+      ],
+    ]) {
+      const drifted = await restoreHistoryArchive(context, fixture, archive);
+      assert.equal(catalogDigest(await migrationCatalog(drifted.migrator)), restoredDigest);
+      const change = await drifted.migrator.query(query);
+      if (expectedRows !== undefined) {
+        assert.equal(change.rowCount, expectedRows);
+      }
+      // Read as migrator so the lost app grant does not hide row/sequence mutations.
+      const beforeRefusal = await logicalRestoreSnapshot(drifted, drifted.migrator);
+      for (const flag of ["--check", undefined]) {
+        assert.deepEqual(await runHistoryCommand(drifted, "production", flag, refusal), {
+          ok: false,
+          code: "MIGRATION_HISTORY_UNSUPPORTED",
+        });
+        assert.deepEqual(await logicalRestoreSnapshot(drifted, drifted.migrator), beforeRefusal);
+      }
+    }
+  },
+);
+
+test(
+  "Restored published prefixes upgrade to a reviewed completed catalog",
+  concurrentHistoryPostgres,
+  async (context) => {
+    const fixture = await migrationHistoryFixture();
+    const { entries, catalogs } = JSON.parse(
+      await readFile(join(migrationsDirectory, "meta/_canonical-history.json"), "utf8"),
+    );
+    // Keep CLI coverage at 0088 and the newest predecessor. The in-process sweep
+    // below also checks the exact history of each intervening restored archive.
+    const latestPrefix = entries.length - 1;
+    const histories = new Map();
     const predecessorSubtests = [];
     for (const [prefix, history] of [
       [88, "preStaticConnectionTemplates"],
@@ -6467,7 +6537,13 @@ test(
       [149, "preModelProviderBasePaths"],
       [150, "preCredentialDeploymentBindings"],
     ]) {
-      const subtest = context.test(history, async (child) => {
+      assert.ok(Object.hasOwn(catalogs, history), `Missing catalog for ${history}`);
+      histories.set(prefix, history);
+      if (prefix !== 88 && prefix !== latestPrefix) {
+        continue;
+      }
+      const name = prefix === 88 ? history : `predecessor ${prefix}`;
+      const subtest = context.test(name, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
           prefix,
         });
@@ -6489,52 +6565,6 @@ test(
     }
     await Promise.all(predecessorSubtests);
 
-    // Start each hostile case from the accepted archive; never undo digest-sensitive DDL.
-    const catalogRefusal = /catalog objects or effective grants differ/;
-    for (const [query, refusal, expectedRows] of [
-      [
-        `ALTER TABLE occ.credential_sources DROP CONSTRAINT credential_sources_name_length,
-         ADD CONSTRAINT credential_sources_name_length
-         CHECK (char_length(name) BETWEEN 1 AND 201)`,
-        catalogRefusal,
-      ],
-      ["REVOKE SELECT ON occ.iam_identities FROM occ_app", catalogRefusal],
-      [
-        {
-          text: "UPDATE drizzle.__drizzle_migrations SET hash=repeat('0',64) WHERE id=$1 AND hash <> repeat('0',64)",
-          values: [native.receipts[14].id],
-        },
-        /applied receipts differ from canonical history/,
-        1,
-      ],
-    ]) {
-      const drifted = await restoreHistoryArchive(context, fixture, archive);
-      assert.equal(catalogDigest(await migrationCatalog(drifted.migrator)), restoredDigest);
-      const change = await drifted.migrator.query(query);
-      if (expectedRows !== undefined) {
-        assert.equal(change.rowCount, expectedRows);
-      }
-      // Read as migrator so the lost app grant does not hide row/sequence mutations.
-      const beforeRefusal = await logicalRestoreSnapshot(drifted, drifted.migrator);
-      for (const flag of ["--check", undefined]) {
-        assert.deepEqual(await runHistoryCommand(drifted, "production", flag, refusal), {
-          ok: false,
-          code: "MIGRATION_HISTORY_UNSUPPORTED",
-        });
-        assert.deepEqual(await logicalRestoreSnapshot(drifted, drifted.migrator), beforeRefusal);
-      }
-    }
-  },
-);
-
-test(
-  "Restored published prefixes upgrade to a reviewed completed catalog",
-  concurrentHistoryPostgres,
-  async (context) => {
-    const fixture = await migrationHistoryFixture();
-    const { entries } = JSON.parse(
-      await readFile(join(migrationsDirectory, "meta/_canonical-history.json"), "utf8"),
-    );
     // A logical restore prints some constraints differently and an upgrade keeps that
     // spelling, so each new migration must qualify upgrading every accepted restore.
     const prefixes = [51];
@@ -6556,6 +6586,10 @@ test(
           const upgrade = await runHistoryMigration(restored, "production");
           assert.equal(upgrade.ok, true);
           assert.notEqual(upgrade.history, "completed");
+          if (prefix >= 88) {
+            assert.ok(histories.has(prefix), `Missing restored history for prefix ${prefix}`);
+            assert.equal(upgrade.history, histories.get(prefix));
+          }
           subtest.diagnostic(
             `Upgraded restored prefix ${prefix}: ${catalogDigest(await migrationCatalog(restored.migrator))}`,
           );
