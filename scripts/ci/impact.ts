@@ -624,7 +624,8 @@ export function classify(mainTestAdvisory = false): Classification {
       if (!source || source.includes(0)) {
         throw new InspectionError("changed test source is unavailable", "git_inspection_failed");
       }
-      if (/\bexport\b/.test(decoder.decode(source))) {
+      // An export declaration cannot start with export followed by an opening parenthesis.
+      if (/\bexport\b(?!\s*\()/.test(decoder.decode(source))) {
         throw new InspectionError(
           "a changed test may expose exports to other lanes",
           "referenced_test",

@@ -22,6 +22,7 @@ import {
 import { IMPORTED_PLUGIN_DIRECTORY } from "../../apps/controller/src/drivers/compute/kubernetes/imported-plugin-skills.ts";
 import {
   withImportedPluginMaterial,
+  pluginRuntimeFiles,
   type PluginRuntimeSnapshot,
 } from "../../apps/controller/src/drivers/compute/kubernetes/imported-plugin-delivery.ts";
 import { inspectPluginPackage } from "../../apps/controller/src/drivers/plugin/import-package.ts";
@@ -29,6 +30,7 @@ import { runRuntime } from "./plugin-compute-runtime-helper.ts";
 import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import {
   PLUGIN_RUNTIME_CODEX_CONFIG_ENVIRONMENT,
+  PLUGIN_RUNTIME_MANIFEST,
   PLUGIN_RUNTIME_MANIFEST_ENVIRONMENT,
   PLUGIN_RUNTIME_READY_MARKER_ENVIRONMENT,
   pluginRuntimeSpecForRevision,
@@ -87,7 +89,7 @@ function projectedPluginInit(
       .find((value) => value.name === mount.name),
   );
   const maps = new Map(
-    required(prepared.delivery).configMaps.map(({ name, data }) => [name, data]),
+    required(prepared.delivery?.gateway).configMaps.map(({ name, data }) => [name, data]),
   );
   for (const entry of items(property(volume, "projected", "sources"))) {
     const projection = record(property(entry, "configMap"));
@@ -145,7 +147,7 @@ export function registerKubernetesDeployment(): void {
       harness: { id: "openclaw", version: "1.0.0", mode: "dedicated" },
       plugins: {
         driver: openClawPluginState().driver,
-        plugins: { [id]: { enabled: true } },
+        plugins: { [id]: { enabled: true, releaseSha256: release.digest } },
         importedReleases: { [id]: pluginReleaseSummary(release) },
       },
     });
@@ -166,7 +168,7 @@ export function registerKubernetesDeployment(): void {
       /does not match the admitted release pins/,
     );
     const prepared = required(await project({ [id]: release }));
-    assert.ok(required(prepared.delivery).configMaps.length > 1);
+    assert.ok(required(prepared.delivery?.gateway).configMaps.length > 1);
     const target = {
       name: kubernetesNamespaceName(candidate.namespaceId),
       plane: "control" as const,
@@ -252,7 +254,7 @@ export function registerKubernetesDeployment(): void {
     assert.match(corrupt.stderr, /failed digest verification/);
     assert.deepEqual(readdirSync(output), []);
   });
-  test("a dedicated Gateway discovers materialized skills from an inspected Codex plugin release", async (t) => {
+  test("a dedicated Codex Gateway reads a plugin companion file by its qualified skill name", async (t) => {
     const directory = mkdtempSync(join(tmpdir(), "oce-codex-skill-release-"));
     t.after(() => rmSync(directory, { recursive: true, force: true }));
     const source = join(directory, "pkg");
@@ -278,10 +280,10 @@ export function registerKubernetesDeployment(): void {
     const id = publishedPluginId(release);
     const driver = dedicatedPluginDriver(nativeModel);
     const candidate = revision({
-      harness: { id: "openclaw", version: "1.0.0", mode: "dedicated" },
+      harness: { id: "codex", version: "1.0.0", mode: "dedicated" },
       plugins: {
         driver: openClawPluginState().driver,
-        plugins: { [id]: { enabled: true } },
+        plugins: { [id]: { enabled: true, releaseSha256: release.digest } },
         importedReleases: {
           [id]: pluginReleaseSummary(release),
         },
@@ -317,8 +319,12 @@ export function registerKubernetesDeployment(): void {
     const launch = projectedPluginInit(deployment, prepared, input, output);
     const materialized = launch();
     assert.equal(materialized.status, 0, materialized.stderr);
-    const skillDir = join(output, "skills/draft");
-    assert.equal(readFileSync(join(skillDir, "SKILL.md"), "utf8"), skillInstructions);
+    const name = "oce-" + release.digest.slice(0, 24) + ":draft";
+    const skillDir = join(output, "skills", name);
+    assert.equal(
+      readFileSync(join(skillDir, "SKILL.md"), "utf8"),
+      `---\nname: "${name}"\ndescription: "Draft notes using the style guide."\n---\nRead references/guide.txt.\n`,
+    );
     assert.equal(
       readFileSync(join(skillDir, "references/guide.txt"), "utf8"),
       "Use concise prose.\n",
@@ -326,7 +332,11 @@ export function registerKubernetesDeployment(): void {
     assert.equal(statSync(join(skillDir, "references/guide.txt")).mode & 0o111, 0);
     const releaseMetadata = readFileSync(join(output, "release.json"), "utf8");
     const started = await runRuntime({ manifest: prepared.runtime }, [], {
-      env: { OPENCLAW_PLUGIN_RUNTIME_JSON: JSON.stringify({ manifest: prepared.runtime }) },
+      env: {
+        OPENCLAW_PLUGIN_RUNTIME_JSON: JSON.stringify({
+          manifest: parseJson(pluginRuntimeFiles(prepared, "pod")[PLUGIN_RUNTIME_MANIFEST]),
+        }),
+      },
       workspaceNodeBindingPath: true,
       baseConfig: { gateway: { port: 8080 } },
       files: [[IMPORTED_PLUGIN_DIRECTORY + "/release.json", releaseMetadata]],

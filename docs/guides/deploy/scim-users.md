@@ -170,13 +170,24 @@ updates affect only the named users. Invalid additions or replacements fail
 atomically. Removing an absent member succeeds, even after User deletion.
 OCE ignores nested groups. Users' `groups` lists are read-only.
 
+For each direct member, set `value` to the current SCIM User ID from this
+directory. OCE accepts an omitted `type`, `User` or the `value` type that
+PingFederate sends on group replacement. If you include `$ref`, it must
+identify the same User.
+
 Group names allow 200 characters. Each group supports 5,000 direct users from
 the same directory. Requests allow 100 PATCH operations and 1 MiB of JSON.
 Filter by `id`, `externalId`, `displayName` or `members.value`. Select
 `attributes` or `excludedAttributes` to limit responses.
 
-**Deleting a directory Group preserves its native group, members and access.**
-To withdraw that access, remove members before deleting the Group.
+When OCE receives `DELETE /Groups/{id}`, it removes the group's memberships
+and keeps the empty native group and its role bindings. Members lose access
+from that group on their next request, including in existing sessions.
+Direct grants and access through other groups still apply. Disabling group
+provisioning preserves existing memberships.
+
+For groups deleted under the previous behavior, review the native memberships
+and remove any grants that no longer apply.
 
 After resuming Groups, compare OCE's membership with the directory, including
 anyone removed during the pause. A provider can lose its link to a Group on

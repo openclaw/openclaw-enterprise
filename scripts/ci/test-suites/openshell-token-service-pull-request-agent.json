@@ -29,6 +29,7 @@
   "files": [
     {
       "path": "tests/integration/openshell-token-service-pull-request-agent-real.test.ts",
+      "ownership": { "scenario": "drivers/repo/write" },
       "expectedTests": [
         "A Dedicated Agent opens draft GitHub pull requests with curl and from a goal-only turn"
       ]

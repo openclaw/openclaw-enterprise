@@ -87,6 +87,8 @@ occ agent logs agt_... --source agent --previous
 occ agent logs agt_... --source sandbox --follow
 ```
 
+Keep stderr writable. `--follow` stops if it cannot report a cursor reset.
+
 See the [CLI reference](../../reference/cli.md#runtime-status-and-logs) for
 version selection, flags, output formats, retries and exit codes.
 

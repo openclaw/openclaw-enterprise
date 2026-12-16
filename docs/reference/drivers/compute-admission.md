@@ -43,6 +43,31 @@ bundled Kubernetes Compute, Configuration save already checked the channel
 Secret bindings (below). A stored
 Agent that fails a check still reads; its next update must fix the pair.
 
+## Gateway ConfigMap size
+
+The Kubernetes Drivers apply two size checks at 1 MiB (1,048,576 bytes).
+
+- The Configuration Driver requires the serialized [Configuration values](../configuration.md)
+  to use **less than** 1 MiB of UTF-8 JSON.
+- At deployment, Kubernetes Compute accepts **up to and including** 1 MiB
+  across the rendered `openclaw.json` and any `execution-ca.pem`. Gateway
+  defaults, Dedicated Codex model projection and runtime audit settings can
+  push a saved Configuration over this limit.
+
+If the rendered data exceeds the limit, `admitRevision` refuses deployment
+before OCC saves a revision or queues replacement of the running Agent.
+Direct deployment returns `400 INVALID_REQUEST`. Shorten the Configuration
+and deploy again.
+
+During repair, Compute can reuse a matching immutable Gateway ConfigMap
+from an earlier renderer. If the ConfigMap is missing, Compute checks the
+current rendering before creation. For an oversized rendering, the worker
+logs `worker.compute-prepare-failed` with code `KUBERNETES_CONFIGURATION_INVALID`,
+step `gateway_config_map` and a message that names the 1 MiB limit.
+The worker leaves the Gateway ConfigMap absent. Shorten the Configuration
+and deploy a new version; if an active staged managed-credential revision
+is running, complete Stop first.
+
 ## Immutable runtime inputs
 
 After `admitRevision`, OCC may call `snapshotRuntimeInputs` on the admitted
@@ -53,7 +78,7 @@ and authorization checks. SQL migration 0078 permits and validates the new
 optional field without adding a table or column.
 
 Kubernetes captures Gateway and agent images for locally managed dedicated
-Codex revisions without protected egress, including the Gateway image used
+Codex revisions, including the Gateway image used
 for workspace initialization. Preparing or activating that same revision
 continues to use those images after Installation defaults change. A new
 revision captures the new images. It also records a non-image compatibility
@@ -65,6 +90,40 @@ unknown snapshot version fails closed. Older readers retain the original
 admission string and ignore this optional metadata; older controllers do not
 provide the image-preservation guarantee. This capability alone does not enable
 completion waiting, change new-message admission, or extend deployment timeouts.
+
+## Gateway tools and skills
+
+At deployment, Kubernetes Compute checks the settings it needs to change
+for the selected Harness, Sandbox and credential delivery. A Configuration
+can pass save checks before these choices are known.
+
+- When an embedded Gateway runs the repository client, Compute prepends its
+  directory to `tools.exec.pathPrepend`. If present, `tools`, `tools.exec`,
+  `agents`, `agents.entries`, each Agent entry, and each entry's `tools` and
+  `tools.exec` must be objects, and `pathPrepend` (at `tools.exec` or under an
+  Agent entry) must be an array of strings.
+- When Compute adds a repository or direct-credential skill directory or checks
+  repository skill settings on a Dedicated Codex Agent, `skills`, `skills.load`,
+  `agents`, `agents.defaults`, and `agents.entries` (with each entry) must be
+  objects if present, and a non-null `skills.load.extraDirs` must be an array of
+  strings.
+- When staged native repository access updates managed GitHub skill entries,
+  `skills`, `skills.entries`, `skills.entries.github`, and (without REST
+  access) `skills.entries.github-repository-rest` must be objects if present.
+- Managed Strands Box sets the default for `skills.allowBundled` even without
+  repository access. If you set `skills`, use an object.
+
+If a setting prevents the change, direct deployment returns `400 INVALID_REQUEST`
+before OCC saves a revision or queues replacement. The message names the
+setting and the required type. Correct the Configuration and deploy again.
+
+A revision saved before this check keeps its immutable settings. The worker
+fails its deployment on the first attempt with `INVALID_GATEWAY_CONFIGURATION`
+instead of retrying, and `worker.compute-prepare-failed` names the setting under
+the same code when preparation fails. For a historical dedicated replacement,
+the worker may already have stopped the previous workload and does not restore
+it. Periodic maintenance on an already-running revision keeps its maintenance
+chain.
 
 ## Kubernetes Compute
 

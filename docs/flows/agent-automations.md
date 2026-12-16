@@ -1,7 +1,7 @@
 ---
 created: "2026-11-23"
-updated: "2026-12-09"
-last_updated_session: "authoring-run/5dc94c60-93bf-43e4-b1b9-c9be3ecaad5c"
+updated: "2026-12-14"
+last_updated_session: "authoring-run/845a5b29-3170-4f79-bdf8-435ad743c16d"
 ---
 
 # Agent automation request flow
@@ -63,19 +63,37 @@ access.
 
 OCC authenticates the human and calls `getOperableActiveAgentRevision` to
 check `operate` and select the running revision. Mutation requests also pass
-Origin and CSRF checks. Compute supplies the private Gateway route. OCC
-loads the shared Gateway key and connects with the machine identity’s
-`operator.admin` scope.
+Origin and CSRF checks. OCC asks the selected Compute Driver for the private
+Gateway route and loads the shared Gateway key.
 
-### 3. Native cron owns the job and result
+### 3. The Gateway client calls native cron
+
+`apps/controller/src/gateway/automations-client.ts:requestAgentAutomation`
+`apps/controller/src/gateway/private-client.ts:withPrivateGatewayClient`
+
+The client opens a fresh connection for each operation. It checks that the
+Gateway grants the operator role and `operator.admin` scope, identifies a sole
+Agent without requiring a selection, and supports the requested cron method.
+OCC makes one client call per operation. The Gateway SDK can retry an
+explicit startup refusal. Native cron owns job IDs, schedule normalization,
+execution, and run history.
+
+### 4. OCC reports the outcome
 
 `apps/controller/src/http/agent-automations.ts:relayAgentAutomation`
 
-Native cron owns job IDs, schedule normalization, execution, and run history.
-OCC returns the result and audits successful mutations. It returns
-`UNKNOWN_OUTCOME` if the Gateway may have received a mutation but OCC could
-not verify the result. The Console keeps submit disabled in that dialog and
-warns the operator not to repeat the request while the outcome is unclear.
+OCC decides which commands change a job and submits an audit event for
+each confirmed change. [Audit delivery](audit-ledger.md#1-the-api-attempts-observations-without-admitting-work-through-the-ledger)
+runs in the background. A later delivery failure leaves the HTTP response
+unchanged.
+
+For an edit, the Gateway must return the requested job ID and a nonempty
+configuration revision. If OCC cannot confirm a dispatched write or the
+audit callback rejects, OCC attempts to submit a failure event and returns
+`UNKNOWN_OUTCOME`. OCC does not replay the uncertain write.
+
+The Console keeps submit disabled in that dialog and warns the operator
+not to repeat the request while the outcome is unclear.
 After an unanswered create, the Console tells the operator to check all pages
 for a match. An empty list does not prove that the job did not run. See
 [Agent automations](../reference/agent-automations.md#unanswered-automation-mutations)
@@ -99,6 +117,9 @@ The native Control UI reads the same job from the Gateway for administrators.
 
 ## Changelog
 
+- 2026-12-14 12:04: Document how OCC confirms the result of a job edit. (authoring-run/845a5b29-3170-4f79-bdf8-435ad743c16d - a1482108ff5b60bd3190ad8db567eafc012dd0e4)
+- 2026-12-14 12:01: Clarify startup retries, uncertain writes and background audit delivery. (authoring-run/5b72de32-cefe-4ca9-ac55-277d07fd8df3 - 905fe19052d3268e9cae36933910e213d2132c98)
+- 2026-12-14 11:33: Trace the private Gateway client and how OCC handles an unanswered write. (authoring-run/73e873f3-3588-4473-b46e-cfa083461f37 - 6fedb2914018eb286804de1d4ba5c7ce8543568e)
 - 2026-12-09 18:51: Release navigation after a confirmed save and clarify schedule and run-history guidance. (authoring-run/5dc94c60-93bf-43e4-b1b9-c9be3ecaad5c - 532a2f855f65f5c22578acf147361cb04e54b78b)
 - 2026-12-09 03:17: Refresh Automations on runtime changes and validate schedule times and intervals. (authoring-run/c81a2566-e2fa-4176-abeb-13014ebbc103 - 88ed1f31cbb58d2b3e31e4e17ceaf6e9170e5ea1)
 - 2026-12-08 22:58: Preserve the Automations sign-in return and validate only the selected schedule type. (authoring-run/5552e598-f6fd-428b-9c19-79846b804c5f - d1af3a90b1a8e4b149c8f90378260081c43dab74)

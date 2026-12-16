@@ -1,12 +1,17 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { fixture } from "../helpers/ci-prepare-fixture.ts";
-import { readLaneAction, workflowCondition } from "./full-integration-workflow-fixture.ts";
+import {
+  optionalField,
+  readLaneAction,
+  readWorkflow,
+  workflowCondition,
+} from "./full-integration-workflow-fixture.ts";
 
 const repositoryRoot = fileURLToPath(new URL("../../", import.meta.url));
 
@@ -17,6 +22,29 @@ function runShell(command: string, env: NodeJS.ProcessEnv) {
     encoding: "utf8",
   });
 }
+
+test("dashboard evidence rejects missing views even when diagnostics exist", async (t) => {
+  const root = await fixture(t);
+  const directory = join(root, "observability-demo");
+  await mkdir(directory);
+  const check = (await readLaneAction()).find((step) => step.id === "verify-demo-dashboard");
+  assert.ok(typeof check?.run === "string");
+  const command = check.run;
+  const verify = () => runShell(command, { RUNNER_TEMP: root });
+  // The upload glob can match a failure capture without the filtered view.
+  const image = Buffer.from("89504e470d0a1a0a", "hex");
+  for (const view of ["all-events", "details", "failure"]) {
+    await writeFile(join(directory, `logs-${view}.png`), image);
+  }
+  const missing = verify();
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /logs-worker-filter.png/);
+  const filter = join(directory, "logs-worker-filter.png");
+  await writeFile(filter, "not a PNG");
+  assert.equal(verify().status, 1);
+  await writeFile(filter, image);
+  assert.equal(verify().status, 0);
+});
 
 test("pnpm setup rejects affected declared and resolved managers", async (t) => {
   const root = await fixture(t);
@@ -53,11 +81,92 @@ test("pnpm setup rejects affected declared and resolved managers", async (t) => 
   }
 });
 
-test("focused CI selection fails before tool setup or lane preparation", async () => {
+test("focused CI selection fails before tool setup or lane preparation", async (t) => {
   const steps = await readLaneAction();
   const setupNode = steps.findIndex((step) => step.id === "setup-node");
   const index = steps.findIndex((step) => step.id === "validate-selection");
-  assert.ok(setupNode >= 0 && setupNode < index, "Use the selected Node before validating");
+  const resolve = steps.findIndex((step) => step.id === "qa-matrix-job");
+  assert.ok(setupNode >= 0 && setupNode < resolve && resolve < index);
+  const step = steps[resolve];
+  assert.ok(typeof step?.run === "string");
+  const command = step.run;
+  const event = join(await fixture(t), "event.json");
+  const paths = "credentials/manage-source";
+  await writeFile(event, JSON.stringify({ inputs: { paths } }));
+
+  // Use each workflow's own request. A valid manifest entry from a different
+  // caller must fail before it can allocate another installation.
+  async function checkJob(
+    workflow: string,
+    job: string,
+    selection: NodeJS.ProcessEnv,
+    rejected: NodeJS.ProcessEnv[],
+  ) {
+    const caller = (await readWorkflow(workflow)).jobs[job]?.steps?.find(
+      (item) => item.uses === "./.github/actions/run-ci-lane",
+    );
+    const request = optionalField(caller?.with, "qa-request");
+    assert.ok(typeof request === "string");
+    const env = {
+      GITHUB_JOB: job,
+      CI_QA_REQUEST: request,
+      CI_SELECTED_TEST_FILE: "",
+      CI_ADVISORY_PATHS: "",
+      CI_ADVISORY_INDEX: "0",
+      CI_SHARED_RUNTIME: "false",
+      ...selection,
+    };
+    const accepted = runShell(command, env);
+    assert.equal(accepted.status, 0, accepted.stderr);
+    for (const change of rejected) {
+      const result = runShell(command, { ...env, ...change });
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /QA Matrix job does not match.*Compare the lane/);
+      assert.doesNotMatch(result.stderr, /private error text/);
+    }
+  }
+
+  await checkJob("ci", "pr-safe", { CI_SELECTED_LANE: "postgres" }, [
+    { CI_SELECTED_LANE: "dev-up-k3d" },
+    { CI_SELECTED_LANE: "images-packaging" },
+    { CI_SELECTED_TEST_FILE: "private error text" },
+  ]);
+  await checkJob("observability-demo", "demo", { CI_SELECTED_LANE: "k3d-observability-demo" }, [
+    { CI_SELECTED_LANE: "k3d-observability" },
+    { CI_SELECTED_TEST_FILE: "tests/integration/observability-demo-chart.test.ts" },
+  ]);
+
+  // Both Codex cells cover this scenario. A sibling's position or runtime
+  // cannot own the selected Compose cell's resources or results.
+  await checkJob(
+    "qa-advisory",
+    "qa",
+    {
+      GITHUB_EVENT_NAME: "workflow_dispatch",
+      GITHUB_REF: "refs/heads/main",
+      GITHUB_EVENT_PATH: event,
+      CI_ADVISORY_PATHS: paths,
+      CI_SELECTED_LANE: "qa-matrix",
+      CI_SELECTED_TEST_FILE: "tests/integration/qa-matrix-real.test.mjs",
+      OCC_TEST_QA_INSTALLATION: "compose",
+      OCC_TEST_QA_PRESET: "Codex",
+      OCC_TEST_QA_SCENARIOS: "console-secrets",
+      OCC_TEST_QA_CONTAINER_ENGINE: "",
+    },
+    [
+      { CI_ADVISORY_INDEX: "1" },
+      { CI_SHARED_RUNTIME: "true" },
+      { OCC_TEST_QA_SCENARIOS: "http-chat" },
+    ],
+  );
+  // A broken event is different from a valid request sent to the wrong job.
+  // Parser diagnostics can contain the event payload.
+  await writeFile(event, "private error text");
+  const unreadable = runShell(command, { CI_QA_REQUEST: "advisory", GITHUB_EVENT_PATH: event });
+  assert.equal(unreadable.status, 1);
+  assert.match(unreadable.stderr, /Cannot read QA Matrix inputs.*Check the event JSON/);
+  assert.doesNotMatch(unreadable.stderr, /private error text/);
+
   const validation = steps[index];
   assert.ok(validation);
   assert.equal(validation.if, "inputs.test-file != ''");

@@ -18,14 +18,14 @@ import { dependencyUnavailable, failure } from "./errors.ts";
 import type { CreateAuditEvent, RequireInstallationAdmin } from "./service-key-routes.ts";
 import type { RequestContext } from "./types.ts";
 
-export function clientInstallation(
-  installation: Readonly<Installation>,
+export function clientCapabilities(
+  capabilities: Installation["capabilities"],
   computeDriver: Readonly<ComputeDriver> | undefined,
   nativeAdminEnabled: boolean,
 ): Record<string, unknown> {
   const agentProvisioning = computeDriver?.agentProvisioning;
-  const capabilities = {
-    ...installation.capabilities,
+  return {
+    ...capabilities,
     ...(nativeAdminEnabled ? { nativeAdmin: true } : {}),
     ...(agentProvisioning === undefined
       ? {}
@@ -33,6 +33,18 @@ export function clientInstallation(
           agentProvisioning: { executionModes: [...agentProvisioning.executionModes] },
         }),
   };
+}
+
+export function clientInstallation(
+  installation: Readonly<Installation>,
+  computeDriver: Readonly<ComputeDriver> | undefined,
+  nativeAdminEnabled: boolean,
+): Record<string, unknown> {
+  const capabilities = clientCapabilities(
+    installation.capabilities,
+    computeDriver,
+    nativeAdminEnabled,
+  );
   return {
     id: installation.id,
     name: installation.name,
@@ -141,6 +153,11 @@ export function createInstallationHandlers(deps: InstallationHandlersDeps) {
       );
       await created.applyIAMConfiguration();
       deps.setController(created);
+      try {
+        await created.prewarmAgentAuditCapturePolicy();
+      } catch {
+        /* Startup remains available if audit policy cannot be loaded. */
+      }
       reply.status(201).send({
         data: clientInstallation(created.installation, deps.computeDriver, deps.nativeAdminEnabled),
         meta: { requestId: request.id },

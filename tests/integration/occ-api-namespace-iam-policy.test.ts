@@ -226,7 +226,61 @@ test("Namespace IAM routes bind existing humans to the exact Namespace and Agent
     assertApiError(denied, 400, "INVALID_REQUEST");
   }
 
+  const policy = `/namespaces/${namespace.id}/iam`;
+  const direct = `/access-bindings?resourceKind=agent&resourceId=${agent.id}`;
+  const selected = `/roles?ids=${roleData.id},missing,${roleData.id}`;
+  const readBindings = async (path: string) =>
+    checkedBody(await controller.request("GET", path), 200, IAMAccessBindingListResponse).data;
+  const readRoles = async (path: string) =>
+    checkedBody(await controller.request("GET", path), 200, IAMRoleListResponse).data;
+  // Discovery is separate from direct Agent access, even when both use the same Role.
+  assert.deepEqual(
+    (await readBindings(policy + direct)).map((row) => "resourceId" in row && row.resourceId),
+    [agent.id],
+  );
+  assert.deepEqual(
+    await readBindings(`${policy}/access-bindings?resourceKind=namespace&resourceId=${agent.id}`),
+    [],
+  );
+  assert.deepEqual(
+    await readBindings(
+      `${policy}/access-bindings?resourceKind=agent&resourceId=${foreignAgent.id}`,
+    ),
+    [],
+  );
+  assert.deepEqual(await readRoles(policy + selected), [roleData]);
+  assert.deepEqual(await readRoles(`/namespaces/${foreign.id}/iam${selected}`), []);
+  assert.deepEqual(await readBindings(`/namespaces/${foreign.id}/iam${direct}`), []);
+  for (const invalid of [
+    "/roles?ids=",
+    "/roles?ids=a,,b",
+    "/roles?ids=a,%20",
+    "/roles?ids=a&ids=b",
+    `/roles?ids=${"a".repeat(201)}`,
+    `/roles?ids=${"abc,".repeat(1000)}a`,
+    "/access-bindings?resourceKind=agent",
+    "/access-bindings?resourceId=x",
+    "/access-bindings?resourceKind=installation&resourceId=x",
+    "/access-bindings?resourceKind=agent&resourceId=%20",
+    "/access-bindings?resourceKind=agent&resourceId=x&other=y",
+  ]) {
+    assertApiError(await controller.request("GET", policy + invalid), 400, "INVALID_REQUEST");
+  }
+
   const memberApp = fixture.createApp(member.principal);
+  for (const query of [direct, selected]) {
+    const refused = await injectedRequest(memberApp, "GET", policy + query);
+    const { meta } = assertApiError(refused, 403, "FORBIDDEN");
+    assert.equal(
+      controller.auditSink.events.filter(
+        (event) =>
+          event.kind === "authorization_denial" &&
+          event.requestId === meta.requestId &&
+          event.actorId === member.principal.id,
+      ).length,
+      1,
+    );
+  }
   const forbidden = await injectedRequest(
     memberApp,
     "POST",

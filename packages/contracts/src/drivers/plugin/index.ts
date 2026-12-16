@@ -90,10 +90,12 @@ export interface PluginDriver extends Driver {
       modelSourceId?: string,
       templates?: ReadonlyMap<string, ConnectionTemplateVersion>,
       releases?: PluginReleaseMap,
-      /** Saved discovery may authorize one imported server. Admission always checks all slots. */
+      /** Saved discovery may authorize one MCP server. Admission always checks all slots. */
       savedSlot?: string,
     ): void | Promise<void>;
   };
+  /** Return deployment settings without mutating the draft. OCC repeats this check under lock. */
+  revisionSelections?(selections: PluginDesiredState): PluginDesiredState;
   /** Checks policy support without installing plugins or performing authenticated discovery. */
   validatePolicies(
     selections: PluginDesiredState,

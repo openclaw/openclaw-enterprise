@@ -3,7 +3,7 @@ import test from "node:test";
 import { listMcpToolNames } from "../../apps/controller/src/connections/mcp-tool-discovery.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 
-const url = "https://tools.example/api/mcp/v1";
+const url = "https://tools.example/api/mcp/v1?client=test&mode=read%20only";
 const token = "fixture:mcp-discovery-token";
 
 async function checkDiscovery(accessToken: string | null) {

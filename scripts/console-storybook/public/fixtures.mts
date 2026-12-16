@@ -17,6 +17,8 @@ import type {
   AgentRuntimeHarnessStatus,
   AgentRuntimeEvent,
   HarnessAuthBinding,
+  IAMAccessBindingSchema,
+  IAMRoleSchema,
   OpenClawConfigurationDocument,
   InspectPluginPackageBody,
   PluginDirectory,
@@ -97,6 +99,11 @@ type FixtureScenario = Parameters<typeof createCeilingFixture>[0] &
     diagnosticsState?: string;
     rules?: Parameters<typeof createFixtureFetch>[0];
     automations?: "empty" | "populated";
+    accessPolicy?: {
+      roles: readonly Static<typeof IAMRoleSchema>[];
+      bindings: readonly Static<typeof IAMAccessBindingSchema>[];
+      displayNames?: readonly { principalId: string; displayName: string }[];
+    };
     signedOut?: boolean;
     pendingSignIn?: PendingSignIn;
     expiredSession?: boolean;
@@ -104,6 +111,8 @@ type FixtureScenario = Parameters<typeof createCeilingFixture>[0] &
     additionalNamespaceNames?: readonly string[];
     emptyBackends?: boolean;
     harnessGrantMissing?: boolean;
+    revokeDeployOnRefresh?: boolean;
+    deployGrantsSources?: boolean;
     oidcEnabled?: boolean;
     oidcProviders?: readonly NamedOidcProvider[];
     googleEnabled?: boolean;
@@ -309,8 +318,8 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
   const deviceLogins = new Map<string, DeviceLogin>();
   const cancelledDeviceLogins = new Set<string>();
   let deniedDeviceSourceCreate = false;
-  const roles: StoredIdentity[] = [];
-  const bindings: StoredIdentity[] = [];
+  const roles: StoredIdentity[] = scenario.accessPolicy?.roles.map(storedIdentity) ?? [];
+  const bindings: StoredIdentity[] = scenario.accessPolicy?.bindings.map(storedIdentity) ?? [];
   const session = {
     authenticated: true,
     sessionKey: "s".repeat(43),
@@ -486,6 +495,16 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
     seedAgent: () => lifecycle.seedAgent(),
   });
   const ceiling = createCeilingFixture(scenario, createdAt);
+  let deployRevoked = false;
+  if (scenario.revokeDeployOnRefresh) {
+    window.addEventListener(
+      "blur",
+      () => {
+        deployRevoked = true;
+      },
+      { once: true },
+    );
+  }
   const answer = async (url: URL, method: string, body: unknown): Promise<Response> => {
     const path = url.pathname;
     const ceilingResponse = ceiling(path, method, body);
@@ -858,6 +877,14 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
     if (match) {
       const [, ns, resource = ""] = match;
       if (
+        scenario.group === "Pages/Plugins" &&
+        ns !== namespaceId &&
+        resource === "agents" &&
+        method === "GET"
+      ) {
+        return response([]);
+      }
+      if (
         scenario.navigationAgentLookupMismatch &&
         ns === lookupSiblingNamespaceId &&
         method === "GET" &&
@@ -950,7 +977,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
             },
           ];
           const choices = url.searchParams.has("githubInstallationId")
-            ? [
+            ? (scenario.repositoryOptions ?? [
                 {
                   repositoryRef: "7101",
                   displayName: "Website",
@@ -975,7 +1002,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
                     review: "b".repeat(64),
                   },
                 },
-              ]
+              ])
             : [];
           return response(choices, 200, undefined, { githubInstallations });
         }
@@ -1138,9 +1165,8 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
           },
         });
       }
-      // Members can configure browser access; guided provisioning remains administrator-only.
       if (resource === "agent-capabilities" && method === "GET") {
-        const { agentProvisioning: _administratorOnly, ...capabilities } =
+        const capabilities =
           installationFixture(installationScenario(scenario), createdAt).capabilities ?? {};
         return response({ capabilities });
       }
@@ -1208,6 +1234,25 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
           };
           automations.set(automationId, updated);
           return response(updated);
+        }
+        if (suffix === "/access-display-names" && method === "GET") {
+          return response(
+            (scenario.accessPolicy?.displayNames ?? []).filter(({ principalId }) =>
+              bindings.some(({ response: policy }) => {
+                if (!("subjectKind" in policy) || policy.subjectKind !== "identity") {
+                  return false;
+                }
+                return (
+                  "subjectId" in policy &&
+                  policy.subjectId === principalId &&
+                  "resourceKind" in policy &&
+                  policy.resourceKind === "agent" &&
+                  "resourceId" in policy &&
+                  policy.resourceId === id
+                );
+              }),
+            ),
+          );
         }
         const policyReply = networkPolicy.serve(id, suffix, method, body, url);
         if (policyReply !== undefined) {
@@ -1312,7 +1357,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
           ).capabilities;
           const summary = scenario.agentPermissionSummary ?? {
             update: allowed,
-            deploy: allowed,
+            deploy: allowed && !deployRevoked,
             operate: allowed,
             delete: allowed,
             administer: allowed,
@@ -1321,6 +1366,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
             configurationSecretsOperate: allowed,
             configurationSecretsOperateDeniedBindings: [],
             agentSourcesOperate: allowed,
+            deployGrantsSources: scenario.deployGrantsSources ?? true,
             sandboxPolicyRead: allowed,
             readLogs: allowed,
           };
@@ -1842,7 +1888,10 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
       }
       if (resource === "iam/roles") {
         if (method === "GET") {
-          return response(roles.map((role) => role.response));
+          const ids = url.searchParams.get("ids")?.split(",");
+          return response(
+            roles.filter(({ id }) => !ids || ids.includes(id)).map((role) => role.response),
+          );
         }
         if (method === "POST") {
           const input: object = Object(body);
@@ -1853,7 +1902,20 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
       }
       if (resource === "iam/access-bindings") {
         if (method === "GET") {
-          return response(bindings.map((binding) => binding.response));
+          const kind = url.searchParams.get("resourceKind");
+          const id = url.searchParams.get("resourceId");
+          return response(
+            bindings
+              .map((binding) => binding.response)
+              .filter(
+                (binding) =>
+                  !kind ||
+                  ("resourceKind" in binding &&
+                    binding.resourceKind === kind &&
+                    "resourceId" in binding &&
+                    binding.resourceId === id),
+              ),
+          );
         }
         if (method === "POST") {
           const input: object = Object(body);

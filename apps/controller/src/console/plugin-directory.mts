@@ -1,4 +1,5 @@
-import type { PluginDirectory } from "@openclaw-enterprise/contracts";
+import type { AgentRead, PluginDirectory } from "@openclaw-enterprise/contracts";
+import { link, namespacePath } from "./agents/list.mjs";
 import { requestFailure } from "./api-client.mjs";
 import { openConnectionTemplateEditor } from "./connection-templates.mjs";
 import { button, dismissOnBackdrop, element, statusBlock, withRequestId } from "./dom.mjs";
@@ -12,6 +13,66 @@ import { openPluginImport, pluginReleasePath, type PublicationScope } from "./pl
 
 type Plugin = PluginDirectory["plugins"][number];
 type Catalog = PublicationScope & PluginDirectory;
+type AgentRef = Pick<AgentRead, "id" | "name">;
+
+// The Agent picker combines publications by catalog ID, including those shared across scopes.
+function agentsByPlugin(agents: readonly AgentRead[]) {
+  const usage = new Map<string, AgentRef[]>();
+  for (const agent of [...agents].sort((a, b) => a.name.localeCompare(b.name))) {
+    if (agent.status === "deleting" || "configurationReadError" in agent) {
+      continue;
+    }
+    for (const [id, selection] of Object.entries(agent.plugins ?? {})) {
+      if (selection.enabled) {
+        const matches = usage.get(id) ?? [];
+        matches.push({ id: agent.id, name: agent.name });
+        usage.set(id, matches);
+      }
+    }
+  }
+  return usage;
+}
+
+function agentLinks(context: ConsolePageContext, plugin: Plugin, agents: AgentRef[]) {
+  const agentLink = (agent: AgentRef) =>
+    link(agent.name, `agents/${agent.id}?revision=draft&tab=plugins`, context);
+  if (!agents.length) {
+    return element("span", { className: "muted" }, "None");
+  }
+  if (agents.length <= 2) {
+    return element("div", { className: "plugin-agent-links" }, ...agents.map(agentLink));
+  }
+  return button(
+    `${agents.length} Agents`,
+    () => {
+      const title = `Agents using ${plugin.name}`;
+      const dialog = element("dialog", { className: "dialog dialog--framed", "aria-label": title });
+      dialog.append(
+        element(
+          "div",
+          { className: "dialog-header" },
+          element("p", {}, context.namespace?.name),
+          element("h2", {}, title),
+        ),
+        element(
+          "ul",
+          { className: "dialog-body collection" },
+          ...agents.map((agent) => element("li", {}, agentLink(agent))),
+        ),
+        element(
+          "div",
+          { className: "dialog-actions" },
+          button("Close", () => dialog.close()),
+        ),
+      );
+      dialog.addEventListener("close", () => dialog.remove(), { once: true });
+      dismissOnBackdrop(dialog);
+      context.view.append(dialog);
+      dialog.showModal();
+    },
+    { tone: "link", "aria-haspopup": "dialog", "aria-description": plugin.name },
+  );
+}
 
 function scopeName(scope: PublicationScope) {
   return scope.id === null ? "Installation" : `Namespace · ${scope.name}`;
@@ -51,7 +112,44 @@ export function renderPluginDirectory(context: ConsolePageContext) {
     { tone: "primary", size: "sm", hidden: true },
   );
   const feedback = element("div", { role: "status" });
+  const usageNotice = element("div", { role: "status" });
+  const usage = namespace && loadUsage(namespace.id);
   const content = element("div");
+
+  async function loadUsage(namespaceId: string) {
+    try {
+      const agents = (await context.request(`${namespacePath(namespaceId)}/agents`, {
+        revalidate: false,
+      })) as AgentRead[];
+      if (agents.some((agent) => "configurationReadError" in agent)) {
+        usageNotice.textContent = "Usage excludes Agents whose saved settings could not be read.";
+      }
+      return agentsByPlugin(agents);
+    } catch (cause) {
+      if (context.isCurrent() && requestFailure(cause).status === 401) {
+        context.onExpired();
+      }
+      return null;
+    }
+  }
+
+  function usageCell(plugin: Plugin) {
+    if (!usage) {
+      return null;
+    }
+    const value = element("div", {}, "Loading…");
+    void usage.then((index) => {
+      value.replaceChildren(
+        index ? agentLinks(context, plugin, index.get(plugin.id) ?? []) : "Unavailable",
+      );
+    });
+    return element(
+      "div",
+      { className: "plugin-usage" },
+      element("span", { className: "visually-hidden" }, "Used by"),
+      value,
+    );
+  }
 
   view.append(
     element(
@@ -62,6 +160,7 @@ export function renderPluginDirectory(context: ConsolePageContext) {
       publish,
     ),
     feedback,
+    usageNotice,
     content,
   );
   function render() {
@@ -162,6 +261,7 @@ export function renderPluginDirectory(context: ConsolePageContext) {
             plugin.digest &&
               element("div", { className: "resource-id" }, plugin.digest.slice(0, 12)),
           ),
+          usageCell(plugin),
         ),
       );
     }
@@ -173,6 +273,15 @@ export function renderPluginDirectory(context: ConsolePageContext) {
           "div",
           { className: "resource-list-header plugin-directory-row", "aria-hidden": "true" },
           ...["Plugin", "Contents", "Scope", "Release"].map((label) => element("span", {}, label)),
+          namespace &&
+            element(
+              "span",
+              {
+                className: "plugin-usage",
+                title: `Agents in ${namespace.name} with this plugin enabled in saved settings`,
+              },
+              "Used by",
+            ),
         ),
         list,
       ),

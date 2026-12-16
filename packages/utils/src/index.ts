@@ -17,6 +17,13 @@ export {
 export { sha256Hex } from "./hashing.ts";
 export { numericErrorStatus } from "./errors.ts";
 export { cookieHeaderFromSetCookie, readCappedBody } from "./http.ts";
+export {
+  baseUrlRewritesIpv4,
+  ipv4HostRewritten,
+  stripUrlEdges,
+  writtenUrlHost,
+  writtenUserinfo,
+} from "./urls.ts";
 export { hasControlCharacter } from "./text.ts";
 export { publicCaBundle } from "./tls.ts";
 export { MAX_TIMER_DELAY_MS, raceAbortSignal } from "./timers.ts";

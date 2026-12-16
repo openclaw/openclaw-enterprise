@@ -35,6 +35,40 @@ export const connectionTemplateScenarios = {
     ],
     gap: "Storybook simulates discovery and saving. It does not change a Google account.",
   },
+  credentialsImportSharedMcp: {
+    group: "Pages/Credentials",
+    name: "Import a shared MCP template",
+    path: "/console/credentials/connection-templates",
+    oauthCatalog: "empty",
+    actions: [
+      ...openTemplate,
+      click("Import JSON"),
+      {
+        selector: "#template-json",
+        value: JSON.stringify(
+          {
+            displayName: "Team operations",
+            mode: "mcp_discovery",
+            issuer: "https://identity.example.com",
+            mcpServers: [
+              { serverUrl: "https://reports.example.com/mcp", scopes: ["read", "reports.write"] },
+              { serverUrl: "https://tickets.example.com/mcp", scopes: ["read", "tickets.write"] },
+            ],
+          },
+          null,
+          2,
+        ),
+      },
+    ],
+    description:
+      "An Installation administrator reviews two custom MCP servers before allowing one token to reach both.",
+    steps: [
+      "Choose Use JSON. Check both URLs and the warning about sharing one token.",
+      "Clear reports.write and tickets.write. Leave read selected for both servers.",
+      "Choose Create template, then edit Team operations. Both servers should still allow read.",
+    ],
+    gap: "Storybook simulates discovery and saving. It does not contact either server.",
+  },
   credentialsImportGoogleWorkspace: {
     group: "Pages/Credentials",
     name: "Import Google Workspace",
@@ -487,6 +521,7 @@ export const connectionTemplateScenarios = {
       | "discovery-manage"
       | "discovery-rotate"
       | "google-workspace"
+      | "google-workspace-no-client"
       | "google-workspace-scopes"
       | "discovery-empty"
       | "discovery-failed"

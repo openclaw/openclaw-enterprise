@@ -1,9 +1,11 @@
 import { isDeepStrictEqual } from "node:util";
-import { isLabelGlob, hostPatternsMayOverlap } from "@openclaw-enterprise/contracts";
 import {
   ANY_EXECUTABLE,
   bindingUsesHeader,
   DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
+  hostPatternsMayOverlap,
+  isApprovedDestinationHost,
+  isLabelGlob,
   isStandardHttpMethod,
   validateInjectionRules,
   pathCovered,
@@ -23,6 +25,7 @@ import {
   managedMcpSettings,
   managedPluginRequestAllowed,
 } from "../../plugin/managed-catalog.ts";
+import { isManagedMcpToolName } from "../../plugin/mcp-tool-name.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "./codex-artifacts.ts";
 import { managedMcpRule } from "./managed-mcp-policy.ts";
 import { OpenShellSandboxConfigurationFailure } from "./errors.ts";
@@ -255,7 +258,7 @@ function requireExecutable(request: DeploymentRequestMatch): asserts request is 
   }
 }
 
-function checkedRequest(request: ExecutableRequest, publicHost = false): CheckedRequest {
+function checkedRequest(request: ExecutableRequest): CheckedRequest {
   const selector = request.requestPolicy;
   const port = request.ports[0]?.from;
   const path = selector?.path;
@@ -264,10 +267,6 @@ function checkedRequest(request: ExecutableRequest, publicHost = false): Checked
     // A credentialed route may name every executable; any other glob stays refused.
     (request.binary !== ANY_EXECUTABLE && /[\0*?[\]]/.test(request.binary)) ||
     request.binary.split("/").includes("..") ||
-    !(publicHost
-      ? isLabelGlob(request.host)
-      : /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/i.test(request.host)) ||
-    !/[a-z]/i.test(request.host) ||
     request.ports.length !== 1 ||
     !Number.isInteger(port) ||
     !port ||
@@ -286,7 +285,7 @@ function checkedRequest(request: ExecutableRequest, publicHost = false): Checked
   if (
     !/^[A-Za-z0-9_./-]{1,128}$/.test(selector.method) ||
     (selector.method === "tools/call") !== (selector.toolName !== undefined) ||
-    (selector.toolName !== undefined && !/^[A-Za-z0-9_.-]{1,128}$/.test(selector.toolName))
+    (selector.toolName !== undefined && !isManagedMcpToolName(selector.toolName))
   ) {
     credentialPolicyFailure();
   }
@@ -297,14 +296,6 @@ function checkedRequest(request: ExecutableRequest, publicHost = false): Checked
     path,
     port,
   };
-}
-
-function checkedHttpRequest(request: ExecutableRequest, publicHost = false) {
-  const checked = checkedRequest(request, publicHost);
-  if (checked.protocol !== "rest") {
-    credentialPolicyFailure();
-  }
-  return checked;
 }
 
 function networkCoversRequest(
@@ -408,7 +399,10 @@ export function compileOpenShellCredentialPolicy(
   for (const network of policy.networkAccessPolicy.allowed) {
     requireExecutable(network);
     if (network.requestPolicy !== undefined) {
-      checkedRequest(network, true);
+      if (!isLabelGlob(network.host)) {
+        credentialPolicyFailure();
+      }
+      checkedRequest(network);
     }
   }
   for (const binding of policy.bindings) {
@@ -465,9 +459,9 @@ export function compileOpenShellCredentialPolicy(
       } catch {
         credentialPolicyFailure();
       }
-      const selected = deployment.servers.find(
-        ({ install }) => install.id === plugin.pluginId && install.slotId === plugin.requirement,
-      );
+      const selected = deployment
+        .find((p) => p.release.id === plugin.pluginId)
+        ?.servers.find(({ install }) => install.slotId === plugin.requirement);
       if (!selected || selected.sourceId !== binding.sourceRef.id) {
         credentialPolicyFailure();
       }
@@ -476,6 +470,9 @@ export function compileOpenShellCredentialPolicy(
     }
     for (const request of requests) {
       requireExecutable(request);
+      if (!isApprovedDestinationHost(request.host)) {
+        credentialPolicyFailure();
+      }
       const checked = checkedRequest(request);
       const { method, path, port, protocol } = checked;
       if (plugin && !managedPluginRequestAllowed(plugin, environment, request)) {
@@ -728,8 +725,9 @@ function openShellPublicRoutes(
   >();
   for (const request of networkOnly) {
     requireExecutable(request);
-    const { method, path, port } = checkedHttpRequest(request, true);
+    const { method, path, port, protocol } = checkedRequest(request);
     if (
+      protocol !== "rest" ||
       routes.some(
         (route) =>
           hostPatternsMayOverlap(route.host.toLowerCase(), request.host.toLowerCase()) &&
