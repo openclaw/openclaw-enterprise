@@ -51,6 +51,7 @@ import {
   jsonObject,
   optionalText,
   queryAbandonedByClient,
+  queryTimeoutFailure,
   text,
   timestamp,
   type PostgresRow,
@@ -1239,6 +1240,14 @@ export class PostgresPlatformState implements PlatformStateStore {
     // A statement the client abandoned (query_timeout) may still run on this connection;
     // a ROLLBACK would only queue behind it, so the connection is discarded instead.
     let abandoned = false;
+    const assertUsable = () => {
+      if (transportError !== undefined) {
+        throw transportError;
+      }
+      if (abandoned) {
+        throw queryTimeoutFailure();
+      }
+    };
     let unit: PlatformUnitOfWork | undefined;
     let result: T;
     let committedAuditEvents: readonly AuditEvent[];
@@ -1251,9 +1260,7 @@ export class PostgresPlatformState implements PlatformStateStore {
         discard = true;
         throw error;
       }
-      if (transportError !== undefined) {
-        throw transportError;
-      }
+      assertUsable();
       try {
         await client.query(TRANSACTION_BEGIN[transaction.mode]);
       } catch (error) {
@@ -1263,17 +1270,13 @@ export class PostgresPlatformState implements PlatformStateStore {
         throw error;
       }
       started = true;
-      if (transportError !== undefined) {
-        throw transportError;
-      }
+      assertUsable();
       const runStatement = async <T>(query: () => Promise<T>): Promise<T> => {
         // Counted before anything can fail: a cached policy must not outlive a write
         // that was issued, even one whose outcome is unknown.
         context.statements += 1;
         lifetime.assertActive();
-        if (transportError !== undefined) {
-          throw transportError;
-        }
+        assertUsable();
         let result: T;
         try {
           result = await query();
@@ -1282,9 +1285,7 @@ export class PostgresPlatformState implements PlatformStateStore {
           throw error;
         }
         lifetime.assertActive();
-        if (transportError !== undefined) {
-          throw transportError;
-        }
+        assertUsable();
         return result;
       };
       const context: TransactionContext = {
@@ -1327,9 +1328,8 @@ export class PostgresPlatformState implements PlatformStateStore {
       }
       const committedResult = await this.currentTransaction.run(context, run);
       await lifetime.finish();
-      if (transportError) {
-        throw transportError;
-      }
+      // A caught failure or one observed only while draining still prevents COMMIT.
+      assertUsable();
       committing = true;
       let completion: unknown;
       try {
@@ -1363,12 +1363,16 @@ export class PostgresPlatformState implements PlatformStateStore {
       }
       committedAuditEvents = context.auditEvents;
     } catch (error) {
-      discard ||= committing || transportError !== undefined || abandoned;
+      discard ||= committing;
       await lifetime.finish();
       // An uncertain COMMIT, broken transport or abandoned statement must not be queried again.
       if (started && !committing && transportError === undefined && !abandoned) {
         try {
-          await client.query("ROLLBACK");
+          // Never pool a client without confirmation that its transaction ended.
+          const reply: unknown = await client.query("ROLLBACK");
+          if ((reply as { command?: unknown } | null)?.command !== "ROLLBACK") {
+            discard = true;
+          }
         } catch {
           discard = true;
         }
@@ -1398,7 +1402,8 @@ export class PostgresPlatformState implements PlatformStateStore {
         this.contexts.delete(unit);
       }
       try {
-        client.release(discard || transportError !== undefined);
+        // Draining can abandon a statement after the transaction callback has failed.
+        client.release(discard || transportError !== undefined || abandoned);
       } catch {
         cleanupFailed = true;
       }

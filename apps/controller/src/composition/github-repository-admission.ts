@@ -490,22 +490,17 @@ export function stagedRepositoryRequestsApproved(
   bindingRef: string,
   matches: readonly CredentialInjectionRule[] | undefined,
 ): boolean {
-  const injections = policy.injectionPolicies.filter((entry) => entry.bindingRef === bindingRef);
-  const frozen = injections[0]?.allowedRequests ?? [];
-  if (injections.length !== 1 || !frozenRepositoryRequestsApproved(frozen, matches)) {
+  const bindings = policy.bindings.filter((entry) => entry.bindingRef === bindingRef);
+  const frozen = bindings[0]?.injectionPolicy.allowedRequests ?? [];
+  if (bindings.length !== 1 || !frozenRepositoryRequestsApproved(frozen, matches)) {
     return false;
   }
 
   // A direct Source may share github.com with Git. Exclude only its exact
   // requests, and only when their paths are disjoint from every Git route.
-  const directBindings = new Set(
-    policy.bindings
-      .filter(({ consumer }) => consumer.kind === "credential_source")
-      .map(({ bindingRef }) => bindingRef),
-  );
-  const direct = policy.injectionPolicies
-    .filter(({ bindingRef }) => directBindings.has(bindingRef))
-    .flatMap(({ allowedRequests }) =>
+  const direct = policy.bindings
+    .filter(({ consumer }) => consumer.kind === "credential_source")
+    .flatMap(({ injectionPolicy: { allowedRequests } }) =>
       allowedRequests.filter(isGitHubHttps).map(injectionRequestMatch),
     );
   const git = frozen.filter(isGitHubHttps);

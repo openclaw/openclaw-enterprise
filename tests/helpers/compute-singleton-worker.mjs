@@ -141,7 +141,6 @@ async function setup(context, { sandboxDriver } = {}) {
       },
       compute: { id: compute.id, implementation: compute.implementation },
       ...(sandboxDriver && { sandboxDriverId: sandboxDriver.id }),
-      executionAdmission: { version: 2, mode: "unprotected" },
       harnessAuth: owner.harnessAuth,
       servicePrincipalId: owner.servicePrincipalId,
       createdAt: new Date().toISOString(),

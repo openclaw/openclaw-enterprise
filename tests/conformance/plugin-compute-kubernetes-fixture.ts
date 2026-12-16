@@ -13,7 +13,6 @@ import type { PluginRuntimeSnapshot } from "../../apps/controller/src/drivers/co
 import type {
   AgentRevision,
   ComputeRevisionContext,
-  LegacyCredentialSource,
   HarnessWorkloadRequirements,
   LoggingLevel,
   PluginDeploymentWarning,
@@ -51,7 +50,6 @@ type GatewayConfiguration = {
 type PreparedAuth = {
   loginMode: HarnessWorkloadRequirements["loginMode"];
   environment: readonly V1EnvVar[];
-  credentialSource?: Readonly<LegacyCredentialSource>;
 };
 type PluginStatus = {
   revisionId: string;

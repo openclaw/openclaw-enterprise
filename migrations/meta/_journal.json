@@ -1051,6 +1051,13 @@
       "when": 1787000000152,
       "tag": "0152_model_provider_base_paths",
       "breakpoints": true
+    },
+    {
+      "idx": 153,
+      "version": "7",
+      "when": 1787000000153,
+      "tag": "0153_credential_deployment_bindings",
+      "breakpoints": true
     }
   ]
 }

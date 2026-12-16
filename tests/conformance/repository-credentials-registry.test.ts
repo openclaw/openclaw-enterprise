@@ -752,7 +752,6 @@ test("TokenService GitHub App Source scope drops unreachable permissions and tra
     name: "Shared GitHub",
     type: "github-app-installation" as const,
     credentialClientId: "ccr_00000000-0000-4000-8000-000000000001",
-    ownerCapability: "token_service" as const,
     tokenServiceInstanceId: "ts-instance",
     state: "ready" as const,
     scope: {

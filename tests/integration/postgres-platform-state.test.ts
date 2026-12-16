@@ -65,11 +65,11 @@ test(
   persistPluginState,
 );
 test(
-  "memory State enforces repository policy scope and current execution admission",
+  "memory State enforces repository policy scope on new revisions",
   verifyMemoryRepositoryPolicyPersistence,
 );
 test(
-  "PostgreSQL binds repository policy markers on current and historical revisions",
+  "PostgreSQL persists repository policy scope on current and historical revisions",
   requiresPostgres,
   persistRepositoryNetworkPolicy,
 );
@@ -175,7 +175,6 @@ test(
         name: "Managed source",
         type: "static",
         config: {},
-        ownerCapability: "token_service",
         tokenServiceInstanceId: selected.id,
         state: "ready",
         createdAt,
@@ -184,12 +183,9 @@ test(
     const ready = await state.read((view) =>
       view.credentialSources.findCredentialSource(namespaceId, sourceId),
     );
-    assert.equal(ready?.ownerCapability, "token_service");
+    assert.ok(ready);
     assert.equal(ready?.state, "ready");
-    assert.equal(
-      ready?.ownerCapability === "token_service" ? ready.tokenServiceInstanceId : undefined,
-      selected.id,
-    );
+    assert.equal(ready?.tokenServiceInstanceId, selected.id);
     await assert.rejects(
       state.transact((unit) =>
         unit.installations.selectTokenServiceInstance({

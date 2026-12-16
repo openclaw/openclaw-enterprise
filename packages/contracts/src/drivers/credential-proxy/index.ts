@@ -11,11 +11,8 @@ import type {
   CredentialDeploymentReadiness,
   CredentialDeploymentRef,
   CredentialDeploymentTarget,
-  CredentialInjectionPolicy,
   CredentialProjection,
   CredentialProxyRouting,
-  DeploymentCredentialBinding,
-  NetworkAccessPolicy,
 } from "../../credential-deployment.ts";
 import type { ResolvedCredential } from "../token-service/index.ts";
 import type { Driver } from "../index.ts";
@@ -87,26 +84,18 @@ export interface CredentialProxyDriver extends Driver {
   /** Prepare staged proxy resources for this exact Namespace and Agent revision. */
   deployProxy(
     context: CredentialDeploymentContext,
-    input: {
-      readonly deployment: CredentialDeploymentRef;
-      readonly networkAccessPolicy: NetworkAccessPolicy;
-      readonly injectionPolicies: readonly CredentialInjectionPolicy[];
-    },
   ): Promise<{ readonly proxyRouting?: CredentialProxyRouting }>;
   /** Configure this revision's actual target; reject a mismatched target before resolving. */
   configureDeployment(
     context: CredentialDeploymentContext,
     input: CredentialDeploymentConfiguration & {
       readonly bindings: readonly {
-        readonly binding: DeploymentCredentialBinding;
+        readonly bindingRef: string;
         /** Authorized only for binding.sourceRef; resolve once for a necessary deployment push or refresh. */
         readonly resolveCredential: () => Promise<ResolvedCredential>;
-        /** Nonsecret provider locator for an implementation that owns both services. */
-        readonly sharedProviderRef?: Readonly<Record<string, string>>;
       }[];
-      readonly injectionPolicies: readonly CredentialInjectionPolicy[];
     },
-  ): Promise<{ readonly credentialProjections: readonly CredentialProjection[] }>;
+  ): Promise<{ readonly credentialProjections: readonly Omit<CredentialProjection, "account">[] }>;
   /** Observe without reload, repair or upstream user operations. Each binding using pushed material
    * needs a serving copy on this target, and every serving copy must have the expected version.
    * A shared provider instead needs the current effective policy. Both require the expected configuration. */
@@ -120,6 +109,12 @@ export interface CredentialProxyDriver extends Driver {
     input:
       | { readonly targetRef: CredentialDeploymentTarget; readonly bindingRefs?: readonly string[] }
       | { readonly unboundDeployment: CredentialDeploymentRef },
+  ): Promise<void>;
+  /** Retire detached delivery copies. Only TokenService deletes the authoritative Source. */
+  retireSource(
+    namespace: Readonly<Namespace>,
+    source: CredentialSourceReference,
+    signal: AbortSignal,
   ): Promise<void>;
   /** Handle an update for this exact source. When `notification.recipient` is omitted, update
    * every serving copy for the source; when present, per-revision copy proxies narrow delivery
@@ -157,10 +152,7 @@ const deploymentConsumer = Type.Union([
     },
     strictDeploymentShape,
   ),
-  Type.Object(
-    { kind: Type.Literal("credential_source"), sourceId: nonemptyDeploymentString },
-    strictDeploymentShape,
-  ),
+  Type.Object({ kind: Type.Literal("credential_source") }, strictDeploymentShape),
   Type.Object(
     { kind: Type.Literal("model"), providerId: nonemptyDeploymentString },
     strictDeploymentShape,
@@ -188,6 +180,12 @@ const credentialDeploymentShape = Type.Object(
           bindingRef: nonemptyDeploymentString,
           sourceRef: deploymentSourceRef,
           consumer: deploymentConsumer,
+          injectionPolicy: Type.Object(
+            {
+              allowedRequests: Type.Array(Type.Unknown(), { minItems: 1 }),
+            },
+            strictDeploymentShape,
+          ),
           projection: Type.Object(
             {
               environment: Type.String({ pattern: "^[A-Za-z_][A-Za-z0-9_]*$" }),
@@ -197,23 +195,18 @@ const credentialDeploymentShape = Type.Object(
         },
         strictDeploymentShape,
       ),
-    ),
-    injectionPolicies: Type.Array(
-      Type.Object(
-        {
-          bindingRef: nonemptyDeploymentString,
-          allowedRequests: Type.Array(Type.Unknown(), { minItems: 1 }),
-        },
-        strictDeploymentShape,
-      ),
+      { minItems: 1 },
     ),
   },
   strictDeploymentShape,
 );
 
-/** Recognize persisted shape and internal references without claiming live source authority. */
+/** Check the rules saved at admission, not current grants or withdrawal state. */
 function validCredentialDeployment(
   deployment: NonNullable<AgentRevision["credentialDeployment"]>,
+  modelId: string | undefined,
+  sources: ReadonlyMap<string, string>,
+  needsRepository: boolean,
 ): boolean {
   if (
     !Check(credentialDeploymentShape, deployment) ||
@@ -223,111 +216,106 @@ function validCredentialDeployment(
   }
   const bindings = new Set<string>();
   const environments = new Set<string>();
-  const credentialSourceConsumers = new Set<string>();
+  const direct = new Set<string>();
+  const used = new Set<string>();
+  let model = false;
+  let repository = false;
   for (const binding of deployment.bindings) {
+    const { sourceRef, consumer, injectionPolicy } = binding;
+    const sourceType = sources.get(sourceRef.id);
     if (
+      (consumer.kind === "repository"
+        ? sourceType !== "github-app-installation"
+        : sourceType !== "static" && sourceType !== "oauth2-refresh-token") ||
       bindings.has(binding.bindingRef) ||
       environments.has(binding.projection.environment) ||
-      (binding.consumer.kind === "credential_source" &&
-        (binding.consumer.sourceId !== binding.sourceRef.id ||
-          credentialSourceConsumers.has(binding.consumer.sourceId)))
-    ) {
-      return false;
-    }
-    bindings.add(binding.bindingRef);
-    environments.add(binding.projection.environment);
-    if (binding.consumer.kind === "credential_source") {
-      credentialSourceConsumers.add(binding.consumer.sourceId);
-    }
-  }
-  for (const injection of deployment.injectionPolicies) {
-    if (
-      !bindings.delete(injection.bindingRef) ||
-      validateInjectionRules(injection.allowedRequests, "").length ||
-      !injection.allowedRequests.every((rule) =>
+      validateInjectionRules(injectionPolicy.allowedRequests, "").length ||
+      !injectionPolicy.allowedRequests.every((rule) =>
         requestCovered(rule, deployment.networkAccessPolicy.allowed),
       )
     ) {
       return false;
     }
+    bindings.add(binding.bindingRef);
+    environments.add(binding.projection.environment);
+    used.add(sourceRef.id);
+    if (consumer.kind === "model") {
+      if (model || sourceRef.id !== modelId) {
+        return false;
+      }
+      model = true;
+    } else if (consumer.kind === "credential_source") {
+      if (sourceRef.id === modelId || direct.has(sourceRef.id)) {
+        return false;
+      }
+      direct.add(sourceRef.id);
+    } else if (consumer.kind === "repository") {
+      if (repository) {
+        return false;
+      }
+      repository = true;
+    }
   }
-  return bindings.size === 0;
+  return (
+    model === (modelId !== undefined) &&
+    repository === needsRepository &&
+    used.size === sources.size
+  );
 }
 
-export type ExecutionAdmission =
-  | { readonly version: 2; readonly mode: "unprotected" }
-  | { readonly version: 8; readonly mode: "standalone" };
-
-type ExecutionAdmissionRevision = Pick<
+export type ExecutionAdmissionRevision = Pick<
   AgentRevision,
-  "executionAdmission" | "credentialDeployment"
-> &
-  Partial<Pick<AgentRevision, "harness" | "harnessAuth" | "credentialSources">>;
+  "harness" | "harnessAuth" | "credentialSources" | "credentialDeployment" | "repositoryCredentials"
+>;
 
-/** Check current admission before writing a revision or handing it to Compute. */
+/** A missing deployment must not turn a staged credential into a startup secret. */
 export function assertExecutionAdmission(revision: ExecutionAdmissionRevision): void {
-  const admission = revision.executionAdmission;
-  if (
-    !admission ||
-    (!(admission.version === 2 && admission.mode === "unprotected") &&
-      !(admission.version === 8 && admission.mode === "standalone")) ||
-    Object.hasOwn(revision, "egressPlan") ||
-    Object.keys(admission).some((key) => key !== "version" && key !== "mode")
-  ) {
-    throw new Error("Missing or unsupported durable execution admission.");
-  }
-  if (admission.mode === "standalone") {
+  const { harness, harnessAuth: auth, credentialDeployment, repositoryCredentials } = revision;
+  const sources = new Map<string, string>();
+  for (const source of revision.credentialSources ?? []) {
     if (
-      revision.credentialDeployment === undefined ||
-      !validCredentialDeployment(revision.credentialDeployment)
+      !source.sourceId ||
+      !source.tokenServiceInstanceId ||
+      !source.sourceType ||
+      sources.has(source.sourceId)
+    ) {
+      throw new Error("Invalid credential Source snapshot.");
+    }
+    sources.set(source.sourceId, source.sourceType);
+  }
+  const modelId = auth?.method === "credential_source" ? auth.sourceId : undefined;
+  const startup = startupModelSourceAuth(harness, auth);
+  if (credentialDeployment !== undefined) {
+    if (
+      startup ||
+      (auth.method === "credential_source" && auth.startup !== undefined) ||
+      !validCredentialDeployment(
+        credentialDeployment,
+        modelId,
+        sources,
+        repositoryCredentials?.authorization === "credential_source",
+      )
     ) {
       throw new Error("Invalid staged credential deployment admission.");
     }
-    const auth = revision.harnessAuth;
-    if (
-      auth?.method === "credential_source" &&
-      auth.tokenServiceInstanceId !== undefined &&
-      (Object.hasOwn(auth, "credentialGatewayId") ||
-        Object.hasOwn(auth, "loginMode") ||
-        Object.hasOwn(auth, "startup"))
-    ) {
-      throw new Error("Invalid staged credential source snapshot.");
-    }
     return;
   }
-  const auth = revision.harnessAuth;
-  const startupModel = startupModelSourceAuth(revision.harness, auth);
-  const directModel =
-    startupModel?.sourceType === "static" &&
-    !Object.hasOwn(startupModel, "credentialGatewayId") &&
-    !Object.hasOwn(startupModel, "loginMode")
-      ? startupModel
-      : undefined;
   if (
-    revision.credentialDeployment !== undefined ||
-    (auth?.method === "credential_source" &&
-      auth.tokenServiceInstanceId !== undefined &&
-      directModel === undefined) ||
-    revision.credentialSources?.some(
-      (source) =>
-        source.tokenServiceInstanceId !== undefined &&
-        (directModel === undefined ||
-          source.sourceId !== directModel.sourceId ||
-          source.sourceType !== "static" ||
-          source.tokenServiceInstanceId !== directModel.tokenServiceInstanceId ||
-          Object.hasOwn(source, "credentialGatewayId") ||
-          Object.hasOwn(source, "credentialProxyId") ||
-          Object.hasOwn(source, "connectionTemplate")),
-    )
+    repositoryCredentials?.authorization === "credential_source" ||
+    (modelId !== undefined &&
+      (!startup ||
+        sources.get(modelId) !== "static" ||
+        revision.credentialSources?.[0]?.connectionTemplate !== undefined)) ||
+    sources.size !== (startup ? 1 : 0)
   ) {
-    throw new Error("Staged credential deployment requires its own execution admission.");
+    throw new Error("The selected credentials require staged credential delivery.");
   }
 }
 
 /** Compute implementations without staged credential delivery admit only direct execution. */
 export function assertExecutionReleaseAllowed(revision: ExecutionAdmissionRevision): void {
   assertExecutionAdmission(revision);
-  if (revision.executionAdmission.mode !== "unprotected") {
-    throw new Error("Standalone execution requires a Compute with staged credential delivery.");
+  if (revision.credentialDeployment !== undefined) {
+    throw new Error("The selected Compute does not support staged credential delivery.");
   }
 }

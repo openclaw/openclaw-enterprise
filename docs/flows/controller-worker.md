@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
-updated: 2026-12-14
-last_updated_session: authoring-run/42c6dce0-4791-4dc4-8a73-e447d1e4e40c
+updated: 2026-12-16
+last_updated_session: authoring-run/f9585022-ec97-4655-89a6-574d56b5765e
 ---
 
 # Controller Worker Flow
@@ -69,9 +69,9 @@ Docker. Production requires explicit configuration.
 checks Compute support before `worker.started`. Unsupported selections abort.
 
 `packages/occ/src/state/postgres-metrics.ts:PostgresMetricsSnapshot.collect`
-reads lifecycle and backlog metrics without runtime probes. The
-[metrics contract](../reference/metrics.md#shared-snapshots-and-outages) defines
-connection and outage handling.
+reads [metrics](../reference/metrics.md#shared-snapshots-and-outages) without
+runtime probes. Pending stops keep an Agent in `stopping` even after a later
+stop succeeds. Permanent failure of the latest stop takes precedence.
 
 <span id="2-commit-api-admission-and-the-durable-work-record" class="anchor-alias"></span>
 
@@ -432,10 +432,8 @@ runtime on failure). So does a deployment whose predecessor stop yielded
 
 ## Changelog
 
-- 2026-12-14 13:23: Check current native Git authority. (authoring-run/ef12d718-a611-455f-ac60-a0b127205b17 - 16cde93432)
+- 2026-12-16 00:53: Count unfinished stops. (authoring-run/f9585022-ec97-4655-89a6-574d56b5765e - a59dd81c5d51c654d5a7c8ced28e92a264073156)
 
-- 2026-12-11 16:51: Switch GitHub repository-assignment and installation-limit edit Namespace locks to `FOR NO KEY UPDATE`. (authoring-run/5574cbe8-2533-40f7-b8f0-495ee7eae134 - fd817ba36643cf0681ed52eebdfc9da5e6fcd3fa)
-- 2026-12-11 23:18: Use `FOR NO KEY UPDATE` for lifecycle, queue, and database-function `occ.namespaces` locks (`FOR UPDATE` for GitHub assignment/limit edits, `FOR SHARE` for other GitHub review paths) and link the locking test. (authoring-run/b59c4237-a62f-46df-922d-c1829589c307 - 0f9247778934ae4d5c89829f56e837bd40580496)
-- 2026-12-08 16:13: Classify cleanup metrics. (authoring-run/42c6dce0-4791-4dc4-8a73-e447d1e4e40c - 68f0a7c9894ed50cbd3931d362c4b3ac01f175a7)
+- 2026-12-14 13:23: Check current native Git authority. (authoring-run/ef12d718-a611-455f-ac60-a0b127205b17 - 16cde93432)
 
 [Controller worker documentation history](controller-worker/history.md) preserves the older dated entries.
