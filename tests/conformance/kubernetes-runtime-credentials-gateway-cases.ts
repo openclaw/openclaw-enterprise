@@ -80,7 +80,7 @@ export function registerGatewayPasswordProjection(): void {
             workspaceSetup: "openclaw-enterprise/gateway-fixture:local",
           },
           serviceAccountName: `agent-${suffix}`,
-          role: "gateway",
+          program: { kind: "gateway" },
           environment: {},
           loggingLevel,
           configuration: snapshot,

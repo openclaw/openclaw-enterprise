@@ -307,7 +307,7 @@ export function renderDedicatedCodexSeccompProfile() {
       namespace: { name: namespace, plane: "execution" },
       images: { runtime: `${role}:local`, workspaceSetup: options().images.gateway },
       serviceAccountName: role,
-      role,
+      program: role === "gateway" ? { kind: "gateway" } : { kind: "codex-app-server" },
       environment: {},
       loggingLevel: "info",
       configuration: computeDriver["gatewayConfiguration"](
