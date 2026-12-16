@@ -1,13 +1,25 @@
 import type { CredentialRefreshStatus } from "./drivers/token-service/index.ts";
-import type { Secret } from "./index.ts";
-import type {
-  CredentialReadLifetime,
-  CredentialSourceControl,
-  EgressRef,
-  EgressRoute,
-  EgressSourceKey,
-} from "./drivers/credential-proxy/index.ts";
 import type { GitHubMetadataGrant } from "./prepared-github-egress.ts";
+
+/** Configuration generations never advance merely because Secret material rotates. */
+export interface EgressRef {
+  readonly id: string;
+  readonly generation: number;
+}
+
+export interface EgressSourceKey {
+  readonly installationId: string;
+  readonly namespaceId: string;
+  readonly source: EgressRef;
+  readonly backend: EgressRef;
+  readonly provider: EgressRef;
+}
+
+/** Cancellation and the absolute bound for one credential read. */
+export interface CredentialReadLifetime {
+  readonly signal: AbortSignal;
+  readonly deadlineAt: string;
+}
 
 /** Scope normalized by the issuer, always isolated to one dedicated execution's Agent. */
 export interface PreparedTokenGrant {
@@ -76,15 +88,6 @@ export interface PreparedTokenIssuer {
   admission(
     config: Readonly<Record<string, string>>,
   ): Pick<PreparedTokenSource, "origin" | "grant" | "schemaVersion">;
-  sourceFromRoute(
-    route: EgressRoute,
-    control: Pick<CredentialSourceControl, "sender" | "resolver">,
-  ): PreparedTokenSource | undefined;
-  configure(
-    source: PreparedTokenSource,
-    issuer: Readonly<Secret>,
-    signal: AbortSignal,
-  ): Promise<void>;
   withdraw(source: PreparedTokenSource, signal: AbortSignal): Promise<void>;
   ready(source: PreparedTokenSource, signal: AbortSignal): Promise<boolean>;
   resolve(
@@ -100,12 +103,6 @@ export interface TokenResolveOptions extends CredentialReadLifetime {
 
 export type PreparedTokenKind = "github_app_installation" | "prepared_source";
 
-export interface PreparedTokenRegistration {
-  readonly kind: PreparedTokenKind;
-  readonly source: PreparedTokenSource;
-  readonly secret: Readonly<Secret>;
-}
-
 /** The installed provider generation and admitted grant remain bound to this handle across renewal. */
 export interface PreparedTokenRef {
   readonly kind: PreparedTokenKind;
@@ -114,12 +111,11 @@ export interface PreparedTokenRef {
 
 /** Registration binds an immutable grant to its issuer secret. Its reference survives renewal. */
 export interface TokenService {
-  register(registration: PreparedTokenRegistration, signal: AbortSignal): Promise<PreparedTokenRef>;
   resolve(
     reference: PreparedTokenRef,
     options: TokenResolveOptions,
   ): Promise<PreparedTokenSelection | undefined>;
-  issuer(provider: EgressRef): Omit<PreparedTokenIssuer, "configure" | "resolve"> | undefined;
+  issuer(provider: EgressRef): Omit<PreparedTokenIssuer, "resolve"> | undefined;
 }
 
 /** Private OAuth lifecycle reference derived from a Source identity. */
@@ -135,6 +131,8 @@ export interface OAuthConnectionRegistration {
   readonly tokenUrl: string;
   readonly tokenEndpointAuthMethod: "none" | "client_secret_post" | "client_secret_basic";
   readonly resource?: string;
+  /** Repeated OAuth resource indicators for one explicitly shared account. */
+  readonly resources?: readonly string[];
   readonly clientId: string;
 }
 

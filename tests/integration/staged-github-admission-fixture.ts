@@ -159,6 +159,7 @@ export function withInstallationSecret(
   runtime: NonNullable<Awaited<ReturnType<typeof loadInstallationFile>>>,
   driver: ReturnType<typeof useInstallationSecretDriver>["driver"],
 ) {
+  assert.ok(runtime.installation.drivers.secret);
   return {
     ...runtime,
     installation: {

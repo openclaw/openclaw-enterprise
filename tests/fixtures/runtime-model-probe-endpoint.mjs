@@ -1,5 +1,5 @@
-import { scryptSync } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { randomUUID, scryptSync } from "node:crypto";
+import { readFileSync, watchFile } from "node:fs";
 import { get as httpGet } from "node:http";
 import { createServer } from "node:https";
 import { createRequire } from "node:module";
@@ -26,6 +26,7 @@ const echoPattern =
     : new RegExp(process.env.PROBE_ENDPOINT_ECHO_PATTERN, "g");
 const observing = process.env.PROBE_OBSERVE_NATIVE_PORT !== undefined;
 const workspaceHistory = process.env.PROBE_ENDPOINT_WORKSPACE_HISTORY === "1";
+const privateHarness = process.env.PROBE_PRIVATE_MODEL_HARNESS;
 const publicReadJourney = process.env.PROBE_PUBLIC_READ_JOURNEY === "1";
 const slackStandIn = process.env.PROBE_SLACK_STANDIN === "1";
 const skipperFixture =
@@ -212,6 +213,60 @@ function answerEvents(model, text, tag) {
   ];
 }
 
+// Keep startup checks tool-free. On the actual user turn, ask the advertised
+// Harness tool to join two strings. A replay of the arguments cannot supply
+// the contiguous result, and each invocation has a different call ID.
+function privateModelEvents(model, { input, tools }, host) {
+  const items = Array.isArray(input) ? input : [];
+  const result = items.findLast(
+    (item) =>
+      (item.type === "function_call_output" || item.type === "custom_tool_call_output") &&
+      item.call_id?.startsWith("call_private_"),
+  );
+  if (result) {
+    const callId = result.call_id;
+    if (JSON.stringify(result.output ?? "").includes(`executed-${callId}`)) {
+      emit({ event: "private-result", host, callId });
+      return answerEvents(model, "PRIVATE_TOOL_COMPLETE", callId);
+    }
+    return answerEvents(model, "PRIVATE_TOOL_FAILED");
+  }
+  if (!JSON.stringify(input ?? "").includes("OCE_PRIVATE_TOOL")) {
+    return undefined;
+  }
+  // The managed Codex thread exposes shell execution through code mode.
+  const codex = privateHarness === "codex";
+  // Responses Lite declares tools inside developer input items.
+  const additional = items.flatMap((item) => (item.type === "additional_tools" ? item.tools : []));
+  const offered = [...(tools ?? []), ...additional].flatMap((tool) => tool.tools ?? [tool]);
+  const kind = codex ? "custom" : "function";
+  if (!offered.some((tool) => tool.name === "exec" && tool.type === kind)) {
+    emit({ event: "private-tool-missing", tools: offered.map(({ name, type }) => [name, type]) });
+    return answerEvents(model, "PRIVATE_TOOL_MISSING");
+  }
+  const callId = `call_private_${randomUUID()}`;
+  const command = `printf '%s%s' executed- ${callId}`;
+  emit({ event: "private-call", host, callId });
+  const item = { status: "completed", call_id: callId, name: "exec" };
+  return toolCallEvents(
+    model,
+    `resp_${callId}`,
+    codex
+      ? {
+          ...item,
+          type: "custom_tool_call",
+          id: `ctc_${callId}`,
+          input: `text(await tools.exec_command(${JSON.stringify({ cmd: command, login: false })}));`,
+        }
+      : {
+          ...item,
+          type: "function_call",
+          id: `fc_${callId}`,
+          arguments: JSON.stringify({ command }),
+        },
+  );
+}
+
 // The smoke's model stand-in requests a real Codex tool call. The command reads
 // the endpoint from the managed skill; the provider-only title is never supplied
 // to the model or the command before the tool output returns.
@@ -361,7 +416,7 @@ function fileAuditEvents(model, request, caller) {
   ) {
     return answerEvents(model, "AUDIT_READ_TOOL_MISSING", `AUDIT_READ_TOOL_MISSING_${id}`);
   }
-  return functionCallEvents(model, `resp_audit_read_${id}`, {
+  return toolCallEvents(model, `resp_audit_read_${id}`, {
     id: `fc_audit_read_${id}`,
     type: "function_call",
     status: "completed",
@@ -449,21 +504,26 @@ function workspaceHistoryEvents(model, request) {
     name: "read",
     arguments: JSON.stringify({ path: "gateway-history.txt" }),
   };
-  return functionCallEvents(model, "resp_gateway_history", item);
+  return toolCallEvents(model, "resp_gateway_history", item);
 }
 
-function functionCallEvents(model, id, item) {
+function toolCallEvents(model, id, item) {
   const slot = { item_id: item.id, output_index: 0 };
+  const custom = item.type === "custom_tool_call";
   const base = { id, object: "response", model, created_at: Math.floor(Date.now() / 1000) };
   return [
     { type: "response.created", response: { ...base, status: "in_progress", output: [] } },
     {
       type: "response.output_item.added",
       output_index: 0,
-      item: { ...item, arguments: "", status: "in_progress" },
+      item: { ...item, [custom ? "input" : "arguments"]: "", status: "in_progress" },
     },
-    { type: "response.function_call_arguments.delta", ...slot, delta: item.arguments },
-    { type: "response.function_call_arguments.done", ...slot, arguments: item.arguments },
+    ...(custom
+      ? [{ type: "response.custom_tool_call_input.delta", ...slot, delta: item.input }]
+      : [
+          { type: "response.function_call_arguments.delta", ...slot, delta: item.arguments },
+          { type: "response.function_call_arguments.done", ...slot, arguments: item.arguments },
+        ]),
     { type: "response.output_item.done", output_index: 0, item },
     { type: "response.completed", response: { ...base, status: "completed", output: [item] } },
   ];
@@ -499,6 +559,96 @@ function turn(transport, model, request, respond, closed, caller) {
   }, delayMs);
 }
 
+let channelSocket;
+let channelNonce;
+let sendPendingMessage;
+const channelPeer = "USMOKE001";
+const dm = "DSMOKE001";
+// Only the local smoke stand-in receives this fixture. Send once over its
+// existing Socket Mode connection, after the proxy and Gateway are ready.
+if (slackStandIn) {
+  const file = "/fixture/smoke-slack-nonce";
+  sendPendingMessage = () => {
+    if (channelNonce || channelSocket?.readyState !== 1) {
+      return;
+    }
+    let nonce;
+    try {
+      nonce = readFileSync(file, "utf8");
+    } catch (error) {
+      if (error.code === "ENOENT") {
+        return;
+      }
+      throw error;
+    }
+    if (!/^OCE_SMOKE_[a-f0-9-]{36}$/u.test(nonce)) {
+      return;
+    }
+    channelNonce = nonce;
+    const ts = (Date.now() / 1000).toFixed(6);
+    channelSocket.send(
+      JSON.stringify({
+        type: "events_api",
+        envelope_id: randomUUID(),
+        accepts_response_payload: false,
+        payload: {
+          type: "event_callback",
+          team_id: "TSMOKE",
+          api_app_id: "ASMOKEA",
+          event_id: "Ev" + randomUUID(),
+          event_time: Math.floor(Date.now() / 1000),
+          authorizations: [
+            {
+              enterprise_id: null,
+              team_id: "TSMOKE",
+              user_id: "USMOKEA",
+              is_bot: true,
+              is_enterprise_install: false,
+            },
+          ],
+          event: {
+            type: "message",
+            ts,
+            event_ts: ts,
+            channel: dm,
+            channel_type: "im",
+            user: channelPeer,
+            text: `Reply with exactly this nonce and no other text: ${nonce}`,
+          },
+        },
+      }),
+    );
+    emit({ event: "slack-dm-sent", caller: "A" });
+  };
+  watchFile(file, { interval: 250, persistent: false }, sendPendingMessage);
+}
+
+async function acceptFixtureReply(request, response) {
+  let body = "";
+  for await (const chunk of request) {
+    body += chunk;
+    if (body.length > 65536) {
+      throw new Error("unexpected fixture reply size");
+    }
+  }
+  const reply = body.startsWith("{")
+    ? JSON.parse(body)
+    : Object.fromEntries(new URLSearchParams(body));
+  const accepted = reply.channel === dm;
+  if (accepted && reply.text === channelNonce) {
+    emit({ event: "slack-dm-answered", caller: "A" });
+  }
+  const ts = (Date.now() / 1000).toFixed(6);
+  response.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+  response.end(
+    JSON.stringify(
+      accepted
+        ? { ok: true, channel: dm, ts, message: { type: "message", ts, text: reply.text } }
+        : { ok: false, error: "channel_not_found" },
+    ),
+  );
+}
+
 function slackRequest(request, response) {
   if (!slackStandIn || request.headers.host?.split(":")[0] !== "slack.com") {
     return false;
@@ -512,14 +662,44 @@ function slackRequest(request, response) {
       ok: true,
       team: "Smoke",
       team_id: "TSMOKE",
+      app_id: `ASMOKE${suffix}`,
       user: `smoke_${suffix}`,
       user_id: `USMOKE${suffix}`,
       bot_id: `BSMOKE${suffix}`,
       url: "https://smoke.slack.com/",
       is_enterprise_install: false,
     };
-  } else if (method === "apps.connections.open" && token.startsWith("xapp-1-smoke-")) {
+  } else if (
+    method === "apps.connections.open" &&
+    token === `xapp-1-ASMOKE${suffix}-${suffix.toLowerCase()}`
+  ) {
     result = { ok: true, url: `wss://wss-primary.slack.com/socket/${suffix}` };
+  } else if (channelNonce && token === "xoxb-smoke-a" && method === "users.info") {
+    result = {
+      ok: true,
+      user: {
+        id: channelPeer,
+        name: "smoke_user",
+        team_id: "TSMOKE",
+        is_bot: false,
+        profile: { display_name: "smoke_user" },
+      },
+    };
+  } else if (
+    channelNonce &&
+    token === "xoxb-smoke-a" &&
+    (method === "conversations.info" || method === "conversations.open")
+  ) {
+    result = { ok: true, channel: { id: dm, is_im: true, user: channelPeer } };
+  } else if (
+    channelNonce &&
+    token === "xoxb-smoke-a" &&
+    (method === "chat.postMessage" || method === "chat.update")
+  ) {
+    void acceptFixtureReply(request, response).catch(() =>
+      response.end('{"ok":false,"error":"invalid_arguments"}'),
+    );
+    return true;
   } else if (method === "users.list" && token.startsWith("xoxb-smoke-")) {
     result = {
       ok: true,
@@ -554,6 +734,15 @@ const server = createServer(
       return;
     }
     const caller = callerLabel(request);
+    if (privateHarness) {
+      emit({
+        event: "private-request",
+        host: request.headers.host,
+        approvedRoute: request.method === "POST" && request.url === "/v1/responses",
+        authenticated:
+          caller === "private-model" && /^Bearer /i.test(request.headers.authorization ?? ""),
+      });
+    }
     if (caller === null) {
       response.writeHead(401, { "content-type": "application/json" });
       response.end(rejection);
@@ -575,8 +764,10 @@ const server = createServer(
         return;
       }
       let model = "unknown";
+      let parsed;
       try {
-        model = JSON.parse(body).model;
+        parsed = JSON.parse(body);
+        model = parsed.model;
       } catch {
         // A malformed body still gets an answer; the caller validates it.
       }
@@ -602,6 +793,13 @@ const server = createServer(
         emit({ event: "turn-answered", transport: "https", status: 401 });
         return;
       }
+      if (privateHarness && parsed) {
+        const events = privateModelEvents(model, parsed, request.headers.host);
+        if (events) {
+          sseResponse(response, events);
+          return;
+        }
+      }
       response.on("close", () => emit({ event: "turn-closed", transport: "https" }));
       turn(
         "https",
@@ -619,7 +817,13 @@ const server = createServer(
 // connection, completed TLS handshake and failed handshake.
 server.on("connection", () => emit({ event: "connection" }));
 server.on("secureConnection", () => emit({ event: "secure" }));
-server.on("tlsClientError", (error) => emit({ event: "tls-error", code: error.code ?? null }));
+server.on("tlsClientError", (error, socket) =>
+  emit({
+    event: "tls-error",
+    code: error.code ?? null,
+    ...(privateHarness && { servername: socket.servername }),
+  }),
+);
 
 const sockets = new WebSocketServer({ noServer: true });
 server.on("upgrade", (request, socket, head) => {
@@ -630,6 +834,9 @@ server.on("upgrade", (request, socket, head) => {
   ) {
     sockets.handleUpgrade(request, socket, head, (webSocket) => {
       const caller = request.url.endsWith("/B") ? "B" : "A";
+      if (caller === "A") {
+        channelSocket = webSocket;
+      }
       emit({ event: "slack-socket", caller });
       webSocket.send(
         JSON.stringify({
@@ -639,6 +846,9 @@ server.on("upgrade", (request, socket, head) => {
           debug_info: { host: "smoke" },
         }),
       );
+      if (caller === "A") {
+        sendPendingMessage?.();
+      }
     });
     return;
   }
@@ -774,7 +984,7 @@ function observe(key, value) {
   emit({ event: "observe", key, value });
 }
 
-server.listen(443, listenHost, () => {
+server.listen(privateHarness ? 8443 : 443, listenHost, () => {
   emit({ event: "listening" });
   if (!observing) {
     return;

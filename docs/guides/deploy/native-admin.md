@@ -25,7 +25,8 @@ browser onboarding and reopening the same conversation.
 - Private workspace routing already works for the target Agents. Private routing is enabled by default, but its controllers, GatewayClass, service-key Secret, and Helm values must be ready. Helm rejects an explicit routing opt-out while native admin is enabled.
 - A public wildcard DNS name and HTTPS certificate route traffic to the OCC API Service, not to Envoy. Use a previously unused `agentNativeAdmin.domain` for the first pilot rollout; do not reuse a domain from prior native UI experiments because OCC does not evict already registered browser service workers.
 - The configured Agent domain is separate from the console host and does not include a wildcard, scheme, port, or path.
-- In shared-cookie mode, configure HTTPS Console and Agent DNS hosts under a common non-public suffix. OCC derives the shared session cookie domain; for `console.oce.example.com` and `agents.oce.example.com`, it is `oce.example.com`. Every host that receives this cookie must be a trusted OCE ingress endpoint. The Agent suffix is required even when native access is disabled.
+- The Agent DNS suffix is required even with native access disabled. Use HTTPS hosts with a common non-public suffix. For `console.oce.example.com` and `agents.oce.example.com`, OCC derives the shared cookie domain `oce.example.com`. Every host receiving that cookie must be a trusted OCE ingress endpoint.
+- In shared-cookie mode, keep cookie domains disjoint across Installations. Identical scopes let a second sign-in overwrite the first cookie. Nested scopes can send duplicate cookies, which OCE rejects.
 - Each pilot Agent uses native trusted-proxy authentication with `occ-workspace-files` granted `operator.admin`, native `controlUi.enabled: true`, the derived Agent origin in `controlUi.allowedOrigins`, and a runtime qualified for delegated browser identity.
 - Users have exact Agent `operate` for chat or `administer` for administration. A runtime must enforce the narrow chat scopes before chat-only access is available.
 
@@ -55,11 +56,10 @@ agentNativeAdmin:
   domain: agents.oce.example.com
 ```
 
-Keep the existing OIDC sign-in and recovery-user settings. Console and Agent
-hosts must use HTTPS on the same registrable site. Google sign-in, OIDC and
-sandbox preview cannot be combined with this mode. The exchange creates no user
-or grant; the signed-in person needs `operate` for chat or `administer` for
-administration on the exact Agent. See the
+Host-only exchange requires guarded OIDC and HTTPS hosts on the same registrable
+site. Preserve the recovery user. Keep Google sign-in and sandbox preview disabled.
+The exchange creates no user or grant. Chat requires `operate` on the Agent.
+Administration requires `administer` on that Agent. See the
 [session boundary](../../reference/agent-native-admin.md#host-only-session-exchange).
 
 Expose the API Service through your existing public ingress layer. The chart does not create this route. This example shows the required shape; adapt the Ingress class, certificate, and selectors to your cluster:
@@ -146,7 +146,7 @@ its matching identity fields and opt-in settings in the saved Configuration.
 
 ## Configure each Agent
 
-For a new Agent, use **Enable browser chat** on Create Agent. Use the procedure below for existing Agents after the API feature and wildcard route are enabled. Native browser availability requires the Agent's native configuration to trust the exact derived Agent origin. In an existing authenticated console browser session, open the status URL before the final compatible redeploy:
+For a new Agent, select **Enable browser chat** on Create Agent. For an existing Agent, enable the API feature and wildcard route first. The Agent must trust its exact browser origin. In a signed-in console session, open the status URL to get that origin:
 
 ```text
 https://occ.example.com/namespaces/<namespaceId>/agents/<agentId>/native-admin
@@ -185,11 +185,15 @@ A `200` response with `data.status: "unsupported"` can still supply `data.host`,
 }
 ```
 
-Keep existing model, Harness, channel, gateway, Secret reference, and allowed origin settings. Add the exact origin to any existing allowed origins and preserve other `requiredHeaders` when adding `x-openclaw-scopes`. Chat availability requires this saved scope-header policy and a runtime that enforces the [chat authority ceiling](../../reference/agent-native-admin.md#native-authority-and-drift). `publicOrigin` is optional for native admin access: set it to the same origin so links the Agent returns, such as embedded Diffs viewer links, open through this Agent host instead of the Gateway's private address. Review any other Agents sharing this Configuration before saving; they use its new values on their next deployment. Resolve explicitly disabled UI and conflicting authentication policy with the Configuration owner instead of silently overwriting them.
+Keep existing model, Harness, channel, Gateway, credential binding and allowed origin settings. Add the exact origin to any existing allowed origins and preserve other `requiredHeaders` when adding `x-openclaw-scopes`. Chat availability requires this saved scope-header policy and a runtime that enforces the [chat authority ceiling](../../reference/agent-native-admin.md#native-authority-and-drift). `publicOrigin` is optional for native admin access: set it to the same origin so links the Agent returns, such as embedded Diffs viewer links, open through this Agent host instead of the Gateway's private address. Review any other Agents sharing this Configuration before saving; they use its new values on their next deployment. Resolve explicitly disabled UI and conflicting authentication policy with the Configuration owner instead of silently overwriting them.
 
 The editor preserves Secret bindings. If someone saves a newer Configuration first, OCC refuses your stale save. Choose **Reload draft**, check your edits against the current values, then save only the changes you still intend. See [Configuration update conflicts](../../reference/configuration.md#create-read-update-and-delete) for the API contract.
 
-Do not set unsupported gateway authentication fields, `controlUi.dangerouslyDisableDeviceAuth`, or `controlUi.dangerouslyAllowHostHeaderOriginFallback`. Deploy the updated Agent revision, then call the status route again and expect `data.status: "available"` with the same `data.origin`. For `stopped` or `unavailable`, follow the [troubleshooting checks](#troubleshooting) before changing configuration.
+Do not set unsupported gateway authentication fields, `controlUi.dangerouslyDisableDeviceAuth`, or `controlUi.dangerouslyAllowHostHeaderOriginFallback`.
+
+If the current version uses staged managed credentials or the draft adds a staged managed model credential, [stop the Agent](../console/agent-details.md#stop-and-resume) before deployment. **Stop requested** can still mean shutdown is in progress. Use **Refresh stop status** until you see **No current version**. If the Stop row is hidden, check `GET /namespaces/<namespaceId>/agents/<agentId>`. Wait for `data.desiredRuntimeState` to be `"stopped"` and `data.activeRevisionId` to be absent.
+
+Deploy the updated Agent revision, then call the status route again and expect `data.status: "available"` with the same `data.origin`. For `stopped` or `unavailable`, follow the [troubleshooting checks](#troubleshooting) before changing configuration.
 
 Compute creates and mounts the revision's browser credential during deployment.
 Do not add people to `allowUsers` or configure native aliases for OCE access.
@@ -288,7 +292,7 @@ Match the refused request’s ID to `http.completed`. HTTP admission refusals ca
 | Console panel is hidden                             | Feature enablement and exact Agent `operate` or `administer` permission.                                                                                                                             |
 | Panel or status API reports `stopped`               | A stopped Agent with no selected version returns only `data.status: "stopped"`, without an origin. Deploy the Agent if native admin access is intended.                                              |
 | Panel or status API reports `unavailable`           | No version is serving: there is no selected version yet, or a newer dedicated deployment stopped it and is starting or failed. Check Deployment activity, fix a failure, and redeploy.               |
-| Panel says browser chat is off                      | The selected version's Configuration does not turn on the browser UI. Add the settings in [Configure each Agent](#configure-each-agent), then deploy.                                                |
+| Panel says browser chat is off                      | The selected version's Configuration does not turn on the browser UI. Follow [Configure each Agent](#configure-each-agent) to save the settings and deploy the draft.                                |
 | Panel reports unsupported                           | Check the selected version's [native configuration requirements](../../reference/agent-native-admin.md#requirements) and Compute support for `getGatewayBrowserRequest` and its revision credential. |
 | Native tab cannot load                              | Browser wildcard DNS/TLS to API, the selected session mode, host-to-Agent resolution, native `controlUi.allowedOrigins`, and private gateway routing.                                                |
 | Browser reports service-worker registration failure | Expected for the pilot. OCC blocks native service-worker script requests and adds `worker-src 'none'` to proxied responses.                                                                          |

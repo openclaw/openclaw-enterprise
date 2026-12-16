@@ -32,7 +32,7 @@ export function renderedRecord(value: unknown, description: string) {
   return record;
 }
 
-function renderedRecords(value: unknown, description: string) {
+export function renderedRecords(value: unknown, description: string) {
   assert.ok(Array.isArray(value), `expected ${description} array`);
   return value.map((item: unknown) => renderedRecord(item, description));
 }
@@ -42,7 +42,7 @@ function renderedString(value: unknown, description: string) {
   return value;
 }
 
-function commandStrings(value: unknown) {
+export function commandStrings(value: unknown) {
   assert.ok(Array.isArray(value), "expected command arguments");
   return value.map((item: unknown) => renderedString(item, "command argument"));
 }
@@ -371,6 +371,8 @@ export async function checkUpgradeRemovesSetupCode(createFixture: DedicatedDeplo
   const previous = createFixture({ clock: { now: 0 } });
   await prepareAndMarkWorkloadsReady(previous);
   assert.equal((await previous.prepare()).ready, false);
+  // Both old Pods exist when Compute requests that they reload their mounted files.
+  save(previous.read("Deployment", gatewayName));
   const secret = workspaceSetupSecret(previous.objects);
   const nodeName = secret.metadata.name;
   const encode = (value: string) => Buffer.from(value, "utf8").toString("base64");

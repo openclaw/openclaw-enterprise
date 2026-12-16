@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { routedGatewayConfiguration } from "./kubernetes-routed-options.ts";
 
 export { routedGatewayConfiguration };
@@ -14,40 +13,66 @@ export const tenant = {
   createdAt: "2026-08-18T00:00:00.000Z",
 };
 
-export const apiKeyAuth = {
-  method: "api_key",
-  source: {
-    kind: "secret",
-    namespaceId: tenant.id,
-    id: "sec_00000000-0000-4000-8000-000000000001",
-  },
-  secretDriverId: "kubernetes-secret",
-};
+export const embeddedAuth = /** @type {const} */ ({
+  method: "credential_source",
+  sourceId: "cs_00000000-0000-4000-8000-000000000001",
+});
+export const startupSource = /** @type {const} */ ({
+  sourceId: embeddedAuth.sourceId,
+  sourceType: "static",
+  tokenServiceInstanceId: "00000000-0000-4000-8000-000000000001",
+});
+export const apiKeyAuth = /** @type {const} */ ({
+  ...embeddedAuth,
+  startup: { delivery: "direct", loginMode: "api_key" },
+});
+export const patAuth = /** @type {const} */ ({
+  ...embeddedAuth,
+  startup: { delivery: "direct", loginMode: "codex_pat" },
+});
 
-export function authContext(revision, namespace = kubernetesNamespaceName(tenant.id)) {
-  return {
-    harnessAuth:
-      revision.harnessAuth.source?.kind === "secret"
-        ? {
-            ...revision.harnessAuth,
-            backendRef: {
-              namespaceName: namespace,
-              name: "occ-model-key",
-              key: "value",
-              uid: "model-secret-uid",
-            },
+/** @returns {import("../../packages/contracts/src/index.ts").ComputeRevisionContext} */
+export function authContext({ harnessAuth }) {
+  const authorize = async () => {};
+  const value = "fixture-model-key";
+  if (harnessAuth.startup) {
+    return {
+      harnessAuth,
+      harnessStartupCredential: { authorize, resolve: async () => ({ value, version: "1" }) },
+    };
+  }
+  if (harnessAuth.sourceId === embeddedAuth.sourceId) {
+    return {
+      harnessAuth,
+      gatewayStartupCredentials: {
+        authorize,
+        resolve: async (_signal, name) => {
+          if (!name) {
+            throw new Error("Expected the admitted model variable");
           }
-        : revision.harnessAuth,
-  };
+          return { [name]: { value, sourceVersion: "1" } };
+        },
+      },
+    };
+  }
+  return { harnessAuth };
 }
 
-export function preparedAuth(driver, namespace, embedded = false, harnessAuth = apiKeyAuth) {
+export function preparedAuth(
+  driver,
+  namespace,
+  embedded = false,
+  harnessAuth = embedded ? embeddedAuth : apiKeyAuth,
+) {
   const revision = {
+    id: "revision-routed-1",
+    agentId: "agent-routed",
     namespaceId: tenant.id,
     harness: embedded
       ? { id: "openclaw", version: "1.0.0", mode: "embedded" }
       : { id: "codex", version: "1.0.0", mode: "dedicated" },
     harnessAuth,
+    credentialSources: [startupSource],
     configuration: { agents: { defaults: { model: embedded ? "openai/gpt-5" : "codex/gpt-5" } } },
   };
   revision.harness.overrides = {};
@@ -56,10 +81,7 @@ export function preparedAuth(driver, namespace, embedded = false, harnessAuth = 
     revision.harnessAuth,
     revision.configuration,
   );
-  return driver.harnessAuthForRevision(revision, authContext(revision, namespace), {
-    name: namespace,
-    plane: "execution",
-  });
+  return driver.harnessAuthForRevision(revision, authContext(revision));
 }
 
 export function digest(value, length = 12) {
@@ -84,9 +106,9 @@ export function routedRevision(driver, overrides = {}) {
   const revision = {
     id: "revision-routed-1",
     backendId: null,
-    executionAdmission: { version: 2, mode: "unprotected" },
     namespaceId: tenant.id,
     agentId: "agent-routed",
+    development: true,
     revision: 1,
     configurationId: "cfg_00000000-0000-4000-8000-000000000009",
     configurationKind: "agent",
@@ -103,7 +125,8 @@ export function routedRevision(driver, overrides = {}) {
       gateway: routedGatewayConfiguration(),
     },
     harness: { id: "codex", version: "1.0.0", mode: "dedicated" },
-    harnessAuth: apiKeyAuth,
+    harnessAuth: overrides.harness?.mode === "embedded" ? embeddedAuth : apiKeyAuth,
+    credentialSources: [startupSource],
     compute: { id: driver.id, implementation: driver.implementation },
     servicePrincipalId: "service-principal-routed",
     createdAt: tenant.createdAt,

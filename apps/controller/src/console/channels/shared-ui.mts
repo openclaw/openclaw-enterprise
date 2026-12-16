@@ -78,7 +78,7 @@ export interface ChannelSectionOptions {
   copy?: SectionCopy;
   // Why Disable would be refused before any request; the button is shown disabled with it.
   disableRefusal?: string | null;
-  savedNotice?: string;
+  savedNotice?: string | Text;
   onSave(values: ChannelValues, secrets: BindingUpdate): Promise<void>;
   onStateChange?(status: SaveState): void;
   onReload?(): void;
@@ -818,7 +818,7 @@ function openDrawer(
   // Only ordinary channel controls belong to this draft. Enrollment fields own their input.
   const fields = [
     ...body.querySelectorAll<Control>(
-      "input[id]:not([type=password]):not([data-credential-enrollment]), select[id]:not([data-channel-binding]), textarea[id]",
+      "input[id]:not([type=password]), select[id]:not([data-channel-binding]), textarea[id]",
     ),
   ];
   const fieldValues = (list: Control[]): Record<string, FieldValue> =>

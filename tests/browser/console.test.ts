@@ -31,6 +31,7 @@ import {
   holdRequests,
   login,
   loginThroughForm,
+  nativeValues,
   newPage,
   nextFrames,
   nonAuthWriteRequests,
@@ -47,7 +48,9 @@ import {
   waitForSettledFetches,
 } from "./console-fetch-accounting.ts";
 import { responseTo } from "./console-action-helpers.ts";
-import { restrict } from "../helpers/iam-grants.ts";
+import { nativeAdminComputeDriver, nativeAdminValues } from "./console-agents-test-support.ts";
+import { createNativeConsoleFixture, nativeBrowserSupported } from "./console-native-ingress.ts";
+import { grantRole, restrict } from "../helpers/iam-grants.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 import { within } from "../helpers/wait-for.ts";
 import { WORKSPACE_FILES_UNAVAILABLE, SIGN_IN_UNAVAILABLE } from "../helpers/refusal-text.mjs";
@@ -714,10 +717,19 @@ test("console browser flow keeps Namespace URL state across global pages and log
   await page.getByRole("menuitem", { name: "Settings" }).click();
   await page.getByRole("heading", { name: "Settings" }).waitFor();
   assert.match(page.url(), new RegExp(`/console/settings\\?namespace=${beta.id}$`));
+  // A slow ceiling read must not turn Back into a refused in-flight write.
+  const ceilingRead = await holdRequests(
+    t,
+    page,
+    `${fixture.origin}/installation/sandbox-network-policy-ceiling`,
+    { method: "GET", once: true },
+  );
   await page.reload();
+  await ceilingRead.requested;
   await page.locator("#main").getByText(fixture.credentials.email.toLowerCase()).waitFor();
   await page.goBack();
   await page.getByRole("heading", { name: "Backends" }).waitFor();
+  ceilingRead.release();
   assert.match(page.url(), new RegExp(`/console/backends\\?namespace=${beta.id}$`));
 
   await page.getByRole("link", { name: "Agents" }).click();
@@ -1073,9 +1085,9 @@ test("Agents with no readable Namespace names it once and keeps one Refresh", as
   }
 });
 
-// Secrets are scoped to a Namespace as Agents are: a URL naming one the caller cannot read shows
+// Credentials are scoped to a Namespace as Agents are: a URL naming one the caller cannot read shows
 // the unavailable panel and reads nothing for it.
-test("Secrets for a Namespace the caller cannot read shows Namespace unavailable", async (t) => {
+test("Credentials for a Namespace the caller cannot read shows Namespace unavailable", async (t) => {
   const fixture = await createConsoleAppFixture(t);
   await fixture.bootstrap();
   await fixture.createNamespace("Readable", { ready: true });
@@ -1083,7 +1095,7 @@ test("Secrets for a Namespace the caller cannot read shows Namespace unavailable
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
   await trackSettledFetches(page);
-  await login(page, fixture, `/console/secrets?namespace=${unreadable}`);
+  await login(page, fixture, `/console/credentials?namespace=${unreadable}`);
   await page
     .locator(".state-panel")
     .getByRole("heading", { name: "Namespace unavailable", exact: true })
@@ -1113,13 +1125,16 @@ test("an unchanged retained view without a Namespace selection selects the defau
   assert.equal(new URL(page.url()).searchParams.get("namespace"), null);
   // A settled view is retained reusable, so returning to it takes the unchanged fast path.
   await page.locator('.content [aria-live="polite"][aria-busy="false"]').waitFor();
-
   await openShellMenu(page);
+  const scimRead = page.waitForResponse(fixture.origin + "/api/auth/scim");
   await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
   await page
     .locator("#main")
     .getByText(fixture.credentials.email.toLowerCase(), { exact: true })
     .waitFor();
+  // The fixture has no trusted Console origin and no readable Namespace to confirm access.
+  assert.equal((await scimRead).status(), 503);
+  await waitForSettledFetches(page, "/api/auth/scim", 1);
   fixture.policy.restrictions.splice(fixture.policy.restrictions.indexOf(denyAll), 1);
   // The retained Backends view revalidates unchanged, but its shell was built without a selection.
   await page.goBack();
@@ -3697,7 +3712,7 @@ test("Namespaces recovers stale selection inline and handles losing all readable
   const selector = page.getByRole("combobox", { name: "Choose a valid Namespace", exact: true });
   assert.equal(await selector.isVisible(), true);
   assert.equal(await page.locator(".page-header select").count(), 0);
-  // The panel gives the reason Agents and Secrets give for the same ID, not a bare heading
+  // The panel gives the reason Agents and Credentials give for the same ID, not a bare heading
   // (finding 2956).
   const reason = page
     .getByRole("status")
@@ -3830,15 +3845,15 @@ test("compact navigation preserves the page position while its drawer can still 
   const namespace = namedResource(
     await fixture.createNamespace("Drawer scrolling", { ready: true }),
   );
-  // Agent credentials make a long Secret library; debug image rows later make the drawer scroll.
+  // The Agent rows make the page scroll. Debug image rows later make the drawer scroll.
   for (let index = 1; index <= 6; index += 1) {
     await fixture.createAgent(namespace.id, `Scroll Agent ${index}`);
   }
   const { page } = await newPage(t, fixture, {
     context: { viewport: { width: 390, height: 480 } },
   });
-  const secretsPath = `/console/secrets?namespace=${namespace.id}`;
-  await login(page, fixture, secretsPath);
+  const agentsPath = `/console/agents?namespace=${namespace.id}`;
+  await login(page, fixture, agentsPath);
   await page.locator(settledView).waitFor();
   assert.ok(
     await page.evaluate(
@@ -3864,13 +3879,13 @@ test("compact navigation preserves the page position while its drawer can still 
   await page.getByRole("link", { name: "Namespaces", exact: true }).click();
   await page.getByRole("list", { name: "Namespaces", exact: true }).waitFor();
   await toggle.click();
-  await page.getByRole("link", { name: "Credentials", exact: true }).click();
+  await page.getByRole("link", { name: "Agents", exact: true }).click();
   await page.locator(settledView).waitFor();
   const returned = await page.evaluate(() => {
     const heading = globalThis.document.querySelector("h1");
-    const search = globalThis.document.querySelector("#secret-search");
+    const search = globalThis.document.querySelector('input[aria-label="Search Agents"]');
     if (heading === null || search === null) {
-      throw new Error("Expected Secrets heading and search");
+      throw new Error("Expected Agents heading and search");
     }
     return {
       scrollY: globalThis.scrollY,
@@ -3891,7 +3906,7 @@ test("compact navigation preserves the page position while its drawer can still 
 
   await page.goto(`${fixture.origin}/console/settings?namespace=${namespace.id}`);
   await page.getByRole("switch", { name: "Debug mode" }).check();
-  await page.goto(`${fixture.origin}${secretsPath}`);
+  await page.goto(`${fixture.origin}${agentsPath}`);
   await page.locator(settledView).waitFor();
   await toggle.click();
   const diagnostics = page.getByRole("region", { name: "Build and runtime images" });
@@ -4376,6 +4391,12 @@ test("login ignores untrusted returns and resolves an opaque Agent key only afte
   assert.equal(lookups, 2);
 });
 
+async function submitNativeLogin(page: Page, credentials: { email: string; password: string }) {
+  await page.getByLabel("Email", { exact: true }).fill(credentials.email);
+  await page.getByLabel("Password").fill(credentials.password);
+  await page.getByRole("button", { name: "Sign in" }).click();
+}
+
 // A caller who may open only this Agent's browser UI signs in from its native link. Their
 // Namespace is unreadable, so the ordinary Agent page cannot render; the link must still lead to
 // the launch, without opening anything or widening what they can read.
@@ -4418,11 +4439,7 @@ async function nativeOnlyAgent(t: TestContext) {
     await page.unroute(statusPath);
     await page.route(statusPath, handler);
   };
-  const signIn = async () => {
-    await page.getByLabel("Email", { exact: true }).fill(fixture.credentials.email);
-    await page.getByLabel("Password").fill(fixture.credentials.password);
-    await page.getByRole("button", { name: "Sign in" }).click();
-  };
+  const signIn = (credentials = fixture.credentials) => submitNativeLogin(page, credentials);
   return { fixture, page, key, host, allow, refuse, answer, signIn };
 }
 
@@ -4453,6 +4470,90 @@ test("a native Agent link offers the launch when the Namespace is unreadable", a
   await page.getByRole("link", { name: "Open Agent UI", exact: true }).waitFor();
 });
 
+test("a native Agent link offers chat with Namespace read but no Agent read", async (t) => {
+  if (!nativeBrowserSupported(t)) {
+    return;
+  }
+  const { fixture, browserOptions } = await createNativeConsoleFixture(t, {
+    nativeAdminGatewayApiKey: async () => "native-admin-gateway-api-key",
+    agentGatewayManagedMode: false,
+    computeDriver: nativeAdminComputeDriver(
+      "wss://private-gateway.example.invalid/namespaces/native-admin/agents/agent",
+    ),
+  });
+  await fixture.bootstrap();
+  const namespace = await fixture.createNamespace("Shared chat", { ready: true });
+  const agent = await fixture.createAgent(namespace.id, "Chat Agent", nativeValues("chat"));
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const statusPath = `${path}/native-admin`;
+
+  // Use the host assigned by the Controller for both the deployed origin and the return key.
+  const previous = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  const { origin } = jsonObject((await fixture.request("GET", statusPath)).data);
+  assert.ok(typeof origin === "string");
+  const key = /^agent-([0-9a-f]{32})\./.exec(new URL(origin).hostname)?.[1];
+  assert.ok(key);
+  await fixture.updateConfiguration(
+    namespace.id,
+    agent.configurationId,
+    nativeAdminValues("chat", origin),
+  );
+  await fixture.seedActiveAgentRevision(namespace.id, agent.id, previous.revision.id);
+  const member = await fixture.createNamespaceMember("operator", namespace.id, [
+    ["read", "namespace"],
+  ]);
+  grantRole(fixture.policy, member.principal.id, {
+    id: "chat-operator",
+    namespaceId: namespace.id,
+    resource: { kind: "agent", id: agent.id },
+    permissions: { agent: ["operate"] },
+  });
+
+  const { page } = await newPage(t, fixture, browserOptions);
+  const requests = apiRequests(page, fixture.origin);
+  const nativeLink = `${fixture.origin}/console/#native-agent=${key}`;
+  await page.goto(nativeLink, { waitUntil: "commit" });
+  await page.waitForLoadState("domcontentloaded");
+  await page.getByRole("button", { name: "Sign in" }).waitFor();
+  const [detail] = await Promise.all([
+    responseTo(page, "GET", fixture.origin + path),
+    submitNativeLogin(page, member.credentials),
+  ]);
+  assert.equal(detail.status(), 403);
+  const chat = page.getByRole("link", { name: "Open chat", exact: true });
+  await chat.waitFor();
+  assert.equal(await chat.getAttribute("href"), `${origin}/`);
+  assert.equal(page.context().pages().length, 1);
+  assert.equal(await page.getByText(agent.name, { exact: true }).count(), 0);
+
+  // A missing Agent must keep the ordinary 404 even while this return is current.
+  await page.route(
+    fixture.origin + path,
+    (route) => route.fulfill(apiErrorResponse(404, "NOT_FOUND", "Agent unavailable.")),
+    { times: 1 },
+  );
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await page.getByRole("heading", { name: "Resource unavailable", exact: true }).waitFor();
+  assert.equal(await chat.count(), 0);
+
+  // Even with the grant intact, the ordinary Agent URL cannot replay a native return.
+  const denied = page.getByRole("heading", { name: "Access denied", exact: true });
+  await page.reload();
+  await denied.waitFor();
+  assert.equal(requests.filter((request) => request.path === statusPath).length, 1);
+  await page.goto(nativeLink);
+  await chat.waitFor();
+
+  // A status refusal must remove the launch and restore the original Agent read refusal.
+  restrict(fixture.policy, "operate", "agent", { namespaceId: namespace.id, resourceId: agent.id });
+  const revoked = responseTo(page, "GET", fixture.origin + statusPath);
+  await page.getByRole("button", { name: "Refresh access" }).click();
+  assert.equal((await revoked).status(), 403);
+  await denied.waitFor();
+  assert.equal(await chat.count(), 0);
+  await page.getByText("Request details", { exact: true }).waitFor();
+});
+
 test("native Agent recovery reports lost access on Refresh and survives signing in again", async (t) => {
   const { fixture, page, key, allow, refuse, answer, signIn } = await nativeOnlyAgent(t);
   await answer(allow);
@@ -4476,41 +4577,36 @@ test("native Agent recovery reports lost access on Refresh and survives signing 
   await signIn();
   await page.getByRole("heading", { name: "Open this Agent" }).waitFor();
   await page.getByRole("link", { name: "Open Agent UI", exact: true }).waitFor();
+
+  // The simulated status would still offer a launch. A different account must never ask.
+  const other = await fixture.createAccountWithPolicy("other", () => {});
+  expireSessions(fixture);
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await page.getByText("Your session has expired").waitFor();
+  const requests = apiRequests(page, fixture.origin);
+  await signIn(other.credentials);
+  await page.getByRole("heading", { name: NO_READABLE_NAMESPACES, exact: true }).waitFor();
+  assert.equal(new URL(page.url()).pathname, "/console/agents");
+  assert.equal(
+    requests.some(({ path }) => path.endsWith("/native-admin")),
+    false,
+  );
 });
 
 test("native Agent recovery survives signing in again through a provider", async (t) => {
   const { fixture, page, key, allow, answer, signIn } = await nativeOnlyAgent(t);
   const attemptId = "c".repeat(43);
-  const envelope = (data: unknown) => ({
-    status: 200,
-    contentType: "application/json",
-    body: JSON.stringify({ data, meta: { requestId: "browser-native-provider" } }),
-  });
-  let sessionKey: string | undefined;
-  await page.route("**/api/auth/providers", (route) =>
-    route.fulfill(envelope({ google: true, sessionBinding: true })),
+  await offerPartner(page);
+  const provider = `/api/auth/providers/${partnerProvider.route}`;
+  await page.route(fixture.origin + provider + "/start", (route) =>
+    route.fulfill(signInReply({ url: partnerProvider.authorizationUrl, attemptId })),
   );
-  await page.route("**/api/auth/providers/google/start", (route) =>
-    route.fulfill(
-      envelope({
-        url: "https://accounts.google.com/o/oauth2/v2/auth?client_id=fixture",
-        attemptId,
-      }),
-    ),
-  );
-  // The real controller issues the session; only the provider hop is modeled.
-  await page.route("https://accounts.google.com/**", async (route) => {
-    await page.context().request.post(`${fixture.origin}/api/auth/sign-in/email`, {
-      headers: { origin: fixture.origin },
-      data: { email: fixture.credentials.email, password: fixture.credentials.password },
-    });
-    const session = await page.context().request.get(`${fixture.origin}/api/auth/session`);
-    const body: unknown = await session.json();
-    sessionKey = String(jsonObject(jsonObject(body).data).sessionKey);
-    await route.fulfill({ status: 302, headers: { location: `${fixture.origin}/console/` } });
-  });
-  await page.route("**/api/auth/providers/google/result", (route) =>
-    route.fulfill(envelope({ sessionKey })),
+  await modelProviderReturn(
+    page,
+    fixture,
+    partnerProvider.authorizationUrl,
+    provider + "/result",
+    attemptId,
   );
   await answer(allow);
   await page.goto(`${fixture.origin}/console/#native-agent=${key}`);
@@ -4521,7 +4617,11 @@ test("native Agent recovery survives signing in again through a provider", async
   expireSessions(fixture);
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
   await page.getByText("Your session has expired").waitFor();
-  await page.getByRole("button", { name: "Continue with Google" }).click();
+  await Promise.all([
+    page.waitForURL(fixture.origin + "/console/", { waitUntil: "commit" }),
+    page.getByRole("button", { name: "Continue with Partner SSO" }).click(),
+  ]);
+  await page.waitForLoadState("domcontentloaded");
   await page.getByRole("heading", { name: "Open this Agent" }).waitFor();
   await page.getByRole("link", { name: "Open Agent UI", exact: true }).waitFor();
 });

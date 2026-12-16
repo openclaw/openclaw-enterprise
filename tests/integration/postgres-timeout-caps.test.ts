@@ -6,6 +6,7 @@ import type { Pool, PoolClient } from "pg";
 import { AuditEventFactory } from "../../packages/audit/src/index.ts";
 import { PostgresPlatformState, type PostgresPool } from "../../packages/occ/src/index.ts";
 import { ensurePostgresAgentBootstrap } from "../helpers/postgres-agent-app.mjs";
+import { waitUntil } from "../helpers/wait-for.ts";
 import { databaseUrl, requiresPostgres, testPool } from "../helpers/postgres-database.mjs";
 
 const authSecret = "postgres-timeout-caps-auth-secret-minimum-32";
@@ -121,6 +122,10 @@ test(
         details: { case: baseline, nonce: randomUUID() },
       });
       await state.auditSink.append(event);
+      await waitUntil(
+        "audit timeout probe committed",
+        () => state.auditDelivery.health().queuedEvents === 0,
+      );
 
       assert.equal(observedAuditInserts.length, 1, `expected one audit insert for ${baseline}`);
       assert.equal(

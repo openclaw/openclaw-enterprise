@@ -149,7 +149,6 @@ func TestMissingCommandsPointAtWhatOCCOffers(t *testing.T) {
 		{[]string{"configuration", "list"}, `unknown command "list" for "occ configuration". occ has no configuration list; the CONFIGURATION column of "occ agent list" shows each Agent's Configuration ID.`},
 		// A one-letter typo of a subcommand gets a suggestion (finding D765).
 		{[]string{"agent", "lst"}, `unknown command "lst" for "occ agent"; did you mean "occ agent list"?`},
-		{[]string{"secrets"}, `unknown command "secrets" for "occ"; did you mean "occ secret"?`},
 		{[]string{"agent", "gat"}, `unknown command "gat" for "occ agent"; did you mean "occ agent get"?`},
 		// A prefix suggests only one unambiguous command, and only from two characters.
 		{[]string{"agent", "up"}, `unknown command "up" for "occ agent"; did you mean "occ agent update"?`},
@@ -178,7 +177,6 @@ func TestEmptyListsSayTheyAreFilteredByReadAccess(t *testing.T) {
 		responses map[string]string
 		want      string
 	}{
-		{[]string{"secret", "list"}, map[string]string{namespacePath + "/secrets": `[]`}, "No Secrets you can read.\n"},
 		{[]string{"agent", "list"}, map[string]string{namespacePath + "/agents": `[]`}, "No Agents you can read.\n"},
 		{[]string{"service-account", "list"}, map[string]string{namespacePath + "/service-accounts": `[]`}, "No ServiceAccounts you can read.\n"},
 		{
@@ -193,9 +191,9 @@ func TestEmptyListsSayTheyAreFilteredByReadAccess(t *testing.T) {
 		}
 	}
 	// Structured output stays an empty array.
-	out, _, err := runOCC(t, map[string]string{"GET /namespaces/" + testNamespaceID + "/secrets": `[]`}, "--namespace", testNamespaceID, "secret", "list", "-o", "json")
+	out, _, err := runOCC(t, map[string]string{"GET /namespaces/" + testNamespaceID + "/agents": `[]`}, "--namespace", testNamespaceID, "agent", "list", "-o", "json")
 	if err != nil || strings.TrimSpace(out) != "[]" {
-		t.Errorf("secret list -o json = %q, %v", out, err)
+		t.Errorf("agent list -o json = %q, %v", out, err)
 	}
 }
 

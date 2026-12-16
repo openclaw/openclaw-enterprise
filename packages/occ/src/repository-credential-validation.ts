@@ -1,3 +1,4 @@
+import { revisionCredentialSourceSnapshot } from "@openclaw-enterprise/contracts";
 import type {
   AdmittedRepositoryBinding,
   AgentRevision,
@@ -5,7 +6,7 @@ import type {
   RepositoryAccess,
   RepositoryRevisionState,
   SourceBackedRepositoryRevisionState,
-  StoredCredentialSource,
+  CredentialSource,
 } from "@openclaw-enterprise/contracts";
 import { isInstallationRepositoryProfile } from "@openclaw-enterprise/contracts";
 import { hasControlCharacter, immutableCopy } from "@openclaw-enterprise/utils";
@@ -225,12 +226,13 @@ export function repositoryAccessAuthorizesStagedRevision(
       AgentRevision,
       | "namespaceId"
       | "harnessAuth"
+      | "credentialSources"
       | "credentialDeployment"
       | "repositoryCredentials"
       | "sandboxPolicy"
     >
   >,
-  source: Readonly<StoredCredentialSource> | undefined,
+  source: Readonly<CredentialSource> | undefined,
   resolveBinding: ResolveStagedRepositoryBinding | undefined,
 ): boolean {
   const repositoryBinding = revision.credentialDeployment?.bindings.find(
@@ -247,7 +249,7 @@ export function repositoryAccessAuthorizesStagedRevision(
     repositoryCredentials?.authorization !== "credential_source" ||
     repositoryCredentials.bindings.length === 0 ||
     !grants?.length ||
-    source?.ownerCapability !== "token_service" ||
+    source === undefined ||
     source.type !== "github-app-installation" ||
     source.namespaceId !== revision.namespaceId ||
     source.id !== repositoryBinding.sourceRef.id ||
@@ -256,7 +258,9 @@ export function repositoryAccessAuthorizesStagedRevision(
     (access.githubInstallationId !== undefined &&
       source.scope.installationId !== access.githubInstallationId) ||
     revision.harnessAuth.method !== "credential_source" ||
-    source.tokenServiceInstanceId !== revision.harnessAuth.tokenServiceInstanceId
+    source.tokenServiceInstanceId !==
+      revisionCredentialSourceSnapshot(revision, revision.harnessAuth.sourceId)
+        ?.tokenServiceInstanceId
   ) {
     return false;
   }

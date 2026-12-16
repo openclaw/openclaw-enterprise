@@ -6,12 +6,12 @@ import type {
   GitHubAppInstallationCredentialSource,
   OAuthCredentialSource,
   StaticCredentialSource,
-  StoredCredentialSource,
 } from "@openclaw-enterprise/contracts";
 
 import { immutableCopy } from "@openclaw-enterprise/utils";
 
 import { ResourceStateConflictError } from "./errors.ts";
+import { mcpDestinations, selectedMcpServers } from "./oauth-template.ts";
 import type { PlatformReadView } from "./ports/platform-read-view.ts";
 
 /** The original grant predates the explicit callback and Client token URL settings. */
@@ -21,16 +21,8 @@ export const oauthConsentUpgradeRequired = Object.freeze({
   recoveryAction: "reauthorize",
 } as const);
 
-export function credentialSourceRef(
-  source: Readonly<StoredCredentialSource>,
-): CredentialSourceReference {
+export function credentialSourceRef(source: Readonly<CredentialSource>): CredentialSourceReference {
   return { kind: "credential_source", id: source.id, namespaceId: source.namespaceId };
-}
-
-export function isManagedTokenServiceSource(
-  source: Readonly<StoredCredentialSource> | undefined,
-): source is Readonly<CredentialSource> {
-  return source?.ownerCapability === "token_service";
 }
 
 export type CredentialSourceManagementMetadata = Readonly<
@@ -125,6 +117,7 @@ export async function oauthCredentialSourceMetadata(
   if (!version || !client || client.kind !== "oauth2" || client.issuer !== version.issuer) {
     throw new ResourceStateConflictError("The original OAuth consent registration is unavailable.");
   }
+  const servers = selectedMcpServers(version, source.consent.requestedScopes);
   return Object.freeze({
     ...common,
     connectionTemplateId: source.connectionTemplateId,
@@ -137,10 +130,12 @@ export async function oauthCredentialSourceMetadata(
       issuer: version.issuer,
       tokenUrl: version.tokenUrl,
       clientId: client.clientId,
-      destinations: version.destinations,
-      ...(version.mcp === undefined
-        ? {}
-        : { resource: version.mcp.resource, mcpServerUrl: version.mcp.serverUrl }),
+      destinations: servers ? mcpDestinations(version, servers) : version.destinations,
+      ...(servers && {
+        mcpServers: servers.map(({ resource, serverUrl }) => ({ resource, serverUrl })),
+      }),
+      ...(!servers &&
+        version.mcp && { resource: version.mcp.resource, mcpServerUrl: version.mcp.serverUrl }),
     }),
   });
 }

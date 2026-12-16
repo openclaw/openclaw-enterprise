@@ -17,6 +17,7 @@ import {
   registerFilesystemConfigurationCredentialCase,
 } from "./configuration-http-lifecycle-cases.ts";
 import { FilesystemConfigurationDriver } from "../../apps/controller/src/drivers/configuration/filesystem/index.ts";
+import { KubernetesConfigurationDriver } from "../../apps/controller/src/drivers/configuration/kubernetes/index.ts";
 import { DockerComputeDriver } from "../../apps/controller/src/drivers/compute/docker/index.ts";
 import { SshComputeDriver } from "../../apps/controller/src/drivers/compute/ssh/index.ts";
 import test from "node:test";
@@ -30,6 +31,7 @@ import { createReadyComputeDriver } from "../helpers/development.ts";
 import { presetVariableTemplate } from "../helpers/configuration-preset-template.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
+import { ensureStaticTokenService } from "../helpers/static-token-service.ts";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import {
   authenticatedHeaders,
@@ -134,7 +136,12 @@ function forwarder(identity, target) {
   });
 }
 
-async function sharedApp(withCompute, withConfiguration, computeImplementation) {
+async function sharedApp(
+  withCompute,
+  withConfiguration,
+  computeImplementation,
+  recordOperations = false,
+) {
   const authFixture = await (administrator ??= createTestAuthPrincipal({
     name: "Configuration Integration Administrator",
   }));
@@ -159,7 +166,10 @@ async function sharedApp(withCompute, withConfiguration, computeImplementation) 
     createController(installation) {
       controller = new OpenClawController(installation, {
         state: platformState,
-        recordOperations: false,
+        recordOperations,
+        gatewayStartupSourceDelivery: (compute, owner) =>
+          compute.id === "compute-configuration-integration" &&
+          owner.implementation === "occ/token-service",
       });
       return controller;
     },
@@ -231,6 +241,7 @@ let namespaces = 0;
  *   computeDriver?: import("../../packages/contracts/src/index.ts").ComputeDriver,
  *   computeImplementation?: string,
  *   auditSink?: import("../../packages/audit/src/index.ts").AuditSink,
+ *   recordOperations?: boolean,
  * }} [options]
  */
 async function fixture({
@@ -241,13 +252,19 @@ async function fixture({
   // rule only for its implementations (finding 2319).
   computeImplementation = "integration-compute-substrate",
   auditSink = new InMemoryAuditSink(),
+  recordOperations = false,
 } = {}) {
   Object.assign(running, { configurationDriver, computeDriver, auditSink });
-  const shape = `${computeDriver !== undefined}/${configurationDriver !== null}/${computeImplementation}`;
+  const shape = `${computeDriver !== undefined}/${configurationDriver !== null}/${computeImplementation}/${recordOperations}`;
   if (!apps.has(shape)) {
     apps.set(
       shape,
-      sharedApp(computeDriver !== undefined, configurationDriver !== null, computeImplementation),
+      sharedApp(
+        computeDriver !== undefined,
+        configurationDriver !== null,
+        computeImplementation,
+        recordOperations,
+      ),
     );
   }
   const { grant, ...context } = await apps.get(shape);
@@ -407,22 +424,29 @@ function kubernetesRuleFixture(id, ...rules) {
   return fixture({ configurationDriver, computeDriver: kubernetesRules(id, ...rules) });
 }
 
-// Readies the Namespace and binds the Agent's Harness authentication to a new Secret, so
+// Readies the Namespace and binds the Agent's Harness authentication to a new Source, so
 // deployment admission reaches the Configuration.
 async function readyAgent(context, namespace, agentId, configurationId, secretName) {
   await context.controller.transact((state) =>
     state.namespaces.transitionNamespaceStatus(namespace.id, "provisioning", "ready"),
   );
-  const harnessSecret = await context.controller.createSecret(context.principal.id, {
-    namespaceId: namespace.id,
-    name: secretName,
-    value: "synthetic-configuration-key",
-  });
+  await ensureStaticTokenService(context.controller, context.platformState);
+  const created = await request(
+    context.app,
+    "POST",
+    `/namespaces/${namespace.id}/credential-sources`,
+    {
+      body: { name: secretName, type: "static", secret: "synthetic-configuration-key" },
+    },
+  );
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  const sourceId = created.body.data.id;
   const admittedAgent = await context.controller.updateAgent(context.principal.id, {
     namespaceId: namespace.id,
     agentId,
     configurationId,
-    harnessAuth: { method: "api_key", source: harnessSecret.ref },
+    harnessAuth: { method: "credential_source", sourceId },
+    credentialSources: [{ sourceId }],
   });
   context.identities.push({
     kind: "service_principal",
@@ -433,7 +457,7 @@ async function readyAgent(context, namespace, agentId, configurationId, secretNa
   if (!context.roles.some(({ id }) => id === "model-consumer")) {
     context.roles.push({
       id: "model-consumer",
-      permissions: [{ action: "operate", resourceKind: "secret" }],
+      permissions: [{ action: "operate", resourceKind: "credential_source" }],
     });
   }
   // One binding per Agent, so a second Agent in the fixture gets its own grant.
@@ -441,7 +465,7 @@ async function readyAgent(context, namespace, agentId, configurationId, secretNa
     id: `model-consumer-${admittedAgent.id}`,
     roleId: "model-consumer",
     namespaceId: namespace.id,
-    resource: { kind: "secret", id: harnessSecret.id },
+    resource: { kind: "credential_source", id: sourceId },
   });
 }
 
@@ -515,7 +539,9 @@ async function updateSaved(context, item, values, label) {
 
 // Deployment of the Agent at `agentPath` is admitted.
 async function deployAccepted(context, agentPath, label) {
-  const deployed = await request(context.app, "POST", `${agentPath}/deploy`);
+  const deployed = await request(context.app, "POST", `${agentPath}/deploy`, {
+    body: { development: true },
+  });
   const prefix = label === undefined ? "" : `${label}: `;
   assert.equal(deployed.status, 202, `${prefix}${JSON.stringify(deployed.body)}`);
   return deployed;
@@ -575,7 +601,7 @@ const inline = (field) =>
 const literalKey = (field) =>
   `${inline(field)} Make the value a \${NAME} reference or a SecretRef.`;
 const literalModelKey = (field) =>
-  `${inline(field)} Store the key as a Secret and select it as the Agent's model credential instead.`;
+  `${inline(field)} Save the key as a Credential Source and select it for the Agent's model.`;
 const gatewayPassword = `${inline("/gateway/auth/password")} Use the OPENCLAW_GATEWAY_PASSWORD environment reference, whose value the Compute Driver generates, instead.`;
 const openaiOnly =
   "must select openai/<model>, the provider of the Agent's Harness authentication binding";
@@ -677,7 +703,9 @@ async function refusedAtSaveAndDeploy(context, agent, values, message, deploy = 
   await writePastOcc(agent.configurationDriver, agent.configurationId, values);
   const read = await readConfiguration(context, agent.item);
   assert.deepEqual(read.values, values, label);
-  const deployed = await request(context.app, "POST", `${agent.agentPath}/deploy`);
+  const deployed = await request(context.app, "POST", `${agent.agentPath}/deploy`, {
+    body: { development: true },
+  });
   assert.equal(deployed.status, status, `${label}: ${JSON.stringify(deployed.body)}`);
   if (status === 400) {
     assert.equal(deployed.body.error.code, "INVALID_REQUEST", label);
@@ -955,7 +983,7 @@ test("Configuration save refuses an agents roster every deployment refuses, with
 
 test("Configuration save refuses a provider catalog row that no model selection names, with deployment's text", async () => {
   // Finding 3019. Every deployment resolves the Harness from the model policy and first refuses a
-  // models.providers.<p>.models row whose id names no primary or fallback model. Save accepted
+  // models.providers.<p>.models row whose id names no selected model. Save accepted
   // such a row, so the draft looked ready until Deploy answered 400.
   const context = await kubernetesRuleFixture("compute-catalog-integration", "validateHarnessAuth");
   const withCatalog = (rows, agents = { defaults: runtimeDefaults }) => ({
@@ -985,6 +1013,26 @@ test("Configuration save refuses a provider catalog row that no model selection 
     catalogRowNoModel("models.providers.openai"),
   );
 
+  // Session choices can carry metadata without giving automatic fallback permission.
+  const alternate = "openai/team/large";
+  const choices = {
+    ...runtimeDefaults.models,
+    [alternate]: { agentRuntime: { id: "openclaw" } },
+  };
+  const rows = [{ id: "gpt-4.1" }, { id: "team/large" }];
+  await refusedAtSaveAndDeploy(
+    context,
+    agent,
+    withCatalog(rows, {
+      defaults: {
+        ...runtimeDefaults,
+        models: choices,
+        modelPolicy: { allow: [runtimeDefaults.model] },
+      },
+    }),
+    catalogRule,
+  );
+
   // Rows that name a selected model save: the primary by its id or its complete ref, a fallback,
   // and an Agent entry's own model.
   const fallback = { primary: "openai/gpt-4.1", fallbacks: ["openai/gpt-4.1-mini"] };
@@ -997,6 +1045,43 @@ test("Configuration save refuses a provider catalog row that no model selection 
   ]) {
     await updateSaved(context, agent.item, values, JSON.stringify(values));
   }
+
+  const switchable = withCatalog(rows, { defaults: { ...runtimeDefaults, models: choices } });
+  await updateSaved(context, agent.item, switchable);
+  await deployAccepted(context, agent.agentPath, "selectable model without an explicit allow list");
+
+  // A roster can also define choices on one entry that inherits the primary.
+  const entry = { models: choices, modelPolicy: { allow: [runtimeDefaults.model, alternate] } };
+  await updateSaved(
+    context,
+    agent.item,
+    withCatalog(rows, { defaults: runtimeDefaults, entries: { main: entry } }),
+  );
+  await deployAccepted(context, agent.agentPath, "roster session model");
+
+  // The same policy works for built-in Embedded OpenClaw without OpenAI metadata.
+  const anthropic = ["anthropic/claude-haiku-4-5", "anthropic/claude-sonnet-4-5"];
+  await updateSaved(context, agent.item, {
+    agents: {
+      defaults: {
+        model: anthropic[0],
+        models: Object.fromEntries(
+          anthropic.map((ref) => [ref, { agentRuntime: { id: "openclaw" } }]),
+        ),
+        modelPolicy: { allow: anthropic },
+      },
+    },
+    models: {
+      providers: {
+        anthropic: {
+          api: "anthropic-messages",
+          baseUrl: "https://api.anthropic.com",
+          models: anthropic.map((ref) => ({ id: ref.split("/")[1] })),
+        },
+      },
+    },
+  });
+  await deployAccepted(context, agent.agentPath, "Embedded OpenClaw with Anthropic choices");
 
   // A Preset whose model or catalog row waits on a variable names no model yet: a launch can fill
   // both with one model. It saves; the Configuration a launch creates gets Configuration save's
@@ -1253,7 +1338,9 @@ test("Configuration save and deployment refuse settings the pinned OpenClaw reti
   await writePastOcc(configurationDriver, agent.configurationId, legacy);
   const operations = context.controller.pendingOperations();
   assertRefused(
-    await request(context.app, "POST", `${agent.agentPath}/deploy`),
+    await request(context.app, "POST", `${agent.agentPath}/deploy`, {
+      body: { development: true },
+    }),
     setting(
       "security.preset",
       `must be removed: the OpenClaw runtime retired it (${explicitControls})`,
@@ -1420,7 +1507,9 @@ test("Agent save, deployment and the Console's draft hold name the same first st
   // Deploy's and Agent save's refusal of the stored row `values`, each as its 400 message.
   const refusals = async (values) => {
     await writePastOcc(configurationDriver, agent.configurationId, values);
-    const deployed = await request(context.app, "POST", `${agent.agentPath}/deploy`);
+    const deployed = await request(context.app, "POST", `${agent.agentPath}/deploy`, {
+      body: { development: true },
+    });
     const saved = await agentSave(context, agent);
     const label = JSON.stringify(values);
     assert.equal(deployed.status, 400, `deploy ${label}: ${JSON.stringify(deployed.body)}`);
@@ -2058,7 +2147,9 @@ test("Configuration save and Kubernetes deployment admission refuse settings pre
   ]) {
     const label = JSON.stringify(values);
     await updateSaved(context, item, values, label);
-    const deployed = await request(context.app, "POST", `${agentPath}/deploy`);
+    const deployed = await request(context.app, "POST", `${agentPath}/deploy`, {
+      body: { development: true },
+    });
     assert.equal(deployed.status, deployStatus, label);
     assert.equal(deployed.body.error.message, deployMessage, label);
   }
@@ -2079,7 +2170,9 @@ test("Configuration save and Kubernetes deployment admission refuse settings pre
     executionMode: "dedicated",
   });
   assertRefused(
-    await request(context.app, "POST", `${codexAgent.agentPath}/deploy`),
+    await request(context.app, "POST", `${codexAgent.agentPath}/deploy`, {
+      body: { development: true },
+    }),
     unboundSearchHeader("X-Key"),
     { label: "Dedicated Codex" },
   );
@@ -2145,7 +2238,9 @@ test("Configuration save and Kubernetes deployment admission refuse settings pre
     secretName: "plugin-order-key",
   });
   assertRefused(
-    await request(context.app, "POST", `${shadowedAgent.agentPath}/deploy`),
+    await request(context.app, "POST", `${shadowedAgent.agentPath}/deploy`, {
+      body: { development: true },
+    }),
     unboundSearchHeader("X-Key"),
     { label: "GOOGLE after google" },
   );
@@ -2229,6 +2324,95 @@ test("Configuration save, Agent save and Kubernetes deployment refuse a plugin p
   });
   await updateSaved(context, agent.item, startable);
   await deployAccepted(context, agent.agentPath);
+});
+
+test("a saved Configuration that overflows the Gateway snapshot cannot replace a dedicated Agent", async () => {
+  const storage = new KubernetesConfigurationDriver({ authentication: { mode: "inCluster" } });
+  const computeDriver = kubernetesRulesOn(
+    "compute-gateway-size",
+    { gatewayRuntime: true, privateStatus: true },
+    ...configurationRules,
+    "resolveHarnessConfiguration",
+    "admitRevision",
+    "requiresStoppedPredecessors",
+  );
+  const context = await fixture({
+    recordOperations: true,
+    configurationDriver: {
+      ...createConfigurationBackend(),
+      validateSize: (values) => storage.validateSize(values),
+      validate: (configuration) => storage.validate(configuration),
+    },
+    computeDriver: {
+      ...computeDriver,
+      requiresAgentRuntimeCredentials: true,
+      async getAgentRuntimeCredentialStatus() {
+        return { transportConfigured: true };
+      },
+      async provisionAgentRuntimeCredentials() {
+        assert.fail("the Agent already has runtime credentials");
+      },
+    },
+  });
+  const values = createHarnessConfiguration("codex", "gpt-5");
+  const { agentPath, item } = await storedRowAgent(context, values, {
+    name: "Gateway size",
+    secretName: "gateway-size-key",
+    executionMode: "dedicated",
+  });
+  const { id, agentId, namespaceId } = (await deployAccepted(context, agentPath)).body.data;
+  await context.controller.transact((state) =>
+    state.agents.compareAndSetActiveRevision(namespaceId, agentId, undefined, id),
+  );
+  // Leave the revision JSON one byte below the limit after OCC adds its
+  // defaults. The Gateway projection alone makes this replacement too large.
+  const first = await context.platformState.read((view) =>
+    view.revisions.findRevision(namespaceId, agentId, id),
+  );
+  const baseline = { ...first.configuration, messages: { responsePrefix: "" } };
+  const responsePrefix = "x".repeat(1_048_575 - Buffer.byteLength(JSON.stringify(baseline)));
+  const large = { ...values, messages: { responsePrefix } };
+  await updateSaved(context, item, large);
+  const pending = context.controller.pendingOperations();
+  assert.ok(
+    pending.some(
+      (operation) =>
+        operation.kind === "agent_revision" &&
+        operation.namespaceId === namespaceId &&
+        operation.resourceId === id,
+    ),
+  );
+  assertRefused(
+    await request(context.app, "POST", `${agentPath}/deploy`, { body: { development: true } }),
+    "The rendered Gateway ConfigMap exceeds 1 MiB. Shorten the Agent configuration and redeploy.",
+  );
+  await assertRevisionIds(context, agentPath, [id]);
+  assert.deepEqual(context.controller.pendingOperations(), pending);
+  await context.platformState.read(async (view) => {
+    assert.equal((await view.agents.findAgent(namespaceId, agentId)).activeRevisionId, id);
+    assert.equal(await view.agents.findPredecessorReplacement(namespaceId, agentId), undefined);
+  });
+
+  // The corrected deployment must actually start replacement of the same predecessor.
+  await updateSaved(context, item, values);
+  const next = (await deployAccepted(context, agentPath)).body.data;
+  await assertRevisionIds(context, agentPath, [next.id, id]);
+  const afterRecovery = context.controller.pendingOperations();
+  assert.equal(afterRecovery.length, pending.length + 1);
+  assert.ok(
+    afterRecovery.some(
+      (operation) =>
+        operation.kind === "agent_revision" &&
+        operation.namespaceId === namespaceId &&
+        operation.resourceId === next.id,
+    ),
+  );
+  const replacement = await context.platformState.read((view) =>
+    view.agents.findPredecessorReplacement(namespaceId, agentId),
+  );
+  assert.equal(replacement?.predecessorRevisionId, id);
+  assert.equal(replacement.candidateRevisionId, next.id);
+  assert.equal(replacement.phase, "pre-stop");
 });
 
 test("Configuration save and Kubernetes deployment refuse a Dedicated Codex Configuration without the gateway password its workspace node needs", async () => {
@@ -2483,7 +2667,11 @@ test("Configuration save refuses a model selection or apiKey off the primary mod
       ],
     ]) {
       await refusedAtAgentSave(context, agent, values, message, label);
-      assertRefused(await request(context.app, "POST", `${agentPath}/deploy`), message, { label });
+      assertRefused(
+        await request(context.app, "POST", `${agentPath}/deploy`, { body: { development: true } }),
+        message,
+        { label },
+      );
       // Refused before a revision exists.
       await assertRevisionIds(context, agentPath, [], label);
       await writePastOcc(configurationDriver, configurationId, valid);
@@ -2498,7 +2686,10 @@ test("Configuration save refuses a model selection or apiKey off the primary mod
     };
     const message = setting("agents.defaults.heartbeat.model", openaiOnly);
     await writePastOcc(configurationDriver, configurationId, values);
-    assertRefused(await request(context.app, "POST", `${agentPath}/deploy`), message);
+    assertRefused(
+      await request(context.app, "POST", `${agentPath}/deploy`, { body: { development: true } }),
+      message,
+    );
     await assertRevisionIds(context, agentPath, []);
     await writePastOcc(configurationDriver, configurationId, valid);
   });
@@ -2990,7 +3181,9 @@ test("Deploy rejects Configuration content that selects no supported Harness run
     secretName: "runtime-less-model-key",
   });
 
-  const deployed = await request(context.app, "POST", `${agentPath}/deploy`);
+  const deployed = await request(context.app, "POST", `${agentPath}/deploy`, {
+    body: { development: true },
+  });
   // The Agent exists and is visible, so a Configuration content problem is not a 404.
   assert.equal(deployed.status, 400, JSON.stringify(deployed.body));
   assert.equal(deployed.body.error.code, "INVALID_REQUEST");
@@ -3014,11 +3207,10 @@ test("Configuration operations fail closed when no ConfigurationDriver is select
   assert.equal(unavailable.body.error.code, "DEPENDENCY_UNAVAILABLE");
 });
 
-test("Configuration creation rolls back its external substrate when its required mutation audit fails", async () => {
+test("Configuration creation, update and deletion persist when mutation audits fail", async () => {
   class FailingConfigurationAuditSink extends InMemoryAuditSink {
     async append(event) {
       if (event.resource.kind === "configuration" && event.kind === "mutation") {
-        this.rejectedConfigurationId = event.resource.id;
         throw new Error("The durable mutation audit is unavailable.");
       }
       return super.append(event);
@@ -3026,77 +3218,36 @@ test("Configuration creation rolls back its external substrate when its required
   }
 
   const configurationDriver = createConfigurationBackend();
-  const auditSink = new FailingConfigurationAuditSink();
-  const { namespace, ...context } = await fixture({ configurationDriver, auditSink });
-
-  // The genuine Fastify/OCC transaction must compensate the external write after audit failure.
-  const rejected = await request(
-    context.app,
-    "POST",
-    `/namespaces/${namespace.id}/configurations`,
-    { body: { kind: "agent", values: { model: "gpt-never-admitted" } } },
-  );
-  assert.equal(rejected.status, 503, JSON.stringify(rejected.body));
-  assert.equal(rejected.body.error.code, "DEPENDENCY_UNAVAILABLE");
-  assert.deepEqual(configurationDriver.storedConfigurations(), []);
-  const persisted = await context.controller.transact((state) =>
-    state.configurations.findConfiguration(namespace.id, auditSink.rejectedConfigurationId),
-  );
-  assert.equal(persisted, undefined);
-});
-
-for (const [method, action] of [
-  ["PATCH", "openclaw.configurations.update"],
-  ["DELETE", "openclaw.configurations.delete"],
-]) {
-  test(`Configuration ${method} restores its external substrate when its mutation audit fails`, async () => {
-    class FailingConfigurationAuditSink extends InMemoryAuditSink {
-      async append(event) {
-        if (event.action === action) {
-          throw new Error("The durable configuration mutation audit is unavailable.");
-        }
-        return super.append(event);
-      }
-    }
-
-    const configurationDriver = createConfigurationBackend();
-    const { namespace, collection, ...context } = await fixture({
-      configurationDriver,
-      auditSink: new FailingConfigurationAuditSink(),
-    });
-    const created = await request(context.app, "POST", collection, {
-      body: { kind: "agent", values: { model: "gpt-original", region: "west" } },
-    });
-    assert.equal(created.status, 201, JSON.stringify(created.body));
-    const configuration = created.body.data;
-
-    // Audit failure occurs after the genuine external update/delete, forcing OCC compensation.
-    const rejected = await request(
-      context.app,
-      method,
-      `${collection}/${configuration.id}`,
-      method === "PATCH" ? { body: { values: { model: "gpt-must-not-survive" } } } : {},
-    );
-    assert.equal(rejected.status, 503, JSON.stringify(rejected.body));
-    assert.equal(rejected.body.error.code, "DEPENDENCY_UNAVAILABLE");
-
-    // Both the substrate values and persisted exact-namespace ownership remain unchanged.
-    assert.deepEqual(configurationDriver.storedConfigurations(), [configuration]);
-    const persisted = await context.controller.transact((state) =>
-      state.configurations.findConfiguration(namespace.id, configuration.id),
-    );
-    assert.deepEqual(persisted, {
-      id: configuration.id,
-      namespaceId: namespace.id,
-      kind: "agent",
-      generation: 1,
-      createdAt: configuration.createdAt,
-    });
-    const restored = await request(context.app, "GET", `${collection}/${configuration.id}`);
-    assert.equal(restored.status, 200);
-    assert.deepEqual(restored.body.data, configuration);
+  const { app, namespace, collection, controller } = await fixture({
+    configurationDriver,
+    auditSink: new FailingConfigurationAuditSink(),
   });
-}
+  const created = await request(app, "POST", collection, {
+    body: { kind: "agent", values: { model: "gpt-original" } },
+  });
+  assert.equal(created.status, 201);
+  const id = created.body.data.id;
+  const item = `${collection}/${id}`;
+  const persisted = () =>
+    controller.transact((state) => state.configurations.findConfiguration(namespace.id, id));
+  assert.equal((await persisted()).generation, 1);
+  assert.deepEqual(configurationDriver.storedConfigurations(), [created.body.data]);
+
+  // A missing audit row must not trigger compensation of an authorized external update.
+  const values = { model: "gpt-updated" };
+  const updated = await request(app, "PATCH", item, { body: { values } });
+  assert.equal(updated.status, 200);
+  assert.equal((await persisted()).generation, 2);
+  assert.deepEqual(configurationDriver.storedConfigurations(), [updated.body.data]);
+  const current = await request(app, "GET", item);
+  assert.equal(current.status, 200);
+  assert.deepEqual(current.body.data.values, values);
+
+  assert.equal((await request(app, "DELETE", item)).status, 204);
+  assert.equal(await persisted(), undefined);
+  assert.deepEqual(configurationDriver.storedConfigurations(), []);
+  assert.equal((await request(app, "GET", item)).status, 404);
+});
 
 registerFilesystemConfigurationCredentialCase(configurationHttpLifecycleFixtures);
 
@@ -4201,7 +4352,9 @@ test("Preset and Configuration saves refuse a baseUrl or api that a variable fil
 async function refuseStoredCredentials(context, agent, values, message, options) {
   const resaved = await request(context.app, "PATCH", agent.item, { body: { values } });
   assertRefused(resaved, message, options);
-  const deployed = await request(context.app, "POST", `${agent.agentPath}/deploy`);
+  const deployed = await request(context.app, "POST", `${agent.agentPath}/deploy`, {
+    body: { development: true },
+  });
   assertRefused(deployed, message, options);
   await assertRevisionIds(context, agent.agentPath, [], options.label);
 }
@@ -4303,7 +4456,7 @@ test("A stored Configuration with a literal Gateway password an older release ac
 
 // Exercise regular Configuration/Agent/deployment routes with real Kubernetes
 // admission and OCC Secret authorization; runtime execution is a separate proof.
-test("embedded custom provider deploys through the existing Secret binding workflow", async () => {
+test("embedded custom provider deploys through a static Credential Source workflow", async () => {
   const { namespace, ...context } = await fixture({
     computeDriver: kubernetesRules("compute-configured-provider", ...configurationRules),
   });
@@ -4333,7 +4486,7 @@ test("embedded custom provider deploys through the existing Secret binding workf
   assert.equal(revision.harness.mode, "embedded");
   const bound = await request(context.app, "GET", agentPath);
   assert.equal(bound.status, 200);
-  assert.equal(bound.body.data.harnessAuth.method, "api_key");
+  assert.equal(bound.body.data.harnessAuth.method, "credential_source");
   for (const apiKey of [
     "${OPENAI_API_KEY}",
     { source: "env", provider: "default", id: "OTHER_KEY" },

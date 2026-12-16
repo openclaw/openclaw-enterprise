@@ -14,7 +14,7 @@ import { createFastifyApp } from "../../apps/controller/src/index.ts";
 import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { databaseUrl, requiresPostgres } from "../helpers/postgres-database.mjs";
-import { waitFor } from "../helpers/wait-for.ts";
+import { waitFor, waitUntil } from "../helpers/wait-for.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { fixtureOAuthIssuer } from "../helpers/oauth-issuer.ts";
 
@@ -76,6 +76,8 @@ before(async () => {
     controller.selectDriver("iam", iam.id);
     // The normal first controller transaction persists the server-owned Installation and IAM seed.
     await controller.createNamespace(seed.principal.id, { name: "Default" });
+    // Direct bootstrap must initialize the ceiling with its administrator before API startup.
+    await controller.initializeSandboxNetworkPolicyCeiling(seed.principal.id);
     assert.equal((await state.loadInstallation())?.id, installation.id);
     const role = await pool.query(
       "SELECT current_user AS role, rolsuper FROM pg_roles WHERE rolname=current_user",
@@ -224,6 +226,7 @@ async function fixture(t: TestContext, transportUrl = databaseUrl) {
         .data.some((x) => x.clientId === clientId),
       false,
     );
+    await waitUntil("audit delivery", () => state.auditDelivery.health().queuedEvents === 0);
     const audit = await pool.query("SELECT details FROM occ.audit_events");
     assert.equal(JSON.stringify(audit.rows).includes(value), false);
   };
@@ -346,6 +349,7 @@ test(
       "delete-403",
       "delete-503",
       "delete-dropped",
+      "delete-held",
       "same-name-absent",
       "alternate-name-absent",
       "create-request-failed",
@@ -371,6 +375,11 @@ test(
             assert.ok(stored);
             stored.immutable = true;
             result.immutable = true;
+            // A finalizer can keep a refused value readable after Kubernetes accepts DELETE.
+            if (scenario === "delete-held") {
+              stored.metadata.finalizers = ["example.test/hold"];
+              result.metadata.finalizers = [...stored.metadata.finalizers];
+            }
             if (scenario === "missing-uid") {
               delete result.metadata.uid;
             }
@@ -475,6 +484,13 @@ test(
         }
         assert.equal(f.core.calls.createNamespacedSecret, 1);
         assert.equal(f.core.calls.deleteNamespacedSecret, calls);
+        if (scenario === "delete-held") {
+          assert.ok(f.core.secrets.get(key)?.metadata.deletionTimestamp);
+          f.core.secrets.delete(key); // Kubernetes completes deletion after the finalizer clears.
+          await f.due(input.clientId);
+          await f.recovered.cleanupCredentialClients();
+          assert.equal(await f.row(input.clientId), undefined);
+        }
       });
     }
   },

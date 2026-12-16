@@ -1,6 +1,7 @@
 import { PluginPackageInspectionError } from "@openclaw-enterprise/contracts";
 import type { FastifyError, FastifyReply } from "fastify";
 import {
+  ConfigurationValidationError as DriverConfigurationValidationError,
   ConnectionTemplateValidationError,
   PresetValidationError,
 } from "@openclaw-enterprise/contracts";
@@ -21,7 +22,6 @@ import {
   NetworkProxyEnforcementUnavailableError,
   ConfigurationSizeError,
   CredentialSourceConfigError,
-  CredentialSourceDriverError,
   CredentialTokenUnsettledError,
   CredentialWithdrawalInProgressError,
   CredentialWithdrawalNotFoundError,
@@ -36,6 +36,7 @@ import {
   ModelCredentialValueError,
   ModelDiscoveryError,
   ModelProviderSettingError,
+  ModelProviderValidationError,
   PluginDiscoveryError,
   NamespaceNotEmptyError,
   NamespaceNotReadyError,
@@ -56,8 +57,6 @@ import {
   RuntimeLogsError,
   ScopeViolationError,
   SecretBindingValidationError,
-  SecretDriverOwnershipError,
-  SecretValueError,
   ServiceAccountDriverNotConfiguredError,
   TokenServiceSourceInputError,
   type RuntimeLogsErrorCode,
@@ -822,7 +821,10 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
       pointerDetail(`/${error.group}`, error.field),
     );
   }
-  if (error instanceof ConnectionTemplateValidationError) {
+  if (
+    error instanceof ConnectionTemplateValidationError ||
+    error instanceof ModelProviderValidationError
+  ) {
     return failure(400, "INVALID_REQUEST", error.message, [
       { path: `/${error.field}`, code: "INVALID_VALUE" },
     ]);
@@ -838,9 +840,6 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
   if (error instanceof ServiceAccountDriverNotConfiguredError) {
     // A fixed message naming the fix; raised only after the account's grant and lookup.
     return failure(409, "SERVICE_ACCOUNT_DRIVER_NOT_CONFIGURED", error.message);
-  }
-  if (error instanceof SecretValueError) {
-    return failure(400, "INVALID_REQUEST", error.message, [{ path: "/value", code: error.code }]);
   }
   if (error instanceof PluginPackageInspectionError) {
     return failure(422, "INVALID_REQUEST", error.message);
@@ -899,6 +898,14 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
     // The message names the Driver's limit and what to change, never the content.
     return failure(400, "INVALID_REQUEST", capped(error.message));
   }
+  if (error instanceof DriverConfigurationValidationError) {
+    return failure(
+      400,
+      "INVALID_REQUEST",
+      "The supplied configuration is invalid.",
+      error.error.details,
+    );
+  }
   if (error instanceof ConfigurationValidationError) {
     return failure(400, "INVALID_REQUEST", "The supplied configuration is invalid.");
   }
@@ -946,14 +953,6 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
       "DEPENDENCY_UNAVAILABLE",
       "The operation outcome is unknown. Do not retry automatically; inspect current state before a deliberate new action.",
     );
-  }
-  if (error instanceof SecretDriverOwnershipError) {
-    // A fixed message naming the path's fix; raised only after the Secret's grant and lookup.
-    return failure(503, "DEPENDENCY_UNAVAILABLE", error.message);
-  }
-  if (error instanceof CredentialSourceDriverError) {
-    // A fixed message naming the fix; raised only after the source's grant and lookup.
-    return failure(503, "DEPENDENCY_UNAVAILABLE", error.message);
   }
   if (error instanceof RetryLaterError) {
     // A fixed message naming the retry or restart after the caller's grant and lookup.

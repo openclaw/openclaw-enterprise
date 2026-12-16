@@ -150,6 +150,12 @@ async function servingDeployment(root: string, state: RecoveryState, component: 
       },
     ];
   }
+  if (component === "api" && state.apiLiterals) {
+    for (const [name, value] of Object.entries(record(state.apiLiterals, "API environment"))) {
+      assert.ok(typeof value === "string");
+      (container.env ??= []).push({ name, value });
+    }
+  }
   if (component === "worker" && state.workerPlacement !== "container") {
     podSpec.containers =
       state.workerPlacement === "ambiguous"
@@ -1374,6 +1380,14 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
         record(metadata, "Installation Secret metadata").resourceVersion = String(
           Number(version) + 1,
         );
+        if (take("reformat-installation")) {
+          // Admission can persist different bytes even while other writers are stopped.
+          const data = record(field(secret, "data"), "Installation Secret data");
+          const encoded = data["installation.yaml"];
+          assert.ok(typeof encoded === "string");
+          const bytes = Buffer.from(encoded, "base64");
+          data["installation.yaml"] = Buffer.concat([bytes, Buffer.from("\n")]).toString("base64");
+        }
         state.secret = secret;
         save();
         log("secret-replaced");
@@ -1845,6 +1859,10 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
           namespaceId: "ns_test",
           status: "active",
           name: "Mail triage",
+          harnessAuth: {
+            method: "credential_source",
+            sourceId: "cs_00000000-0000-4000-8000-000000000001",
+          },
           configurationId: "cfg_agt_test",
           desiredRuntimeState: state.channelAgentStopped ? "stopped" : "running",
           activeRevisionId: state.channelAgentStopped ? null : (state.activeRevision ?? "rev_old"),
@@ -1912,7 +1930,7 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
                       id: "agt_test",
                       status: "active",
                       desiredRuntimeState: state.channelAgentStopped ? "stopped" : "running",
-                      executionMode: "embedded",
+                      executionMode: state.agentExecutionMode,
                       deploymentInProgress: false,
                       ...(state.channelAgentStopped
                         ? {}
@@ -2038,6 +2056,10 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
         out({
           id: "agt_test",
           name: "Mail triage",
+          harnessAuth: {
+            method: "credential_source",
+            sourceId: "cs_00000000-0000-4000-8000-000000000001",
+          },
           configurationId: "cfg_agt_test",
           activeRevisionId: state.activeRevision ?? "rev_old",
         });

@@ -116,9 +116,15 @@ Each API process logs one `native_admin.compute_owner_mismatch` per version
 and selected Driver, naming both IDs and implementations. Select the version's
 Compute Driver again to restore access.
 
-Without a valid session, `/` or `/chat/main[/<session>]` navigations can return to the Console. Session segments accept letters, digits, hyphens and underscores; trailing slashes are allowed. Only the opaque host key survives; paths and queries are dropped. Responses use `Cache-Control: no-store` and `Referrer-Policy: no-referrer`, without checking Agent existence.
+Without a valid session, `/` and `/chat/main[/<session>]` can return to the Console.
+Session segments allow letters, digits, hyphens and underscores. Paths can end with a slash.
+OCC keeps only the opaque host key, discards paths and queries, and sends
+`Cache-Control: no-store` and `Referrer-Policy: no-referrer` without checking Agent existence.
 
-Only a user-activated (`Sec-Fetch-User: ?1`) top-level HTML navigation is redirected. The same page load without that header, including every Safari navigation, stays HTTP `403` with one **Sign in** link to that console URL. Link previews, API requests, and WebSocket upgrades send no navigation Fetch Metadata and keep their ordinary refusal.
+Only user-activated top-level HTML navigation (`Sec-Fetch-User: ?1`) redirects.
+Without that header, including in Safari, the page returns `403` with one
+**Sign in** link to the same Console URL. Link previews, API requests and
+WebSocket upgrades retain their ordinary refusal.
 
 Native HTTP admission returns `503 DEPENDENCY_UNAVAILABLE` on session-store failure,
 timeout, failed denial audit or, for an authorized caller, a deployment in progress or
@@ -127,9 +133,16 @@ no Gateway answer, so the Agent UI reconnects. Stopped and unsupported Agents re
 **Agent not responding** (Gateway silent), with a Console link. Callers without
 access get the same `403` in every state; refused WebSocket upgrades close.
 
-The Console’s authenticated `GET /native-admin/return/<key>` operation checks exact Agent `operate` or `administer` access and returns the Namespace and Agent IDs, also for stopped Agents. Unknown and unauthorized keys receive one `404`. Recovery ends at Agent detail, or at the launch without Namespace read; native chat opens separately.
+After sign-in, `GET /native-admin/return/<key>` requires exact Agent `operate` or
+`administer`. It returns Namespace and Agent IDs even for stopped Agents.
+Unknown and unauthorized keys both return `404`. Without Namespace or Agent
+`read`, the Console checks browser access separately. Choose **Open chat** or
+**Open Agent UI** when available. After reloading the Console, reopen the
+original native link.
 
-A signed-in person who has neither chat nor administration access to the Agent is never redirected. Their top-level HTML navigation stays HTTP 403 on a page that does not name the Agent; its only link, **Go to your Agents**, points at `/console/agents`.
+Signed-in users without `operate` or `administer` get `403` on the Agent host.
+The page omits the Agent name and links only to **Go to your Agents**
+(`/console/agents`).
 
 If a failed reconnect's health probe and Control UI configuration get `401` or `403`, the Control UI shows **Sign in to continue loading content**, an access check, not proof of expiry. **Sign in** opens `/` in a new tab, then offers **Check again**. After **Not now** the prompt stays closed; the tab reconnects and recovers after a sign-in elsewhere or a reload, which drops the draft.
 

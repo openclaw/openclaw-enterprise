@@ -1,5 +1,6 @@
 import type {
   AgentNetworkProxy,
+  CredentialSourceReference,
   HarnessAuthBinding,
   HarnessExecutionMode,
   InitialWorkspaceFiles,
@@ -35,6 +36,8 @@ export interface AgentProvisioningConfigurationInput {
 }
 
 export interface ProvisionAgentInput {
+  readonly modelProviderId?: string;
+  readonly development?: boolean;
   readonly requestId: string;
   readonly namespaceId: string;
   readonly name: string;
@@ -312,8 +315,10 @@ export function normalizeGatewayManagedMode(value: unknown, defaultValue?: boole
 
 export function parseProvisioningPlan(record: Readonly<AgentProvisioningRecord>): {
   readonly configuration: AgentProvisioningConfigurationInput;
+  readonly modelProviderId?: string;
   readonly harnessAuth: HarnessAuthBinding | null;
   readonly executionMode: HarnessExecutionMode;
+  readonly development: boolean;
   readonly gatewayManagedMode: boolean;
   readonly networkProxy?: AgentNetworkProxy;
 } {
@@ -344,11 +349,40 @@ export function parseProvisioningPlan(record: Readonly<AgentProvisioningRecord>)
       );
     }
   }
+  if (plan?.modelProviderId !== undefined && !isNonEmptyString(plan.modelProviderId)) {
+    throw new ScopeViolationError("The provisioning Model Provider identity is invalid.");
+  }
+  let harnessAuth: HarnessAuthBinding | null;
+  try {
+    harnessAuth = normalizeProvisioningHarnessAuth(plan?.harnessAuth ?? null);
+  } catch {
+    throw new ResourceStateConflictError(
+      "The accepted Harness authentication is no longer valid. Submit a new Agent provisioning request with a Credential Source.",
+    );
+  }
   return {
     configuration,
-    harnessAuth: normalizeProvisioningHarnessAuth(plan?.harnessAuth ?? null),
+    ...(plan?.modelProviderId === undefined ? {} : { modelProviderId: plan.modelProviderId }),
+    harnessAuth,
     executionMode,
+    development: plan?.development === true,
     gatewayManagedMode: normalizeGatewayManagedMode(plan?.gatewayManagedMode, true),
     ...(networkProxy === undefined ? {} : { networkProxy }),
   };
+}
+
+export function provisioningSources(
+  namespaceId: string,
+  plan: ReturnType<typeof parseProvisioningPlan>,
+): readonly CredentialSourceReference[] {
+  const ids = new Set(
+    Object.values(plan.configuration.secretBindings ?? {}).map(({ source }) => source.id),
+  );
+  if (plan.networkProxy?.credentialSourceId !== undefined) {
+    ids.add(plan.networkProxy.credentialSourceId);
+  }
+  if (plan.harnessAuth?.method === "credential_source") {
+    ids.add(plan.harnessAuth.sourceId);
+  }
+  return Array.from(ids, (id) => ({ kind: "credential_source", namespaceId, id }));
 }

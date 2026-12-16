@@ -124,6 +124,7 @@ export function registerCliCases(): void {
     const openclaw = renderCli("openclaw", baseInput());
     assert.equal(openclaw.summary.ok, true);
     assert.equal(openclaw.preflight.profile, "openclaw");
+    assert.equal(propertyAt(loadYaml(openclaw.installation), "occ", "development"), undefined);
     assert.deepEqual(propertyAt(loadYaml(openclaw.installation), "drivers", "plugin"), [
       { id: "occ-plugin", configuration: {} },
     ]);
@@ -145,6 +146,7 @@ export function registerCliCases(): void {
 
     const codex = renderCli("codex", codexInput());
     assert.equal(codex.summary.ok, true);
+    assert.equal(propertyAt(loadYaml(codex.installation), "occ", "development"), undefined);
     assert.equal(codex.preflight.profile, "codex");
     assert.deepEqual(propertyAt(loadYaml(codex.installation), "drivers", "plugin"), [
       { id: "codex-plugin", configuration: { catalogSource: "hosted" } },
@@ -152,7 +154,10 @@ export function registerCliCases(): void {
     assert.doesNotMatch(codex.installation, /service_account: chatgpt-service-accounts/);
     assert.equal(propertyAt(loadYaml(codex.values), "channelEgress", "enabled"), true);
     assert.match(codex.preflight.prerequisites.join("\n"), /EnvoyPatchPolicy/);
-    assert.match(codex.preflight.warnings.join("\n"), /existing codex_pat token/);
+    assert.match(
+      codex.preflight.warnings.join("\n"),
+      /existing Codex PAT as a static Credential Source/,
+    );
   });
 
   const stockCommon = {
@@ -198,7 +203,7 @@ export function registerCliCases(): void {
       spawnSync(
         process.execPath,
         [
-          join(repository, "deploy/runtime/strands-box/admission/render.mjs"),
+          join(repository, "deploy/runtime/strands-box/admission/render.ts"),
           bound.namespaceName,
           reference,
           "system:serviceaccount:kube-system:replicaset-controller",
@@ -302,7 +307,6 @@ export function registerCliCases(): void {
         createHash("sha256").update(output.installation).digest("hex"),
       );
       assert.equal(propertyAt(installation, "repository"), undefined);
-      assert.equal(propertyAt(installation, "drivers", "token_service"), undefined);
       assert.deepEqual(propertyAt(installation, "backend"), []);
       assert.match(output.preflight.warnings.join("\n"), /File validation only/);
       // The lock validates both the old and new Namespace. Bound Compute
@@ -387,7 +391,8 @@ export function registerCliCases(): void {
           ? renderedProfileRouting(manifests)
           : profileChartRouting,
       };
-      assert.ok(await loadInstallationConfiguration({ mode: "production", environment }));
+      const runtime = await loadInstallationConfiguration({ mode: "production", environment });
+      assert.equal(runtime?.installation.drivers.token_service?.id, "occ");
       await assert.rejects(
         loadInstallationConfiguration({
           mode: "production",
@@ -1276,6 +1281,7 @@ export function registerCliCases(): void {
               OCC_CHART_GATEWAY_ROUTING: renderedProfileRouting(manifests),
             },
           });
+          assert.equal(runtime?.installation.drivers.token_service?.id, "occ");
           const routingName = textAt(
             runtime?.installation.drivers.compute.configuration,
             "gatewayRouting",

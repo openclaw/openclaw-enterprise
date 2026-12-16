@@ -293,6 +293,31 @@ test(
   },
 );
 
+test("OpenShift QA refuses an inherited model credential override", async () => {
+  const { selectQaMatrix, validateQaInputs } = await import("../helpers/qa-selection.mjs");
+  const env = {
+    OCC_TEST_QA_SCENARIOS: "openshift-restricted-v2",
+    OCC_TEST_QA_INSTALLATION: "openshift",
+    OCC_TEST_QA_PRESET: "Codex",
+    OCC_TEST_QA_OPENSHIFT_DISPOSABLE: "1",
+    OCC_TEST_QA_OPENSHIFT_ORIGIN: "https://controller.example.test",
+    OCC_TEST_QA_OPENSHIFT_INSTALLATION: "ins_test",
+    OCC_TEST_QA_OPENSHIFT_NAMESPACE: "qa-control",
+    OCC_TEST_QA_OPENSHIFT_SERVICE_KEY_FILE: "service-key",
+    OCC_TEST_KUBERNETES_KUBECONFIG: "kubeconfig",
+    OCC_TEST_KUBERNETES_CONTEXT: "qa-openshift",
+    OCC_TEST_QA_OPENAI_KEY_FILE: "model-key",
+    OCC_TEST_QA_CODEX_MODEL: "test-model",
+  };
+  const selection = selectQaMatrix(env);
+  validateQaInputs(selection, env);
+  // A key inherited from another run must not replace the selected file.
+  assert.throws(
+    () => validateQaInputs(selection, { ...env, OCC_TEST_QA_MODEL_API_KEY: "synthetic-key" }),
+    /Unset OCC_TEST_QA_MODEL_API_KEY/,
+  );
+});
+
 test("QA selection keeps prerequisite credentials and reports omitted coverage", async () => {
   const { selectQaMatrix, validateQaInputs } = await import("../helpers/qa-selection.mjs");
   const selected = selectQaMatrix({ OCC_TEST_QA_SCENARIOS: "model-ui,console-secrets" });
@@ -321,6 +346,7 @@ test("QA selection keeps prerequisite credentials and reports omitted coverage",
     "git-push-denied",
     "slack",
     "gateway-startup-credentials",
+    "vault-gateway-startup-credentials",
   ]);
   assert.throws(() => validateQaInputs(selected, {}), /OPENAI_KEY_FILE is required/);
   assert.throws(
@@ -332,6 +358,15 @@ test("QA selection keeps prerequisite credentials and reports omitted coverage",
     () => selectQaMatrix({ OCC_TEST_QA_SCENARIOS: "model-ui", OCC_TEST_QA_PRESET: "Codex" }),
     /not applicable/,
   );
+  for (const scenarios of [
+    "gateway-startup-credentials,vault-gateway-startup-credentials",
+    "vault-gateway-startup-credentials,gateway-startup-credentials",
+  ]) {
+    assert.throws(
+      () => selectQaMatrix({ OCC_TEST_QA_SCENARIOS: scenarios }),
+      /separate installations/,
+    );
+  }
   const gateway = selectQaMatrix({ OCC_TEST_QA_SCENARIOS: "gateway-startup-credentials" });
   assert.deepEqual(
     gateway.cells.filter(({ scenarios }) => scenarios.length > 0).map(({ cell }) => cell),
@@ -423,6 +458,41 @@ test("QA selection keeps prerequisite credentials and reports omitted coverage",
   assert.equal(withoutProfile.repository, false);
   assert.equal(withoutProfile.exclusions.length, 1);
 
+  // SCIM issues a directory credential. Ordinary runs must never select it.
+  const staging = { OCC_TEST_QA_INSTALLATION: "staging", OCC_TEST_QA_SCENARIOS: "scim-staging" };
+  const scim = selectQaMatrix(staging);
+  assert.equal(scim.scimStaging, true);
+  assert.ok(!selectQaMatrix({}).scenarios.includes("scim-staging"));
+  assert.throws(
+    () => selectQaMatrix({ OCC_TEST_QA_SCENARIOS: "scim-staging" }),
+    /explicit staging target/,
+  );
+  assert.throws(
+    () => selectQaMatrix({ ...staging, OCC_TEST_QA_SCENARIOS: "scim-staging,slack" }),
+    /invalid QA installation/,
+  );
+  const target = {
+    OCC_TEST_QA_SCIM_DISPOSABLE: "1",
+    OCC_TEST_QA_SCIM_INSTALLATION_ID: "ins_test",
+    OCC_TEST_QA_SCIM_SOURCE: "test",
+    OCC_TEST_QA_SCIM_PROVIDER_ID: "oidc:test",
+    OCC_TEST_QA_SCIM_ORIGIN: "https://controller.example.test",
+    OCC_TEST_QA_SCIM_ADMIN_EMAIL: "operator@example.test",
+    OCC_TEST_QA_SCIM_ADMIN_PASSWORD_FILE: "private",
+  };
+  validateQaInputs(scim, target);
+  for (const key of Object.keys(target)) {
+    assert.throws(() => validateQaInputs(scim, { ...target, [key]: "" }), /is required/);
+  }
+  for (const unsafe of [
+    { OCC_TEST_QA_SCIM_DISPOSABLE: "0" },
+    { OCC_TEST_QA_SCIM_ORIGIN: "http://controller.example.test" },
+    { OCC_TEST_QA_SCIM_ORIGIN: target.OCC_TEST_QA_SCIM_ORIGIN + "/scim/v2" },
+    { NODE_TLS_REJECT_UNAUTHORIZED: "0" },
+  ]) {
+    assert.throws(() => validateQaInputs(scim, { ...target, ...unsafe }), /disposable|exact HTTPS/);
+  }
+
   const oidcSelection = {
     OCC_TEST_QA_SCENARIOS: "oidc-agent-chat",
     OCC_TEST_QA_PRESET: "OpenClaw",
@@ -433,7 +503,6 @@ test("QA selection keeps prerequisite credentials and reports omitted coverage",
   assert.ok(oidc.cells.every((cell) => cell.scenarios.length === 0));
   assert.ok(oidc.requiredEnv.includes("OCC_TEST_KEYCLOAK_ISSUER"));
   assert.ok(oidc.requiredEnv.includes("OPENAI_API_KEY"));
-  assert.ok(oidc.requiredEnv.includes("OCC_TEST_NATIVE_BASELINE_SOURCE"));
   assert.throws(() => validateQaInputs(oidc, {}), /OPENCLAW_ENTERPRISE_CI_STATE is required/);
   assert.throws(
     () => selectQaMatrix({ ...oidcSelection, OCC_TEST_QA_INSTALLATION: "compose" }),
@@ -491,6 +560,20 @@ test("QA selection keeps prerequisite credentials and reports omitted coverage",
   assert.ok(resources.templateResources);
   assert.ok(resources.cells.every((cell) => cell.scenarios.length === 0));
   assert.throws(() => validateQaInputs(resources, {}), /RESOURCES_INPUT_FILE/);
+  // A prepared two-Driver proof must not create unrelated QA installations or
+  // quietly fall back to default scenarios when its private fixture is absent.
+  const actions = selectQaMatrix({
+    OCC_TEST_QA_SCENARIOS: "sandbox-github-actions",
+    OCC_TEST_QA_INSTALLATION: "kubernetes",
+    OCC_TEST_QA_PRESET: "Codex",
+  });
+  assert.ok(actions.sandboxGithubActions);
+  assert.ok(actions.cells.every((cell) => cell.scenarios.length === 0));
+  assert.throws(() => validateQaInputs(actions, {}), /SANDBOX_ACTIONS_INPUT_FILE/);
+  assert.throws(
+    () => selectQaMatrix({ OCC_TEST_QA_SCENARIOS: "sandbox-github-actions,http-chat" }),
+    /exclusive selection/,
+  );
   const full = selectQaMatrix({});
   assert.equal(full.scope, "full");
   // An equally sized selection still omits default coverage if it substitutes a manual scenario.
@@ -526,6 +609,33 @@ test("QA selection keeps prerequisite credentials and reports omitted coverage",
       validateQaInputs(full, Object.fromEntries(full.requiredEnv.map((name) => [name, "fixture"]))),
     /explicit authorization/,
   );
+});
+
+test("agent/chat reports a missing model key before starting either Preset", async (t) => {
+  const directory = await temporaryDirectory(t, "qa-chat-input-");
+  for (const preset of ["Codex", "OpenClaw"]) {
+    const result = spawnSync(
+      process.execPath,
+      ["--test", "tests/integration/qa-matrix-real.test.mjs"],
+      {
+        cwd: new URL("../../", import.meta.url),
+        encoding: "utf8",
+        timeout: 15_000,
+        // Start the actual matrix without inheriting credentials or cluster settings.
+        env: {
+          OCC_TEST_QA_MATRIX: "1",
+          OCC_TEST_QA_ARTIFACTS: directory,
+          OCC_TEST_QA_INSTALLATION: "kubernetes",
+          OCC_TEST_QA_PRESET: preset,
+          OCC_TEST_QA_SCENARIOS: "http-chat",
+        },
+      },
+    );
+    assert.ifError(result.error);
+    assert.equal(result.status, 1);
+    assert.match(result.stdout + result.stderr, /OCC_TEST_QA_OPENAI_KEY_FILE is required/);
+    assert.deepEqual(await readdir(directory), []);
+  }
 });
 
 test("hosted QA materializes only selected credentials and rejects missing selected inputs", async (t) => {

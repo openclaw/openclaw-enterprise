@@ -6,9 +6,13 @@ import type {
 } from "@openclaw-enterprise/contracts";
 import type { ConsolePageContext, LeaveGuard, TabNavigation } from "./page-context.mjs";
 import { renderCredentialClients } from "./credential-clients.mjs";
+import { renderPluginDirectory } from "./plugin-directory.mjs";
 import { renderConnectionTemplates } from "./connection-templates.mjs";
+import { renderAvailableProviders, renderModelProviders } from "./model-providers.mjs";
+import { renderNetworkPolicyCeiling } from "./network-policy-ceiling.mjs";
 import { finishConsentTab } from "./credential-consent.mjs";
 import { renderInstallationConfigurations } from "./driver-configurations.mjs";
+import { renderScimSettings } from "./scim-settings.mjs";
 import {
   element,
   button,
@@ -21,7 +25,6 @@ import {
 } from "./dom.mjs";
 import {
   agentPageReadRefusal,
-  clearResolvedSecretNames,
   noteConsoleLoad,
   renderAgentList,
   renderCreateAgent,
@@ -51,6 +54,8 @@ import { createViewLifetime } from "./view-lifetime.mjs";
 import {
   connectionTemplatesPage,
   credentialClientsPage,
+  modelProvidersPage,
+  namespacePage,
   createNavigation,
   pages,
   type AgentsLanding,
@@ -72,7 +77,6 @@ import {
   renderNamespaces,
   type NamespacePageContext,
 } from "./namespaces.mjs";
-import { renderSecrets } from "./secrets.mjs";
 import { renderCredentialSources } from "./credential-sources.mjs";
 import {
   passwordSignInFailure,
@@ -222,9 +226,8 @@ const restartSignIn = "Could not confirm sign-in in this tab. Start sign-in agai
 const oidcLabelsStorageKey = "occ.console.oidcLabels";
 const loginIntentLifetimeMs = 10 * 60 * 1000;
 let pendingIntent: Intent | null = null;
-// The Agent a native link resolved for this account, so its page can offer the launch even when
-// the account cannot read the Namespace. It outlives a session that expires, not a sign-out or
-// another account.
+// Keep only the destination across sign-in for the same account. The status API still
+// decides whether this session can open the Agent.
 let nativeReturn: NativeReturn | null = null;
 // A retained view revalidates each read it made. A paged read keeps its cursor, so it compares
 // data and meta, without the request ID that differs on every call.
@@ -552,8 +555,8 @@ function settleNotAdministrator() {
   }
 }
 
-// Refresh sharing asks again whether a caller this tab settled as no administrator administers
-// the Installation. Administration granted again with the Agent page open left Refresh sharing
+// Retry asks again whether a caller this tab settled as no administrator administers
+// the Installation. Administration granted again with the Agent page open left Retry
 // refused unsent, the Access tab hidden and the page read-only until Refresh (finding 2943). The
 // Namespace permission answer audits nothing; when it confirms administration, the settled answer
 // is dropped, as Refresh drops it, and the policy reads are sent again. Any other answer, or none,
@@ -612,14 +615,11 @@ async function rereadNamespacesAfterAdministration() {
   }
   clearRetainedViewsOutsideNamespaces(readable);
   setNamespaces(readable);
-  const current = route();
-  if (
-    (current.feature === "agents" || current.feature === "secrets") &&
-    !namespaces.some((item) => item.id === namespaceId)
-  ) {
+  const page = namespacePage(route().feature, installationAdmin);
+  if (page && !namespaces.some((item) => item.id === namespaceId)) {
     clearRetainedViewsForNamespace(namespaceId);
     resetReads();
-    namespaceUnavailablePanel(renderShell(current.feature, false, { page: null }).view);
+    namespaceUnavailablePanel(renderShell(page, false, { page: null }).view);
     return;
   }
   shellUI.updateNamespaces(namespaces);
@@ -938,15 +938,18 @@ function takeSignInReturn(current: Route, nativeIntent: Intent | null): SignInRe
   const age = typeof time === "number" ? Date.now() - time : NaN;
   const fresh = age >= 0 && age <= loginIntentLifetimeMs;
   const bound = responseFields(returned);
+  const destination = fresh && validIntent(intent) ? intent : null;
   return {
     attempt: { route, label, attemptId },
-    destination: fresh && validIntent(intent) ? intent : null,
+    destination,
     // The session check still binds it to the same account.
     nativeReturn:
-      fresh &&
+      destination?.kind === "console" &&
       typeof bound.userId === "string" &&
       typeof bound.agentId === "string" &&
-      typeof bound.namespaceId === "string"
+      destination.feature === `agents/${bound.agentId}` &&
+      typeof bound.namespaceId === "string" &&
+      destination.namespaceId === bound.namespaceId
         ? { userId: bound.userId, agentId: bound.agentId, namespaceId: bound.namespaceId }
         : null,
   };
@@ -966,36 +969,8 @@ function takeNativeFragment(current: Route) {
   return match?.[1] === undefined ? null : { kind: "native" as const, key: match[1] };
 }
 
-// An Agent page's Secret link (finding D757) opens that Secret on the Secrets page once. Drop the
-// parameter in place before the page loads, so the header's Refresh does not reopen it, and keep
-// the Secret until the Secrets page shows it or says it is unlisted: a load that ends at sign-in,
-// an expired session or a failed load's Retry still opens it (finding 2645). Another navigation
-// forgets it.
-let linkedSecret: { id: string; namespace: string | null } | null = null;
-
-function takeLinkedSecret(fromNavigation: boolean) {
-  const { url } = route();
-  const secretId = url.searchParams.get("secret");
-  const namespace = url.searchParams.get("namespace");
-  if (url.pathname !== "/console/secrets") {
-    linkedSecret = null;
-  } else if (secretId !== null) {
-    url.searchParams.delete("secret");
-    replaceUrl(url.pathname + url.search);
-    linkedSecret = { id: secretId, namespace };
-  } else if (fromNavigation || linkedSecret?.namespace !== namespace) {
-    linkedSecret = null;
-  }
-  return linkedSecret?.id ?? null;
-}
-
-// The sign-in destination for a page: its route, with a Secrets page link's Secret not yet shown.
 function loginDestination(current: Route) {
-  const url = new URL(pageUrl(current.target, current.namespace), location.origin);
-  if (current.feature === "secrets" && linkedSecret?.namespace === current.namespace) {
-    url.searchParams.set("secret", linkedSecret.id);
-  }
-  return captureIntent(url.pathname + url.search);
+  return captureIntent(pageUrl(current.target, current.namespace));
 }
 
 const shellUI = createShell({ app, pages, route, pageUrl, navigate, loadPage, logout });
@@ -1673,9 +1648,10 @@ function collectionPath(feature: string, namespacePath: string | null) {
   if (feature === "backends") {
     return "/backends";
   }
-  return namespacePath !== null && ["secrets", "agents"].includes(feature)
-    ? `${namespacePath}/${feature}`
-    : null;
+  if (namespacePath !== null && feature === "credentials") {
+    return `${namespacePath}/credential-sources`;
+  }
+  return namespacePath !== null && feature === "agents" ? `${namespacePath}/agents` : null;
 }
 
 const debugStorageKey = "oce.console.debug";
@@ -1733,7 +1709,6 @@ function clearPrivate() {
   installationAccessProbe = null;
   installationAdmin = null;
   clearRetainedViews();
-  clearResolvedSecretNames();
   clearRuntimeDenials();
 }
 
@@ -2138,7 +2113,6 @@ async function loadPage({
   }
   // A refocus or visibility recheck of the shown page, as opposed to a navigation.
   const resumingView = reuseView && !fromNavigation;
-  const linkedSecretId = takeLinkedSecret(fromNavigation);
   const current = route();
   // A Retry must keep confirming draft Channels access even if Refresh fails before reading the
   // Agent. Resolve an implicit revision from the mounted route until the fresh Agent is read.
@@ -2157,6 +2131,7 @@ async function loadPage({
     pendingIntent = null;
   }
   if (nativeIntent !== null) {
+    nativeReturn = null;
     pendingIntent = nativeIntent;
   }
   let feedback: HTMLElement | undefined;
@@ -2221,10 +2196,10 @@ async function loadPage({
   namespaceId = current.namespace;
   if (
     fromRefresh &&
-    (current.feature === "backends" || current.agentId) &&
+    (current.feature === "backends" || current.feature === modelProvidersPage || current.agentId) &&
     installationAdmin === false
   ) {
-    // Refresh on the Backends refusal checks Installation administration again instead of
+    // Refresh on Backends and Model providers checks Installation administration again instead of
     // reusing the settled answer (finding 2622): a permission answer, or one probe without one.
     // So does an Agent page's, whose Access tab and administrator-only reads a refusal there
     // turned off while the page was open (finding D792).
@@ -2266,14 +2241,6 @@ async function loadPage({
     focused?.closest(".shell") &&
     !focused.matches(".content h1") &&
     !mountedViewState?.view.contains(focused);
-  // The Consumers link closes its inspector before navigating, so the native dialog returns
-  // focus to the Secret row that opened it. A directly linked inspector has no such row.
-  const leavingSecretRow =
-    fromNavigation &&
-    !restoreHistory &&
-    shownFeature === "secrets" &&
-    current.agentId &&
-    focused?.matches("button[data-refocus-key]");
   // Forward from the list can revisit the Agent without a new link activation.
   const historyLink =
     agentHistory && focused instanceof HTMLElement && focused.closest(".agent-table")
@@ -2295,7 +2262,6 @@ async function loadPage({
     // Namespaces rows and snapshot shortcuts mark themselves for return focus too.
     returnControl:
       leavingDraftControl ||
-      leavingSecretRow ||
       leavingAgentLink ||
       (focused instanceof HTMLAnchorElement &&
         (openingAgent || focused.matches("[data-return-focus-href]")))
@@ -2412,21 +2378,13 @@ async function loadPage({
     (!resumingAgentHeading || (!document.hidden && document.hasFocus()));
   // A reader who moves away and back has still moved on. Exempt only our own heading transfer.
   let expectedHeading: HTMLElement | null = null;
-  const trackSecretReturn =
-    fromNavigation &&
-    restoreHistory !== null &&
-    current.feature === "secrets" &&
-    retainedFocus != null &&
-    "key" in retainedFocus;
   const returningToDraft =
     (agentHistory || continuingDraftFocus) &&
     retainedView?.state?.agent?.id === current.agentId &&
     current.url.searchParams.get("revision") === "draft" &&
     (current.url.searchParams.get("tab") ?? "configuration") === "configuration";
   const trackReturnFocus =
-    trackSecretReturn ||
-    returningToDraft ||
-    (fromNavigation && restoreHistory && listRoute && retainedFocus);
+    returningToDraft || (fromNavigation && restoreHistory && listRoute && retainedFocus);
   let returnFocusMoved = Boolean(returningToDraft && shellHadFocus);
   const mayReturnFocus = () =>
     !trackReturnFocus ||
@@ -2660,6 +2618,9 @@ async function loadPage({
       return;
     }
   }
+  // Only a denial of the Agent itself can use a native return. A later failure reading
+  // a revision, the Configuration or another resource keeps its own refusal.
+  let readingAgent = false;
   try {
     const hadSession = session !== null || pinnedSessionKey !== null || recalledSignedIn();
     const previousOwner = sessionOwnerKey(session);
@@ -2705,7 +2666,15 @@ async function loadPage({
     sessionResolved = true;
     rememberSignedIn(true);
     const owner = sessionOwnerKey(session);
-    if (nativeReturn?.userId !== session.user.id) {
+    if (nativeReturn && nativeReturn.userId !== session.user.id) {
+      // A different account must not inherit the resolved IDs after session expiry.
+      if (
+        pendingIntent?.kind === "console" &&
+        pendingIntent.feature === `agents/${nativeReturn.agentId}` &&
+        pendingIntent.namespaceId === nativeReturn.namespaceId
+      ) {
+        pendingIntent = null;
+      }
       nativeReturn = null;
     }
     // Drafts belong to the session that wrote them: a read retried after an unavailable check
@@ -2736,29 +2705,32 @@ async function loadPage({
         if (!lifetime.isCurrent(active)) {
           return;
         }
-        const target = {
+        const { agentId, namespaceId } = resolved;
+        const targetUrl = intentUrl({
           kind: "console",
-          feature: `agents/${resolved?.agentId}`,
-          namespaceId: resolved?.namespaceId,
+          feature: `agents/${agentId}`,
+          namespaceId,
           revision: null,
           tab: null,
-        };
-        pendingIntent = null;
-        nativeReturn =
-          owner && typeof resolved?.agentId === "string" && typeof resolved.namespaceId === "string"
-            ? {
-                userId: session.user.id,
-                agentId: resolved.agentId,
-                namespaceId: resolved.namespaceId,
-              }
-            : null;
-        // The return check just allowed this Agent, so a cached status denial is stale.
-        if (nativeReturn) {
-          deniedReadsFor(owner).forget(
-            `/namespaces/${encodeURIComponent(nativeReturn.namespaceId)}/agents/${encodeURIComponent(nativeReturn.agentId)}/native-admin`,
-          );
+        });
+        // A return must identify a specific Agent. The Console also accepts unscoped
+        // links and the Create Agent route, neither of which is a native destination.
+        if (
+          !owner ||
+          !targetUrl ||
+          typeof agentId !== "string" ||
+          agentId === "new" ||
+          typeof namespaceId !== "string"
+        ) {
+          throw new Error("Invalid native Agent destination");
         }
-        replaceUrl(intentUrl(target) ?? "/console/agents");
+        pendingIntent = null;
+        nativeReturn = { userId: session.user.id, agentId, namespaceId };
+        // The return check just allowed this Agent, so a cached status denial is stale.
+        deniedReadsFor(owner).forget(
+          `/namespaces/${encodeURIComponent(namespaceId)}/agents/${encodeURIComponent(agentId)}/native-admin`,
+        );
+        replaceUrl(targetUrl);
       } catch (error) {
         if (!lifetime.isCurrent(active)) {
           return;
@@ -2775,6 +2747,13 @@ async function loadPage({
       replaceUrl(intentUrl(destination) ?? "/console/agents");
       void loadPage();
       return;
+    }
+    // A default Namespace or a later visit to the same Agent is not a native return.
+    if (
+      nativeReturn?.agentId !== current.agentId ||
+      nativeReturn?.namespaceId !== current.namespace
+    ) {
+      nativeReturn = null;
     }
     if (loadingTimer === null) {
       // The loading delay passed while the session was checked (or there was none): show
@@ -2828,8 +2807,9 @@ async function loadPage({
     replaceUrl(pageUrl(current.target, unscopedAgentId ? null : selectedNamespace));
     const namespacePath =
       selectedNamespace === null ? null : `/namespaces/${encodeURIComponent(selectedNamespace)}`;
+    const namespaceScoped = namespacePage(current.feature, installationAdmin) !== null;
     const scopedNamespaceUnavailable =
-      ["agents", "secrets"].includes(current.feature) &&
+      namespaceScoped &&
       (namespacePath === null || !namespaces.some((item) => item.id === selectedNamespace));
     if (current.namespace !== null && (!held || shownFeature === current.feature)) {
       // Namespace admission is done, so the header selector, when the shown page has one, is
@@ -2847,11 +2827,9 @@ async function loadPage({
     // The destination's first read runs before its shell renders, so the held page (or
     // loading) is replaced once, by the page itself (finding 1407).
     let firstItems: unknown = null;
-    let secretCollectionFailure: ReturnType<typeof requestFailure> | null = null;
     let firstAgent: AgentRead | null = null;
-    // The Agents and Secrets lists, and Create Agent, paint with the caller's permission answer,
-    // never enabled and then refused (findings 1517, 1521, 2365). Gating only: the API still
-    // authorizes creation, so an unknown answer (a failed read) keeps the controls.
+    // Namespace lists and Create Agent use the caller's permission answer before enabling
+    // controls or requesting the catalog. The API authorizes the operation if this read fails.
     const permissionsPath = namespacePath === null ? null : `${namespacePath}/permissions`;
     const agentPath =
       namespacePath !== null && current.agentId
@@ -2860,10 +2838,7 @@ async function loadPage({
     const agentPermissionsPath = agentPath === null ? null : `${agentPath}/permissions`;
     const itemsPath = collectionPath(current.feature, namespacePath);
     const permissionsRead =
-      !scopedNamespaceUnavailable &&
-      permissionsPath !== null &&
-      ["agents", "secrets"].includes(current.feature) &&
-      !current.agentId
+      !scopedNamespaceUnavailable && permissionsPath !== null && namespaceScoped && !current.agentId
         ? readNamespacePermissions(permissionsPath).catch(() => null)
         : null;
     const accessRead =
@@ -2873,7 +2848,9 @@ async function loadPage({
     let firstPermissions: NamespacePermissions | null = null;
     if (!scopedNamespaceUnavailable && current.feature !== "settings" && !current.creating) {
       if (agentPath !== null) {
+        readingAgent = true;
         firstAgent = (await request(agentPath)) as AgentRead;
+        readingAgent = false;
         confirmAgentPermissions = confirmForAgent(firstAgent);
       } else if (itemsPath !== null) {
         if (current.feature === "backends") {
@@ -2897,26 +2874,10 @@ async function loadPage({
         try {
           firstItems = current.feature === "namespaces" ? namespaces : await request(itemsPath);
         } catch (error) {
-          const failure = requestFailure(error);
-          const { status } = failure;
-          const { name } = responseFields(error);
-          if (
-            current.feature === "secrets" &&
-            status !== 401 &&
-            !isAccessRefusal(status) &&
-            name !== "AbortError"
-          ) {
-            // The Credentials page can still show independently readable Sources when the
-            // Secret collection is temporarily unavailable. Never reuse the partial view.
-            secretCollectionFailure = failure;
-            firstItems = [];
-            reuseView = false;
-          } else {
-            if (search && document.hasFocus() && retryableAgentRecheck(error)) {
-              searchForRetry = pendingSearch();
-            }
-            throw error;
+          if (search && document.hasFocus() && retryableAgentRecheck(error)) {
+            searchForRetry = pendingSearch();
           }
+          throw error;
         }
       }
       if (!lifetime.isCurrent(active)) {
@@ -3025,7 +2986,7 @@ async function loadPage({
       retainedFocus &&
       reuseView &&
       !scopedNamespaceUnavailable &&
-      ("href" in retainedFocus || trackSecretReturn) &&
+      "href" in retainedFocus &&
       (document.activeElement === document.body ||
         (heldHeading !== null && document.activeElement === heldHeading))
     ) {
@@ -3275,24 +3236,42 @@ async function loadPage({
     if (shell.diagnostics) {
       attachDiagnostics(shell.diagnostics);
     }
+    if (current.feature === modelProvidersPage && installationAdmin) {
+      viewState.reusable = false;
+      const { view } = shell;
+      viewState.administrationEnded.add(() =>
+        panel(
+          view,
+          "Administrator access changed",
+          "Refresh to see the providers available in your Namespace.",
+        ),
+      );
+      view.append(renderModelProviders({ request: viewRequest, isCurrent: viewIsCurrent }));
+      markMountedRoute(current);
+      return;
+    }
     if (current.feature === connectionTemplatesPage || current.feature === credentialClientsPage) {
       // Re-enter with current administrator access and a fresh editor on history navigation.
       viewState.reusable = false;
       const view = shell.view;
+      const { resource, render } = {
+        [credentialClientsPage]: {
+          resource: "credential clients",
+          render: renderCredentialClients,
+        },
+        [connectionTemplatesPage]: {
+          resource: "connection templates",
+          render: renderConnectionTemplates,
+        },
+      }[current.feature];
       const showRequiredAccess = () =>
         panel(
           view,
           "Installation administrator access required",
-          current.feature === credentialClientsPage
-            ? "Installation administrators manage credential clients."
-            : "Installation administrators manage connection templates.",
+          "Installation administrators manage " + resource + ".",
         );
       if (installationAdmin) {
         viewState.administrationEnded.add(showRequiredAccess);
-        const render =
-          current.feature === credentialClientsPage
-            ? renderCredentialClients
-            : renderConnectionTemplates;
         view.append(
           render(
             { request: viewRequest, isCurrent: viewIsCurrent },
@@ -3313,11 +3292,38 @@ async function loadPage({
       return;
     }
     if (current.feature === "settings") {
+      viewState.reusable = false;
       shell.view.append(settingsView(session.user));
       if (installationAdmin) {
+        const ceiling = renderNetworkPolicyCeiling({
+          request: viewRequest,
+          isCurrent: viewIsCurrent,
+          onAdministrationEnded: (handler) => viewState.administrationEnded.add(handler),
+        });
+        shell.view.querySelector(".settings-page")!.append(ceiling.section);
+        const guard: LeaveGuard = (options) => {
+          if (ceiling.writing()) {
+            return true;
+          }
+          if (options && ("pendingOnly" in options || "refresh" in options)) {
+            return false;
+          }
+          return (
+            ceiling.dirty() && !window.confirm("Discard the unsaved network policy ceiling draft?")
+          );
+        };
+        viewState.leaveGuard = guard;
+        leaveGuard = guard;
+        const unsavedCeiling = () => ceiling.writing() || ceiling.dirty();
+        viewState.writeInFlight = unsavedCeiling;
+        writeInFlight = unsavedCeiling;
         shell.view.append(
+          renderScimSettings({
+            request: viewRequest,
+            isCurrent: viewIsCurrent,
+          }),
           renderInstallationConfigurations({
-            request,
+            request: viewRequest,
             isCurrent: viewIsCurrent,
           }),
         );
@@ -3328,27 +3334,7 @@ async function loadPage({
     }
     if (scopedNamespaceUnavailable) {
       clearRetainedViewsForNamespace(namespaceId);
-      const returnedView = shell.view;
-      if (
-        owner &&
-        namespaceId !== null &&
-        nativeReturn !== null &&
-        nativeReturn.userId === session?.user.id &&
-        nativeReturn.agentId === current.agentId &&
-        nativeReturn.namespaceId === namespaceId
-      ) {
-        renderNativeReturnAccess(
-          {
-            request,
-            isCurrent: viewIsCurrent,
-            onExpired: () => showExpiredLogin(),
-            deniedReads: deniedReadsFor(owner),
-          },
-          `/namespaces/${encodeURIComponent(namespaceId)}/agents/${encodeURIComponent(nativeReturn.agentId)}`,
-          returnedView,
-          () => namespaceUnavailablePanel(returnedView),
-        );
-      } else if (namespaceId === null) {
+      if (namespaceId === null) {
         // With nothing to switch to, the header's Refresh is the one way to look again, so the
         // panel adds no second Refresh (finding 2371).
         namespaceAccessPanel(
@@ -3357,15 +3343,12 @@ async function loadPage({
           "Ask an Installation administrator to create a Namespace or to give you access to one, then Refresh.",
         );
       } else {
-        namespaceUnavailablePanel(shell.view);
+        showNativeReturnOrRefusal(current, shell.view, namespaceUnavailablePanel);
       }
       return;
     }
-    // Inline Create Secret dialogs follow the Namespace's secrets.create answer (finding 2442),
-    // and the Agent draft's Compute preflight its agents.create answer (finding 3094). A page that
-    // read the answer up front reuses it; the Agent page reads it once, when a Secret field or the
-    // preflight first needs it, and only for a Namespace this session can read. A failed read is
-    // unknown and keeps the action.
+    // The Agent draft's Compute preflight follows the Namespace's agents.create answer. Reuse an
+    // answer already loaded by the page, or read it once for a readable Namespace.
     let namespacePermissionsRead: Promise<NamespacePermissions | null> | null = null;
     const namespacePermissions = () =>
       (namespacePermissionsRead ??=
@@ -3374,8 +3357,6 @@ async function loadPage({
           : permissionsPath !== null && namespaces.some((item) => item.id === selectedNamespace)
             ? readNamespacePermissions(permissionsPath).catch(() => null)
             : Promise.resolve(null));
-    const secretsCreateAllowed = () =>
-      namespacePermissions().then((permissions) => permissions?.secrets?.create);
     const agentsCreateAllowed = () =>
       namespacePermissions().then((permissions) => permissions?.agents?.create);
     const agentContext: ConsolePageContext & Pick<NamespacePageContext, "holdWhileWriting"> = {
@@ -3389,7 +3370,6 @@ async function loadPage({
       // The selected Namespace: the Agents list and Create Agent name its status when it is not
       // ready (finding 1895).
       namespace: namespaces.find((item) => item.id === namespaceId),
-      secretsCreateAllowed,
       agentsCreateAllowed,
       publishPluginsAllowed: () =>
         namespacePermissions().then((permissions) => permissions?.publishPlugins),
@@ -3485,8 +3465,11 @@ async function loadPage({
       // Painted without the permissions answer: a return reads it again instead of reusing this.
       viewState.reusable = false;
     }
-    if (current.creating || (["agents", "secrets"].includes(current.feature) && !current.agentId)) {
-      // The Agent and Secret pages show the selected Namespace's status (finding 1895), so a
+    if (
+      current.creating ||
+      (["agents", "credentials"].includes(current.feature) && !current.agentId)
+    ) {
+      // The Agent and Credentials pages show the selected Namespace's status (finding 1895), so a
       // return rebuilds them when it changed. Other Namespaces' changes keep the view.
       const shownNamespace = namespaceId;
       const shownStatus = agentContext.namespace?.status;
@@ -3496,13 +3479,27 @@ async function loadPage({
         }
       });
     }
+    if (current.feature === modelProvidersPage && selectedNamespace !== null) {
+      shell.view.append(
+        renderAvailableProviders(
+          { ...agentContext, namespaceId: selectedNamespace },
+          firstPermissions?.agents?.create,
+        ),
+      );
+      markMountedRoute(current);
+      return;
+    }
+    if (current.feature === "plugins") {
+      viewState.reusable = false;
+      renderPluginDirectory(agentContext);
+      markMountedRoute(current);
+      return;
+    }
     if (current.creating && selectedNamespace !== null) {
       const createContext: Parameters<typeof renderCreateAgent>[0] = {
         ...agentContext,
         namespaceId: selectedNamespace,
         permissions: firstPermissions,
-        // Create Agent rereads the answer in place, so its Secret fields follow the latest one.
-        secretsCreateAllowed: async () => createContext.permissions?.secrets?.create,
         setDiscardOnExit(discard) {
           discardCreationOnExit = discard ? { namespaceId } : null;
         },
@@ -3652,11 +3649,7 @@ async function loadPage({
     if (!Array.isArray(items) || itemsPath === null) {
       throw new Error("Invalid collection response");
     }
-    if (secretCollectionFailure) {
-      viewState.reusable = false;
-    } else {
-      viewState.reads.set(itemsPath, JSON.stringify(items));
-    }
+    viewState.reads.set(itemsPath, JSON.stringify(items));
     if (current.feature === "agents" && selectedNamespace !== null) {
       renderAgentList({
         ...agentContext,
@@ -3712,114 +3705,35 @@ async function loadPage({
         const rebuiltView = shell.view;
         restoreRefocus = () => focus.restore(rebuiltView, { rebuilt: restoreFocus !== null });
       }
-    } else if (current.feature === "secrets" && selectedNamespace !== null) {
-      // Only carry the reader's filter into freshly admitted rows for the same owner and route.
-      const previous =
-        retained && reuseView && selectedNamespace === current.namespace && !linkedSecretId
-          ? retainedView?.snapshot
-          : undefined;
+    } else if (current.feature === "credentials" && selectedNamespace !== null) {
       const sourceView = element("section", { "aria-label": "Credential Sources" });
-      const secretView = element("section", { "aria-label": "Secrets" });
-      const credentialsNamespaceId = selectedNamespace;
-      shell.view.replaceChildren(
-        element("div", { className: "credential-inventories" }, sourceView, secretView),
-      );
-      type WritingHold = Parameters<NamespacePageContext["holdWhileWriting"]>[0];
-      const holds: WritingHold[] = [];
-      const holdWhileWriting = (hold: WritingHold) => holds.push(hold);
-      agentContext.holdWhileWriting({
-        writing: () => holds.some((hold) => hold.writing()),
-        held: () => holds.filter((hold) => hold.writing()).forEach((hold) => hold.held()),
-        released: () => holds.forEach((hold) => hold.released?.()),
-      });
-      if (secretCollectionFailure) {
-        secretView.replaceChildren(
-          statusBlock(
-            "warning",
-            "Secrets unavailable",
-            "The Secret inventory could not be loaded. Select Refresh to check again.",
-            secretCollectionFailure.requestId
-              ? [requestIdDisclosure(secretCollectionFailure.requestId)]
-              : [],
-          ),
-        );
-      } else {
-        renderSecrets({
-          ...agentContext,
-          view: secretView,
-          holdWhileWriting,
-          searchQuery: previous?.querySelector<HTMLInputElement>("#secret-search")?.value ?? "",
-          namespaceId: selectedNamespace,
-          items,
-          sorted,
-          permissions: firstPermissions,
-          openSecretId: linkedSecretId,
-        });
-        // Shown (its dialog opened or the unlisted note), so a later load does not reopen it.
-        linkedSecret = null;
-      }
-      async function loadSources() {
-        sourceView.replaceChildren(statusBlock("info", null, "Loading Credential Sources…"));
-        try {
-          const sourceItems = await agentContext.request(
-            `/namespaces/${encodeURIComponent(credentialsNamespaceId)}/credential-sources`,
-          );
-          if (agentContext.isCurrent()) {
-            renderCredentialSources({
-              ...agentContext,
-              view: sourceView,
-              holdWhileWriting,
-              namespaceId: credentialsNamespaceId,
-              items: sourceItems,
-              onInventoryAccessRefused(cause) {
-                if (!agentContext.isCurrent()) {
-                  return;
-                }
-                clearRetainedViewsForNamespace(credentialsNamespaceId);
-                resetReads();
-                const denied = renderShell("secrets");
-                const { status, requestId } = requestFailure(cause);
-                panel(
-                  denied.view,
-                  status === 403 ? "Access denied" : "Namespace unavailable",
-                  `Your change succeeded, but Namespace access was refused while refreshing the inventory. ${namedDenial(cause) ?? "Select Refresh to check access again."}`,
-                );
-                if (requestId) {
-                  denied.view.querySelector(".state-panel")?.append(requestIdDisclosure(requestId));
-                }
-                denied.refresh.disabled = false;
-                denied.view.setAttribute("aria-busy", "false");
-              },
-            });
-          }
-        } catch (error) {
+      shell.view.replaceChildren(sourceView);
+      renderCredentialSources({
+        ...agentContext,
+        view: sourceView,
+        namespaceId: selectedNamespace,
+        items,
+        onInventoryAccessRefused(cause) {
           if (!agentContext.isCurrent()) {
             return;
           }
-          const { status, requestId } = requestFailure(error);
-          if (status === 401 || isAccessRefusal(status)) {
-            // Both inventories authorize Namespace read. A refusal invalidates the whole page,
-            // including Secret metadata already rendered by the first collection read.
-            throw error;
-          }
-          sourceView.replaceChildren(
-            statusBlock(
-              "warning",
-              "Credential Sources unavailable",
-              "The Source inventory could not be loaded. Retry to check current access and saved state.",
-              [
-                button("Retry Source inventory", () => void loadPage()),
-                requestId ? requestIdDisclosure(requestId) : null,
-              ],
-            ),
+          clearRetainedViewsForNamespace(selectedNamespace);
+          resetReads();
+          const denied = renderShell("credentials");
+          const { status, requestId } = requestFailure(cause);
+          panel(
+            denied.view,
+            status === 403 ? "Access denied" : "Namespace unavailable",
+            `Your change succeeded, but Namespace access was refused while refreshing the inventory. ${namedDenial(cause) ?? "Select Refresh to check access again."}`,
           );
-        }
-      }
-      await loadSources();
-      if (!agentContext.isCurrent()) {
-        return;
-      }
-      if (previous) {
+          if (requestId) {
+            denied.view.querySelector(".state-panel")?.append(requestIdDisclosure(requestId));
+          }
+          denied.refresh.disabled = false;
+          denied.view.setAttribute("aria-busy", "false");
+        },
+      });
+      if (retained && reuseView && selectedNamespace === current.namespace) {
         const rebuiltView = shell.view;
         restoreRefocus = () => restoreFocus?.restore(rebuiltView, { rebuilt: true });
       }
@@ -3889,7 +3803,8 @@ async function loadPage({
       // stored answer, asks it too. Neither is audited.
       settleNotAdministrator();
     }
-    shell = renderShell(privatePage);
+    const nativeDenial = readingAgent && status === 403 && nativeReturn !== null;
+    shell = renderShell(privatePage, false, nativeDenial ? { page: null } : undefined);
     if (current.agentId && status === 404 && current.namespace === null) {
       // A typed or shared link has no Namespace, so the console read the Agent in
       // the default selection. Agent IDs are unique: look in the others.
@@ -3968,7 +3883,7 @@ async function loadPage({
         : installationDenied
           ? `Your account does not have access to Backends. Backends apply to the whole Installation, so choosing another Namespace would not change this. ${askForGrant("access")}`
           : status === 403
-            ? ((current.feature === "secrets" ? namedDenial(error) : undefined) ??
+            ? ((current.feature === "credentials" ? namedDenial(error) : undefined) ??
               `Your account does not have access to this page in this Namespace. Choose another Namespace, or ${ASK_INSTALLATION_ADMINISTRATOR} for access.`)
             : "The read could not be completed. Retry to check current access and saved state.",
       // Retrying a permission refusal gives the same answer; the header's Refresh checks access
@@ -3987,6 +3902,9 @@ async function loadPage({
     }
     if (status === 403 && requestId) {
       shell.view.querySelector(".state-panel")!.append(requestIdDisclosure(requestId));
+    }
+    if (nativeDenial) {
+      showNativeReturnOrRefusal(current, shell.view);
     }
   } finally {
     stopLoadingTimer();
@@ -4046,8 +3964,9 @@ async function loadPage({
         // bring the shortcut into view if the page changed height.
         const rebuiltList =
           shell.view !== retainedView?.snapshot &&
-          ((current.feature === "agents" && !current.agentId && !current.creating) ||
-            (trackSecretReturn && mountedRouteKey === routeKey(current)));
+          current.feature === "agents" &&
+          !current.agentId &&
+          !current.creating;
         const restoreScroll = Boolean(
           focusTarget && (current.agentId || current.feature === "namespaces" || rebuiltList),
         );
@@ -4146,6 +4065,40 @@ async function locateAgentNamespace(agentId: string, excluded: string | null) {
     candidates.length === probed.length &&
     results.every((result) => result.status === "rejected" && settledRefusal(result.reason));
   return { namespaceId: null, complete };
+}
+
+function showNativeReturnOrRefusal(
+  current: Route,
+  view: HTMLElement,
+  refuse?: (view: HTMLElement) => void,
+) {
+  const owner = sessionOwnerKey(session);
+  if (
+    !owner ||
+    !nativeReturn ||
+    nativeReturn.userId !== session?.user.id ||
+    nativeReturn.namespaceId !== current.namespace ||
+    nativeReturn.agentId !== current.agentId
+  ) {
+    refuse?.(view);
+    return;
+  }
+  // Keep the original Agent denial, including its request ID. Namespace refusals
+  // must wait until shown because they also update the header selector.
+  const denial = Array.from(view.childNodes);
+  const active = lifetime.capture();
+  const { namespaceId, agentId } = nativeReturn;
+  renderNativeReturnAccess(
+    {
+      request,
+      isCurrent: () => lifetime.isCurrent(active),
+      onExpired: showExpiredLogin,
+      deniedReads: deniedReadsFor(owner),
+    },
+    `/namespaces/${encodeURIComponent(namespaceId)}/agents/${encodeURIComponent(agentId)}`,
+    view,
+    () => (refuse ? refuse(view) : view.replaceChildren(...denial)),
+  );
 }
 
 function showAgentReadFailure(
@@ -4333,6 +4286,7 @@ async function revalidateMountedAgent(current: Route) {
     }
   };
   let checking = "session";
+  let readingAgent = false;
   const heading = app.querySelector<HTMLHeadingElement>(".content h1")!;
   const agentIdentity = app.querySelector<HTMLElement>(".content .page-meta-id");
   const diagnostics = state.diagnostics;
@@ -4416,14 +4370,21 @@ async function revalidateMountedAgent(current: Route) {
     if (!namespaces.some((item) => item.id === selectedNamespace)) {
       clearRetainedViewsForNamespace(selectedNamespace);
       resetReads();
-      namespaceUnavailablePanel(renderShell("agents", false, { page: null }).view);
+      const shell = renderShell("agents", false, { page: null });
+      showNativeReturnOrRefusal(current, shell.view, namespaceUnavailablePanel);
+      if (nativeReturn) {
+        shell.refresh.disabled = false;
+        shell.view.setAttribute("aria-busy", "false");
+      }
       return;
     }
     checking = "detail";
     shellUI.updateNamespaces(namespaces);
     const readDetails = async () => {
       const readStartedAt = performance.now();
+      readingAgent = true;
       const freshAgent = await request(path).catch(detailFailure);
+      readingAgent = false;
       if (!isCurrent()) {
         return;
       }
@@ -4659,7 +4620,13 @@ async function revalidateMountedAgent(current: Route) {
     if (isAccessRefusal(status)) {
       drafts.scope(selectedNamespace, agent.id).clear();
     }
-    showAgentReadFailure(selectedNamespace, error, { confirmAgentPermissions: true });
+    const refusal = showAgentReadFailure(selectedNamespace, error, {
+      confirmAgentPermissions: true,
+    });
+    if (readingAgent && status === 403 && nativeReturn) {
+      showNativeReturnOrRefusal(current, refusal);
+      refusal.setAttribute("aria-busy", "false");
+    }
   } finally {
     clearTimeout(stillChecking);
     clearStillChecking?.();
@@ -4729,7 +4696,8 @@ function resumePage() {
     !session ||
     loggingOut ||
     pendingIntent ||
-    app.querySelector("dialog[open], .agent-recheck-warning")
+    // The Source picker can stay open through an in-place permissions recheck.
+    app.querySelector("dialog[open]:not([data-source-picker]), .agent-recheck-warning")
   ) {
     return;
   }

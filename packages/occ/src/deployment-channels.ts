@@ -3,8 +3,14 @@ import type { PlatformReadView } from "./ports/platform-read-view.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import { driverOperation } from "./driver-operation.ts";
 import { CHANNEL_SOURCE_RESOLUTION_TIMEOUT_MS } from "./channel-secret-bindings.ts";
+import {
+  requireCredentialDelivery,
+  type CredentialDeliveryPolicy,
+} from "./agent-credential-delivery.ts";
 import { deploymentSandboxPolicy } from "./sandbox-policy.ts";
 import type {
+  Agent,
+  SandboxDriver,
   ChannelCredentialReader,
   ChannelDriver,
   ComputeDriver,
@@ -13,7 +19,7 @@ import type {
   CredentialSourceReference,
   OpenClawConfigurationDocument,
   SecretBindings,
-  StoredCredentialSource,
+  CredentialSource,
   TokenServiceDriver,
 } from "@openclaw-enterprise/contracts";
 import type { ControllerAuthority } from "./controller-authority.ts";
@@ -69,6 +75,8 @@ interface DeploymentChannelUse {
 }
 
 interface DeploymentChannelDependencies {
+  readonly credentialPolicy: CredentialDeliveryPolicy;
+  readonly sandboxDriver: () => SandboxDriver | undefined;
   readonly transactions: Pick<ControllerTransactions, "read" | "hasContext" | "transact">;
   readonly authority: Pick<ControllerAuthority, "authorize" | "holdAuthority">;
   readonly drivers: Pick<
@@ -151,7 +159,7 @@ export function createDeploymentChannelChecks(dependencies: DeploymentChannelDep
     binding: string,
     source: CredentialSourceReference,
     handoff: (
-      current: Readonly<StoredCredentialSource> | undefined,
+      current: Readonly<CredentialSource> | undefined,
       assertPolicy?: () => void,
     ) => ChannelValidation,
   ): Promise<ChannelValidation> {
@@ -160,6 +168,8 @@ export function createDeploymentChannelChecks(dependencies: DeploymentChannelDep
     try {
       const preview = async (state: PlatformUnitOfWork) => {
         await dependencies.authority.holdAuthority(state);
+        // Keep ceiling admission ahead of Namespace locking for the nested policy preview.
+        await state.installations.holdSandboxNetworkPolicyCeiling("shared");
         await lockNamespace(state, deployment.target.namespaceId);
         await dependencies.authority.authorize(principalId, "operate", source);
         const policy = await authorizeDeploymentChannelUse(state, principalId, deployment);
@@ -223,12 +233,8 @@ export function createDeploymentChannelChecks(dependencies: DeploymentChannelDep
     const authorizeOperate = () => dependencies.authority.authorize(principalId, "operate", source);
     const find = (state: PlatformReadView) =>
       state.credentialSources.findCredentialSource(source.namespaceId, source.id);
-    const readySource = (current: Readonly<StoredCredentialSource> | undefined) => {
-      if (
-        current?.ownerCapability !== "token_service" ||
-        current.type !== "static" ||
-        current.state !== "ready"
-      ) {
+    const readySource = (current: Readonly<CredentialSource> | undefined) => {
+      if (current === undefined || current.type !== "static" || current.state !== "ready") {
         throw new ResourceStateConflictError(
           "Channel credentials require a ready static TokenService Credential Source.",
         );
@@ -246,7 +252,7 @@ export function createDeploymentChannelChecks(dependencies: DeploymentChannelDep
     const { owner, compute } = dependencies.requireGatewaySourceDelivery(
       selected.tokenServiceInstanceId,
     );
-    const currentSource = (current: Readonly<StoredCredentialSource> | undefined) => {
+    const currentSource = (current: Readonly<CredentialSource> | undefined) => {
       const active = readySource(current);
       const qualified = dependencies.requireGatewaySourceDelivery(active.tokenServiceInstanceId);
       if (
@@ -315,7 +321,7 @@ export function createDeploymentChannelChecks(dependencies: DeploymentChannelDep
     }
     const startProvider = captureProvider(resolved.credential);
     const handoff = (
-      current: Readonly<StoredCredentialSource> | undefined,
+      current: Readonly<CredentialSource> | undefined,
       assertPolicy?: () => void,
     ): ChannelValidation => {
       currentSource(current);
@@ -446,7 +452,7 @@ export function createDeploymentChannelChecks(dependencies: DeploymentChannelDep
       id: input.agentId,
       namespaceId: input.namespaceId,
     });
-    const metadata = await dependencies.transactions.read(async (state) => {
+    const { agent, metadata } = await dependencies.transactions.read(async (state) => {
       const agent = await state.agents.findAgent(input.namespaceId, input.agentId);
       if (agent === undefined) {
         throw new ScopeViolationError("The Agent does not belong to the exact Namespace.");
@@ -464,17 +470,30 @@ export function createDeploymentChannelChecks(dependencies: DeploymentChannelDep
         agent.id,
         input.expectedRepositoryPolicyVersion,
       );
-      return state.configurations.findConfiguration(input.namespaceId, agent.configurationId);
+      const metadata = await state.configurations.findConfiguration(
+        input.namespaceId,
+        agent.configurationId,
+      );
+      return { agent, metadata };
     });
-    return prepareDeploymentChannels(metadata);
+    return prepareDeploymentChannels(agent, metadata, input.development === true);
   }
 
   async function prepareDeploymentChannels(
+    agent: Readonly<Agent>,
     metadata: DeploymentConfigurationMetadata | undefined,
+    development: boolean,
   ): Promise<PreparedDeploymentChannels> {
     if (metadata?.kind !== "agent") {
       throw new ScopeViolationError("The Agent Configuration is unavailable.");
     }
+    // Channel validation can read Sources and contact the provider before locked admission.
+    requireCredentialDelivery(
+      dependencies.credentialPolicy,
+      dependencies.sandboxDriver(),
+      agent,
+      development,
+    );
     const configurationDriver = dependencies.configurationDriver();
     const configuration = exactConfiguration(
       await driverOperation(() => configurationDriver.read(metadata)),

@@ -838,9 +838,9 @@ export type KubernetesHarnessTopology =
 // The Harness authentication methods Kubernetes Compute delivers to each topology.
 // Admission checks the selected delivery dependencies separately.
 const HARNESS_AUTH_METHODS: Readonly<Record<KubernetesHarnessTopology, readonly string[]>> = {
-  "embedded OpenClaw": ["api_key", "credential_source"],
-  "Dedicated OpenClaw": ["api_key", "credential_source"],
-  "Dedicated Codex": ["api_key", "codex_pat", "credential_source"],
+  "embedded OpenClaw": ["credential_source"],
+  "Dedicated OpenClaw": ["credential_source"],
+  "Dedicated Codex": ["codex_pat", "credential_source"],
 };
 
 /** The `requireHarnessAuthMethod` rule for an Agent's topology on Kubernetes Compute. */

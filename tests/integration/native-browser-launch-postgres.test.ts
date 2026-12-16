@@ -28,7 +28,7 @@ import {
   trustLocalUpstreamCertificate,
 } from "../helpers/native-admin-postgres.ts";
 import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
-import { waitUntil, within } from "../helpers/wait-for.ts";
+import { waitFor, waitUntil, within } from "../helpers/wait-for.ts";
 
 type NativeApi = Awaited<ReturnType<typeof createApi>>;
 type NativeSession = Awaited<ReturnType<typeof signIn>>;
@@ -220,13 +220,14 @@ test(
       assert.ok(Check(AgentResponse, createdBody), "creation must return an Agent response");
       const intentId = asRecord(asRecord(launched.json<unknown>())?.data)?.intentId;
       assert.ok(isNonEmptyString(intentId), "launch must return an intent ID");
-      const retained = await observer.query<{
-        agents: unknown;
-        intents: unknown;
-        audits: unknown;
-        audit_actor: unknown;
-      }>(
-        `SELECT
+      const retained = await waitFor("native launch evidence", async () => {
+        const result = await observer.query<{
+          agents: unknown;
+          intents: unknown;
+          audits: unknown;
+          audit_actor: unknown;
+        }>(
+          `SELECT
         (SELECT count(*)::int FROM occ.agents WHERE namespace_id = $1 AND id = $2) AS agents,
         (SELECT count(*)::int FROM occ.native_browser_intents
           WHERE id = $3 AND agent_id = $4 AND parent_session_id = $5) AS intents,
@@ -234,8 +235,10 @@ test(
         min(actor_id) AS audit_actor
        FROM occ.audit_events
        WHERE resource_id = $4 AND action = 'authentication.native.launch' AND outcome = 'success'`,
-        [namespace.id, createdBody.data.id, intentId, agent.id, parentId],
-      );
+          [namespace.id, createdBody.data.id, intentId, agent.id, parentId],
+        );
+        return result.rows[0]?.audits ? result : undefined;
+      });
       assert.deepEqual(retained.rows[0], {
         agents: 1,
         intents: 1,
@@ -492,7 +495,7 @@ test(
       );
       const revision = await api.controller.deployAgent(
         target.principal.id,
-        { namespaceId: target.namespace.id, agentId: target.agent.id },
+        { development: true, namespaceId: target.namespace.id, agentId: target.agent.id },
         resolveApprovedHarness,
       );
       await api.state.transact((unit) =>

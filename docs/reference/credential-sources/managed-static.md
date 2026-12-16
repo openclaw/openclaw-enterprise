@@ -2,11 +2,15 @@
 
 TokenService owns a managed static Source and its credential. OCC controls who may create, bind, update, or delete it. This example uses an OpenAI model; see [implementation status](../credential-sources.md#implementation-status) for provider coverage and work still in progress.
 
+OCC TokenService stores credentials through the selected [Secret Driver](../drivers/secret.md). Kubernetes and [Vault KV v2](../drivers/vault-private-store.md) use the same Source APIs, permissions, and delivery paths.
+
 ## Console
 
 Open **Credentials**, select a Namespace, and select **Create Credential Source**. Choose **OpenAI API key**, **Codex PAT**, **Static credential**, or an approved Static Template; then enter the Source name and write-only value. Plain static includes no model preset or Template. Creation and usable Template discovery require Credential Source `create` in the Namespace. If Template discovery fails for another reason, built-in choices remain available; the API checks permission and TokenService support on submission. A `409` can occur after custody begins. Refresh the inventory; if the Source is absent, ask an operator to check the credential owner before retrying. For OAuth choices, see [connect an account](../connection-templates.md#connect-an-account).
 
-In Create Agent, **Model credential** lists ready static model Sources with a matching preset and no Template association. The draft Credentials tab offers the same compatible Sources. Use the HTTP API or CLI to bind a Source associated with a Static Template for model authentication. Agent save checks exact Source `operate`; listing establishes only `read`. Console refuses unsupported configured OpenClaw destinations. For Codex, deployment checks the effective Harness destination. When using an OpenAI Source, if the Installation default differs, set the Harness destination override to Provider base URL `https://api.openai.com/v1` and Provider protocol **Responses**. A Codex PAT Source uses a fixed destination. When Console can read its public preset, it excludes the previous model provider override and disables new model provider overrides. If the Agent has an active revision, complete Stop before deploying a managed Source from the saved draft.
+In **Create Agent** and the draft **Credentials** tab, **Model credential** lists readable, ready Sources compatible with the selected Harness and delivery profile. Direct API keys use static Sources without a Template. Trusted-interceptor API keys use plain static Sources without a model preset or Template. Managed Proxy uses the supported model presets, and Embedded can also use a Static Template Source where enabled. Agent save checks `operate` on the exact Source. A readable listing does not grant use. See [Create and deploy](../console/create-and-deploy.md) for selection and enrollment.
+
+For startup delivery, API keys use the Installation-configured provider destination; a Codex PAT keeps its fixed destination. Embedded OpenClaw uses its saved Configuration. These placements do not support a Harness model provider override. Save a new Source selection on the draft and deploy a new version to apply it. For managed Proxy, a compatible API-key Source can use a Harness provider override. Codex PAT and built-in OAuth Sources retain their fixed destination; Console disables an incompatible override when it can read the Source metadata. Complete Stop before deploying a replacement managed Source for an active revision.
 
 ## Native model requests
 
@@ -25,13 +29,17 @@ enforces HTTPS.
 
 ### Custom OpenAI-compatible endpoints
 
-On OpenShell, a static Source enrolled with an approved Static Template can authenticate a Dedicated Codex or Dedicated OpenClaw Agent against a custom HTTPS
-OpenAI-compatible endpoint whose base URL ends in `/v1`. The Template must be
-Installation-wide or belong to the Agent's Namespace.
+On OpenShell, a static Source with an approved Static Template can authenticate
+a Dedicated Codex or Dedicated OpenClaw Agent at a custom OpenAI-compatible
+HTTPS endpoint. The Template must be Installation-wide or belong to the
+Agent's Namespace.
 
-The endpoint host must be a DNS hostname. A Template can list a private IPv4
-address, but OpenShell cannot compile a credential rule for an IP literal, so
-deployment returns `409`. The [native transport limits](../credential-sources.md#implementation-status)
+Use a DNS name, including a Kubernetes Service name, or a private IPv4
+address in dotted decimal form (RFC 1918). Both Harnesses use the HTTPS port
+specified in the URL, or 443 if you omit it. The Static Template must approve
+that host and port. See [private endpoint checks](../../guides/operate/model-verification.md#check-a-private-endpoint-on-openshell).
+
+The [native transport limits](../credential-sources.md#implementation-status)
 apply to Template-backed Sources. If any process in the Sandbox sends a matching
 plaintext request, the Proxy may inject the key even on a custom port. [OpenShell #6138](https://github.com/ai-openshell/openshell/pull/6138)
 proposes requiring TLS by default. The exception remains until OCE ships and
@@ -45,19 +53,22 @@ the current Template, narrows any matching wildcard to that request, records
 as a Bearer credential. The Template approves the request; the Installation
 `sandboxNetworkPolicyCeiling` does not gate it. Every process in the Sandbox can use it.
 
-- **Dedicated Codex** uses `openai-responses` on any approved HTTPS port, resolved
+For a [saved Model Provider](../drivers/kubernetes-compute/model-provider.md#saved-model-providers),
+OCC takes the route from the provider and checks that the Source uses its exact Template.
+Without a saved provider, the Harness selects the endpoint as follows.
+
+- **Dedicated Codex** uses `openai-responses`, resolved
   from Installation `runtime.modelProvider` or deployment `harnessOverrides.modelProvider`.
   Standalone web search (`supportsStandaloneWebSearch: true`) is refused for
   Template-backed Sources.
-- **Dedicated OpenClaw** uses `openai-responses` or `openai-completions` on HTTPS
-  port 443, resolved from `models.providers.openai` in the Agent Configuration or
+- **Dedicated OpenClaw** uses `openai-responses` or `openai-completions`, resolved from `models.providers.openai` in the Agent Configuration or
   overridden through deployment `harnessOverrides.modelProvider`.
 
 ### Codex PAT
 
 The native Proxy has a temporary transport exception for manually enrolled and
 ServiceAccount-issued Codex PATs. It can inject the PAT into a matching plaintext
-HTTP request on port 443. Every process in the Sandbox can use the seven model and account requests below; the Installation ceiling does not gate them. A dedicated Agent with an enabled hosted plugin can additionally use its PAT on the [selected Plugin Driver requests](../drivers/codex-plugin.md#hosted-requests-with-a-managed-pat) under the same transport exception.
+HTTP request on port 443. Every process in the Sandbox can use the seven model and account requests below; the Installation ceiling does not gate them. A dedicated Agent with an enabled hosted plugin can additionally use its PAT on the [selected Plugin Driver requests](../drivers/codex-plugin.md#hosted-plugin-requests) under the same transport exception.
 
 | Host              | Method | Path                                           |
 | ----------------- | ------ | ---------------------------------------------- |
@@ -99,7 +110,14 @@ revoke access,
 
 Omit `connectionTemplateId` for a Source that uses a Harness provider preset, as in the example above. A Template-associated Source cannot also use `config.provider_preset`; POST or PATCH returns `409` before changing custody or configuration.
 
-`secret` is write-only and accepts one nonempty credential. Its field name does not grant destination authority. A static Source authorizes a model destination through either `config.provider_preset` or an associated Static Template; without either, the Source cannot authorize a model destination. The response contains sanitized Source metadata. OCC does not store a Namespace Secret reference or return the credential.
+Supply one nonempty credential in `secret`. OCC returns Source metadata and
+creates no Namespace Secret. For managed Credential Proxy delivery, a provider
+preset or an approved Static Template defines the model requests. The value
+alone authorizes no destination.
+
+[Direct startup](../harness-execution.md#harness-authentication) can use a plain
+static Source. It requires development mode because Agent tools can read the
+key. Check the model endpoint before deployment.
 
 If the private-store write cannot be confirmed, registration can fail while leaving orphaned material. A failure after TokenService commits can leave a Source without its creator IAM grant. See the [OCC custody flow](../../flows/token-service-static-custody.md) for failure handling.
 

@@ -4,7 +4,7 @@ import { availableParallelism, cpus } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import type { RequireJournal } from "./cleanup.ts";
+import { advisoryJournal, type RequireJournal } from "./cleanup.ts";
 import { sanitizeError } from "./failure-redaction.ts";
 import { startAgentNamespaceCapture } from "./k3d-diagnostics.ts";
 import { isOpenShellLane } from "./openshell-full-integration.ts";
@@ -114,8 +114,6 @@ function imageDigests(env: NodeJS.ProcessEnv) {
     runtime: "OCC_TEST_KUBERNETES_RUNTIME_IMAGE",
     controllerUpgrade: "OCC_TEST_PRODUCTION_UPGRADE_CONTROLLER_IMAGE",
     runtimeUpgrade: "OCC_TEST_PRODUCTION_UPGRADE_RUNTIME_IMAGE",
-    nativeBaselineController: "OCC_TEST_NATIVE_BASELINE_CONTROLLER_IMAGE",
-    nativeBaselineRuntime: "OCC_TEST_NATIVE_BASELINE_RUNTIME_IMAGE",
     repositoryCredentials: "OCC_TEST_REPOSITORY_CREDENTIALS_IMAGE",
     postgres: "OCC_TEST_PRODUCTION_POSTGRES_IMAGE",
     node: "OCC_TEST_PRODUCTION_NODE_IMAGE",
@@ -375,6 +373,7 @@ async function runFile(
           relativePath,
           laneName: lane.name,
           expectedTests: file.expectedTests,
+          ownership: file.ownership,
           env,
           focused: testName !== undefined,
         },
@@ -1016,6 +1015,15 @@ async function main() {
     if (!laneName || !options.state || !options.results) {
       throw new Error(`run requires <lane>, --state, and --results\n${usage()}`);
     }
+    const job = await advisoryJournal(laneName, options.state, options.results);
+    function requireAdvisoryJournal(present: boolean) {
+      if (!present) {
+        throw new Error("Missing Advisory journal");
+      }
+    }
+    if (job) {
+      requireAdvisoryJournal(job.present);
+    }
     return runLane(
       root,
       manifest,
@@ -1024,6 +1032,8 @@ async function main() {
       resolve(root, options.results),
       options.file,
       testName,
+      // Keep an empty journal through per-file cleanup for the final bound cleanup.
+      job ? requireAdvisoryJournal : undefined,
     );
   }
 

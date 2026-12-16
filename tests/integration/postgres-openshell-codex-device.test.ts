@@ -58,7 +58,7 @@ async function expireBeforePublication(
   assert.equal(loginState.sourceId, undefined);
   assert.equal(sources.length, 1);
   const source = sources[0]!;
-  assert.ok(source.ownerCapability === "token_service");
+  assert.ok(source.tokenServiceInstanceId);
   assert.equal(source.state, "registering");
   const bindings = await pool.query(
     "SELECT 1 FROM occ.iam_access_bindings WHERE namespace_id=$1 AND resource_kind='credential_source' AND resource_id=$2",
@@ -140,14 +140,12 @@ test(
     const actual = await verifier.getProviderCredential(workspace, name, key, t.signal);
     assert.ok(actual.value === DEVICE_OAUTH_ACCESS_TOKEN);
     const stored = await pool.query(
-      `SELECT to_jsonb(s)::text AS source, to_jsonb(a)::text AS session,
-            (SELECT count(*)::int FROM occ.credential_source_secrets WHERE credential_source_id = s.id) AS secrets
+      `SELECT to_jsonb(s)::text AS source, to_jsonb(a)::text AS session
        FROM occ.credential_sources s JOIN occ.authentication_states a ON a.credential_source_id=s.id
       WHERE s.id=$1 AND a.id=$2`,
       [sourceId, id],
     );
     assert.equal(stored.rowCount, 1);
-    assert.equal(stored.rows[0].secrets, 0);
     for (const value of [DEVICE_OAUTH_ACCESS_TOKEN, DEVICE_OAUTH_REFRESH_TOKEN]) {
       assert.equal(
         stored.rows[0].source.includes(value) || stored.rows[0].session.includes(value),
