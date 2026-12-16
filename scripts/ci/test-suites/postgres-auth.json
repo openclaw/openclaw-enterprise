@@ -24,6 +24,7 @@
     "tests/integration/postgres-password-default.test.ts",
     "tests/integration/postgres-oidc-admin-scope.test.ts",
     "tests/integration/postgres-agent-access-display-names.test.ts",
+    "tests/integration/postgres-agent-workload.test.ts",
     "tests/integration/postgres-oidc-cookie-commit.test.ts",
     "tests/integration/postgres-sign-in-result-processes.test.ts",
     "tests/integration/postgres-sign-in-unmatched-callbacks.test.ts",
@@ -189,6 +190,11 @@
       "expectedTests": [
         "Installation administrators attach, detach and re-attach OIDC identities and disable accounts"
       ]
+    },
+    {
+      "path": "tests/integration/postgres-agent-workload.test.ts",
+      "ownership": { "scenario": "drivers/iam/grant-access" },
+      "expectedTests": ["OCC checks the current pods and the Agent's grant on each mTLS read"]
     },
     {
       "path": "tests/integration/postgres-agent-access-display-names.test.ts",

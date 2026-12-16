@@ -169,6 +169,7 @@ export interface ControllerAppOptions {
   readonly logger?: FastifyBaseLogger;
   /** Production proxies allowed to send forwarded headers; admission ignores those headers. */
   readonly trustedProxies?: Pick<ClientAddressConfiguration, "trusts">;
+  readonly workloadListener?: import("./admission/workload-listener.ts").WorkloadListener;
 }
 
 export interface ControllerApp {
@@ -398,6 +399,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     browserOrigin,
     publicOrigin,
     trustedProxies: options.trustedProxies,
+    workloadListener: options.workloadListener,
     logger: options.logger,
     auth: options.auth,
     iamDriver: options.iamDriver,
@@ -893,6 +895,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     recordRequestError: requestAudit.recordRequestError,
   });
 
+  options.workloadListener?.register(app);
   return app;
 }
 

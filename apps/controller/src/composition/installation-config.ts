@@ -110,6 +110,8 @@ import {
   type StrandsBoxOptions,
 } from "../drivers/sandbox/strands-box/driver.ts";
 import { ManagedOpenShellSandbox } from "../drivers/sandbox/openshell/managed.ts";
+import { openShellWorkloadIdentity } from "../drivers/sandbox/openshell/workload-identity.ts";
+import { agentWorkloadSettings } from "./agent-workload.ts";
 import { refuseRewrittenIpv4Host, refuseWrittenUserinfo } from "../auth/configuration.ts";
 import {
   createExternalDriver,
@@ -346,6 +348,8 @@ export type ServiceAccountDriverFactory = (
 ) => void;
 
 export interface InstallationRuntimeDrivers {
+  readonly agentWorkload?: Awaited<ReturnType<typeof openShellWorkloadIdentity>> &
+    ReturnType<typeof agentWorkloadSettings>;
   readonly channelDrivers?: readonly ChannelProviderDriver[];
   readonly defaultPresets?: readonly PresetDraftDefinition[];
   /** Bundled defaults replaced by a same-named `presets.files` entry; startup warns once each. */
@@ -1935,8 +1939,40 @@ async function composeInstallationConfiguration(
       "Production Compute Drivers must implement activateRevision, deactivateRevision, and stopRevision.",
     );
   }
+  let agentWorkload: InstallationRuntimeDrivers["agentWorkload"];
+  if (environment.OCC_AGENT_WORKLOAD !== undefined) {
+    const kubernetes = compute.configuration as unknown as KubernetesComputeDriverOptions;
+    if (
+      options.mode !== "production" ||
+      !(computeDriver instanceof KubernetesComputeDriver) ||
+      kubernetes.executionCluster !== undefined ||
+      !(sandboxDriver instanceof ManagedOpenShellSandbox) ||
+      nativeCredentialDelivery?.kind !== "openshell" ||
+      !openShell ||
+      !isOpenShellGatewayEligible(openShellBackend)
+    ) {
+      throw new Error(
+        "OCC_AGENT_WORKLOAD requires single-cluster managed OpenShell with a fixed authenticated TLS gateway.",
+      );
+    }
+    const settings = agentWorkloadSettings(
+      environment.OCC_AGENT_WORKLOAD,
+      options.processRole ?? "api",
+      kubernetes.images.agent,
+    );
+    agentWorkload = {
+      ...settings,
+      ...(await openShellWorkloadIdentity(
+        settings.profile,
+        sandboxDriver.id,
+        kubernetes.authentication,
+        openShell.client,
+      )),
+    };
+  }
   const { repositoryPolicy: _repositoryPolicy, ...repositoryServices } = repositoryRuntime ?? {};
   return Object.freeze({
+    ...(agentWorkload && { agentWorkload }),
     channelDrivers,
     defaultPresets: Object.freeze(defaultPresets),
     shadowedDefaultPresets: Object.freeze(shadowedDefaultPresets),

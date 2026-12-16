@@ -110,6 +110,16 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
 
   The original Codex token may still be valid. To wait for its expiry before the second turn, set `OCC_TEST_OPENSHELL_TOKEN_SERVICE_AGENT_WAIT_FOR_EXPIRY=1` and start within 20 minutes of the first token’s expiry, before automatic renewal.
 
+  On an isolated Codex installation with the experimental
+  [Agent workload listener](../reference/authentication/agent-workloads.md),
+  set `OCC_TEST_OPENSHELL_TOKEN_SERVICE_AGENT_WORKLOAD_READ=1` and
+  `OCC_TEST_DATABASE_URL` for its disposable database. The service key needs
+  Installation `administer` and `read` on the Namespace and Agent. Allow the Agent's Node executable to GET the
+  configured OCC destination through the proxy. The test grants access to
+  the Agent record, asks the Agent for its active revision and checks its
+  request ID and pod UIDs against OCC's audit. It removes the grant and Role
+  during cleanup. Leave this option unset on stock OpenShell.
+
   ```sh
   node scripts/ci/run-tests.ts run openshell-token-service-agent --lifecycle complete \
     --attempt "${PRIVATE_FRESH_ATTEMPT:?}"

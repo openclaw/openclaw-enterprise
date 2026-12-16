@@ -50,6 +50,14 @@ import {
 } from "./policy.ts";
 import { RUNTIME_WRAPPER_COMMAND } from "../../compute/kubernetes/runtime-entrypoints.ts";
 
+export function agentSandboxName(agentId: string): string {
+  return `oc-${sha256Hex(agentId, 16)}`;
+}
+
+export function runtimeProviderName(agentId: string): string {
+  return `oce-runtime-${sha256Hex(agentId, 24)}`;
+}
+
 const DATA = "/sandbox/oce";
 const RUNTIME_PARENT = "/opt/oce/managed";
 const RUNTIME_ROOT = `${RUNTIME_PARENT}/private`;
@@ -98,22 +106,14 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
   ): SandboxResourceRef {
     return {
       namespaceName: context.namespace.name,
-      resourceName: this.agentSandboxName(context.revision.agentId),
+      resourceName: agentSandboxName(context.revision.agentId),
       agentId: context.revision.agentId,
       revisionId: context.revision.id,
     };
   }
 
-  private agentSandboxName(agentId: string): string {
-    return `oc-${sha256Hex(agentId, 16)}`;
-  }
-
-  private runtimeProviderName(agentId: string): string {
-    return `oce-runtime-${sha256Hex(agentId, 24)}`;
-  }
-
   override gitRuntimeProviderName(revision: Readonly<AgentRevision>): string {
-    return this.runtimeProviderName(revision.agentId);
+    return runtimeProviderName(revision.agentId);
   }
 
   private verifyOwner(
@@ -122,7 +122,7 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     agentId: string,
   ): void {
     if (
-      sandbox.name !== this.agentSandboxName(agentId) ||
+      sandbox.name !== agentSandboxName(agentId) ||
       sandbox.annotations["openclaw.dev/namespace-id"] !== namespaceId ||
       sandbox.annotations["openclaw.dev/agent-id"] !== agentId
     ) {
@@ -241,7 +241,7 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     credentials: Readonly<Record<string, string>>,
     credentialExpirationTimes: Readonly<Record<string, string>>,
   ) {
-    const name = this.runtimeProviderName(context.revision.agentId);
+    const name = runtimeProviderName(context.revision.agentId);
     const labels = {
       ...workspaceLabels(context.namespace),
       "openclaw.dev/agent-id": context.revision.agentId,
@@ -290,7 +290,7 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     }
     verifyRuntimeProvider(provider, name, profileId, labels);
     const sandbox = await client.getSandbox(
-      { workspace, name: this.agentSandboxName(context.revision.agentId) },
+      { workspace, name: agentSandboxName(context.revision.agentId) },
       context.signal,
     );
     if (sandbox !== undefined) {
@@ -732,7 +732,7 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     const policy = await client.getPolicyStatus(
       {
         workspace: workspaceName(context.namespace),
-        sandbox: this.agentSandboxName(context.revision.agentId),
+        sandbox: agentSandboxName(context.revision.agentId),
       },
       context.signal,
     );
@@ -749,7 +749,7 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     const sandbox = await this.gatewayClientForNamespace(context.namespace.name).getSandbox(
       {
         workspace: workspaceName(context.namespace),
-        name: this.agentSandboxName(context.revision.agentId),
+        name: agentSandboxName(context.revision.agentId),
       },
       context.signal,
     );
@@ -794,7 +794,7 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     if (revision.namespaceId !== context.namespace.id || revision.sandboxDriverId !== this.id) {
       throw new Error("Refusing managed cleanup outside its Namespace and Sandbox Driver.");
     }
-    const selector = { workspace, name: this.agentSandboxName(revision.agentId) };
+    const selector = { workspace, name: agentSandboxName(revision.agentId) };
     const current = await client.getSandbox(selector, context.signal);
     if (current === undefined) {
       // A hidden Sandbox also reads NOT_FOUND. Confirm Workspace visibility first.
@@ -840,7 +840,7 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
       throw new Error("Cannot confirm managed Workspace ownership for Agent deletion.");
     }
     verifyActiveWorkspace(owner, binding.namespace);
-    const selector = { workspace, name: this.agentSandboxName(binding.agent.id) };
+    const selector = { workspace, name: agentSandboxName(binding.agent.id) };
     const current = await client.getSandbox(selector, signal);
     if (current !== undefined) {
       this.verifyOwner(current, binding.namespace.id, binding.agent.id);
@@ -849,7 +849,7 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     if ((await client.getSandbox(selector, signal)) !== undefined) {
       throw new Error("Managed Sandbox deletion is incomplete.");
     }
-    const name = this.runtimeProviderName(binding.agent.id);
+    const name = runtimeProviderName(binding.agent.id);
     const provider = await client.getProvider(workspace, name, signal);
     if (provider !== undefined) {
       const labels = {

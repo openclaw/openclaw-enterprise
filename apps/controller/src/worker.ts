@@ -1454,6 +1454,8 @@ const MAX_STOPPED_PREDECESSOR_RECORDS = 4_096;
 const MAX_AUDITED_PENDING_LIFECYCLE_RECORDS = 4_096;
 
 export class ControllerWorker {
+  private readonly reconcilePodIdentities: (() => Promise<void>) | undefined;
+  private podIdentityLoop: Promise<void> | undefined;
   private readonly metrics: OccMetrics | undefined;
   private passOutcome: WorkOutcome = "error";
   /** The revision this pass asked Compute to prepare, if any. */
@@ -1581,6 +1583,10 @@ export class ControllerWorker {
       "Worker convergence timeout",
     );
     const drivers = options.drivers;
+    const reconcile = drivers?.agentWorkload?.reconcile;
+    this.reconcilePodIdentities = reconcile
+      ? () => reconcile(options.pool, this.abort.signal, this.emit)
+      : undefined;
     this.driverConfigurations = installationDriverConfigurations(drivers?.installation);
     for (const definition of this.driverConfigurations) {
       this.configurations.register(definition);
@@ -1900,6 +1906,7 @@ export class ControllerWorker {
       ...(this.sandbox === undefined ? {} : { sandboxDriverId: this.sandbox.id }),
     });
     this.loop = this.run();
+    this.podIdentityLoop = this.reconcilePodIdentities?.();
     this.authenticationStateCleanup = this.expireAuthenticationStates(provisioning);
     const collector = this.auditOtlp;
     if (collector !== undefined) {
@@ -1930,7 +1937,12 @@ export class ControllerWorker {
       this.stopping = true;
       this.abort.abort();
     }
-    await Promise.all([this.loop, this.authenticationStateCleanup, this.auditOtlpLoop]);
+    await Promise.all([
+      this.loop,
+      this.podIdentityLoop,
+      this.authenticationStateCleanup,
+      this.auditOtlpLoop,
+    ]);
     // A claim's heartbeat starts health checks that the loop does not await.
     await this.pendingHealth;
   }

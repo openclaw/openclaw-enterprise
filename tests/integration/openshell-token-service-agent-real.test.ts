@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import pg from "pg";
 
 import {
   MANAGED_BY,
@@ -18,6 +19,7 @@ import type {
   CredentialSourceWire,
 } from "../../packages/contracts/src/api/resources.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
+import { verifyAgentWorkloadRead } from "../helpers/agent-workload-read.ts";
 import { waitForAppliedProvider } from "../helpers/openshell-applied-provider.ts";
 import { watchCodexModelRequest } from "../helpers/openshell-codex-model-request.ts";
 import { waitFor, waitUntil } from "../helpers/wait-for.ts";
@@ -67,7 +69,12 @@ async function json<T>(response: Response): Promise<T> {
   }
 }
 
-type Agent = { id: string; activeRevisionId?: string };
+type Agent = {
+  id: string;
+  namespaceId: string;
+  servicePrincipalId: string;
+  activeRevisionId?: string;
+};
 type Deployment = { deploymentId: string; status: string; error?: { code: string } };
 type Withdrawal = {
   agentId: string;
@@ -90,6 +97,9 @@ test(
   async (t) => {
     const harness = process.env[`${selection}_HARNESS`] ?? "openclaw";
     assert.ok(harness === "openclaw" || harness === "codex", "Select openclaw or codex.");
+    const workloadRead = process.env[`${selection}_WORKLOAD_READ`];
+    assert.ok(workloadRead === undefined || (workloadRead === "1" && harness === "codex"));
+    const workloadDb = workloadRead ? required("OCC_TEST_DATABASE_URL") : undefined;
     const ownerId =
       harness === "codex" ? required(`${selection}_DISPOSABLE_OWNER_PRINCIPAL_ID`) : undefined;
     const expiryOption = process.env[`${selection}_WAIT_FOR_EXPIRY`];
@@ -351,14 +361,38 @@ test(
     );
     await waitForAppliedProvider(gateway, workspace, sandbox, provider);
 
-    async function modelTurn() {
+    if (workloadDb) {
+      const pool = new pg.Pool({ connectionString: workloadDb, max: 1 });
+      cleanup.push(() => pool.end());
+      const role = await data<{ id: string }>("POST", `${base}/iam/roles`, 201, {
+        name: `Read ${agent.id}`,
+        permissions: [{ action: "read", resourceKind: "agent" }],
+      });
+      cleanup.push(async () => {
+        await request("DELETE", `${base}/iam/roles/${role.id}`, 204);
+      });
+      const binding = await data<{ id: string }>("POST", `${base}/iam/access-bindings`, 201, {
+        subjectKind: "identity",
+        subjectId: agent.servicePrincipalId,
+        roleId: role.id,
+        resourceKind: "agent",
+        resourceId: agent.id,
+      });
+      cleanup.push(async () => {
+        await request("DELETE", `${base}/iam/access-bindings/${binding.id}`, 204);
+      });
+      await verifyAgentWorkloadRead(pool, agent, revision.id, modelTurn);
+    }
+
+    async function modelTurn(prompt?: string) {
       const nonce = `OPEN-SHELL-${randomUUID()}`;
       const chatPath = `/agents/${agent.id}/chat`;
       const chat = {
         messages: [
           {
             role: "user",
-            content: `Reply with exactly this text, without tools or any other words: ${nonce}`,
+            content:
+              prompt ?? `Reply with exactly this text, without tools or any other words: ${nonce}`,
           },
         ],
         stream: false,
@@ -368,10 +402,11 @@ test(
         await request("POST", chatPath, 200, chat, { timeout: 8 * 60_000 }),
       );
       const message = choices?.[0]?.message;
-      assert.ok(
-        message?.role === "assistant" && message.content?.trim() === nonce,
-        "Expected the exact live Agent nonce.",
-      );
+      assert.equal(message?.role, "assistant");
+      if (prompt === undefined) {
+        assert.equal(message?.content?.trim(), nonce, "Expected the exact live Agent nonce.");
+      }
+      return message?.content;
     }
 
     await modelTurn();

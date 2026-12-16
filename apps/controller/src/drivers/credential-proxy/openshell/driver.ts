@@ -1551,7 +1551,7 @@ function requireLoadedRepositoryPolicy(
   }
 }
 
-function assertProviderStatusReady(
+export function assertProviderStatusReady(
   status: OpenShellSandboxProviderStatus,
   expected: {
     readonly kind: "PROVIDER_MUTATION_KIND_UPDATE" | "PROVIDER_MUTATION_KIND_OBSERVE";

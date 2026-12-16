@@ -341,7 +341,16 @@ export interface OpenShellProviderDesiredIdentity {
   readonly policyHash: string;
 }
 
+export interface UpstreamIdentityReadiness {
+  readonly host: string;
+  readonly port: number;
+  readonly spiffeId: string;
+  readonly certificateSha256: string;
+  readonly expireTime: string;
+}
+
 export interface OpenShellProviderReadinessObservation {
+  readonly upstreamIdentity?: UpstreamIdentityReadiness;
   readonly sessionId: string;
   readonly sequence: string;
   readonly attachmentEpoch: string;
@@ -3057,6 +3066,7 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
     const receipt = asRecord(status.receipt);
     const desired = asRecord(receipt?.desired);
     const observed = asRecord(status.observed);
+    const upstream = asRecord(observed?.upstream_identity);
     const text = (value: unknown): string => (typeof value === "string" ? value : "");
     return Object.freeze({
       state: status.state,
@@ -3105,6 +3115,17 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
       ...(observed
         ? {
             observed: Object.freeze({
+              ...(upstream
+                ? {
+                    upstreamIdentity: Object.freeze({
+                      host: text(upstream.host),
+                      port: typeof upstream.port === "number" ? upstream.port : 0,
+                      spiffeId: text(upstream.spiffe_id),
+                      certificateSha256: text(upstream.certificate_sha256),
+                      expireTime: timestampText(upstream.expire_time) ?? "",
+                    }),
+                  }
+                : {}),
               sessionId: text(observed.session_id),
               sequence: text(observed.sequence),
               attachmentEpoch: text(observed.attachment_epoch),

@@ -321,6 +321,9 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 150 && completedCount > 150) {
     return "preCredentialDeploymentBindings";
   }
+  if (count === 151 && completedCount > 151) {
+    return "preAgentWorkloads";
+  }
   if (count === completedCount) {
     return "completed";
   }

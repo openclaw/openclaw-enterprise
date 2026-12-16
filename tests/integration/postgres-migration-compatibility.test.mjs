@@ -1916,6 +1916,7 @@ test(
       [148, "preModelProviders"],
       [149, "preModelProviderBasePaths"],
       [150, "preCredentialDeploymentBindings"],
+      [151, "preAgentWorkloads"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3466,6 +3467,7 @@ test(
       [148, "preModelProviders"],
       [149, "preModelProviderBasePaths"],
       [150, "preCredentialDeploymentBindings"],
+      [151, "preAgentWorkloads"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6291,6 +6293,7 @@ test(
       [148, "preModelProviders"],
       [149, "preModelProviderBasePaths"],
       [150, "preCredentialDeploymentBindings"],
+      [151, "preAgentWorkloads"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6536,6 +6539,7 @@ test(
       [148, "preModelProviders"],
       [149, "preModelProviderBasePaths"],
       [150, "preCredentialDeploymentBindings"],
+      [151, "preAgentWorkloads"],
     ]) {
       assert.ok(Object.hasOwn(catalogs, history), `Missing catalog for ${history}`);
       histories.set(prefix, history);
@@ -7383,6 +7387,7 @@ test(
       [148, "preModelProviders"],
       [149, "preModelProviderBasePaths"],
       [150, "preCredentialDeploymentBindings"],
+      [151, "preAgentWorkloads"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -7462,6 +7467,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [151, "CREATE TRIGGER"],
                 [150, "ALTER TABLE"],
                 [148, "ALTER TABLE"],
                 [147, "GRANT"],

@@ -12,6 +12,7 @@ import type { OpenClawController } from "@openclaw-enterprise/occ";
 import { isNonEmptyString } from "@openclaw-enterprise/utils";
 import type { FastifyBaseLogger, FastifyReply, FastifyRequest } from "fastify";
 import type { AdmittedCaller } from "../admission/admission-verifier.ts";
+import type { WorkloadListener } from "../admission/workload-listener.ts";
 import {
   DEVELOPMENT_BROWSER_ORIGIN_RULE,
   isDevelopmentBrowserOrigin,
@@ -286,6 +287,7 @@ export interface RequestAdmissionDeps {
   readonly browserOrigin: URL | undefined;
   readonly publicOrigin: string | undefined;
   readonly trustedProxies: Pick<ClientAddressConfiguration, "trusts"> | undefined;
+  readonly workloadListener: WorkloadListener | undefined;
   readonly logger: FastifyBaseLogger | undefined;
   readonly auth: ControllerAuth;
   readonly iamDriver: IAMDriver;
@@ -524,6 +526,17 @@ export function createRequestAdmission(deps: RequestAdmissionDeps): RequestAdmis
       }
     }
 
+    if (deps.workloadListener?.owns(request.raw)) {
+      if (operation.operationId !== "getAgent" || request.method !== "GET") {
+        throw failure(403, "FORBIDDEN", GENERIC_DENIAL);
+      }
+      const admitted = await deps.workloadListener.verify(request.raw);
+      if (admitted.admittedScope.installationId !== installationId) {
+        throw dependencyUnavailable();
+      }
+      admissions.set(request, admitted);
+      return;
+    }
     const host = request.headers.host;
     let hostname: string;
     let requestHost: string;
@@ -638,7 +651,7 @@ export function createRequestAdmission(deps: RequestAdmissionDeps): RequestAdmis
     try {
       selected = selectedIAMDriver();
       identity = await selected.lookupIdentity(
-        admitted.method === "api_key"
+        admitted.method === "api_key" || admitted.method === "agent_workload"
           ? {
               servicePrincipalId: admitted.externalIdentity.subject,
               ...(admitted.admittedScope.namespaceId === undefined
@@ -659,9 +672,10 @@ export function createRequestAdmission(deps: RequestAdmissionDeps): RequestAdmis
 
     if (
       !identity ||
-      (admitted.method === "api_key"
+      (admitted.method === "api_key" || admitted.method === "agent_workload"
         ? identity.kind !== "service_principal" ||
-          identity.agentId !== undefined ||
+          identity.agentId !==
+            (admitted.method === "agent_workload" ? admitted.workload.agentId : undefined) ||
           identity.id !== admitted.externalIdentity.subject ||
           identity.namespaceId !== admitted.admittedScope.namespaceId
         : identity.kind !== "principal" ||
@@ -681,6 +695,16 @@ export function createRequestAdmission(deps: RequestAdmissionDeps): RequestAdmis
       operation,
     };
     contexts.set(request, context);
+    if (admitted.method === "agent_workload") {
+      const params = request.params as Record<string, unknown>;
+      if (
+        params.namespaceId !== admitted.admittedScope.namespaceId ||
+        params.agentId !== admitted.workload.agentId
+      ) {
+        await deps.denial(operation, request, "authorization_denial", context);
+        throw failure(403, "FORBIDDEN", GENERIC_DENIAL);
+      }
+    }
     if (
       admitted.method === "api_key" &&
       operation.operationId !== "chatWithAgent" &&
