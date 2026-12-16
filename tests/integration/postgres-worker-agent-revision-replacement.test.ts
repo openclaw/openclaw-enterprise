@@ -1736,7 +1736,6 @@ for (const phase of ["deferred before stop", "published", "activation retry"] as
     );
     const registration = new KubernetesManifestPlatformDriver({ id: "reports", manifestPath });
     controller.installPlatformDrivers([registration]);
-    await controller.ensurePlatform(namespace, registration, t.signal);
     const driver = countingExclusiveCompute(fixture);
     let reachedPublication = false;
     const compute: ComputeDriver = {

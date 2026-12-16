@@ -1696,6 +1696,11 @@ async function prepareProductionInstallation(
     );
     assert.equal(recovered.status, 200, JSON.stringify(recovered.error));
     assert.deepEqual(recovered.data, receipt.data);
+    // A guarded replay returns the existing receipt. Neither recovery nor
+    // replay can record a second successful authorization for the mutation.
+    const replay = await request("POST", first, { ...intent, expectedPlatformDrivers: draft });
+    assert.equal(replay.status, 202, JSON.stringify(replay.error));
+    assert.deepEqual(replay.data, receipt.data);
     deployed = await request("GET", agentPath + "/revisions/" + receipt.data.revisionId);
     assert.equal(deployed.status, 200, JSON.stringify(deployed.error));
   } else {
@@ -1834,6 +1839,28 @@ async function prepareProductionInstallation(
     revisionId: deployed.data.id,
   });
 
+  if (platform) {
+    // Activation follows the mutation on the audit delivery queue.
+    const session = await request("GET", "/api/auth/session");
+    assert.equal(session.status, 200);
+    const audit = await waitFor("guarded deployment audit", async () => {
+      const { rows } = await observerPool.query(
+        `SELECT e.actor_id,e.namespace_id,e.resource_kind,e.details,i.subject
+         FROM occ.audit_events e JOIN occ.iam_identities i ON i.id=e.actor_id
+         WHERE e.action='openclaw.agents.deploy' AND e.kind='mutation'
+           AND e.outcome='success' AND e.resource_id=$1`,
+        [deployed.data.id],
+      );
+      return rows.length ? rows : undefined;
+    });
+    assert.equal(audit.length, 1);
+    assert.equal(audit[0].namespace_id, namespaceId);
+    assert.equal(audit[0].resource_kind, "agent_revision");
+    assert.equal(audit[0].subject, session.data.user.id);
+    assert.equal(audit[0].details.iamEvidence.identityId, audit[0].actor_id);
+    assert.deepEqual(audit[0].details.platformDrivers, platform.ids);
+    assert.ok(!/manifestPath|BROKER_IP|test-issued-/.test(JSON.stringify(audit)));
+  }
   const harnessNamespace = managedHarnessNamespace(placement);
   const sandbox = await waitForManagedSandbox(placement, deployed.data.agentId);
   if (harnessId === "codex") {

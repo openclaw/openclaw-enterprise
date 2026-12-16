@@ -1644,12 +1644,11 @@ function upgradedCanonicalData(data) {
 
   return {
     ...data,
-    namespaces: data.namespaces.map(({ value }) => ({ value: { platform_ready: [], ...value } })),
     agents: data.agents.map(({ value }) => {
       const current = {
         ...upgradedProxy(value),
         platform_drivers: value.platform_drivers ?? [],
-        platform_state: value.platform_state ?? { withdrawn: [], cleaned: [] },
+        platform_state: value.platform_state ?? { withdrawn: [] },
         predecessor_replacement: value.predecessor_replacement ?? null,
       };
       delete current.restart_generation;
@@ -1857,9 +1856,7 @@ test(
     await assertGuardedInstallationUpgrade(pending, expected, different, {
       runHistoryCommand,
       historySnapshot,
-      // The predecessor lacks platform_ready. Compare the upgraded rows,
-      // including the empty registration list, without losing any older fields.
-      canonicalData: async (db) => upgradedCanonicalData(await canonicalData(db)),
+      canonicalData,
       assertCompletedHistory,
     });
 

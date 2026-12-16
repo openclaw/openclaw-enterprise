@@ -408,16 +408,6 @@ export function postgresAgentRepositories(
           [namespaceId, agentId],
         )
       ).rowCount === 1,
-    platformPending: async (ids, cursor, limit) => {
-      const tenants = decodeQueryRows(
-        await client.query(
-          "SELECT id FROM occ.namespaces WHERE deleted_at IS NULL AND status='ready' AND id>$1 AND NOT platform_ready @> $2::text[] ORDER BY id LIMIT $3",
-          [cursor, ids, limit],
-        ),
-      );
-      const namespaces = tenants.map((n) => ({ id: text(n, "id") }));
-      return { namespaces };
-    },
     platformState: async (ns, id) => {
       const row = decodeQueryRows(
         await client.query(
@@ -431,14 +421,6 @@ export function postgresAgentRepositories(
       return immutableCopy(
         row.platform_state as import("../ports/agent-reads.ts").PlatformAgentState,
       );
-    },
-    tryHoldPlatformEffect: async (key) => {
-      const result = decodeQueryRows(
-        await client.query("SELECT pg_try_advisory_xact_lock(hashtextextended($1,0)) AS held", [
-          "platform:" + key,
-        ]),
-      );
-      return result[0]?.held === true;
     },
     savePlatformState: async (ns, id, saved) => {
       const rows = decodeQueryRows(

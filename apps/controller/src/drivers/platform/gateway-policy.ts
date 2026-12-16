@@ -1,10 +1,12 @@
 import type {
   AgentRevision,
   PlatformManifest,
+  PlatformVolume,
   GatewayContribution,
 } from "@openclaw-enterprise/contracts";
 import {
   NetworkDestinationRuleSchema,
+  type NetworkDestinationRule,
   normalizeNetworkDestinationRules,
 } from "@openclaw-enterprise/contracts";
 import { immutableCopy } from "@openclaw-enterprise/utils";
@@ -48,7 +50,14 @@ type Pod = {
   hostNetwork?: boolean;
 };
 
+function destinationKey(
+  destination: Exclude<NetworkDestinationRule["destination"], { kind: "dns" }>,
+) {
+  return destination.kind === "ip" ? "ip:" + destination.address : "cidr:" + destination.cidr;
+}
+
 export class GatewayPlatformPolicy {
+  private readonly approved = new Map<string, Set<number>>();
   readonly policy: Type.Static<typeof schema>;
 
   constructor(policy: unknown) {
@@ -69,20 +78,37 @@ export class GatewayPlatformPolicy {
       );
     }
     this.policy = immutableCopy(policy);
+    for (const { destination, ports } of normalizeNetworkDestinationRules(
+      policy.destinations ?? [],
+    )) {
+      if (destination.kind === "dns") {
+        continue;
+      }
+      const key = destinationKey(destination);
+      const allowed = this.approved.get(key) ?? new Set<number>();
+      for (const port of ports) {
+        allowed.add(port);
+      }
+      this.approved.set(key, allowed);
+    }
   }
 
-  validate(revision: AgentRevision, manifests: readonly PlatformManifest[], oceAudience?: string) {
+  plan(
+    revision: AgentRevision,
+    contributions: readonly GatewayContribution[],
+    oceAudience?: string,
+  ) {
     if (revision.harness.mode !== "dedicated") {
       denied();
     }
-    const approved = normalizeNetworkDestinationRules(this.policy.destinations ?? []);
     const routes = new Map<string, Set<number>>();
-    checkConsumer({
-      env: manifests.flatMap((m) => m.gateway?.env ?? []),
-      volumeMounts: manifests.flatMap((m) => m.gateway?.volumeMounts ?? []),
-    });
-    for (const input of manifests) {
-      const m = validateManifest(input);
+    const init: Container[] = [];
+    const daemons: Container[] = [];
+    const volumes: PlatformVolume[] = [];
+    const env: NonNullable<Container["env"]> = [];
+    const volumeMounts: NonNullable<Container["volumeMounts"]> = [];
+    for (const { registrationId, manifest } of contributions) {
+      const m = validateManifest(manifest);
       for (const c of [...(m.sidecars ?? []), ...(m.initContainers ?? [])]) {
         if (!this.policy.images?.includes(c.image)) {
           denied();
@@ -114,46 +140,15 @@ export class GatewayPlatformPolicy {
             ? destination.cidr
             : destination.address + (destination.address.includes(":") ? "/128" : "/32");
         const grant = routes.get(cidr) ?? new Set<number>();
+        const allowed = this.approved.get(destinationKey(destination));
         for (const port of ports) {
-          if (
-            !approved.some(
-              (rule) =>
-                digest(rule.destination) === digest(destination) && rule.ports.includes(port),
-            )
-          ) {
+          if (!allowed?.has(port)) {
             denied();
           }
           grant.add(port);
         }
         routes.set(cidr, grant);
       }
-    }
-    return [...routes].map(([cidr, ports]) => ({
-      to: [{ ipBlock: { cidr } }],
-      ports: [...ports].sort((a, b) => a - b).map((port) => ({ protocol: "TCP", port })),
-    }));
-  }
-
-  confine(
-    revision: AgentRevision,
-    contributions: readonly GatewayContribution[],
-    template: unknown,
-  ) {
-    const { spec: pod } = template as { spec: Pod };
-    const gateway = pod.containers.find((c) => c.name === "gateway");
-    if (
-      !gateway ||
-      pod.shareProcessNamespace ||
-      pod.hostPID ||
-      pod.hostNetwork ||
-      pod.automountServiceAccountToken !== false
-    ) {
-      denied();
-    }
-    const init: Container[] = [];
-    const daemons: Container[] = [];
-    const volumes = (pod.volumes ??= []);
-    for (const { registrationId, manifest: m } of contributions) {
       const scoped = (name: string) => platformResource(revision.id, registrationId, name);
       for (const v of m.volumes ?? []) {
         const name = scoped(v.name);
@@ -166,19 +161,18 @@ export class GatewayPlatformPolicy {
       const mounts = (c: NonNullable<PlatformManifest["gateway"]>) =>
         (c.volumeMounts ?? []).map((v) => ({ ...v, name: scoped(v.name) }));
       if (m.gateway) {
-        (gateway.volumeMounts ??= []).push(...mounts(m.gateway));
-        (gateway.env ??= []).push(...(m.gateway.env ?? []));
+        volumeMounts.push(...mounts(m.gateway));
+        env.push(...(m.gateway.env ?? []));
       }
       for (const [processes, output] of [
         [m.initContainers, init],
         [m.sidecars, daemons],
       ] as const) {
         for (const c of processes ?? []) {
-          const env = [...(c.env ?? [])];
           const process = {
             ...c,
             name: scoped(c.name),
-            env,
+            env: [...(c.env ?? [])],
             volumeMounts: mounts(c),
             resources: c.resources ?? { limits: { cpu: "250m", memory: "128Mi" } },
             securityContext: {
@@ -192,17 +186,46 @@ export class GatewayPlatformPolicy {
         }
       }
     }
-    // Compute can legitimately mount nested runtime paths. Compare only the
-    // additions with those existing paths, not Compute's mounts with each other.
-    const added = contributions.flatMap((c) => c.manifest.gateway?.volumeMounts ?? []);
-    for (const mount of added) {
+    checkConsumer({ env, volumeMounts });
+    const egress = [...routes].map(([cidr, ports]) => ({
+      to: [{ ipBlock: { cidr } }],
+      ports: [...ports].sort((a, b) => a - b).map((port) => ({ protocol: "TCP", port })),
+    }));
+    return { env, volumeMounts, volumes, initContainers: [...init, ...daemons], egress };
+  }
+
+  apply(plan: ReturnType<GatewayPlatformPolicy["plan"]>, template: unknown) {
+    const { spec: pod } = template as { spec: Pod };
+    const gateway = pod.containers.find((c) => c.name === "gateway");
+    if (
+      !gateway ||
+      pod.shareProcessNamespace ||
+      pod.hostPID ||
+      pod.hostNetwork ||
+      pod.automountServiceAccountToken !== false
+    ) {
+      denied();
+    }
+    // Existing Compute mounts can nest. Check additions against them without
+    // rejecting legitimate overlaps among Compute's own mounts.
+    for (const mount of plan.volumeMounts) {
       for (const existing of gateway.volumeMounts ?? []) {
-        if (!existing.name.startsWith("platform-")) {
-          checkConsumer({ volumeMounts: [mount, existing] });
-        }
+        checkConsumer({ volumeMounts: [mount, existing] });
       }
     }
-    checkConsumer({ env: gateway.env ?? [] });
-    pod.initContainers = [...(pod.initContainers ?? []), ...init, ...daemons];
+    const env = [...(gateway.env ?? []), ...plan.env];
+    checkConsumer({ env });
+    if (plan.env.length) {
+      gateway.env = env;
+    }
+    if (plan.volumeMounts.length) {
+      (gateway.volumeMounts ??= []).push(...plan.volumeMounts);
+    }
+    if (plan.volumes.length) {
+      (pod.volumes ??= []).push(...plan.volumes);
+    }
+    if (plan.initContainers.length) {
+      (pod.initContainers ??= []).push(...plan.initContainers);
+    }
   }
 }

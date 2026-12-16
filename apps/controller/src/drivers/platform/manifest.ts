@@ -3,107 +3,19 @@ import { createHash } from "node:crypto";
 import { closeSync, fstatSync, openSync, readFileSync, constants } from "node:fs";
 import { isAbsolute } from "node:path";
 import {
-  NetworkDestinationRuleSchema,
+  PlatformManifestSchema,
+  PlatformRegistrationSchema,
   normalizeNetworkDestinationRules,
   type PlatformConsumer,
   type PlatformDriver,
   type PlatformManifest,
-  type PlatformNamespaceContext,
   type PlatformRegistration,
   type PlatformRevisionContext,
   type GatewayContribution,
 } from "@openclaw-enterprise/contracts";
 import { immutableCopy } from "@openclaw-enterprise/utils";
-import { Type, type TProperties, type TSchema } from "typebox";
 import { Check } from "typebox/value";
 import { parseDocument } from "yaml";
-
-const object = <T extends TProperties>(properties: T) =>
-  Type.Object(properties, { additionalProperties: false });
-const list = <T extends TSchema>(item: T, maxItems = 32) =>
-  Type.Optional(Type.Array(item, { maxItems }));
-const name = Type.String({ pattern: "^[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?$" });
-const text = Type.String({ maxLength: 4096, pattern: "^[^\\u0000]*$" });
-const relative = Type.String({
-  pattern: "^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*(/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*)*$",
-  maxLength: 240,
-});
-const variable = Type.String({ pattern: "^[a-zA-Z_][a-zA-Z0-9_]{0,127}$" });
-const command = Type.Array(text, { minItems: 1, maxItems: 64 });
-const memory = Type.String({ pattern: "^[1-9][0-9]{0,3}(Ki|Mi|Gi)$" });
-const positive = Type.Optional(Type.Integer({ minimum: 1, maximum: 3600 }));
-const probe = (canRestart: boolean) =>
-  Type.Optional(
-    object({
-      exec: object({ command }),
-      ...(canRestart && { terminationGracePeriodSeconds: positive }),
-      initialDelaySeconds: Type.Optional(Type.Integer({ minimum: 0, maximum: 3600 })),
-      periodSeconds: positive,
-      timeoutSeconds: positive,
-      failureThreshold: positive,
-      successThreshold: positive,
-    }),
-  );
-const consumer = {
-  env: list(object({ name: variable, value: text })),
-  volumeMounts: list(
-    object({
-      name,
-      mountPath: Type.String({ pattern: "^(/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*)+$", maxLength: 240 }),
-      readOnly: Type.Optional(Type.Boolean()),
-    }),
-  ),
-};
-const container = {
-  name,
-  image: Type.String({ pattern: "^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$", maxLength: 320 }),
-  command: Type.Optional(command),
-  args: list(text, 64),
-  ...consumer,
-  resources: Type.Optional(
-    object({ limits: object({ cpu: Type.String({ pattern: "^[1-9][0-9]{0,3}m?$" }), memory }) }),
-  ),
-};
-const schema = object({
-  version: Type.Literal(1),
-  destinations: list(NetworkDestinationRuleSchema, 128),
-  volumes: list(
-    Type.Union([
-      object({ name, emptyDir: object({ medium: Type.Literal("Memory"), sizeLimit: memory }) }),
-      object({
-        name,
-        configMap: object({
-          name: Type.String({ pattern: "^[a-z0-9][a-z0-9.-]*$", maxLength: 253 }),
-        }),
-      }),
-      object({
-        name,
-        projected: object({
-          sources: Type.Tuple([
-            object({
-              serviceAccountToken: object({
-                audience: Type.String({ minLength: 1, maxLength: 256, pattern: "^[!-~]+$" }),
-                expirationSeconds: Type.Integer({ minimum: 600, maximum: 86400 }),
-                path: relative,
-              }),
-            }),
-          ]),
-        }),
-      }),
-    ]),
-  ),
-  sidecars: list(
-    object({
-      ...container,
-      startupProbe: probe(true),
-      readinessProbe: probe(false),
-      livenessProbe: probe(true),
-    }),
-    8,
-  ),
-  initContainers: list(object(container), 8),
-  gateway: Type.Optional(object(consumer)),
-});
 
 function requireValid(condition: unknown): asserts condition {
   if (!condition) {
@@ -140,9 +52,9 @@ function checkVariable(name: string) {
 }
 
 export function validateManifest(input: unknown): PlatformManifest {
-  requireValid(Check(schema, input));
+  requireValid(Check(PlatformManifestSchema, input));
   requireValid(!containsInlineCredential(input));
-  const manifest = input as PlatformManifest;
+  const manifest = input;
   const sidecars = manifest.sidecars ?? [];
   const processes = [...(manifest.initContainers ?? []), ...sidecars];
   const volumes = manifest.volumes ?? [];
@@ -150,9 +62,11 @@ export function validateManifest(input: unknown): PlatformManifest {
   distinct(volumes.map((v) => v.name));
   distinct(processes.map((p) => p.name));
   for (const process of processes) {
+    requireValid(process.command === undefined || process.command[0]);
+  }
+  for (const process of sidecars) {
     requireValid(
-      (process.command === undefined || process.command[0]) &&
-        (process.startupProbe?.successThreshold ?? 1) === 1 &&
+      (process.startupProbe?.successThreshold ?? 1) === 1 &&
         (process.livenessProbe?.successThreshold ?? 1) === 1,
     );
   }
@@ -224,8 +138,7 @@ export class KubernetesManifestPlatformDriver implements PlatformDriver {
 
   constructor(registration: PlatformRegistration) {
     requireValid(
-      Check(object({ id: name, manifestPath: text }), registration) &&
-        isAbsolute(registration.manifestPath),
+      Check(PlatformRegistrationSchema, registration) && isAbsolute(registration.manifestPath),
     );
     this.id = registration.id;
     this.registration = immutableCopy(registration);
@@ -250,12 +163,7 @@ export class KubernetesManifestPlatformDriver implements PlatformDriver {
     return this.manifest.destinations ?? [];
   }
 
-  async ensureNamespace(context: PlatformNamespaceContext) {
-    context.signal.throwIfAborted();
-    requireValid(context.registration.id === this.id);
-  }
-
-  async prepareRevision(context: PlatformRevisionContext): Promise<GatewayContribution> {
+  prepareRevision(context: PlatformRevisionContext): GatewayContribution {
     context.signal.throwIfAborted();
     const { frozen } = context;
     requireValid(
@@ -268,16 +176,5 @@ export class KubernetesManifestPlatformDriver implements PlatformDriver {
       registrationId: this.id,
       manifest,
     };
-  }
-
-  async cleanupRevision(context: PlatformRevisionContext) {
-    // Compute owns revision copies. A registration never deletes operator assets.
-    context.signal.throwIfAborted();
-    requireValid(context.frozen.id === this.id);
-  }
-
-  async deleteNamespace(context: PlatformNamespaceContext) {
-    context.signal.throwIfAborted();
-    requireValid(context.registration.id === this.id);
   }
 }

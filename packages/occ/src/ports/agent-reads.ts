@@ -20,16 +20,8 @@ export interface PlatformAgentState {
   /** Last published detach. Its empty selection cannot identify a pending activation retry. */
   readonly publishedDetach?: string;
   readonly withdrawn: readonly string[];
-  readonly cleaned: readonly string[];
 }
 export interface AgentReadRepository {
-  platformPending(
-    ids: readonly string[],
-    cursor: string,
-    limit: number,
-  ): Promise<{
-    namespaces: readonly { id: string }[];
-  }>;
   platformState(namespaceId: string, agentId: string): Promise<PlatformAgentState>;
   findPredecessorReplacement(
     namespaceId: string,

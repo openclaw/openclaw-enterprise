@@ -1,18 +1,113 @@
 import type { Namespace } from "../../index.ts";
-import type { NetworkDestinationRule } from "../../network-destination.ts";
+import { Type, type TProperties, type TSchema } from "typebox";
+import {
+  NetworkDestinationRuleSchema,
+  type NetworkDestinationRule,
+} from "../../network-destination.ts";
 import type { Driver } from "../index.ts";
 
-export interface PlatformRegistration {
-  readonly id: string;
-  readonly manifestPath: string;
-}
+const object = <T extends TProperties>(properties: T) =>
+  Type.Object(properties, { additionalProperties: false });
+const list = <T extends TSchema>(item: T, maxItems = 32) =>
+  Type.Optional(Type.Array(item, { maxItems }));
+const name = Type.String({ pattern: "^[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?$" });
+const text = Type.String({ maxLength: 4096, pattern: "^[^\\u0000]*$" });
+const relative = Type.String({
+  pattern: "^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*(/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*)*$",
+  maxLength: 240,
+});
+const variable = Type.String({ pattern: "^[a-zA-Z_][a-zA-Z0-9_]{0,127}$" });
+const command = Type.Array(text, { minItems: 1, maxItems: 64 });
+const memory = Type.String({ pattern: "^[1-9][0-9]{0,3}(Ki|Mi|Gi)$" });
+const positive = Type.Optional(Type.Integer({ minimum: 1, maximum: 3600 }));
+const probe = {
+  exec: object({ command }),
+  initialDelaySeconds: Type.Optional(Type.Integer({ minimum: 0, maximum: 3600 })),
+  periodSeconds: positive,
+  timeoutSeconds: positive,
+  failureThreshold: positive,
+  successThreshold: positive,
+};
+const restartProbe = Type.Optional(object({ ...probe, terminationGracePeriodSeconds: positive }));
+const consumer = {
+  env: list(object({ name: variable, value: text })),
+  volumeMounts: list(
+    object({
+      name,
+      mountPath: Type.String({ pattern: "^(/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*)+$", maxLength: 240 }),
+      readOnly: Type.Optional(Type.Boolean()),
+    }),
+  ),
+};
+const container = {
+  name,
+  image: Type.String({ pattern: "^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$", maxLength: 320 }),
+  command: Type.Optional(command),
+  args: list(text, 64),
+  ...consumer,
+  resources: Type.Optional(
+    object({ limits: object({ cpu: Type.String({ pattern: "^[1-9][0-9]{0,3}m?$" }), memory }) }),
+  ),
+};
+export const PlatformManifestSchema = object({
+  version: Type.Literal(1),
+  destinations: list(NetworkDestinationRuleSchema, 128),
+  volumes: list(
+    Type.Union([
+      object({ name, emptyDir: object({ medium: Type.Literal("Memory"), sizeLimit: memory }) }),
+      object({
+        name,
+        configMap: object({
+          name: Type.String({ pattern: "^[a-z0-9][a-z0-9.-]*$", maxLength: 253 }),
+        }),
+      }),
+      object({
+        name,
+        projected: object({
+          sources: Type.Tuple([
+            object({
+              serviceAccountToken: object({
+                audience: Type.String({ minLength: 1, maxLength: 256, pattern: "^[!-~]+$" }),
+                expirationSeconds: Type.Integer({ minimum: 600, maximum: 86400 }),
+                path: relative,
+              }),
+            }),
+          ]),
+        }),
+      }),
+    ]),
+  ),
+  sidecars: list(
+    object({
+      ...container,
+      startupProbe: restartProbe,
+      readinessProbe: Type.Optional(object(probe)),
+      livenessProbe: restartProbe,
+    }),
+    8,
+  ),
+  initContainers: list(object(container), 8),
+  gateway: Type.Optional(object(consumer)),
+});
+
+export const PlatformRegistrationSchema = object({ id: name, manifestPath: text });
+type Frozen<T> = { readonly [K in keyof T]: Frozen<T[K]> };
+export type PlatformRegistration = Readonly<Type.Static<typeof PlatformRegistrationSchema>>;
+export type PlatformManifest = Frozen<Type.Static<typeof PlatformManifestSchema>>;
+export type PlatformConsumer = NonNullable<PlatformManifest["gateway"]>;
+export type PlatformContainer = NonNullable<PlatformManifest["sidecars"]>[number];
+export type PlatformMount = NonNullable<PlatformConsumer["volumeMounts"]>[number];
+export type PlatformVolume = NonNullable<PlatformManifest["volumes"]>[number];
 
 export interface PlatformBinding extends PlatformDriver {
   readonly registration: PlatformRegistration;
   readonly manifest: PlatformManifest;
 }
 
-export interface PlatformNamespaceContext {
+export interface PlatformRevisionContext {
+  readonly agentId: string;
+  readonly revisionId: string;
+  readonly frozen: PlatformSnapshot;
   readonly installationId: string;
   readonly namespace: Readonly<Namespace>;
   readonly registration: PlatformRegistration;
@@ -33,79 +128,6 @@ export interface PlatformSnapshot {
   }[];
 }
 
-export interface PlatformRevisionContext extends PlatformNamespaceContext {
-  readonly agentId: string;
-  readonly revisionId: string;
-  readonly frozen: PlatformSnapshot;
-}
-
-export interface PlatformMount {
-  readonly name: string;
-  readonly mountPath: string;
-  readonly readOnly?: boolean;
-}
-
-export interface PlatformConsumer {
-  readonly env?: readonly { readonly name: string; readonly value: string }[];
-  readonly volumeMounts?: readonly PlatformMount[];
-}
-
-export interface PlatformProbe {
-  readonly exec: { readonly command: readonly string[] };
-  readonly initialDelaySeconds?: number;
-  readonly periodSeconds?: number;
-  readonly timeoutSeconds?: number;
-  readonly failureThreshold?: number;
-  readonly successThreshold?: number;
-}
-
-interface RestartProbe extends PlatformProbe {
-  readonly terminationGracePeriodSeconds?: number;
-}
-
-export interface PlatformContainer extends PlatformConsumer {
-  readonly name: string;
-  readonly image: string;
-  readonly command?: readonly string[];
-  readonly args?: readonly string[];
-  readonly resources?: { readonly limits: { readonly cpu: string; readonly memory: string } };
-  readonly startupProbe?: RestartProbe;
-  readonly readinessProbe?: PlatformProbe;
-  readonly livenessProbe?: RestartProbe;
-}
-
-interface MemoryVolume {
-  readonly emptyDir: { readonly medium: "Memory"; readonly sizeLimit: string };
-}
-interface ConfigVolume {
-  readonly configMap: { readonly name: string };
-}
-interface TokenVolume {
-  readonly projected: {
-    readonly sources: readonly [
-      {
-        readonly serviceAccountToken: {
-          readonly audience: string;
-          readonly expirationSeconds: number;
-          readonly path: string;
-        };
-      },
-    ];
-  };
-}
-export type PlatformVolume = { readonly name: string } & (
-  MemoryVolume | ConfigVolume | TokenVolume
-);
-
-export interface PlatformManifest {
-  readonly version: 1;
-  readonly destinations?: readonly NetworkDestinationRule[];
-  readonly volumes?: readonly PlatformVolume[];
-  readonly initContainers?: readonly PlatformContainer[];
-  readonly sidecars?: readonly PlatformContainer[];
-  readonly gateway?: PlatformConsumer;
-}
-
 export interface GatewayContribution {
   readonly registrationId: string;
   readonly manifest: PlatformManifest;
@@ -114,8 +136,5 @@ export interface GatewayContribution {
 export interface PlatformDriver extends Driver {
   readonly capability: "platform";
   enableRouting(): readonly NetworkDestinationRule[];
-  ensureNamespace(context: PlatformNamespaceContext): Promise<void>;
-  prepareRevision(context: PlatformRevisionContext): Promise<GatewayContribution>;
-  cleanupRevision(context: PlatformRevisionContext): Promise<void>;
-  deleteNamespace(context: PlatformNamespaceContext): Promise<void>;
+  prepareRevision(context: PlatformRevisionContext): GatewayContribution;
 }

@@ -1,3 +1,4 @@
+import { runtimeAuditReference } from "@openclaw-enterprise/audit";
 import { Check } from "typebox/value";
 
 import {
@@ -381,15 +382,18 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
         await unit.audit.append(
           mutationEvent(
             { kind: "agent", id: created.id, namespaceId },
-            nativeAdmin === true
-              ? {
-                  browserAccess: true,
-                  preparedConfiguration: {
-                    id: input.configurationId,
-                    previousGeneration: expectedConfigurationGeneration,
-                  },
-                }
-              : undefined,
+            {
+              ...(input.platformDrivers !== undefined && {
+                platformDrivers: (created.platformDrivers ?? []).map(runtimeAuditReference),
+              }),
+              ...(nativeAdmin === true && {
+                browserAccess: true,
+                preparedConfiguration: {
+                  id: input.configurationId,
+                  previousGeneration: expectedConfigurationGeneration,
+                },
+              }),
+            },
           ),
         );
         return clientAgent(created);
@@ -502,7 +506,14 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
       );
       const agent = await transact(async (unit) => {
         const updated = await save();
-        await unit.audit.append(mutationEvent({ kind: "agent", id: updated.id, namespaceId }));
+        await unit.audit.append(
+          mutationEvent(
+            { kind: "agent", id: updated.id, namespaceId },
+            update.platformDrivers === undefined
+              ? undefined
+              : { platformDrivers: (updated.platformDrivers ?? []).map(runtimeAuditReference) },
+          ),
+        );
         return clientAgent(updated);
       });
       reply.send({ data: agent, meta: { requestId: request.id } });
@@ -589,7 +600,10 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
           (admitted) =>
             mutationEvent(
               { kind: "agent_revision", id: admitted.revision.id, namespaceId },
-              undefined,
+              {
+                platformDrivers:
+                  admitted.revision.platform?.map(({ id }) => runtimeAuditReference(id)) ?? [],
+              },
               admitted.authorization,
             ),
         );
@@ -677,7 +691,10 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
           (admitted) =>
             mutationEvent(
               { kind: "agent_revision", id: admitted.revision.id, namespaceId },
-              undefined,
+              {
+                platformDrivers:
+                  admitted.revision.platform?.map(({ id }) => runtimeAuditReference(id)) ?? [],
+              },
               admitted.authorization,
             ),
         );

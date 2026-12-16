@@ -18,13 +18,15 @@ owns the supported inputs, security boundaries and execution limits.
 
 ## Implementation
 
-1. Bind one Driver per file and track Namespace readiness.
+1. Bind one declarative Driver per file for new and existing Namespaces.
 2. Freeze selected manifests, ConfigMap identities and routes before
-   replacement. Reject conflicts with Gateway inputs.
+   replacement. Apply the same Gateway checks during rendering.
 3. Check deploy authority until activation succeeds. Repair only the
    active revision from frozen inputs. Keep credential grants, expiry and
    explicit stop independent. Stop consumers before deleting copies and grants.
-4. Exercise the real API, Worker, PostgreSQL, Kubernetes and Codex in the
+4. Record selection, deployment and cleanup IDs in audit. Compute uses
+   frozen inputs for cleanup even after registration removal.
+5. Exercise the real API, Worker, PostgreSQL, Kubernetes and Codex in the
    [QA matrix](../../docs/testing/ci.md#platform-driver).
 
 ## Verification

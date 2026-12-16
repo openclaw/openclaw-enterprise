@@ -119,10 +119,6 @@ export const namespaces = occSchema.table(
     status: text("status").notNull().default("provisioning"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
-    platformReady: text("platform_ready")
-      .array()
-      .notNull()
-      .default(sql`ARRAY[]::text[]`),
     participantsRan: boolean("participants_ran").notNull().default(false),
     cleanupOwner: text("cleanup_owner"),
   },
@@ -323,7 +319,7 @@ export const agents = occSchema.table(
     }),
     backendId: text("backend_id"),
     executionMode: text("execution_mode").$type<HarnessExecutionMode>().notNull(),
-    platformState: jsonb("platform_state").notNull().default({ withdrawn: [], cleaned: [] }),
+    platformState: jsonb("platform_state").notNull().default({ withdrawn: [] }),
     platformDrivers: text("platform_drivers")
       .array()
       .notNull()
@@ -358,7 +354,7 @@ export const agents = occSchema.table(
     check("agents_platform_ids", sql`occ.platform_ids_valid(${table.platformDrivers})`),
     check(
       "agents_platform_state",
-      sql`jsonb_typeof(${table.platformState}->'withdrawn') = 'array' AND jsonb_typeof(${table.platformState}->'cleaned') = 'array' AND ${table.platformState} ?& ARRAY['withdrawn','cleaned']`,
+      sql`jsonb_typeof(${table.platformState}->'withdrawn') = 'array' AND ${table.platformState} ? 'withdrawn'`,
     ),
     check(
       "agents_network_proxy_shape",

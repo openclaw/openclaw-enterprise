@@ -7436,56 +7436,56 @@ export class KubernetesComputeDriver implements ComputeDriver {
     return name;
   }
 
-  private platformRoutes(
+  private platformPlan(
     revision: AgentRevision,
-    inputs: readonly Pick<PlatformSnapshot, "manifest">[],
+    contributions: ComputeRevisionContext["platform"] = (revision.platform ?? []).map(
+      ({ id, manifest }) => ({ registrationId: id, manifest }),
+    ),
   ) {
     const projection = this.options.servicePrincipalCredentials;
     if (!this.options.runtime || revision.harness.mode !== "dedicated") {
       throw new ConfigurationFailure("Platform Drivers require a dedicated Kubernetes Gateway.");
     }
-    const bindings = normalizeSecretBindings(revision.secretBindings ?? {});
-    for (const { manifest } of inputs) {
-      if (
-        manifest.gateway?.env?.some(
-          (e) => RESERVED_ENVIRONMENT_NAME.test(e.name) || Object.hasOwn(bindings, e.name),
-        )
-      ) {
-        throw new ConfigurationFailure("Platform variable conflicts with the Gateway.");
-      }
-      for (const mount of manifest.gateway?.volumeMounts ?? []) {
-        for (const mountPath of [
-          CONFIGURATION_DIRECTORY,
-          MANAGED_CONFIGURATION_DIRECTORY,
-          BROWSER_DELEGATION_DIRECTORY,
-          WORKSPACE_NODE_BINDING_DIRECTORY,
-          WORKSPACE_SETUP_DIRECTORY,
-          HARNESS_TRUST_DIRECTORY,
-          PLUGIN_RUNTIME_DIRECTORY,
-          RUNTIME_AUDIT_DIRECTORY,
-          RUNTIME_AUDIT_CA_DIRECTORY,
-        ]) {
-          checkConsumer({ volumeMounts: [mount, { name: "compute", mountPath }] });
-        }
-      }
-    }
-    const routes = this.platformPolicy.validate(
+    const plan = this.platformPolicy.plan(
       revision,
-      inputs.map((i) => i.manifest),
+      contributions,
       projection.mode === "projectedServiceAccountToken" ? projection.audience : undefined,
     );
-    if (routes.length && enabledChannelEntries(revision.configuration).length) {
+    const bindings = normalizeSecretBindings(revision.secretBindings ?? {});
+    if (
+      plan.env.some(
+        (e) => RESERVED_ENVIRONMENT_NAME.test(e.name) || Object.hasOwn(bindings, e.name),
+      )
+    ) {
+      throw new ConfigurationFailure("Platform variable conflicts with the Gateway.");
+    }
+    for (const mount of plan.volumeMounts) {
+      for (const mountPath of [
+        CONFIGURATION_DIRECTORY,
+        MANAGED_CONFIGURATION_DIRECTORY,
+        BROWSER_DELEGATION_DIRECTORY,
+        WORKSPACE_NODE_BINDING_DIRECTORY,
+        WORKSPACE_SETUP_DIRECTORY,
+        HARNESS_TRUST_DIRECTORY,
+        PLUGIN_RUNTIME_DIRECTORY,
+        RUNTIME_AUDIT_DIRECTORY,
+        RUNTIME_AUDIT_CA_DIRECTORY,
+      ]) {
+        checkConsumer({ volumeMounts: [mount, { name: "compute", mountPath }] });
+      }
+    }
+    if (plan.egress.length && enabledChannelEntries(revision.configuration).length) {
       if (!this.channelEgress) {
         throw new ConfigurationFailure("Channel egress is unavailable.");
       }
-      for (const route of routes) {
+      for (const route of plan.egress) {
         this.channelEgress.validatePlatformRoute(
           route.to[0]!.ipBlock.cidr,
           route.ports.map((p) => p.port),
         );
       }
     }
-    return routes;
+    return plan;
   }
 
   private async platformConfig(name: string, namespace: KubernetesNamespaceAddress) {
@@ -7498,7 +7498,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
   }
 
   validatePlatform(revision: AgentRevision) {
-    this.platformRoutes(revision, revision.platform ?? []);
+    this.platformPlan(revision);
   }
 
   private platformOwnership(revision: AgentRevision): Ownership {
@@ -7600,7 +7600,6 @@ export class KubernetesComputeDriver implements ComputeDriver {
     }
     const owner = this.platformOwnership(revision);
     const name = platformResource(revision.id);
-    const egress = this.platformRoutes(revision, snapshots);
     for (const [index, frozen] of snapshots.entries()) {
       const contribution = contributions[index]!;
       if (
@@ -7610,7 +7609,9 @@ export class KubernetesComputeDriver implements ComputeDriver {
         throw new ConfigurationFailure("Platform contribution changed.");
       }
     }
-    this.platformPolicy.confine(revision, contributions, deployment.spec?.template);
+    const plan = this.platformPlan(revision, contributions);
+    this.platformPolicy.apply(plan, deployment.spec?.template);
+    const { egress } = plan;
     await context.authorizePlatform();
     for (const frozen of snapshots) {
       for (const expected of frozen.configMaps) {
@@ -10475,18 +10476,20 @@ export class KubernetesComputeDriver implements ComputeDriver {
     unknownPredecessor = false,
   ): Promise<void> {
     const gatewayNamespace = this.gatewayNamespace(revision, namespace);
-    if (revision.platform?.length) {
+    if (revision.platform?.length && !unknownPredecessor) {
       const owner = this.platformOwnership(revision);
-      const name = platformResource(revision.id);
-      await this.deleteOwnedNamespacedResource("NetworkPolicy", name, owner, gatewayNamespace);
-      for (const frozen of [...revision.platform].reverse()) {
+      const remove = async (kind: "ConfigMap" | "NetworkPolicy", name: string) => {
+        if (
+          (await this.deleteOwnedNamespacedResource(kind, name, owner, gatewayNamespace)) &&
+          (await this.getOwned(kind, name, gatewayNamespace, owner))
+        ) {
+          throw new DependencyUnavailableError("Platform resource deletion is pending.");
+        }
+      };
+      await remove("NetworkPolicy", platformResource(revision.id));
+      for (const frozen of revision.platform) {
         for (const cm of frozen.configMaps) {
-          await this.deleteOwnedNamespacedResource(
-            "ConfigMap",
-            platformResource(revision.id, frozen.id, cm.name),
-            owner,
-            gatewayNamespace,
-          );
+          await remove("ConfigMap", platformResource(revision.id, frozen.id, cm.name));
         }
       }
     }

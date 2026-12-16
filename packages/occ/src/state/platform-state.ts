@@ -1501,16 +1501,6 @@ function repositories(
           .filter((namespace) => namespace.deletedAt === undefined)
           .map((namespace) => publicNamespace(namespace)),
       ),
-    markPlatformReady: async (ns, id) => {
-      const current = snapshot.namespaces.get(ns)!;
-      snapshot.namespaces.set(
-        ns,
-        immutableCopy({
-          ...current,
-          platformReady: [...new Set([...(current.platformReady ?? []), id])],
-        }),
-      );
-    },
     findNamespaceRecord: async (namespaceId) => {
       const namespace = snapshot.namespaces.get(namespaceId);
       return namespace !== undefined && namespace.deletedAt === undefined
@@ -3589,21 +3579,8 @@ function repositories(
       snapshot.predecessorReplacements.set(key, saved);
       return saved;
     },
-    platformPending: async (ids, cursor, limit) => ({
-      namespaces: Array.from(snapshot.namespaces.values())
-        .filter(
-          (n) =>
-            n.status === "ready" &&
-            n.id > cursor &&
-            ids.some((id) => !n.platformReady?.includes(id)),
-        )
-        .sort((a, b) => a.id.localeCompare(b.id))
-        .slice(0, limit)
-        .map(publicNamespace),
-    }),
     platformState: async (ns, id) =>
-      snapshot.platformStates.get(agentKey(ns, id)) ?? { withdrawn: [], cleaned: [] },
-    tryHoldPlatformEffect: async () => true,
+      snapshot.platformStates.get(agentKey(ns, id)) ?? { withdrawn: [] },
     savePlatformState: async (ns, id, saved) => {
       snapshot.platformStates.set(agentKey(ns, id), immutableCopy(saved));
     },

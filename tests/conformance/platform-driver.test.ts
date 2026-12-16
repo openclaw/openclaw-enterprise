@@ -9,7 +9,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import type { AgentRevision } from "../../packages/contracts/src/index.ts";
+import type { AgentRevision, PlatformManifest } from "../../packages/contracts/src/index.ts";
 import {
   digest,
   KubernetesManifestPlatformDriver,
@@ -111,22 +111,27 @@ test("combined Gateway inputs and targets must fit the Installation ceiling", ()
       /Declare all API server audiences/,
     );
   }
+  const contributions = (manifests: readonly PlatformManifest[]) =>
+    manifests.map((manifest, index) => ({ registrationId: "registration-" + index, manifest }));
+  const validate = (
+    revision: AgentRevision,
+    manifests: readonly PlatformManifest[],
+    audience?: string,
+  ) => sandbox.plan(revision, contributions(manifests), audience);
   const manifest = validateManifest(valid);
-  sandbox.validate(dedicated, [manifest]);
-  sandbox.validate({ ...dedicated, sandboxDriverId: "openshell", development: false }, [manifest]);
+  validate(dedicated, [manifest]);
+  validate({ ...dedicated, sandboxDriverId: "openshell", development: false }, [manifest]);
   assert.throws(
     () =>
-      sandbox.validate({ ...dedicated, harness: { ...dedicated.harness, mode: "embedded" } }, [
-        manifest,
-      ]),
+      validate({ ...dedicated, harness: { ...dedicated.harness, mode: "embedded" } }, [manifest]),
     /exceeds Installation policy/,
   );
   assert.throws(
-    () => sandbox.validate(dedicated, [manifest], "test-broker"),
+    () => validate(dedicated, [manifest], "test-broker"),
     /exceeds Installation policy/,
   );
   assert.throws(
-    () => new GatewayPlatformPolicy({}).validate(dedicated, [manifest]),
+    () => new GatewayPlatformPolicy({}).plan(dedicated, contributions([manifest])),
     /exceeds Installation policy/,
   );
   const data = (mountPath: string) =>
@@ -135,9 +140,9 @@ test("combined Gateway inputs and targets must fit the Installation ceiling", ()
       volumes: [{ name: "shared", emptyDir: { medium: "Memory", sizeLimit: "1Mi" } }],
       gateway: { volumeMounts: [{ name: "shared", mountPath, readOnly: true }] },
     });
-  sandbox.validate(dedicated, [data("/run/data"), data("/run/data2")]);
+  validate(dedicated, [data("/run/data"), data("/run/data2")]);
   assert.throws(
-    () => sandbox.validate(dedicated, [data("/run/data"), data("/run/data/child")]),
+    () => validate(dedicated, [data("/run/data"), data("/run/data/child")]),
     /Invalid Platform manifest/,
   );
 });
@@ -242,6 +247,42 @@ test("Platform manifests and Installation policy reject custom Pod labels", () =
     () => new GatewayPlatformPolicy({ podLabels: { [key]: ["enabled"] } }),
     /exceeds Installation policy/,
   );
+});
+
+test("Platform routes require the exact kind, address and approved TCP ports", () => {
+  const ip = { kind: "ip", address: "192.0.2.1" };
+  const dns = { kind: "dns", name: "example.test", match: "exact" };
+  const policy = new GatewayPlatformPolicy({
+    destinations: [
+      { destination: ip, ports: [443] },
+      { destination: ip, ports: [80] },
+      { destination: dns, ports: [443] },
+    ],
+  });
+  const plan = (destination: unknown, ports: number[]) =>
+    policy.plan(dedicated, [
+      {
+        registrationId: "reports",
+        manifest: validateManifest({ version: 1, destinations: [{ destination, ports }] }),
+      },
+    ]);
+  assert.deepEqual(plan(ip, [443, 80]).egress, [
+    {
+      to: [{ ipBlock: { cidr: "192.0.2.1/32" } }],
+      ports: [
+        { protocol: "TCP", port: 80 },
+        { protocol: "TCP", port: 443 },
+      ],
+    },
+  ]);
+  for (const destination of [
+    dns,
+    { kind: "cidr", cidr: "192.0.2.1/32" },
+    { ...ip, address: "192.0.2.2" },
+  ]) {
+    assert.throws(() => plan(destination, [443]), /exceeds Installation policy/);
+  }
+  assert.throws(() => plan(ip, [443, 8080]), /exceeds Installation policy/);
 });
 
 test("Gateway channel protection takes precedence over approved Platform routes", () => {

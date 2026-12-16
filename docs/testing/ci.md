@@ -341,6 +341,8 @@ Both cases use real model turns. Check that the Gateway reads a fresh
 service receipt and cannot write the shared output. The dedicated Harness
 must receive no Platform files. The broker checks projected identity with
 Kubernetes TokenReview. Broker data is synthetic. Qualify Kerberos separately.
+Check stored deployment audit events in both cases. Guarded receipt replay
+must produce no second success event.
 
 The native case also verifies rotation, expiry, probes, denied routes and
 revision cleanup. It disables a disposable human account through the account
@@ -355,8 +357,12 @@ API. It uses local passwords and does not contact an external identity provider.
   while a replacement waits. Check refusal and continued service again.
 - Revoke a required Source grant on a different Agent. Verify that only
   that revision drains. Withdraw a startup Source on its successor. Verify
-  that Stop retires the credential. Check failed and stale candidate cleanup,
-  reverse hook order, successor survival and detach.
+  that Stop retires the credential.
+- Remove a registration and hold a revision ConfigMap with a finalizer.
+  Release it and verify retry removes the copy and grant. Check failed and
+  stale candidate cleanup, successor survival and detach. Preserve operator
+  inputs. Check selection and cleanup IDs, redaction and a single cleanup
+  event after repeated retirement.
 
 ### Measure QA Advisory time
 

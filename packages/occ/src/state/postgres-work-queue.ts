@@ -546,7 +546,6 @@ const RECOVER_PLATFORM_CANDIDATES_SQL = `
       AND work.idempotency_key='agent_revision:' || rev.id || ':reconcile'
       AND owner.active_revision_id IS DISTINCT FROM rev.id
       AND NOT ((owner.platform_state->'withdrawn') ? rev.id)
-      AND NOT ((owner.platform_state->'cleaned') ? rev.id)
   ), withdrawn_platform_agents AS (
     UPDATE occ.agents a SET platform_state=jsonb_set(a.platform_state,'{withdrawn}',
       (a.platform_state->'withdrawn') || failed.ids)

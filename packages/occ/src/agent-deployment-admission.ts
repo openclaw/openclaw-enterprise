@@ -1361,20 +1361,9 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     return { access, resolveGrants: registration.resolveGrants, sourceId, live };
   }
 
-  async function platformInputs(
-    state: PlatformReadView,
-    namespaceId: string,
-    agentId: string,
-    ids: readonly string[],
-  ) {
+  function platformInputs(ids: readonly string[]) {
     const selected = dependencies.platformDrivers(ids);
     const inputs: Omit<PlatformSnapshot, "digest" | "configMaps">[] = [];
-    const ready = selected.length
-      ? (await state.namespaces.findNamespaceRecord(namespaceId))?.platformReady
-      : undefined;
-    if (selected.some((d) => !ready?.includes(d.id))) {
-      throw new ResourceStateConflictError("Platform Namespace setup pending.");
-    }
     for (const driver of selected) {
       try {
         const rules = normalizeNetworkDestinationRules(driver.enableRouting());
@@ -1414,7 +1403,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         id: agent.configurationId,
         namespaceId,
       });
-      return platformInputs(state, namespaceId, agentId, agent.platformDrivers);
+      return platformInputs(agent.platformDrivers);
     });
     if (!inputs) {
       return undefined;
@@ -2221,12 +2210,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         );
       }
 
-      const inputs = await platformInputs(
-        state,
-        namespace.id,
-        lockedAgent.id,
-        lockedAgent.platformDrivers ?? [],
-      );
+      const inputs = platformInputs(lockedAgent.platformDrivers ?? []);
       if (
         !isDeepStrictEqual(inputs, preparedPlatform?.inputs ?? []) ||
         (preparedPlatform && preparedPlatform.compute !== compute)

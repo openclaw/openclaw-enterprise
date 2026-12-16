@@ -221,15 +221,13 @@ export class OpenClawController {
     this.composition.drivers.installPluginDrivers(drivers);
   }
 
-  /** Install the provider-to-Driver set that trusted composition also gives Compute. */
-  get ensurePlatform() {
-    return this.composition.ensurePlatform;
-  }
   installPlatformDrivers(
     drivers: readonly import("@openclaw-enterprise/contracts").PlatformBinding[],
   ): void {
     this.composition.drivers.installPlatformDrivers(drivers);
   }
+
+  /** Install the provider-to-Driver set that trusted composition also gives Compute. */
   installChannelDrivers(providers: readonly ChannelProviderDriver[]): void {
     this.composition.drivers.installChannelDrivers(providers);
   }

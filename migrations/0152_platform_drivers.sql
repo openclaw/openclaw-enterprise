@@ -11,14 +11,9 @@ ALTER TABLE occ.agents ADD COLUMN platform_drivers text[] NOT NULL DEFAULT '{}'
 ALTER TABLE occ.agent_revisions ADD COLUMN platform jsonb NOT NULL DEFAULT '[]'
   CONSTRAINT revisions_platform_array CHECK (jsonb_typeof(platform) = 'array');
 --> statement-breakpoint
-ALTER TABLE occ.agents ADD COLUMN platform_state jsonb NOT NULL DEFAULT '{"withdrawn":[],"cleaned":[]}'
+ALTER TABLE occ.agents ADD COLUMN platform_state jsonb NOT NULL DEFAULT '{"withdrawn":[]}'
   CONSTRAINT agents_platform_state CHECK (jsonb_typeof(platform_state->'withdrawn') = 'array'
-    AND jsonb_typeof(platform_state->'cleaned') = 'array'
-    AND platform_state ?& ARRAY['withdrawn','cleaned']);
---> statement-breakpoint
-ALTER TABLE occ.namespaces ADD COLUMN platform_ready text[] NOT NULL DEFAULT '{}';
---> statement-breakpoint
-GRANT UPDATE (platform_ready) ON occ.namespaces TO occ_app;
+    AND platform_state ? 'withdrawn');
 --> statement-breakpoint
 GRANT UPDATE (platform_state,platform_drivers) ON occ.agents TO occ_app;
 --> statement-breakpoint

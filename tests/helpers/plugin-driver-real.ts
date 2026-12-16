@@ -241,12 +241,14 @@ function createAgentPluginApi({
     harnessId,
     executionMode,
     name,
+    platformDrivers,
     harnessAuth,
     backendId,
   }: {
     harnessId: string;
     executionMode: HarnessExecutionMode;
     name: string;
+    platformDrivers?: string[];
     harnessAuth?: HarnessAuthBinding;
     backendId?: string;
   }) {
@@ -263,6 +265,7 @@ function createAgentPluginApi({
         name,
         configurationId: configuration.id,
         executionMode,
+        ...(platformDrivers && { platformDrivers }),
         ...(backendId === undefined ? {} : { backendId }),
         ...(harnessAuth === undefined ? {} : { harnessAuth }),
         ...(harnessAuth?.method === "credential_source"
@@ -819,7 +822,8 @@ export async function createPluginDriverRealFixture(
           gatewayImage,
           codexImage,
           pluginDriverId,
-          platform,
+          // Bring the Worker registrations online after the Namespace already exists.
+          platform: platform && { ...platform, registrations: [] },
           codexServiceAccountImport,
           workspaceGateway,
         }),
@@ -1461,6 +1465,9 @@ export async function createPluginDriverRealFixture(
     kubectl,
     resource,
     waitFor,
+    ...(platform && {
+      adminId: installationAdministratorServicePrincipal(await state.loadNativeIAMState()).id,
+    }),
     requestAs: (key: string) => createServiceKeyControllerRequest(app, key),
     signIn: (account = credentials) =>
       createAuthenticatedControllerRequest(app, account, authBaseURL),

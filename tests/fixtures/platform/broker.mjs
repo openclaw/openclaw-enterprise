@@ -119,7 +119,7 @@ createServer(
       if (!status.identities.includes(fingerprint)) {
         status.identities.push(fingerprint);
       }
-      const value = randomUUID();
+      const value = "test-issued-" + randomUUID();
       const expires = Date.now() + 12000;
       credentials.set(value, { expires, agent: s.agent, uid });
       status.issued++;
@@ -131,7 +131,7 @@ createServer(
 ).listen(8443);
 http((req, res) => {
   const credential = credentials.get(
-    /^Bearer ([a-f0-9-]{36})$/.exec(req.headers.authorization ?? "")?.[1],
+    /^Bearer (test-issued-[a-f0-9-]{36})$/.exec(req.headers.authorization ?? "")?.[1],
   );
   if (!credential || Date.now() >= credential.expires) {
     if (credential) {

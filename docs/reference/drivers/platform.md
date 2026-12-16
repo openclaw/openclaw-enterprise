@@ -12,10 +12,7 @@ kind: reference/driver
   - [implementation](#property-implementation)
 - [Methods](#methods)
   - [enableRouting](#method-enable-routing)
-  - [ensureNamespace](#method-ensure-namespace)
   - [prepareRevision](#method-prepare-revision)
-  - [cleanupRevision](#method-cleanup-revision)
-  - [deleteNamespace](#method-delete-namespace)
 
 ## Overview
 
@@ -27,8 +24,8 @@ owns the Harness. No Platform input reaches the Harness Pod.
 ## Interface
 
 The [contract](../../../packages/contracts/src/drivers/platform/index.ts)
-extends Driver. The [Namespace coordinator](../../flows/compute-driver-lifecycle-hooks.md)
-and Worker call the hooks.
+extends Driver. Both methods run synchronously without I/O. The
+[Worker and Compute](../../flows/compute-driver-lifecycle-hooks.md) own all effects.
 
 ### Properties
 
@@ -43,10 +40,7 @@ and Worker call the hooks.
 | Method                                                         | Requirement | Caller and behavior                                                   |
 | -------------------------------------------------------------- | ----------- | --------------------------------------------------------------------- |
 | <a id="method-enable-routing"></a>`enableRouting()`            | Required    | Return deterministic TCP rules without Secret access.                 |
-| <a id="method-ensure-namespace"></a>`ensureNamespace(context)` | Required    | Check prerequisites before dependent deployments.                     |
-| <a id="method-prepare-revision"></a>`prepareRevision(context)` | Required    | Return a `GatewayContribution` from the private revision snapshot.    |
-| <a id="method-cleanup-revision"></a>`cleanupRevision(context)` | Required    | Release the saved scope after Compute stops its consumers.            |
-| <a id="method-delete-namespace"></a>`deleteNamespace(context)` | Required    | Release registration resources before Compute deletes infrastructure. |
+| <a id="method-prepare-revision"></a>`prepareRevision(context)` | Required    | Return a deterministic `GatewayContribution` from the saved revision. |
 
 ## IAM
 
@@ -63,7 +57,6 @@ sequenceDiagram
     participant D as Platform Driver
     participant W as Worker
     participant C as Compute
-    O->>D: Set up the Namespace
     O->>D: Request selected routes
     O->>C: Check inputs before replacement
     W->>D: Prepare the saved revision
@@ -75,22 +68,28 @@ sequenceDiagram
         W->>W: Retry without replacing the serving revision
     else Stop or credential withdrawal
         W->>C: Stop consumers and remove copies
-        W->>D: Clean up the revision
     end
 ```
 
-Setup and preparation follow Installation order. Cleanup runs in reverse.
-New Namespaces wait for setup. The Worker checks existing Namespaces in the
-background. Missing registrations block dependent operations. Keep them
-installed until their Agents and Namespaces are gone.
+OCC calls selected Drivers in Installation order. New and existing
+Namespaces need no setup. Missing registrations block new selections
+and deployments. Compute stops consumers and removes revision grants and
+copies from saved inputs. It retries interrupted cleanup. Removing a
+registration does not prevent Stop, cleanup or Namespace deletion.
 
 Admission saves the implementation, manifest, destinations, ConfigMap UIDs
 and digests. A file edit takes effect after
-controller restart and redeployment. Compute checks Gateway variable and mount
-conflicts before replacement. It verifies the source ConfigMap UID and digest
+controller restart and redeployment. Compute uses the same composition rules before
+replacement and when it checks the final Gateway template. It verifies the source ConfigMap UID and digest
 when it makes a revision copy. Maintenance checks the owned immutable copy.
 If that copy is missing, repair requires the original source. New deployments
-always need a live source. Compute removes copies and grants after consumers stop.
+always need a live source.
+
+Audit records include `platformDrivers` in draft order when an editor selects
+Drivers on create or update. Detach records `[]`. Both deployment paths
+record IDs in Installation order. The cleanup event identifies the revision
+and its registration IDs. Retiring historical revisions again adds no event.
+Audit records exclude manifests and credentials.
 
 ## Configuration
 
@@ -193,11 +192,11 @@ can restart containers during the outage. Credentials still expire.
 
 ## Troubleshooting
 
-| Symptom             | Check                                                         | Recovery and expected result                                             |
-| ------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| Deployment refused  | Readiness, allowlists, ConfigMap identity and mount conflicts | Correct the input and deploy a new revision.                             |
-| Replacement pending | Worker health and IAM availability                            | Restore authority checks. Redeploy after confirmed withdrawal.           |
-| Sidecar unready     | Broker status and probes                                      | Restore issuance and check Pod readiness. Never print the token or file. |
+| Symptom             | Check                                                                | Recovery and expected result                                             |
+| ------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| Deployment refused  | Registration IDs, allowlists, ConfigMap identity and mount conflicts | Correct the input and deploy a new revision.                             |
+| Replacement pending | Worker health and IAM availability                                   | Restore authority checks. Redeploy after confirmed withdrawal.           |
+| Sidecar unready     | Broker status and probes                                             | Restore issuance and check Pod readiness. Never print the token or file. |
 
 ## Implementations
 

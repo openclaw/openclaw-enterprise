@@ -156,11 +156,21 @@ export async function verifyPlatformDriver(testContext, deployPlatformOpenShell)
     image,
     command: ["node", "-e", 'process.on("SIGTERM",()=>process.exit(0));setInterval(()=>{},60000)'],
   };
+  const cleanupTarget = {
+    version: 1,
+    destinations,
+    volumes: [{ name: "settings", configMap: { name: "platform-cleanup" } }],
+    sidecars: [{ ...observer, volumeMounts: [mount("settings", "/etc/reports")] }],
+  };
   const manifests = {
     "test-credentials": credentials,
     data,
     observer: { version: 1, sidecars: [observer] },
-    blocked: { version: 1, sidecars: [{ ...observer, startupProbe: probe("exit 1", 120) }] },
+    lifecycle: cleanupTarget,
+    blocked: {
+      ...cleanupTarget,
+      sidecars: [{ ...cleanupTarget.sidecars[0], startupProbe: probe("exit 1", 120) }],
+    },
     "conflicting-env": { version: 1, gateway: { env: [{ name: "LOG_FORMAT", value: "debug" }] } },
     "conflicting-mount": {
       ...data,
@@ -185,8 +195,9 @@ export async function verifyPlatformDriver(testContext, deployPlatformOpenShell)
     ids,
     policy: {
       images: [image],
-      configMaps: ["platform-test"],
-      destinations,
+      configMaps: ["platform-test", "platform-cleanup"],
+      // Even allowlisted names require enforcement that native NetworkPolicy lacks.
+      destinations: [...destinations, ...manifests.dns.destinations],
       apiServerAudiences: ["https://kubernetes.default.svc.cluster.local", "k3s"],
       tokenAudiences: ["test-platform-broker"],
     },
@@ -291,12 +302,75 @@ export async function verifyPlatformDriver(testContext, deployPlatformOpenShell)
     pluginDriverId: "occ-plugin",
     platform,
   });
-  const create = async (name) => {
-    const a = await f.createAgent({ harnessId: "codex", executionMode: "dedicated", name });
+  await f.stopWorker();
+  await f.restartWorker();
+  const create = async (name, platformDrivers) => {
+    const a = await f.createAgent({
+      harnessId: "codex",
+      executionMode: "dedicated",
+      name,
+      platformDrivers,
+    });
     await f.bindOpenAIModelSecret(a.id);
     return a;
   };
-  await prepare(f.tenantNamespace, await create("selected"));
+  await prepare(f.tenantNamespace, await create("selected", ["observer"]));
+  await applyManifest({
+    apiVersion: "v1",
+    kind: "ConfigMap",
+    immutable: true,
+    metadata: { name: "platform-cleanup", namespace: tenant },
+    data: { marker: "operator-owned" },
+  });
+  const artifacts = async (id) =>
+    (
+      await f.kubectl(
+        "get",
+        "configmap,networkpolicy",
+        "-n",
+        tenant,
+        "-l",
+        "openclaw.dev/revision=" + id,
+        "-o",
+        "name",
+      )
+    )
+      .trim()
+      .split("\n")
+      .filter((name) => name.includes("/platform-"))
+      .sort();
+  const audit = async (action, resourceId) =>
+    (
+      await f.pool.query(
+        `SELECT actor_id,namespace_id,resource_kind,outcome,details FROM occ.audit_events
+       WHERE action=$1 AND resource_id=$2 AND kind='mutation' AND outcome='success' ORDER BY occurred_at`,
+        ["openclaw.agents." + action, resourceId],
+      )
+    ).rows;
+  const expectAudit = async (action, resourceId, actor, expected) => {
+    const rows = await until(action + " audit delivery", async () => {
+      const matches = await audit(action, resourceId);
+      return matches.length >= expected.length && matches;
+    });
+    assert.deepEqual(
+      rows.map((r) => [
+        r.actor_id,
+        r.namespace_id,
+        r.resource_kind,
+        r.outcome,
+        r.details?.platformDrivers,
+      ]),
+      expected.map((ids) => [
+        actor,
+        tenantId,
+        action === "create" || action === "update" ? "agent" : "agent_revision",
+        "success",
+        ids,
+      ]),
+    );
+    return rows;
+  };
+  const tenantId = f.namespaceId;
   const path = (a) => "/namespaces/" + f.namespaceId + "/agents/" + a.id;
   const api = async (method, url, body, expected = 200) => {
     const result = await f.request(method, url, body);
@@ -322,14 +396,12 @@ export async function verifyPlatformDriver(testContext, deployPlatformOpenShell)
   for (const ids of [["data", "data"], ["absent"], [{ id: "data" }]]) {
     await api("PATCH", path(agent), { platformDrivers: ids }, 400);
   }
-  const readyIds = async () =>
-    (await f.pool.query("SELECT platform_ready FROM occ.namespaces WHERE id=$1", [f.namespaceId]))
-      .rows[0].platform_ready;
-  assert.deepEqual(
-    await readyIds(),
-    registrations.map((d) => d.id),
-  );
+  assert.deepEqual((await f.getAgent(agent.id)).platformDrivers, ["observer"]);
+  await expectAudit("create", agent.id, f.adminId, [["observer"]]);
+  // The model binding changed independently. It must not claim a selection change.
+  await expectAudit("update", agent.id, f.adminId, [undefined]);
   await select(agent, [...ids].reverse());
+  await expectAudit("update", agent.id, f.adminId, [undefined, [...ids].reverse()]);
   await setMode("pause");
   const deployer = await createDeployer(f, agent, api);
   const deploying = f.deployAndWait(agent, deployer.request);
@@ -352,6 +424,16 @@ export async function verifyPlatformDriver(testContext, deployPlatformOpenShell)
   const deployed = await deploying;
   const pod = (await pods(agent))[0];
   assert.deepEqual(deployed.revision.platformDrivers, ids);
+  const [deploymentAudit] = await expectAudit(
+    "deploy",
+    deployed.revision.id,
+    deployer.principalId,
+    [ids],
+  );
+  assert.equal(deploymentAudit.details.iamEvidence.identityId, deployer.principalId);
+  const owned = await artifacts(deployed.revision.id);
+  assert.equal(owned.filter((n) => n.startsWith("configmap/")).length, 2);
+  assert.equal(owned.filter((n) => n.startsWith("networkpolicy")).length, 1);
   const daemon = pod.spec.initContainers.find((c) => c.restartPolicy === "Always");
   const harness = (await pods(agent, "agent"))[0];
   await verifyGateway(pod, harness);
@@ -377,6 +459,7 @@ export async function verifyPlatformDriver(testContext, deployPlatformOpenShell)
       p.metadata.name.startsWith("platform-"),
     );
   await verifyChat();
+  await shell(pod, "gateway", 'grep -q "^test-issued-" "$SERVICE_FILE"');
   const [grant] = await policy();
   assert.equal(
     grant.spec.podSelector.matchLabels["openclaw.dev/network-profile"],
@@ -480,12 +563,12 @@ export async function verifyPlatformDriver(testContext, deployPlatformOpenShell)
   const stored = await f.pool.query("SELECT platform FROM occ.agent_revisions WHERE id=$1", [
     deployed.revision.id,
   ]);
-  assert.ok(!/eyJ[\w-]+\.eyJ[\w-]+\.[\w-]+/.test(logs + JSON.stringify([stored.rows, f.events])));
+  const privateOutput = logs + JSON.stringify([stored.rows, f.events]);
+  assert.ok(!/eyJ[\w-]+\.eyJ[\w-]+\.[\w-]+|test-issued-/.test(privateOutput));
   t.diagnostic("Verified rotation, denial, native probes and negative network controls.");
 
   await api("DELETE", path(sibling), undefined, 202);
   await until("sibling cleanup", async () => !(await pods(sibling)).length);
-  const late = { id: "late", manifestPath: registrations[1].manifestPath };
   let pendingId;
   const duringOutage = async () => {
     const started = performance.now();
@@ -511,7 +594,6 @@ export async function verifyPlatformDriver(testContext, deployPlatformOpenShell)
         " seconds. Same Pod served Codex after sidecar restart.",
     );
     await writeFile(registrations[0].manifestPath, JSON.stringify({ version: 1 }));
-    registrations.push(late);
   };
   const confirmServing = async (candidateId) => {
     await until(
@@ -553,6 +635,8 @@ export async function verifyPlatformDriver(testContext, deployPlatformOpenShell)
     until,
     registrations,
     duringOutage,
+    artifacts,
+    expectAudit,
     afterRecovery: async () => {
       await confirmServing(pendingId);
       t.diagnostic(
@@ -580,26 +664,39 @@ export async function verifyPlatformDriver(testContext, deployPlatformOpenShell)
       );
     },
   });
-  await until("existing Namespace setup", async () => (await readyIds()).includes(late.id));
+  await until("detach audit delivery", async () => {
+    const edits = await audit("update", agent.id);
+    return edits.at(-1)?.details.platformDrivers?.length === 0;
+  });
+  assert.deepEqual(await artifacts(deployed.revision.id), owned);
   const detached = await f.deployAndWait(agent);
   await isolated((await pods(agent))[0], "gateway");
   assert.deepEqual(detached.revision.platformDrivers, []);
   assert.equal((await policy()).length, 0);
-  const audit = await f.pool.query(
-    "SELECT details,actor_id FROM occ.audit_events WHERE action='openclaw.agents.platform.cleanup' AND resource_id=$1 ORDER BY (details->>'cleanupSequence')::integer",
-    [deployed.revision.id],
+  assert.deepEqual(await artifacts(deployed.revision.id), []);
+  await expectAudit("platform.cleanup", deployed.revision.id, f.adminId, [ids]);
+  await expectAudit("deploy", detached.revision.id, f.adminId, [[]]);
+  const evidence = await f.pool.query(
+    "SELECT details FROM occ.audit_events WHERE namespace_id=$1",
+    [tenantId],
   );
-  assert.deepEqual(
-    audit.rows.map((e) => [e.details.cleanupSequence, e.details.driverId]),
-    [
-      [1, "observer"],
-      [2, "data"],
-      [3, "test-credentials"],
-    ],
+  const serialized = JSON.stringify(evidence.rows);
+  assert.ok(
+    !serialized.includes(dir) &&
+      !/manifestPath|BROKER_IP|test-issued-|eyJ[\w-]+\.eyJ[\w-]+\.[\w-]+/.test(serialized),
   );
-  assert.ok(audit.rows.every((e) => e.actor_id));
+  assert.equal(
+    (await f.resource("configmap", "platform-cleanup", tenant)).data.marker,
+    "operator-owned",
+  );
   await api("DELETE", path(agent), undefined, 202);
-  await until("detached Agent cleanup", async () => !(await pods(agent)).length);
+  await until(
+    "detached Agent cleanup",
+    async () =>
+      !(await f.pool.query("SELECT id FROM occ.agents WHERE id=$1", [agent.id])).rows.length,
+  );
+  // Deletion visits all historical revisions. It cannot issue a second cleanup event.
+  assert.equal((await audit("platform.cleanup", deployed.revision.id)).length, 1);
   t.diagnostic(
     "Only the revoked workload drained. Frozen inputs survived and detach removed access.",
   );
@@ -645,6 +742,7 @@ async function createDeployer(f, agent, api) {
   const grantDeploy = () => grant("agent", agent.id, "deploy");
   const binding = await grantDeploy();
   return {
+    principalId,
     request: await f.signIn(credentials),
     grantDeploy,
     revokeDeploy: () => api("DELETE", iam + "/access-bindings/" + binding.id, undefined, 204),
@@ -670,10 +768,12 @@ async function verifyWithdrawal({
   until,
   registrations,
   duringOutage,
+  artifacts,
+  expectAudit,
   afterRecovery,
 }) {
   const a = await create("revoked");
-  await select(a, ["observer"]);
+  await select(a, ["lifecycle"]);
   const principal = await api(
     "POST",
     "/namespaces/" + f.namespaceId + "/iam/service-principals",
@@ -720,7 +820,11 @@ async function verifyWithdrawal({
       sourceBinding = binding.id;
     }
   }
-  await f.deployAndWait(a, f.requestAs(key.key));
+  const first = await f.deployAndWait(a, f.requestAs(key.key));
+  const initial = await artifacts(first.revision.id);
+  assert.equal(initial.length, 2);
+  const copy = initial.find((n) => n.startsWith("configmap/"));
+  assert.ok(copy);
   const pod = (await pods(a))[0];
   await f.stopWorker();
   // Revoke a separate credential grant. This must still drain only this
@@ -731,25 +835,48 @@ async function verifyWithdrawal({
   const retained = (await pods(a))[0];
   assert.equal(retained.metadata.uid, pod.metadata.uid);
   assert.ok(retained.status.conditions.some((c) => c.type === "Ready" && c.status === "True"));
-  // A missing hook owner blocks only release completion.
-  // Restore it on a fresh Worker and let the durable cleanup retry.
-  await f.restartWorker(registrations.filter((d) => d.id !== "observer"));
-  await until(
-    "interrupted release",
-    async () =>
-      (
-        await f.pool.query(
-          "SELECT 1 FROM occ.controller_work_progress WHERE work_id LIKE $1 AND reason_code='PLATFORM_RELEASE_PENDING'",
-          ["agent_revision:" + pod.metadata.labels["openclaw.dev/revision"] + ":%"],
-        )
-      ).rows.length,
-  );
-  assert.equal((await pods(a)).length, 0);
-  await f.stopWorker();
-  await f.restartWorker();
+  // Hold only the owned copy. Compute must retry after the registration
+  // disappears, and it cannot report success while deletion is pending.
+  const removed = registrations.filter((d) => d.id !== "lifecycle");
+  const patchFinalizers = (finalizers) =>
+    f.kubectl(
+      "patch",
+      copy,
+      "-n",
+      f.tenantNamespace,
+      "--type=merge",
+      "-p",
+      JSON.stringify({ metadata: { finalizers } }),
+    );
+  await patchFinalizers(["platform-test.example.org/hold"]);
+  try {
+    await f.restartWorker(removed);
+    await until(
+      "interrupted release",
+      async () =>
+        (
+          await f.pool.query(
+            "SELECT 1 FROM occ.controller_work_progress WHERE work_id LIKE $1 AND reason_code='PLATFORM_RELEASE_PENDING'",
+            ["agent_revision:" + first.revision.id + ":%"],
+          )
+        ).rows.length,
+    );
+    assert.deepEqual(await artifacts(first.revision.id), [copy]);
+    assert.equal((await pods(a)).length, 0);
+    await f.stopWorker();
+  } finally {
+    await patchFinalizers([]);
+  }
+  await f.restartWorker(removed);
+  await expectAudit("platform.cleanup", first.revision.id, principal.id, [["lifecycle"]]);
+  assert.deepEqual(await artifacts(first.revision.id), []);
   await afterRecovery();
   const successor = await f.deployAndWait(a);
   assert.equal((await f.getAgent(a.id)).activeRevisionId, successor.revision.id);
+  const successorAssets = await artifacts(successor.revision.id);
+  assert.equal(successorAssets.length, 2);
+  assert.ok(successorAssets.every((n) => !initial.includes(n)));
+  await expectAudit("platform.cleanup", first.revision.id, principal.id, [["lifecycle"]]);
   // Withdrawing a startup credential cannot retract the copy inside a running
   // process. The Source must stay pending until an authorized Stop retires it.
   const withdrawal = await api(
@@ -779,13 +906,14 @@ async function verifyWithdrawal({
     async () =>
       !(await pods(a)).length &&
       (
-        await f.pool.query(
-          "SELECT 1 FROM occ.agents WHERE id=$1 AND active_revision_id IS NULL AND (platform_state->'cleaned') ? $2",
-          [a.id, successor.revision.id],
-        )
+        await f.pool.query("SELECT 1 FROM occ.agents WHERE id=$1 AND active_revision_id IS NULL", [
+          a.id,
+        ])
       ).rows.length,
   );
   assert.equal((await withdrawalState()).state, "revoked");
+  assert.deepEqual(await artifacts(successor.revision.id), []);
+  await expectAudit("platform.cleanup", successor.revision.id, f.adminId, [["lifecycle"]]);
   // A failing restartable init must never leave a live deployment behind.
   await select(a, ["blocked"]);
   await f.stopWorker();
@@ -794,31 +922,17 @@ async function verifyWithdrawal({
   await until("blocked sidecar placed", async () =>
     (await pods(a)).some((p) => p.metadata.labels["openclaw.dev/revision"] === failed.id),
   );
-  await until("failed candidate cleanup", async () => {
-    const state = await f.pool.query(
-      "SELECT platform_state->'cleaned' AS cleaned FROM occ.agents WHERE id=$1",
-      [a.id],
-    );
-    return (
-      state.rows[0].cleaned.includes(failed.id) &&
-      (await f.getDeploymentStatus(a.id, failed.id)).status === "failed"
-    );
-  });
-  assert.equal((await pods(a)).length, 0);
-  const copies = await f.kubectl(
-    "get",
-    "secret,configmap,networkpolicy",
-    "-n",
-    f.tenantNamespace,
-    "-l",
-    "openclaw.dev/revision=" + failed.id,
-    "-o",
-    "name",
+  assert.equal((await artifacts(failed.id)).length, 2);
+  await until(
+    "failed candidate cleanup",
+    async () =>
+      (await f.getDeploymentStatus(a.id, failed.id)).status === "failed" && !(await pods(a)).length,
   );
-  assert.ok(!copies.includes("/platform-"));
+  await expectAudit("platform.cleanup", failed.id, f.adminId, [["blocked"]]);
+  assert.deepEqual(await artifacts(failed.id), []);
   await f.stopWorker();
   await f.restartWorker();
-  await verifyStaleCandidate(f, a, api, path, pods);
+  await verifyStaleCandidate(f, a, api, path, pods, artifacts, expectAudit);
   await api("DELETE", path(a), undefined, 202);
   await until(
     "revoked Agent deletion",
@@ -828,7 +942,7 @@ async function verifyWithdrawal({
 }
 
 // Recover the last claim after Compute has placed the unready Gateway.
-async function verifyStaleCandidate(f, a, api, path, pods) {
+async function verifyStaleCandidate(f, a, api, path, pods, artifacts, expectAudit) {
   const { PostgresWorkQueue } = await import("../../packages/occ/src/index.ts");
   const { expireWorkLease, deferWork } = await import("./postgres-worker-revision-queue.ts");
   const revision = await api("POST", path(a) + "/deploy", { development: true }, 202);
@@ -842,6 +956,7 @@ async function verifyStaleCandidate(f, a, api, path, pods) {
         ),
     ),
   );
+  assert.equal((await artifacts(revision.id)).length, 2);
   await f.stopWorker();
   const key = "agent_revision:" + revision.id + ":reconcile";
   const {
@@ -875,26 +990,14 @@ async function verifyStaleCandidate(f, a, api, path, pods) {
     async () =>
       (
         await f.pool.query(
-          "SELECT 1 FROM occ.agents WHERE id=$1 AND (platform_state->'cleaned') ? $2",
-          [a.id, revision.id],
+          "SELECT 1 FROM occ.controller_work WHERE revision_id=$1 AND reason_code='PLATFORM_WITHDRAWN' AND state='succeeded'",
+          [revision.id],
         )
       ).rows.length,
     // Allow the Gateway Pod its configured shutdown grace before checking release.
     candidate.spec.terminationGracePeriodSeconds + 60,
   );
   assert.equal((await pods(a)).length, 0);
-  assert.ok(
-    !(
-      await f.kubectl(
-        "get",
-        "secrets",
-        "-n",
-        f.tenantNamespace,
-        "-l",
-        "openclaw.dev/revision=" + revision.id,
-        "-o",
-        "name",
-      )
-    ).includes("/platform-"),
-  );
+  await expectAudit("platform.cleanup", revision.id, f.adminId, [["blocked"]]);
+  assert.deepEqual(await artifacts(revision.id), []);
 }
