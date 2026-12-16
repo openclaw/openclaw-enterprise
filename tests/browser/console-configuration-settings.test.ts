@@ -543,6 +543,8 @@ test("Settings keeps what a reader typed when the next click changes the same li
   assert.equal(await typed("1234567890123456789"), "1234567890123456789");
   assert.equal(await typed("007"), "007");
   assert.equal(await typed("42"), 42);
+  // Text keeps the spaces around it, as an MCP server's environment value can need.
+  assert.equal(await typed("  keep me  "), "  keep me  ");
 
   // An entry can take a name that every object inherits, such as "constructor". "__proto__"
   // cannot be a key that an assignment adds, so the form refuses it.

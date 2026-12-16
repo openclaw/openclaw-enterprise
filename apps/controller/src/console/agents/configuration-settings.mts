@@ -1338,7 +1338,8 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
           secret ? "password" : "text",
         );
         const typed = () => {
-          const text = kind === "text" ? input.value.trim() : input.value;
+          // Text is kept as typed: spaces around a value, such as an environment value, can matter.
+          const text = input.value;
           if (text === "") {
             // No one keeps an empty credential: an emptied box removes it.
             return secret ? undefined : emptyText(node);
