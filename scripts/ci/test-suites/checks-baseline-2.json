@@ -2032,7 +2032,8 @@
           "final image inventory measures selected native download clients and rejects invalid executables": "delivery/verify-artifact",
           "only the Debian base stages of the image recipes use Debian package tools": "delivery/verify-artifact",
           "Code Mode image verification rejects replies that skip the handshake": "delivery/start-images",
-          "runtime assembly preserves executable assets and links while excluding development files": "delivery/verify-artifact"
+          "runtime assembly preserves executable assets and links while excluding development files": "delivery/verify-artifact",
+          "the committed OpenClaw configuration schema describes the pinned commit": "drivers/configuration/apply"
         }
       }
     },
