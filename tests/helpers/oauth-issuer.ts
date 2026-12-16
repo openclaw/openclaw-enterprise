@@ -6,6 +6,7 @@ import type { TestContext } from "node:test";
 import type { OAuthClientAuthMethod } from "../../packages/contracts/src/index.ts";
 import {
   fetchOAuthTokenEndpoint,
+  registerMcpClient,
   revalidateOAuthTokenEndpoint,
 } from "../../apps/controller/src/connections/oauth-issuer.ts";
 import type { OAuthTransportOptions } from "../../apps/controller/src/connections/mcp-discovery.ts";
@@ -15,6 +16,11 @@ import { temporaryDirectory } from "./temporary-directory.ts";
 /** Inject controlled DNS or issuer responses while still running OCC's production verifier. */
 export function oauthIssuerWithTransport(options: OAuthTransportOptions) {
   return {
+    registerClient: (
+      version: Parameters<typeof registerMcpClient>[0],
+      input: Parameters<typeof registerMcpClient>[1],
+      signal: AbortSignal,
+    ) => registerMcpClient(version, input, signal, options),
     revalidate: (
       version: Parameters<typeof revalidateOAuthTokenEndpoint>[0],
       signal: AbortSignal,

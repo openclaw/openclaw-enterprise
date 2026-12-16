@@ -98,7 +98,7 @@ export function oauthCallback({ configured, redirectUri }: OAuthTemplate["curren
     label: "Callback URL",
     control: url,
     className: "oauth-callback",
-    help: "Register this exact URL as a redirect URI with your OAuth provider.",
+    help: "The OAuth provider must use this exact redirect URI.",
   });
   url.after(copy);
   row.append(feedback);
@@ -141,6 +141,7 @@ export function openCredentialClientRegistration(
     parent: HTMLElement;
     namespaces: readonly Namespace[];
     selected?: OAuthTemplate;
+    lockAvailability?: boolean;
     githubApp?: GitHubAppRegistration;
     githubDiscovery?: GitHubDiscovery;
     githubAppScopes?: readonly ("namespace" | "installation")[];
@@ -155,6 +156,20 @@ export function openCredentialClientRegistration(
   const form = element("form", { id: "credential-client-registration", novalidate: "" });
   const status = element("p", { className: "hint", role: "status" });
   const version = options.selected?.current;
+  const registrationUrl =
+    version?.mode === "mcp_discovery" && version.redirectUri
+      ? version.observed?.registrationUrl
+      : undefined;
+  const registrationMode = registrationUrl
+    ? element(
+        "select",
+        {},
+        option("dynamic", "Register with the OAuth provider"),
+        option("manual", "Use an existing client"),
+      )
+    : undefined;
+  const dynamicTemplate = () =>
+    registrationMode?.value === "dynamic" ? options.selected : undefined;
   const kind = version
     ? undefined
     : element(
@@ -165,6 +180,7 @@ export function openCredentialClientRegistration(
       );
   const name = element("input", {
     id: "credential-client-name",
+    value: dynamicTemplate()?.displayName ?? "",
     required: true,
     maxLength: 200,
     autocomplete: "off",
@@ -206,9 +222,24 @@ export function openCredentialClientRegistration(
     autocomplete: "new-password",
   });
   const secretField = field({ label: "Client secret", control: secret });
+  const extraUrls = field({
+    label: version ? "Additional allowed token URLs (optional)" : "Allowed token URLs",
+    control: tokenUrls,
+    help: "Enter one exact HTTPS URL per line. This client can send credentials to any URL on the list. You cannot change the list after registration.",
+  });
+  const clientIdField = field({ label: "Client ID", control: clientId });
+  const endpoint =
+    registrationUrl &&
+    field({
+      label: "Registration URL",
+      control: fixedValue(registrationUrl),
+      help: "Registration sends the callback URL and requested permissions to the provider.",
+    });
   const oauthFields = element(
     "fieldset",
     { className: "connection-template-fields" },
+    registrationMode && field({ label: "Client registration", control: registrationMode }),
+    endpoint,
     version
       ? oauthCallback(version)
       : element(
@@ -223,12 +254,8 @@ export function openCredentialClientRegistration(
         control: fixedValue(version.tokenUrl),
         help: "This client will allow the template’s exact token URL.",
       }),
-    field({
-      label: version ? "Additional allowed token URLs (optional)" : "Allowed token URLs",
-      control: tokenUrls,
-      help: "Enter one exact HTTPS URL per line. This client can send credentials to any URL on the list. You cannot change the list after registration.",
-    }),
-    field({ label: "Client ID", control: clientId }),
+    extraUrls,
+    clientIdField,
     field({ label: "Token endpoint authentication method", control: method }),
     secretField,
   );
@@ -376,8 +403,21 @@ export function openCredentialClientRegistration(
   });
 
   function showSecret() {
-    const confidential = !!method.value && method.value !== "none";
+    const dynamic = dynamicTemplate();
+    const confidential = !dynamic && !!method.value && method.value !== "none";
     secretField.hidden = secret.disabled = !confidential;
+    if (endpoint) {
+      endpoint.hidden = !dynamic;
+      extraUrls.hidden = tokenUrls.disabled = !!dynamic;
+      clientIdField.hidden = clientId.disabled = !!dynamic;
+    }
+    const namespace = options.selected?.namespaceId;
+    if (namespace) {
+      scope.disabled = !!dynamic || !!options.lockAvailability;
+      if (scope.disabled) {
+        scope.value = namespace;
+      }
+    }
     if (!confidential) {
       secret.value = "";
     }
@@ -422,6 +462,7 @@ export function openCredentialClientRegistration(
       : "";
   }
   method.addEventListener("change", showSecret);
+  registrationMode?.addEventListener("change", showSecret);
   kind?.addEventListener("change", showKind);
   showKind();
 
@@ -435,6 +476,7 @@ export function openCredentialClientRegistration(
       return;
     }
     const github = kind?.value === "github-app" ? githubApp : undefined;
+    const dynamic = dynamicTemplate();
     if (kind?.value === "github-app" && !github) {
       return;
     }
@@ -470,15 +512,23 @@ export function openCredentialClientRegistration(
             expectedTokenUrl: github.tokenUrl,
             privateKey,
           }
-        : {
-            ...client,
-            kind: "oauth2",
-            issuer: issuerUrl,
-            allowedTokenUrls,
-            clientId: clientId.value.trim(),
-            tokenEndpointAuthMethod: method.value,
-            ...(method.value !== "none" && { clientSecret: secret.value }),
-          };
+        : dynamic
+          ? {
+              ...client,
+              kind: "oauth2",
+              connectionTemplateId: dynamic.id,
+              connectionTemplateVersion: dynamic.current.version,
+              tokenEndpointAuthMethod: method.value,
+            }
+          : {
+              ...client,
+              kind: "oauth2",
+              issuer: issuerUrl,
+              allowedTokenUrls,
+              clientId: clientId.value.trim(),
+              tokenEndpointAuthMethod: method.value,
+              ...(method.value !== "none" && { clientSecret: secret.value }),
+            };
       fields.disabled = true;
       status.textContent = "Registering client…";
       const result = (await context.request("/credential-clients", {
@@ -500,6 +550,10 @@ export function openCredentialClientRegistration(
           github && code === 404
             ? "GitHub App verification failed. Check that the key belongs to the configured App and that OCC can reach GitHub."
             : oauthFailure(cause, "client registration");
+        if (dynamic && (uncertain || code === 400 || code === 409)) {
+          status.textContent +=
+            " Check the provider before retrying. It may have created a client.";
+        }
       }
     } finally {
       secret.value = "";

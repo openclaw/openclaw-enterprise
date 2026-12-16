@@ -95,8 +95,7 @@ origin. For **Setup required**, review and save the Template. For
 
 ### 2. Register and maintain a credential client
 
-**Register client** copies the issuer and token URL, even before setup.
-**Credential clients** accepts both directly. Registration omits the Template ID.
+**Register client** can use existing client details or request a client at the saved MCP issuer. For dynamic registration, OCC checks the Template version, scope and callback. The [issuer transport](../../apps/controller/src/connections/oauth-issuer.ts) verifies the advertised endpoint again before sending the registration. OCC checks the Template again when saving the Client. If local storage fails, a provider registration may remain.
 
 `packages/occ/src/credential-client-administration.ts:createCredentialClient` and `packages/occ/src/state/postgres-credential-clients.ts:postgresCredentialClients`
 

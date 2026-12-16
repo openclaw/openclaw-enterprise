@@ -151,11 +151,11 @@ export async function consentFixture(
     assert.ok(custody);
     return replica.refresh({ ...custody, kind: "oauth_refresh_token" }, t.signal);
   }
-  async function cleanup() {
+  async function cleanup(extraClients: string[] = []) {
     for (const path of [
       ...grants.map((id) => sources + "/" + id),
       ...templates.map((id) => "/connection-templates/" + id),
-      ...clients.map((id) => "/credential-clients/" + id),
+      ...[...clients, ...extraClients].map((id) => "/credential-clients/" + id),
     ]) {
       const result = await inject("DELETE", path);
       assert.equal(result.statusCode, 204, result.body);

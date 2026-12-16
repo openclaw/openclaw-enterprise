@@ -10,6 +10,8 @@ import {
 } from "@openclaw-enterprise/contracts";
 import { immutableCopy, isNonEmptyString } from "@openclaw-enterprise/utils";
 
+import type { OAuthIssuerOperations } from "./connection-administration.ts";
+import { connectionCallbackPath } from "./oauth-template.ts";
 import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
 import { createCredentialClientCleanup } from "./credential-client-cleanup.ts";
@@ -32,8 +34,14 @@ import type { StoredCredentialClient } from "./ports/credential-clients.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import { lockNamespace } from "./resource-scope.ts";
 
+type RegisterMcpClient = Pick<OAuthClient, "kind" | "namespaceId" | "tokenEndpointAuthMethod"> & {
+  readonly connectionTemplateId: string;
+  readonly connectionTemplateVersion: number;
+};
+
 export type CreateCredentialClientInput = Pick<CredentialClient, "displayName" | "namespaceId"> &
   (
+    | RegisterMcpClient
     | (Pick<
         OAuthClient,
         "kind" | "clientId" | "tokenEndpointAuthMethod" | "issuer" | "allowedTokenUrls"
@@ -83,6 +91,7 @@ export function clientMetadata({
 }
 
 interface CredentialClientAdministrationDependencies {
+  readonly oauthIssuer: OAuthIssuerOperations | undefined;
   readonly installationId: string;
   readonly transactions: Pick<
     ControllerTransactions,
@@ -99,6 +108,7 @@ interface CredentialClientAdministrationDependencies {
 }
 
 export function createCredentialClientAdministration({
+  oauthIssuer,
   installationId,
   liveGitHub,
   transactions,
@@ -188,11 +198,79 @@ export function createCredentialClientAdministration({
     return discovery;
   }
 
+  async function reviewedMcpTemplate(state: PlatformUnitOfWork, input: RegisterMcpClient) {
+    const template = await state.connectionTemplates.lockConnectionTemplate(
+      input.connectionTemplateId,
+    );
+    const version = template?.current;
+    if (
+      !version ||
+      version.version !== input.connectionTemplateVersion ||
+      (template.namespaceId !== undefined && template.namespaceId !== input.namespaceId)
+    ) {
+      throw new ResourceStateConflictError(
+        "Review the current connection template and client scope.",
+      );
+    }
+    if (
+      version.mode !== "mcp_discovery" ||
+      !version.configured ||
+      !version.observed?.registrationUrl ||
+      !(version.observed.tokenEndpointAuthMethods ?? ["client_secret_basic"]).includes(
+        input.tokenEndpointAuthMethod,
+      )
+    ) {
+      throw new ConnectionTemplateValidationError(
+        "connectionTemplateId",
+        "Choose a template and authentication method that support dynamic registration.",
+      );
+    }
+    return version;
+  }
+
+  async function registerFromTemplate(
+    principalId: string,
+    input: RegisterMcpClient,
+    publicOrigin: string | undefined,
+    holdSession?: (unit: PlatformUnitOfWork) => Promise<void>,
+  ) {
+    if (!oauthIssuer || !publicOrigin) {
+      throw new DependencyUnavailableError(
+        "OAuth registration needs an issuer transport and a public callback URL.",
+      );
+    }
+    // Check before the provider creates a client, then release locks during network I/O.
+    const template = await transact(async (state) => {
+      await authorizeAdministration(principalId);
+      await holdSession?.(state);
+      if (
+        input.namespaceId &&
+        (await lockNamespace(state, input.namespaceId)).status === "deleting"
+      ) {
+        throw new ResourceStateConflictError("The Namespace is being deleted.");
+      }
+      return reviewedMcpTemplate(state, input);
+    });
+    const { tokenEndpointAuthMethod } = input;
+    const registered = await oauthIssuer.registerClient(
+      template,
+      { tokenEndpointAuthMethod, redirectUri: publicOrigin + connectionCallbackPath(template) },
+      signal(),
+    );
+    return {
+      ...registered,
+      tokenEndpointAuthMethod,
+      issuer: template.issuer,
+      allowedTokenUrls: [template.tokenUrl],
+    };
+  }
+
   async function createCredentialClient(
     principalId: string,
     input: CreateCredentialClientInput,
     audit?: (id: string) => AuditEvent,
     holdSession?: (unit: PlatformUnitOfWork) => Promise<void>,
+    publicOrigin?: string,
   ) {
     requireIndependentMutation("Credential client registration");
     await authorizeAdministration(principalId);
@@ -293,7 +371,10 @@ export function createCredentialClientAdministration({
       }
       material = input.privateKey;
     } else {
-      const oauth = input;
+      const oauth =
+        "connectionTemplateId" in input
+          ? await registerFromTemplate(principalId, input, publicOrigin, holdSession)
+          : input;
       validateOAuthUrl("issuer", oauth.issuer);
       if (
         !Array.isArray(oauth.allowedTokenUrls) ||
@@ -358,6 +439,9 @@ export function createCredentialClientAdministration({
           : await lockNamespace(state, client.namespaceId);
       if (namespace?.status === "deleting") {
         throw new ResourceStateConflictError("The Namespace is being deleted.");
+      }
+      if ("connectionTemplateId" in input) {
+        await reviewedMcpTemplate(state, input);
       }
       if (secret === undefined) {
         await state.credentialClients.create(registration);
@@ -425,6 +509,9 @@ export function createCredentialClientAdministration({
             ) {
               throw new ResourceStateConflictError("The Namespace is no longer ready.");
             }
+          }
+          if ("connectionTemplateId" in input) {
+            await reviewedMcpTemplate(state, input);
           }
           await state.credentialClients.publish(id, receipt ?? undefined);
           if (audit) {

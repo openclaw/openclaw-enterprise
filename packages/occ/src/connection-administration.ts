@@ -65,6 +65,14 @@ export type DiscoverMcp = (serverUrl: string, issuer?: string) => Promise<McpAut
 
 /** Code-only collaborator for issuer-owned endpoint validation and pinned token requests. */
 export interface OAuthIssuerOperations {
+  registerClient(
+    template: ConnectionTemplateValues,
+    registration: {
+      readonly redirectUri: string;
+      readonly tokenEndpointAuthMethod: OAuthClient["tokenEndpointAuthMethod"];
+    },
+    signal: AbortSignal,
+  ): Promise<{ clientId: string; clientSecret?: string }>;
   revalidate(
     template: ConnectionTemplateValues & {
       readonly tokenEndpointAuthMethod: OAuthClient["tokenEndpointAuthMethod"];

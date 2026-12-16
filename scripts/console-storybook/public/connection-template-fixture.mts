@@ -77,6 +77,7 @@ export function createConnectionTemplateFixture(
     authorizationUrl: issuer + "/authorize",
     tokenUrl: issuer + "/token",
     requestedScopes: ["messages.read"],
+    ...(mode === "plugin-publisher" && { registrationUrl: issuer + "/register" }),
     ...(pluginConsent && { supportedScopes: ["messages.read", "messages.write"] }),
     tokenEndpointAuthMethods: ["none", "client_secret_basic"],
     authorizationResponseIssParameterSupported: mode !== "mcp-without-iss",
@@ -101,7 +102,12 @@ export function createConnectionTemplateFixture(
         ...discoveredSettings,
         mcp: { serverUrl: url, resource: url },
         destinations,
-        observed: { ...observed, serverUrl: url, resource: url, requestedScopes: [] },
+        observed: {
+          ...observed,
+          serverUrl: url,
+          resource: url,
+          requestedScopes: mode === "plugin-publisher" ? observed.requestedScopes : [],
+        },
       };
     }
     const issuer = "https://accounts.google.com";
@@ -725,11 +731,13 @@ export function createConnectionTemplateFixture(
                 kind: "oauth2",
                 id: nextId("ccr"),
                 displayName: body.displayName,
-                clientId: body.clientId,
+                clientId: body.connectionTemplateId ? "reports-client" : body.clientId,
                 tokenEndpointAuthMethod: body.tokenEndpointAuthMethod,
                 ...(typeof body.namespaceId === "string" && { namespaceId: body.namespaceId }),
-                issuer: body.issuer,
-                allowedTokenUrls: body.allowedTokenUrls,
+                issuer: body.connectionTemplateId ? issuer : body.issuer,
+                allowedTokenUrls: body.connectionTemplateId
+                  ? [observed.tokenUrl]
+                  : body.allowedTokenUrls,
                 createdAt,
               };
         oauthClients.push(client);

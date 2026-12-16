@@ -217,6 +217,7 @@ export const connectionTemplateHandlers: Partial<
   },
   async createCredentialClient({
     holdSession,
+    publicOrigin,
     meta,
     controller,
     actorId,
@@ -229,6 +230,7 @@ export const connectionTemplateHandlers: Partial<
       request.body as CreateCredentialClientInput,
       (credentialClientId) => mutationEvent({ credentialClientId }),
       holdSession,
+      publicOrigin,
     );
     reply.status(201).send({ data: client, meta });
   },
