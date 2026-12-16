@@ -1,7 +1,7 @@
 import { constants, randomUUID, X509Certificate } from "node:crypto";
 import { once } from "node:events";
 import { readFile } from "node:fs/promises";
-import type { IncomingMessage } from "node:http";
+import type { IncomingMessage, RequestListener } from "node:http";
 import { createServer } from "node:https";
 import { join } from "node:path";
 import { TLSSocket } from "node:tls";
@@ -81,6 +81,7 @@ export async function createWorkloadListener(
     ...tls.context,
     requestCert: true,
     rejectUnauthorized: true,
+    handshakeTimeout: 5_000,
     headersTimeout: 5_000,
     requestTimeout: 5_000,
     keepAliveTimeout: 120_000,
@@ -140,7 +141,8 @@ export async function createWorkloadListener(
     };
   }
 
-  function register(app: FastifyInstance) {
+  function register(app: FastifyInstance, trackResponse: RequestListener) {
+    server.on("request", trackResponse);
     server.on("request", (request, response) => {
       if (request.method !== "GET" || !agentRead.test(request.url ?? "")) {
         response.writeHead(404).end();
@@ -167,7 +169,7 @@ export async function createWorkloadListener(
           })
           .catch(() => {
             tls.roots.clear();
-            app.log.warn({ event: "agent-workload.tls-unavailable" });
+            app.log.warn({ event: "agent_workload.tls_unavailable" });
           })
           .finally(() => {
             loading = false;

@@ -99,6 +99,8 @@ intact. The Agent keeps its service principal and IAM bindings.
   `worker.identity.warning` with the Agent ID when known.
 - For a `503`, check OCC's permission to get both pods and the Kubernetes API.
   A stale readiness report alone cannot interrupt an active assignment.
+- If OCC logs `agent_workload.tls_unavailable`, check the listener's TLS files.
+  OCC denies reads until it can reload them.
 - Run `node --test tests/integration/postgres-agent-workload.test.ts` with
   a [disposable PostgreSQL database](../testing/postgresql.md). This exercises
   reservation, pod labeling, TLS, IAM and audit against controlled Kubernetes

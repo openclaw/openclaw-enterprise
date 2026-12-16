@@ -27,7 +27,7 @@ import {
 } from "../helpers/postgres-agent-app.mjs";
 import { databaseUrl, requiresPostgres } from "../helpers/postgres-database.mjs";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
-import { waitFor } from "../helpers/wait-for.ts";
+import { waitFor, waitUntil } from "../helpers/wait-for.ts";
 
 const profile = {
   host: "occ.test",
@@ -166,7 +166,7 @@ test(
     );
     const login = { label: "workload", authSecret: randomUUID() };
     await ensurePostgresAgentBootstrap(t, login);
-    const pool = new pg.Pool({ connectionString: databaseUrl });
+    const pool = new pg.Pool({ connectionString: databaseUrl, max: 1 });
     t.after(() => pool.end());
     const installation = await new PostgresPlatformState(pool).loadInstallation();
     assert.ok(installation);
@@ -310,12 +310,17 @@ test(
         const [response] = await once(request, "response");
         const data = await json(response);
         assert.equal(response.statusCode, status, JSON.stringify(data));
+        assert.ok(request.socket);
         if (connection) {
           assert.equal(request.reusedSocket, true);
           assert.equal(request.socket, connection);
         }
         connection = request.socket;
-        return data as { data: unknown; meta: { requestId: string } };
+        return {
+          ...(data as { data: unknown; meta: { requestId: string } }),
+          socket: request.socket,
+          connection: response.headers.connection,
+        };
       };
     }
 
@@ -436,5 +441,23 @@ test(
         supervisorUid: first.supervisorUid,
       },
     });
+
+    // Hold admission in PostgreSQL until shutdown has closed the idle socket.
+    // The in-flight response must finish without another two minutes of keep-alive.
+    const idle = (await fresh(401)).socket;
+    const held = await pool.connect();
+    const draining = rotated(401);
+    let closing;
+    try {
+      await waitUntil("OCC to queue the workload read", () => pool.waitingCount === 1);
+      const idleClosed = once(idle, "close", { signal: AbortSignal.timeout(5_000) });
+      closing = app.close();
+      await idleClosed;
+    } finally {
+      held.release();
+    }
+    const drained = await draining;
+    assert.equal(drained.connection, "close");
+    await closing;
   },
 );
