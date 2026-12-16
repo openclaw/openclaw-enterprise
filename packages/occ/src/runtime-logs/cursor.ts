@@ -36,6 +36,8 @@ export interface SandboxLogWindowCheckpoint {
 
 export interface ContainerLogWindowCheckpoint {
   readonly sinceTime: string | null;
+  /** A moving read supplied sinceTime, but the view has no delivery cutoff. */
+  readonly unbounded?: boolean;
   readonly tailLines: number;
   readonly count: number;
   readonly seen: number;
@@ -283,6 +285,8 @@ function position(value: unknown): RuntimeLogCursorPosition | undefined {
     (record.w !== undefined && window === undefined) ||
     (record.cw !== undefined && container === undefined) ||
     (sinceTime !== undefined && !validRuntimeLogFrontierTime(sinceTime)) ||
+    (record.ub !== undefined &&
+      (record.ub !== 1 || container?.sinceTime == null || sinceTime !== undefined)) ||
     (record.ac !== undefined &&
       (record.ac !== true || sinceTime === undefined || container !== undefined)) ||
     (suffix !== undefined &&
@@ -345,6 +349,7 @@ function position(value: unknown): RuntimeLogCursorPosition | undefined {
       : {
           containerWindow: {
             ...container,
+            ...(record.ub === 1 ? { unbounded: true } : {}),
             ...(overlapEnd === undefined ? {} : { overlapEnd }),
             ...(suffix === undefined ? {} : { suffix }),
           },
@@ -404,6 +409,7 @@ export function createRuntimeLogCursorCodec(secret: string): RuntimeLogCursorCod
                 ],
           // Keep the compact window tuple readable by older v2 readers.
           oe: value.containerWindow?.overlapEnd,
+          ub: value.containerWindow?.unbounded ? 1 : undefined,
           sf: value.sinceTime,
           ac: value.afterCut,
           cs: value.containerWindow?.suffix,

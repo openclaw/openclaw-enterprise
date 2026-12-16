@@ -271,6 +271,40 @@ test("container clock rollover does not hide a new row before a repeated pair", 
   assert.deepEqual(rowIds(caughtUp.data), [0]);
 });
 
+test("container follow ignores changes to prepended history before a verified overlap", async () => {
+  const reader = pollReader();
+  const now = Date.parse("2026-09-30T12:10:00Z");
+  const rows = [-5500, -4500, -1000, -2000, -4500].map((ms, i) => ({
+    time: iso(now + ms),
+    raw: `row=${i}; event`,
+  }));
+  await reader.poll(rows.slice(0, 3));
+  assert.deepEqual(rowIds(await reader.poll(rows.slice(2, 4))), [3]);
+  assert.deepEqual(rowIds(await reader.poll(rows.slice(1))), [4]);
+  // Rounding the same checkpoint read outward now brings back one more old row.
+  assert.deepEqual((await reader.poll(rows, { elapsed: 200 })).records, []);
+  assert.deepEqual((await reader.poll(rows.slice(1), { elapsed: 1000 })).records, []);
+});
+
+test("container full tails handle a first backward step at the delivered frontier", async () => {
+  const now = Date.parse("2026-09-30T12:10:00Z");
+  const a = { time: iso(now - 2000), raw: "A" };
+  const b = { time: iso(now - 1000), raw: "B" };
+  const c = { time: iso(now - 1500), raw: "C" };
+  const options = { query: { tailLines: 2 } };
+  const reader = pollReader();
+  assert.deepEqual(await reader.shown([a, b], options), ["A", "B"]);
+  assert.deepEqual(await reader.shown([b, c], options), ["C"]);
+  assert.deepEqual((await reader.poll([b, c], options)).records, []);
+
+  // A clipped group of identical rows cannot establish which B survived.
+  const ambiguous = pollReader();
+  await ambiguous.poll([b, b], options);
+  const changed = await ambiguous.poll([b, c], options);
+  assert.equal(gapCount(changed, "window_exceeded"), 1);
+  assert.deepEqual((await ambiguous.poll([b, c], options)).records, []);
+});
+
 test("container clock rollover advances on a full tail beyond the stored hash count", async () => {
   const route = await logsRoute({ label: "container-rolling-large" });
   const start = Date.now() - 1000;
@@ -1224,6 +1258,36 @@ async function filteredContainerLogs(skew: number) {
   });
   return { ...route, reads };
 }
+
+test("container follow separates the checkpoint read floor from the delivery bound", async () => {
+  for (const bounded of [false, true]) {
+    const route = await filteredContainerLogs(0);
+    const now = Date.now();
+    const earlier = iso(now - 4500);
+    route.state.lines = [
+      { time: earlier, raw: "row=0; history" },
+      { time: iso(now - 1000), raw: "row=1; start" },
+    ];
+    const first = await readPage(route, bounded ? { sinceSeconds: 3 } : {});
+    assert.deepEqual(rowIds(first.data), bounded ? [1] : [0, 1]);
+    route.state.lines.push({ time: iso(now - 2000), raw: "row=2; step" });
+    const step = await readPage(route, { cursor: first.data.cursor });
+    assert.deepEqual(rowIds(step.data), [2]);
+
+    // The wider reread includes both the old prefix and an append at the same
+    // earlier time. Only an explicit query bound should exclude the append.
+    route.state.lines.push({ time: earlier, raw: "row=3; appended" });
+    const next = await readPage(route, { cursor: step.data.cursor });
+    assert.deepEqual(rowIds(next.data), bounded ? [] : [3]);
+    assert.equal(gapCount(next.data, "window_exceeded"), 0);
+    const replay = await readPage(route, { cursor: next.data.cursor });
+    assert.deepEqual(replay.data.records, []);
+    assert.deepEqual(
+      route.reads.slice(-3).map(({ count }) => count),
+      [2, 4, 4],
+    );
+  }
+});
 
 test("container ordered follow rereads only the overlap after an hour-long query", async () => {
   const route = await filteredContainerLogs(0);

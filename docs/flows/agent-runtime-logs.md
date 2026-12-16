@@ -1,7 +1,7 @@
 ---
 created: 2026-09-30
 updated: "2026-12-16"
-last_updated_session: "authoring-run/0a0e26b3-6852-4124-b986-47b6230a4758"
+last_updated_session: "authoring-run/a133ee97-0763-4070-a32f-f171faeeabf7"
 ---
 
 # Agent runtime logs flow
@@ -119,34 +119,31 @@ status cannot hide output. Other failures keep their mapping.
 `kubernetesRuntimeLogLine` separates kubelet's RFC3339 timestamp from each raw
 line and converts numeric offsets to UTC while retaining every fractional digit.
 Unknown or malformed offset prefixes remain untimed raw text.
-Ordered polls resume 2 seconds before the last delivered timestamp, rounding
-`sinceSeconds` up. The initial bound filters delivery, not each Driver request.
-Appends before this moving overlap can go unseen. Empty views resume from
-the previous read (full or cut tails report `window_exceeded`).
+Ordered polls resume 2 seconds before the last delivery, rounding outward.
+Older appends can go unseen. Only an explicit `sinceSeconds` bounds delivery;
+the checkpoint read floor locates the prefix. Empty views resume from the
+previous read (full or cut tails report `window_exceeded`).
 
-A 1 MiB Driver cut advances the read. If overlap blocks every poll, OCC waits
-until all timed rows, including the partial row, are over 3 seconds old. It
-resumes from this read, dates `window_exceeded` at the cut and keeps open PEM
-blocks masked.
+After a 1 MiB Driver cut, reads advance by time. If stalled, OCC resumes from
+this read once all timed rows, including the partial one, exceed 3 seconds
+in age. It dates `window_exceeded` at the cut and keeps open PEM blocks masked.
 
-Cursors use signatures and keyed hashes, not encryption. Verified `v1` cursors
-expire into new audited views. After cuts or clock steps, only a signed prefix
-match permits skipping prepended history. After 1–8 rows roll off, the full
-suffix (at least two rows) must match the new prefix. Any shorter alternative,
-even one row, keeps `window_exceeded`. Empty, uncut polls preserve position.
+Signed cursors use keyed hashes, not encryption. Verified `v1` cursors expire
+into new audited views. Only a signed prefix match skips prepended history.
+After 1–8 rows roll off, the full suffix (minimum two rows) must match.
+Shorter alternatives retain `window_exceeded`. Empty, uncut polls preserve position.
 
 An earlier timestamp or short uncut page establishes `frontierComplete` for
-ordered rows. With the group start and matching suffix hashes, OCC skips
-`frontierCount` occurrences. Otherwise each hash matches one occurrence. New
-text requires full history; extra copies also require completeness. Hash
-recovery invalidates the count. Advancing past ambiguous rows reports
-`window_exceeded` at their time.
+ordered rows. Matching groups skip `frontierCount` occurrences. A full tail
+starting at the frontier then stepping backward needs a unique, complete
+group match or OCC reports `window_exceeded`. Hash fallback clears the count;
+new text requires full history, extra copies require completeness. Ambiguous
+omissions trigger a gap when time advances.
 
 `cursor.ts` trims only the latest 16-hash history to fit 1,900 payload characters.
-For unknown counts, compacted `v2` cursors give older readers a lower bound
-without positional proof. After rollback, older readers can miss clock steps
-or reject earlier `null` counts. Reopen Agent log **Follow** for a fresh tail;
-the previous position is lost.
+Compacted `v2` cursors give older readers a lower bound for unknown counts,
+not positional proof. Rollbacks can miss clock steps or reject earlier `null`
+counts. Reopen **Follow** for a fresh tail without the previous position.
 
 `runtimeLogEvidence` checks all complete fetched rows before filtering or paging.
 Only `runtime-logs/sanitize.ts:sanitizeRuntimeLogChunk` produces `SanitizedRuntimeLogRecord`.
@@ -281,6 +278,8 @@ Driver failures use fixed `RUNTIME_LOGS_*` codes; requests have ten-second deadl
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-16 18:58: Clarify Follow bounds. (authoring-run/a133ee97-0763-4070-a32f-f171faeeabf7 - ea14fc9300a4bf2bd07a70d45513de6612f8b531)
 
 - 2026-12-16 03:27: Clarify prior cuts. (authoring-run/0a0e26b3-6852-4124-b986-47b6230a4758 - 9e2bf9c7e1e160a033d976bd96873933ac678019)
 

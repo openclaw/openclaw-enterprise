@@ -354,8 +354,9 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
     Math.min(86_400, Math.max(1, Math.ceil((now() - time) / 1000) + RESUME_OVERLAP_SECONDS));
   // A delivery bound does not require rereading the whole interval. Only an
   // active page or reordered prefix needs a fixed Driver window.
-  const priorFloor = resume?.sinceTime ?? priorWindow?.sinceTime;
-  const fixedFloor = priorWindow !== undefined && !advanceCut ? priorFloor : undefined;
+  const priorFloor = priorWindow?.unbounded ? null : (resume?.sinceTime ?? priorWindow?.sinceTime);
+  const fixedFloor =
+    priorWindow !== undefined && !advanceCut ? (priorFloor ?? priorWindow.sinceTime) : undefined;
   const sinceSeconds =
     fixedFloor !== undefined
       ? fixedFloor === null
@@ -469,20 +470,36 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
       : undefined;
   // Returning from a moving overlap to the original window can prepend older
   // history. Skip it only if the entire previously seen prefix still matches.
-  const matchFloor = canMatch && resume?.sinceTime !== undefined ? checkpoint.sinceTime : null;
-  const prefixStart =
+  const matchFloor =
+    canMatch && (resume?.sinceTime !== undefined || checkpoint.unbounded)
+      ? checkpoint.sinceTime
+      : null;
+  const afterHistory =
     matchFloor === null
       ? 0
       : completeLines.findIndex(
           ({ time }) =>
             !validRuntimeLogFrontierTime(time) || compareRuntimeLogTime(time, matchFloor) >= 0,
         );
-  const checkpointValid =
-    canMatch &&
-    prefixStart >= 0 &&
-    (checkpoint.seen > 0 || completeLines.length === 0) &&
-    prefixStart + checkpoint.seen <= completeLines.length &&
-    checkpoint.hash === containerPrefixHash(codec, completeLines, checkpoint.seen, prefixStart);
+  // Try the signed prefix itself before allowing for prepended history.
+  const starts = afterHistory > 0 ? [0, afterHistory] : [0];
+  const matchedStart =
+    canMatch && (checkpoint.seen > 0 || completeLines.length === 0)
+      ? starts.find(
+          (start) =>
+            start + checkpoint.seen <= completeLines.length &&
+            checkpoint.hash === containerPrefixHash(codec, completeLines, checkpoint.seen, start),
+        )
+      : undefined;
+  const checkpointValid = canMatch && matchedStart !== undefined;
+  // The rounded overlap in an unbounded view can grow or shrink on every
+  // poll. Do not sign this variable leading history into the next checkpoint.
+  let prefixStart = matchedStart ?? 0;
+  if (checkpoint?.unbounded && prefixStart > 0) {
+    completeLines.splice(0, prefixStart);
+    eligible = eligible.slice(prefixStart).map((row, index) => ({ ...row, index }));
+    prefixStart = 0;
+  }
   const checkpointLost =
     checkpoint !== undefined && !checkpointValid && quietPosition === undefined;
   // Only an exact suffix at the start of the tail proves overlap. A match
@@ -551,6 +568,7 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
   const dedupResumeCount = deliveredCount(dedupResume);
   // Whether this read skipped the frontier's delivered lines by position.
   let positional = false;
+  let ambiguousStep = false;
   // Whether de-duplication withheld a frontier line it could not prove delivered.
   let frontierAmbiguous = false;
   // Delivered occurrences per frontier hash that this read has not matched yet.
@@ -595,12 +613,28 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
     }
     const timed = completeLines.slice(0, groupEnd + 1).filter((line) => line.time !== null);
     const group = timed.filter((line) => compareRuntimeLogTime(line.time!, lastTime) === 0);
+    // A full tail can start at the delivered frontier and then step back.
+    // Only the entire remembered group, in order at the head, can anchor it.
+    const steppedAtFrontier =
+      checkpoint === undefined &&
+      (chunk.truncated || chunk.lines.length >= query.tailLines) &&
+      earliest !== null &&
+      compareRuntimeLogTime(earliest, lastTime) === 0 &&
+      completeLines.some(
+        ({ time }) =>
+          validRuntimeLogFrontierTime(time) && compareRuntimeLogTime(time, lastTime) < 0,
+      );
     positional =
       dedupResume.frontierComplete === true &&
       dedupResumeCount != null &&
       group.length >= dedupResumeCount &&
       ((earliest !== null && compareRuntimeLogTime(earliest, lastTime) < 0) ||
         (chunk.lines.length < query.tailLines && !chunk.truncated) ||
+        (steppedAtFrontier &&
+          !chunk.truncated &&
+          fullHistory &&
+          groupEnd + 1 === dedupResumeCount &&
+          !hasShorterOverlap(completeLines, dedupResumeCount)) ||
         // A matching checkpoint retains positional proof from the original
         // window across growth and subsequent cuts, without inferring it anew.
         (checkpointValid && checkpoint.basePositional === true)) &&
@@ -610,6 +644,7 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
           codec.lineHash(group[dedupResumeCount - dedupResume.lastHashes.length + index]!.raw) ===
           hash,
       );
+    ambiguousStep = steppedAtFrontier && !positional;
     let groupIndex = 0;
     eligible = eligible.filter(({ line, index }) => {
       if (index >= overlapEnd || line.time === null) {
@@ -663,8 +698,7 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
     !chunk.truncated &&
     (recoveredFrontier || (rolled > 0 && !hasShorterOverlap(completeLines, rolled)));
   if (
-    checkpointLost &&
-    !recoveryCoversWindow &&
+    (ambiguousStep || (checkpointLost && !recoveryCoversWindow)) &&
     !leading.some((record) => record.type === "gap" && record.reason === "window_exceeded")
   ) {
     leading.push(runtimeLogGap("window_exceeded", observedStream, earliest));
@@ -737,6 +771,7 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
       resume?.lastTime != null &&
       compareRuntimeLogTime(last.time!, resume.lastTime) > 0;
     const followPosition =
+      ambiguousStep ||
       (!orderedAdvance && (rolled > 0 || (checkpointValid && checkpoint.suffix !== undefined))) ||
       (!ordered &&
         !orderedTimedLines(prefix.filter((line) => validRuntimeLogFrontierTime(line.time))));
@@ -915,6 +950,7 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
         ? {
             containerWindow: {
               sinceTime: windowSinceTime,
+              ...(floor == null && windowSinceTime !== null ? { unbounded: true } : {}),
               tailLines: query.tailLines,
               count: consumed,
               seen: completeLines.length,
