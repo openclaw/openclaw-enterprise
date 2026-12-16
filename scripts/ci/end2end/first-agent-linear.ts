@@ -37,15 +37,35 @@ export function preflightLinear() {
   registerQaSecret(teamId());
 }
 
+async function requireLinear(f: Fixture, path: string) {
+  // Search can return unrelated plugins with conflicting IDs. Browse the Agent's
+  // catalog and require the exact hosted ID. Let OCC reject any invalid page.
+  const seen = new Set<string>();
+  let cursor: string | null = null;
+  for (let page = 0; page < 20; page += 1) {
+    const catalog: PluginCatalogPage = await f.api(
+      "POST",
+      `${path}/plugins`,
+      cursor ? { cursor } : {},
+    );
+    const linear = catalog.plugins.find(({ id }) => id === pluginId);
+    if (linear) {
+      assert.ok(linear.available !== false, "Linear is unavailable for this Agent.");
+      return;
+    }
+    cursor = catalog.nextCursor;
+    assert.ok(cursor, "The Agent's catalog must offer Linear.");
+    assert.ok(!seen.has(cursor), "The plugin catalog repeated a cursor.");
+    seen.add(cursor);
+  }
+  assert.fail("Linear was absent from the first 20 catalog pages.");
+}
+
 export async function configureLinear(f: Fixture, agent: Agent) {
   const path = `/namespaces/${agent.namespaceId}/agents/${agent.id}`;
   const before: SavedAgent = await f.api("GET", path);
   assert.ok(!before.plugins?.[pluginId]?.enabled, "Linear must be a new selection.");
-  const catalog: PluginCatalogPage = await f.api("POST", `${path}/plugins`, { q: "linear" });
-  assert.ok(
-    catalog.plugins.some(({ id, available }) => id === pluginId && available !== false),
-    "The Agent's catalog must offer Linear.",
-  );
+  await requireLinear(f, path);
 
   // Change only the plugin selection. The next deployment needs the same Slack and Git access.
   const plugins = {
