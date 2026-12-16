@@ -9,7 +9,7 @@ author: kevinlin-openai
 - **ID** RFC-20261202-platform-driver
 - **Created** 2026-12-02
 - **Delivery** [Implementation PR](https://github.com/openclaw/openclaw-enterprise/pull/8536). Kerberos qualification remains separate.
-- **Related** [Namespace lifecycle](0035-namespace-driver-lifecycle.md), [Driver selection](../../docs/reference/drivers/selection.md), [Agent deployment](../../docs/reference/agents.md)
+- **Related** [Driver selection](../../docs/reference/drivers/selection.md), [Agent deployment](../../docs/reference/agents.md)
 
 <a id="problem-and-decision"></a>
 
@@ -50,11 +50,12 @@ Customers own the broker, directory accounts and Key Distribution Center (KDC).
 
 ## Proposal
 
-### Routing declaration and four lifecycle hooks
+### Declare Gateway contributions
 
 Add `platform` to the [registry](../../packages/contracts/src/drivers/index.ts).
-`drivers.platform` defaults to `[]`. Instantiate `KubernetesManifestPlatformDriver`
-per unique ID. Prepare in Installation order. Report missing IDs and block dependent work.
+`drivers.platform` defaults to `[]`. Load one `KubernetesManifestPlatformDriver`
+per unique ID. Registrations apply to new and existing Namespaces without
+setup. Reject new selections and deployments that reference missing IDs.
 
 ```ts
 interface GatewayContribution {
@@ -65,31 +66,25 @@ interface GatewayContribution {
 interface PlatformDriver extends Driver {
   readonly capability: "platform";
   enableRouting(): readonly NetworkDestinationRule[];
-  ensureNamespace(context: PlatformNamespaceContext): Promise<void>;
-  prepareRevision(context: PlatformRevisionContext): Promise<GatewayContribution>;
-  cleanupRevision(context: PlatformRevisionContext): Promise<void>;
-  deleteNamespace(context: PlatformNamespaceContext): Promise<void>;
+  prepareRevision(context: PlatformRevisionContext): GatewayContribution;
 }
 ```
 
-Hooks receive Installation, Namespace, registration, settings and cancellation.
-Revision hooks add Agent and revision IDs and frozen inputs. Support retries
-across Worker restarts.
+OpenClaw Control Plane (OCC) calls selected Drivers in Installation order.
+`prepareRevision` returns the registration ID and validated manifest from
+the frozen revision inputs. It performs no I/O and owns no resources.
+Retries produce the same contribution across Worker restarts.
 
-1. **Setup.** Use the [Namespace coordinator](../../packages/occ/src/namespace-lifecycle.ts).
-   Run registrations after existing participants. New Namespaces wait. Queue
-   existing Namespaces under Installation authority. Retry independently.
-2. **Prepare.** Each Driver returns a typed `GatewayContribution` containing
-   its registration ID and validated manifest. Check the combined Gateway
-   configuration, policy and pinned inputs before stopping a serving predecessor.
-   Compute owns Kubernetes writes. It uses the same frozen contributions
-   whenever it renders the Gateway during preparation, activation or repair.
-3. **Clean up.** On stop, replacement, withdrawal or terminal failure, Compute
-   stops consumers and removes revision copies and grants. OpenClaw Control
-   Plane (OCC) calls cleanup in reverse order, including interrupted preparations.
-   Retry failures. Absence is success. Preserve successors.
-4. **Delete.** After revisions drain, call `deleteNamespace` in reverse order
-   before Compute releases infrastructure. Preserve operator assets.
+Compute owns Kubernetes writes. Use the same composition rules for preflight
+and rendering. Check the combined Gateway configuration, policy and pinned
+inputs before stopping a serving predecessor. Recheck the final Pod template
+during preparation, activation and repair.
+
+On stop, replacement, withdrawal or terminal failure, Compute stops consumers
+and removes the revision's copies and grants using its snapshot. Retry
+interrupted cleanup. Missing artifacts count as success. Preserve successors
+and operator assets. Cleanup and Namespace deletion work even if the
+operator has removed the registration.
 
 The Gateway Deployment and ServiceAccount belong to the Agent across revisions.
 Resolve the Gateway namespace and cluster independently of Harness placement.
@@ -308,8 +303,14 @@ Unsandboxed Kubernetes Agents still require `development: true`, even for
 data-only mounts. A Gateway-only registration adds no such requirement to
 an otherwise eligible sandboxed Agent. Operators control registrations, approved
 images, destinations and audiences. Agent editors select only IDs.
-Selection grants no Secret access. Audit actor, registration, scope, decision
-and cleanup. Exclude credentials and raw errors from reads, logs and audit.
+Selection grants no Secret access.
+
+Keep the actor, scope and decision on existing audit events. Record validated
+`platformDrivers` in draft order when an editor selects Drivers on create or
+update, including `[]` on detach. Record frozen IDs in Installation order on
+ordinary and guarded first deployment. Identify the affected revision and
+registrations on cleanup. Exclude manifests, credentials and raw errors
+from reads, logs and audit.
 
 ### Database entities
 
@@ -317,18 +318,17 @@ Store selection on the [Agent](../../packages/contracts/src/index.ts).
 At [admission](../../packages/occ/src/agent-deployment-admission.ts), freeze ordered IDs,
 implementation versions, canonical manifests and digests, ConfigMap UIDs
 and digests, settings and routes in the private revision snapshot. Persist
-no credentials. Queue deployment with the revision. Track readiness and
-cleanup separately.
+no credentials. Queue deployment with the revision. Retain enough state
+to retry withdrawal and cleanup after a Worker restart.
 
 ### Driver contracts
 
-- **Platform.** Reproduce contributions from frozen inputs. Manifest edits
-  apply to new revisions. Reuse verified immutable copies during repair.
-  If a new copy is necessary, verify the pinned source identity and digest.
+- **Platform.** Derive the manifest type from its validation schema.
+  Manifest edits apply to new revisions.
 - **Compute.** Pass contributions through [Compute revision context](../../packages/contracts/src/drivers/compute/index.ts).
-  `ComputeDriver.prepareRevision` still returns `ComputeReadiness`. Compose
-  contributions in the shared Gateway Deployment renderer. Recheck conflicts
-  against the final template. Fail closed if containment cannot be enforced.
+  `ComputeDriver.prepareRevision` still returns `ComputeReadiness`. Reuse
+  verified immutable copies during repair. Before making a new copy, verify
+  the pinned source identity and digest. Fail closed if containment fails.
 - **Sandbox and Secret.** No interface changes. The selected Sandbox Driver
   retains control of the Harness. No Platform credential store is required.
 
@@ -353,10 +353,11 @@ leaves. Clean up only the affected revision and preserve successors.
 
 ## Simplifications
 
-A workload start hook can add environment variables but cannot compose
-Gateway volumes or sidecars. Reuse the existing Compute lifecycle and Channel
-routing signature. Keep credential formats, broker protocols and renewal
-inside the customer integration.
+Compute already owns the Gateway and revision cleanup. A declarative Driver
+needs no Namespace readiness records, background setup or cleanup hooks.
+Index approved ports by normalized destination and query only the latest
+revision when checking deployment intent. Keep credential formats, broker
+protocols and renewal inside the customer integration.
 
 ## Acceptance Criteria
 
@@ -364,9 +365,9 @@ Test manifest validation, conflicts, unsupported targets and deterministic
 routing. Deploy the production Platform Driver through the regular Agent
 workflow on Kubernetes. Use a dummy daemon, broker and synthetic data.
 
-- **AC-1. Composition.** Register multiple Drivers in new and existing
-  Namespaces. Verify one-time initialization, multiple sidecars, data-only
-  mounts, ordered composition, frozen retries and unselected Agent isolation.
+- **AC-1. Composition.** Use multiple registrations in new and existing
+  Namespaces without setup. Verify one-time init containers, multiple sidecars,
+  data-only mounts, ordered composition, frozen retries and unselected Agent isolation.
   Reject conflicts before stopping a serving predecessor.
 - **AC-2. Identity.** Validate the real projected token through Kubernetes
   TokenReview. Check the audience, Gateway identity and Pod binding. Deny
@@ -383,8 +384,9 @@ workflow on Kubernetes. Use a dummy daemon, broker and synthetic data.
   refuse a pending replacement before it takes effect. Verify the same
   Agent serves through container restart and Worker reconciliation.
   Check deployer departure, authorized stop and credential revocation
-  separately. Verify interrupted cleanup, reverse order, redacted audit
-  and successor survival. Deploy `[]` to remove all contributions.
+  separately. Deploy `[]` to detach. Verify cleanup after registration removal,
+  retry interrupted cleanup and preserve successors. Check the registration
+  IDs and redaction in the selection, deployment and cleanup audit records.
 - **AC-6. Routing.** Reach the broker. Deny forbidden or unenforceable
   routes. Preserve channel restrictions and unchanged access for the
   Harness and unselected Agents.
@@ -399,7 +401,7 @@ Register it in the [QA matrix](../../docs/testing/ci.md#qa-matrix).
 Require AC-1 through AC-7 without a KDC or directory credentials.
 Record the tested revision and evidence for each topology. Earlier
 Harness-based results do not qualify this design. Stop affected Agents
-to halt rollout. Retain registrations for cleanup.
+to halt rollout.
 
 ## Separate Kerberos qualification
 
@@ -415,14 +417,14 @@ delivery path. Record customer broker and Active Directory results separately.
   removal of copied credentials. Review exposure of usable tickets to tools.
 - If OCE later needs to store credentials, use the existing
   [Secret Driver](../../packages/contracts/src/drivers/secret/index.ts).
-- Give administrators an uninstall hook to drain dependencies and release
-  Driver-owned assets. See the [earlier proposal](https://github.com/openclaw/openclaw-enterprise/pull/7819).
 
 ## Manual Notes
 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-15 16:06 PST — Make Gateway contributions declarative, keep cleanup in Compute and record registration IDs in audit events. (f5ee1aab0)
 
 - 2026-12-15 15:01 PST — Limit deployer permission checks to new and pending deployments. (345c43498)
 
