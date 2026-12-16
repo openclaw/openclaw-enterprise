@@ -95,7 +95,8 @@ intact. The Agent keeps its service principal and IAM bindings.
 
 - For a pending assignment, check the deployment reference, supervisor label,
   SPIRE registration and OpenShell's report. The worker logs
-  `worker.identity.activated` on success.
+  `worker.identity.activated` on success. If a periodic check fails, it logs
+  `worker.identity.warning` with the Agent ID when known.
 - For a `503`, check OCC's permission to get both pods and the Kubernetes API.
   A stale readiness report alone cannot interrupt an active assignment.
 - Run `node --test tests/integration/postgres-agent-workload.test.ts` with

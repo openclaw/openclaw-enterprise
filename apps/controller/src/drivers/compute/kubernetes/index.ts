@@ -103,12 +103,9 @@ import {
   gatewayRoutingSchema,
   type KubernetesGatewayRoutingOptions,
 } from "./gateway-routing-schema.ts";
+import { credentialDeploymentTargetName } from "./credential-target-name.ts";
 import { managedNamespaceName } from "./namespace-name.ts";
-import {
-  credentialDeploymentTargetName,
-  isKubernetesNamespaceName,
-  isKubernetesResourceName,
-} from "./resource-name.ts";
+import { isKubernetesNamespaceName, isKubernetesResourceName } from "./resource-name.ts";
 import { auditMessageRoute, AUDIT_MESSAGE_SCOPE } from "../../../gateway/audit-message-route.ts";
 import {
   MODEL_EGRESS_EXCLUDED_IPV4_CIDRS,
@@ -9941,7 +9938,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     );
     await this.deleteOwnedNamespacedResource(
       "ConfigMap",
-      credentialDeploymentTargetName(revision.agentId, revision.id),
+      this.credentialDeploymentTargetName(revision),
       this.pluginRuntimeOwnership(revision),
       targetNamespace,
     );
@@ -18723,7 +18720,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     namespace: KubernetesNamespaceAddress,
     sandboxId?: string,
   ): Promise<string | undefined> {
-    const name = credentialDeploymentTargetName(revision.agentId, revision.id);
+    const name = this.credentialDeploymentTargetName(revision);
     const ownership = this.pluginRuntimeOwnership(revision);
     if (sandboxId !== undefined) {
       await this.reconcile(
@@ -18749,6 +18746,10 @@ export class KubernetesComputeDriver implements ComputeDriver {
       throw new OwnershipFailure("The retained staged Sandbox target is invalid.");
     }
     return target.data.sandboxId;
+  }
+
+  private credentialDeploymentTargetName(revision: AgentRevision): string {
+    return credentialDeploymentTargetName(revision.agentId, revision.id);
   }
 
   private async sandboxTransportVerifier(

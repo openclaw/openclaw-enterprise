@@ -1408,6 +1408,11 @@ function receiptsMatchEntries(receipts, entries) {
   );
 }
 
+// 0060 requires the execution label on new snapshots. 0153 removes it.
+function needsExecutionAdmission(prefix) {
+  return prefix >= 62 && prefix < 151;
+}
+
 async function seedCanonicalAgent(
   db,
   namespace,
@@ -1929,7 +1934,7 @@ test(
         const namespace = `ns_${randomUUID()}`;
         const { agent, revision } = await seedCanonicalAgent(db, namespace, {
           computeAdmission: true,
-          executionAdmission: true,
+          executionAdmission: needsExecutionAdmission(prefix),
           harnessSettings: true,
         });
         const applicationId = randomUUID();
@@ -3812,8 +3817,7 @@ test(
         const namespaceId = await seedCanonicalData(db, {
           preset: prefix >= 25,
           computeAdmission: prefix >= 55,
-          // 0060 requires an execution admission on every revision written after it.
-          executionAdmission: prefix >= 62,
+          executionAdmission: needsExecutionAdmission(prefix),
           // 0072 requires settings on new rows; earlier prefixes retain their historical shape.
           harnessSettings: prefix >= 72,
         });
@@ -7430,7 +7434,7 @@ test(
           await seedCanonicalData(db, {
             preset: prefix >= 25,
             computeAdmission: prefix >= 55,
-            executionAdmission: prefix >= 62,
+            executionAdmission: needsExecutionAdmission(prefix),
             harnessSettings: prefix >= 72,
           });
         }

@@ -233,14 +233,14 @@ export async function openShellWorkloadIdentity(
               await withComputeAbortSignal(budget, () => enroll(registry, agent, budget, emit));
             } catch {
               if (sweep && !signal.aborted) {
-                emit({ event: "worker.identity.unavailable", agentId: agent.agentId });
+                emit({ event: "worker.identity.warning", agentId: agent.agentId });
               }
             }
           }
         }
       } catch {
         if (sweep && !signal.aborted) {
-          emit({ event: "worker.identity.unavailable" });
+          emit({ event: "worker.identity.warning" });
         }
       }
       if (sweep) {

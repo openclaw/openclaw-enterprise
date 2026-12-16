@@ -2,8 +2,8 @@ import type { KubernetesObject, V1ConfigMap, V1Container, V1Pod } from "@kuberne
 import type { WorkloadAgent, WorkloadAssignment } from "@openclaw-enterprise/occ";
 
 import { MANAGED_BY, MANAGED_BY_LABEL } from "../../../backends/openshell/backend.ts";
+import { credentialDeploymentTargetName } from "../../compute/kubernetes/credential-target-name.ts";
 import { managedNamespaceName } from "../../compute/kubernetes/namespace-name.ts";
-import { credentialDeploymentTargetName } from "../../compute/kubernetes/resource-name.ts";
 import { agentSandboxName } from "./managed.ts";
 
 export type Pair = WorkloadAgent & WorkloadAssignment;
