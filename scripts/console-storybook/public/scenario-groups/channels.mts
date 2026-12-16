@@ -30,7 +30,7 @@ type ChannelScenario = {
   teams?: boolean;
   teamsBindings?: boolean;
   teamsConfiguration?: Configuration["values"];
-  teamsInheritedGroupPolicy?: boolean;
+  teamsInheritedGroupPolicy?: "allowlist" | "disabled";
   /** Omit `groupAllowFrom`, so native Teams applies `allowFrom` to channel senders. */
   teamsInheritedChannelAccess?: boolean;
   slack?: boolean;
@@ -68,7 +68,12 @@ export function channelsScenarios({
 }: ChannelDependencies) {
   const teamWithToolRules = {
     tools: { deny: ["exec"] },
-    channels: { "19:demo@thread.tacv2": { requireMention: true, tools: { deny: ["write"] } } },
+    channels: {
+      "msteams:conversation:19:demo@thread.tacv2": {
+        requireMention: true,
+        tools: { deny: ["write"] },
+      },
+    },
   };
   return {
     teams: {
@@ -94,7 +99,7 @@ export function channelsScenarios({
       },
       actions: [click("Edit Microsoft Teams")],
       description:
-        "Edit the SharePoint destination after General resolves. The saved Team UUID and both tool restrictions must stay in the native Configuration.",
+        "Remove and reselect General. Save a site change and check the Team UUID, prefixed channel ID and both tool restrictions.",
     },
     teamsNoChannels: {
       group: "Components/Channels",
@@ -113,10 +118,21 @@ export function channelsScenarios({
       name: "Teams inherits disabled channel conversations",
       path: `${draft}&tab=channels`,
       teams: true,
-      teamsInheritedGroupPolicy: true,
+      teamsInheritedGroupPolicy: "disabled",
       actions: [click("Edit Microsoft Teams")],
       description:
         "Changing the SharePoint site must leave channel conversations disabled by default.",
+    },
+    teamsInheritedAllowlist: {
+      group: "Components/Channels",
+      name: "Teams inherits an allowlist with no channels",
+      path: `${draft}&tab=channels`,
+      teams: true,
+      teamsInheritedGroupPolicy: "allowlist",
+      teamsConfiguration: { dmPolicy: "pairing", teams: {}, groupAllowFrom: [] },
+      actions: [click("Edit Microsoft Teams")],
+      description:
+        "Change only the SharePoint site. The empty channel list must keep the shared allowlist policy.",
     },
     teamsInheritedChannelAccess: {
       group: "Components/Channels",

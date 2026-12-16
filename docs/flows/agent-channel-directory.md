@@ -1,7 +1,7 @@
 ---
 created: 2026-09-27
-updated: 2026-12-15
-last_updated_session: authoring-run/d8bd1a98-abbc-4736-90f5-00600d5e3c5d
+updated: 2026-12-16
+last_updated_session: authoring-run/4323c6c7-913b-40d3-96f5-b51051adfeab
 ---
 
 # Agent Channel Directory Lookup Flow
@@ -177,16 +177,18 @@ The Teams editor accepts a native Team ID for manual setup, or a Team link/group
 UUID for lookup. For a new Team, lookup resolves a bare group UUID to the
 native Team ID before save. A mismatch between the link and lookup blocks
 the save. For the same Team, `updatedValues` keeps the exact saved key,
-including a group UUID or a prefixed native ID. This preserves Team and
-channel policies even if lookup fails. The Team keeps its tool rules even
+including a group UUID or a prefixed native ID. `channelKeys` maps each
+directory ID back to the saved channel key so reselecting a channel keeps
+its tool rules. The Team keeps its tool rules even
 when its channel list is empty.
 Search and saved-name hydration use the selected app-password
 Credential Source and exact Configuration edit target. Selecting a candidate
 adds its exact ID. Manual sender entries require Entra object IDs.
 
 For **Enable channel conversations**, `support` uses the Teams policy first,
-then `channels.defaults.groupPolicy`. When the shared policy disables channels,
-`updatedValues` leaves the Teams policy unset until the operator enables them.
+then `channels.defaults.groupPolicy`. A site-only edit preserves inheritance
+even with an empty channel list. Removing the last channel disables channel
+conversations so a sender list cannot grant access across Teams.
 
 Native Teams applies `allowFrom` to channel senders while `groupAllowFrom` is absent
 or empty, so the editor shows that inherited list and follows personal-list
@@ -234,6 +236,8 @@ Saving this setting performs no provider request or permission grant; see
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-16 07:41: Explain how the editor preserves prefixed channel keys and shared policy on empty lists. (authoring-run/4323c6c7-913b-40d3-96f5-b51051adfeab - eff3cc7730d21c1b70efa0837152b5db93168c67)
 
 - 2026-12-15 23:29: Explain how Teams preserves the shared channel policy. (authoring-run/d8bd1a98-abbc-4736-90f5-00600d5e3c5d - e735e0d80beb99561e2caef64f71db9355b689b0)
 

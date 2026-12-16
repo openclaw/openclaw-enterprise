@@ -9,7 +9,7 @@ type SlackConfig = Extract<ReturnType<typeof slack.support>, { supported: true }
 type ConfigurationScenario = {
   teams?: boolean;
   teamsConfiguration?: OpenClawConfigurationDocument;
-  teamsInheritedGroupPolicy?: boolean;
+  teamsInheritedGroupPolicy?: "allowlist" | "disabled";
   teamsInheritedChannelAccess?: boolean;
   harnessId?: string;
   modelProviderBaseUrl?: string;
@@ -235,7 +235,7 @@ export function configurationValues(scenario: ConfigurationScenario): FixtureCon
       ? teamsDefaults
       : { ...teamsDefaults, groupAllowFrom };
     if (scenario.teamsInheritedGroupPolicy) {
-      values.channels.defaults = { groupPolicy: "disabled" };
+      values.channels.defaults = { groupPolicy: scenario.teamsInheritedGroupPolicy };
     }
   }
   return values satisfies OpenClawConfigurationDocument;

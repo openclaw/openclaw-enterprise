@@ -36,6 +36,7 @@ export async function verifyQaTeamsRejection(
         msteams: {
           enabled: true,
           appId: randomUUID(),
+          tenantId: randomUUID(),
           appPassword: { source: "env", provider: "default", id: "MSTEAMS_APP_PASSWORD" },
           authType: "secret",
           dmPolicy: "disabled",
@@ -53,7 +54,15 @@ export async function verifyQaTeamsRejection(
     let unavailable = false;
     // QA Agents run without a Sandbox, which OCC admits only as a development deployment.
     await assert.rejects(
-      fixture.api("POST", `${agentPath}/deploy`, { development: true }),
+      // Missing IDs return the same 400 locally, before OCC contacts Microsoft.
+      fixture.api(
+        "POST",
+        `${agentPath}/deploy`,
+        { development: true },
+        {
+          expectedErrorPath: "/channels/msteams/appPassword",
+        },
+      ),
       (error: Error) => {
         unavailable = error.message.endsWith("HTTP 503 (CHANNEL_CREDENTIAL_UNAVAILABLE)");
         return (

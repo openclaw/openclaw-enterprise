@@ -211,8 +211,11 @@ export class TeamsChannelDriver implements ChannelDriver {
     ) {
       throw refuse("channels.msteams.webhook.path", `must be ${CALLBACK_PATH}`);
     }
-    if (teams?.legacyWebhook !== undefined && teams.legacyWebhook !== false) {
-      throw refuse("channels.msteams.legacyWebhook", "must be false");
+    // The native plugin can match a sender's name even when the list contains only IDs.
+    for (const key of ["legacyWebhook", "dangerouslyAllowNameMatching"]) {
+      if (teams?.[key] !== undefined && teams[key] !== false) {
+        throw refuse(`channels.msteams.${key}`, "must be false");
+      }
     }
     if (teams?.cloud !== undefined && teams.cloud !== "Public") {
       throw refuse("channels.msteams.cloud", "must be Public");

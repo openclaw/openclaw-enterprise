@@ -66,8 +66,8 @@ deployment and does not read messages. See
 
 Lookup does not change Configuration or Microsoft permissions. The Console
 saves native IDs for new Teams and channels and Entra IDs for people. For an
-existing Team, the editor preserves its group UUID or prefixed native ID and
-its policies with or without directory consent. See the
+existing Team, the editor preserves its group UUID or prefixed native ID.
+Reselecting a channel keeps its saved ID and tool rules. See the
 [directory flow](../../flows/agent-channel-directory.md).
 
 ## Configuration
@@ -142,7 +142,8 @@ admission and preparation:
   Under `teams`, use the Team's primary channel ID or group GUID as the Team
   key and native channel IDs as channel keys. Each list and map accepts the
   explicit wildcard `*`. Save and deployment reject display names, email
-  addresses, references and Bot Framework sender IDs (`29:…`).
+  addresses, references and Bot Framework sender IDs (`29:…`). Leave
+  `dangerouslyAllowNameMatching` unset or set it to `false`.
 
 Kubernetes Compute also requires a Dedicated Agent, Gateway managed mode and a
 `channels` public domain, and refuses an overlapping native hook. See

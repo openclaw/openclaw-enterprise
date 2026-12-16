@@ -98,6 +98,7 @@ test("Teams rejects an invalid bot password before the Agent deploys", async (t)
   });
   assert.equal(rejected.status, 400);
   assert.equal(rejected.body.error.code, "CHANNEL_CREDENTIAL_CREDENTIALS_REJECTED");
+  assert.equal(rejected.body.error.details[0].path, "/channels/msteams/appPassword");
   assert.doesNotMatch(
     JSON.stringify(rejected.body),
     /bad-test-password|private Microsoft diagnostic/,

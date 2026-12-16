@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { describe, test } from "node:test";
+import { describe, test, type TestContext } from "node:test";
 import type { Page, Route } from "playwright";
 import type {
   Agent,
@@ -1374,6 +1374,22 @@ for (const [name, access] of [
     { groupPolicy: "allowlist", groupAllowFrom: [teamsMemberId], teams: {} },
   ],
   ["inherited sender-only access without a Team map", { allowFrom: [teamsMemberId] }],
+  // The picker has one row for this channel and cannot choose between two saved policies.
+  [
+    "two keys for the same channel",
+    {
+      dmPolicy: "disabled",
+      groupAllowFrom: ["*"],
+      teams: {
+        [teamsNativeId]: {
+          channels: {
+            [teamsNativeId]: {},
+            [`msteams:${teamsNativeId}`]: { tools: { deny: ["write"] } },
+          },
+        },
+      },
+    },
+  ],
   // Channels inherit `*` while personal messages stay disabled. Saving the editor's personal
   // list would drop `*` and change who reaches the channels or the bot.
   [
@@ -1878,12 +1894,18 @@ test("Teams directory selects names, saves native IDs and preserves manual entry
   assert.deepEqual(manual.data.values.channels.msteams.allowFrom, [teamsUser("7")]);
 });
 
-for (const [scenario, teamId, lookup, noChannels] of [
+for (const [scenario, teamId, lookup, channelId = teamsNativeId] of [
   ["after lookup", teamsDirectoryContext.teamId, 200],
   ["without directory consent", teamsDirectoryContext.teamId, 403],
   ["with a prefixed Team ID", `msteams:${teamsNativeId}`, undefined],
   ["after pasting the same Team's link", `teams:conversation:${teamsNativeId}`, 200],
-  ["with no selected channels", teamsNativeId, undefined, true],
+  ["with no selected channels", teamsNativeId, undefined, null],
+  [
+    "after reselecting a prefixed channel",
+    teamsDirectoryContext.teamId,
+    200,
+    `msteams:conversation:${teamsNativeId}`,
+  ],
 ] as const) {
   test(`Teams keeps saved tool rules ${scenario}`, async (t) => {
     const provider = await teamsDirectoryProvider(t);
@@ -1904,9 +1926,9 @@ for (const [scenario, teamId, lookup, noChannels] of [
     const teams = {
       [teamId]: {
         tools: { deny: ["exec"] },
-        channels: noChannels
-          ? {}
-          : { [teamsNativeId]: { requireMention: true, tools: { deny: ["write"] } } },
+        channels: channelId
+          ? { [channelId]: { requireMention: true, tools: { deny: ["write"] } } }
+          : {},
       },
     };
     const msteams = {
@@ -1915,7 +1937,7 @@ for (const [scenario, teamId, lookup, noChannels] of [
       tenantId: teamsDirectoryContext.tenantId,
       appPassword: { source: "env", provider: "default", id: "MSTEAMS_APP_PASSWORD" },
       authType: "secret",
-      groupPolicy: noChannels ? "disabled" : "allowlist",
+      groupPolicy: channelId ? "allowlist" : "disabled",
       groupAllowFrom: ["*"],
       teams,
     };
@@ -1932,7 +1954,13 @@ for (const [scenario, teamId, lookup, noChannels] of [
     if (lookup === 200 && teamId !== teamsDirectoryContext.teamId) {
       await dialog.getByLabel("Team ID or link", { exact: true }).fill(teamsLink);
     }
-    if (lookup !== undefined) {
+    if (channelId && channelId !== teamsNativeId) {
+      // The directory returns the bare ID, but this is still the same restricted channel.
+      const channels = dialog.getByLabel("Channels", { exact: true });
+      await setDirectorySelection(channels, "");
+      await channels.fill("general");
+      await dialog.getByRole("option", { name: /General/ }).click();
+    } else if (lookup !== undefined) {
       await dialog
         .getByText(lookup === 200 ? /^General$/ : /Directory consent is missing/)
         .waitFor();
@@ -1950,7 +1978,11 @@ for (const [scenario, teamId, lookup, noChannels] of [
   });
 }
 
-test("Teams inherits disabled channel conversations until the operator enables them", async (t) => {
+async function openTeamsPolicy(
+  t: TestContext,
+  groupPolicy: "allowlist" | "disabled",
+  access: OpenClawConfigurationDocument,
+) {
   const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(
     t,
     "Teams channel defaults",
@@ -1962,10 +1994,9 @@ test("Teams inherits disabled channel conversations until the operator enables t
     tenantId: teamsDirectoryContext.tenantId,
     appPassword: { source: "env", provider: "default", id: "MSTEAMS_APP_PASSWORD" },
     authType: "secret",
-    groupAllowFrom: [teamsMemberId],
-    teams: { [teamsNativeId]: { channels: { [teamsNativeId]: { requireMention: true } } } },
+    ...access,
   };
-  const defaults = { groupPolicy: "disabled" };
+  const defaults = { groupPolicy };
   const agent = await fixture.createAgent(
     namespace.id,
     "Teams defaults Agent",
@@ -1987,9 +2018,16 @@ test("Teams inherits disabled channel conversations until the operator enables t
     assert.deepEqual(saved.data.values.channels.defaults, defaults);
     return saved.data.values.channels.msteams;
   };
-
-  // An unrelated edit must not override the shared policy, even with a channel and sender.
   await edit.click();
+  return { dialog, edit, conversations, save };
+}
+
+test("Teams inherits disabled channel conversations until the operator enables them", async (t) => {
+  const { dialog, edit, conversations, save } = await openTeamsPolicy(t, "disabled", {
+    groupAllowFrom: [teamsMemberId],
+    teams: { [teamsNativeId]: { channels: { [teamsNativeId]: { requireMention: true } } } },
+  });
+  // An unrelated edit must not override the shared policy, even with a channel and sender.
   assert.equal(await conversations.isChecked(), false);
   await dialog.getByLabel("SharePoint site ID", { exact: true }).fill(sharePointSiteId);
   const saved = await save();
@@ -2000,6 +2038,37 @@ test("Teams inherits disabled channel conversations until the operator enables t
   assert.equal((await save()).groupPolicy, "allowlist");
   await edit.click();
   assert.equal(await conversations.isChecked(), true);
+  // Removing the last channel must not turn its sender list into access across Teams.
+  await setDirectorySelection(dialog.getByLabel("Channels", { exact: true }), "");
+  assert.equal((await save()).groupPolicy, "disabled");
+});
+
+test("Teams keeps the inherited allowlist on a site-only edit with no channels", async (t) => {
+  const { dialog, edit, conversations, save } = await openTeamsPolicy(t, "allowlist", {
+    dmPolicy: "pairing",
+    teams: {},
+    groupAllowFrom: [],
+  });
+  assert.equal(await conversations.isChecked(), true);
+  await dialog.getByLabel("SharePoint site ID", { exact: true }).fill(sharePointSiteId);
+  const saved = await save();
+  assert.equal(saved.sharePointSiteId, sharePointSiteId);
+  assert.equal(saved.groupPolicy, undefined);
+  await edit.click();
+  assert.equal(await conversations.isChecked(), true);
+  await conversations.uncheck();
+  assert.equal((await save()).groupPolicy, "disabled");
+});
+
+test("Teams keeps personal senders out of channels when none are selected", async (t) => {
+  const { dialog, save } = await openTeamsPolicy(t, "allowlist", { dmPolicy: "pairing" });
+  await setDirectorySelection(
+    dialog.getByLabel("Allowed people in personal messages", { exact: true }),
+    teamsMemberId,
+  );
+  const saved = await save();
+  assert.deepEqual(saved.allowFrom, [teamsMemberId]);
+  assert.equal(saved.groupPolicy, "disabled");
 });
 
 // Reloading a conflict must not restore channel or sender access another editor revoked.

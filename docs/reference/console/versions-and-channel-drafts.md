@@ -96,8 +96,9 @@ Channels edits saved Slack and Microsoft Teams drafts. Teams exposes app and
 tenant IDs, an app-password Credential Source, one team with selected channels, mentions,
 and separate personal-message access. **Enable channel conversations** uses
 `channels.msteams.groupPolicy` when set. Otherwise, it inherits
-`channels.defaults.groupPolicy`. Changing the SharePoint site leaves inherited
-channel restrictions in effect. Advanced shapes, including native group access
+`channels.defaults.groupPolicy`. Changing only the SharePoint site preserves
+inheritance even with no channels. Removing the last channel disables channel
+conversations. Advanced shapes, including native group access
 based only on sender allowlists, disable the editor and remain
 inspectable in Configuration JSON. Operator-configured public callback routing
 and proxy egress are required before Teams deployment; see

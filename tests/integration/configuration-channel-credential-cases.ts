@@ -558,6 +558,7 @@ export function registerConfigurationChannelCredentialCases(
           tenantId: teamsDirectoryContext.tenantId,
           appPassword: { source: "env", provider: "default", id: "MSTEAMS_APP_PASSWORD" },
           authType: "secret",
+          dangerouslyAllowNameMatching: false,
           allowFrom: [teamsMemberId],
           groupAllowFrom: ["*"],
           teams: { [teamsNativeId]: { channels: { [channelId]: {} } } },
@@ -577,6 +578,13 @@ export function registerConfigurationChannelCredentialCases(
     // Check the map beneath a valid Team and both sender lists independently.
     const namedChannel = { [teamsNativeId]: { channels: { [channelId]: {}, Sales: {} } } };
     const teamRefusal = setting("channels.msteams.teams", "must use literal IDs");
+    const namePolicies = [
+      [{ teams: namedChannel }, teamRefusal],
+      [
+        { dangerouslyAllowNameMatching: true },
+        setting("channels.msteams.dangerouslyAllowNameMatching", "must be false"),
+      ],
+    ] satisfies [Record<string, unknown>, string][];
     const senderRefusal = setting(
       "channels.msteams.allowFrom",
       "must use literal Entra object IDs or *",
@@ -593,7 +601,7 @@ export function registerConfigurationChannelCredentialCases(
       [{ cloud: "USGov" }, setting("channels.msteams.cloud", "must be Public")],
       [{ appId: "${TEAMS_APP_ID}" }, setting("channels.msteams.appId", "must be a literal GUID")],
       [{ teams: { Engineering: { channels: { [channelId]: {} } } } }, teamRefusal],
-      [{ teams: namedChannel }, teamRefusal],
+      ...namePolicies,
       [{ allowFrom: [teamsMemberId, "Alice"] }, senderRefusal],
       [{ allowFrom: [channelId] }, senderRefusal],
       [{ groupAllowFrom: ["bob@example.com"] }, groupRefusal],
@@ -816,17 +824,12 @@ export function registerConfigurationChannelCredentialCases(
       assert.equal(checked.body, undefined);
     }
 
-    // Even with a valid credential, admission must refuse a channel name saved by an earlier release.
+    // Even with a valid credential, admission must refuse a saved policy that can match names.
     const teamsDraft = await context.request("PATCH", item, {
       values: teams,
       secretBindings: teamsBindings,
     });
     assert.equal(teamsDraft.status, 200, JSON.stringify(teamsDraft.body));
-    await writePastOcc(configurationDriver, configurationId, {
-      ...teams,
-      channels: { msteams: { ...teams.channels.msteams, teams: namedChannel } },
-    });
-    assert.equal((await context.request("GET", item)).status, 200);
     const provider = await teamsDirectoryProvider(t);
     bindRole(context, servicePrincipalId, {
       id: "teams-password-consumer",
@@ -837,10 +840,17 @@ export function registerConfigurationChannelCredentialCases(
     context.controller.installChannelDrivers(
       createChannelProviders(undefined, { request: provider.request }),
     );
-    assertRefused(
-      await context.request("POST", `${agentPath}/deploy`, { development: true }),
-      teamRefusal,
-    );
+    for (const [policy, refusal] of namePolicies) {
+      await writePastOcc(configurationDriver, configurationId, {
+        ...teams,
+        channels: { msteams: { ...teams.channels.msteams, ...policy } },
+      });
+      assert.equal((await context.request("GET", item)).status, 200);
+      assertRefused(
+        await context.request("POST", `${agentPath}/deploy`, { development: true }),
+        refusal,
+      );
+    }
 
     // The legacy row is still readable, but it cannot admit a revision with a policy placeholder.
     const beforeCutover = await context.request("PATCH", item, {

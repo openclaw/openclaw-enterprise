@@ -83,13 +83,22 @@ const TEAMS_DIRECTORY: ChannelDirectoryProvider = {
   describe: (candidate) => ({ title: candidate.name }),
 };
 
+function conversationId(key: string): string {
+  return key.replace(/^(?:(?:ms)?teams:)?(?:conversation:)?/i, "");
+}
+
+// Graph returns bare IDs. Keep the saved key so reselecting a channel keeps its tool rules.
+function channelKeys(team?: TeamsTeam) {
+  return new Map(Object.keys(team?.channels ?? {}).map((key) => [conversationId(key), key]));
+}
+
 /** A native Team ID, an Entra group UUID for directory lookup, or a Team link carrying both. */
 function teamsReference(value: string): { nativeId?: string; groupId?: string } | null {
   const text = value.trim();
   if (GUID.test(text)) {
     return { groupId: text };
   }
-  const unprefixed = text.replace(/^(?:(?:ms)?teams:)?(?:conversation:)?/i, "");
+  const unprefixed = conversationId(text);
   if (NATIVE_ID.test(unprefixed)) {
     return { nativeId: unprefixed };
   }
@@ -155,6 +164,8 @@ function support(values: ChannelValues): ChannelSupport<TeamsConfig> {
       (isRecord(config.webhook) &&
         (config.webhook.path === undefined || config.webhook.path === "/api/messages"))) &&
     (config.legacyWebhook === undefined || config.legacyWebhook === false) &&
+    (config.dangerouslyAllowNameMatching === undefined ||
+      config.dangerouslyAllowNameMatching === false) &&
     (config.groupPolicy === undefined || ["allowlist", "disabled"].includes(config.groupPolicy)) &&
     (config.dmPolicy === undefined || DM_POLICIES.includes(config.dmPolicy)) &&
     (config.allowFrom === undefined || arrayOfStrings(config.allowFrom)) &&
@@ -164,14 +175,15 @@ function support(values: ChannelValues): ChannelSupport<TeamsConfig> {
     (config.teams === undefined || isRecord(config.teams)) &&
     entries.length <= 1 &&
     (config.groupPolicy === "disabled" ||
-      channelSenders(config).length === 0 ||
-      entries.some(([, team]) => Object.keys(team?.channels ?? {}).length > 0)) &&
+      !channelSenders(config).length ||
+      channelCount(config) > 0) &&
     new Set(mentions).size <= 1 &&
     entries.every(
       ([id, team]) =>
         id !== "*" &&
         isRecord(team) &&
         isRecord(team.channels) &&
+        channelKeys(team).size === Object.keys(team.channels).length &&
         Object.entries(team.channels).every(
           ([channelId, channel]) => channelId !== "*" && isRecord(channel),
         ),
@@ -185,6 +197,13 @@ function support(values: ChannelValues): ChannelSupport<TeamsConfig> {
     reason:
       "This Teams configuration uses advanced native settings. Edit it through the Configuration API to preserve its access rules.",
   };
+}
+
+function channelCount(config: TeamsConfig): number {
+  return Object.values(config.teams ?? {}).reduce(
+    (total, team) => total + Object.keys(team?.channels ?? {}).length,
+    0,
+  );
 }
 
 /**
@@ -239,7 +258,7 @@ function appendFields(body: HTMLFormElement, config: TeamsConfig, context: Chann
         }
       },
     });
-  const channelInput = input("msteams-channel-ids", Object.keys(team.channels ?? {}).join(", "));
+  const channelInput = input("msteams-channel-ids", [...channelKeys(team).keys()].join(", "));
   const channelField = directory("channels", channelInput, "Channels");
   const groupInput = input(
     "msteams-group-users",
@@ -507,10 +526,11 @@ export const teams = {
     config.authType = "secret";
     config.legacyWebhook = false;
     const teamId = editor.teamId() ?? "";
+    const oldTeam = config.teams?.[teamId];
+    const keys = channelKeys(oldTeam);
     const ids = uniqueList(
       body.querySelector<HTMLInputElement>("#msteams-channel-ids")!.value.split(","),
-    );
-    const oldTeam = config.teams?.[teamId];
+    ).map((id) => keys.get(id) ?? id);
     const mention = body.querySelector<HTMLInputElement>("#msteams-require-mention")!.checked;
     // A saved Team can restrict tools even when it has no selected channels.
     config.teams =
@@ -524,13 +544,6 @@ export const teams = {
             },
           }
         : {};
-    const groupPolicy =
-      body.querySelector<HTMLInputElement>("#msteams-channels-enabled")!.checked && ids.length
-        ? "allowlist"
-        : "disabled";
-    if (saved === undefined || groupPolicy !== supported.config.groupPolicy) {
-      config.groupPolicy = groupPolicy;
-    }
     config.requireMention = mention;
     config.dmPolicy = body.querySelector<HTMLInputElement>("#msteams-dm-policy")!.value;
     config.allowFrom = personalAccess(
@@ -548,13 +561,21 @@ export const teams = {
               body.querySelector<HTMLInputElement>("#msteams-group-users")!.value.split(","),
             );
     }
+    // An empty draft can inherit its policy. Removing the last channel or adding
+    // personal senders must not turn it into a sender-only channel allowlist.
+    const personalOnly =
+      !ids.length &&
+      (saved === undefined ||
+        channelCount(supported.config) > 0 ||
+        channelSenders(config).length > 0);
+    const enabled = body.querySelector<HTMLInputElement>("#msteams-channels-enabled")!.checked;
+    const groupPolicy = enabled && !personalOnly ? "allowlist" : "disabled";
+    if (saved === undefined || groupPolicy !== supported.config.groupPolicy) {
+      config.groupPolicy = groupPolicy;
+    }
     return withProvider(values, "msteams", config);
   },
   summary(config) {
-    const count = Object.values(config.teams ?? {}).reduce(
-      (total, team) => total + Object.keys(team.channels ?? {}).length,
-      0,
-    );
-    return `${channelSummary(count)} · Personal messages: ${config.dmPolicy ?? "pairing"}`;
+    return `${channelSummary(channelCount(config))} · Personal messages: ${config.dmPolicy ?? "pairing"}`;
   },
 } satisfies ChannelProvider<TeamsConfig>;

@@ -1,7 +1,7 @@
 ---
 created: "2026-10-06"
-updated: "2026-12-15"
-last_updated_session: "authoring-run/4018aedb-99f9-4a48-b27a-39fea966041f"
+updated: "2026-12-16"
+last_updated_session: "authoring-run/4323c6c7-913b-40d3-96f5-b51051adfeab"
 ---
 
 # Agent channel callback flow
@@ -67,8 +67,8 @@ refuses native Teams accounts, a webhook path other than `/api/messages`, a
 legacy webhook listener, a cloud or service URL other than Public, federated
 authentication, and app or tenant IDs that are not literal GUIDs.
 It checks sender lists and Team and channel keys for stable IDs or an explicit
-`*`. This prevents a Gateway restart from resolving a saved name to a
-different person, Team or channel.
+`*`. It rejects `dangerouslyAllowNameMatching: true` because the native
+plugin could match a sender's display name to a saved ID.
 `apps/controller/src/drivers/compute/kubernetes/channel-callbacks.ts:resolveChannelCallbacks`
 calls it for each enabled provider at Configuration save, deployment admission
 and preparation, and refuses an overlapping native hook, included
@@ -162,6 +162,8 @@ by the serving revision.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-16 07:29: Explain why the Driver rejects sender name matching. (authoring-run/4323c6c7-913b-40d3-96f5-b51051adfeab - eff3cc7730d21c1b70efa0837152b5db93168c67)
 
 - 2026-12-15 20:06: Limit the proxy check to Configurations with enabled channels. (authoring-run/4018aedb-99f9-4a48-b27a-39fea966041f - 0253d0483fe97d81cece7a502c28fd261dc4d7a3)
 

@@ -16,9 +16,9 @@ In **Teams Channel Access Conflict**, both lists show the same person after
 the channel list still shows one person after saving and reopening. A Bot
 Framework ID such as `29:example` must not appear as an exact ID to add.
 
-In **Teams Editor**, wait for **General** to appear. Change only **SharePoint
+In **Teams Editor**, remove **General** and select it again. Change **SharePoint
 site ID** and save. In **View native Configuration**, check that the Team keeps
-its group UUID, the Team still denies `exec` and the channel still denies
+its group UUID and denies `exec`. The channel keeps its prefixed ID and denies
 `write`. Reopen the editor, clear the site ID and save to remove
 `sharePointSiteId`. Read the storage and organization-link explanation.
 An empty value must not block text-only Teams configuration.
@@ -34,6 +34,10 @@ In **Teams Inherited Group Policy**, **Enable channel conversations** starts
 unchecked. Change only **SharePoint site ID** and save. Check that
 `channels.defaults.groupPolicy` stays `disabled` and `channels.msteams.groupPolicy`
 stays absent. Enable conversations and save to set the Teams policy to `allowlist`.
+
+In **Teams Inherited Allowlist**, leave the channel list empty. Change only
+**SharePoint site ID** and save. Check that `channels.msteams.groupPolicy` stays
+absent and **Enable channel conversations** stays checked when you reopen the editor.
 
 Also inspect **Teams Missing Source**, **Teams Unsupported**, and
 **Teams Read Only**, **Teams Sources Loading**, **Teams Save Denied**, and
