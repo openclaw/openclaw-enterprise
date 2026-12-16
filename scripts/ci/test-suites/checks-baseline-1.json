@@ -2977,6 +2977,8 @@
           "HTTP chat records the reason for interruption during the final permission check": "agent/chat",
           "HTTP chat interrupts a retiring Gateway before its replacement becomes active": "agent/chat",
           "HTTP chat streaming distinguishes SSE error frames from truncated streams": "agent/chat",
+          "HTTP chat returns 504 at the 10-second connection deadline during TLS negotiation": "agent/chat",
+          "HTTP chat keeps the 600-second total deadline after connecting": "agent/chat",
           "HTTP chat enforces framing boundaries, header filtering, and native non-200/SSE-error audit outcomes": "agent/chat",
           "HTTP chat returns pre-header 502 before stalled terminal audit on final-check rejection and timeout": "agent/chat",
           "HTTP chat withholds 128 terminal bytes post-headers, logs before stalled audit, and classifies truncation/disconnect": "agent/chat",

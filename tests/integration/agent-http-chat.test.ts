@@ -6,7 +6,7 @@ import {
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
-import type { AddressInfo } from "node:net";
+import { createServer as createTcpServer, type AddressInfo } from "node:net";
 import test, { type TestContext } from "node:test";
 import { setImmediate, setTimeout as delay } from "node:timers/promises";
 
@@ -683,6 +683,7 @@ function startRawChat(
   body: Record<string, unknown>,
   options: {
     readonly abortAfterFirstChunk?: boolean;
+    readonly onData?: (chunk: Buffer) => void;
   } = {},
 ): { readonly response: Promise<RawChatResponse>; readonly abort: () => void } {
   const payload = JSON.stringify(body);
@@ -721,6 +722,7 @@ function startRawChat(
         });
       res.on("data", (chunk: Buffer) => {
         chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        options.onData?.(chunk);
         if (options.abortAfterFirstChunk) {
           req.destroy();
         }
@@ -775,7 +777,14 @@ async function createChatRelayFixture(
         upstream.close(() => resolve());
       }),
   );
+  return createChatRelayApp(t, "http:", upstreamPort);
+}
 
+async function createChatRelayApp(
+  t: TestContext,
+  protocol: "http:" | "https:",
+  upstreamPort: number,
+) {
   const metrics = createOccMetrics("api");
   const { logger, lines } = captureLogs("occ-api", "info");
   const auditSink = new GateableAuditSink();
@@ -794,7 +803,7 @@ async function createChatRelayFixture(
       return selected;
     }
     const url = new URL(selected.url);
-    url.protocol = "http:";
+    url.protocol = protocol;
     url.host = `127.0.0.1:${upstreamPort}`;
     return { ...selected, url: url.href };
   });
@@ -834,6 +843,209 @@ async function createChatRelayFixture(
     withHost,
   };
 }
+
+// Use a real test-runner watchdog. Only one-shot timers for the pending chat are
+// advanced; the wall clock, admission recheck interval and socket I/O stay real.
+const deadlineTest = { timeout: 10_000 };
+const revisionLookupMs = 2_000;
+
+type ChatRelay = Awaited<ReturnType<typeof createChatRelayApp>>;
+
+function startTimedChat(t: TestContext, relay: ChatRelay, onSseData?: (chunk: Buffer) => void) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  // The first real revision lookup consumes the total budget, not the connection
+  // budget. Advance while it is pending; leave the final admission check alone.
+  const { controller } = relay.f;
+  const resolve = controller.resolveAgentChat.bind(controller);
+  t.mock.method(
+    controller,
+    "resolveAgentChat",
+    (...args: Parameters<typeof resolve>) => {
+      const pending = resolve(...args);
+      t.mock.timers.tick(revisionLookupMs);
+      return pending;
+    },
+    { times: 1 },
+  );
+  const chat = startRawChat(
+    relay.appPort,
+    relay.path,
+    relay.headers,
+    { messages: [{ role: "user", content: "Hello" }], stream: onSseData !== undefined },
+    onSseData ? { onData: onSseData } : {},
+  );
+  t.after(chat.abort);
+  return chat.response;
+}
+
+async function observeRetryWindow(t: TestContext) {
+  // Resetting the clock immediately would discard a queued retry. Keep the peer
+  // listening for another simulated minute, yielding to real I/O between ticks.
+  for (let second = 0; second < 60; second++) {
+    t.mock.timers.tick(1_000);
+    await setImmediate();
+  }
+  t.mock.timers.reset();
+}
+
+async function expectChatDeadline(
+  t: TestContext,
+  { lines, metrics, auditSink }: ChatRelay,
+  response: Promise<RawChatResponse>,
+  upstreamClosed: Promise<void>,
+  streamPrefix?: Buffer,
+) {
+  const interruptions = () => lines.filter((line) => line.event === "http.chat_interrupted");
+  // Let any premature abort reach the relay's error handler before the last millisecond.
+  await setImmediate();
+  assert.equal(interruptions().length, 0, "chat was interrupted before its deadline");
+  t.mock.timers.tick(1);
+  const [reply] = await Promise.all([response, upstreamClosed]);
+  await observeRetryWindow(t);
+
+  const requestId = reply.headers["x-request-id"];
+  assert.ok(requestId);
+  if (streamPrefix === undefined) {
+    assert.equal(reply.status, 504);
+    assert.equal(reply.reset, false);
+    assert.partialDeepStrictEqual(JSON.parse(reply.body.toString()), {
+      error: { code: "GATEWAY_TIMEOUT" },
+      meta: { requestId },
+    });
+  } else {
+    // Committed SSE cannot be replaced by an OCC error or release a success terminator.
+    assert.equal(reply.status, 200);
+    assert.equal(reply.headers["content-type"], "text/event-stream");
+    assert.equal(reply.reset, true);
+    assert.deepEqual(reply.body, streamPrefix);
+  }
+
+  const stage = streamPrefix === undefined ? "pre_headers" : "post_headers";
+  assert.deepEqual(
+    interruptions().map((line) => [line.requestId, line.reason, line.stage, line.status]),
+    [[requestId, "deadline", stage, reply.status]],
+  );
+  assert.equal(
+    metricValue(await metrics.exposition(), "occ_agent_chat_interruptions_total", {
+      reason: "deadline",
+      stage,
+      service: "api",
+    }),
+    1,
+  );
+  // A timeout does not establish whether the Gateway executed the turn.
+  const events = () => auditSink.events.filter((e) => e.action.startsWith("openclaw.agents.chat."));
+  await waitUntil("terminal chat audit", () => events().length >= 2);
+  assert.deepEqual(
+    events().map((e) => [e.requestId, e.action]),
+    [
+      [requestId, "openclaw.agents.chat.admitted"],
+      [requestId, "openclaw.agents.chat.interrupted"],
+    ],
+  );
+  assert.partialDeepStrictEqual(events()[1]?.details, {
+    interruptionReason: "deadline",
+    executionOutcome: "uncertain",
+  });
+}
+
+test(
+  "HTTP chat returns 504 at the 10-second connection deadline during TLS negotiation",
+  deadlineTest,
+  async (t) => {
+    const handshake = Promise.withResolvers<number>();
+    const closed = Promise.withResolvers<void>();
+    let connections = 0;
+    // Accept TCP and read the TLS ClientHello, but never send a ServerHello.
+    const port = await listen(
+      t,
+      createTcpServer((socket) => {
+        connections++;
+        socket.once("data", (chunk: Buffer) => handshake.resolve(chunk.readUInt8()));
+        socket.once("close", () => closed.resolve());
+      }),
+    );
+    const relay = await createChatRelayApp(t, "https:", port);
+    const response = startTimedChat(t, relay);
+    assert.equal(await handshake.promise, 0x16, "expected a TLS handshake record");
+    t.mock.timers.tick(10_000 - 1);
+    await expectChatDeadline(t, relay, response, closed.promise);
+    assert.equal(connections, 1, "the relay must not reconnect");
+  },
+);
+
+async function connectedChat(t: TestContext, onSseData?: (chunk: Buffer) => void) {
+  const accepted = Promise.withResolvers<ServerResponse>();
+  const closed = Promise.withResolvers<void>();
+  let requests = 0;
+  const relay = await createChatRelayFixture(t, {
+    current(req, res) {
+      requests++;
+      req.socket.once("close", () => closed.resolve());
+      req.once("end", () => accepted.resolve(res));
+      req.resume();
+    },
+  });
+  const response = startTimedChat(t, relay, onSseData);
+  // Receipt of the entire POST distinguishes a silent server from a pending connection.
+  const upstream = await accepted.promise;
+  t.after(() => assert.equal(requests, 1, "the relay must not repeat the chat POST"));
+  return { relay, response, upstream, upstreamClosed: closed.promise };
+}
+
+test("HTTP chat keeps the 600-second total deadline after connecting", async (t) => {
+  const pastConnectMs = 10_001;
+  const beforeDeadlineMs = 600_000 - revisionLookupMs - 1;
+  await t.test("JSON still succeeds after the connection budget", deadlineTest, async (t) => {
+    const { relay, response, upstream } = await connectedChat(t);
+    t.mock.timers.tick(pastConnectMs);
+    const json = '{"choices":[{"message":{"role":"assistant","content":"hello"}}]}';
+    upstream.writeHead(200, { "content-type": "application/json" });
+    upstream.end(json);
+    const reply = await response;
+    await observeRetryWindow(t);
+    assert.equal(reply.status, 200);
+    assert.equal(reply.reset, false);
+    assert.equal(reply.body.toString(), json);
+    assert.ok(relay.auditSink.events.some((e) => e.action === "openclaw.agents.chat.completed"));
+  });
+
+  await t.test("504 while waiting for headers", deadlineTest, async (t) => {
+    const { relay, response, upstreamClosed } = await connectedChat(t);
+    t.mock.timers.tick(beforeDeadlineMs);
+    await expectChatDeadline(t, relay, response, upstreamClosed);
+  });
+
+  await t.test("interrupted SSE despite fresh progress", deadlineTest, async (t) => {
+    const event = 'data: {"id":"chatcmpl-1","choices":[{"delta":{"content":"hello"}}]}\n\n';
+    const initial = event.repeat(3);
+    const final = event + "data: [DONE]\n\n";
+    const prefix = Buffer.from(initial + final).subarray(0, -CONTRACT_RETAINED_TERMINAL_BYTES);
+    const started = Promise.withResolvers<void>();
+    const delivered = Promise.withResolvers<void>();
+    let received = 0;
+    const { relay, response, upstream, upstreamClosed } = await connectedChat(t, (chunk) => {
+      received += chunk.length;
+      started.resolve();
+      if (received >= prefix.length) {
+        delivered.resolve();
+      }
+    });
+    t.mock.timers.tick(pastConnectMs);
+    upstream.writeHead(200, { "content-type": "text/event-stream" });
+    upstream.write(initial);
+    await Promise.race([started.promise, response]);
+    assert.ok(received > 0 && received < prefix.length, "the caller must see live SSE data");
+
+    // Leave the HTTP body open. Progress in the last millisecond must still reach
+    // the caller, but cannot restart the budget or release the retained [DONE].
+    t.mock.timers.tick(beforeDeadlineMs - pastConnectMs);
+    upstream.write(final);
+    await Promise.race([delivered.promise, response]);
+    assert.equal(received, prefix.length, "SSE stopped before the total deadline");
+    await expectChatDeadline(t, relay, response, upstreamClosed, prefix);
+  });
+});
 
 test("HTTP chat enforces framing boundaries, header filtering, and native non-200/SSE-error audit outcomes", async (t) => {
   const handlerRef: { current: (req: IncomingMessage, res: ServerResponse) => void } = {
