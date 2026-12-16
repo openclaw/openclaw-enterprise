@@ -7,6 +7,38 @@ Check these release-specific transitions before the
 For flat Gateway settings alone, follow [Gateway conversion](gateway-routing-upgrade.md).
 If you also need the Slack proxy transition, use [Envoy channel egress](#envoy-channel-egress).
 
+## Agent chat permissions
+
+Migration `0163_agent_interact` separates [chat](../../reference/agent-http-chat.md)
+from Agent operations. On fresh Installations, grant `agent:interact` explicitly.
+For upgrades, keep the last effective chat decision for every user and service.
+
+1. Install a controller that can read converted Roles and Restrictions before
+   you migrate. Older readers can fail even a Namespace lookup after SQL.
+   Complete any [legacy channel change](#envoy-channel-egress) first.
+   [Qualify both controller images](../../testing/postgresql.md#released-controller-compatibility)
+   and supply `--controller-compatibility-results FILE` even without an `iam` section.
+2. Back up the database and startup inputs. Compare configured Roles with live policy.
+   In a private [candidate file](production-upgrade.md#include-reviewed-settings),
+   append `agent:interact` **last**, once, to each `iam.roles[].permissions` list
+   containing `agent:operate`. Include unused and Owner Roles. Keep other IAM settings
+   unchanged. Update the source templates. External IAM providers must convert
+   matching allows and denies before serving requests.
+3. Freeze writes and follow the [upgrade procedure](production-upgrade.md).
+   For manual upgrades, compare the same files, stop old writers, verify migration
+   history and set `OCC_INSTALLATION_CHECKSUM` to the reviewed file's SHA-256
+   digest on each new process. Keep traffic closed.
+4. Check that each stored Agent `operate` grant gained `interact`. Each corresponding
+   deny keeps its scope and gains a copy with ID `restriction_interact_` plus the
+   SHA-256 hex digest of its original UTF-8 ID. Bindings stay unchanged.
+   The first startup checks converted configured policy in the reconciliation
+   transaction. If it fails, correct the file and resume with the recorded evidence.
+   Never rerun the conversion after independent grants or revocations.
+5. Verify owner and peer access, both chat paths, denials and restart before
+   reopening. Native `administer` still includes browser chat. A controller
+   using `operate` for chat cannot enforce later revocations. Recover with a
+   compatible controller or restore matching backups under the write freeze.
+
 ## Required audit receipts
 
 Earlier audited releases required a committed access record for each Agent

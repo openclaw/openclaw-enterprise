@@ -603,13 +603,14 @@ export const DiscoverSavedAgentPluginDetailsBody = Type.Union([
   ),
 ]);
 
-const EnabledPermissionActionSchema = Type.Union([
+export const PermissionActionSchema = Type.Union([
   Type.Literal("create"),
   Type.Literal("read"),
   Type.Literal("update"),
   Type.Literal("delete"),
   Type.Literal("deploy"),
   Type.Literal("operate"),
+  Type.Literal("interact"),
   Type.Literal("administer"),
   Type.Literal("read_logs"),
   Type.Literal("manage_policy"),
@@ -617,11 +618,6 @@ const EnabledPermissionActionSchema = Type.Union([
   Type.Literal("publish_plugins"),
   Type.Literal("read_audit_content"),
   Type.Literal("delete_audit"),
-]);
-
-export const PermissionActionSchema = Type.Union([
-  EnabledPermissionActionSchema,
-  Type.Literal("interact"),
 ]);
 
 export const ResourceKindSchema = Type.Union([
@@ -648,7 +644,7 @@ export const NamespacePolicyResourceKindSchema = Type.Union([
 ]);
 
 export const IAMPermissionBody = Type.Object(
-  { action: EnabledPermissionActionSchema, resourceKind: NamespacePolicyResourceKindSchema },
+  { action: PermissionActionSchema, resourceKind: NamespacePolicyResourceKindSchema },
   { additionalProperties: false },
 );
 
@@ -828,7 +824,7 @@ export const CreateAgentBody = Type.Object(
     nativeAdmin: Type.Optional(
       Type.Boolean({
         description:
-          "Enable Agent browser access with server-derived settings. Requires Configuration update permission, expectedConfigurationGeneration, and an unreferenced Configuration. Chat requires Agent operate; full administration requires Agent administer.",
+          "Enable Agent browser access with server-derived settings. Requires Configuration update permission, expectedConfigurationGeneration, and an unreferenced Configuration. Chat requires Agent interact; full administration requires Agent administer.",
       }),
     ),
     expectedConfigurationGeneration: Type.Optional(ConfigurationGeneration),

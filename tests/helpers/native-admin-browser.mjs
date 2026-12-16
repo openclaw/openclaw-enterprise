@@ -826,10 +826,10 @@ async function assertSharedNativeSessions(context, { topology, browser, ingress,
       ],
     ],
     [
-      "Agent operator",
+      "Agent chat",
       [
         { action: "read", resourceKind: "agent" },
-        { action: "operate", resourceKind: "agent" },
+        { action: "interact", resourceKind: "agent" },
       ],
     ],
     ["Agent reader", [{ action: "read", resourceKind: "agent" }]],
@@ -1114,7 +1114,7 @@ async function assertSharedNativeSessions(context, { topology, browser, ingress,
   await assertDeviceNotEnrolled(topology, withdrawn.deviceId);
   await assertNativeDenied(withdrawn.page);
 
-  // Restoring only operate access must reuse the person while applying the
+  // Restoring only chat access must reuse the person while applying the
   // current lower scope; neither deployment nor the old admin connection grants it.
   const regranted = await topology.adminRequest("POST", `${policyPath}/access-bindings`, {
     subjectKind: "identity",
@@ -1936,10 +1936,46 @@ async function assertChatAdministrationDenied(
   }, spoofedSubject);
   assert.equal(denied.http, 403);
   assert.match(denied.body, /missing scope/);
-  const { auth, response } = await nativeRpc(nativePage, "config.get");
-  assert.deepEqual(auth.scopes, ["operator.sessions.write"]);
-  assert.equal(response.ok, false);
-  assert.match(response.error.message, /missing scope/);
+  // Even a direct write must fail at the scope check. A stale hash protects the
+  // disposable Agent's settings if the Gateway ever lets the request through.
+  for (const [method, params] of [
+    ["config.get", {}],
+    ["config.set", { raw: "{}", baseHash: "0".repeat(64) }],
+  ]) {
+    const { auth, response } = await nativeRpc(nativePage, method, params);
+    assert.deepEqual(auth.scopes, ["operator.sessions.write"]);
+    assert.equal(response.ok, false);
+    assert.match(response.error.message, /missing scope/);
+  }
+}
+
+// Agent ownership does not grant Installation administration. Use the real
+// administrator's Console to share with a person enrolled through OIDC.
+async function shareOidcChat(browser, topology, detailUrl, policyPath, agentId, principalId) {
+  const page = await browser.newPage();
+  try {
+    await page.goto(detailUrl);
+    await login(page, topology.credentials);
+    await page.getByRole("tab", { name: "Access", exact: true }).click();
+    const panel = page.getByRole("region", { name: "Share Agent", exact: true });
+    await panel.getByLabel("Existing person’s Principal ID").fill(principalId);
+    assert.equal(await panel.getByLabel("Access level").inputValue(), "interact");
+    const saved = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname === `${policyPath}/access-bindings` &&
+        response.request().postDataJSON().resourceId === agentId,
+    );
+    await panel.getByRole("button", { name: "Share Agent", exact: true }).click();
+    const result = await saved;
+    assert.equal(result.status(), 201);
+    const { data } = await result.json();
+    assert.equal(data.subjectId, principalId);
+    await panel.getByText("Agent access is shared.", { exact: false }).waitFor();
+    return data;
+  } finally {
+    await page.close();
+  }
 }
 
 /** The QA matrix reuses the native browser harness with a real, prepared OIDC provider. */
@@ -2302,11 +2338,14 @@ export async function runOidcAgentChatScenario(context, { reportOutcomes = false
     await linkedNativePage.close();
   });
 
-  const operatorRole = await role("OIDC chat operator", [
-    { action: "read", resourceKind: "agent" },
-    { action: "operate", resourceKind: "agent" },
-  ]);
-  const operatorBinding = await bind(carol, operatorRole, "agent", created.data.id);
+  const operatorBinding = await shareOidcChat(
+    browser,
+    topology,
+    detailUrl,
+    policyPath,
+    created.data.id,
+    carol.principalId,
+  );
   const operatorPage = await signIn("carol");
   const operatorRequest = requestFor(operatorPage);
   assert.equal((await operatorRequest("GET", "/api/auth/session")).data.user.id, carol.userId);
@@ -2322,6 +2361,27 @@ export async function runOidcAgentChatScenario(context, { reportOutcomes = false
   const status = await operatorRequest("GET", agentPath + "/native-admin");
   assert.equal(status.status, 200);
   assert.equal(status.data.mode, "chat");
+  // Check the control plane directly. Hiding an operation in the Console would
+  // not prevent a recipient from sending the same request.
+  for (const [method, path, body] of [
+    ["PATCH", agentPath, { configurationId: configuration.data.id }],
+    ["PATCH", `${namespacePath}/configurations/${configuration.data.id}`, { values: {} }],
+    ["POST", `${agentPath}/stop`],
+    ["PUT", `${agentPath}/workspace/files/AGENTS.md`, { content: "Forbidden write" }],
+    [
+      "POST",
+      `${agentPath}/automations`,
+      {
+        name: "Forbidden automation",
+        enabled: false,
+        schedule: { kind: "every", everyMs: 60_000 },
+        prompt: "Check for updates.",
+      },
+    ],
+  ]) {
+    const refused = await operatorRequest(method, path, body);
+    assert.equal(refused.status, 403, `${method} ${path} must be denied for a chat recipient`);
+  }
   const frames = [];
   const sentFrames = [];
   operatorPage.context().on("page", (page) =>
@@ -2332,12 +2392,13 @@ export async function runOidcAgentChatScenario(context, { reportOutcomes = false
       }
     }),
   );
-  await operatorPage.goto(
-    new URL(agentDetailPath({ agent: created.data, revision: deployed.data }), ingress.origin).href,
-  );
   await outcome("A shared OIDC operator creates and removes a paused automation", async () => {
-    // A member with Agent operate creates a paused job through OCC. The native administrator
-    // reads the same job from the actual Gateway to verify that the two Console views share it.
+    // This outcome needs its own temporary operate grant. Remove it before any chat proof.
+    const automationRole = await role("OIDC automation operator", [
+      { action: "operate", resourceKind: "agent" },
+    ]);
+    const automationBinding = await bind(carol, automationRole, "agent", created.data.id);
+    await operatorPage.goto(detailUrl);
     assert.equal(
       (await operatorRequest("GET", `${namespacePath}/agents/${topology.agent.id}/automations`))
         .status,
@@ -2397,9 +2458,16 @@ export async function runOidcAgentChatScenario(context, { reportOutcomes = false
       .click();
     assert.equal((await removedResponse).status(), 204);
     await operatorPage.getByText("Automation deleted.", { exact: true }).waitFor();
+    const revoked = await topology.adminRequest(
+      "DELETE",
+      `${policyPath}/access-bindings/${automationBinding.id}`,
+    );
+    assert.equal(revoked.status, 204);
+    assert.equal((await operatorRequest("GET", `${agentPath}/automations`)).status, 403);
     context.diagnostic("An OCC Console automation was visible in the native Control UI.");
   });
 
+  await operatorPage.goto(detailUrl);
   const nativePage = await openNativeAdminConsole(operatorPage, status.data.origin, "chat");
   const operatorProfile = await nativeProfile(nativePage, "operator.sessions.write");
   assert.notEqual(operatorProfile.id, ownerProfile.id, "OIDC users have separate native people");
@@ -2615,7 +2683,7 @@ export async function runOidcAgentChatScenario(context, { reportOutcomes = false
     ownerProfile.id,
     unaffectedMarker,
   );
-  await bind(carol, operatorRole, "agent", created.data.id);
+  await bind(carol, operatorBinding.roleId, "agent", created.data.id);
   await nativePage.reload({ waitUntil: "domcontentloaded" });
   await waitForStockUi(nativePage);
   assert.equal((await nativeProfile(nativePage, "operator.sessions.write")).id, operatorProfile.id);

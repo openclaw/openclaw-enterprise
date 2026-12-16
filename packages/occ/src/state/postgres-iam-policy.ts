@@ -8,7 +8,7 @@ import type {
 import {
   CONFIGURED_IAM_ID_PREFIXES,
   isConfiguredRoleId,
-  isStoredPermissionAction,
+  isKnownPermissionAction,
   RESOURCE_KINDS as PLATFORM_RESOURCE_KINDS,
 } from "@openclaw-enterprise/contracts";
 import { immutableCopy } from "@openclaw-enterprise/utils";
@@ -44,7 +44,7 @@ export function restrictionFromRow(row: PostgresRow): Readonly<Restriction> {
   const resourceKind = text(row, "resource_kind");
   const resourceId = optionalText(row, "resource_id");
   if (
-    !isStoredPermissionAction(action, resourceKind) ||
+    !isKnownPermissionAction(action, resourceKind) ||
     !RESOURCE_KINDS.has(resourceKind) ||
     text(row, "effect") !== "deny"
   ) {
@@ -71,7 +71,7 @@ export function permissions(value: unknown): readonly Permission[] {
         permission === null ||
         typeof permission !== "object" ||
         typeof permission.action !== "string" ||
-        !isStoredPermissionAction(permission.action, permission.resourceKind) ||
+        !isKnownPermissionAction(permission.action, permission.resourceKind) ||
         typeof permission.resourceKind !== "string" ||
         !RESOURCE_KINDS.has(permission.resourceKind)
       ) {
@@ -321,12 +321,6 @@ export function postgresIAMPolicy(
         throw new IAMPolicyValidationError(
           "/roleId",
           "The IAM AccessBinding Role does not exist in this Namespace.",
-        );
-      }
-      if (role.permissions.some(({ action }) => action === "interact")) {
-        throw new IAMPolicyValidationError(
-          "/roleId",
-          "This release cannot grant converted Agent chat permissions.",
         );
       }
       if (binding.resourceKind === "namespace" && namespaceRoleGrantsLifecycleAccess(role)) {

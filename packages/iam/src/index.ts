@@ -4,11 +4,10 @@ import { randomUUID } from "node:crypto";
 import {
   AGENT_CHILD_RESOURCE_KINDS,
   CONFIGURED_IAM_ID_PREFIXES,
-  PERMISSION_ACTIONS,
   namespaceRoleMayGrant,
   RESOURCE_KINDS,
   isConfiguredRoleId,
-  isStoredPermissionAction,
+  isKnownPermissionAction,
   isSupportedPermission,
   type AccessBinding,
   type AuthorizationDecision,
@@ -32,7 +31,6 @@ import {
   type JSONSchema,
   type ManagedIAMResourceKind,
   type Permission,
-  type PermissionAction,
   type Principal,
   type ResourceKind,
   type Restriction,
@@ -222,6 +220,7 @@ export function createAuthPrincipalSeed(
           "delete",
           "deploy",
           "operate",
+          "interact",
           "administer",
           "manage_policy",
         ] as const
@@ -291,8 +290,6 @@ export function validateAuthAccountPrincipalSeed(
     }
   }
 }
-
-const ACTIONS: readonly PermissionAction[] = PERMISSION_ACTIONS;
 
 const MANAGED_RESOURCE_KINDS: readonly ManagedIAMResourceKind[] = [
   "namespace",
@@ -368,7 +365,7 @@ function validatedManagedPermissions(permissions: readonly Permission[]): readon
       "managed Role permissions must contain only action and resourceKind",
     );
     assertCondition(
-      ACTIONS.includes(permission.action),
+      isKnownPermissionAction(permission.action, permission.resourceKind),
       "managed Role permission action is invalid",
     );
     assertCondition(
@@ -662,7 +659,7 @@ function validateAndIndexNativeIAMState(state: NativeIAMState): NativeIAMPolicy 
     const permissionKeys = new Set<string>();
     for (const permission of role.permissions) {
       assertCondition(
-        isStoredPermissionAction(permission.action, permission.resourceKind),
+        isKnownPermissionAction(permission.action, permission.resourceKind),
         `Role ${role.id} has an invalid action`,
       );
       assertCondition(
@@ -740,7 +737,7 @@ function validateAndIndexNativeIAMState(state: NativeIAMState): NativeIAMPolicy 
   for (const restriction of state.restrictions) {
     assertScope(restriction, "restrictions");
     assertCondition(
-      isStoredPermissionAction(restriction.action, restriction.resourceKind),
+      isKnownPermissionAction(restriction.action, restriction.resourceKind),
       `Restriction ${restriction.id} has an invalid action`,
     );
     assertCondition(
@@ -870,7 +867,7 @@ function validRequest(request: AuthorizationRequest): boolean {
       (isNonEmptyString(request.parentAgentId) &&
         isNonEmptyString(request.resource.namespaceId) &&
         AGENT_CHILD_RESOURCE_KINDS.some((kind) => kind === request.resource.kind))) &&
-    ACTIONS.includes(request.action) &&
+    isKnownPermissionAction(request.action, request.resource.kind) &&
     RESOURCE_KINDS.includes(request.resource.kind)
   );
 }
@@ -1512,11 +1509,6 @@ export class NativeIAMDriver implements IAMDriver {
     }
 
     const current = await repository.listConfiguredPolicy();
-    // A restart with the previous startup file must not remove converted Owner grants.
-    assertCondition(
-      !current.roles.some((role) => role.permissions.some(({ action }) => action === "interact")),
-      "This release cannot reconcile converted Agent chat permissions",
-    );
     const inScope = (binding: AccessBinding): boolean =>
       input.namespaceId === undefined || binding.namespaceId === input.namespaceId;
     const created: { roles: Role[]; groups: string[]; bindings: AccessBinding[] } = {

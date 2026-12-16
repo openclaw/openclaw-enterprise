@@ -14,7 +14,7 @@ import {
   assertSocketClosesAfterMutation,
   createApi,
   createNativeAgent,
-  createReadOperateSession,
+  createAgentPermissionSession,
   ensureBootstrap,
   listen,
   nativeGet,
@@ -75,12 +75,12 @@ test(
     const target = await createNativeAgent(seed, admin, upstream);
     const other = await createNativeAgent(seed, admin, upstream);
     const { namespace, agent, revision, native } = target;
-    const { principal } = await createReadOperateSession(
+    const { principal } = await createAgentPermissionSession(
       seed,
       namespace.id,
       agent.id,
       "browser",
-      "administer",
+      ["read", "interact"],
     );
     const role = `native-discovery-${randomUUID()}`;
     await seed.pool.query(
@@ -174,7 +174,7 @@ test(
     });
     const launch = async (tab: Page) => {
       const popup = tab.waitForEvent("popup");
-      await tab.getByRole("link", { name: "Open Agent UI" }).click();
+      await tab.getByRole("link", { name: "Open chat", exact: true }).click();
       return popup;
     };
     const firstWindow = launch(page);
@@ -267,6 +267,7 @@ test(
       socket.destroy();
     });
     assert.equal(upstream.upgrades.at(-1)?.headers.cookie, undefined);
+    assert.equal(upstream.upgrades.at(-1)?.headers["x-openclaw-scopes"], "operator.sessions.write");
     await assertSocketClosesAfterMutation(socket, async () => {
       const ended = await api.app.inject({
         method: "POST",

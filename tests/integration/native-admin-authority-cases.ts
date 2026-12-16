@@ -113,35 +113,41 @@ export function registerNativeAdminAuthorityStatusCase(
     assert.equal(exactAvailable.status, 200);
     const exactAvailableData = statusData(exactAvailable);
     assert.equal(exactAvailableData.status, "available");
+    assert.equal(exactAvailableData.mode, "admin");
     await assertSiblingStatusDenied(context, exactAdministerOnlySession, (target) =>
-      callerDenied("Agent operate", target),
+      callerDenied("Agent interact", target),
     );
 
-    // An IAM outage is a dependency failure, never an Agent lifecycle state: the console must
-    // not read it as "unavailable" (deploying) for an Agent the caller may not even administer.
-    const authorize = context.fixture.iamDriver.authorize;
-    context.fixture.iamDriver.authorize = async () => {
-      throw new Error("IAM outage");
-    };
-    let iamOutage: Awaited<ReturnType<typeof nativeStatus>>;
-    try {
-      iamOutage = await nativeStatus(context);
-    } finally {
-      context.fixture.iamDriver.authorize = authorize;
-    }
-    assert.equal(iamOutage.status, 503);
-    assert.equal(errorRecord(iamOutage.body).code, "DEPENDENCY_UNAVAILABLE");
-
-    // An exact operate grant opens only the restricted route; it does not imply administration.
-    const operatorSession = await createAgentPermissionSession(
+    // Stop and other operational rights grant no access to sessions, even via a copied host.
+    const operations = await createAgentPermissionSession(
       context,
       "exact-operator",
-      {
-        agent: ["operate"],
-      },
+      { agent: ["operate"] },
       { kind: "agent", id: context.agent.id },
     );
-    const chat = await nativeStatus(context, { session: operatorSession });
+    assertApiError(await nativeStatus(context, { session: operations }), 403, "FORBIDDEN");
+    const origin = readString(availableData.origin, "native origin");
+    const refused = await injectJson(context.fixture, "GET", "/", {
+      headers: { host: nativeAuthority({ origin }), origin, cookie: operations.cookie },
+    });
+    assert.equal(refused.statusCode, 403);
+    assert.equal(context.upstream.requests.length, 0);
+
+    // A known link needs only interact. An IAM failure on either decision must fail closed.
+    const chatSession = await createAgentPermissionSession(
+      context,
+      "exact-chat",
+      { agent: ["interact"] },
+      { kind: "agent", id: context.agent.id },
+    );
+    for (const action of ["administer", "interact"]) {
+      const outage = await context.fixture.withIamOutage(
+        (request) => request.action === action,
+        () => nativeStatus(context, { session: chatSession }),
+      );
+      assertApiError(outage, 503, "DEPENDENCY_UNAVAILABLE");
+    }
+    const chat = await nativeStatus(context, { session: chatSession });
     assert.equal(chat.status, 200);
     const chatData = statusData(chat);
     assert.equal(chatData.mode, "chat");
@@ -150,7 +156,7 @@ export function registerNativeAdminAuthorityStatusCase(
       headers: {
         host: nativeAuthority({ origin: readString(chatData.origin, "chat origin") }),
         origin: readString(chatData.origin, "chat origin"),
-        cookie: operatorSession.cookie,
+        cookie: chatSession.cookie,
       },
     });
     assert.equal(response.statusCode, 200, response.body);
@@ -160,14 +166,14 @@ export function registerNativeAdminAuthorityStatusCase(
       lastRequest.url,
       `/native-browser/namespaces/${context.namespace.id}/agents/${context.agent.id}`,
     );
-    await assertSiblingStatusDenied(context, operatorSession, (target) =>
-      callerDenied("Agent operate", target),
+    await assertSiblingStatusDenied(context, chatSession, (target) =>
+      callerDenied("Agent interact", target),
     );
     const driver = context.fixture.controller.selectedDriver("compute");
     const chatEndpoint = driver.getGatewayBrowserRequest;
     delete driver.getGatewayBrowserRequest;
     try {
-      const unsupported = await nativeStatus(context, { session: operatorSession });
+      const unsupported = await nativeStatus(context, { session: chatSession });
       const unsupportedData = statusData(unsupported);
       assert.equal(unsupportedData.status, "unsupported");
       // The Configuration is complete; the Compute Driver gives no chat endpoint (finding 3168).
@@ -185,7 +191,7 @@ export function registerNativeAdminAuthorityStatusCase(
     // With native admin on, the grant is all the caller lacks.
     assert.equal(
       errorRecord(denied.body).message,
-      callerDenied("Agent operate", `Agent ${context.agent.id}`),
+      callerDenied("Agent interact", `Agent ${context.agent.id}`),
     );
 
     const missingStatus = await context.fixture.request(
@@ -195,11 +201,19 @@ export function registerNativeAdminAuthorityStatusCase(
     assert.equal(missingStatus.status, 404);
     assert.equal(errorRecord(missingStatus.body).code, "NOT_FOUND");
 
-    const stopped = await context.fixture.request(
-      "POST",
-      `/namespaces/${context.namespace.id}/agents/${context.agent.id}/stop`,
+    const stopPath = `/namespaces/${context.namespace.id}/agents/${context.agent.id}/stop`;
+    assertApiError(
+      await context.fixture.request("POST", stopPath, { session: chatSession }),
+      403,
+      "FORBIDDEN",
     );
+    const stopped = await context.fixture.request("POST", stopPath, { session: operations });
     assert.equal(stopped.status, 202);
+    const afterStop = await injectJson(context.fixture, "GET", "/", {
+      headers: { host: nativeAuthority({ origin }), origin, cookie: chatSession.cookie },
+    });
+    assert.equal(afterStop.statusCode, 403);
+    assert.equal(context.upstream.requests.length, 1, "a stopping Agent must not accept new chats");
     const stoppedStatus = await nativeStatus(context);
     assert.equal(stoppedStatus.status, 200);
     const stoppedStatusData = statusData(stoppedStatus);

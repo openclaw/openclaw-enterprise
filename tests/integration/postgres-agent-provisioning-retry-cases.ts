@@ -295,6 +295,15 @@ export function registerRetryCases() {
         [succeeded.agentId],
         "retry must resume the accepted provisioning plan instead of creating a replacement Agent",
       );
+      // No ownerRole is configured. Retrying must not manufacture an Agent grant for the
+      // requester, whose bootstrap permissions would otherwise conceal an extra binding.
+      const owners = await fixture.pool.query(
+        `SELECT 1 FROM occ.iam_access_bindings
+         WHERE namespace_id = $1 AND resource_kind = 'agent' AND resource_id = $2
+           AND identity_subject_id = $3`,
+        [namespace.id, succeeded.agentId, await fixture.administratorPrincipalId()],
+      );
+      assert.equal(owners.rowCount, 0);
       const revisions = await fixture.pool.query<{ id: string }>(
         "SELECT id FROM occ.agent_revisions WHERE namespace_id = $1 AND agent_id = $2",
         [namespace.id, succeeded.agentId],
