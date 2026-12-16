@@ -1078,6 +1078,7 @@ async function runHistoryCommand(
       "MIGRATION_LEGACY_HARNESS_BINDINGS",
       "MIGRATION_NAMESPACE_SECRETS_REMAIN",
       "MIGRATION_SANDBOX_NETWORK_POLICY_PENDING",
+      "MIGRATION_CREDENTIAL_BINDING_UPGRADE",
     ]) {
       if (code === 1 && output.includes(`"code":"${reason}"`)) {
         if (expectedMessage !== undefined) {
@@ -2899,24 +2900,56 @@ test(
       },
     };
     const revisionId = `rev_${randomUUID()}`;
-    // Admit the released schema's shape through its real constraints before exercising production migration.
-    await db.app.query(
-      `INSERT INTO occ.agent_revisions (id, namespace_id, agent_id, revision_number, backend_id, admitted_spec, admitted_at)
-     SELECT $1, namespace_id, agent_id, 2, backend_id, $2::jsonb, now() FROM occ.agent_revisions WHERE id=$3`,
-      [revisionId, JSON.stringify(spec), original.id],
-    );
-    const read = async () =>
-      (
-        await db.app.query("SELECT admitted_spec FROM occ.agent_revisions WHERE id=$1", [
-          revisionId,
-        ])
-      ).rows[0].admitted_spec;
+    const startupRevisionId = `rev_${randomUUID()}`;
+    const startupAuth = {
+      method: "credential_source",
+      sourceId,
+      startup: { delivery: "direct", loginMode: "api_key" },
+    };
+    const startupSpec = {
+      ...original.admitted_spec,
+      credential_sources: [source],
+      harness_auth: { ...startupAuth, ...source },
+    };
+    const insert = (id, number, saved) =>
+      db.app.query(
+        `INSERT INTO occ.agent_revisions (id, namespace_id, agent_id, revision_number, backend_id, admitted_spec, admitted_at)
+         SELECT $1, namespace_id, agent_id, $2, backend_id, $3::jsonb, now() FROM occ.agent_revisions WHERE id=$4`,
+        [id, number, JSON.stringify(saved), original.id],
+      );
+    // The predecessor admits both staged delivery and direct startup with a saved Source.
+    await insert(revisionId, 2, spec);
+    await insert(startupRevisionId, 3, startupSpec);
+    const read = async (id = revisionId) =>
+      (await db.app.query("SELECT admitted_spec FROM occ.agent_revisions WHERE id=$1", [id]))
+        .rows[0].admitted_spec;
     const receipts = await historyReceipts(db.migrator);
+    // The predecessor could also admit startup without the Source snapshot. Refuse that
+    // revision before shutdown and leave all saved authority intact on either path.
+    const unverifiedRevision = `rev_${randomUUID()}`;
+    const unverifiedSpec = { ...startupSpec };
+    delete unverifiedSpec.credential_sources;
+    await insert(unverifiedRevision, 4, unverifiedSpec);
+    assert.deepEqual(await runHistoryCommand(db, "production", "--check"), {
+      ok: false,
+      code: "MIGRATION_CREDENTIAL_BINDING_UPGRADE",
+    });
+    assert.deepEqual(await runHistoryCommand(db, "production"), {
+      ok: false,
+      code: "MIGRATION_FAILED",
+    });
+    assert.deepEqual(await historyReceipts(db.migrator), receipts);
+    assert.deepEqual(await read(), spec);
+    assert.deepEqual(await read(startupRevisionId), startupSpec);
+    assert.deepEqual(await read(unverifiedRevision), unverifiedSpec);
+    // Remove the negative fixture from this disposable database before testing a valid upgrade.
+    await db.migrator.query("DELETE FROM occ.agent_revisions WHERE id=$1", [unverifiedRevision]);
     assert.deepEqual(await runHistoryCommand(db, "production", "--check"), {
       ok: true,
       history: "preCredentialDeploymentBindings",
     });
     assert.deepEqual(await read(), spec);
+    assert.deepEqual(await read(startupRevisionId), startupSpec);
     assert.deepEqual(await runHistoryCommand(db, "production"), {
       ok: true,
       history: "preCredentialDeploymentBindings",
@@ -2936,6 +2969,8 @@ test(
         bindings: upgradedBindings,
       },
     });
+    const upgradedStartup = { ...startupSpec, harness_auth: startupAuth };
+    assert.deepEqual(await read(startupRevisionId), upgradedStartup);
     const { PostgresPlatformState } =
       await import("../../packages/occ/src/state/postgres-state.ts");
     await withPool(db.applicationUrl, async (pool) => {
@@ -2945,10 +2980,18 @@ test(
       );
       assert.equal(restored?.id, revisionId);
       assert.deepEqual(restored.credentialDeployment?.bindings, upgradedBindings);
+      const restoredStartup = await state.read((view) =>
+        view.revisions.findRevision(namespaceId, original.agent_id, startupRevisionId),
+      );
+      assert.equal(restoredStartup?.id, startupRevisionId);
+      assert.deepEqual(restoredStartup.harnessAuth, startupAuth);
+      assert.deepEqual(restoredStartup.credentialSources, [source]);
+      assert.equal(restoredStartup.credentialDeployment, undefined);
     });
     const upgraded = await read();
     assert.deepEqual(await runHistoryCommand(db, "production"), { ok: true, history: "completed" });
     assert.deepEqual(await read(), upgraded);
+    assert.deepEqual(await read(startupRevisionId), upgradedStartup);
   },
 );
 

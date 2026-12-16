@@ -31,16 +31,18 @@ const credentialBindingMigration = "0153_credential_deployment_bindings";
 const credentialBindingUpgradeRefusal = {
   code: "MIGRATION_CREDENTIAL_BINDING_UPGRADE",
   message:
-    "Migration 0153 cannot safely match a saved credential policy to its binding or Source. Preserve the Agent revisions and reconcile their credential settings before retrying.",
+    "Migration 0153 cannot safely match a saved credential policy to its binding or saved Harness credentials to their Source. Preserve the Agent revisions and reconcile their credential settings before retrying.",
 };
 const legacyCredentialBindings = `(admitted_spec->'credential_deployment') ? 'injectionPolicies'`;
+const legacyHarnessSource = `admitted_spec #>> '{harness_auth,method}' = 'credential_source'
+  AND (admitted_spec->'harness_auth') ?| ARRAY['sourceType', 'tokenServiceInstanceId']`;
 const credentialBindingUpgradeGuard = `
 DO $$
 BEGIN
   IF EXISTS (
     SELECT 1 FROM occ.agent_revisions
     CROSS JOIN LATERAL (SELECT admitted_spec->'credential_deployment' AS policy) deployment
-    WHERE ${legacyCredentialBindings}
+    WHERE (${legacyCredentialBindings}
       AND CASE
         WHEN jsonb_typeof(policy->'bindings') IS DISTINCT FROM 'array'
           OR jsonb_typeof(policy->'injectionPolicies') IS DISTINCT FROM 'array' THEN true
@@ -59,24 +61,28 @@ BEGIN
           )
           OR (SELECT count(DISTINCT b->>'bindingRef') FROM jsonb_array_elements(policy->'bindings') b)
             <> jsonb_array_length(policy->'bindings')
-          OR ((admitted_spec->'harness_auth') ?| ARRAY['sourceType', 'tokenServiceInstanceId']
-            AND NOT EXISTS (
-              SELECT 1 FROM jsonb_array_elements(admitted_spec->'credential_sources') source
-              WHERE source->>'sourceId'=admitted_spec #>> '{harness_auth,sourceId}'
-                AND source->'sourceType'=admitted_spec #> '{harness_auth,sourceType}'
-                AND source->'tokenServiceInstanceId'=admitted_spec #> '{harness_auth,tokenServiceInstanceId}'
-            ))
-      END
+      END)
+      OR (${legacyHarnessSource}
+        AND CASE
+          WHEN jsonb_typeof(admitted_spec->'credential_sources') IS DISTINCT FROM 'array' THEN true
+          ELSE (SELECT count(*) FROM jsonb_array_elements(admitted_spec->'credential_sources') source
+                WHERE source->>'sourceId'=admitted_spec #>> '{harness_auth,sourceId}'
+                  AND source->'sourceType'=admitted_spec #> '{harness_auth,sourceType}'
+                  AND source->'tokenServiceInstanceId'=admitted_spec #> '{harness_auth,tokenServiceInstanceId}') <> 1
+        END)
   ) THEN
-    RAISE EXCEPTION 'Saved credential binding association is missing or ambiguous' USING ERRCODE='55000';
+    RAISE EXCEPTION 'Saved credential binding or Source association is missing or ambiguous' USING ERRCODE='55000';
   END IF;
 END $$;`;
 
 const convertCredentialBindings = `
 UPDATE occ.agent_revisions r
-SET admitted_spec = r.admitted_spec || jsonb_build_object(
-  'harness_auth', (r.admitted_spec->'harness_auth') - 'sourceType' - 'tokenServiceInstanceId',
-  'credential_deployment', (r.admitted_spec->'credential_deployment') - 'injectionPolicies' ||
+SET admitted_spec = r.admitted_spec
+  || CASE WHEN ${legacyHarnessSource} THEN jsonb_build_object(
+    'harness_auth', (r.admitted_spec->'harness_auth') - 'sourceType' - 'tokenServiceInstanceId'
+  ) ELSE '{}'::jsonb END
+  || CASE WHEN ${legacyCredentialBindings} THEN jsonb_build_object(
+    'credential_deployment', (r.admitted_spec->'credential_deployment') - 'injectionPolicies' ||
     jsonb_build_object('bindings', (
       SELECT jsonb_agg(
         CASE WHEN b.value #>> '{consumer,kind}' = 'credential_source'
@@ -88,8 +94,8 @@ SET admitted_spec = r.admitted_spec || jsonb_build_object(
       JOIN jsonb_array_elements(r.admitted_spec #> '{credential_deployment,injectionPolicies}') p(value)
         ON p.value->>'bindingRef'=b.value->>'bindingRef'
     ))
-)
-WHERE ${legacyCredentialBindings};`;
+  ) ELSE '{}'::jsonb END
+WHERE ${legacyCredentialBindings} OR (${legacyHarnessSource});`;
 
 export class UnsupportedPostgresVersionError extends Error {
   constructor() {
