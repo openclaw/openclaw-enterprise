@@ -237,9 +237,10 @@ the API's migrated PostgreSQL database, not its listener or authentication setti
 | `OCC_WORKER_READINESS_PATH`         | Optional absolute path.        | Writes a private freshness marker after real queue-health observations; required by packaged worker probes.                                                                      |
 | `OCC_WORKER_LIVENESS_PATH`          | Optional absolute path.        | Writes a private marker as the run loop makes progress, even through database outages; the packaged liveness probe restarts a worker whose marker is stale.                      |
 
-Packaged worker probes require regular marker files and refuse directory paths.
-Use separate files for readiness and liveness. The worker rejects the same
-filename in the same directory, including through a directory symlink.
+Use separate regular files for readiness and liveness. The worker rejects two
+paths to the same file, including a directory symlink or a Windows short name.
+When both paths are set, the readiness probe also checks that the files are
+distinct. It checks the age of the readiness marker only.
 
 The run loop writes the liveness marker at startup, at the start of every pass
 and on every claim renewal. A database outage keeps it moving; the packaged

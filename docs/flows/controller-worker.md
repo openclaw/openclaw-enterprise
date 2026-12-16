@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
 updated: 2026-12-16
-last_updated_session: authoring-run/09979aa7-3f6d-4759-8f4e-49804c7b5e6c
+last_updated_session: authoring-run/f266108c-a542-4474-89bd-b68aedb14e7d
 ---
 
 # Controller Worker Flow
@@ -61,11 +61,10 @@ graph TD
 `apps/controller/src/worker-startup.ts:startWorker`,
 `apps/controller/src/worker.ts:ControllerWorker.start`
 
-`startWorker` rejects shared health markers before clearing stale files.
-It writes the liveness marker and creates `ControllerWorker` with an
-application-role pool. Readiness requires a healthy queue observation.
-Development without `OCC_CONFIG_PATH` preflights Docker. Production requires
-explicit configuration.
+`startWorker` rejects shared markers before cleanup and rechecks after
+writing the liveness timestamp. This catches Windows short names before
+the worker connects to PostgreSQL. Readiness requires a healthy queue check.
+Development without `OCC_CONFIG_PATH` preflights Docker.
 
 `start()` loads the Installation, validates IAM, attaches lifecycle hooks and
 checks Compute support before `worker.started`. Unsupported selections abort.
@@ -433,6 +432,8 @@ runtime on failure). So does a deployment whose predecessor stop yielded
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-16 19:29: Reject shared worker marker files. (authoring-run/f266108c-a542-4474-89bd-b68aedb14e7d - 5ff4c6c94cf298c68ef4d75f7161abfbfab1adf7)
 
 - 2026-12-16 18:45: Separate worker health markers at startup. (authoring-run/09979aa7-3f6d-4759-8f4e-49804c7b5e6c - 44c75db49efb0e5e53662bcee8289cd18d3ae354)
 

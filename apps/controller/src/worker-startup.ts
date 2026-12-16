@@ -86,9 +86,34 @@ function markerRefusal(name: string, cause?: unknown) {
   return new Error(`${name} must identify an absolute writable path.`, { cause });
 }
 
-// Probe a sibling so readiness cannot appear before queue health (finding 2311). Use the
-// same suffix for both names and let this filesystem resolve case and directory aliases.
+async function rejectSharedMarkers(readinessPath: string, livenessPath: string, suffix = "") {
+  const ready = await lstat(readinessPath + suffix, { bigint: true }).catch((cause: unknown) => {
+    // The sibling probe must exist. The actual readiness marker normally does not.
+    if (suffix || fileErrorCode(cause) !== "ENOENT") {
+      throw markerRefusal("OCC_WORKER_READINESS_PATH", cause);
+    }
+  });
+  if (!ready) {
+    return;
+  }
+  const live = await lstat(livenessPath + suffix, { bigint: true }).catch((cause: unknown) => {
+    // A valid liveness name can be too long with the suffix. Its actual write is checked next.
+    const code = fileErrorCode(cause);
+    if (code !== "ENOENT" && !(suffix && code === "ENAMETOOLONG")) {
+      throw markerRefusal("OCC_WORKER_LIVENESS_PATH", cause);
+    }
+  });
+  if (live && ready.dev === live.dev && ready.ino === live.ino) {
+    throw new Error("OCC_WORKER_LIVENESS_PATH must differ from OCC_WORKER_READINESS_PATH.");
+  }
+}
+
+// Probe a sibling so readiness cannot appear before queue health (finding 2311).
 async function probeReadinessPath(readinessPath: string, livenessPath: string | undefined) {
+  // Preserve existing shared markers: a Windows short name need not alias the suffixed name.
+  if (livenessPath !== undefined) {
+    await rejectSharedMarkers(readinessPath, livenessPath);
+  }
   const suffix = `.${randomBytes(4).toString("hex")}`;
   const probe = readinessPath + suffix;
   try {
@@ -97,23 +122,8 @@ async function probeReadinessPath(readinessPath: string, livenessPath: string | 
     throw markerRefusal("OCC_WORKER_READINESS_PATH", cause);
   }
   try {
-    if (livenessPath === undefined) {
-      return;
-    }
-    const live = await lstat(livenessPath + suffix, { bigint: true }).catch((cause: unknown) => {
-      // A valid liveness name can be too long with the suffix. Its actual write is checked next.
-      const code = fileErrorCode(cause);
-      if (code !== "ENOENT" && code !== "ENAMETOOLONG") {
-        throw markerRefusal("OCC_WORKER_LIVENESS_PATH", cause);
-      }
-    });
-    if (live) {
-      const ready = await lstat(probe, { bigint: true }).catch((cause: unknown) => {
-        throw markerRefusal("OCC_WORKER_READINESS_PATH", cause);
-      });
-      if (ready.dev === live.dev && ready.ino === live.ino) {
-        throw new Error("OCC_WORKER_LIVENESS_PATH must differ from OCC_WORKER_READINESS_PATH.");
-      }
+    if (livenessPath !== undefined) {
+      await rejectSharedMarkers(readinessPath, livenessPath, suffix);
     }
   } finally {
     await unlink(probe).catch((cause: unknown) => {
@@ -223,9 +233,13 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
     // bound, and an unwritable path fails here rather than as a restart loop later.
     if (livenessPath !== undefined) {
       try {
-        await writeFile(livenessPath, `${Date.now()}\n`, { encoding: "utf8", mode: 0o600 });
+        await writeFile(livenessPath, `${Date.now()}\n`, { flag: "wx", mode: 0o600 });
       } catch (cause) {
         throw markerRefusal("OCC_WORKER_LIVENESS_PATH", cause);
+      }
+      // Windows can assign a short name only when the actual liveness file appears.
+      if (readinessPath !== undefined) {
+        await rejectSharedMarkers(readinessPath, livenessPath);
       }
     }
     const databasePoolOptions = workerDatabasePoolOptions(databaseTimeoutMs);

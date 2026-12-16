@@ -1,7 +1,17 @@
 import assert from "node:assert/strict";
 import type { SpawnOptions } from "node:child_process";
-import { existsSync } from "node:fs";
-import { chmod, cp, mkdir, readdir, readFile, rename, symlink, writeFile } from "node:fs/promises";
+import { existsSync, statSync } from "node:fs";
+import {
+  chmod,
+  cp,
+  link,
+  mkdir,
+  readdir,
+  readFile,
+  rename,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { constants } from "node:os";
 import { dirname, join, sep, toNamespacedPath } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -577,38 +587,44 @@ export function registerStartupProcessResolutionCases(
     await mkdir(join(root, "ready"));
     await mkdir(join(root, "live"));
     await symlink(join(root, "ready"), join(root, "alias"), "junction");
-    const start = (ready: string, live: string) =>
-      boot("apps/controller/src/worker.mjs", {
+    const check = async (ready: string, live: string, expected: string) => {
+      const worker = await boot("apps/controller/src/worker.mjs", {
         ...shared,
         OCC_WORKER_READINESS_PATH: `${directory}/${ready}`,
         OCC_WORKER_LIVENESS_PATH: `${directory}/${live}`,
       });
+      assert.equal(worker.status, 1);
+      assert.equal(startupDiagnostic(worker.stderr, "worker.startup-error").code, expected, live);
+      assert.ok(!worker.stderr.includes(directory));
+    };
+    const refused = "WORKER_LIVENESS_PATH_INVALID";
+    const reachedDatabase = "PERSISTENCE_UNAVAILABLE";
 
     // The liveness write at startup would signal readiness before a healthy queue observation.
     const marker = join(root, "ready", "marker");
     await writeFile(marker, "previous observation");
     for (const live of ["ready/marker", "ready/./marker", "alias/marker"]) {
-      const refused = await start("ready/marker", live);
-      assert.equal(refused.status, 1);
-      assert.equal(
-        startupDiagnostic(refused.stderr, "worker.startup-error").code,
-        "WORKER_LIVENESS_PATH_INVALID",
-        live,
-      );
-      assert.ok(!refused.stderr.includes(directory));
+      await check("ready/marker", live, refused);
       assert.equal(await readFile(marker, "utf8"), "previous observation");
+    }
+
+    // Two existing names for one file must survive refusal, even when their siblings differ.
+    if (process.platform === "linux") {
+      const other = join(root, "live", "other");
+      await link(marker, other);
+      await check("ready/marker", "live/other", refused);
+      assert.equal(await readFile(marker, "utf8"), "previous observation");
+      assert.equal(await readFile(other, "utf8"), "previous observation");
     }
 
     // Let the filesystem decide whether case alone distinguishes the markers. Cover a stale
     // marker as well as a first boot where neither path exists yet.
     const aliases = existsSync(join(root, "ready", "Marker"));
     for (const name of ["marker", "fresh"]) {
-      const result = await start(`ready/${name}`, `ready/${name.toUpperCase()}`);
-      assert.equal(result.status, 1);
-      assert.equal(
-        startupDiagnostic(result.stderr, "worker.startup-error").code,
-        aliases ? "WORKER_LIVENESS_PATH_INVALID" : "PERSISTENCE_UNAVAILABLE",
-        name,
+      await check(
+        `ready/${name}`,
+        `ready/${name.toUpperCase()}`,
+        aliases ? refused : reachedDatabase,
       );
       if (aliases) {
         assert.equal(await readFile(marker, "utf8"), "previous observation");
@@ -617,12 +633,36 @@ export function registerStartupProcessResolutionCases(
     }
 
     // The same filename in two different directories still reaches PostgreSQL.
-    const distinct = await start("ready/marker", "live/marker");
-    assert.equal(distinct.status, 1);
-    assert.equal(
-      startupDiagnostic(distinct.stderr, "worker.startup-error").code,
-      "PERSISTENCE_UNAVAILABLE",
-    );
+    await check("ready/marker", "live/marker", reachedDatabase);
+    // Creating the file alone does not prove that startup can write progress data.
+    assert.ok(statSync(join(root, "live", "marker")).size > 0);
+
+    // Windows can assign a short name when it creates the long file. Exercise only the
+    // relationship the volume actually provides, without creating the short name ourselves.
+    const long = "worker-liveness-sample.json";
+    const short = "WORKER~1.JSO";
+    await check(`ready/${short}`, `live/${long}`, reachedDatabase);
+    const existing = join(root, "existing", long);
+    const lookup = join(root, "existing", short);
+    await mkdir(join(root, "existing"));
+    await writeFile(existing, "previous observation");
+    if (!statSync(lookup, { throwIfNoEntry: false })) {
+      t.diagnostic(
+        "No generated WORKER~1.JSO on this volume; testing the names as distinct files.",
+      );
+      await check(`existing/${short}`, `existing/${long}`, reachedDatabase);
+      return;
+    }
+    assert.equal(await readFile(lookup, "utf8"), "previous observation");
+    await check(`existing/${short}`, `existing/${long}`, refused);
+    assert.equal(await readFile(existing, "utf8"), "previous observation");
+
+    // A different empty directory rules out reuse of a previously deleted short name.
+    const fresh = join(root, "fresh");
+    await mkdir(fresh);
+    await check(`fresh/${short}`, `fresh/${long}`, refused);
+    assert.deepEqual(await readdir(fresh), []);
+    t.diagnostic("Verified generated 8.3 alias WORKER~1.JSO on restart and first boot.");
   });
 
   test("only the actual API process reads ChatGPT admin credentials and backend accounts require PostgreSQL", async (t) => {
