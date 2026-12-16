@@ -12,6 +12,7 @@ type SettingsScenario = ScimFixtureScenario &
     name: string;
     path: "/console/settings";
     description: string;
+    serviceKeys?: "populated" | "empty";
     debugEnabled?: boolean;
     storageUnavailable?: boolean;
     steps?: readonly string[];
@@ -23,7 +24,78 @@ type SettingsScenario = ScimFixtureScenario &
     rules?: readonly SettingsRule[];
   };
 
+const serviceKeyBase = {
+  group: "Pages/Settings",
+  path: "/console/settings",
+  serviceKeys: "populated",
+} as const;
+
+const keyLookup = [
+  {
+    selector: '[aria-labelledby="service-key-settings-title"] form input[required]',
+    value: "sp_00000000-0000-4000-8000-000000000002",
+  },
+  {
+    selector: '[aria-labelledby="service-key-settings-title"] form input:not([required])',
+    value: "ns_00000000-0000-4000-8000-000000000001",
+  },
+  { click: "Load keys" },
+] satisfies StoryAction[];
+
 export const settingsScenarios = {
+  serviceKeys: {
+    ...serviceKeyBase,
+    name: "Service API keys",
+    description:
+      "Issue a simulated service key, download its CLI file, and revoke it from the ServicePrincipal’s key list.",
+    actions: keyLookup,
+    steps: [
+      "Confirm the list shows the saved key’s name, ID, and expiration.",
+      "Choose Issue service API key. Enter CI reader and a lifetime of 1 day, then issue the key.",
+      "Download the key file, then close the dialog. The key appears in the list and its credential is available only in the download.",
+      "Choose Revoke next to CI reader and confirm. The key disappears from the list.",
+    ],
+  },
+  serviceKeysEmpty: {
+    ...serviceKeyBase,
+    name: "Service API keys empty",
+    serviceKeys: "empty",
+    description:
+      "An authorized ServicePrincipal has no stored keys. The issuance action is available.",
+    actions: keyLookup,
+  },
+  serviceKeysLoading: {
+    ...serviceKeyBase,
+    name: "Service API keys loading",
+    description: "Results and actions wait for the scoped key list.",
+    actions: keyLookup,
+    rules: [{ path: "/api/auth/service-keys", queryParam: "servicePrincipalId", hold: true }],
+  },
+  serviceKeysUnavailable: {
+    ...serviceKeyBase,
+    name: "Service API keys unavailable",
+    description: "The first key read fails. Load keys retries the read with the same inputs.",
+    actions: keyLookup,
+    rules: [
+      { path: "/api/auth/service-keys", queryParam: "servicePrincipalId", status: 503, once: true },
+    ],
+  },
+  serviceKeysGrantDenied: {
+    ...serviceKeyBase,
+    name: "Service API keys permission denied",
+    description:
+      "An Installation administrator lacks a grant on the ServicePrincipal. The list and actions stay hidden.",
+    actions: keyLookup,
+    rules: [
+      {
+        path: "/api/auth/service-keys",
+        queryParam: "servicePrincipalId",
+        status: 403,
+        code: "FORBIDDEN",
+        message: "The caller does not hold every grant of the target ServicePrincipal.",
+      },
+    ],
+  },
   settings: {
     group: "Pages/Settings",
     name: "Account",

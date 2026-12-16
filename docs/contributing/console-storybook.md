@@ -217,6 +217,9 @@ Moved to [Agent workflows](console-storybook-agent-workflows.md#delete).
 
 ## Maintain coverage
 
+Use the [Service API key workflow](../../scripts/console-storybook/service-key-workflow.md)
+to review issuance, download, and revocation in **Pages / Settings**.
+
 In **Pages/Settings → Nested Driver values**, expand a Driver and switch between
 **Fields** and **JSON**. Confirm that nesting, arrays, empty values, and redaction
 stay intact and the open groups remain open. Scroll the long page to verify that

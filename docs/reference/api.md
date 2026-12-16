@@ -88,7 +88,7 @@ the paths.
 
 | Resource | Operations |
 | --- | --- |
-| [Authentication](#authentication) | 36 operations |
+| [Authentication](#authentication) | 37 operations |
 | [Backends](#backends) | 1 operation |
 | [Connections](#connections) | 20 operations |
 | [Installation](#installation) | 26 operations |
@@ -140,6 +140,7 @@ the paths.
 | [`POST /api/auth/scim/token/issue`](#post-apiauthscimtokenissue) | Issue the first SCIM bearer token |
 | [`POST /api/auth/scim/token/revoke`](#post-apiauthscimtokenrevoke) | Revoke the SCIM bearer token |
 | [`POST /api/auth/scim/token/rotate`](#post-apiauthscimtokenrotate) | Rotate the SCIM bearer token |
+| [`GET /api/auth/service-keys`](#get-apiauthservicekeys) | List service API key metadata for a ServicePrincipal |
 | [`POST /api/auth/service-keys`](#post-apiauthservicekeys) | Issue a service API key |
 | [`DELETE /api/auth/service-keys/{keyId}`](#delete-apiauthservicekeyskeyid) | Revoke a service API key |
 | [`GET /api/auth/session`](#get-apiauthsession) | Inspect authentication without revealing session tokens |
@@ -2275,6 +2276,77 @@ Example response
       },
       "version": 3
     }
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `GET /api/auth/service-keys`
+
+<span id="get-apiauthservicekeys"></span>
+
+List service API key metadata for a ServicePrincipal
+
+**Operation ID:** `listServiceKeys`
+
+**Permissions:** Requires a session or Installation-scoped service key with administer on the Installation. With no query, reports whether the selected IAM Driver supports service key management. To list stored key metadata, name an existing non-Agent ServicePrincipal and its exact Namespace, if scoped. The caller must hold every IAM grant of that ServicePrincipal. Each page returns up to 50 records with no credential values. Pass nextOffset as offset to continue.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `servicePrincipalId` | query | `string` | No | min length: 1; max length: 200 | "principal-docs-agent" |
+| `namespaceId` | query | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
+| `offset` | query | `string` | No | pattern: `^[0-9]{1,9}$` | "0" |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | Bad Request |
+| `401` | Unauthorized |
+| `403` | Forbidden |
+| `404` | Not Found |
+| `409` | Conflict |
+| `503` | Service Unavailable |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.available` | `boolean` | Yes | — |
+| `data.keys` | `array<object>` | Yes | — |
+| `data.keys[].expiresAt` | `string (date-time)` | Yes | — |
+| `data.keys[].id` | `string` | Yes | — |
+| `data.keys[].name` | `string` | Yes | — |
+| `data.keys[].namespaceId` | `string` | No | — |
+| `data.keys[].servicePrincipalId` | `string` | Yes | — |
+| `data.nextOffset` | `integer` | No | minimum: 1 |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | — |
+
+Example response
+```json
+{
+  "data": {
+    "available": true,
+    "keys": [
+      {
+        "expiresAt": "2026-10-02T12:00:00.000Z",
+        "id": "key-docs-automation",
+        "name": "Documentation automation",
+        "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
+        "servicePrincipalId": "principal-docs-agent"
+      }
+    ]
   },
   "meta": {
     "requestId": "req_123e4567-e89b-42d3-a456-426614174000"

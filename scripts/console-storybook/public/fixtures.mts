@@ -56,6 +56,7 @@ type FixtureScenario = Parameters<typeof createCeilingFixture>[0] &
   Parameters<typeof createNetworkPolicyFixture>[0] &
   Omit<Parameters<typeof installationFixture>[0], "pluginCapabilities"> &
   Parameters<typeof installationDriverConfigurations>[0] & {
+    serviceKeys?: "populated" | "empty";
     oauthCatalog?: string;
     group?: string;
     initialCredentialSources?: readonly CredentialSourceResponse["data"][];
@@ -495,6 +496,21 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
     seedAgent: () => lifecycle.seedAgent(),
   });
   const ceiling = createCeilingFixture(scenario, createdAt);
+  const keyTarget = {
+    servicePrincipalId: "sp_00000000-0000-4000-8000-000000000002",
+    namespaceId: "ns_00000000-0000-4000-8000-000000000001",
+  };
+  const keyRecords =
+    scenario.serviceKeys === "populated"
+      ? [
+          {
+            ...keyTarget,
+            id: "storybook-key-reader",
+            name: "Reporting reader",
+            expiresAt: "2030-12-15T12:00:00.000Z",
+          },
+        ]
+      : [];
   let deployRevoked = false;
   if (scenario.revokeDeployOnRefresh) {
     window.addEventListener(
@@ -553,6 +569,51 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
     if (path === "/api/auth/sign-out" && method === "POST") {
       signedIn = false;
       return response({});
+    }
+    if (path === "/api/auth/service-keys") {
+      if (method === "GET") {
+        if (!url.searchParams.has("servicePrincipalId")) {
+          return response({ available: scenario.serviceKeys !== undefined, keys: [] });
+        }
+        if (
+          url.searchParams.get("servicePrincipalId") !== keyTarget.servicePrincipalId ||
+          url.searchParams.get("namespaceId") !== keyTarget.namespaceId
+        ) {
+          return error(
+            400,
+            "INVALID_REQUEST",
+            "An existing non-Agent ServicePrincipal in the exact scope is required.",
+          );
+        }
+        return response({ available: true, keys: keyRecords });
+      }
+      if (
+        method === "POST" &&
+        body &&
+        typeof body === "object" &&
+        "name" in body &&
+        typeof body.name === "string" &&
+        "expiresIn" in body &&
+        typeof body.expiresIn === "number"
+      ) {
+        const metadata = {
+          ...keyTarget,
+          id: crypto.randomUUID(),
+          name: body.name,
+          expiresAt: new Date(Date.now() + body.expiresIn * 1000).toISOString(),
+        };
+        keyRecords.push(metadata);
+        return response({ ...metadata, key: "storybook-placeholder-only" }, 201);
+      }
+    }
+    if (path.startsWith("/api/auth/service-keys/") && method === "DELETE") {
+      const id = path.split("/").at(-1);
+      const index = keyRecords.findIndex((key) => key.id === id);
+      if (index < 0) {
+        return error(404, "NOT_FOUND", "The service API key was not found.");
+      }
+      keyRecords.splice(index, 1);
+      return response({ id, revoked: true });
     }
     const scimResponse = scim(path, method, body);
     if (scimResponse) {

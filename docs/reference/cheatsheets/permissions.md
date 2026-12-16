@@ -60,7 +60,9 @@ each operation.
 [Sign-in, sign-out, and session lookup](../api.md#authentication) use session
 rules rather than resource permissions. Installation bootstrap and account
 creation require a human session; service-key administration also accepts an
-authorized Installation-scoped service key. A Namespace-scoped key cannot access
+authorized Installation-scoped service key. Listing, issuing, and revoking a key
+require Installation `administer` and coverage of the target ServicePrincipal's
+current grants. A Namespace-scoped key cannot access
 another Namespace or Installation endpoints. An Installation-scoped key still
 needs its principal’s own grants; it does not inherit the issuer’s. See
 [service key scope](../authentication/service-api-keys.md#request-admission-and-scope).

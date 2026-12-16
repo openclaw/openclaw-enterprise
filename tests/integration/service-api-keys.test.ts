@@ -661,6 +661,68 @@ test("service API keys authenticate scoped automation without replacing sessions
     },
   );
 
+  await t.test(
+    "service key metadata pages cover one authorized principal without disclosing key material",
+    async () => {
+      const listing = "/api/auth/service-keys";
+      const query = new URLSearchParams({ servicePrincipalId: principal.id, namespaceId });
+      assert.deepEqual((await request("GET", listing)).data, { available: true, keys: [] });
+      assert.equal(
+        (await request("GET", `${listing}?servicePrincipalId=${principal.id}`)).status,
+        400,
+      );
+      assert.equal((await request("GET", `${listing}?servicePrincipalId=%00`)).status, 400);
+      const ids = new Set<string>();
+      // Cross a page boundary with real issued keys on an isolated principal, and keep the
+      // Namespace principal used by the other cases untouched.
+      const pagePrincipal: ServicePrincipal = {
+        kind: "service_principal",
+        id: `sp_${randomUUID()}`,
+        namespaceId,
+      };
+      policy.identities.push(pagePrincipal);
+      query.set("servicePrincipalId", pagePrincipal.id);
+      try {
+        for (let index = 0; index < 51; index++) {
+          const created = await request("POST", listing, {
+            body: { ...body, servicePrincipalId: pagePrincipal.id, name: `page-${index}` },
+          });
+          assert.equal(created.status, 201);
+          ids.add(stringField(created.data, "id"));
+        }
+        const first = await request("GET", `${listing}?${query}`);
+        assert.equal(first.status, 200);
+        const page = record(first.data);
+        assert.ok(Array.isArray(page.keys));
+        assert.equal(page.keys.length, 50);
+        assert.equal(page.nextOffset, 50);
+        query.set("offset", String(page.nextOffset));
+        const second = await request("GET", `${listing}?${query}`);
+        assert.equal(second.status, 200);
+        const last = record(second.data);
+        assert.ok(Array.isArray(last.keys));
+        assert.equal(last.keys.length, 1);
+        assert.equal(last.nextOffset, undefined);
+        const keys = [...page.keys, ...last.keys];
+        assert.deepEqual(new Set(keys.map((key) => stringField(key, "id"))), ids);
+        for (const key of keys) {
+          assert.deepEqual(Object.keys(record(key)).sort(), [
+            "expiresAt",
+            "id",
+            "name",
+            "namespaceId",
+            "servicePrincipalId",
+          ]);
+          assert.equal(stringField(key, "servicePrincipalId"), pagePrincipal.id);
+        }
+      } finally {
+        for (const id of ids) {
+          assert.equal((await request("DELETE", `${listing}/${id}`)).status, 200);
+        }
+      }
+    },
+  );
+
   await t.test("a requested lifetime sets the key's expiry", async () => {
     const before = Date.now();
     const shortLived = await request("POST", "/api/auth/service-keys", {
