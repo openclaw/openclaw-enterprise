@@ -1,3 +1,4 @@
+import { isStoredPermissionAction } from "@openclaw-enterprise/contracts";
 import type {
   AccessBinding,
   Group,
@@ -16,7 +17,6 @@ import {
 } from "../errors.ts";
 import {
   IAM_CONFIGURATION_LOCK_KEY,
-  PERMISSION_ACTIONS,
   permissions,
   RESOURCE_KINDS,
   restrictionFromRow,
@@ -403,7 +403,7 @@ export function validateIAMState(state: PersistedNativeIAMState, requireComplete
     if (
       restrictionIds.has(restriction.id) ||
       restriction.effect !== "deny" ||
-      !PERMISSION_ACTIONS.has(restriction.action) ||
+      !isStoredPermissionAction(restriction.action, restriction.resourceKind) ||
       !RESOURCE_KINDS.has(restriction.resourceKind) ||
       (restriction.namespaceId !== undefined &&
         restriction.resourceKind === "namespace" &&
@@ -430,6 +430,12 @@ export async function insertIAMState(
   state: PersistedNativeIAMState,
 ): Promise<void> {
   validateIAMState(state, true);
+  if (
+    state.roles.some((role) => role.permissions.some(({ action }) => action === "interact")) ||
+    state.restrictions.some(({ action }) => action === "interact")
+  ) {
+    throw new PersistedStateInvalidError("This release cannot seed Agent chat permissions.");
+  }
   for (const identity of state.identities) {
     await client.query(
       `INSERT INTO occ.iam_identities (id, namespace_id, agent_id, kind, issuer, subject)
