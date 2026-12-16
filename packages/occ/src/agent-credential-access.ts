@@ -297,14 +297,37 @@ export function createAgentCredentialAccess({
     for (const { sourceId } of bindings) {
       await authorizeSourceOperate(principalId, namespaceId, sourceId);
     }
+    return qualifyAttachedSources(state, namespaceId, bindings, harnessAuth, async (sourceId) =>
+      lockedModelSource?.id === sourceId
+        ? lockedModelSource
+        : state.credentialSources.lockCredentialSource(namespaceId, sourceId),
+    );
+  }
+
+  // Policy edits evaluate the constraints of the Agent's existing selections. This read
+  // grants no Source access. Deployment locks the Sources and checks both principals.
+  function networkPolicySources(state: PlatformReadView, agent: Readonly<Agent>) {
+    return qualifyAttachedSources(
+      state,
+      agent.namespaceId,
+      agent.credentialSources ?? [],
+      agent.harnessAuth,
+      (id) => state.credentialSources.findCredentialSource(agent.namespaceId, id),
+    );
+  }
+
+  async function qualifyAttachedSources(
+    state: PlatformReadView,
+    namespaceId: string,
+    bindings: readonly AgentCredentialSourceBinding[],
+    harnessAuth: HarnessAuthBinding | null | undefined,
+    find: (id: string) => Promise<Readonly<CredentialSource> | undefined>,
+  ) {
     const sources: CredentialSource[] = [];
     const directBindings: DirectTemplateCredentialBinding[] = [];
     for (const binding of bindings) {
       const { sourceId, environment } = binding;
-      const source =
-        lockedModelSource?.id === sourceId
-          ? lockedModelSource
-          : await state.credentialSources.lockCredentialSource(namespaceId, sourceId);
+      const source = await find(sourceId);
       if (source === undefined || source.state !== "ready") {
         throw new ScopeViolationError(
           "The credential source is unavailable in the exact Namespace.",
@@ -943,6 +966,7 @@ export function createAgentCredentialAccess({
   return {
     authorizeBoundCredentialSources,
     authorizeAgentCredentialSources,
+    networkPolicySources,
     authorizePluginCredentialSources,
     qualifyPluginCredentialSource,
     directTemplateCapable,

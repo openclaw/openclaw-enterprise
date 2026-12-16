@@ -137,9 +137,10 @@ function strandsDriver(authentication: KubernetesAuthentication = { mode: "inClu
         nodeSelector: { "kubernetes.io/arch": "arm64" },
         controlPlanePeer: { namespace: "controller", podLabels: { app: "controller" } },
       },
-      policy: { network: { endpoints: [] } },
+      policy: { networkPolicies: [] },
     },
     {
+      excludedCidrs: ["10.42.0.0/16", "10.43.0.0/16", "192.0.2.10/32"],
       id: "strands",
       authentication,
       dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
@@ -178,7 +179,7 @@ test("Box bounds listener startup retries to a missing Pod or an owned initializ
   const driver = strandsDriver();
   const revision = routedRevision(
     { id: "kubernetes", implementation: "kubernetes" },
-    { sandboxDriverId: driver.id },
+    { sandboxDriverId: driver.id, sandboxPolicy: driver.admitNetworkPolicy([], 1) },
   );
   const namespace = { ...tenant, name: "execution", status: "ready" } as const;
   const { resourceName } = driver.harnessResource({ revision, namespace });
@@ -287,6 +288,7 @@ test("Compute observes only the Strands execution identity pinned by endpoint di
     core,
   } = providerEndpointFixture({
     sandboxDriver: sandbox,
+    revisionOverrides: { sandboxPolicy: sandbox.admitNetworkPolicy([], 1) },
   });
   const namespace = { ...tenant, name: namespaceName, status: "ready" } as const;
   const { resourceName } = sandbox.harnessResource({ revision, namespace });
@@ -648,6 +650,7 @@ test("Box observer recovers after a transient Kubernetes client initialization f
     core,
   } = providerEndpointFixture({
     sandboxDriver: sandbox,
+    revisionOverrides: { sandboxPolicy: sandbox.admitNetworkPolicy([], 1) },
   });
   const deployments = `/apis/apps/v1/namespaces/${namespaceName}/deployments`;
   const api = await recordingApiServer(t, directory, (request, response) => {

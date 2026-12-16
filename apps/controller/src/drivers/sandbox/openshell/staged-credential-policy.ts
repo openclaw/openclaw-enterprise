@@ -1,11 +1,15 @@
-import { hostPatternsMayOverlap } from "@openclaw-enterprise/contracts";
+import { isDeepStrictEqual } from "node:util";
 import {
+  hostPatternsMayOverlap,
   validRequestPath,
   validateSandboxDeploymentNetworkGrants,
   type AgentRevision,
   type SandboxPolicySnapshot,
 } from "@openclaw-enterprise/contracts";
-import { SandboxNetworkPolicyConflictError } from "@openclaw-enterprise/occ";
+import {
+  sandboxPolicyForLiveEdit,
+  SandboxNetworkPolicyConflictError,
+} from "@openclaw-enterprise/occ";
 import { asRecord, sha256Hex } from "@openclaw-enterprise/utils";
 
 import {
@@ -22,9 +26,10 @@ import { assertPublicGitReads, isPublicGitReadRule } from "./git-network-policy.
 import { githubRepositoryMetadataRequest } from "../../repo/github/access/registry.ts";
 import {
   AGENT_POLICY_PREFIX,
+  OPEN_SHELL_EXTRA_RULE_PREFIX,
   OPEN_SHELL_STAGED_HTTP_RULE_PREFIX,
-  openShellAgentNetworkRules,
   isAgentNetworkRule,
+  openShellEffectiveAgentRules,
   openShellNetworkRouteMayOverlap,
   sameOpenShellPolicy,
 } from "./policy.ts";
@@ -54,7 +59,14 @@ export function stagedCredentialPolicies(
   activeBindingRefs?: ReadonlySet<string>,
   nativeSourceOwner = false,
 ) {
-  const deployment = revision.credentialDeployment;
+  const initial = revision.sandboxPolicy ?? snapshot;
+  // Reapplying the same saved version can change address scope under a new ceiling.
+  const liveEdit =
+    initial.version !== snapshot.version ||
+    !isDeepStrictEqual(initial.publicOnlyAdditions, snapshot.publicOnlyAdditions);
+  const deployment = liveEdit
+    ? sandboxPolicyForLiveEdit(revision, snapshot)
+    : revision.credentialDeployment;
   if (!deployment) {
     credentialPolicyFailure();
   }
@@ -117,26 +129,20 @@ export function stagedCredentialPolicies(
     Object.entries(networks).filter(
       ([name]) =>
         !name.startsWith(AGENT_POLICY_PREFIX) &&
+        !name.startsWith(OPEN_SHELL_EXTRA_RULE_PREFIX) &&
         !name.startsWith(OPEN_SHELL_STAGED_HTTP_RULE_PREFIX) &&
         !name.startsWith(OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX) &&
         !Object.hasOwn(defaults, name),
     ),
   );
-  const additions = openShellAgentNetworkRules(snapshot.additions) as Record<string, unknown>;
-  // Edits can replace or remove an addition without changing a binding.
-  // Keep ordinary ports under the Agent name and give each HTTP route its own name.
-  for (const [name, rule] of Object.entries(additions)) {
-    const desired = withoutHttpRoutes(rule);
-    if (desired === undefined) {
-      delete additions[name];
-    } else {
-      additions[name] = desired;
-    }
-  }
-  if (httpDestinations.some((route) => openShellNetworkRouteMayOverlap(additions, route))) {
-    throw new SandboxNetworkPolicyConflictError(
-      "An Agent network addition overlaps a restricted request.",
-    );
+  // At deployment a credential route can take the name of a narrowed grant.
+  // That name stays with the route, even when an editor removes or reuses the ID.
+  const { rules, replaced } = openShellEffectiveAgentRules(initial, revision.credentialDeployment);
+  const additions = liveEdit
+    ? openShellEffectiveAgentRules(snapshot, deployment, undefined, replaced).rules
+    : rules;
+  if (Object.keys(additions).some((name) => Object.hasOwn(defaults, name))) {
+    credentialPolicyFailure();
   }
   const idleNetworks = { ...trusted, ...desiredDefaults, ...additions };
   assertPublicGitReads(defaults, idleNetworks);
@@ -148,22 +154,24 @@ export function stagedCredentialPolicies(
   );
   const metadataRoutes = new Set<OpenShellPublicRoute>();
   for (const metadata of repositoryMetadata) {
+    const route = publicRoutes.find(
+      (candidate) =>
+        candidate.host.toLowerCase() === metadata.host &&
+        candidate.port === metadata.ports[0]!.from &&
+        candidate.path === metadata.requestPolicy.path,
+    );
+    // Never add a missing grant on restart or widen a saved executable-specific GET.
     if (
+      !route &&
       !deployment.networkAccessPolicy.allowed.some((request) =>
         sameOpenShellPolicy(request, metadata),
       )
     ) {
       continue;
     }
-    const route = publicRoutes.find(
-      (candidate) =>
-        candidate.binary === metadata.binary &&
-        candidate.host.toLowerCase() === metadata.host &&
-        candidate.port === metadata.ports[0]!.from &&
-        candidate.path === metadata.requestPolicy.path,
-    );
     if (
       !route ||
+      route.binary !== metadata.binary ||
       route.rules.length !== 1 ||
       route.rules[0]?.allow.method !== metadata.requestPolicy.method ||
       route.rules[0].allow.path !== metadata.requestPolicy.path ||
@@ -183,10 +191,7 @@ export function stagedCredentialPolicies(
   const deploymentRoutes = new Map<OpenShellPublicRoute, string>();
   validateSandboxDeploymentNetworkGrants(snapshot.deploymentGrants ?? []);
   for (const grant of snapshot.deploymentGrants ?? []) {
-    if (
-      grant.subject !== undefined ||
-      !deployment.bindings.some(({ bindingRef }) => bindingRef === grant.bindingRef)
-    ) {
+    if (!deployment.bindings.some(({ bindingRef }) => bindingRef === grant.bindingRef)) {
       credentialPolicyFailure();
     }
     for (const range of grant.ports) {
@@ -223,6 +228,30 @@ export function stagedCredentialPolicies(
     ...routes,
     ...publicRoutes,
   ];
+  function stagedRuleName(route: (typeof compiled)[number], index: number) {
+    const matching = initial.additions.filter(
+      (grant) =>
+        grant.binary === route.binary &&
+        grant.host.toLowerCase() === route.host.toLowerCase() &&
+        grant.ports.some(({ from, to }) => from <= route.port && route.port <= to),
+    );
+    const originalName =
+      matching.length === 1 ? `${AGENT_POLICY_PREFIX}${matching[0]!.id}` : undefined;
+    const matchingRoutes =
+      originalName === undefined
+        ? []
+        : compiled.filter(
+            (candidate) =>
+              candidate.binary === route.binary &&
+              candidate.host.toLowerCase() === route.host.toLowerCase() &&
+              matching[0]!.ports.some(
+                ({ from, to }) => from <= candidate.port && candidate.port <= to,
+              ),
+          );
+    return originalName !== undefined && matchingRoutes.length === 1 && replaced.has(originalName)
+      ? originalName
+      : `${OPEN_SHELL_STAGED_HTTP_RULE_PREFIX}${sha256Hex(JSON.stringify([route.binary, route.host.toLowerCase(), route.port, route.path, "provider" in route ? route.provider : "public", index]), 16)}`;
+  }
   const groupedPublicRoutes = new Map<
     string,
     {
@@ -279,7 +308,7 @@ export function stagedCredentialPolicies(
       group.entries.push({ route, index });
       continue;
     }
-    const name = `${OPEN_SHELL_STAGED_HTTP_RULE_PREFIX}${sha256Hex(JSON.stringify([route.binary, route.host.toLowerCase(), route.port, route.path, "provider" in route ? route.provider : "public", index]), 16)}`;
+    const name = stagedRuleName(route, index);
     if (Object.hasOwn(admitted, name)) {
       credentialPolicyFailure();
     }
@@ -313,7 +342,7 @@ export function stagedCredentialPolicies(
     let name: string;
     if (group.entries.length === 1) {
       const { route, index } = group.entries[0]!;
-      name = `${OPEN_SHELL_STAGED_HTTP_RULE_PREFIX}${sha256Hex(JSON.stringify([route.binary, route.host.toLowerCase(), route.port, route.path, "public", index]), 16)}`;
+      name = stagedRuleName(route, index);
     } else {
       name = `${OPEN_SHELL_STAGED_HTTP_RULE_PREFIX}${sha256Hex(
         JSON.stringify([
@@ -351,6 +380,8 @@ export function stagedCredentialPolicies(
     }
   }
   return {
+    ordinary: additions,
+    credentialRoutes: routes,
     idle: { ...policy, network_policies: idleNetworks },
     admitted: { ...policy, network_policies: admitted },
     repositoryPublicRuleNames,
@@ -364,16 +395,15 @@ export function stagedCredentialPolicies(
 // A Worker can lose its lease after OpenShell accepts a write. Withdrawal must
 // remove the credential even then, without restoring or granting any Agent rule.
 export function withLoadedAgentRules(
-  admitted: Readonly<Record<string, unknown>>,
+  { admitted, ordinary }: ReturnType<typeof stagedCredentialPolicies>,
   current: Readonly<Record<string, unknown>>,
 ) {
-  const networks = Object.fromEntries(
-    Object.entries(asRecord(admitted.network_policies) ?? {}).filter(
-      ([name]) => !name.startsWith(AGENT_POLICY_PREFIX),
-    ),
-  );
+  const networks = { ...admitted.network_policies };
+  for (const name of Object.keys(ordinary)) {
+    delete networks[name];
+  }
   for (const [name, rule] of Object.entries(asRecord(current.network_policies) ?? {})) {
-    if (isAgentNetworkRule(name, rule)) {
+    if (!Object.hasOwn(networks, name) && isAgentNetworkRule(name, rule)) {
       networks[name] = rule;
     }
   }

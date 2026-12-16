@@ -10,8 +10,8 @@ obtained independently from GitHub. A live provider can charge for the turns.
 
 Both Agents need a successful deployment, HTTP chat enabled, a managed model
 Source, and eligible [Repository Access](../reference/repository-credentials.md)
-with Actions read permission. Use Box `public-https-443` mode; the test rejects
-`pinned-endpoints` because it cannot qualify wildcard download grants.
+with Actions read permission. Enable [download grants](../reference/repository-credentials/access-levels.md#github-actions-download-egress)
+on both Drivers before deployment.
 
 Use a completed job and an unexpired artifact in an authorized repository.
 Download the raw job log and artifact ZIP outside the Agents. Record each byte

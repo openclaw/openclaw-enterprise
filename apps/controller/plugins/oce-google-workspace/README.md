@@ -12,10 +12,12 @@ Use one Google account for Gmail, Google Drive and Google Calendar, or connect t
 
 1. Open **Plugins → Configure plugins** on the Agent and add **Google Workspace**. Under **MCP servers**, check **Gmail** and select **Create connection template**.
 2. The example starts with all three servers and their six scopes checked. For Gmail only, clear Drive and Calendar. Under Gmail, keep only `https://www.googleapis.com/auth/gmail.messages.readonly` checked.
-3. Choose **Enable required Google APIs**. In Google Cloud, select the project that owns your OAuth client and enable the listed services. Allow the selected scopes.
-4. Return to OCE and select **Create template**. OCE discovers each selected server and checks its OAuth settings. Copy the saved template’s **Callback URL** into the web client's **Authorized redirect URIs** in Google Cloud.
-5. If the account dialog shows no eligible client, choose **Open connection templates**. On the new row, select **Register client**. Verify `https://accounts.google.com` and `https://oauth2.googleapis.com/token`, select `client_secret_post`, and enter the client ID and secret. Return to the account dialog and refresh its client list.
-6. Review the requested scopes and sign in. Choose **Load tools**. Select `search_threads`, `get_thread` and `get_message`. Save and deploy the Agent. Ask it to search Gmail for `in:inbox` and summarize the newest conversation.
+3. Use the same Google Cloud project for the next three steps. Choose **Enable required Google APIs** to enable the Gmail API and Gmail MCP API. This does not grant access to your mail.
+4. Under **Configure OAuth scopes**, copy **Selected scopes**. In [Data Access](https://console.cloud.google.com/auth/scopes), choose **Add or remove scopes**. Paste the list into **Manually add scopes**, then choose **Add to table**, **Update** and **Save**. For this example, the list contains only `https://www.googleapis.com/auth/gmail.messages.readonly`.
+5. Choose **Configure OAuth client**. In [Clients](https://console.cloud.google.com/auth/clients), open or create a **Web application** client. Select **Use this client for an AI-powered agent** and save. [Create a separate client](https://developers.google.com/workspace/guides/configure-mcp-servers) if you cannot change this setting or the client also serves non-agent applications.
+6. Return to OCE and choose **Create template**. Copy the saved template’s **Callback URL** into the web client's **Authorized redirect URIs** in Google Cloud and save.
+7. If the account dialog shows no eligible client, choose **Open connection templates**. On the new row, select **Register client**. Verify `https://accounts.google.com` and `https://oauth2.googleapis.com/token`, select `client_secret_post`, and enter the client ID and secret. Return to the account dialog and refresh its client list.
+8. Review the requested scopes and sign in. Google asks you to grant access. Choose **Load tools**. Select `search_threads`, `get_thread` and `get_message`. Save and deploy the Agent. Ask it to search Gmail for `in:inbox` and summarize the newest conversation.
 
 The inbox filter is a search instruction. The grant can read messages outside the inbox.
 
@@ -24,7 +26,7 @@ The inbox filter is a search instruction. The grant can read messages outside th
 To share one sign-in, check a service under **MCP servers** and select **Create connection template**. You can also go to **Credentials → Connection templates → Create connection template → Import JSON**, choose the [Google Workspace example](ai.openclaw.oce/connection-templates/google-workspace.json) and select **Use JSON**.
 
 1. Keep the servers and scopes you want. For example, to read Gmail and edit Calendar events, clear Drive. Keep only `gmail.messages.readonly` under Gmail and `calendar.events` under Calendar.
-2. Enable the listed APIs, create the template, select a client and sign in once.
+2. Follow the [Google Cloud setup steps](#read-gmail) for your selection. The API link includes both APIs for each selected server. **Selected scopes** lists each scope once, one per line. Create the template, select a client and sign in once.
 3. Under **MCP servers**, make sure **Gmail** and **Google Calendar** are checked. Choose **Configure** to switch between checked services. **Editing** marks the service shown below. For each service, select the same account, choose **Load tools** and select the tools the Agent needs.
 
 Checking a service opens setup. Unchecking it removes only that service’s account and tools from the Agent draft. This does not revoke your Google grant.

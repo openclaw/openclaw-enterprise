@@ -1,4 +1,4 @@
-import { Type } from "typebox";
+import { Type, type TSchema } from "typebox";
 import { ErrorDetail, Meta } from "./common.ts";
 
 const ConfigurationAction = Type.Object(
@@ -68,27 +68,28 @@ export const InstallationDriverConfigurationsResponse = Type.Object(
   { additionalProperties: false },
 );
 
-export const ConfigurationValidationResponse = Type.Object(
-  {
-    data: Type.Union([
-      Type.Object(
-        { success: Type.Literal(true), data: Type.Unknown() },
-        { additionalProperties: false },
-      ),
-      Type.Object(
-        {
-          success: Type.Literal(false),
-          error: Type.Object(
-            {
-              details: Type.Array(ErrorDetail, { minItems: 1, maxItems: 32 }),
-            },
-            { additionalProperties: false },
-          ),
-        },
-        { additionalProperties: false },
-      ),
-    ]),
-    meta: Meta,
-  },
-  { additionalProperties: false },
-);
+export function configurationValidationResponse<T extends TSchema>(data: T) {
+  return Type.Object(
+    {
+      data: Type.Union([
+        Type.Object({ success: Type.Literal(true), data }, { additionalProperties: false }),
+        Type.Object(
+          {
+            success: Type.Literal(false),
+            error: Type.Object(
+              {
+                details: Type.Array(ErrorDetail, { minItems: 1, maxItems: 32 }),
+              },
+              { additionalProperties: false },
+            ),
+          },
+          { additionalProperties: false },
+        ),
+      ]),
+      meta: Meta,
+    },
+    { additionalProperties: false },
+  );
+}
+
+export const ConfigurationValidationResponse = configurationValidationResponse(Type.Unknown());

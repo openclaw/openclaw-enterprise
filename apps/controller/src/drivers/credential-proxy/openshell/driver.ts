@@ -55,6 +55,7 @@ import {
   openShellWorkspaceName,
   type OpenShellGateway,
 } from "../../../backends/openshell/backend.ts";
+import { openShellWithdrawalRequest } from "../../../backends/openshell/gateway-client.ts";
 import type {
   OpenShellGatewayClient,
   OpenShellPolicyStatus,
@@ -1309,13 +1310,13 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     providers: ReadonlySet<string>,
     routes: readonly OpenShellCredentialRoute[],
   ): Promise<void> {
-    const { client, workspace, name, sandbox } = target;
+    const { client, sandbox } = target;
     const stopped = (value: OpenShellSandboxResponse) =>
       value.phase === "SANDBOX_PHASE_STOPPED" || value.phase === 7;
     if (!stopped(sandbox) || !client.getPolicyStatus || !client.updatePolicy) {
       throw new DependencyUnavailableError("The stopped Sandbox policy cannot be reduced.");
     }
-    const request = { workspace, sandbox: name };
+    const request = openShellWithdrawalRequest(sandbox);
     const { policy } = await client.getPolicyStatus(request, context.signal);
     const networks = asRecord(policy.network_policies) ?? {};
     const remaining = { ...networks };
@@ -1419,7 +1420,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     if (!client.getPolicyStatus || !client.updatePolicy || !client.getSandboxConfig) {
       throw new DependencyUnavailableError("The combined credential policy cannot be reduced.");
     }
-    const request = { workspace: target.workspace, sandbox: target.name };
+    const request = openShellWithdrawalRequest(target.sandbox);
     const current = await client.getPolicyStatus(request, context.signal);
     const { combined: admitted, deploymentRuleBindings } = this.repositoryPolicies(
       context,
@@ -1459,7 +1460,12 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       );
     }
     const observed = await client.getPolicyStatus(request, context.signal);
-    const effective = await client.getSandboxConfig(target.workspace, target.name, context.signal);
+    const effective = await client.getSandboxConfig(
+      target.workspace,
+      target.name,
+      context.signal,
+      request,
+    );
     const effectiveNetworks = asRecord(asRecord(effective.policy)?.network_policies);
     if (observed.state !== "POLICY_STATUS_LOADED" || observed.activeVersion !== observed.version) {
       throw new DependencyUnavailableError(

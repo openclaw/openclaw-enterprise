@@ -174,6 +174,12 @@ test(
         allowed: true,
       },
       {
+        name: "Driver drops the wildcard ceiling's public address restriction",
+        ceiling: [{ ...grant, host: "*.example.org" }],
+        input: [{ ...grant, host: "build.example.org" }],
+        fault: "dropped scope",
+      },
+      {
         name: "wildcard cross label",
         ceiling: [{ ...grant, host: "build-*.example.org" }],
         input: [{ ...grant, host: "build-prod.extra.example.org" }],
@@ -280,6 +286,9 @@ test(
             args[0][0].host = "unapproved.example.org";
           }
           const snapshot = structuredClone(admit.apply(this, args));
+          if (scenario.fault === "dropped scope") {
+            delete snapshot.publicOnlyAdditions;
+          }
           if (scenario.fault === "driverId") {
             snapshot.driverId = "wrong-driver";
           }
@@ -697,7 +706,28 @@ test(
       additions: [grant],
     });
     assert.equal(preview.statusCode, 200, preview.body);
-    assert.deepEqual(preview.json().data, { success: true, data: { additions: [grant] } });
+    assert.deepEqual(preview.json().data, {
+      success: true,
+      data: { additions: [grant], restrictions: [] },
+    });
+    // An omitted selector applies to every process, even under a single-executable ceiling.
+    const { binary: _binary, ...omitted } = grant;
+    const broadPreview = await inject("POST", `${base}/validate`, {
+      expectedVersion: 1,
+      additions: [omitted],
+    });
+    assert.equal(broadPreview.json().data.error.details[0].code, "OUTSIDE_CEILING");
+    for (const invalid of [
+      { ...grant, binary: null },
+      { ...omitted, subject: "agent" },
+      { ...grant, subject: "agent" },
+    ]) {
+      const result = await inject("POST", `${base}/validate`, {
+        expectedVersion: 1,
+        additions: [invalid],
+      });
+      assert.equal(result.json().data.success, false, result.body);
+    }
     const range = await inject("POST", `${base}/validate`, {
       expectedVersion: 1,
       additions: [{ ...grant, ports: [{ from: 444, to: 443 }] }],
@@ -883,7 +913,10 @@ test(
               ? {
                   ...previous.sandboxPolicy,
                   defaults: {
-                    "oce-agent-legacy": previous.sandboxPolicy.defaults["python-default"],
+                    "oce-agent-legacy": {
+                      ...previous.sandboxPolicy.defaults["python-default"],
+                      name: "oce-agent-legacy",
+                    },
                   },
                 }
               : previous.sandboxPolicy,
@@ -1117,8 +1150,19 @@ test(
   "restarted controller rechecks a reduced ceiling before saving, applying, or deploying",
   requiresPostgres,
   async (t) => {
-    const fixture = await createPolicyApp(t);
-    const { state, controller, pool, inject, deployAgent, grant, sandboxDriver } = fixture;
+    const omitted = {
+      id: "catalog",
+      host: "catalog.example.org",
+      ports: [{ from: 8080, to: 8084 }],
+    };
+    const grant = { ...omitted, binary: "/**" };
+    const fixture = await createPolicyApp(t, false, {
+      ceiling: [
+        { ...grant, host: "*.example.org" },
+        { ...grant, id: "private", ports: [{ from: 8081, to: 8082 }] },
+      ],
+    });
+    const { state, controller, pool, inject, deployAgent, sandboxDriver } = fixture;
     const { namespace, agent, revision } = await deployAgent("Ceiling restart");
     // The fixture activates a real admitted revision; this test proves HTTP admission, not provider effects.
     await state.transact(async (unit) => {
@@ -1127,16 +1171,36 @@ test(
     });
     const path = `/namespaces/${namespace.id}/agents/${agent.id}/sandbox-policy/networking`;
     assert.equal((await inject("PATCH", `${path}/editing`, { enabled: true })).statusCode, 200);
-    const preview = await inject("POST", `${path}/validate`, {
-      expectedVersion: 1,
-      additions: [grant],
-    });
-    assert.equal(preview.json().data.success, true);
-    assert.equal(
-      (await inject("PUT", path, { expectedVersion: 1, additions: [grant] })).statusCode,
-      200,
-    );
+    // Only the wire input may omit the selector. Both forms must freeze the same scope.
+    for (const addition of [omitted, grant]) {
+      const preview = await inject("POST", `${path}/validate`, {
+        expectedVersion: 1,
+        additions: [addition],
+      });
+      assert.deepEqual(preview.json().data.data.additions, [grant]);
+    }
+    const saved = await inject("PUT", path, { expectedVersion: 1, additions: [omitted] });
+    assert.equal(saved.statusCode, 200, saved.body);
+    assert.deepEqual(saved.json().data.additions, [grant]);
     const previous = (await inject("GET", path)).json().data.policy;
+    assert.deepEqual(previous.additions, [grant]);
+    // Exact spelling cannot turn wildcard authority into private access. The exact
+    // ceiling allows private DNS only on the middle two ports of the saved range.
+    const version = await inject("POST", `/namespaces/${namespace.id}/agents/${agent.id}/deploy`);
+    assert.equal(version.statusCode, 202, version.body);
+    const admitted = await state.read((view) =>
+      view.revisions.findRevision(namespace.id, agent.id, version.json().data.id),
+    );
+    assert.deepEqual(admitted.sandboxPolicy.additions, [grant]);
+    assert.deepEqual(admitted.sandboxPolicy.publicOnlyAdditions, [
+      {
+        id: grant.id,
+        ports: [
+          { from: 8080, to: 8080 },
+          { from: 8083, to: 8084 },
+        ],
+      },
+    ]);
     const jobs = await pool.query(
       "SELECT count(*) AS count FROM occ.controller_work WHERE namespace_id=$1",
       [namespace.id],
@@ -1200,7 +1264,7 @@ test(
       await state.read((view) => view.revisions.listRevisions(namespace.id, agent.id)),
       revisions,
     );
-    assert.deepEqual((await inject("GET", path)).json().data.policy, previous);
+    assert.deepEqual((await inject("GET", path, undefined, app)).json().data.policy, previous);
     assert.deepEqual(
       (
         await pool.query(
@@ -1456,9 +1520,20 @@ test(
         assert.equal(response.statusCode, 202, response.body);
       },
     );
-    for (const scenario of ["tightened", "missing after worker start"]) {
+    for (const scenario of [
+      "tightened",
+      "private approval removed",
+      "deployment loses private approval",
+      "missing after worker start",
+    ]) {
       await t.test(scenario, async () => {
-        await saveCeiling([grant]);
+        const deploy = scenario === "deployment loses private approval";
+        const exact = { ...grant, host: "api.example.org" };
+        // The queued deployment has both kinds of authority. The Worker must
+        // preserve the public-only port and still detect lost permission on 443.
+        const addition = deploy ? { ...exact, ports: [{ from: 443, to: 444 }] } : exact;
+        const wildcard = { ...addition, id: "public", host: "*.example.org" };
+        await saveCeiling(deploy ? [exact, wildcard] : [exact]);
         const { namespace, agent, revision } = await deployAgent(`Worker ceiling ${scenario}`);
         await state.transact(async (unit) => {
           await unit.namespaces.lockNamespace(namespace.id);
@@ -1470,32 +1545,43 @@ test(
           );
         });
         const queue = new PostgresWorkQueue(pool);
-        // Finish fixture lifecycle work; only the policy application remains for the worker.
+        // Finish prior lifecycle work. The Worker must claim the new request below.
         for (let claim = await queue.claim(); claim !== undefined; claim = await queue.claim()) {
           await queue.complete(claim);
         }
         const path = `/namespaces/${namespace.id}/agents/${agent.id}/sandbox-policy/networking`;
         assert.equal((await inject("PATCH", `${path}/editing`, { enabled: true })).statusCode, 200);
         assert.equal(
-          (await inject("PUT", path, { expectedVersion: 1, additions: [grant] })).statusCode,
+          (await inject("PUT", path, { expectedVersion: 1, additions: [addition] })).statusCode,
           200,
         );
-        const applied = await inject("POST", `${path}/apply`, {
-          expectedVersion: 2,
-          revisionId: revision.id,
-        });
-        assert.equal(applied.statusCode, 202, applied.body);
-        const expected =
-          scenario === "tightened"
-            ? "SANDBOX_POLICY_CEILING_CHANGED"
-            : "SANDBOX_POLICY_CEILING_UNAVAILABLE";
+        const accepted = deploy
+          ? await inject("POST", `/namespaces/${namespace.id}/agents/${agent.id}/deploy`)
+          : await inject("POST", `${path}/apply`, {
+              expectedVersion: 2,
+              revisionId: revision.id,
+            });
+        assert.equal(accepted.statusCode, 202, accepted.body);
+        const admitted = accepted.json().data;
+        if (deploy) {
+          const candidate = await state.read((view) =>
+            view.revisions.findRevision(namespace.id, agent.id, admitted.id),
+          );
+          assert.deepEqual(candidate.sandboxPolicy.publicOnlyAdditions, [
+            { id: addition.id, ports: [{ from: 444, to: 444 }] },
+          ]);
+        }
+        const missing = scenario === "missing after worker start";
+        const expected = missing
+          ? "SANDBOX_POLICY_CEILING_UNAVAILABLE"
+          : "SANDBOX_POLICY_CEILING_CHANGED";
         let blocker;
         let ownerUpdate;
         const replace = Promise.withResolvers();
         let removed;
         let worker;
         try {
-          if (scenario === "tightened") {
+          if (!missing) {
             const locked = Promise.withResolvers();
             ownerUpdate = fixture.controller.transact(
               async (unit) => {
@@ -1506,7 +1592,9 @@ test(
                 await fixture.controller.updateInstallationSandboxNetworkPolicyCeiling(
                   fixture.principal.id,
                   previous.version,
-                  [],
+                  // The wildcard still covers the name, but the queued grant could
+                  // use private addresses. The Worker cannot replay that approval.
+                  scenario === "tightened" ? [] : [wildcard],
                 );
               },
               { readCommitted: true },
@@ -1572,21 +1660,28 @@ test(
             blocker.release();
             blocker = undefined;
           }
-          await waitFor("policy ceiling recheck to reject queued application", async () => {
+          // The new owner cannot use wildcard coverage to approve the private-capable
+          // application or revision. Refuse it before the first provider retry.
+          const key = deploy
+            ? `agent_revision:${admitted.id}:reconcile`
+            : `agent:${agent.id}:reconcile:sandbox_policy:${admitted.application.id}`;
+          const refused = await waitFor("ceiling recheck rejects the queued work", async () => {
             const result = await pool.query(
-              "SELECT document FROM occ.sandbox_policies WHERE agent_id = $1",
-              [agent.id],
+              "SELECT state, attempt_count, reason_code FROM occ.controller_work WHERE idempotency_key=$1",
+              [key],
             );
-            const application = result.rows[0]?.document.application;
-            return application?.state === "failed" ? application : undefined;
-          }).then((application) => assert.equal(application.reason, expected));
-          // A committed tightening or missing owner state is a permanent first-pass
-          // refusal. A stale snapshot must not contact the provider and retry first.
-          const refusedWork = await pool.query(
-            "SELECT attempt_count, reason_code FROM occ.controller_work WHERE namespace_id=$1 AND agent_target='sandbox_policy'",
-            [namespace.id],
+            return result.rows[0]?.state === "failed_permanent" ? result.rows[0] : undefined;
+          });
+          assert.equal(refused.attempt_count, 1);
+          assert.equal(refused.reason_code, expected);
+          const saved = await state.read((view) =>
+            view.sandboxPolicies.find(namespace.id, agent.id),
           );
-          assert.deepEqual(refusedWork.rows, [{ attempt_count: 1, reason_code: expected }]);
+          assert.deepEqual(saved.additions, [addition]);
+          if (!deploy) {
+            assert.equal(saved.application.state, "failed");
+            assert.equal(saved.application.reason, expected);
+          }
 
           const current = await state.read((view) => view.agents.findAgent(namespace.id, agent.id));
           assert.equal(
@@ -1641,37 +1736,31 @@ test(
     const { inject, pool, deployAgent, state } = await createPolicyApp(t, false, {
       ceiling: additions,
     });
-    let namespace;
-    let agent;
-    let path;
-    let version;
-    // Cross the former SQL-only boundary, then save the maximum on independently admitted Agents.
-    for (const count of [32, 33, 16_384]) {
-      const deployed = await deployAgent(`Policy capacity ${count}`);
-      ({ namespace, agent } = deployed);
-      // As in the other admission cases, mark the admitted revision active without claiming provider execution.
-      await state.transact(async (unit) => {
-        await unit.namespaces.lockNamespace(namespace.id);
-        await unit.agents.compareAndSetActiveRevision(
-          namespace.id,
-          agent.id,
-          undefined,
-          deployed.revision.id,
-        );
-      });
-      path = `/namespaces/${namespace.id}/agents/${agent.id}/sandbox-policy/networking`;
-      const enabled = await inject("PATCH", `${path}/editing`, { enabled: true });
-      assert.equal(enabled.statusCode, 200, enabled.body);
-      const saved = await inject("PUT", path, {
-        expectedVersion: 1,
-        additions: additions.slice(0, count),
-      });
-      assert.equal(saved.statusCode, 200, `capacity ${count}: ${saved.body}`);
-      version = saved.json().data.version;
-      const read = await inject("GET", path);
-      assert.equal(read.statusCode, 200, read.body);
-      assert.deepEqual(read.json().data.policy.additions, additions.slice(0, count));
-    }
+    const { namespace, agent } = await deployAgent("PostgreSQL policy capacity");
+    const path = `/namespaces/${namespace.id}/agents/${agent.id}/sandbox-policy/networking`;
+    const enabled = await inject("PATCH", `${path}/editing`, { enabled: true });
+    assert.equal(enabled.statusCode, 200, enabled.body);
+    // The expanded OpenShell address rules reach the provider's byte limit before
+    // PostgreSQL reaches the platform limit. The HTTP refusal must leave no edits.
+    const oversized = await inject("PUT", path, {
+      expectedVersion: 1,
+      additions: additions.slice(0, 256),
+    });
+    assert.equal(oversized.statusCode, 409, oversized.body);
+    assert.match(oversized.json().error.details[0].message, /OpenShell cannot encode.*bytes/);
+    const previous = await state.read((view) => view.sandboxPolicies.find(namespace.id, agent.id));
+    assert.equal(previous.version, 1);
+    assert.deepEqual(previous.additions, []);
+
+    // Exercise the independent storage limit without claiming provider admission.
+    const version = previous.version + 1;
+    const saved = await state.transact((unit) =>
+      unit.sandboxPolicies.save({ ...previous, version, additions }, previous.version),
+    );
+    assert.equal(saved.version, version);
+    const read = await inject("GET", path);
+    assert.equal(read.statusCode, 200, read.body);
+    assert.deepEqual(read.json().data.policy.additions, additions);
     const rows = async () =>
       (
         await pool.query(

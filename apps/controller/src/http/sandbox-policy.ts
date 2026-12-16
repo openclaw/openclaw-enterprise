@@ -1,9 +1,5 @@
 import { RuntimeLogLimiter } from "./runtime-logs.ts";
-import type {
-  SandboxNetworkGrant,
-  SandboxPolicy,
-  SandboxFacet,
-} from "@openclaw-enterprise/contracts";
+import type { SandboxPolicy, SandboxFacet } from "@openclaw-enterprise/contracts";
 import { clientRepositoryAssignment } from "./agents.ts";
 import type { ResourceHandlers } from "./types.ts";
 
@@ -20,16 +16,7 @@ function policyBody(policy: Readonly<SandboxPolicy>, includeRepositoryNetworkPol
     ...(includeRepositoryNetworkPolicy && policy.repositoryNetworkPolicy !== undefined
       ? { repositoryNetworkPolicy: policy.repositoryNetworkPolicy }
       : {}),
-    ...(policy.applied === undefined
-      ? {}
-      : {
-          applied: {
-            revisionId: policy.applied.revisionId,
-            policyVersion: policy.applied.policyVersion,
-            providerVersion: policy.applied.providerVersion,
-            appliedAt: policy.applied.appliedAt,
-          },
-        }),
+    ...(policy.applied === undefined ? {} : { applied: policy.applied }),
     ...(application === undefined
       ? {}
       : {
@@ -59,6 +46,7 @@ export const sandboxPolicyHandlers = {
     reply.send({ data: { configurations }, meta: { requestId: request.id } });
   },
   async validateAgentSandboxPolicy({
+    resolveHarness,
     controller,
     context,
     namespaceId,
@@ -74,6 +62,7 @@ export const sandboxPolicyHandlers = {
       params.facet as SandboxFacet,
       body!.expectedVersion as number,
       body!.additions,
+      resolveHarness,
     );
     reply.send({ data: result, meta: { requestId: request.id } });
   },
@@ -135,6 +124,7 @@ export const sandboxPolicyHandlers = {
     });
   },
   async updateAgentSandboxPolicy({
+    resolveHarness,
     controller,
     context,
     namespaceId,
@@ -152,7 +142,8 @@ export const sandboxPolicyHandlers = {
           params.agentId!,
           params.facet as SandboxFacet,
           body!.expectedVersion as number,
-          body!.additions as readonly SandboxNetworkGrant[],
+          body!.additions,
+          resolveHarness,
         );
         await unit.audit.append(
           mutationEvent(
@@ -175,6 +166,7 @@ export const sandboxPolicyHandlers = {
     });
   },
   async applyAgentSandboxPolicy({
+    resolveHarness,
     controller,
     context,
     namespaceId,
@@ -193,7 +185,8 @@ export const sandboxPolicyHandlers = {
           params.facet as SandboxFacet,
           body!.expectedVersion as number,
           body!.revisionId as string,
-          body!.additions as readonly SandboxNetworkGrant[] | undefined,
+          body!.additions,
+          resolveHarness,
         );
         await unit.audit.append(
           mutationEvent(

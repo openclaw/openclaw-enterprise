@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
+import { fragmentedNetworkPolicy } from "../helpers/sandbox-network-capacity.ts";
 
 import {
   DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
@@ -33,8 +34,15 @@ import {
   normalizeLoggingLevel,
   ConfigurationValidationError,
   ConnectionTemplateValidationError,
+  requireConfiguration,
+  SandboxNetworkPolicyConfiguration,
   sandboxNetworkGrantsWithinCeiling,
   createSandboxNetworkGrantChecker,
+  derivePublicOnlyAdditions,
+  intersectPorts,
+  sandboxNetworkAuthorityRetained,
+  splitSandboxNetworkAdditions,
+  validatePublicOnlyAdditions,
   validateSandboxNetworkGrants,
   type AgentRevision,
   type PluginApprovalMode,
@@ -469,6 +477,36 @@ test("network delegation covers every requested host label and port without broa
     assert.equal(sandboxNetworkGrantsWithinCeiling([grant], [glob]), false, binary);
     assert.equal(sandboxNetworkGrantsWithinCeiling([glob], ceiling), false, binary);
   }
+  // Only an editor's input can omit the selector. A stored grant or ceiling cannot.
+  const { binary: _executable, ...omitted } = grant;
+  const input = (addition: unknown) =>
+    requireConfiguration(SandboxNetworkPolicyConfiguration, { additions: [addition] });
+  assert.doesNotThrow(() => input(omitted));
+  assert.throws(
+    () => validateSandboxNetworkGrants([omitted], "/rules"),
+    ConfigurationValidationError,
+  );
+  for (const invalid of [
+    { ...grant, binary: null },
+    { ...grant, binary: "/usr/bin/\x7f" },
+    { ...grant, subject: "agent" },
+    { ...omitted, subject: "agent" },
+  ]) {
+    assert.throws(() => input(invalid), ConfigurationValidationError);
+  }
+  // A dotted IP is never a DNS label pattern, even when every label matches.
+  const literal = { ...grant, host: "10.22.33.44" };
+  assert.doesNotThrow(() => validateSandboxNetworkGrants([literal]));
+  assert.equal(sandboxNetworkGrantsWithinCeiling([literal], [literal]), true);
+  for (const host of ["*.*.*.*", "*.22.33.44", "10.22.33.45"]) {
+    assert.equal(sandboxNetworkGrantsWithinCeiling([literal], [{ ...grant, host }]), false);
+  }
+  for (const host of ["010.22.33.44", "10.22", "0x0a.0x16.0x21.0x2c"]) {
+    assert.throws(
+      () => validateSandboxNetworkGrants([{ ...grant, host }]),
+      ConfigurationValidationError,
+    );
+  }
   assert.equal(
     sandboxNetworkGrantsWithinCeiling(
       [grant],
@@ -538,6 +576,114 @@ test("network delegation covers every requested host label and port without broa
         assert.deepEqual(error.error.details, [{ path, code, message }]);
         return true;
       },
+    );
+  }
+});
+
+test("a wildcard ceiling limits exact additions to public addresses on the delegated ports", () => {
+  const range = (from: number, to = from) => ({ from, to });
+  const addition = {
+    id: "reports",
+    binary: "/**",
+    host: "reports.example.org",
+    ports: [range(8082, 8085), range(8080, 8082), range(443)],
+  };
+  const wildcard = { ...addition, id: "public", host: "report*.example.org" };
+  const exact = { ...addition, id: "private", ports: [range(8081), range(8082, 8083)] };
+  const curl = { ...addition, id: "curl", binary: "/usr/bin/curl" };
+  const ceiling = [wildcard, exact, curl];
+  const additions = [addition];
+  const frozen = { additions, publicOnlyAdditions: derivePublicOnlyAdditions(additions, ceiling) };
+  const restricted = [range(443), range(8080), range(8084, 8085)];
+  assert.deepEqual(frozen.publicOnlyAdditions, [{ id: "reports", ports: restricted }]);
+  assert.deepEqual(splitSandboxNetworkAdditions(frozen), [
+    { ...addition, ports: [range(8081, 8083)], publicOnly: false },
+    { ...addition, ports: restricted, publicOnly: true },
+  ]);
+  // Credential admission removed 443 from the transport. Only overlapping surviving ports remain.
+  assert.deepEqual(intersectPorts(restricted, [range(8080, 8084)]), [range(8080), range(8084)]);
+  assert.deepEqual(intersectPorts([range(443)], [range(8443)]), []);
+  // Duplicate ranges in either input must not multiply the resulting grants.
+  const repeated = Array.from({ length: 512 }, () => range(80, 443));
+  const overlap = intersectPorts(repeated, [...repeated, range(1000)]);
+  assert.equal(overlap.length, 1);
+  assert.deepEqual(overlap[0], range(80, 443));
+
+  // A narrower ceiling cannot authorize the frozen private part. A broader one
+  // permits recovery but cannot turn the frozen public part into private access.
+  assert.equal(sandboxNetworkAuthorityRetained(frozen, [wildcard]), false);
+  assert.equal(sandboxNetworkAuthorityRetained(frozen, [wildcard, exact]), true);
+  assert.equal(sandboxNetworkAuthorityRetained(frozen, [addition]), true);
+  assert.deepEqual(frozen.publicOnlyAdditions, [{ id: "reports", ports: restricted }]);
+  assert.equal(sandboxNetworkAuthorityRetained({ additions }, [wildcard]), false);
+  assert.equal(sandboxNetworkAuthorityRetained({ additions: [wildcard] }, [wildcard]), true);
+  assert.equal(sandboxNetworkAuthorityRetained({ additions: [wildcard] }, [addition]), false);
+
+  // Sixteen exact exceptions can split one legal range into seventeen public intervals.
+  const span = { ...addition, ports: [range(8000, 8032)] };
+  const alternate = Array.from({ length: 16 }, (_, i) => range(8001 + 2 * i));
+  const fragmented = {
+    additions: [span],
+    publicOnlyAdditions: derivePublicOnlyAdditions(
+      [span],
+      [
+        { ...wildcard, ports: span.ports },
+        { ...exact, ports: alternate },
+      ],
+    ),
+  };
+  assert.deepEqual(
+    splitSandboxNetworkAdditions(fragmented).map((part) => part.ports),
+    [alternate, Array.from({ length: 17 }, (_, i) => range(8000 + 2 * i))],
+  );
+  // The limit applies across the whole snapshot. Use just one extra interval,
+  // keeping the pre-fix allocation small enough to run under the ordinary test budget.
+  const capacity = fragmentedNetworkPolicy();
+  const full = capacity.additions.slice(0, 512);
+  const atLimit = derivePublicOnlyAdditions(full, capacity.ceiling);
+  assert.ok(atLimit);
+  assert.equal(
+    atLimit.reduce((count, part) => count + part.ports.length, 0),
+    262_144,
+  );
+  const last = { id: "extra", ports: [range(1)] };
+  const excess = [...full, { ...capacity.grant, ...last }];
+  assert.throws(
+    () => derivePublicOnlyAdditions(excess, capacity.ceiling),
+    /262144 public-only port ranges/,
+  );
+  assert.throws(
+    () =>
+      validatePublicOnlyAdditions({ additions: excess, publicOnlyAdditions: [...atLimit, last] }),
+    /262144 public-only port ranges/,
+  );
+
+  const part = { id: "reports", ports: [range(8080)] };
+  for (const publicOnlyAdditions of [
+    [],
+    [part, part],
+    [{ ...part, id: "missing" }],
+    [{ ...part, ports: [] }],
+    [{ ...part, ports: [range(8079, 8080)] }],
+    [{ ...part, ports: [range(443, 8080)] }],
+    [{ ...part, ports: [range(8081), range(8080)] }],
+    [{ ...part, ports: [range(8081), range(8082)] }],
+    [{ ...part, ports: [range(8081, 8083), range(8082)] }],
+    [{ ...part, host: "other.example.org" }],
+  ]) {
+    assert.throws(
+      () => validatePublicOnlyAdditions({ additions, publicOnlyAdditions }),
+      /public-only/,
+    );
+  }
+  for (const host of ["*.example.org", "10.57.0.2"]) {
+    assert.throws(
+      () =>
+        splitSandboxNetworkAdditions({
+          additions: [{ ...addition, host }],
+          publicOnlyAdditions: [part],
+        }),
+      /public-only/,
     );
   }
 });

@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import test from "node:test";
-import { openShellProviderName } from "../../apps/controller/src/backends/openshell/backend.ts";
 import { RUNTIME_WRAPPER_COMMAND } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import {
@@ -10,7 +9,6 @@ import {
   type OpenShellSandboxCreateRequest,
   type OpenShellProviderResponse,
 } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
-import type { HarnessWorkloadRequirements } from "../../packages/contracts/src/index.ts";
 import { grpc, loader, openShellService, type Grpc } from "../helpers/openshell-grpc-sdk.ts";
 import { storedSandbox } from "./sandbox-driver-gateway-response-fixture.ts";
 import { backendFor } from "./sandbox-driver-openshell-fixture.ts";
@@ -153,8 +151,11 @@ export function registerManagedStartupRenderingCases(): void {
     t.after(() => wireClient.close());
     client.updateProviderConfig = wireClient.updateProviderConfig.bind(wireClient);
     const base = sandboxInstallation().drivers.sandbox.configuration;
+    // Exercise attachment ordering with a file Provider and no credentials.
+    const sourceA = "workspace-files-a";
     const configuration = {
       ...base,
+      providers: [sourceA],
       kubernetes: {
         ...base.kubernetes,
         agentResources: {
@@ -439,10 +440,7 @@ export function registerManagedStartupRenderingCases(): void {
         let version = 8;
         const mutations: [ProviderMutation, string][] = [];
         let policy = structuredClone(currentRequest().spec.policy);
-        const attachment = requirements.credentialAttachments[0];
-        assert.ok(attachment);
-        const sourceA = attachment.ref;
-        const sourceB = openShellProviderName("source-b");
+        const sourceB = "workspace-files-b";
         client.getSandbox = async () =>
           storedSandbox(currentRequest(), {
             id: "retained-sandbox-id",
@@ -506,46 +504,40 @@ export function registerManagedStartupRenderingCases(): void {
           version += 1;
           return storedSandbox(currentRequest(), { phase, resourceVersion: String(version) });
         };
-        const nextAttachment = { sourceId: "source-b", ref: sourceB };
-        const provision = (
-          id: string,
-          credentialAttachment: HarnessWorkloadRequirements["credentialAttachments"][number],
-        ) => {
-          const effectiveRequirements = {
-            ...requirements,
-            labels: { ...requirements.labels, "openclaw.dev/revision": id },
-            credentialAttachments: [credentialAttachment],
-          };
-          return driver.provisionHarness({
+        const replacement = new ManagedOpenShellSandbox(
+          { ...configuration, providers: [sourceB] },
+          { id: driver.id, backend: backendFor(client) },
+        );
+        const provision = (id: string, selected: ManagedOpenShellSandbox) =>
+          selected.provisionHarness({
             ...context,
-            revision: { ...completeWorkspaceRevision(fixtureRevision, effectiveRequirements), id },
-            requirements: effectiveRequirements,
+            revision: { ...revision, id },
+            requirements: {
+              ...requirements,
+              labels: { ...requirements.labels, "openclaw.dev/revision": id },
+            },
           });
-        };
         phase = "SANDBOX_PHASE_STOPPED";
         const prior = "rev_00000000-0000-4000-8000-000000000005";
-        await provision(prior, attachment);
+        await provision(prior, driver);
         assert.equal(phase, "SANDBOX_PHASE_READY");
         assert.equal((await readSandbox())?.labels["openclaw.dev/revision"], prior);
         phase = "SANDBOX_PHASE_STOPPED";
         loseResponse = "detach";
         const next = "rev_00000000-0000-4000-8000-000000000006";
-        await assert.rejects(provision(next, nextAttachment), /lost mutation response/);
+        await assert.rejects(provision(next, replacement), /lost mutation response/);
         assert.equal(phase, "SANDBOX_PHASE_STOPPED");
         assert.equal(currentRequest().spec.providers.includes(sourceA), false);
         loseResponse = "attach";
-        await assert.rejects(provision(next, nextAttachment), /lost mutation response/);
+        await assert.rejects(provision(next, replacement), /lost mutation response/);
         assert.equal(phase, "SANDBOX_PHASE_STOPPED");
         // A retry with already-correct attachments must still check current policy;
         // membership alone cannot authorize starting the desired workload.
         client.getPolicyStatus = async () => policyStatus({ network_policies: {} });
-        await assert.rejects(
-          provision(next, nextAttachment),
-          /static policy or middleware bindings/,
-        );
+        await assert.rejects(provision(next, replacement), /static policy or middleware bindings/);
         assert.equal(phase, "SANDBOX_PHASE_STOPPED");
         client.getPolicyStatus = async () => policyStatus(structuredClone(policy));
-        await provision(next, nextAttachment);
+        await provision(next, replacement);
         assert.equal(phase, "SANDBOX_PHASE_READY");
         assert.equal((await readSandbox())?.labels["openclaw.dev/revision"], next);
         assert.deepEqual(mutations, [
@@ -559,18 +551,18 @@ export function registerManagedStartupRenderingCases(): void {
         );
 
         // A policy changed through the live API is not reflected in spec.policy.
-        // Attachment reconciliation must refuse it before removing a credential.
+        // Attachment reconciliation must refuse it before detaching a file Provider.
         phase = "SANDBOX_PHASE_STOPPED";
         client.getPolicyStatus = async () => policyStatus({ network_policies: {} });
         await assert.rejects(
-          provision("rev_00000000-0000-4000-8000-000000000007", attachment),
+          provision("rev_00000000-0000-4000-8000-000000000007", driver),
           /static policy or middleware bindings/,
         );
         assert.equal(mutations.length, 2);
         client.getPolicyStatus = async () => policyStatus(structuredClone(policy));
         client.detachSandboxProvider = async () => ({});
         await assert.rejects(
-          provision("rev_00000000-0000-4000-8000-000000000007", attachment),
+          provision("rev_00000000-0000-4000-8000-000000000007", driver),
           /attachment readback differs/,
         );
         assert.equal(phase, "SANDBOX_PHASE_STOPPED");

@@ -354,7 +354,7 @@ const retirementActions = new Map([
 
 // Never forward database error text or arbitrary saved settings to the operator log.
 // Older guards have no detail. Keep the same refusal if no safe rows are available.
-function retirementReport(detail: unknown): string {
+function retirementReport(detail: unknown, label: string): string {
   if (typeof detail !== "string") {
     return "";
   }
@@ -381,7 +381,7 @@ function retirementReport(detail: unknown): string {
       agent.test(agentId) &&
       action !== undefined
     ) {
-      report += `\nLegacy Proxy blocker: ${namespaceId} ${agentId} ${action}`;
+      report += `\n${label} blocker: ${namespaceId} ${agentId} ${action}`;
     }
   }
   return report;
@@ -394,7 +394,16 @@ export const legacyProxyRetirement = {
     "Stop affected Agents and settle their pending legacy Proxy work on the installed controller before retrying the upgrade. " +
     "If protected Git tokens remain after Stop, ask the credential owner to retire them with the original Driver registration and issuer. " +
     "If either is unavailable, preserve the database and defer the upgrade.",
-  report: retirementReport,
+  report: (detail: unknown) => retirementReport(detail, "Legacy Proxy"),
+};
+
+export const sandboxPolicyRetirement = {
+  code: "MIGRATION_SANDBOX_NETWORK_POLICY_PENDING",
+  message:
+    "Incompatible sandbox network policies still need execution or cleanup. " +
+    "Stop affected Agents and let the original Worker settle pending work. " +
+    "After the upgrade, deploy new revisions from reviewed settings.",
+  report: (detail: unknown) => retirementReport(detail, "Sandbox policy"),
 };
 
 export async function requireMigrationReady(

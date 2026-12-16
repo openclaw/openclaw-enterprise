@@ -2142,7 +2142,7 @@ export const createAgentProvisioningScenarios = {
     description:
       "The Research assistant Preset supplies the model credential. With repositories selected, save a draft. Clear both to see the warning before deployment.",
     steps: [
-      "Check that application allows only Read-only Git and tooling starts at Read/write Git. Read the hint about public metadata and pull requests.",
+      "Check that application allows only Read-only Git and tooling starts at Read/write Git. Check that both levels allow the whole Agent to read public metadata without credentials. Pull requests require separate approval.",
       "Choose Repository automation as the GitHub App Client. Check that Save Agent draft becomes available, but leave the form open.",
       "Change tooling to Read-only Git. Remove it and select Undo. Check that it returns with Read-only Git.",
       "Uncheck both repositories. Read the warning beside Create Agent. Switch to Access profiles and back, then reselect application. Save Agent draft returns and the warning disappears.",

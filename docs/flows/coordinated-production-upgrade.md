@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
-updated: 2026-12-14
-last_updated_session: authoring-run/ef12d718-a611-455f-ac60-a0b127205b17
+updated: 2026-12-16
+last_updated_session: authoring-run/bfeb1fad-badb-4bec-a9db-e41ded62f87e
 ---
 
 # Production image upgrade flow
@@ -235,27 +235,27 @@ bytes. Only the original bytes permit replacement before Helm intent. For a
 pending write, preparation and resume call `check_installation_update_access`
 before stopping Agents or writers. Denials block. Inconclusive reviews warn.
 
-Before retry preparation or preflight, verify the submitted migration mode. At
-the original separate revision, check handoff identities, ownership labels, zero
-replicas, no deletion, Pod absence, Worker receipt, Helm status and terminal
-initializers before submission.
+Before retry or preflight, verify the submitted migration mode. At the original
+separate revision, check handoff identities, ownership labels, zero replicas,
+no deletion, Pod absence, Worker receipt, Helm status and terminal initializers.
 
 For [same-candidate recovery](../guides/deploy/production-helm-recovery.md),
-`scripts/upgrade-helm-state.py:recover` checks Helm payload, ownership, completed
-Job/Pod and security contexts (`pod_matches` compares resource quantities) using
-manifest namespaces and release ownership. `check-recovery` checks the original
-attempt before preflight and both application identities before rollback. Repeat
-admission before exclusive intent/dispatch; accepted or uncertain recovery allows
-readback only.
+`scripts/upgrade-helm-state.py:recover` checks the Helm payload, ownership and
+initializer completion. `verify_hook` compares the Job template strictly.
+`retained_initializer_matches` permits [SCC additions](../guides/deploy/production-helm-recovery.md#openshift-initializer-security-settings)
+on the Pod only; admission mode skips omitted `SCC_POD_FIELDS` and
+`SCC_CONTAINER_FIELDS`. Recheck the
+attempt before preflight and rollback, with both application identities before
+rollback. Accepted or uncertain recovery is read-only.
 
-Kubernetes can omit an empty `value` on an environment entry. `pod_matches` and
-`verify_workload_changes` treat that omission as `""`. Removing the entry can
-expose a value from `envFrom`. The initializer also requires the original order.
+`pod_matches` and `verify_workload_changes` equate an omitted environment `value`
+with `""`, not a missing entry that could expose `envFrom`. The initializer
+requires the original order.
 
 `require_absent` rejects predecessor-only resources through rollback and resume.
-`verify_workload_changes` checks retired entries/placements before rollback and
-changed selections afterward without mutating resources, matching changed
-nonnative specs and recorded UIDs (allowing resource-version changes). Require
+`verify_workload_changes` checks retired entries and placements before rollback
+and changed selections afterward. Match changed nonnative specs and recorded UIDs,
+not resource versions. Require
 pre-upgrade hooks, successor acknowledgement, and operator attestation of client
 shutdown, exclusive ownership, resource reconciliation and database history.
 
@@ -310,9 +310,9 @@ SQL and rechecks; recovery skips it).
 `scripts/upgrade-helm-state.py:verify_installation_consumers`
 
 Verify images, replicas and Installation checksums. For reference switches,
-check both Secret identities and controller and initializer mounts. Require one
-named container per component, broker-enabled workers for restartable init
-containers, and the same Installation ID from OCC.
+check both Secrets, consumer mounts and the initializer through `verify_hook`.
+Require one named container per component, broker-enabled workers for restartable
+init containers, and the same Installation ID from OCC.
 
 Worker preparation re-renders launch requirements and maintains repository sessions
 every 30 seconds until their deadline. It re-prepares other unfinished deployments.
@@ -408,6 +408,8 @@ requires no Agents or Secrets.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-16 11:42: Defer SCC-set fields on the retained initializer Pod in admission mode. (authoring-run/bfeb1fad-badb-4bec-a9db-e41ded62f87e - 9a76b2ebe404bd8207512b5aaf765aecb60023c4)
 
 - 2026-12-14 13:32: Identify blocked deliveries and policy resets. (authoring-run/ef12d718-a611-455f-ac60-a0b127205b17 - 16cde93432)
 

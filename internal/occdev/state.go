@@ -64,6 +64,7 @@ type developmentState struct {
 	OpenShellImageTag      *openShellImageTag `json:"openShellImageTag,omitempty"`
 	directory              string
 	pulledChartPath        string
+	clusterExclusions      []string // Discovered from the new cluster, never restored from disk.
 	// openShellExternal replaces the pinned in-cluster gateway with an operator's
 	// external gateway; it is transient and re-read from the environment on each start.
 	openShellExternal *externalOpenShell
