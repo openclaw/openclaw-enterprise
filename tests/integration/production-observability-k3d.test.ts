@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
 import { Check } from "typebox/value";
+import { betterAuthIssuer } from "../../apps/controller/src/auth/configuration.ts";
 import { AuditId } from "../../packages/contracts/src/index.ts";
 import { decodeOtlpLogs } from "../helpers/production-observability-collector.ts";
 import {
@@ -291,11 +292,18 @@ test(
         )
       ).trim();
     const installationId = string(installation.id);
-    // The service key drives the API. Only the fixture's one bootstrap human
-    // can hold the direct export permission; never use the service identity.
+    // Password-only bootstrap records the human administrator as the audit actor.
+    // Guarded sign-in enrollment is optional; like the Worker, reject a disabled account.
     const principal = await sql(
-      "SELECT principal_id FROM occ.human_authentication_accounts WHERE installation_id=:'installation' AND NOT disabled",
-      { installation: installationId },
+      `SELECT p.id FROM occ.audit_events e
+       JOIN occ.iam_identities p ON p.id=e.actor_id AND p.kind='principal' AND p.issuer=:'issuer'
+       JOIN occ."user" u ON u.id=p.subject
+       LEFT JOIN occ.human_authentication_accounts h
+         ON h.principal_id=p.id AND h.installation_id=e.resource_id
+       WHERE e.kind='bootstrap' AND e.action='administer' AND e.outcome='success'
+         AND e.resource_kind='installation' AND e.resource_id=:'installation'
+         AND h.disabled IS NOT TRUE`,
+      { installation: installationId, issuer: betterAuthIssuer(installationId) },
     );
     assert.ok(principal && !principal.includes("\n"), "Expected one enabled bootstrap Principal");
     const role = object(
