@@ -398,7 +398,13 @@ export function registerProvisioningDependencyCases({
 
       // An early retry must leave the original job available after the Sandbox is corrected.
       const retry = `${url}/retry`;
-      assertApiError(await fixture.request("POST", retry), 409, "SANDBOX_HARNESS_CONFLICT");
+      const earlyRetry = await fixture.request("POST", retry);
+      assertApiError(earlyRetry, 409, "SANDBOX_HARNESS_CONFLICT");
+      assert.equal(provisioningError(earlyRetry).message, SANDBOX_HARNESS_CONFLICT);
+      assert.deepEqual(await storedProvisioningCounts(fixture.pool, namespace.id), {
+        jobs: 1,
+        agents: 0,
+      });
       switchHarness = false;
       const resumed = await fixture.requestChecked(AgentProvisioningStatusResponse, "POST", retry);
       assert.equal(resumed.status, 202);
