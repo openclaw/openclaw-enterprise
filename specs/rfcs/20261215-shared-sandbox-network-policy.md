@@ -1,6 +1,6 @@
 ---
 status: Proposed
-implementation_status: Implemented
+implementation_status: Partially implemented
 author: kevinlin-openai
 ---
 
@@ -137,17 +137,29 @@ even if the Worker has not created the first Pod. Cleanup remains available.
 
 Derive Box Pod egress from admitted routes. Permit public ranges on hostname
 ports and specific address and port pairs for literals and private answers to
-exact names. Refresh private pins before permitting new answers. Keep DNS,
-control-plane and Gateway access and ingress isolation. Overlapping Pod rules
+exact names. Keep DNS, control-plane and Gateway access and ingress isolation.
+Overlapping Pod rules
 cannot substitute for the per-connection check in Box. If a provider cannot
 enforce a required check, refuse the affected policy.
 
-A Pod rule for one private address and port also applies to every other
-hostname that uses that port. Permit the pair only if each eligible exact
-name on that port independently resolved to the address. This also applies
-when a literal grants access to a private address. Refuse conflicting private
-answers. On refresh, remove the conflicting pins before reporting the failure.
-Public-only grants cannot use these pins.
+### Share private addresses on a Box Pod
+
+The original [Box implementation](https://github.com/openclaw/openclaw-enterprise/pull/8805)
+required every eligible exact name on a port to resolve to each private
+address on that port. This prevented a stock Box Agent from using a private
+HTTPS service and the public model endpoint together on port 443.
+
+Allow distinct DNS answers. Kubernetes grants each private IP address and
+port to the whole Pod. If another approved exact name on that port starts
+resolving to the address, Box can connect before the next Worker refresh.
+This also applies to an address permitted by a literal. Operators must trust
+the DNS for each name approved for private access on that port.
+
+New private address and port pairs require a policy refresh. Remove a pair
+when no eligible DNS answer or literal still requires it. Wildcards and
+exact additions authorized only by a wildcard remain public-only. Keep
+protected destinations blocked and check the hostname, TLS and credential
+binding on each applicable request. OpenShell does not change.
 
 ## Interface changes
 
@@ -208,6 +220,10 @@ Sandbox Drivers, controlled destinations and test credentials.
 - **AC-2 (goal 2)** From each Agent, verify HTTP and HTTPS on standard and
   alternate ports, exact names, literals, wildcards and changed DNS answers.
   Deny prohibited addresses, unlisted ports and deeper names. Verify Pod isolation.
+  On stock Box, deploy a private HTTPS service alongside the public model
+  endpoint on 443. Verify reuse of an allowed address after a DNS change,
+  refresh for a new address and removal of obsolete addresses. Deny private
+  access through a wildcard and an exact addition under a wildcard-only ceiling.
 - **AC-3 (goal 2)** Exercise both credential edit orders, other ports, missing
   Source access, anonymous and managed Git, metadata from curl and Node, and the
   Actions opt-out. Observe allowed and denied requests and absence of unintended
@@ -227,6 +243,8 @@ settings. A restart must never widen a grant.
 The [implementation](https://github.com/openclaw/openclaw-enterprise/pull/8805)
 connects the shared selector to [Agent policy](../../docs/reference/sandbox-policies.md),
 the selected Drivers and PostgreSQL. The decision remains under review.
+The [Box shared-port amendment](#share-private-addresses-on-a-box-pod)
+awaits implementation and verification.
 
 The revised contract permits managed delivery, recovery and renewal with
 the following [provider limits](../../docs/reference/drivers/credential-proxy.md#limits).
