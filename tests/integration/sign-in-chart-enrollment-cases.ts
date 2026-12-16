@@ -31,6 +31,11 @@ export function registerEnrollmentCases() {
           "enrollment.createAccount.role.id": "role_config_member",
           "enrollment.createAccount.role.scope": "all",
           "enrollment.groupIds[0]": "group_config_members",
+          // Written out of order: the API parser, not the chart, owns the canonical order.
+          "enrollment.groupMappings[0].claimValue": "team-ui",
+          "enrollment.groupMappings[0].groupIds[0]": "group_config_ui",
+          "enrollment.groupMappings[1].claimValue": "team-backend",
+          "enrollment.groupMappings[1].groupIds[0]": "group_config_backend",
         }),
       );
       const environment = resolveSecrets(signInSettings(deploymentEnv(objects, "api")));
@@ -44,7 +49,25 @@ export function registerEnrollmentCases() {
           requireVerifiedEmail: true,
         },
         groupIds: ["group_config_members"],
+        groupMappings: [
+          { claimValue: "team-backend", groupIds: ["group_config_backend"] },
+          { claimValue: "team-ui", groupIds: ["group_config_ui"] },
+        ],
       });
+      // The chart passes groupMappings through unchecked, so a value of the wrong shape renders
+      // and the API refuses it at startup with the parser's message.
+      const malformed = await render(
+        oidcUpgradeValues(recoveryUserId, fixtureOidcIssuer, {
+          "enrollment.admission.groupsClaim": "groups",
+          "enrollment.admission.anyOf[0]": "example:engineering",
+          "enrollment.groupMappings.claimValue": "team-ui",
+        }),
+      );
+      assert.throws(
+        () =>
+          humanLoginConfiguration(resolveSecrets(signInSettings(deploymentEnv(malformed, "api")))),
+        /groupMappings must be an array/,
+      );
       assert.ok(
         !deploymentEnv(objects, "worker").some(({ name }) => name === "OCC_AUTH_OIDC_ENROLLMENT"),
       );
@@ -116,6 +139,51 @@ export function registerEnrollmentCases() {
           { name: "Error", message: /^OIDC enrollment / },
         );
       }
+
+      const mapped = (groupMappings: unknown) =>
+        humanLoginConfiguration({
+          ...environment,
+          OCC_AUTH_OIDC_ENROLLMENT: JSON.stringify({
+            admission: { groupsClaim: "groups", anyOf: ["staff"] },
+            groupMappings,
+          }),
+        }).oidcProviders?.[0]?.config.enrollment;
+      // The parser owns the rule shape. Startup checks that each mapped Group is a configured
+      // Installation Group (postgres-oidc-group-mappings.test.ts).
+      const distinct = /groupMappings groupIds must list distinct Group IDs/;
+      for (const [groupMappings, message] of [
+        [
+          { claimValue: "team-ui", groupIds: ["group_config_ui"] },
+          /groupMappings must be an array/,
+        ],
+        [[{ claimValue: "team-ui", groupIds: ["group_config_ui"], role: "x" }], /unknown field/],
+        [[{ claimValue: "", groupIds: ["group_config_ui"] }], /nonempty strings/],
+        [[{ claimValue: "team-ui", groupIds: [] }], distinct],
+        [[{ claimValue: "team-ui", groupIds: ["group_config_ui", "group_config_ui"] }], distinct],
+        [
+          [
+            { claimValue: "team-ui", groupIds: ["group_config_ui"] },
+            { claimValue: "team-ui", groupIds: ["group_config_backend"] },
+          ],
+          /groupMappings repeat a claimValue/,
+        ],
+      ] as const) {
+        assert.throws(() => mapped(groupMappings), { name: "Error", message }, String(message));
+      }
+      // The parsed policy is canonical: an empty list adds nothing, and rule order does not
+      // matter, so neither changes the policyId that binds pending sign-in attempts.
+      assert.deepEqual(mapped([]), mapped(undefined));
+      assert.equal(Object.hasOwn(mapped([]) ?? {}, "groupMappings"), false);
+      assert.deepEqual(
+        mapped([
+          { claimValue: "team-ui", groupIds: ["group_config_web", "group_config_ui"] },
+          { claimValue: "team-backend", groupIds: ["group_config_backend"] },
+        ]),
+        mapped([
+          { claimValue: "team-backend", groupIds: ["group_config_backend"] },
+          { claimValue: "team-ui", groupIds: ["group_config_ui", "group_config_web"] },
+        ]),
+      );
     },
   );
 

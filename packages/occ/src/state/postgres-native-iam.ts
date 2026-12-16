@@ -307,6 +307,31 @@ export async function addLocalGroupMemberships(
   return added;
 }
 
+/** Removes memberships from Groups that SCIM does not link. */
+export async function removeLocalGroupMemberships(
+  client: PostgresQueryClient,
+  principalId: string,
+  groupIds: readonly string[],
+): Promise<readonly string[]> {
+  if (groupIds.length === 0) {
+    return [];
+  }
+  await client.query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))", [
+    IAM_CONFIGURATION_LOCK_KEY,
+  ]);
+  const result = await client.query(
+    `WITH removed AS (
+       DELETE FROM occ.iam_group_memberships m
+       WHERE m.principal_id = $2 AND m.group_id = ANY($1::text[])
+         AND NOT EXISTS (SELECT FROM occ.scim_groups s WHERE s.iam_group_id = m.group_id)
+       RETURNING m.group_id
+     )
+     SELECT ARRAY(SELECT group_id FROM removed ORDER BY group_id) AS removed`,
+    [groupIds, principalId],
+  );
+  return (result.rows[0] as { removed: string[] }).removed;
+}
+
 export function validateIAMState(state: PersistedNativeIAMState, requireComplete: boolean): void {
   const identities = new Map<string, Identity>();
   const groups = new Map<string, Group>();

@@ -6,6 +6,7 @@ import { mkdir, mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
+import qaMatrix from "../../scripts/ci/test-suites/qa-matrix.json" with { type: "json" };
 import { authenticatedHeaders, signInWithEmailPassword } from "../helpers/auth-session.ts";
 import { createConsoleFixtureTransport } from "../helpers/console-fixture-transport.ts";
 import { gatewayStartupDigestCommand } from "../helpers/gateway-startup-digest.ts";
@@ -14,6 +15,27 @@ import { grantQaSource } from "../helpers/qa-secrets.ts";
 import { selectQaMatrix, validateQaInputs } from "../helpers/qa-selection.mjs";
 
 const selected = process.env.OCC_TEST_QA_MATRIX === "1";
+
+// Use the feature path for results. Keep the selector in test filters and
+// resource names because a path can contain slashes.
+const selectors = qaMatrix.files[0].ownership.selectors;
+const chatSelector = "http-chat";
+function agentChat(f) {
+  return [
+    chatSelector,
+    async (agent, step) => {
+      const { verifyQaHttpChat } = await import("../helpers/qa-http-chat.ts");
+      await step(
+        "human and service HTTP turns and isolated conversations",
+        () => verifyQaHttpChat(f, agent),
+        { agentIds: (peerId) => [agent.id, peerId] },
+      );
+    },
+    {
+      deployment: { apiKeyAuth: true, httpChat: true },
+    },
+  ];
+}
 
 async function managedOpenClawPod(f, agent) {
   const { managedHarnessPodSelector, assertManagedHarnessBinding } =
@@ -165,7 +187,21 @@ async function verifyGatewayStartupCredentials(f, agent, stopQaAgent) {
   );
   // OCC IAM delegates the authorized deployer's exact Source-use grant to the
   // Agent in the deployment transaction (RFC-0026).
-  const bindings = await f.api("GET", `${base}/iam/access-bindings`);
+  const bindings = await f.api(
+    "GET",
+    `${base}/iam/access-bindings?resourceKind=credential_source&resourceId=${source.id}`,
+  );
+  // The deployer also has bindings for this Agent, its Configuration and a different Source.
+  assert.ok(
+    bindings.every(
+      (binding) => binding.resourceKind === "credential_source" && binding.resourceId === source.id,
+    ),
+  );
+  const deployerRoles = await f.api("GET", `${base}/iam/roles?ids=${role.id}`);
+  assert.deepEqual(
+    deployerRoles.map(({ id }) => id),
+    [role.id],
+  );
   const granted = bindings.find(({ id }) => id === `binding_${agent.id}_${source.id}_operate`);
   assert.deepEqual(
     [granted?.subjectId, granted?.resourceKind, granted?.resourceId],
@@ -358,21 +394,33 @@ test(
       selection: selection.cells,
       executionFilters,
       concurrency,
-      exclusions: selection.scimStaging
-        ? selection.exclusions
-        : [
-            ...selection.exclusions,
-            ...(selection.linearRead
-              ? []
-              : ["OpenShell Linear READ requires the explicit openshell-linear-read scenario"]),
-            "Embedded OpenClaw Slack: unsupported",
-            "OpenClaw Codex-native approvals: not applicable",
-          ],
+      exclusions:
+        selection.scimStaging || selection.openshiftAdmission
+          ? selection.exclusions
+          : [
+              ...selection.exclusions,
+              ...(selection.linearRead
+                ? []
+                : ["OpenShell Linear READ requires the explicit openshell-linear-read scenario"]),
+              "Embedded OpenClaw Slack: unsupported",
+              "OpenClaw Codex-native approvals: not applicable",
+            ],
     });
     await save();
     context.diagnostic(`QA evidence: ${artifacts}`);
     for (const exclusion of selection.exclusions) {
       context.diagnostic(`Excluded: ${exclusion}`);
+    }
+    if (selection.openshiftAdmission) {
+      const { verifyQaOpenShiftAdmission } = await import("../helpers/qa-openshift-admission.ts");
+      await stage(
+        context,
+        selection.cells[0].cell,
+        "restricted-v2 Agent deployment and retained workspace",
+        () => verifyQaOpenShiftAdmission(selection.presets[0]),
+        "openshift-restricted-v2",
+      );
+      return;
     }
     if (selection.scimStaging) {
       const { verifyQaScimStaging } = await import("../helpers/qa-scim-staging.ts");
@@ -592,7 +640,7 @@ test(
                   repositoryInputs: selection.repository,
                   disableNativeAdmin: selection.cells
                     .filter((cell) => cell.installation === installation)
-                    .every((cell) => cell.scenarios.every((scenario) => scenario === "http-chat")),
+                    .every((cell) => cell.scenarios.every((scenario) => scenario === chatSelector)),
                 },
               );
               if (
@@ -677,12 +725,24 @@ test(
                     return true;
                   },
                 );
-                async function runScenario(parent, name, work) {
+                async function runScenario(parent, name, work, { deployment } = {}) {
                   // Keep the preset's overall deadline; a shorter worker deadline
                   // could interrupt cleanup after individually valid stage durations.
                   await parent.test(name, async (scenarioContext) => {
-                    const step = (title, action) =>
-                      stage(scenarioContext, cell, title, action, name);
+                    const selector = selectors[name];
+                    // Mixed selectors share the Agent. Only their feature steps have a path.
+                    const step = (title, action, agentIds, outcome) =>
+                      stage(
+                        scenarioContext,
+                        cell,
+                        title,
+                        action,
+                        name,
+                        selector?.advisory && {
+                          path: outcome ? selector.outcomes[outcome] : selector.scenario,
+                          agentIds,
+                        },
+                      );
                     const suffix = `-${name}`;
                     const owner = { closed: false };
                     try {
@@ -692,16 +752,23 @@ test(
                           assert.ok(ready, "blocked by preset preparation failure");
                           return createQaAgent(f, preset, browser?.nativeOrigin, suffix, {
                             owner,
-                            apiKeyAuth: name === "codex-search-config" || name === "http-chat",
-                            httpChat: name === "http-chat",
+                            ...deployment,
                           });
                         },
+                        (deployed) => [deployed.id],
                       );
-                      await work(agent, (title, action) =>
-                        step(title, async () => {
-                          assert.ok(agent, "blocked by Agent deployment failure");
-                          return action();
-                        }),
+                      await work(
+                        agent,
+                        (title, action, { outcome, agentIds = () => [agent.id] } = {}) =>
+                          step(
+                            title,
+                            async () => {
+                              assert.ok(agent, "blocked by Agent deployment failure");
+                              return action();
+                            },
+                            agentIds,
+                            outcome,
+                          ),
                       );
                     } finally {
                       await cleanupQaScenario(f, owner, step);
@@ -709,15 +776,7 @@ test(
                   });
                 }
                 const scenarios = [
-                  [
-                    "http-chat",
-                    async (agent, step) => {
-                      const { verifyQaHttpChat } = await import("../helpers/qa-http-chat.ts");
-                      await step("human and service HTTP turns and isolated conversations", () =>
-                        verifyQaHttpChat(f, agent),
-                      );
-                    },
-                  ],
+                  agentChat(f),
                   [
                     "agent-audit",
                     async (agent, step) => {
@@ -729,13 +788,25 @@ test(
                   [
                     "console-secrets",
                     async (agent, step) => {
-                      await step(
-                        "Console Credential Source lifecycle, Configuration references and Namespace deletion blockers",
+                      const sourceReady = await step(
+                        "Console Credential Source lifecycle and Configuration references",
                         async () => {
                           assert.ok(browser, "blocked by browser setup failure");
                           await browser.verifyCredentialSource(agent);
+                          return true;
+                        },
+                        { outcome: "source-binding" },
+                      );
+                      await step(
+                        "Console Namespace deletion blockers",
+                        async () => {
+                          assert.ok(
+                            sourceReady,
+                            "blocked by Credential Source verification failure",
+                          );
                           await browser.verifyNamespaceDeletionBlockers(agent);
                         },
+                        { outcome: "namespace-deletion-blocker" },
                       );
                     },
                   ],
@@ -747,7 +818,9 @@ test(
                       const dedicated = sandboxDriver === "openshell";
                       // Retain the exact revision's redacted cause before ordinary Agent cleanup.
                       const modelStep = (title, action) =>
-                        step(title, () => agent.native.withRuntimeFailureLogs(agent, action));
+                        step(title, () => agent.native.withRuntimeFailureLogs(agent, action), {
+                          outcome: "browser-reply",
+                        });
                       await modelStep(
                         "real model nonce, unauthenticated denial and exact identity",
                         async () => {
@@ -851,6 +924,7 @@ test(
                             model: custom,
                           });
                         },
+                        { outcome: "provider-change" },
                       );
                       await modelStep(
                         "trusted native UI and live WebSocket model response",
@@ -959,6 +1033,7 @@ test(
                           },
                         );
                       },
+                      { deployment: { apiKeyAuth: true } },
                     ],
                     [
                       "git-push-denied",
@@ -981,7 +1056,7 @@ test(
                     await Promise.all(
                       scenarios
                         .filter(([name]) => selectedCell.scenarios.includes(name))
-                        .map(([name, work]) => runScenario(workers, name, work)),
+                        .map(([name, work, options]) => runScenario(workers, name, work, options)),
                     );
                   },
                 );

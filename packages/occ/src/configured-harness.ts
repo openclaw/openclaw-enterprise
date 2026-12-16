@@ -1,5 +1,7 @@
 import type {
   ConfigurationValidationOptions,
+  ModelProvider,
+  ResolvedModelProvider,
   OpenClawConfigurationDocument,
 } from "@openclaw-enterprise/contracts";
 import { asRecord, isNonEmptyString, splitModelRef } from "@openclaw-enterprise/utils";
@@ -437,6 +439,56 @@ function providerModelEntry(
   return complete[0] ?? remainder[0];
 }
 
+interface CatalogChoice {
+  readonly runtime: "openclaw" | "codex";
+  readonly entryKey?: string;
+  readonly entryPolicy?: unknown;
+}
+
+function modelAllowList(scope: Readonly<Record<string, unknown>> | undefined) {
+  const allow = asRecord(scope?.modelPolicy)?.allow;
+  return allow === undefined ? undefined : new Set(Array.isArray(allow) ? allow : []);
+}
+
+/**
+ * A concrete model policy can select a catalog row without making it an automatic
+ * fallback. An allow list can narrow those choices, but a wildcard or a policy
+ * without a row does not create metadata. The Gateway handles model visibility.
+ */
+export function modelCatalogChoices(
+  agents: Readonly<Record<string, unknown>> | undefined,
+): ReadonlyMap<string, CatalogChoice> {
+  const choices = new Map<string, CatalogChoice>();
+  const defaults = asRecord(agents?.defaults);
+  const defaultAllow = modelAllowList(defaults);
+  const collect = (scope: Readonly<Record<string, unknown>> | undefined, key?: string) => {
+    const allowed = key === undefined ? defaultAllow : (modelAllowList(scope) ?? defaultAllow);
+    for (const [reference, policy] of Object.entries(asRecord(scope?.models) ?? {})) {
+      if (
+        !isModelReference(reference) ||
+        /[\s*]/u.test(reference) ||
+        (allowed !== undefined && !allowed.has(reference))
+      ) {
+        continue;
+      }
+      const runtime = policyRuntime(policy);
+      if (runtime === "openclaw") {
+        choices.set(
+          reference,
+          key === undefined ? { runtime } : { runtime, entryKey: key, entryPolicy: policy },
+        );
+      } else if (runtime === "codex" && key === undefined && !reference.includes("@")) {
+        choices.set(reference, { runtime });
+      }
+    }
+  };
+  collect(defaults);
+  for (const [key, entry] of Object.entries(asRecord(agents?.entries) ?? {})) {
+    collect(asRecord(entry), key);
+  }
+  return choices;
+}
+
 /**
  * Save and deployment admit the same catalog rows. Return the additional models
  * with rows so their policies are checked without adding automatic fallbacks.
@@ -444,7 +496,7 @@ function providerModelEntry(
 function requireSelectedCatalogRows(
   providerConfigurations: Readonly<Record<string, unknown>> | undefined,
   selections: Iterable<readonly string[]>,
-  defaults: Readonly<Record<string, unknown>> | undefined,
+  choices: ReadonlyMap<string, CatalogChoice>,
   codexRuns: (providerId: string) => boolean,
 ): ReadonlySet<string> {
   // The catalog ids that name each provider's candidates (complete ref or remainder), so each
@@ -458,9 +510,6 @@ function requireSelectedCatalogRows(
     }
   }
 
-  const models = asRecord(defaults?.models);
-  const allow = asRecord(defaults?.modelPolicy)?.allow;
-  const allowed = allow === undefined ? undefined : new Set(Array.isArray(allow) ? allow : []);
   const selectable = new Set<string>();
   for (const [providerId, value] of Object.entries(providerConfigurations ?? {})) {
     const provider = asRecord(value);
@@ -485,15 +534,14 @@ function requireSelectedCatalogRows(
       if (typeof id === "string" && ids?.has(id)) {
         continue;
       }
-      // Only native IDs can name alternatives: a full reference could also be
-      // a nested ID. requireSelectableModels already required the same primary runtime.
-      if (supportsCodex && typeof id === "string" && !id.startsWith(`${providerId}/`)) {
+      // Alternatives are cataloged by native ID. requireSelectableModels already
+      // checked that their runtime and provider match the primary.
+      if (ids !== undefined && typeof id === "string") {
         const ref = `${providerId}/${id}`;
+        const runtime = choices.get(ref)?.runtime;
         if (
-          isModelReference(ref) &&
-          !/[\s*@]/u.test(ref) &&
-          policyRuntime(models?.[ref]) === "codex" &&
-          (allowed === undefined || allowed.has(ref))
+          (runtime === "codex" && supportsCodex && !id.startsWith(`${providerId}/`)) ||
+          runtime === "openclaw"
         ) {
           selectable.add(ref);
           continue;
@@ -506,7 +554,7 @@ function requireSelectedCatalogRows(
           }
           return supportsCodex
             ? `Configuration setting ${path}.models accepts primaries and fallbacks. Alternatives omit the provider prefix. Set both models' agentRuntime.id to codex in agents.defaults.models. List exact refs in agents.defaults.modelPolicy.allow if set.`
-            : `Configuration setting ${path}.models may list only entries whose id names a primary or fallback model set in agents.defaults.model or agents.entries.`;
+            : `Configuration setting ${path}.models may list only a primary, fallback, or selectable model configured for this provider.`;
         }),
       );
     }
@@ -548,6 +596,12 @@ export function requireAgentsShape(values: Readonly<OpenClawConfigurationDocumen
   }
 }
 
+export interface ConfiguredHarness {
+  readonly harnessId: string;
+  readonly modelIds: ReadonlySet<string>;
+  readonly values: Readonly<OpenClawConfigurationDocument>;
+}
+
 /**
  * resolveConfiguredHarnessId's rules, in its order, for deployment and, as a `draft`, for
  * Configuration save (requireConsistentModelPolicy). A draft skips only the rules that a document
@@ -562,7 +616,7 @@ function resolveModelPolicy(
   values: Readonly<OpenClawConfigurationDocument>,
   draft: boolean,
   agent?: ModelPolicyAgent,
-): string | undefined {
+): ConfiguredHarness | undefined {
   // Shape refusals come first.
   requireAgentsShape(values);
   const agents = asRecord(values.agents);
@@ -711,15 +765,17 @@ function resolveModelPolicy(
     );
   }
 
+  const choices = modelCatalogChoices(agents);
   const selectable = requireSelectedCatalogRows(
     providerConfigurations,
     selections.map(({ models }) => models),
-    defaults,
+    choices,
     codexRuns,
   );
 
+  const modelIds = new Set<string>();
   if (primary === undefined) {
-    return draft ? undefined : "openclaw";
+    return draft ? undefined : { harnessId: "openclaw", modelIds, values };
   }
   const resolved = new Set<string>();
   const catalogs = new Map<string, CatalogIndex>();
@@ -736,7 +792,9 @@ function resolveModelPolicy(
     entrySetsPrimary: boolean,
     primaryModel: string,
   ): string | undefined => {
-    const providerId = splitModelRef(model).provider;
+    // All candidates share a provider. Keep native IDs in selection order, including entry fallbacks.
+    const { provider: providerId, id } = splitModelRef(model);
+    modelIds.add(id!);
     const provider = asRecord(providerConfigurations?.[providerId]);
     const providerModel =
       provider === undefined
@@ -906,7 +964,8 @@ function resolveModelPolicy(
   }
 
   for (const model of selectable) {
-    const harness = resolveCandidate(model, undefined, undefined, false, primary);
+    const { entryPolicy, entryKey } = choices.get(model)!;
+    const harness = resolveCandidate(model, entryPolicy, entryKey, false, primary);
     if (harness !== undefined) {
       resolved.add(harness);
     }
@@ -918,7 +977,8 @@ function resolveModelPolicy(
       "The configured Agent models select conflicting Harness runtimes.",
     );
   }
-  return [...resolved][0];
+  const [harnessId] = resolved;
+  return harnessId === undefined ? undefined : { harnessId, modelIds, values };
 }
 
 /**
@@ -926,11 +986,36 @@ function resolveModelPolicy(
  * With the deploying `agent`, a refusal offers only runtimes that Agent can run; which documents
  * are refused does not depend on it.
  */
+export function resolveConfiguredHarness(
+  values: Readonly<OpenClawConfigurationDocument>,
+  agent?: ModelPolicyAgent,
+): ConfiguredHarness {
+  return resolveModelPolicy(values, false, agent)!;
+}
+
+/** Select only the administrator's metadata for the models admitted by the Agent's policy. */
+export function resolveModelProvider(
+  provider: Readonly<ModelProvider>,
+  modelIds: ReadonlySet<string>,
+): ResolvedModelProvider {
+  const catalog = new Map(provider.models.map((row) => [row.id, row]));
+  const models = Array.from(modelIds, (id) => {
+    const row = catalog.get(id);
+    if (!row) {
+      throw new ConfigurationHarnessError(
+        "Each selected model must be offered by the named Model Provider.",
+      );
+    }
+    return row;
+  });
+  return { baseUrl: provider.baseUrl, protocol: provider.protocol, models };
+}
+
 export function resolveConfiguredHarnessId(
   values: Readonly<OpenClawConfigurationDocument>,
   agent?: ModelPolicyAgent,
 ): string {
-  return resolveModelPolicy(values, false, agent)!;
+  return resolveConfiguredHarness(values, agent).harnessId;
 }
 
 /**

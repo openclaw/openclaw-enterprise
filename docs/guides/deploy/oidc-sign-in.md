@@ -208,6 +208,56 @@ Reload open Agent pages after the API is ready (reopen from the Console if the
 handle expired or revision changed). Leaf renewal under the same CA needs no
 restart.
 
+## Give each team its own Group from IdP groups
+
+Use this task when one OIDC provider must give different people different
+Groups from the signed groups claim. It needs one configured Installation Group for each team, for example `group_config_ui`
+and `group_config_backend`. Define the Groups and their bindings in the
+[Installation `iam` configuration](../../reference/authorization/default-users.md#installation-iam-configuration).
+
+1. Add one rule for each IdP group to the provider's enrollment policy. Admit
+   people on a separate IdP group, such as `staff`, that they keep when they change
+   teams. The IdP must emit the groups in its signed ID token.
+
+   ```yaml
+   auth:
+     oidc:
+       enrollment:
+         admission:
+           groupsClaim: groups
+           anyOf: [staff]
+         createAccount:
+           enabled: true
+           role: null
+         groupIds: []
+         groupMappings:
+           - claimValue: team-ui
+             groupIds: [group_config_ui]
+           - claimValue: team-backend
+             groupIds: [group_config_backend]
+   ```
+
+2. Keep each mapped Group out of `iam.defaultUserGroups`, the `groupIds` of every
+   provider and the rules of other providers. Use new Groups: startup does not
+   remove members that a Group already has. Restart the API and worker. Startup
+   fails and names the problem if a Group is unknown, shared or not prefixed
+   `group_config_`.
+3. Ask Alice, who is in both team groups, and Bob, who is in `team-backend` only, to
+   sign in. Both are in `staff`.
+
+Expected result: Alice joins both Groups and Bob joins `group_config_backend`.
+When Bob leaves `team-backend` in the IdP, he loses `group_config_backend` at his
+next admitted sign-in with a newer token that reflects the change. His existing sessions lose that access at their next request.
+A person who leaves `staff` is refused and keeps mapped memberships. Disable the
+account to stop that access.
+
+To verify, read the `authentication.group.enrol` and `authentication.group.unenrol`
+rows in `occ.audit_events`. Check that `details.groupId` and `details.subject` name
+the Group and the person. Then check that the person can, or cannot, read the Namespace
+that the Group's binding grants. See the
+[rules and limits](../../reference/authentication/team-enrollment.md#map-claim-values-to-groups)
+for token ordering, admission and SCIM. Before you remove a Group's last rule or its provider, [retire its bindings](oidc-operations.md#retire-a-group-mapping).
+
 ## Find a person's subject
 
 Verify the exact ID token `sub` for the person, issuer and application with the

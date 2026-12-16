@@ -17,21 +17,25 @@ While the share runs, the page stays open until it finishes, usually within
 seconds and at most about 75 s; tabs still switch. Reloading or closing the tab
 asks first. Signing out or an expired session still leaves.
 
-The person gains Namespace discovery and access to this Agent's native
-conversations, settings, tools and accessible credentials. They do not
-automatically receive separate personal chat identity.
+**Share Agent** grants Namespace discovery and full native administration of
+this Agent. It does not create an OCC account or a Gateway profile. When the
+person successfully connects through **Open Agent UI**, the Gateway creates or
+reuses the [native profile for their Principal](../../reference/agent-native-admin.md#native-authority-and-drift).
 
 ## Recover from a failed or uncertain share
 
 If a later step fails, earlier confirmed Roles or bindings remain. Select
-**Refresh sharing** after a failure, inspect the direct grants, and submit again
-only if needed. Refresh reports current configuration; it cannot confirm what
-happened to an earlier unanswered request.
+**Retry** beside the error to check your permissions and reload direct grants.
+This does not repeat the change. Inspect the grants and submit again only if
+needed. Current grants cannot confirm what happened to an unanswered request.
 
 ## Remove a direct grant
 
-To withdraw one explicit Agent grant, find it under **Direct Agent grants** and
-select **Remove binding**. Namespace discovery remains, and other grants, groups
+Under **Direct Agent grants**, find the person's account name or Principal ID.
+Expand the row to compare each binding’s Role and permissions. Open the
+binding’s **Actions** menu and select **Remove binding**. Check the full
+Principal ID, Role, and Agent in the confirmation before removing the binding.
+Namespace discovery remains, and other grants, groups
 or Installation administration may still provide access. The console does not
 delete the person, Agent or Roles. People without Installation administration
 do not see the **Access** tab. If a sharing policy read is denied, the tab is

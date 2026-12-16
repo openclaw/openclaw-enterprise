@@ -72,15 +72,6 @@ export {
 export { preparedGitHubRejectedMaterialMatch } from "./state/prepared-github-state.ts";
 export type { PreparedGitHubMetadataAdmission } from "./state/prepared-github-state.ts";
 export type {
-  AcceptedEgressAssociation,
-  AuthorizedSend,
-  CapturedEgressUse,
-  EgressExchangeOwner,
-  EgressPeer,
-  EgressResolution,
-  EgressSendDecision,
-  EgressStreamLease,
-  EgressStreamProgress,
   RuntimeFailureCause,
   RuntimeFailureEvidence,
   FirstDeploymentReceipt,
@@ -186,7 +177,6 @@ export {
   ConfigurationSizeError,
   configurationSettingMessage,
   CredentialSourceConfigError,
-  CredentialSourceDriverError,
   CredentialSourceRevisionError,
   CredentialTokenUnsettledError,
   CredentialWithdrawalInProgressError,
@@ -200,6 +190,7 @@ export {
   KubernetesSecretWriteForbiddenError,
   ModelCredentialValueError,
   ModelProviderSettingError,
+  ModelProviderValidationError,
   NamespaceNotEmptyError,
   NamespaceNotReadyError,
   NativeWorkerSupportError,
@@ -241,7 +232,6 @@ export {
   SecretBindingValidationError,
   SecretBackendMissingError,
   SecretBackendUnavailableError,
-  StoredCredentialSourceConfigError,
   TransientDependencyError,
   WorkClaimLostError,
   AgentAuditDisclosureUnavailableError,
@@ -310,7 +300,7 @@ export type {
 export type { PlatformStateStore } from "./ports/platform-state-store.ts";
 export type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 export type { ServiceAccountReadRepository } from "./ports/service-accounts.ts";
-export { resolveConfiguredHarnessId } from "./configured-harness.ts";
+export { modelCatalogChoices, resolveConfiguredHarnessId } from "./configured-harness.ts";
 export { imageReferenceProblem } from "./image-reference.ts";
 export type { ImageReferenceProblem } from "./image-reference.ts";
 export { DEPLOYMENT_FAILURE_STEPS, deploymentFailureStep } from "./deployment-failure-steps.ts";
@@ -384,6 +374,7 @@ export {
   PostgresHumanAuthenticationMaintenance,
   WritersNotStoppedError,
 } from "./state/human-authentication-maintenance.ts";
+export { RetiredRevisionError } from "./state/postgres-revisions.ts";
 export { createPostgresPool } from "./state/postgres-pool.ts";
 export type {
   AuditOtlpClaim,
@@ -507,7 +498,4 @@ export type { RotateCredentialSourceInput } from "./credential-source-operations
 export { PostgresMetricsSnapshot } from "./state/postgres-metrics.ts";
 export type { PlatformMetricsSnapshot } from "./state/postgres-metrics.ts";
 
-export {
-  repositoryNetworkLimitForSelection,
-  supportsScopedRepositoryHistory,
-} from "./repository-network-policy.ts";
+export { repositoryNetworkLimitForSelection } from "./repository-network-policy.ts";

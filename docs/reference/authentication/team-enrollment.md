@@ -31,9 +31,14 @@ auth:
           scope:
             namespaceId: "<existing Namespace ID>"
       groupIds: [group_config_default-user]
+      groupMappings:
+        - claimValue: team-ui
+          groupIds: [group_config_ui]
+        - claimValue: team-backend
+          groupIds: [group_config_backend]
 ```
 
-The referenced Role, Namespace and Groups must exist. Startup validates these
+The referenced Role, Namespace and Groups, including the mapped Groups, must exist. Startup validates these
 references after applying the Installation's IAM configuration. Every enrollment
 transaction checks them again. Unknown fields and invalid policy combinations
 fail activation.
@@ -72,17 +77,67 @@ Role bindings apply only to newly created accounts; later logins do not add,
 restore or change them. Review the Role's permissions and scope together.
 
 `groupIds` selects existing Installation Groups by exact ID. Omission inherits
-[configured default Groups](../authorization/default-users.md); an explicit list
-replaces those defaults, and `[]` disables Group enrollment. Every admitted login
-adds missing memberships, including for an existing account. It does not remove
-memberships or change the Groups' bindings. Effective access combines direct
-and Group grants.
+[configured default Groups](../authorization/default-users.md). An explicit list replaces those defaults. Set `groupIds: []` to disable only fixed assignments. Rules in `groupMappings` can still add or remove memberships. Enrollment adds missing fixed memberships and preserves existing ones and their bindings.
+
+## Map claim values to Groups
+
+`groupMappings` is an optional list of rules. Each rule has a `claimValue` and a
+`groupIds` list. Use it to give different people different Groups from the same
+signed claim.
+
+A rule matches when its `claimValue` equals one value of the admission claim.
+The comparison is exact and case-sensitive, and a string claim is one value, as
+for admission. Admission runs first. A mapped value does not admit a person.
+
+Each rule must follow these limits:
+
+- `claimValue` is a nonempty string. Two rules cannot have the same `claimValue`.
+- `groupIds` is a nonempty list without duplicates. Each ID starts with
+  `group_config_` and names an existing Installation Group. Sign-in can remove
+  memberships only from these configured Groups. The reference check at startup
+  and in each enrollment transaction refuses an unknown Group or a Group without
+  this prefix.
+- Unknown fields in a rule fail activation. OCE sorts the rules and their
+  `groupIds`, so their order does not change the policy. An empty list is the same
+  as no `groupMappings`.
+
+A mapped Group has one source of members: its rules. API startup fails when a
+mapped Group is also in the resolved `groupIds` (set or inherited) of any
+provider, in `iam.defaultUserGroups`, or in the rules of another provider.
+
+Startup checks only the configuration. Existing members of a newly mapped Group
+stay until this provider supplies a current claim at an admitted sign-in. Sign-in cannot remove that membership from accounts without an identity there or from SCIM directory Users. To gate access by the claim,
+map a new Group and move the binding to it.
+
+All subjects attached to one account at the same provider share mapped memberships. OCE compares the verified ID token's issuance time (`iat`) with the latest time it applied for that account and provider. A newer token from any attached subject replaces the previous selection. Older tokens cannot change mapped memberships. At equal times, OCE can only remove mapped memberships. To add one after a tie, sign in with a newer token. Fixed assignments still apply.
+
+For the first or a newer token, OCE applies these rules in the enrollment transaction.
+
+- It adds the memberships that a matching rule selects and the person does not
+  have. For a first sign-in, this happens with account creation.
+- It removes the memberships in mapped Groups that no matching rule selects. A
+  person who matches no rule keeps the `groupIds` Groups and has no mapped membership.
+- It does not change memberships in other Groups, or in a Group that
+  [SCIM](../../guides/deploy/scim-users.md) manages.
+
+Failed admission, a missing or malformed claim, an invalid token, an unavailable provider or a disabled account prevents enrollment. A later failure to issue a session leaves committed membership changes and audit events in place.
+While SCIM is enabled for the provider, and for a SCIM directory User, sign-in
+also changes no membership. `GET /api/auth/scim` reports
+`oidc.enrollment.assignGroups: true` when the policy has rules.
+
+A removal applies to the person's existing sessions at their next request,
+because authorization reads current memberships for each operation. OCE applies changed claims at the next admitted sign-in with a newer token. Restart the API to load changed rules. The same token ordering applies.
+
+Removing the last rule for a Group or retiring its provider stops synchronization. Existing memberships and bindings can still grant access through another sign-in method. Operators must [withdraw the dedicated Group's bindings](../../guides/deploy/oidc-operations.md#retire-a-group-mapping) in the same stopped change and verify access before reopening ingress.
+
+For each membership that sign-in adds or removes, OCC records `authentication.group.enrol` or `authentication.group.unenrol`, respectively. Both events
+carry `userId`, `groupId`, `providerId`, `subject` and `policyId`.
 
 ## Identity, profile and transactions
 
 OCE resolves the provider instance and signed `sub` or configured Entra `oid`.
 An existing identity keeps its OCE user ID, Principal, name, email, ownership
-and grants. It needs no
+and direct grants. It needs no
 profile claims to sign in. To use a manually created account, an administrator must
 [attach its OIDC identity explicitly](../../guides/deploy/oidc-sign-in.md#attach-and-detach).
 Email cannot attach or transfer an identity. Enabling SCIM blocks account
@@ -120,7 +175,12 @@ attempts, including changes to `requireVerifiedEmail` and inherited default Grou
 ## Offboarding and troubleshooting
 
 Admission is checked on each OIDC login. It does not continuously synchronize
-IdP membership, end existing sessions, or remove OCE grants. Qualify the IdP's
+IdP membership, end existing sessions, or remove OCE grants. With
+[`groupMappings`](#map-claim-values-to-groups), an admitted sign-in with a newer token also removes
+the mapped memberships that the token no longer selects. A person who never
+signs in again, or is no longer admitted, keeps their mapped memberships.
+Disabling the account stops their access at once but does not remove
+memberships. Memberships in `groupIds` Groups and direct bindings stay. Qualify the IdP's
 membership refresh behavior, including reused broker sessions, against the
 required revocation delay. A fresh token alone does not prove fresh membership.
 Use [account disablement](external-sign-in.md#session-and-recovery-controls) for
