@@ -1,5 +1,5 @@
-import { stat, unlink, writeFile } from "node:fs/promises";
-import { basename, dirname } from "node:path";
+import { randomBytes } from "node:crypto";
+import { lstat, unlink, writeFile } from "node:fs/promises";
 import {
   createPostgresPool,
   PostgresMetricsSnapshot,
@@ -86,16 +86,44 @@ function markerRefusal(name: string, cause?: unknown) {
   return new Error(`${name} must identify an absolute writable path.`, { cause });
 }
 
-async function markerDirectory(name: string, path: string) {
+// Probe a sibling so readiness cannot appear before queue health (finding 2311). Use the
+// same suffix for both names and let this filesystem resolve case and directory aliases.
+async function probeReadinessPath(readinessPath: string, livenessPath: string | undefined) {
+  const suffix = `.${randomBytes(4).toString("hex")}`;
+  const probe = readinessPath + suffix;
   try {
-    return await stat(dirname(path), { bigint: true });
+    await writeFile(probe, "", { flag: "wx", mode: 0o600 });
   } catch (cause) {
-    throw markerRefusal(name, cause);
+    throw markerRefusal("OCC_WORKER_READINESS_PATH", cause);
+  }
+  try {
+    if (livenessPath === undefined) {
+      return;
+    }
+    const live = await lstat(livenessPath + suffix, { bigint: true }).catch((cause: unknown) => {
+      // A valid liveness name can be too long with the suffix. Its actual write is checked next.
+      const code = fileErrorCode(cause);
+      if (code !== "ENOENT" && code !== "ENAMETOOLONG") {
+        throw markerRefusal("OCC_WORKER_LIVENESS_PATH", cause);
+      }
+    });
+    if (live) {
+      const ready = await lstat(probe, { bigint: true }).catch((cause: unknown) => {
+        throw markerRefusal("OCC_WORKER_READINESS_PATH", cause);
+      });
+      if (ready.dev === live.dev && ready.ino === live.ino) {
+        throw new Error("OCC_WORKER_LIVENESS_PATH must differ from OCC_WORKER_READINESS_PATH.");
+      }
+    }
+  } finally {
+    await unlink(probe).catch((cause: unknown) => {
+      throw markerRefusal("OCC_WORKER_READINESS_PATH", cause);
+    });
   }
 }
 
-function missingFile(error: unknown): boolean {
-  return error instanceof Error && "code" in error && error.code === "ENOENT";
+function fileErrorCode(error: unknown) {
+  return error instanceof Error && "code" in error ? error.code : undefined;
 }
 
 function workerStartupFailureCode(error: unknown): string {
@@ -174,18 +202,9 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
         throw markerRefusal(name);
       }
     }
-    // The files may not exist yet. Compare their parent directories through aliases before
-    // clearing either marker, so a progress write cannot signal queue health.
-    if (
-      readinessPath !== undefined &&
-      livenessPath !== undefined &&
-      basename(readinessPath) === basename(livenessPath)
-    ) {
-      const ready = await markerDirectory("OCC_WORKER_READINESS_PATH", readinessPath);
-      const live = await markerDirectory("OCC_WORKER_LIVENESS_PATH", livenessPath);
-      if (ready.dev === live.dev && ready.ino === live.ino) {
-        throw new Error("OCC_WORKER_LIVENESS_PATH must differ from OCC_WORKER_READINESS_PATH.");
-      }
+    // Reject a shared file before clearing either marker or writing liveness.
+    if (readinessPath !== undefined) {
+      await probeReadinessPath(readinessPath, livenessPath);
     }
     cleanupReadinessPath = readinessPath;
     for (const [name, marker] of markers) {
@@ -195,7 +214,7 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
       try {
         await unlink(marker);
       } catch (error) {
-        if (!missingFile(error)) {
+        if (fileErrorCode(error) !== "ENOENT") {
           throw markerRefusal(name, error);
         }
       }
@@ -207,23 +226,6 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
         await writeFile(livenessPath, `${Date.now()}\n`, { encoding: "utf8", mode: 0o600 });
       } catch (cause) {
         throw markerRefusal("OCC_WORKER_LIVENESS_PATH", cause);
-      }
-    }
-    // The readiness marker appears only once queue health is observed, so its directory is probed
-    // through a sibling file. An unwritable path left the worker running but never Ready
-    // (finding 2311).
-    if (readinessPath !== undefined) {
-      const probe = `${readinessPath}.${process.pid}.probe`;
-      try {
-        await unlink(probe).catch((error) => {
-          if (!missingFile(error)) {
-            throw error;
-          }
-        });
-        await writeFile(probe, "", { flag: "wx", mode: 0o600 });
-        await unlink(probe);
-      } catch (cause) {
-        throw markerRefusal("OCC_WORKER_READINESS_PATH", cause);
       }
     }
     const databasePoolOptions = workerDatabasePoolOptions(databaseTimeoutMs);

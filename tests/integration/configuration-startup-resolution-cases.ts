@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import type { SpawnOptions } from "node:child_process";
+import { existsSync } from "node:fs";
 import { chmod, cp, mkdir, readdir, readFile, rename, symlink, writeFile } from "node:fs/promises";
 import { constants } from "node:os";
 import { dirname, join, sep, toNamespacedPath } from "node:path";
@@ -522,9 +523,10 @@ export function registerStartupProcessResolutionCases(
   // whether the path is relative, in a missing directory or an existing directory.
   test("worker refuses an unwritable readiness or liveness path before opening PostgreSQL", async (t) => {
     const path = await fixture(t);
-    const directory = await temporaryDirectory(t, "occ-worker-markers-");
+    const root = await temporaryDirectory(t, "occ-worker-markers-");
+    const directory = toNamespacedPath(root).replaceAll(sep, "/");
     const shared = productionEnvironment(path);
-    const occupied = join(directory, "occupied");
+    const occupied = `${directory}/occupied`;
     await mkdir(join(occupied, "entry"), { recursive: true });
     const refusals = (
       [
@@ -532,13 +534,13 @@ export function registerStartupProcessResolutionCases(
         ["OCC_WORKER_LIVENESS_PATH", "WORKER_LIVENESS_PATH_INVALID"],
       ] as const
     ).flatMap(([setting, code]) =>
-      ["marker", join(directory, "missing", "marker"), occupied].map((marker) => ({
+      ["marker", `${directory}/missing/marker`, occupied].map((marker) => ({
         setting,
         code,
         marker,
       })),
     );
-    const ready = join(directory, "ready");
+    const ready = `${directory}/ready`;
     const [writable, ...refused] = await settled([
       boot("apps/controller/src/worker.mjs", { ...shared, OCC_WORKER_READINESS_PATH: ready }),
       ...refusals.map(({ setting, marker }) =>
@@ -595,6 +597,23 @@ export function registerStartupProcessResolutionCases(
       );
       assert.ok(!refused.stderr.includes(directory));
       assert.equal(await readFile(marker, "utf8"), "previous observation");
+    }
+
+    // Let the filesystem decide whether case alone distinguishes the markers. Cover a stale
+    // marker as well as a first boot where neither path exists yet.
+    const aliases = existsSync(join(root, "ready", "Marker"));
+    for (const name of ["marker", "fresh"]) {
+      const result = await start(`ready/${name}`, `ready/${name.toUpperCase()}`);
+      assert.equal(result.status, 1);
+      assert.equal(
+        startupDiagnostic(result.stderr, "worker.startup-error").code,
+        aliases ? "WORKER_LIVENESS_PATH_INVALID" : "PERSISTENCE_UNAVAILABLE",
+        name,
+      );
+      if (aliases) {
+        assert.equal(await readFile(marker, "utf8"), "previous observation");
+        assert.deepEqual(await readdir(join(root, "ready")), ["marker"]);
+      }
     }
 
     // The same filename in two different directories still reaches PostgreSQL.
