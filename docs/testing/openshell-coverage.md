@@ -104,8 +104,7 @@ The upstream outage case uses a dedicated Codex Agent, TokenService, and the
 OpenShell Credential Proxy. Supply `OPENAI_API_KEY` and `OCC_TEST_OPENAI_MODEL`.
 The case needs no GitHub or Codex PAT. It uses the OpenAI preset for the standard
 endpoint or a Namespace-scoped Static Template for an approved custom HTTPS
-endpoint with a DNS host and a base path ending in `/v1`. Native OpenClaw
-qualification remains separate.
+endpoint with a DNS hostname. Native OpenClaw qualification remains separate.
 
 After a successful Gateway shell turn, the test suspends the original provider
 Sandbox and waits for its Pod to disappear. Redeploying the active Agent must be

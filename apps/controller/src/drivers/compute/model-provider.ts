@@ -4,13 +4,9 @@ import type {
   OpenClawConfigurationDocument,
   RevisionHarnessDescriptor,
 } from "@openclaw-enterprise/contracts";
-import {
-  ConfigurationHarnessError,
-  keyedSettingPath,
-  StoredCredentialSourceConfigError,
-} from "@openclaw-enterprise/occ";
-import { asRecord } from "@openclaw-enterprise/utils";
-import { normalizeOpenAiBaseUrl, openAiBaseUrlRewritesIpv4 } from "../openai-endpoint.ts";
+import { ConfigurationHarnessError, keyedSettingPath } from "@openclaw-enterprise/occ";
+import { asRecord, baseUrlRewritesIpv4 } from "@openclaw-enterprise/utils";
+import { normalizeOpenAiBaseUrl } from "../openai-endpoint.ts";
 
 export const MODEL_PROVIDER_REFERENCE_REQUIREMENT =
   "must not hold an environment or Secret reference: the startup model check on Kubernetes gets only the Harness credential";
@@ -77,10 +73,10 @@ export function normalizeHarnessSettings(
     (provider.supportsStandaloneWebSearch !== undefined &&
       typeof provider.supportsStandaloneWebSearch !== "boolean") ||
     baseUrl === undefined ||
-    openAiBaseUrlRewritesIpv4(provider.baseUrl)
+    baseUrlRewritesIpv4(provider.baseUrl)
   ) {
     throw new ConfigurationHarnessError(
-      "Harness modelProvider requires a supported protocol, HTTPS /v1 baseUrl, and optional boolean supportsStandaloneWebSearch.",
+      "Harness modelProvider requires a supported protocol, HTTPS baseUrl, and optional boolean supportsStandaloneWebSearch.",
     );
   }
   return {
@@ -161,20 +157,6 @@ export function modelProviderBaseUrl(provider?: ModelProviderConfiguration): str
     throw new Error("Invalid model provider endpoint.");
   }
   return endpoint;
-}
-
-/** Authorization can refuse a destination, but cannot choose a different route. */
-export function requireModelSourceDestination(
-  config: Readonly<Record<string, string>>,
-  provider?: ModelProviderConfiguration,
-): void {
-  if (config.base_url !== undefined) {
-    throw new StoredCredentialSourceConfigError("base_url");
-  }
-  const authorized = normalizeOpenAiBaseUrl(config.authorized_base_url ?? DEFAULT_MODEL_BASE_URL);
-  if (authorized === undefined || authorized !== modelProviderBaseUrl(provider)) {
-    throw new StoredCredentialSourceConfigError("authorized_base_url");
-  }
 }
 
 /** Translate the selected provider without allowing native settings to override its route. */

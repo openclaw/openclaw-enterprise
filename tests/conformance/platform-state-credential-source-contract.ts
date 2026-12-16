@@ -32,7 +32,6 @@ export async function verifyCredentialSourceContract(
       namespaceId: namespace.id,
       name: `Owned TokenService Source ${randomUUID()}`,
       type: "static",
-      ownerCapability: "token_service",
       tokenServiceInstanceId,
       state: "ready",
       config: { provider_preset: "openai" },

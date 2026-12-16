@@ -48,19 +48,29 @@ retry the request and check that both providers appear.
 Open **Pages/Model providers → Administrator**. Edit **Team gateway**. Check
 that the POST request uses `10.42.0.12:8443` and that the form lists Dedicated
 OpenClaw for Chat Completions. Cancel. Select **Add model provider** and
-enter a name and an HTTPS URL ending in `/v1`. Change **API format** and check
-the POST path. Select **Create connection template** and verify the same host,
-port and path. Add a model, choose the default and save. Check that editing the
-provider restores the selected Template.
+enter a name and `https://models.example.com/team/ai/`. For **OpenAI Responses**,
+check that the preview shows `POST https://models.example.com/team/ai/responses`.
+Select **Create connection template** and verify the host, port 443 and the same
+POST path. Save the Template. Add a model, choose the default and save the provider.
+Reopen the provider and change **API format** to **OpenAI Chat Completions**.
+Check that the path changes to `/team/ai/chat/completions` and that the previous
+Template no longer matches.
 
 Open **Pages/Create Agent → Create Saved Provider**. Select **Research inference**,
-choose a Namespace key and switch from Codex to OpenClaw. Change the model.
+choose a Namespace key and switch from Codex to OpenClaw. Check **qwen3-coder**
+and set it as the default. Both models stay checked.
 Select **Team gateway**. Both providers use port 8443, but only **Research
 inference** uses Responses. Check that only OpenClaw is available for
 **Team gateway** and the previous key clears. Choose
 **Add new credential…** and check the Template before canceling. In **Create
 Saved Provider Missing Key**, confirm the form offers to create a credential.
 These scenarios use simulated responses.
+
+In **Create Multiple Models**, use the arrow keys on the default radio buttons.
+Only checked models can become the default. To remove the current default,
+select another default first. Check **Configuration** for the selected models.
+In **Create Built In Models**, check another model. Choose **Use only the default
+model** to return to the single model picker.
 
 ## Import a template from JSON
 

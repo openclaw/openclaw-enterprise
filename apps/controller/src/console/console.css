@@ -1443,7 +1443,8 @@ p {
 }
 .resource-list-header,
 .agent-table th,
-.oauth-catalog-table thead th {
+.oauth-catalog-table thead th,
+.provider-model-table thead th {
   background: var(--color-collection-header);
   color: var(--color-collection-label);
   font-size: var(--text-sm);
@@ -1451,13 +1452,13 @@ p {
 }
 /* Keep the focused control's own outline and show which record it belongs to. */
 .resource-linked:has(:focus-visible),
-:is(.agent-table, .oauth-catalog-table) tbody tr:has(:focus-visible) {
+:is(.agent-table, .oauth-catalog-table, .provider-model-table) tbody tr:has(:focus-visible) {
   background: var(--color-surface-hover);
   box-shadow: inset 3px 0 var(--color-focus);
 }
 @media (forced-colors: active) {
   .resource-linked:has(:focus-visible),
-  :is(.agent-table, .oauth-catalog-table) tbody tr:has(:focus-visible) {
+  :is(.agent-table, .oauth-catalog-table, .provider-model-table) tbody tr:has(:focus-visible) {
     outline: 2px solid Highlight;
     outline-offset: var(--focus-offset-inset);
   }
@@ -3374,12 +3375,11 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   width: 16px;
   height: 16px;
 }
-.icon-button-spacer {
-  width: 34px;
-  height: 34px;
+.agent-table:not(:has(.agent-row-actions-cell button))
+  :is(.agent-actions-heading, .agent-row-actions-cell) {
+  display: none;
 }
-/* Like the deployment cell: a set width and one reserved note line, so permission advice that
-   lands after the first paint neither grows its row nor re-flows the columns. */
+/* Keep space for both icons and for a refusal that requires Refresh. */
 .agent-table .agent-row-actions-cell::before {
   content: "";
   display: block;
@@ -4655,6 +4655,9 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   }
   .agent-table .agent-deployment::before {
     grid-row: span 2;
+  }
+  .agent-table .agent-row-actions-cell:not(:has(button)) {
+    display: none;
   }
   /* The row actions and their reserved note line sit beside one label, like the deployment. */
   .agent-table .agent-row-actions-cell::before {
@@ -6038,6 +6041,50 @@ fieldset.plugin-tool > :not(legend) {
 }
 .harness-auth-fields > :not(.form-field) {
   grid-column: 1 / -1;
+}
+.provider-model-table {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.provider-model-table legend {
+  font-weight: var(--weight-semibold);
+}
+.provider-model-table table {
+  width: min(100%, 36rem);
+  margin-top: var(--space-2);
+  border-collapse: collapse;
+}
+.provider-model-table th,
+.provider-model-table td {
+  padding: 0 var(--space-3);
+  border-bottom: 1px solid var(--color-border);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.provider-model-table th:last-child,
+.provider-model-table td {
+  width: 6rem;
+  white-space: nowrap;
+  text-align: center;
+}
+.provider-model-table tbody label {
+  display: flex;
+  min-height: var(--control-h);
+  align-items: center;
+  gap: var(--space-2);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+}
+.provider-model-table th .hint {
+  display: block;
+}
+.provider-model-table td label {
+  justify-content: center;
+}
+.provider-model-table thead th {
+  padding-block: var(--space-2);
 }
 .harness-auth-fields .model-selection .form-field {
   margin-bottom: 0;

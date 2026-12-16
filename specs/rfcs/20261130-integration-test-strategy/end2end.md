@@ -6,8 +6,10 @@ rfc: index.md
 
 [Decision](index.md) · [Migration plan](../../plans/20261130-integration-test-strategy.md) · [Other prepared cases](routing.md)
 
-Run End2End only for an approved release, an explicit regression check or a
-manual request. Start with four paths. Keep the same steps when the environment
+Select the four new paths only for an approved release, an explicit regression
+check or a manual request. Keep existing [`full-integ` cases](merge.md#selection-tags)
+on their current schedule and protected callers. No End2End case is mandatory
+on merge. Keep the same steps when the environment
 changes. An environment supplies a target and compatible services. It cannot
 replace a user action under test.
 
@@ -106,12 +108,15 @@ that paired case. Never count an excluded combination as a passing result.
 onboards in the Control UI, configures Linear by script and checks recall.
 Its old Git stage was retired. The two first-Agent journeys need new Slack and
 GitHub evidence. The Console route also needs actual UI configuration and
-deployment. Retain protected manual execution. Remove the reviewed development
-branch push exception when the replacement is ready.
+deployment. Preserve protected manual execution and the existing
+reviewed-commit restriction on the development branch. Neither tag applies
+to this quickstart.
 
 **The observability demo fits QA Matrix.** Its [two entry files](https://github.com/openclaw/openclaw-enterprise/blob/d5575b5efeec7568d6e58985eb1410d4711bd882/scripts/ci/test-suites/k3d-observability-demo.json)
 can share `observability/dashboard` with little restructuring. Keep the chart
 and guide checks as supporting evidence. Require installed fixture ingestion,
 Grafana queries, a browser filter and dashboard images from the same target.
 The [demo](https://github.com/openclaw/openclaw-enterprise/blob/d5575b5efeec7568d6e58985eb1410d4711bd882/docs/testing/ci/observability-demo.md#scenarios) does not
-prove production Agent telemetry. Verify its runtime against the merge budget.
+prove production Agent telemetry. Tag this variant `full-integ`. Keep its
+[path filters, merge group and manual triggers](https://github.com/openclaw/openclaw-enterprise/blob/d8f2e2000477f30152bd38c605a88c1344bb2aca/.github/workflows/observability-demo.yml#L1-L44).
+Only the separate `k3d-observability` lane also has `require-on-every-merge`.

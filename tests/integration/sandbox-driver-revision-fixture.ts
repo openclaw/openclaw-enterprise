@@ -20,7 +20,6 @@ export function completeSandboxRevision(
   const idSuffix = fixture.id.slice("rev_".length);
   return {
     ...fixture,
-    executionAdmission: { version: 2, mode: "unprotected" },
     development: false,
     revision: 1,
     backendId: null,
@@ -49,11 +48,6 @@ export function completeWorkspaceRevision(
   const [attachment] = credentialAttachments;
   assert.ok(attachment);
   assert.ok(loginMode === "api_key" || loginMode === "chatgptAuthTokens");
-  return completeSandboxRevision(fixture, {
-    method: "credential_source",
-    sourceId: attachment.sourceId,
-    credentialGatewayId: "openshell-credentials",
-    sourceType: loginMode === "api_key" ? "openai" : "codex-oauth",
-    loginMode,
-  });
+  // This Driver-level fixture supplies runtime attachments through Harness requirements.
+  return completeSandboxRevision(fixture);
 }

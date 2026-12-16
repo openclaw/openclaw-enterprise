@@ -12,7 +12,7 @@ import {
 } from "../../apps/controller/src/composition/installation-config.ts";
 import { captureChild } from "../helpers/child-processes.ts";
 import { compileCacheEnvironment } from "../helpers/compile-cache.ts";
-import { startupDiagnostic } from "./configuration-startup-resolution-cases.ts";
+import { startupDiagnostic } from "../helpers/startup-diagnostic.ts";
 import type { KubernetesComputeDriverOptions } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { selectedImageMigrationEntry } from "../../scripts/lib/selected-image-migration.ts";

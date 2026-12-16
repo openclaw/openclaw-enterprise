@@ -66,7 +66,7 @@ async function persistedModel(pool: Pool, sourceId: string) {
     tokenServiceInstanceId: owner.token_service_instance_id,
     sourceType: "static",
   };
-  return { harness_auth: { method: "credential_source", ...source }, credential_sources: [source] };
+  return { harness_auth: { method: "credential_source", sourceId }, credential_sources: [source] };
 }
 
 type Revision = AgentRevisionResponse["data"];
@@ -540,7 +540,6 @@ stateCase(
       ...(await persistedModel(pool, first.data.harnessAuth.sourceId)),
       harness: revision.harness,
       compute: persistedCompute(revisionRow.admitted_spec, revision.compute),
-      execution_admission: { version: 2, mode: "unprotected" },
     });
     assert.equal(revisionRow.active_revision_id, revision.id);
     assert.equal(activeAgent.activeRevisionId, revision.id);
@@ -1171,7 +1170,6 @@ stateCase(
       ...model,
       harness: firstRevision.harness,
       compute: persistedCompute(firstPersistedRevision.admitted_spec, firstRevision.compute),
-      execution_admission: { version: 2, mode: "unprotected" },
     });
     assert.deepEqual(secondPersistedRevision.admitted_spec, {
       configuration_id: secondRevision.configurationId,
@@ -1181,7 +1179,6 @@ stateCase(
       ...model,
       harness: secondRevision.harness,
       compute: persistedCompute(secondPersistedRevision.admitted_spec, secondRevision.compute),
-      execution_admission: { version: 2, mode: "unprotected" },
     });
     assert.equal(
       firstPersistedRevision.admitted_spec.compute.admission,

@@ -2,7 +2,7 @@
   "env": {
     "NODE_OPTIONS": "--max-old-space-size=4096"
   },
-  "fileConcurrency": 8,
+  "fileConcurrency": 6,
   "parallelFiles": [
     "tests/browser/console.test.ts",
     "tests/browser/console-retained-revalidation.test.ts",
@@ -40,78 +40,621 @@
       "expectedTests": [
         "selected repository collaborators never override an explicit Read-only Agent default"
       ],
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "cases": {
+          "Agent repository access labels target the right repository when references overlap": "drivers/repo/git-access",
+          "Agent repository access preserves inheritance, custom overrides, and explicit repair through create and edit": "drivers/repo/git-access",
+          "Create Agent lets a draft drop retained repositories once repository access is not set up": "drivers/repo/git-access",
+          "Agent repository tab offers Save only to drop every binding while repository access is not set up": "drivers/repo/git-access",
+          "Agent repository tab without a Repo Driver names the setup step and offers no Retry": "drivers/repo/git-access",
+          "Agent repository tab without a Repo Driver sends a member to an Installation administrator": "drivers/repo/git-access",
+          "Preset repository access and plugin policies remain independent during Agent creation": "agent/manage-preset",
+          "Repository recovery preserves and updates hosted plugin policy before retry": "drivers/plugin/use-tool",
+          "Agent repository editor distinguishes stale, rejected, and uncertain saves": "drivers/repo/git-access",
+          "generated: tests/browser/console-agent-repositories.test.ts :: `Agent repository discovery offers missing-repository help for ${catalog}`": "drivers/repo/git-access",
+          "generated: tests/browser/console-agent-repositories.test.ts :: `Agent repository discovery adapts to ${count} choices with bounded, keyboard-accessible results`": "drivers/repo/git-access",
+          "Create Agent keeps the full focused repository name above sticky actions on a phone": "drivers/repo/git-access",
+          "Agent repository search is stable in a Turkish browser locale": "drivers/repo/git-access",
+          "Repository descriptions show hidden and direction-changing characters as escapes": "drivers/repo/git-access",
+          "Repository choices distinguish names, references, and restricted access": "drivers/repo/git-access",
+          "Agent repository pagination keeps focus when every result on a page is selected": "drivers/repo/git-access",
+          "Agent repository search prioritizes exact names before prefix matches": "drivers/repo/git-access",
+          "Agent repository recovery clears later page when the catalog shrinks": "drivers/repo/git-access",
+          "Agent repository recovery clears search filter when the catalog shrinks": "drivers/repo/git-access",
+          "Agent repository recovery clears dismissed results when the catalog shrinks": "drivers/repo/git-access",
+          "selected repository collaborators never override an explicit Read-only Agent default": "drivers/repo/git-access",
+          "generated: tests/browser/console-agent-repositories.test.ts :: `saved inherited ${defaultProfile} survives repository offering changes without edits`": "drivers/repo/git-access",
+          "generated: tests/browser/console-agent-repositories.test.ts :: `Back and Forward show how to leave unsaved repository changes at ${viewport.width}px`": "drivers/repo/git-access"
+        }
+      }
     },
     {
       "path": "tests/browser/console-agent-detail.test.ts",
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
       "ownership": {
         "cases": {
+          "Agent credentials replace a saved Credential Source and retain a known binding without discovery read": "credentials/manage-source",
+          "an update-only Agent editor replaces a direct model Source without Create or Installation APIs": "credentials/manage-source",
+          "canceling model credential creation clears the key before switching to a PAT": "credentials/manage-source",
+          "Automation deep link survives sign-in and session expiry": "automation/manage-schedule",
+          "Automation schedule switch ignores inactive fields": "automation/manage-schedule",
+          "Automation editor rejects a local daylight-saving gap without shifting the time": "automation/manage-schedule",
+          "Automation editor converts decimal intervals to exact safe whole milliseconds": "automation/manage-schedule",
+          "Automation edit preserves an unchanged name and releases navigation before the list refresh": "automation/manage-schedule",
+          "Mounted Automations retires stale reads and preserves a pending save across runtime changes": "automation/manage-schedule",
+          "session expiry clears an unsent model credential value without creating a Source": "credentials/manage-source",
+          "the Agent Network proxy editor sends a Source reference and refuses URL credentials": "drivers/channel/change-proxy",
+          "Proxy authentication retains the saved Source after a grant refusal and retries only the exact access grant": "drivers/credential-proxy/authorize",
+          "a Proxy member saves a Source without probing IAM; an administrator can grant exact Agent access": "drivers/credential-proxy/authorize",
+          "the Proxy missing-grant warning follows the saved Source across tab and selection changes": "drivers/credential-proxy/authorize",
+          "a refused Proxy grant read does not falsely hold Deploy": "drivers/credential-proxy/authorize",
+          "Returning from Plugins preserves the reading position of a Configuration selection": "agent/edit-draft",
+          "Returning from v1 resumes typing at the active end of an unsaved Configuration selection": "agent/edit-draft",
+          "generated: tests/browser/console-agent-detail.test.ts :: `Configuration save conflict preserves ${focus} focus${when}`": "agent/edit-draft",
+          "Configuration save protects unsaved Network proxy edits": "agent/edit-draft",
+          "Agent detail blocks repeat Configuration saves after an uncertain draft update": "agent/edit-draft",
+          "Agent stop confirmation uses the real API, preserves Agent state, and deploy resumes": "agent/deploy",
+          "Agent stop and Refresh stop status update the page in place and keep focus": "agent/deploy",
+          "Refresh stop status switches to deletion recovery when another actor starts deletion": "agent/deploy",
+          "Agent detail has no Stop row for an Agent that was never deployed": "agent/deploy",
+          "Agent stop keeps a used card for a viewer who reads no version": "agent/deploy",
+          "Agent stop uncertainty requires refresh before another stop request": "agent/deploy",
+          "An uncertain repeated Stop offers only Refresh stop status": "agent/deploy",
+          "an uncertain Stop the API never received reads back as still requested to run": "agent/deploy",
+          "Agent stop denial keeps the Agent running with permission feedback": "agent/deploy",
+          "a read-only principal sees Agent mutation controls disabled or absent before any denial": "drivers/iam/grant-access",
+          "generated: tests/browser/console-agent-detail.test.ts :: `Only Configuration shows the Stop and Delete danger zone at ${viewport.width}px`": "agent/deploy",
+          "the danger zone offers only the rows the caller's permission answer allows": "agent/deploy",
+          "the danger zone keeps both rows when the permission answer fails": "agent/deploy",
+          "a member without Agent create sees no Create Agent action on desktop": "drivers/iam/grant-access",
+          "a member without Agent create sees no Create Agent action on phone": "drivers/iam/grant-access",
+          "a version editor without Agent update can recover a failed deployment from the draft": "agent/deploy",
+          "a reader without update views the version draft read-only": "agent/edit-draft",
+          "a late permission answer hides a reader's draft entry and skips plugin capabilities": "agent/edit-draft",
+          "Agent Refresh restores draft navigation after Configuration read is regranted": "agent/edit-draft",
+          "an Agent editor without Configuration update sees the Configuration read-only": "agent/edit-draft",
+          "a deployer without update keeps the draft checklist": "agent/deploy",
+          "a late permission answer turns a reader's Channels and channel credentials read-only": "drivers/channel/deliver",
+          "Agent save hints report a denied Harness Source without making Configuration read-only": "credentials/manage-source",
+          "a Channels tab parked before a reader's permission answer returns read-only": "drivers/channel/deliver",
+          "a permission reread after a save turns the draft read-only": "agent/edit-draft",
+          "a negative permission answer reaching an open Stop or Delete dialog prevents submission": "agent/deploy",
+          "a null revision-history rejection preserves the readable draft Configuration": "agent/edit-draft",
+          "the draft Configuration card paints no stray text beside its controls": "agent/edit-draft",
+          "a parked Plugins tab becomes editable after a denied Slack Source is replaced": "drivers/plugin/use-tool",
+          "Deployment shows a historical version's snapshot read failure and Retry recovers": "agent/deploy",
+          "Refresh record retains keyboard focus without duplicate reads or stealing focus": "agent/deploy",
+          "Agent detail separates the current version, viewed version, and latest deployment": "agent/deploy",
+          "Agent browsing isolates an unreadable draft from other saved settings": "agent/edit-draft",
+          "Agent browsing isolates an unreadable revision from other saved settings": "agent/edit-draft",
+          "Configuration save stops when fresh Agent settings become unreadable": "agent/edit-draft",
+          "Configuration save names the field that holds an inline model credential without showing it": "agent/edit-draft",
+          "Agent deployment shows the API's reason when it rejects the saved model": "agent/deploy",
+          "A draft that keeps a retired OpenClaw setting shows deployment's refusal before Deploy": "agent/deploy",
+          "Plugin save distinguishes a refusal, a stale read, and an unconfirmed success": "drivers/plugin/use-tool",
+          "Agent sharing shows a rejected write's reason, but generic text after an accepted write": "drivers/iam/grant-access",
+          "Gateway password access saves the generated reference without changing admitted versions or Source bindings": "credentials/start-gateway",
+          "generated: tests/browser/console-agent-detail-deployment.ts :: `An unreadable gateway password reference is not shown as enabled at ${viewport.width}px`": "credentials/start-gateway",
+          "generated: tests/browser/console-agent-detail-deployment.ts :: `A secrets.defaults alias OpenClaw refuses holds gateway password access at ${viewport.width}px`": "credentials/start-gateway",
+          "generated: tests/browser/console-agent-detail-deployment.ts :: `A plugin secret input OpenClaw cannot read holds Deploy at ${viewport.width}px`": "agent/deploy",
+          "generated: tests/browser/console-agent-detail-deployment.ts :: `A stored include, key variant, sandbox or plugin list item holds Deploy at ${viewport.width}px`": "agent/deploy",
+          "generated: tests/browser/console-agent-detail-deployment.ts :: `A plugin entry key only Kubernetes Compute refuses holds Deploy there at ${viewport.width}px`": "agent/deploy",
+          "A member without Agent create sends no Compute preflight for a plugin entry key": "agent/deploy",
+          "generated: tests/browser/console-agent-detail-deployment.ts :: `A Dedicated Codex row that turns off the codex plugin holds Deploy at ${viewport.width}px`": "agent/deploy",
+          "generated: tests/browser/console-agent-detail-deployment.ts :: `A Dedicated Codex row without the gateway password holds Deploy at ${viewport.width}px`": "credentials/start-gateway",
+          "generated: tests/browser/console-agent-detail-deployment.ts :: `A stored trusted-proxy allowlist Kubernetes Compute refuses holds Deploy at ${viewport.width}px`": "agent/deploy",
+          "generated: tests/browser/console-agent-detail-deployment.ts :: `An allowlist that omits the generated gateway password holds the button at ${viewport.width}px`": "credentials/start-gateway",
+          "Agent detail preserves admitted revision history while draft edits change current configuration": "agent/edit-draft",
+          "Agent detail saves plugin changes for the next revision without changing admitted revisions": "drivers/plugin/use-tool",
+          "Plugin save keeps a Stop requested on the same page": "drivers/plugin/use-tool",
+          "Plugin picker clears tab memory when its catalog or credential scope is reset": "drivers/plugin/use-tool",
+          "Agent draft plugin browsing explains a missing hosted credential": "drivers/plugin/use-tool",
+          "Agent draft browses compatible OCC plugins on Codex without a model credential": "drivers/plugin/use-tool",
+          "Dedicated OpenClaw credentials and plugins do not offer Codex-only controls": "drivers/plugin/use-tool",
+          "Harness controls submit the latest request directly and recover from destination refusal": "agent/override-harness",
           "Credentials refreshes the failed grant receipt when Deploy is revoked": "drivers/iam/grant-access",
           "Credentials refreshes the missing Source grant warning when Deploy is revoked": "drivers/iam/grant-access",
           "a member authentication save receipt follows Deploy permission": "drivers/iam/grant-access"
         }
-      },
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      }
     },
     {
       "path": "tests/browser/console-agent-deploy-again.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "cases": {
+          "A deployer who cannot read the Configuration gets no Deploy again on v1's configuration tab": "agent/deploy",
+          "A deployer who cannot read the Configuration gets no Deploy again on v1's logs tab": "agent/deploy",
+          "A deployer who cannot read the Configuration gets no Deploy again on v1's channels tab": "agent/deploy",
+          "A failed Configuration read leaves Deploy again hidden and is not repeated": "agent/deploy",
+          "The draft offers no Deploy again when its Configuration read fails": "agent/deploy",
+          "Recovery on another version offers Deploy again only after the Configuration read succeeds": "agent/deploy",
+          "Deploy again focuses Deploy new version once a held draft read lands": "agent/deploy",
+          "Deploy again leaves focus the reader moved while the draft read was held": "agent/deploy",
+          "Recovery offers no Deploy again when the caller's permission answer fails": "agent/deploy",
+          "A deployer who cannot read the Configuration gets no Open draft": "agent/deploy",
+          "Open draft waits for the Configuration read to succeed": "agent/deploy",
+          "The latest snapshot stays read-only without a deployment label until its first successful read": "agent/deploy",
+          "A completed deployment waits for the Agent read before labelling the version Current": "agent/deploy",
+          "generated: tests/browser/console-agent-deploy-again.test.ts :: `Open Agent UI keeps keyboard focus when access goes from ${from} to ${to} after a deployment`": "agent/open-native-admin",
+          "A deploying version's parked Configuration tab says Failed once the deployment fails": "agent/deploy",
+          "A queued version is labelled Deploying, and an older version browsed meanwhile Historical": "agent/deploy",
+          "A completed deployment whose Agent reread fails is labelled Deployed, not Deploying": "agent/deploy",
+          "generated: tests/browser/console-agent-deploy-again.test.ts :: `A ${status} deployment stays visible when the overview returns another Agent`": "agent/deploy",
+          "One failed status read keeps a deploying version Deploying and polling": "agent/deploy",
+          "A rate-limited status read keeps a deploying version polling": "agent/deploy",
+          "Configuration updates when a manual refresh completes after returning to the tab": "agent/deploy",
+          "A completed record with no failed Agent reread leaves the newest version Historical": "agent/deploy",
+          "Completion during manual refresh does not mistake a hidden predecessor for a newer version": "agent/deploy",
+          "Completion during automatic poll does not mistake a hidden predecessor for a newer version": "agent/deploy",
+          "A failed reread leaves the newest readable version Historical under a hidden current one": "agent/deploy",
+          "A failure read by a refresh that cannot reread the Agent keeps its warning in view": "agent/deploy",
+          "A failure read with startup warnings keeps them in view": "agent/deploy",
+          "A refused status read ends the wait and the Deploying label": "agent/deploy"
+        }
+      }
     },
     {
       "path": "tests/browser/console-agent-detail-2.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "cases": {
+          "Agent detail opens native admin UI only after real API access checks pass": "agent/open-native-admin",
+          "a compact Agent view rechecks chat when administer is revoked": "agent/open-native-admin",
+          "Agent browser access keeps the Open chat label while refreshing": "agent/open-native-admin",
+          "Agent detail rereads native admin access once when a pending deployment activates, and Refresh access keeps keyboard focus": "agent/open-native-admin",
+          "Agent sharing grants existing people exact discovery and native access, then removes only the selected binding": "drivers/iam/grant-access",
+          "Deployment activity keeps keyboard focus when refresh discovers a newer version": "agent/deploy",
+          "Agent delete confirmation can be canceled without sending a write request": "agent/deploy",
+          "Agent delete confirmation sends the real delete API and leaves visible queued state": "agent/deploy",
+          "A deletion status denial closes an open repeat confirmation without sending it": "agent/deploy",
+          "A deletion status poll that ends scoped access respects focus moved during the read": "agent/deploy",
+          "Agent delete uncertainty requires refresh before another destructive request": "agent/deploy",
+          "An already deleting Agent permits only a confirmed manual repeat DELETE": "agent/deploy",
+          "Repeat deletion preserves bounded retry ownership feedback and ordinary denial guidance": "agent/deploy",
+          "Agent page Stop shows the API's 400 and 409 reasons": "agent/deploy",
+          "failed repeat deletion preserves feedback when a poll was rearmed during its request": "agent/deploy",
+          "a repeat confirmed during a deletion status read waits for it, shows as sending, then sends once": "agent/deploy",
+          "a deletion status read that ends access drops a repeat confirmed while it ran": "agent/deploy",
+          "a deletion status read that fails still sends a repeat confirmed while it ran": "agent/deploy",
+          "An uncertain repeat deletion stays blocked until a successful deleting readback": "agent/deploy",
+          "Agent deletion recovery returns a missing Agent detail to its Namespace list": "agent/deploy",
+          "Agent link without a Namespace opens the Agent in the Namespace that holds it": "console/navigate",
+          "Back restores an unscoped Agent revision after leaving its Namespace lookup": "console/navigate",
+          "Agent in the default Namespace scopes the existing history entry": "console/navigate",
+          "Retry after a different Agent response preserves the link's Namespace scope": "console/navigate",
+          "A secondary Agent response for a different Namespace leaves the link unscoped": "console/navigate",
+          "Agent link without a Namespace says when no readable Namespace has the Agent": "console/navigate",
+          "Agent link without a Namespace offers switching when the lookup is uncertain": "console/navigate",
+          "Agent delete denial keeps the Agent visible with permission feedback": "agent/deploy",
+          "generated: tests/browser/console-agent-detail-cases.mts :: `Slack channel editing preserves ${dmPolicy ?? \"omitted\"} DM and ${groupPolicy ?? \"omitted\"} group policies${enterpriseOrgInstall ? \" on an organization-wide install\" : \"\"}`": "drivers/channel/deliver",
+          "The Configuration card names the model given as a reference or as a primary model": "agent/switch-model",
+          "Agent detail refocus checks access once without reloading an unfinished revision edit": "agent/edit-draft",
+          "a link to an unavailable Agent tab names it and shows Configuration": "console/navigate",
+          "a tab refused after a revoke makes the next tab change read the page again": "drivers/iam/grant-access",
+          "A refused recheck of an open Agent page names the grant the API checked": "drivers/iam/grant-access",
+          "A refocus does not read again a version the Agent page proved unreadable": "drivers/iam/grant-access",
+          "generated: tests/browser/console-agent-detail-cases.mts :: `Agent detail refocus removes a revision when ${kind} access is revoked`": "drivers/iam/grant-access",
+          "Agent detail refocus clears a revision after session expiry": "identity/sign-in",
+          "Agent detail refocus clears the credentials view after session expiry": "identity/sign-in",
+          "Agent detail refocus clears the workspace view after session expiry": "identity/sign-in",
+          "Agent detail refocus clears the sharing view after session expiry": "identity/sign-in",
+          "Agent detail history navigation rechecks session during refocus": "identity/sign-in",
+          "Agent tabs replace only their content and preserve surrounding panels and history": "console/navigate",
+          "Agent tab switches ignore late configuration reads and keep direct workspace access independent": "console/navigate",
+          "Agent tabs are a tablist with arrow keys, one Tab stop and the URL's selection": "console/navigate",
+          "Agent sharing reconciles a truncated committed response without replaying writes": "drivers/iam/grant-access",
+          "Header Refresh restores chat on the same Agent after an audited denial": "agent/open-native-admin",
+          "Header Refresh preserves native denials on negative, unavailable and abandoned permission reads": "agent/open-native-admin",
+          "a read-only viewer is denied saved settings and native admin once per tab, not per view": "agent/open-native-admin",
+          "a viewer without Agent administer never asks for native admin status": "agent/open-native-admin",
+          "an Agent reader meets no refused read on Repositories, Policy denials or Logs": "drivers/iam/grant-access",
+          "a failed native admin status read keeps the card, its error and Refresh access": "agent/open-native-admin",
+          "Agent sharing rejects emails locally and names an unknown Principal ID": "drivers/iam/grant-access",
+          "Agent sharing creates exact Roles instead of reusing strict superset Roles": "drivers/iam/grant-access",
+          "Credentials retries denied and interrupted Proxy Source grants without repeating the authentication save": "drivers/credential-proxy/authorize",
+          "Credentials blocks repeat saves after losing an authentication PATCH response": "credentials/manage-source",
+          "authentication drafts retain Source references and their original save baseline": "credentials/manage-source",
+          "historical model Source summaries retain revision references and protect active credentials": "credentials/manage-source",
+          "Slack directory selections show names and save exact channel IDs": "drivers/channel/lookup-directory",
+          "Slack editor preserves existing qualified channel and user targets": "drivers/channel/deliver",
+          "Credentials selects an issued service account’s stored PAT Source": "drivers/service-account/connect",
+          "Console can repeat Stop without treating the selected version as cleanup completion": "agent/deploy",
+          "Credentials preserves an existing OpenClaw credential source without offering Codex login": "credentials/manage-source"
+        }
+      }
     },
     {
       "path": "tests/browser/console-workspace-editor.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "scenario": "agent/edit-workspace"
+      }
     },
     {
       "path": "tests/browser/console-agent-logs.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "cases": {
+          "a failed deployment's Logs link opens its version in view without reloading": "agent/diagnose",
+          "generated: tests/browser/console-agent-logs.test.ts :: `the Logs tab opens under the strip it was clicked in at ${viewport.width}x${viewport.height}`": "agent/diagnose",
+          "generated: tests/browser/console-agent-logs.test.ts :: `the first Logs response keeps focus on the version chooser at ${viewport.width}x${viewport.height}`": "agent/diagnose",
+          "phone-width routes, resizing and history keep the selected Agent tab visible": "console/navigate",
+          "the Logs tab shows runtime status, sanitized output and follows with a cursor": "agent/diagnose",
+          "log timestamps distinguish the repeated hour when daylight saving time ends": "agent/diagnose",
+          "log timestamps with their UTC offset stay on one line": "agent/diagnose",
+          "later Logs panes reuse the measured time column width": "agent/diagnose",
+          "the log message column stays readable beside the version list": "agent/diagnose",
+          "runtime Pod cards fill the status strip and pair status facts on wide desktop cards": "agent/diagnose",
+          "log levels stay on one line and keep log columns aligned": "agent/diagnose",
+          "invisible and bidirectional characters in log text show as visible escapes": "agent/diagnose",
+          "startup warnings on a Ready Pod without restarts read as history": "agent/diagnose",
+          "an unchanged runtime status poll leaves the status strip and pickers untouched": "agent/diagnose",
+          "a failed status refresh keeps the Pod cards dated with their last observation": "agent/diagnose",
+          "a status poll that changes the log source starts its tail; retaining the source spends no read": "agent/diagnose",
+          "a status poll that replaces the selected Pod drops even an in-flight page from it": "agent/diagnose",
+          "a rejected cursor starts one new view and later restarts wait for it": "agent/diagnose",
+          "level chips and the text filter narrow only the loaded window; download saves the sanitized tail": "agent/diagnose",
+          "an operator without administer sees status but no log text and is never re-polled": "agent/diagnose",
+          "a log reader without operate reads log text in the Logs tab without runtime status": "agent/diagnose",
+          "the Logs tab explains cluster RBAC, unsupported Drivers and unavailable reads": "agent/diagnose",
+          "log controls a version with no running Pod leaves unavailable name that reason": "agent/diagnose",
+          "Logs of a stopped version name the redeployed version and link to its Logs": "agent/diagnose",
+          "Logs of an older version stay on it and link only to a confirmed serving version": "agent/diagnose",
+          "Logs of a version replaced while the Agent runs name the new version and keep focus on its link": "agent/diagnose",
+          "Logs of a stopped version show a deletion from elsewhere": "agent/diagnose",
+          "a refused status poll clears the notice naming the version selected for service": "agent/diagnose",
+          "Logs of a stopped version show a redeploy from elsewhere that failed": "agent/diagnose",
+          "Logs show a second redeploy from elsewhere after a failed one, then its own failure": "agent/diagnose",
+          "a Logs reread answered after this page's Stop keeps the Stop": "agent/diagnose",
+          "Logs of a redeploy the caller cannot read list the versions once a minute and keep the chooser": "agent/diagnose",
+          "a refocus shows a stop made elsewhere while a version the caller cannot read was selected": "agent/diagnose",
+          "generated: tests/browser/console-agent-logs.test.ts :: `Logs of a version the caller cannot read show a stop and a redeploy made elsewhere at ${viewport.width}x${viewport.height}`": "agent/diagnose",
+          "a refocus recheck's older Agent answer leaves a newer poll's state": "agent/diagnose",
+          "Logs of a version a reader without operate cannot read show a stop made elsewhere": "agent/diagnose",
+          "Logs whose runtime status is denied show a stop and a redeploy made elsewhere": "agent/diagnose",
+          "Logs whose first status read is refused show a stop made elsewhere": "agent/diagnose",
+          "generated: tests/browser/console-agent-logs.test.ts :: `Logs say in place that a redeploy from elsewhere failed at ${viewport.width}x${viewport.height}`": "agent/diagnose",
+          "Previous instance names why it is unavailable until the container restarts": "agent/diagnose",
+          "rate-limited manual log reads explain when to retry without reading again": "agent/diagnose",
+          "rate limits keep Follow and status automatic, but not a download made while following": "agent/diagnose",
+          "same-selection logs refresh retains output on malformed pages and recovers": "agent/diagnose",
+          "Follow retains output and cursor after a malformed later record and recovers": "agent/diagnose",
+          "a rate-limited Refresh logs keeps the loaded lines and says when to try again": "agent/diagnose",
+          "Follow leaves filtered rows and status lines untouched on an idle poll": "agent/diagnose",
+          "generated: tests/browser/console-agent-logs.test.ts :: `Follow keeps selected text in place when the filtered count gains a digit at ${width}px`": "agent/diagnose",
+          "Follow reports the first output after an empty tail, and a failed refresh keeps it": "agent/diagnose",
+          "a source picked while a refresh reads clears the kept lines at once": "agent/diagnose",
+          "switching log sources clears settled rate-limit feedback while the next source reads": "agent/diagnose",
+          "a status refresh keeps Download disabled while a download is pending": "agent/diagnose",
+          "the Sandbox source shows redacted policy decisions without a Pod picker": "agent/diagnose",
+          "Policy denials says a version runs without a Sandbox when only the log answer can tell": "agent/diagnose",
+          "a Gateway view points at an unready Harness Pod instead of reading as a network fault": "agent/diagnose",
+          "the Gateway hint skips a rollout's old Harness Pod and reports a previously ready Harness Pod no longer observed": "agent/diagnose",
+          "a reader without runtime grants is not offered Logs or status": "agent/diagnose",
+          "the runtime strip reads no status for a version the caller cannot read": "agent/diagnose",
+          "a status denial for one operator does not carry over to the next sign-in on the tab": "agent/diagnose",
+          "Back restores a followed Logs view without replaying its reads and keeps polling": "agent/diagnose",
+          "a Logs view that loads before its Agent page reveals opens at the newest output and follows": "agent/diagnose",
+          "a Logs URL entry shows the page at its output, never at the top first": "agent/diagnose",
+          "a member's Back reuses a followed Logs view, and not once log access is revoked": "agent/diagnose",
+          "Back rebuilds an Agent view whose runtime status or version read was refused since": "agent/diagnose",
+          "a refused follow poll clears the shown output, Back rebuilds the view, and Refresh reads again": "agent/diagnose",
+          "a log access refusal wins over a delayed successful follow": "agent/diagnose",
+          "a log access refusal wins over a delayed successful download": "agent/diagnose",
+          "a permission recheck discards a pending log download after Runtime replaces Logs": "agent/diagnose",
+          "Back rebuilds a Logs view whose status read alone is refused since": "agent/diagnose",
+          "a follow poll refused with operate revoked too clears the Pod cards at once": "agent/diagnose",
+          "a revoke seen by Logs says access changed, and a tab change reads the page again": "agent/diagnose",
+          "generated: tests/browser/console-agent-logs.test.ts :: `a status read in flight at a log refusal yields to a fresh one: ${name}`": "agent/diagnose",
+          "a refused status poll clears the Pod details and keeps authorized log reads": "agent/diagnose",
+          "Back keeps a view whose refusal is unchanged and rebuilds one granted or refused since": "agent/diagnose",
+          "runtime status follows operate and a new sign-in reads permitted log text": "agent/diagnose",
+          "a Logs tab rebuilt after an operate grant reads status again without a page rebuild": "agent/diagnose",
+          "an operate grant after the page loaded shows status on the first Logs visit": "agent/diagnose",
+          "an unknown permission answer still reads runtime status and log text": "agent/diagnose",
+          "a status refusal after a revocation the page did not read is asked again once granted": "agent/diagnose",
+          "a status refusal taken while operate is allowed is asked again after a new sign-in": "agent/diagnose",
+          "Back shows the lines its check read in an unfollowed Logs view": "agent/diagnose",
+          "a Pod that comes back drops the no-Pod reason": "agent/diagnose"
+        }
+      }
     },
     {
       "path": "tests/browser/console-json-error-feedback.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "cases": {
+          "Configuration keeps invalid drafts and reveals syntax errors on keyboard Save": "agent/edit-draft",
+          "a refused or stale Configuration save is an error; editing again is a hint": "agent/edit-draft",
+          "an unknown Configuration save outcome stays an error when the editor is rebuilt": "agent/edit-draft",
+          "Create Agent: number-range model edits preserve drafts; syntax, shape, reset and model mismatch feedback": "agent/switch-model"
+        }
+      }
     },
     {
       "path": "tests/browser/console-agent-plugin-approvers.test.ts",
       "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
       "ownership": {
         "cases": {
-          "Credentials imports custom MCP servers and checks their issuer during discovery": "credentials/manage-source",
+          "Credentials imports custom MCP servers and checks their issuer during discovery": "credentials/manage-template",
+          "Google Workspace imports and edits independent scopes for each MCP server": "credentials/manage-template",
+          "expanding an unlimited MCP template requires an explicit scope per server": "credentials/manage-template",
+          "a stale single-server edit cannot restore scopes another administrator removed": "credentials/manage-template",
+          "Credentials cannot authorize a new recipient added to a shared scope after opening the form": "credentials/manage-source",
+          "Credentials can omit the first Google Workspace server and its required scope": "credentials/manage-source",
+          "an imported MCP slot can use a secondary template server and requires a scope for it": "drivers/plugin/use-tool",
           "Google Workspace signs in once and saves independent Gmail and Drive tools": "drivers/plugin/use-tool",
-          "A dedicated OpenClaw Agent can enable and disable Microsoft Graph without a connection": "drivers/plugin/use-tool"
+          "A dedicated OpenClaw Agent can enable and disable Microsoft Graph without a connection": "drivers/plugin/use-tool",
+          "A publisher pins a GitHub plugin, imports an archive marketplace and reviews an MCP URL": "drivers/plugin/publish",
+          "A superseded Google package selection is removed before the current package is saved": "drivers/plugin/use-tool",
+          "A Namespace publisher can import without Agents, then an Agent owner can select the release": "drivers/plugin/publish",
+          "A dedicated Agent with empty configuration can browse the default OpenClaw catalog": "drivers/plugin/use-tool",
+          "generated: tests/browser/console-agent-plugin-approvers.test.ts :: `The configured plugin filter keeps focus across catalog arrival after ${action}`": "drivers/plugin/use-tool",
+          "generated: tests/browser/console-agent-plugin-approvers.test.ts :: `Configured plugin details survive catalog arrival${reopenPicker ? \" after reopening\" : \"\"}`": "drivers/plugin/use-tool",
+          "An untouched configured plugin picker still opens Available when the catalog arrives": "drivers/plugin/use-tool",
+          "Choosing Available while checking the catalog keeps the first page": "drivers/plugin/use-tool",
+          "Returning to Available does not restart a canceled first page": "drivers/plugin/use-tool",
+          "A closed plugin picker defers its pending search until reopened": "drivers/plugin/use-tool",
+          "The plugin picker searches after switching back to Available while capabilities are pending": "drivers/plugin/use-tool",
+          "A saved Codex Agent discovers public MCP tools without credentials and grants only selected tools": "drivers/plugin/use-tool",
+          "A saved OpenClaw Agent discovers public MCP tools and keeps per-tool approval": "drivers/plugin/approve-action",
+          "A saved OpenAI API-key Source can select imported skills without browsing hosted Apps": "agent/install-skill",
+          "Agent plugin discovery refuses mismatched details and retries the selected plugin": "drivers/plugin/use-tool",
+          "Back keeps focus when saved plugin tools finish loading": "drivers/plugin/use-tool",
+          "Bulk tool changes set explicit overrides and preserve the plugin default and tool approval": "drivers/plugin/approve-action",
+          "Tool policy keeps keyboard focus when saved plugin tools finish loading": "drivers/plugin/use-tool",
+          "generated: tests/browser/console-agent-plugin-approvers.test.ts :: `Loading a saved plugin's name keeps keyboard focus on ${moveToBack ? \"Back\" : \"Enable\"}`": "drivers/plugin/use-tool",
+          "Saved tool checkbox keeps keyboard focus when its name loads": "drivers/plugin/use-tool",
+          "Saved tool enablement keeps keyboard focus when its name loads": "drivers/plugin/use-tool",
+          "Saved tool reviewer button keeps keyboard focus when the tool name loads": "drivers/plugin/approve-action",
+          "The first click toggles a saved plugin when tools load during the press": "drivers/plugin/use-tool",
+          "The first click toggles a saved tool when its name loads during the press": "drivers/plugin/use-tool",
+          "Tool policy opens on mouse release when the saved tool name loads during the press": "drivers/plugin/use-tool",
+          "generated: tests/browser/console-agent-plugin-approvers.test.ts :: `Tool policy opens when ${first} finishes first during the same Beta press`": "drivers/plugin/use-tool",
+          "Releasing a tool press over a newly discovered tool leaves both closed": "drivers/plugin/use-tool",
+          "A saved override does not inherit the press when discovery omits the tool": "drivers/plugin/use-tool",
+          "Refused discovery removes the pressed Tool policy and preserves the saved override": "drivers/plugin/use-tool",
+          "Saved plugin details conflict offers manual retry and keeps the draft": "drivers/plugin/use-tool",
+          "Saved plugin catalog conflict revokes previously loaded Add authority": "drivers/plugin/use-tool",
+          "Unreadable Plugin selections JSON keeps tool details without claiming inheritance": "drivers/plugin/use-tool",
+          "generated: tests/browser/console-agent-plugin-approvers.test.ts :: `Saved ${read} retires cached plugins on ${code}`": "drivers/plugin/use-tool",
+          "Loading managed MCP tools leaves access empty until a tool is explicitly selected": "drivers/plugin/use-tool",
+          "generated: tests/browser/console-agent-plugin-approvers.test.ts :: `Saved managed discovery rechecks after ${loss} loss`": "drivers/plugin/use-tool",
+          "An empty managed account slot rechecks a regrant and requires fresh discovery": "drivers/plugin/use-tool",
+          "Canceled managed rechecks keep current refusal guidance across reopen and later failures": "drivers/plugin/use-tool",
+          "A later catalog refusal retires recovered Add and a regranted source still needs Agent update": "drivers/plugin/use-tool",
+          "generated: tests/browser/console-agent-plugin-approvers.test.ts :: `Superseded managed ${code} fences the replacement reply (${successFirst ? \"success first\" : \"refusal first\"})`": "drivers/plugin/use-tool",
+          "A deleting Agent's access recheck moves keyboard focus to the current refusal": "drivers/plugin/use-tool",
+          "Incompatible account or policy rechecks keep managed discovery blocked through session expiry": "drivers/plugin/use-tool",
+          "Managed MCP tool approval is saved per selected tool and removed when the tool is disabled": "drivers/plugin/approve-action",
+          "Attaching the first saved Plugin account leaves a clean editor": "drivers/plugin/use-tool",
+          "Attaching the first saved Plugin account keeps a sibling edit on a phone": "drivers/plugin/use-tool",
+          "Undoing the sibling edit after first attachment returns to a clean editor": "drivers/plugin/use-tool",
+          "reconnecting a saved MCP account clears the prior account's tool approvals before attaching": "drivers/plugin/approve-action",
+          "Retrying a saved account during the Agent read retires the older attachment": "drivers/plugin/use-tool",
+          "Retrying a saved account during the capabilities read retires the older attachment": "drivers/plugin/use-tool",
+          "Retrying and canceling before attachment does not grant the earlier account": "drivers/plugin/use-tool",
+          "Choosing no account during attachment keeps the draft and does not grant access": "drivers/plugin/use-tool",
+          "Discarding an account change does not revive a pending attachment": "drivers/plugin/use-tool",
+          "Saving no account during attachment keeps the explicit save": "drivers/plugin/use-tool",
+          "Saving only default approvers during attachment keeps the saved account and the new approvers": "drivers/plugin/approve-action",
+          "Plugin details refresh preserves the user's current keyboard focus": "drivers/plugin/use-tool",
+          "Plugin dialog redraws leave unchanged live regions alone": "drivers/plugin/use-tool",
+          "Create Agent searches approvers with a search-only Slack Source": "drivers/plugin/approve-action",
+          "Create Agent keeps the search Source out of plugin approver lookups": "drivers/plugin/approve-action",
+          "Paging a saved tool's approvers keeps the focused search and new people in view": "drivers/plugin/approve-action",
+          "An IME can compose an approver name without selecting a Slack user": "drivers/plugin/approve-action",
+          "A saved plugin keeps an unfinished approver search when its catalog loads": "drivers/plugin/approve-action",
+          "Agent plugin approver selectors save inheritance and workspace-qualified users": "drivers/plugin/approve-action",
+          "Unsaved default plugin approvers block deployment after leaving Plugins": "drivers/plugin/approve-action",
+          "A reader sees the version draft's default plugin approvers and can read long plugin JSON": "drivers/plugin/approve-action",
+          "A saved Agent can clear its selections and default approvers after its catalog is removed": "drivers/plugin/approve-action",
+          "Codex Agents offer only default plugin approvers": "drivers/plugin/approve-action",
+          "No Slack approvers does not ask the operator to select hidden people": "drivers/plugin/approve-action",
+          "plugin prefetch remains usable after leaving during its debounce": "drivers/plugin/use-tool",
+          "Plugin JSON drafts refuse out-of-range numbers before requests or picker edits": "drivers/plugin/use-tool",
+          "driver policy controls return fixed conflict advice without changing saved state": "drivers/plugin/use-tool",
+          "generated: tests/browser/console-agent-plugin-approvers.test.ts :: `driver policy controls recover from rejected defaults at ${width}px`": "drivers/plugin/use-tool",
+          "driver policy controls distinguish saved types, empty strings, and inheritance": "drivers/plugin/use-tool",
+          "Microsoft Graph offers tenant-specific Templates that permit a Graph request": "drivers/plugin/use-tool"
         }
       }
     },
     {
       "path": "tests/browser/console-agent-plugin-refusals.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "cases": {
+          "Create Agent retires denied plugin choices until an explicit reload": "drivers/plugin/use-tool",
+          "Create Agent ignores account consent across a denied catalog refresh": "drivers/plugin/use-tool",
+          "Create Agent keeps the form ready to retry when the configuration check times out": "agent/edit-draft",
+          "Create Agent refuses a plugin pair before saving the Configuration and keeps the form editable": "drivers/plugin/use-tool",
+          "Create Agent refuses a Dedicated Agent the Installation cannot place before saving anything": "agent/first-start",
+          "Create Agent refuses a roster that initial workspace files cannot reach before saving the Configuration": "agent/first-start",
+          "Create Agent shows a plugin refusal in view, first and wrapped, with the fix it allows": "drivers/plugin/use-tool",
+          "Create Agent completes after deselecting the plugin a refusal names": "drivers/plugin/use-tool",
+          "Create Agent adds no plugin guidance to a refusal that names no selected plugin": "drivers/plugin/use-tool",
+          "the Plugins tab shows a plugin refusal as a focused error": "drivers/plugin/use-tool"
+        }
+      }
     },
     {
       "path": "tests/browser/console.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "cases": {
+          "mounted theme brands sign-in, Agent navigation and mobile without losing session behavior": "console/apply-theme",
+          "generated: tests/browser/console.test.ts :: `mounted ${name} accent keeps keyboard selection readable at phone width`": "console/apply-theme",
+          "a collection body disconnected after headers shows interruption and Retry reloads real data": "console/navigate",
+          "console debug preference persists and follows Namespace navigation without leaking prior Agent reads": "agent/diagnose",
+          "console reports a refused debug preference save without enabling diagnostics": "agent/diagnose",
+          "console browser flow keeps Namespace URL state across global pages and logout": "console/navigate",
+          "console shows the external observability link only to Installation administrators": "observability/dashboard",
+          "a navigation while the Installation-access probe is answered does not ask again": "drivers/iam/grant-access",
+          "a probe that settles while the next page reads its permission answer is not sent again": "drivers/iam/grant-access",
+          "console ignores stale collection successes and errors while switching Namespaces": "console/navigate",
+          "Agents with no readable Namespace names it once and keeps one Refresh": "console/navigate",
+          "Credentials for a Namespace the caller cannot read shows Namespace unavailable": "console/navigate",
+          "an unchanged retained view without a Namespace selection selects the default once one is readable": "console/navigate",
+          "console keeps loaded route families visible while return reads refresh": "console/navigate",
+          "the account menu stays open and focused while the page under it finishes loading": "console/navigate",
+          "an open mobile drawer keeps its navigation link focused while the page under it finishes loading": "console/navigate",
+          "an open mobile drawer keeps its account menu focused while the page under it finishes loading": "console/navigate",
+          "an open mobile drawer keeps its navigation link focused when an address without a Namespace finishes loading": "console/navigate",
+          "an Agent tab chosen while the detail is still loading is the one Back restores": "console/navigate",
+          "Refresh reloads and focus restoration retains rows until fresh data arrives": "console/navigate",
+          "console retained views clear after session expiry and exact Agent denial": "identity/sign-in",
+          "console clears all retained pages after /api/auth/session fails": "identity/sign-in",
+          "console clears all retained pages after /namespaces fails": "identity/sign-in",
+          "an account refused Namespace access can sign out after a page load": "identity/sign-in",
+          "an account refused Namespace access can sign out after an Agent page refocus": "identity/sign-in",
+          "a session replaced by another tab signs this tab out instead of being adopted": "identity/sign-in",
+          "an abandoned Google attempt does not turn password sign-in into a Google failure": "identity/sign-in",
+          "Google sign-in accepts only a Google authorization URL and confirms through its own result": "identity/sign-in",
+          "generated: tests/browser/console.test.ts :: `an accepted password sign-in interrupted ${lossPoint} ${advice}`": "identity/sign-in",
+          "sign-in failures name a rate limit, an outage and the origin check": "identity/sign-in",
+          "OIDC sign-in uses the discovered label and accepts only the discovered endpoint": "identity/sign-in",
+          "multi-provider OIDC preserves discovery order, checks the redirect and confirms the named destination": "identity/sign-in",
+          "a recognized callback without a record refuses the shared session before any private read": "identity/sign-in",
+          "generated: tests/browser/console.test.ts :: `a named sign-in never adopts another tab's cookie (${outcome})`": "identity/sign-in",
+          "obsolete, conflicting or malformed returns cannot open the shared session": "identity/sign-in",
+          "blocked tab reads keep a new Agent through password Retry and discard a callback fragment": "identity/sign-in",
+          "keyless password recovery refuses a different account and rejects malformed supplied keys": "identity/sign-in",
+          "a fresh provider sign-in restores a new link only after a pinned Retry": "identity/sign-in",
+          "unknown provider callback reasons keep the generic refusal": "identity/sign-in",
+          "a disabled account's provider sign-in says the account is disabled": "identity/sign-in",
+          "a provider outage says sign-in is unavailable, not to get attached": "identity/sign-in",
+          "recovery-only password sign-in keeps the form behind Recovery sign-in": "identity/sign-in",
+          "password sign-in stays visible unless discovery reports it recovery-only": "identity/sign-in",
+          "known Namespace revocation invalidates a cached global collection with another selection": "drivers/iam/grant-access",
+          "Namespaces rows open their Agents and status badges use words with a tone": "console/navigate",
+          "known Backend denial invalidates previews across Namespace selections": "drivers/iam/grant-access",
+          "a Backends denial names the Installation-wide page and hides the Namespace selector": "console/navigate",
+          "pagehide clears private content before persisted pageshow revalidates": "identity/sign-in",
+          "mobile header switches Namespace without opening the navigation drawer": "console/navigate",
+          "header Namespace selection leaves Agent detail and creation for the selected collection": "console/navigate",
+          "generated: tests/browser/console.test.ts :: `${placement} Namespace selection waits for current admission during ${trigger}`": "console/navigate",
+          "Namespaces recovers stale selection inline and handles losing all readable scopes": "console/navigate",
+          "console clears private content after session expiry, access revocation, and failed logout": "identity/sign-in",
+          "compact navigation preserves the page position while its drawer can still scroll": "console/navigate",
+          "widening an open mobile drawer restores usable desktop content": "console/navigate",
+          "keyboard page navigation focuses the destination before its controls": "console/navigate",
+          "login restores a scrubbed Agent destination only after the tab confirms its provider session": "identity/sign-in",
+          "a late startup observer offers Reload after a native entry failure without retrying modules": "console/navigate",
+          "a late startup observer does not report failure while the real session response is held": "identity/sign-in",
+          "a cold console visit shows neither navigation nor sign-in until its session is known": "identity/sign-in",
+          "a first visit to a deep link asks to sign in; a tab whose session expired says so": "identity/sign-in",
+          "a page address with a trailing slash opens that page": "console/navigate",
+          "login ignores untrusted returns and resolves an opaque Agent key only after authentication": "identity/sign-in",
+          "a refused provider exchange discards its pending login destination": "identity/sign-in",
+          "Agent recovery survives a transient session check and tab refocus": "identity/sign-in",
+          "a naturally expired session returns to the requested page after sign-in": "identity/sign-in",
+          "session expiry after a failed check returns to the requested page": "identity/sign-in",
+          "expiry on an active Agent page returns safely and rechecks denied access": "identity/sign-in"
+        }
+      }
     },
     {
       "path": "tests/browser/console-retained-revalidation.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "cases": {
+          "Namespaces Back keeps the opened row in view on retained and rebuilt lists": "console/navigate",
+          "Refocusing a loaded page keeps it steady while access is rechecked": "console/navigate",
+          "generated: tests/browser/console-retained-revalidation.test.ts :: `Agent revalidation ${moveToSidebar ? \"preserves newer sidebar focus\" : \"restores header action focus\"}`": "console/navigate",
+          "Back after switching Namespace keeps the shown page until the return is admitted": "console/navigate",
+          "generated: tests/browser/console-retained-revalidation.test.ts :: title": "console/navigate",
+          "Back to a retained Agent page after access was revoked never shows the cached page": "console/navigate",
+          "Back during an Agent refocus check keeps the held page inert until the return is admitted": "console/navigate",
+          "Opening Agent details acknowledges navigation immediately; other first visits still swap once": "console/navigate",
+          "A page held for Agents keeps its own navigation and header until Agents replaces it": "console/navigate",
+          "A page held for another page keeps its Namespace selector disabled": "console/navigate",
+          "A held Namespaces page shows no recovery for the next page's Namespace": "console/navigate",
+          "generated: tests/browser/console-retained-revalidation.test.ts :: c.title": "console/navigate",
+          "generated: tests/browser/console-retained-revalidation.test.ts :: `A fresh load of an Agent page keeps a stand-in until the overview reveals${when}`": "console/navigate",
+          "A fresh load whose session check outlasts the startup delay holds the loading page its minimum time": "console/navigate",
+          "Back between an Agent's tabs before its overview reveals loads the tab in full": "console/navigate",
+          "Opening an Agent focuses each heading once": "console/navigate",
+          "Opening an Agent focuses its heading before the tab's reads settle": "console/navigate",
+          "Browser Back during a pending Agent visit restores the list and wins over the late read": "console/navigate",
+          "Back to Agents during a pending Agent visit restores the list and wins over the late read": "console/navigate",
+          "Back to the Agents list while an Agent page is loading keeps keyboard focus": "console/navigate",
+          "Back to the Agents list while an Agent page has loaded keeps keyboard focus": "console/navigate",
+          "Back to a rebuilt Agents list restores the Agent link": "console/navigate",
+          "Back to a rebuilt Agents list restores newer sidebar focus": "console/navigate",
+          "Back to a rebuilt Agents list restores the heading if the Agent is gone": "console/navigate",
+          "The sidebar's Agents link pressed with Enter on an Agent page keeps keyboard focus": "console/navigate",
+          "The sidebar's Agents link pressed with a click on an Agent page keeps keyboard focus": "console/navigate",
+          "A refocus recheck of the Agents list gives focus back to an Agent link": "console/navigate",
+          "A refocus recheck of the Agents list gives focus back to the search box": "console/navigate",
+          "A refocus recheck of the Agents list gives focus back to a deployment link": "console/navigate",
+          "A refocus recheck of the Agents list gives focus back to the sidebar it moved to during the check": "console/navigate",
+          "a list recheck never reclaims focus moved to the Namespace selector": "console/navigate",
+          "Retry from Agent details preserves keyboard focus when it opens the Agent": "console/navigate",
+          "Retry from Agent details preserves keyboard focus when it fails a second time": "console/navigate",
+          "Retry from Agent details preserves keyboard focus when it succeeds after focus moved to the sidebar": "console/navigate",
+          "Retry from Agent details preserves keyboard focus when it fails after focus moved to the sidebar": "console/navigate",
+          "A full load whose session check outlasts the loading delay shows no navigation before it": "console/navigate",
+          "A full load replaces the startup status once when its reads settle in time": "console/navigate",
+          "Forward during a return's recheck keeps the returning page for the next Back": "console/navigate",
+          "generated: tests/browser/console-retained-revalidation.test.ts :: `${c.name} with a slow read says it is ${c.shows === \"loading\" ? \"loading\" : \"still checking\"}`": "console/navigate",
+          "generated: tests/browser/console-retained-revalidation.test.ts :: `${c.name} ${c.cue ? \"shows a delayed busy cue\" : \"keeps its look\"} without moving`": "console/navigate",
+          "Back after an abandoned Refresh rebuilds the page instead of restoring it": "console/navigate",
+          "generated: tests/browser/console-retained-revalidation.test.ts :: `${c.name} rebuilds the shown page instead of remounting it`": "console/navigate",
+          "A first visit's read that answers after a second navigation paints nothing": "console/navigate",
+          "Logout during a first visit's hold leaves nothing private, even after Back": "identity/sign-in",
+          "A Stop that lands after leaving the Agent closes its dialog, and Back rebuilds the page": "agent/deploy",
+          "holdRequests sends a held write once, and fails it when its answer is lost": "console/navigate",
+          "Leaving a new Agent page before its reveal does not leave it hidden on return": "console/navigate",
+          "A chat link's Agent lookup that answers after a manual navigation is ignored": "agent/open-native-admin",
+          "A Namespace revoked during a first visit's admission is not repainted by Back": "drivers/iam/grant-access",
+          "Refocusing the window keeps the pending Agent panel and its way back": "console/navigate",
+          "A double press on Back to Agents goes back once and stays in the console": "console/navigate",
+          "A Gateway link that cannot be resolved says so on the Agents list, once": "console/navigate",
+          "the console shell paints a neutral status before any script runs and keeps it in place": "console/navigate",
+          "the boot status stays hidden through a fast load and the scrollbar keeps its space": "console/navigate",
+          "the console web font is ready before the entry script runs, fetched once": "console/navigate"
+        }
+      }
     },
     {
       "path": "tests/browser/console-namespace-recheck.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "scenario": "installation/create-namespace"
+      }
     },
     {
       "path": "tests/browser/console-namespace-create.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "scenario": "installation/create-namespace"
+      }
     },
     {
       "path": "tests/browser/console-create-agent-member.test.ts",
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
       "ownership": {
         "cases": {
-          "a member provisions the default Preset's Agent when the Installation offers guided provisioning": "agent/first-start"
+          "a member with Agent create completes the default Preset path without Installation access": "agent/edit-draft",
+          "a member provisions the default Preset's Agent when the Installation offers guided provisioning": "agent/first-start",
+          "composing an Agent name does not create a draft until the member presses Enter again": "agent/edit-draft",
+          "a member without Agent create sees no list action and gets an explanation at the form URL": "drivers/iam/grant-access",
+          "an administrator's form reads the Installation and shows no access note": "agent/edit-draft",
+          "a member whose permission check failed is told so and retries only that check": "agent/edit-draft",
+          "a permission retry that refuses Agent create shows the fresh-load refusal and reads no repository choices": "agent/edit-draft",
+          "a draft that saved its Configuration keeps it when a permission retry refuses Agent create": "agent/edit-draft",
+          "generated: tests/browser/console-create-agent-member.test.ts :: `${persona === \"member\" ? \"a member\" : \"an administrator\"} can retry an Agent save refused after saving its Configuration (${resource})`": "agent/edit-draft",
+          "untrusted Agent denials stay generic and an interrupted retry keeps the draft locked": "agent/edit-draft",
+          "a malformed Agent success response leaves creation locked and names the Configuration on Cancel": "agent/edit-draft",
+          "a temporary Installation read failure keeps an administrator off the member path": "agent/edit-draft",
+          "a member's form links Create Agent to why a Namespace that turned failed refuses it": "agent/edit-draft",
+          "a member can be denied Configuration create while selecting a readable model Source": "agent/edit-draft",
+          "a Source creation denial saves neither a Source nor an Agent": "credentials/manage-source"
         }
-      },
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      }
     },
     {
       "path": "tests/browser/console-strands-model.test.ts",
@@ -119,37 +662,107 @@
         "Managed Box submits the admin's Codex model to guided provisioning",
         "Managed Box saves a Namespace member's draft at 390px without deploying"
       ],
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "cases": {
+          "Managed Box submits the admin's Codex model to guided provisioning": "agent/first-start",
+          "Managed Box saves a Namespace member's draft at 390px without deploying": "agent/edit-draft"
+        }
+      }
     },
     {
       "path": "tests/browser/console-shell.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "cases": {
+          "the desktop shell shows the sidebar surface, the current-page bar and the account row": "console/navigate",
+          "the focus ring is a 2 px focus-colour outline": "console/navigate",
+          "the phone top bar opens the account menu from its avatar and the drawer from its toggle": "console/navigate",
+          "Settings shows the account and session cards, and its Sign out ends the session": "identity/sign-in",
+          "Settings shows an account without a display name by its email once": "identity/sign-in",
+          "changing between desktop and phone layouts closes the account menu left behind": "console/navigate",
+          "generated: tests/browser/console-shell.test.ts :: `an offline Refresh keeps the signed-in shell and names the connection at ${context.viewport.width} px`": "identity/sign-in",
+          "Retry after an offline Refresh still signs out on a 401": "identity/sign-in",
+          "a Refresh whose session check times out keeps the signed-in shell": "identity/sign-in",
+          "the sign-in page says Sign in, labels the email field and names the build": "identity/sign-in",
+          "the sign-in page leaves the footer out without a build commit": "identity/sign-in",
+          "Namespaces read as a table whose rows open each Namespace's Agents": "console/navigate",
+          "a sidebar link pressed while a Namespace switch renders opens once": "console/navigate",
+          "a press on one Agent's copy control does not activate another Agent's control": "console/navigate"
+        }
+      }
     },
     {
       "path": "tests/browser/console-namespace-not-ready.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "cases": {
+          "a first run's provisioning Namespace names its status and still offers drafts": "installation/create-namespace",
+          "Create Agent names a provisioning Namespace's status before any start": "installation/create-namespace",
+          "a provisioning Namespace saves an Agent draft from a seeded runtime-auth Preset": "agent/edit-draft",
+          "a Namespace that takes no new Agent disables Create Agent with its reason": "installation/create-namespace",
+          "a deleting Namespace is never the default pick while another remains": "console/navigate",
+          "generated: tests/browser/console-namespace-not-ready.test.ts :: `with only a ${status} Namespace, the pick names it and offers no wait`": "console/navigate",
+          "a return to the Agents list and Create Agent shows a Namespace that became ready": "installation/create-namespace",
+          "the Agents list sees its Namespace become ready without a Refresh": "installation/create-namespace",
+          "generated: tests/browser/console-namespace-not-ready.test.ts :: `the Agents list turns its gate off when its Namespace turns ${status}`": "installation/create-namespace",
+          "the Agents list names a Namespace that left the list while it waited": "installation/create-namespace",
+          "the Agents list keeps checking its Namespace after a failed read": "installation/create-namespace",
+          "a return to a kept Agents list mid-wait keeps checking its Namespace": "installation/create-namespace",
+          "Create Agent waiting on a provisioning Namespace": "installation/create-namespace",
+          "generated: tests/browser/console-namespace-not-ready.test.ts :: `idle collection removes revoked Namespace rows for ${reader ? \"reader\" : \"admin\"} at ${width}px`": "drivers/iam/grant-access",
+          "generated: tests/browser/console-namespace-not-ready.test.ts :: `collection ${kind} dialog closes on Namespace loss with ${outcome} request`": "drivers/iam/grant-access"
+        }
+      }
     },
     {
       "path": "tests/browser/docs-compute-matrix.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "scenario": "tooling/publish-docs"
+      }
     },
     {
-      "path": "tests/integration/repository-credentials-github-prepared.test.ts"
+      "path": "tests/integration/repository-credentials-github-prepared.test.ts",
+      "ownership": {
+        "scenario": "drivers/repo/manage-session"
+      }
     },
     {
       "path": "tests/integration/github-installation-access-policy.test.ts",
       "expectedTests": [
         "only explicit Namespace and Agent selections allow GitHub installation scope"
-      ]
+      ],
+      "ownership": {
+        "scenario": "drivers/repo/git-access"
+      }
     },
     {
       "path": "tests/integration/repository-credentials-github-installation-issuer.test.ts",
       "expectedTests": [
         "prepared issuer inherits the installation only for its explicit grant; unusable replies stay in custody"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "prepared issuer inherits the installation only for its explicit grant; unusable replies stay in custody": "drivers/repo/manage-session",
+          "background issuer records definite non-issuance only for unambiguous token-free refusals": "drivers/repo/manage-session",
+          "GitHub App Source rejects and revokes Actions tokens for a transferred repository or an elevated permission": "drivers/token-service/renew",
+          "scheduled renewal logs each failed Source with its Namespace and Source IDs": "observability/read-controller-logs"
+        }
+      }
     },
     {
-      "path": "tests/integration/skipper-private-git-origin.test.mjs"
+      "path": "tests/integration/skipper-private-git-origin.test.mjs",
+      "ownership": {
+        "cases": {
+          "private origin reports a denied process-group probe before starting Git": "drivers/repo/git-access",
+          "private Git witness remains reachable from direct and nested temporary roots": "drivers/repo/git-access",
+          "private origin authenticates Git, constrains pushes, witnesses objects, and revokes tokens": "drivers/repo/git-access",
+          "private origin accepts caller TLS and an explicit bridge listener": "drivers/repo/git-access",
+          "private origin serves a gzip-encoded upload-pack negotiation (more than 20 refs)": "drivers/repo/git-access",
+          "replacement permits only the original B credential's first issuer retirement": "drivers/repo/revoke-reader"
+        }
+      }
     },
     {
       "path": "tests/integration/skipper-private-git-model-adapter.test.ts",
@@ -160,7 +773,18 @@
         "the installed Skipper model rejects a changed native session and stops polling at its chat deadline",
         "the installed Skipper model rejects orphan or out-of-order native results",
         "the installed Skipper model reserves the native poll minimum and rejects late success"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "the installed Skipper model preserves the exit status of its Git command": "drivers/repo/git-access",
+          "the installed Skipper model waits for the same native session without replaying its command": "drivers/repo/git-access",
+          "the installed Skipper model requires terminal success and keeps failure diagnostics content-free": "drivers/repo/git-access",
+          "the installed Skipper model rejects a changed native session and stops polling at its chat deadline": "drivers/repo/git-access",
+          "the installed Skipper model rejects orphan or out-of-order native results": "drivers/repo/git-access",
+          "the installed Skipper model reserves the native poll minimum and rejects late success": "drivers/repo/git-access",
+          "Skipper recovery recalls only the marker delivered in the saved conversation history": "agent/recover"
+        }
+      }
     },
     {
       "path": "tests/integration/skipper-private-git-network-origin.test.ts",
@@ -168,31 +792,189 @@
         "private Git network origin accepts only its broad fixture credential across three repositories",
         "private Git network origin calibrates the exact issued A/B/C credential and observes retirement",
         "private Git network origin tracks the rotated credential and retains redaction fingerprints"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "private Git network origin accepts only its broad fixture credential across three repositories": "drivers/repo/git-access",
+          "private Git network origin calibrates the exact issued A/B/C credential and observes retirement": "drivers/repo/git-access",
+          "private Git network origin tracks the rotated credential and retains redaction fingerprints": "drivers/token-service/renew"
+        }
+      }
     },
     {
-      "path": "tests/integration/repository-credentials-client-config.test.ts"
+      "path": "tests/integration/repository-credentials-client-config.test.ts",
+      "ownership": {
+        "cases": {
+          "published client files stay owner-readable when umask masks owner read": "drivers/repo/manage-session",
+          "session ID encoder rejects nonstring and out-of-grammar material": "drivers/repo/manage-session",
+          "session ID reader rejects nonstring and out-of-grammar material": "drivers/repo/manage-session",
+          "session ID strings retain their value through encoding and private-file reading": "drivers/repo/manage-session",
+          "session ID encoder serializes the validated value and refuses invalid bearer first": "drivers/repo/manage-session",
+          "push-ref policies use the existing complete client metadata size limit": "drivers/repo/git-access",
+          "generated native configuration selects exact endpoint authority through stock Git": "drivers/repo/git-access",
+          "single-session launcher preserves native Git signal exit statuses": "drivers/repo/git-access",
+          "single-session operator helper remains usable and rejects unsafe material": "drivers/repo/manage-session",
+          "native preparer validates staged identity and writes exclusive final-path configuration": "drivers/repo/git-access",
+          "same-origin trust and canonical host conflicts prevent native configuration publication": "drivers/repo/git-access",
+          "actual native Git uses generated TLS and redirect defaults": "drivers/repo/git-access",
+          "encoded session files support the actual client without the operator writer": "drivers/repo/manage-session",
+          "operator rejects unsafe or conflicting bound request files before admission": "drivers/repo/manage-session",
+          "operator open refuses an unusable --output before admission and names the rule": "drivers/repo/manage-session",
+          "prepared push policy protects native destinations and preserves common-directory hooks": "drivers/repo/git-access",
+          "a public CA with a leading UTF-8 BOM stays usable by Git": "drivers/repo/git-access"
+        }
+      }
     },
     {
       "path": "tests/browser/console-agent-overview.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "cases": {
+          "an individual Agent keeps its fallback heading through a failed read and keyboard Retry": "console/navigate",
+          "the Agent summary's loading text follows the 250 ms rule": "console/navigate",
+          "deletion status polls leave Refresh and the deletion notice untouched": "agent/deploy",
+          "the Share Agent form shows disabled while the sharing policy loads": "drivers/iam/grant-access",
+          "A failed older version raises no recovery while the current version is hidden": "agent/deploy",
+          "The Versions list keeps an earlier failed version's mark after a newer deploy": "agent/deploy",
+          "generated: tests/browser/console-agent-overview.test.ts :: `The Versions list and the version page name a version that ended with ${code}`": "agent/deploy",
+          "the Agents list keeps Stop available after a readable deployment failed": "agent/deploy",
+          "an Agent operator can stop from list when the newer queued revision is unreadable": "agent/deploy",
+          "an Agent operator can stop from detail when the newer queued revision is unreadable": "agent/deploy",
+          "Stop stays enabled and says it cancels a first deployment that is queued": "agent/deploy",
+          "First-deployment Stop feedback expires after a later lifecycle read via stop status": "agent/deploy",
+          "First-deployment Stop feedback expires after a later lifecycle read via deployment": "agent/deploy",
+          "Stop stays when the Agents list's Agent read is older than a first deployment that succeeded": "agent/deploy",
+          "Agent detail keeps Stop when its Agent reread fails after a first deployment succeeded": "agent/deploy",
+          "Stop stays when a first deployment's record cannot be read": "agent/deploy",
+          "A failed first version's page says nothing runs and offers one Open draft": "agent/deploy",
+          "Live serving shows a lost Sandbox and its next step without moving the page": "agent/deploy",
+          "generated: tests/browser/console-agent-overview.test.ts :: `A failed replacement rechecks the selected Sandbox once when it is ${state}`": "agent/deploy",
+          "A failed replacement on the first version list supersedes an earlier Sandbox read": "agent/deploy",
+          "Refocus retires Completed when the same version failed during maintenance": "agent/deploy",
+          "Refocus refreshes the same Sandbox and preserves the open draft": "agent/deploy",
+          "Foreground Sandbox observations stay bound to the admitted revision": "agent/deploy",
+          "generated: tests/browser/console-agent-overview.test.ts :: `Admitting a replacement retires the old Sandbox during version lookup (${previous})`": "agent/deploy",
+          "An older failed version's record keeps its own error under a newer failure's recovery": "agent/deploy",
+          "Recovery offers no Credentials link for operator-managed harness credentials": "agent/deploy",
+          "Recovery offers Open Credentials only when an Agent update would pass its source checks": "agent/deploy",
+          "Recovery offers Open Configuration draft when the caller may edit the Configuration": "agent/deploy",
+          "A failed version raises no recovery while the current version is on no loaded page": "agent/deploy",
+          "Load older versions keeps keyboard focus on Version details": "agent/deploy",
+          "Load older versions keeps keyboard focus on View current version": "agent/deploy",
+          "Load older versions leaves a highlighted choice pending until Escape": "agent/deploy",
+          "Load older versions leaves a highlighted choice pending until Enter": "agent/deploy",
+          "Load older versions preserves the viewed version and returns focus to its picker": "agent/deploy",
+          "A succeeded version says when the current version is on no loaded page": "agent/deploy",
+          "A readable current version on an older page is still read": "agent/deploy",
+          "Recovery offers no draft link without Configuration update or Agent deploy permission": "agent/deploy",
+          "Recovery stops offering a failed version's Logs once this page saw log text denied": "agent/diagnose",
+          "A replaced current version still says who can check the logs once Logs is denied": "agent/diagnose",
+          "Recovery waits for the caller's permission answer before offering the draft link": "agent/deploy",
+          "Recovery offers no draft link when the caller's permission answer fails": "agent/deploy",
+          "generated: tests/browser/console-agent-overview.test.ts :: `A failed deployment's banner shows the ${c.code} next step in view at ${size}`": "agent/deploy",
+          "Every failed deployment code has its own message and next step": "agent/deploy",
+          "generated: tests/browser/console-agent-overview.test.ts :: `A failed deployment's banner shows the ${c.code} step without logs advice`": "agent/deploy",
+          "A failed deployment's banner offers no Deploy again once the Configuration read is denied": "agent/deploy",
+          "A failed deployment's Deploy again opens the draft's deploy step from another version": "agent/deploy",
+          "A failed deployment's banner offers Deploy again only with deploy permission": "agent/deploy",
+          "opening the Logs tab by URL does not move the page": "agent/diagnose",
+          "opening the Logs tab keeps its output steady": "agent/diagnose",
+          "a failed version's banner does not move the overview on a slow link": "agent/deploy",
+          "a late first deployment read moves nothing above the version tabs": "agent/deploy",
+          "generated: tests/browser/console-agent-overview.test.ts :: `A failed deployment's ${c.label} link brings ${c.name} into view at ${size}`": "agent/deploy",
+          "A failed deployment's recovery link scrolls without motion under reduced motion": "agent/deploy",
+          "Unchanged deployment polls preserve selected Draft readiness text": "agent/deploy",
+          "Draft shows deployment in progress for the selected version until it completes": "agent/deploy",
+          "generated: tests/browser/console-agent-overview.test.ts :: `deployment polls touch only what changed and keep Share Agent in place at ${size}`": "agent/deploy",
+          "terminal deployment refresh stays quiet and coalesces a click during terminal poll": "agent/deploy",
+          "terminal deployment refresh stays quiet and coalesces a click during automatic overview reread": "agent/deploy",
+          "a deploy's details keep their queued height when its first claim starts": "agent/deploy",
+          "generated: tests/browser/console-agent-overview.test.ts :: `a settling deploy keeps the version's record in place on the Deployment tab at ${size}`": "agent/deploy",
+          "Workspace preserves focus on Deployment when the first version activates": "agent/deploy",
+          "generated: tests/browser/console-agent-overview.test.ts :: `A late queued deployment keeps ${target}`": "agent/deploy",
+          "A failed deployment keeps focused Refresh in view with the pointer on Plugins": "agent/deploy",
+          "A failed deployment keeps a parked click on its Deployment tab": "agent/deploy",
+          "A parked click opens Deployment after a replacement succeeds": "agent/deploy",
+          "A parked click opens Draft credentials after a replacement succeeds": "agent/deploy",
+          "A slow return to retained Draft credentials keeps the wait in view": "console/navigate",
+          "generated: tests/browser/console-agent-overview.test.ts :: `a watched deploy that fails shows its recovery as a reload does at ${size}`": "agent/deploy",
+          "deployment poll patches rewrite only changed text and replace a node whose role changes": "agent/deploy",
+          "A recovery link left before its page opens does not scroll a later visit": "agent/deploy",
+          "A recovery link to a draft retained from an earlier visit brings it into view": "agent/deploy",
+          "generated: tests/browser/console-agent-overview.test.ts :: `The Agent's facts are a stat row with one disclosure at ${size}`": "console/navigate",
+          "The page's disclosure names listed bindings only beside the sharing panel": "drivers/iam/grant-access",
+          "Share Agent is on the Access tab, not the overview": "drivers/iam/grant-access",
+          "A share in flight finishes across a tab switch": "drivers/iam/grant-access",
+          "A share in flight holds version and page changes until it finishes": "drivers/iam/grant-access",
+          "A share in flight holds a Retry that would rebuild the page": "drivers/iam/grant-access",
+          "Delete during a share in flight keeps saying why the page stays open": "drivers/iam/grant-access",
+          "Delete during a Configuration save keeps saying why the page stays open": "agent/edit-draft",
+          "A page that opens on a deleting Agent can still be left": "console/navigate",
+          "A share in flight on a version preserves Back to the draft and Forward to Access": "drivers/iam/grant-access",
+          "generated: tests/browser/console-agent-overview.test.ts :: `A draft's next-step card brings Deploy up at ${size}`": "agent/deploy",
+          "Viewing version matches the Configuration snapshot when revisiting a queued version": "agent/deploy",
+          "Version picker retains selection and focus while deployment outcomes change": "agent/deploy",
+          "A new deployment releases the viewed version's pending retirement read": "agent/deploy",
+          "A new deployment supersedes a viewed queued record before its next poll": "agent/deploy",
+          "A refresh that sees a retired version discards its earlier successful record": "agent/deploy",
+          "generated: tests/browser/console-agent-overview.test.ts :: `Retirement after deployment refresh returned ${status}`": "agent/deploy",
+          "generated: tests/browser/console-agent-overview.test.ts :: `Contradictory deployment during ${phase} waits for manual refresh`": "agent/deploy"
+        }
+      }
     },
     {
       "path": "tests/browser/console-deployment-activity.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "scenario": "agent/deploy"
+      }
     },
     {
       "path": "tests/browser/console-credential-clients.test.ts",
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
       "ownership": {
         "cases": {
+          "Credentials opens the unified inventory and lets an Installation administrator manage shared templates": "credentials/manage-template",
+          "a manual OAuth template shares its callback only when the administrator selects it": "credentials/manage-template",
+          "an administrator manages Static Templates without OAuth client registration": "credentials/manage-template",
+          "a template needs an explicit availability when the administrator has no Namespace": "credentials/manage-template",
+          "editing a manual OAuth template in Console preserves saved destination HTTP methods": "credentials/manage-template",
+          "an administrator configures manual OAuth destination HTTP methods, Plugin-only templates, and sees the GitHub hint": "credentials/manage-template",
+          "a manual OAuth template with methods on only some destinations reads as not direct": "credentials/manage-template",
+          "an administrator registers independent OAuth clients with exact availability": "credentials/register-client",
+          "a Template neither assigns nor fences an independent credential client": "credentials/register-client",
+          "OpenShell GitHub registration offers only ready Namespace scopes": "credentials/register-client",
+          "an administrator registers a GitHub App, rotates its key and sees a pending Source": "credentials/register-client",
+          "the administrator can recover a template save if its response is lost": "credentials/manage-template",
+          "the administrator can recover a template save if its response omits the version": "credentials/manage-template",
+          "the administrator can recover a template save if its response changes the token URL": "credentials/manage-template",
+          "the administrator can recover a template save if its response changes the callback policy": "credentials/manage-template",
           "an administrator publishes a model provider with a matching static template for Agent creators to browse": "agent/switch-model"
         }
-      },
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      }
     },
     {
       "path": "tests/browser/console-lifecycle-refusals.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "cases": {
+          "generated: tests/browser/console-lifecycle-refusals.test.ts :: `an Agent page ${action} refusal names the Agent and stays until a later answer allows it`": "agent/deploy",
+          "generated: tests/browser/console-lifecycle-refusals.test.ts :: `a re-grant lifts an Agent page ${action} refusal when the reader comes back to the window`": "agent/deploy",
+          "generated: tests/browser/console-lifecycle-refusals.test.ts :: `an older sharing permission reread keeps an Agent page ${action} refusal`": "agent/deploy",
+          "a refocus reads no permission answer for an Agent page being deleted": "agent/deploy",
+          "a Stop that finds its Agent being deleted moves focus to the deletion row": "agent/deploy",
+          "generated: tests/browser/console-lifecycle-refusals.test.ts :: `a first permission answer that arrives after an Agent page ${action} refusal keeps it`": "agent/deploy",
+          "a refused Request Stop again names the Agent and stays unavailable": "agent/deploy",
+          "a first Stop or Delete refused for another reason shows the API's text and stays unavailable": "agent/deploy",
+          "an Agents list rechecks permissions after a refusal and focuses the Agent link on denial": "drivers/iam/grant-access",
+          "an Agents list ignores a stale permission answer after a denied Delete": "drivers/iam/grant-access",
+          "an Agents list preserves server reasons and honors the last permission answer": "drivers/iam/grant-access",
+          "a refocus that rebuilds a taller refused row keeps its icon and note in view": "agent/deploy",
+          "a refused Request deletion again names the Agent, not the API's denial": "agent/deploy",
+          "deletion retry stays unavailable after a lost delete grant until permission returns": "agent/deploy",
+          "Refresh drops a kept Agents list row refusal for later refocus rebuilds": "agent/deploy"
+        }
+      }
     }
   ]
 }

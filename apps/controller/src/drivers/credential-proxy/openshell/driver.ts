@@ -577,22 +577,13 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
 
   async deployProxy(
     context: CredentialDeploymentContext,
-    input: Parameters<CredentialProxyDriver["deployProxy"]>[1],
   ): Promise<{ readonly proxyRouting?: CredentialProxyRouting }> {
     assertOpenShellDeploymentContext(context, this.sandbox.id);
-    assertOpenShellDeploymentRef(context, input.deployment);
     const admitted = context.revision.credentialDeployment;
-    if (!admitted) {
+    if (admitted?.proxyDriverId !== this.id) {
       throw new OpenShellCredentialDeliveryRefusedError();
     }
-    this.routes(
-      {
-        ...admitted,
-        networkAccessPolicy: input.networkAccessPolicy,
-        injectionPolicies: input.injectionPolicies,
-      },
-      context.revision,
-    );
+    this.routes(admitted, context.revision);
     return {};
   }
 
@@ -603,7 +594,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     assertOpenShellDeploymentContext(context, this.sandbox.id);
     assertOpenShellDeploymentConfiguration(context, input);
     const admitted = context.revision.credentialDeployment;
-    if (!admitted) {
+    if (admitted?.proxyDriverId !== this.id) {
       throw new DependencyUnavailableError("The native credential bindings are unavailable.");
     }
     const sourceVersion = this.sourceVersionResolver;
@@ -611,22 +602,16 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       throw new OpenShellCredentialDeliveryRefusedError();
     }
     const routes = this.routes(admitted, context.revision);
-    if (!isDeepStrictEqual(input.injectionPolicies, admitted.injectionPolicies)) {
-      throw new OpenShellCredentialDeliveryRefusedError();
-    }
     const remaining = new Map(admitted.bindings.map((binding) => [binding.bindingRef, binding]));
-    for (const supplied of input.bindings) {
-      const { binding } = supplied;
-      if (
-        !isDeepStrictEqual(binding, remaining.get(binding.bindingRef)) ||
-        supplied.sharedProviderRef !== undefined ||
-        typeof supplied.resolveCredential !== "function"
-      ) {
+    const selected = input.bindings.map(({ bindingRef, resolveCredential }) => {
+      const binding = remaining.get(bindingRef);
+      if (!binding || typeof resolveCredential !== "function") {
         throw new OpenShellCredentialDeliveryRefusedError();
       }
-      remaining.delete(binding.bindingRef);
+      remaining.delete(bindingRef);
       assertOpenShellPushedBindingScope(context, binding);
-    }
+      return { binding, resolveCredential };
+    });
     const initialTarget = await this.readSandboxTarget(context, input);
     const attached = initialTarget.sandbox.spec?.providers;
     if (
@@ -642,8 +627,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     if (typeof initialTarget.client.attachSandboxProviderWithReceipt !== "function") {
       throw new DependencyUnavailableError("Native credential attachment is unavailable.");
     }
-    const selected = new Set(input.bindings.map(({ binding }) => binding.bindingRef));
-    const selectedRoutes = routes.filter(({ binding }) => selected.has(binding.bindingRef));
+    const selectedRoutes = routes.filter(({ binding }) => !remaining.has(binding.bindingRef));
     const repositoryPolicy = selectedRoutes.some(
       ({ binding }) => binding.consumer.kind === "repository",
     )
@@ -651,8 +635,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       : undefined;
     const prepared: DeploymentCredentialBinding[] = [];
     try {
-      for (const supplied of input.bindings) {
-        const { binding } = supplied;
+      for (const { binding, resolveCredential } of selected) {
         const deliveryProvider = this.nativeSourceOwner
           ? await this.readDeploymentProvider(context, initialTarget, binding)
           : await prepareOccTokenServiceProviderCopy({
@@ -681,7 +664,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
                 if (repositoryPolicy) {
                   await this.repositoryPolicyBeforeDelivery(context, input, target, selectedRoutes);
                 }
-                return supplied.resolveCredential();
+                return resolveCredential();
               },
               signal: context.signal,
             });
@@ -776,7 +759,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
         }
       }
       return {
-        credentialProjections: input.bindings.map(({ binding }) => ({
+        credentialProjections: selected.map(({ binding }) => ({
           bindingRef: binding.bindingRef,
           environment: binding.projection.environment,
           placeholder: { kind: "runtime" as const },

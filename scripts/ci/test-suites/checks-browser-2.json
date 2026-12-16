@@ -40,155 +40,718 @@
   "files": [
     {
       "path": "tests/browser/console-agents.test.ts",
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
       "ownership": {
         "cases": {
+          "Agent creation enrolls one model Source, preserves workspace files and saves a draft without a revision": "agent/edit-draft",
+          "Agent creation keeps loading and empty repository discovery safe for an ordinary Agent": "drivers/repo/git-access",
+          "Dedicated repository Agent saves its selected access without creating runtime credentials": "drivers/repo/git-access",
+          "Agent creation distinguishes unavailable repository choices from denied Agent creation": "drivers/repo/git-access",
+          "Agent creation blocks a repository-options Namespace conflict before any write": "drivers/repo/git-access",
+          "Agent creation blocks selective Agent-create IAM unavailability even when Configuration creation is allowed": "agent/edit-draft",
+          "generated: tests/browser/console-agents.test.ts :: `Agent creation blocks ${failure.name} discovery and retries before saving the Configuration`": "drivers/repo/git-access",
+          "Agent repository selection enforces the 16-item limit without narrow viewport overflow": "drivers/repo/git-access",
+          "Agent creation recovers from stale authoritative admission without replacing its Configuration": "drivers/repo/git-access",
+          "Agent creation does not expose recovery actions after an unknown admission outcome": "drivers/repo/git-access",
+          "Agent repository recovery with empty current policy requires an explicit new draft": "drivers/repo/git-access",
+          "Dedicated Agent creation opens deployment details after provisioning with a saved model Source": "agent/first-start",
+          "Dedicated Agent creation keeps provisioning when optional repository discovery is unavailable": "agent/first-start",
+          "Dedicated Agent creation uses regular create when provisioning is unsupported": "agent/edit-draft",
+          "Slack Source-backed access settings reject invalid DM senders and persist policy changes": "drivers/channel/deliver",
+          "Dedicated Agent creation reuses its saved model Source reference after provisioning failure": "agent/first-start",
+          "Agent creation explains a denied capability check instead of offering a retry": "agent/first-start",
+          "Execution mode locked by the Codex harness stays reachable with its hint": "agent/override-harness",
+          "Agent creation withholds Dedicated OpenClaw unless the Installation reports native worker support": "agent/first-start",
+          "Agent creation preserves unrelated edited JSON across model changes and resets to the selected template": "agent/switch-model",
+          "Agent creation blocks an incompatible fallback after changing provider until the configuration is corrected": "agent/switch-model",
+          "Agent creation saves native models for dedicated and embedded harnesses": "agent/switch-model",
+          "Create Agent offers browser chat only on an enabled installation and submits an explicit opt-in": "agent/open-native-admin",
           "Create Agent binds a saved provider to a matching Namespace credential": "agent/switch-model",
           "Create Agent offers Dedicated OpenClaw for a saved Chat Completions provider on port 8443": "agent/switch-model"
         }
-      },
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      }
     },
     {
       "path": "tests/browser/console-agents-2.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "cases": {
+          "Create keeps provisioning reads and retries on the admitted job": "agent/first-start",
+          "generated: tests/browser/console-agents-2.test.ts :: `Create handles a terminal provisioning reply with malformed ${malformed}`": "agent/first-start",
+          "Dedicated Agent creation offers Retry only for a transient provisioning failure": "agent/first-start",
+          "Dedicated Agent creation shows the API's named reason when a provisioning retry is refused": "agent/first-start",
+          "Dedicated Agent creation distinguishes stopped, superseded and failed first deployments": "agent/first-start",
+          "Dedicated Agent creation keeps the first revision observed after admission": "agent/first-start",
+          "Dedicated Agent creation opens the Agent's deployment at handoff": "agent/first-start",
+          "generated: tests/browser/console-agents-2.test.ts :: `Create names the job's quota wait when the first deployment read is ${mode}`": "agent/first-start",
+          "Dedicated Agent creation keeps following the job when the first deployment is unreadable": "agent/first-start",
+          "generated: tests/browser/console-agents-2.test.ts :: name": "agent/first-start",
+          "Create preserves the admitted version when the operator resends the same provisioning request": "agent/first-start",
+          "Dedicated Agent creation keeps one provisioning label while the job retries": "agent/first-start",
+          "Agent creation rejects non-object native Configuration JSON before Configuration or Agent writes": "agent/edit-draft",
+          "Agent creation offers mainline Anthropic models before credentials and saves an explicit selection": "agent/switch-model",
+          "Static model selection survives credential edits and resets for provider or authentication changes": "agent/switch-model",
+          "generated: tests/browser/console-agents-2.test.ts :: `Create preserves invalid plugins.allow through model changes at ${width}px`": "agent/switch-model",
+          "Agent creation can return from manual model entry to the list and save the selected model": "agent/switch-model",
+          "Agent creation accepts a manual model outside the static list and saves through the real Agent API": "agent/switch-model",
+          "Agent creation recognizes its saved Configuration when JSON serializes negative zero as zero": "agent/edit-draft",
+          "Agent creation names the Configuration field that holds an inline model credential without showing it": "agent/edit-draft",
+          "Agent creation refuses unavailable model credential delivery before custody or Agent writes": "credentials/manage-source",
+          "Agent creation shows the API's duplicate-name conflict, a not-ready Namespace, generic text for other conflicts, and keeps the form usable": "agent/edit-draft",
+          "Agent creation reuses its saved Credential Source and Configuration after an Agent creation conflict": "agent/edit-draft",
+          "Agent creation retries a denied credential grant without duplicating its saved resources": "credentials/manage-source",
+          "Agent creation does not grant a model Credential Source to a different Agent in the response": "credentials/manage-source",
+          "Agent creation does not grant a model Credential Source to a different service principal in the response": "credentials/manage-source",
+          "Agent creation blocks duplicate writes after losing the committed configurations response": "agent/edit-draft",
+          "Agent creation blocks duplicate writes after losing the committed agents response": "agent/edit-draft",
+          "the Agents list does not move when failed deployments land": "console/navigate"
+        }
+      }
     },
     {
       "path": "tests/browser/console-codex-oauth.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "scenario": "credentials/manage-source"
+      }
     },
     {
       "path": "tests/browser/console-form-fields.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "cases": {
+          "Create Agent form fields": "agent/edit-draft",
+          "Share Agent checks its fields without the browser bubble": "drivers/iam/grant-access",
+          "choosing a model credential clears its required error": "credentials/manage-source",
+          "the shared submit check stops a failing form and opens the collapsed section to fix": "console/navigate",
+          "generated: tests/browser/console-form-fields.test.ts :: `Create Agent names a missing model credential at ${viewport.width}px`": "credentials/manage-source",
+          "a refused Source creation clears the write-only value and prevents another submission": "credentials/manage-source"
+        }
+      }
     },
     {
       "path": "tests/browser/console-form-fields-2.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "cases": {
+          "the authentication source form shows a missing Credential Source under its field": "credentials/manage-source",
+          "the workspace file editor shows an oversized file's error under the file": "agent/edit-workspace",
+          "the workspace file editor drops an oversized file's error when Reload finds no file": "agent/edit-workspace",
+          "Plugin selections JSON": "drivers/plugin/use-tool",
+          "Create Agent refuses what the API would refuse before any write": "agent/edit-draft"
+        }
+      }
     },
     {
       "path": "tests/browser/console-agent-draft-guards.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "cases": {
+          "generated: tests/browser/console-agent-draft-guards.test.ts :: `Agent policy keyboard focus follows added and removed port ranges at ${width}px`": "network/enforce-egress",
+          "Agent policy ceiling rejection is announced in view and preserves unsaved additions": "network/enforce-egress",
+          "Policy denials says once that the Installation selects no Sandbox Driver": "network/enforce-egress",
+          "Policy denials reads the Sandbox log of a version a Sandbox Driver provisioned": "network/enforce-egress",
+          "A refused policy editing change says who can change it": "network/enforce-egress",
+          "A refused policy read offers no Retry": "network/enforce-egress",
+          "A policy read grant after the page loaded shows the policy on the first visit": "network/enforce-egress",
+          "Policy denials on the draft says where denials and suggestions come from": "network/enforce-egress",
+          "Agent policy proposals save separately or atomically request application to the current revision": "network/enforce-egress",
+          "Agent policy proposals preserve valid Unicode executable paths through review and save": "network/enforce-egress",
+          "Create Agent keeps the Runtime details focus ring above the deployment warning": "agent/edit-draft",
+          "Console requires a registered GitHub App Client for per-repository Agent access": "drivers/repo/git-access",
+          "Console saves, reopens, and edits GitHub repository access through Agent-scoped options": "drivers/repo/git-access",
+          "Console approves a discovered GitHub account and saves only assigned repositories by stable identity": "drivers/repo/git-access",
+          "Shared GitHub Client edits preserve other grants and respect a separate Installation limit": "drivers/repo/git-access",
+          "GitHub saved-only edits preserve narrower Write grants after key rotation and respect caps and suspension": "drivers/repo/git-access",
+          "Without guided deployment, Create Agent saves a Source-backed draft with no repositories selected": "agent/edit-draft",
+          "a Namespace member enrolls a TokenService model credential before saving a deployable draft": "credentials/manage-source",
+          "Create Agent retains per-repository choices and requires a GitHub App Client before save": "drivers/repo/git-access",
+          "Agent policy combined save preserves the original policy when the revision stops after review": "network/enforce-egress",
+          "Agent policy conflict reload retains the draft and revalidates the new version": "network/enforce-egress",
+          "overlapping policy refreshes retain the newest read and continue pending polling": "network/enforce-egress",
+          "generated: tests/browser/console-agent-draft-guards.test.ts :: `a failed policy application (${c.reason}) says why and what to do next`": "network/enforce-egress",
+          "Agent deployment requires a reload after repository access changes": "agent/deploy",
+          "Agent deployment reports preflight errors and requires reload for changed draft state": "agent/deploy",
+          "Deploy new version keeps keyboard focus and shows one delayed status": "agent/deploy",
+          "generated: tests/browser/console-agent-draft-guards.test.ts :: `An admitted deployment keeps keyboard focus until the new version opens: ${scenario}`": "agent/deploy",
+          "generated: tests/browser/console-agent-draft-guards.test.ts :: `Agent deployment requires a reload after ${field} changes`": "agent/deploy",
+          "A recovery link refused by unsaved repository changes preserves Back and Forward": "drivers/repo/git-access",
+          "Agent deployment keeps configuration edits unavailable until the request finishes": "agent/deploy",
+          "Agent deployment keeps repositories edits unavailable until the request finishes": "agent/deploy",
+          "Deploy refuses a readable model Source without exact operate and retries after the grant": "agent/deploy",
+          "Deploy uses a known model Source with operate and no discovery read": "agent/deploy",
+          "Agent deployment shows the API's typed 403 and 409 refusals": "agent/deploy",
+          "Agent deployment waits for authentication writes and their recovery": "agent/deploy",
+          "Agent deployment waits for a Channel Source save and its lost-response recovery": "agent/deploy",
+          "Channel Source save rejects a stale Configuration generation before writing": "drivers/channel/deliver",
+          "Channel Source save rejects a stale Configuration identity before writing": "drivers/channel/deliver",
+          "Channel disable blocks deployment and navigation while its Configuration write is pending": "drivers/channel/deliver",
+          "Channel drawer blocks deployment and navigation while its Configuration write is pending": "drivers/channel/deliver",
+          "Channel save with a lost response blocks deployment until the draft is reloaded": "drivers/channel/deliver",
+          "Channel credentials do not confirm a Source binding when the save response contains other bindings": "drivers/channel/deliver",
+          "Agent deployment guides a rejected model credential and gates unsaved authentication edits": "agent/deploy",
+          "a reload asks first while an Agent editor holds unsaved work": "agent/edit-draft",
+          "a refocus after an exact Configuration Source operate grant updates the Deploy note": "agent/deploy"
+        }
+      }
     },
     {
       "path": "tests/browser/console-policy-denials.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "cases": {
+          "read-only Installation defaults display formatted JSON within the policy card": "network/enforce-egress",
+          "a policy reader can inspect repository limits without opening a proposal": "drivers/repo/git-access",
+          "the Policy denials page controls policy editing and disabling preserves saved rules": "network/enforce-egress",
+          "denial selection spans pages, keeps the inspected window, and requests application of the deduplicated batch": "network/enforce-egress",
+          "Allow this opens the editor at its new rule and a covered suggestion adds none": "network/enforce-egress",
+          "OpenShell placeholder denials show and propose the mapped hostname, never the placeholder": "drivers/sandbox/openshell/enforce-policy",
+          "a policy batch outside the Installation ceiling retains its draft and does not save or apply": "network/enforce-egress",
+          "unconfirmed application requires status inspection before an explicit retry and displays retry refusal": "network/enforce-egress",
+          "an older version and a same-version apply do not claim the deployed policy": "network/enforce-egress",
+          "an application refused for a revoked SandboxPolicy read names the read grant": "network/enforce-egress",
+          "a deploy refused for SandboxPolicy read names the network policy in words": "agent/deploy"
+        }
+      }
     },
     {
       "path": "tests/browser/console-agent-state.test.ts",
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
       "ownership": {
         "cases": {
+          "Refresh deployment also refreshes the viewed version's deployment record": "agent/deploy",
+          "Deployment activity follows pending work until it records a result": "agent/deploy",
+          "Deployment activity names retire cleanup as revision cleanup and follows it": "agent/deploy",
+          "Deployment polls leave an unchanged summary and status line untouched": "agent/deploy",
+          "Deployment activity keeps following after Back restores the cached Agent view": "agent/deploy",
+          "Diagnostics explain UNAVAILABLE checks and point at the recorded failure": "agent/diagnose",
+          "A fast diagnostics answer neither shows the waiting line nor moves focus": "agent/diagnose",
+          "Diagnostics explain a missing Slack channel and keep the recorded failure in view": "agent/diagnose",
+          "A missing deletion status returns to the Agents list with a notice and drops a queued repeat": "agent/deploy",
+          "A missing deletion status brings the notice into view on return to a scrolled phone list": "agent/deploy",
+          "Agent detail hides sharing instead of showing an error to non-administrators": "drivers/iam/grant-access",
+          "Only an administrator's session probes Installation administration and reads sharing policy": "drivers/iam/grant-access",
+          "Agent detail preserves a model Source without sending an unauthorized metadata read": "credentials/manage-source",
+          "Only an administrator's Backends page reads Backends": "drivers/iam/grant-access",
+          "A Restriction on Agent create leaves an administrator's Installation pages": "drivers/iam/grant-access",
+          "Refresh and reload on the Backends refusal check Installation administration again": "drivers/iam/grant-access",
+          "A Backends refusal after administration is revoked is read and audited once": "drivers/iam/grant-access",
+          "Settings inspects nested Driver fields and the same JSON without changing configuration": "installation/initialize",
+          "Settings distinguishes the configured Strands Box Proxy from its revision ID": "installation/initialize",
+          "Installation-administration reads after a revoke are refused and audited once": "drivers/iam/grant-access",
+          "Back to a kept Agent page after a revoke sends no more audited administration reads": "drivers/iam/grant-access",
+          "A first Credentials open after a revoke reads the grant policy once, audited once": "drivers/iam/grant-access",
+          "A failed permission answer after a Restriction refusal keeps an administrator's answer": "drivers/iam/grant-access",
+          "Reads waiting behind a pending administration read end with their page": "drivers/iam/grant-access",
+          "Access groups exact Agent grants and removes only the selected binding": "drivers/iam/grant-access",
+          "A return to the Access tab after a revoke shows the member notice, audited once": "drivers/iam/grant-access",
+          "A first Access open after a revoke shows the member notice, audited once": "drivers/iam/grant-access",
+          "A share after a revoke rereads the policy one list at a time, audited once": "drivers/iam/grant-access",
           "Retry after administration is granted again rereads access, then the policy": "drivers/iam/grant-access",
-          "Retry while still revoked sends no policy read and adds no audited refusal": "drivers/iam/grant-access"
+          "Retry while still revoked sends no policy read and adds no audited refusal": "drivers/iam/grant-access",
+          "A revoke the Access tab settles takes away administrator controls without Refresh": "drivers/iam/grant-access",
+          "A revoke the Access tab settles drops the Namespaces only administration could read": "drivers/iam/grant-access",
+          "After a revoke the selector keeps its Namespace, and a reread the page left writes nothing": "drivers/iam/grant-access",
+          "A revoke that settles during a page load leaves the Namespace list to that load": "drivers/iam/grant-access",
+          "An older permission reread that answers after a newer one failed applies to every control": "drivers/iam/grant-access",
+          "An older permission reread that answers after a newer one leaves the newer answer": "drivers/iam/grant-access",
+          "Plugins opened while a newer permission reread is in flight waits for it": "drivers/iam/grant-access",
+          "A Restriction refusal after confirmed administration keeps an administrator's answer": "drivers/iam/grant-access",
+          "A Backends failure other than a refusal keeps an administrator's answer": "drivers/iam/grant-access",
+          "An unknown Installation access answer keeps the Access tab": "drivers/iam/grant-access",
+          "A refused sharing read moves focus off the hidden Access tab": "drivers/iam/grant-access",
+          "Back to a refused Access tab opens Configuration": "drivers/iam/grant-access",
+          "Agent detail says when the current or requested version cannot be read": "agent/deploy",
+          "A requested stop names an unreadable current version in words": "agent/deploy",
+          "Agent detail says an Agent's versions are hidden, not missing, when none is readable": "agent/deploy",
+          "Agent detail reports a failed dedicated replacement as probably not serving": "agent/deploy",
+          "Agent detail reports a failed selected version as probably not serving": "agent/deploy",
+          "Deployment activity guides a failed model check or an unauthorized gateway cli": "agent/diagnose",
+          "Agent detail keeps an embedded Agent's failed redeploy separate from serving": "agent/deploy",
+          "Agent detail and list show superseded and stopped deployments as neutral, not failed": "agent/deploy",
+          "Agent detail reads the selected version's deployment record once on load": "agent/deploy",
+          "Agent detail does not move shown sections when Deployment activity first settles": "agent/deploy",
+          "generated: tests/browser/console-agent-state.test.ts :: `Agent row content opens its detail at ${width}px and Back restores the list`": "console/navigate",
+          "Agents list row actions stop and delete an Agent through the real API": "agent/deploy",
+          "Agents list cannot confirm Stop from a response naming a different Agent": "agent/deploy",
+          "Agents list cannot confirm Delete from a response naming a different Agent": "agent/deploy",
+          "Agents list row Stop and Delete show the API's 400 and 409 reasons": "agent/deploy",
+          "Agents list row actions explain missing access and still report a refused or uncertain write": "agent/deploy",
+          "Agents list permission advice updates its own row without moving focus elsewhere": "agent/deploy"
         }
-      },
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      }
     },
     {
       "path": "tests/browser/console-agent-presets.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "cases": {
+          "Preset string variables preserve multiline defaults, edits and restored drafts": "agent/manage-preset",
+          "Selecting an existing fallback keeps the referenced model catalog deployable": "agent/switch-model",
+          "Changing a Preset model keeps explicit and inherited roster selections deployable": "agent/manage-preset",
+          "Main-only Preset models create drafts through the regular Agent APIs": "agent/manage-preset",
+          "Model clearing preserves enumerable draft content": "agent/switch-model",
+          "Model edits preserve refusals for invalid Advanced JSON rosters": "agent/switch-model",
+          "Runtime-auth Presets retain OpenClaw when changing from Anthropic to OpenAI": "agent/manage-preset",
+          "Runtime-auth Presets are refused before anything is saved where Compute refuses them": "agent/manage-preset",
+          "Create Agent selects a published skill on Codex with only the OCC Plugin Driver": "agent/install-skill",
+          "Create Agent discovers public MCP tools on OpenClaw and saves per-tool approval": "drivers/plugin/approve-action",
+          "generated: tests/browser/console-agent-presets.test.ts :: `Create Agent configures ${kind} with a Codex API key${fixedPreset ? \" from a Preset\" : \"\"}`": "drivers/plugin/use-tool",
+          "Create Agent switches catalogs without a model credential and clears selections on Harness change": "drivers/plugin/use-tool",
+          "Create Agent clears approvers when the selected Harness has no plugin catalog": "drivers/plugin/approve-action",
+          "Create Agent discovers hosted plugins through a saved TokenService Source": "drivers/plugin/use-tool",
+          "Agent creation edits Preset plugin policies through the modal and persists inherited fields independently": "drivers/plugin/use-tool",
+          "Plugin approval choices explain unsupported provider modes and preserve the draft until corrected": "drivers/plugin/approve-action",
+          "API-key Presets keep their credential provider fixed while allowing model and runtime changes": "agent/manage-preset",
+          "Harness switches preserve unrestricted and explicit native plugin allowlists through Agent creation": "drivers/plugin/use-tool",
+          "Default Codex policy survives Harness switches, explicit edits and restored drafts": "drivers/plugin/use-tool",
+          "generated: tests/browser/console-agent-presets.test.ts :: `A disabled Codex entry survives Harness switches and saves on ${finalHarness}`": "drivers/plugin/use-tool",
+          "Dedicated OpenClaw Presets preserve custom provider transport across execution mode changes": "agent/manage-preset",
+          "Partial Presets without a model policy retain the default Codex harness": "agent/manage-preset",
+          "Presets render variables into independent Agent drafts and keep partial-save retries fixed": "agent/manage-preset",
+          "Create Agent stays in view after Use Preset fills a long form": "agent/manage-preset",
+          "standard Codex Preset selects API key enrollment in Create and persists only the Source reference": "agent/manage-preset",
+          "Preset marks referenced variables without defaults as required before rendering": "agent/manage-preset",
+          "composing a Preset variable does not use the Preset until Enter is pressed again": "agent/manage-preset",
+          "generated: tests/browser/console-agent-presets.test.ts :: `A refused setting a Preset variable filled marks that variable at ${viewport.width}px`": "agent/manage-preset",
+          "generated: tests/browser/console-agent-presets.test.ts :: `A refused quoted setting key names the Preset variable that filled it at ${viewport.width}px`": "agent/manage-preset",
+          "generated: tests/browser/console-agent-presets.test.ts :: `Change Preset variables confirms restored form edits and keeps focus when the Preset fails to load at ${viewport.width}px`": "agent/manage-preset",
+          "generated: tests/browser/console-agent-presets.test.ts :: `A refused setting the reader edited after the Preset names no Preset variable at ${viewport.width}px`": "agent/manage-preset",
+          "The Slack team Preset submits its bound Sources for guided provisioning": "agent/manage-preset",
+          "Preset launch reuses a model Credential Source in the Agent draft": "agent/manage-preset",
+          "A fixed model Source Preset uses the draft path after selecting a Slack Plugin account": "agent/manage-preset",
+          "embedded OpenClaw enrolls and replaces its model Credential Source without a Namespace Secret": "credentials/manage-source",
+          "generated: tests/browser/console-agent-presets.test.ts :: `Create does not adopt a different ${collection} creation receipt`": "agent/edit-draft",
+          "Create locks an uncertain Source enrollment instead of submitting it twice": "credentials/manage-source",
+          "SWE Preset selects PAT enrollment in the normal Create form": "agent/manage-preset",
+          "Create Agent reuses its PAT Source and resumes plugin prefetch after an Agent conflict": "credentials/manage-source",
+          "Preset list names the Namespace read a Restriction denies": "agent/manage-preset",
+          "Preset picker ignores stale Preset responses after switching selection": "agent/manage-preset",
+          "a default starter creation form survives every exit but a confirmed Cancel": "agent/manage-preset",
+          "Cancel and Start over ask before discarding changed Preset variables not used yet": "agent/manage-preset",
+          "a restored default starter chooser keeps its applied form across navigation": "agent/manage-preset",
+          "generated: tests/browser/console-agent-presets.test.ts :: `Create Agent keeps keyboard navigation when the default Preset loads at ${viewport.width}px`": "agent/manage-preset",
+          "Configuration JSON keeps the selection and first edit when the default Preset leaves the text unchanged": "agent/manage-preset",
+          "Configuration JSON waits for Tab before editing different default Preset text of the same length": "agent/manage-preset",
+          "Agent name keeps the first keystroke when the default Preset finishes loading": "agent/manage-preset",
+          "a default Preset choice restored after a pending Preset read keeps its form": "agent/manage-preset",
+          "invalid Preset application retains chooser edits and the applied form": "agent/manage-preset",
+          "a stored null Preset primary opens with model choices": "agent/manage-preset",
+          "a non-text Preset primary refuses application and retains chooser edits": "agent/manage-preset",
+          "unsaved Preset drafts retain unfinished edits across navigation until explicit discard": "agent/manage-preset",
+          "a Namespace without Presets can create an Agent": "agent/manage-preset",
+          "a delayed Preset list on a restored form reads no Preset and keeps the form usable": "agent/manage-preset",
+          "a denied Preset read shows its refusal and leaves the draft empty": "agent/manage-preset",
+          "Create Agent without an installed default still offers the other Presets": "agent/manage-preset",
+          "the Preset chooser fills the form through Use Preset, and from the default Preset in one action": "agent/manage-preset",
+          "Create Agent asks the reader to use or leave a chosen Preset before it creates": "agent/manage-preset",
+          "Saving a service account token waits for an unused Preset choice": "drivers/service-account/connect"
+        }
+      }
     },
     {
       "path": "tests/browser/console-agent-channels.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "scenario": "drivers/channel/deliver"
+      }
     },
     {
       "path": "tests/browser/console-slack-credential-sources.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "scenario": "drivers/channel/deliver"
+      }
     },
     {
       "path": "tests/browser/console-direct-credential-sources.test.ts",
       "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
       "ownership": {
         "cases": {
+          "creating an Agent with a direct Template-associated credential source persists and displays on Agent detail": "credentials/manage-source",
+          "the direct API credential picker omits a Source whose Template the server refuses": "credentials/manage-source",
+          "the direct API credential picker says when no readable Template Source can be attached": "credentials/manage-source",
+          "editing direct API credentials validates environment names and preserves Harness Auth model credentialSources": "credentials/manage-source",
+          "withdrawing a direct credential source from Agent detail updates the withdrawal status": "drivers/credential-proxy/authorize",
+          "launching a Preset with agent.credentialSources bypasses guided provisioning and preserves credentialSources": "credentials/manage-source",
+          "deployed revision direct API credentials and withdrawal controls stay immutable after draft edits": "drivers/credential-proxy/authorize",
+          "historical revision snapshots omit live withdrawal status and do not query withdrawal": "drivers/credential-proxy/authorize",
+          "saving Harness Authentication retains unsaved direct API credential edits": "credentials/manage-source",
+          "a withdrawal status 404 after the Agent stops serving the revision shows Not deployed, not Active": "drivers/credential-proxy/authorize",
+          "direct API credential saves show the API's conflict and keep a saved list when only the grant fails": "credentials/manage-source",
+          "direct API credential and Harness Authentication saves serialize and never clobber each other": "credentials/manage-source",
+          "a direct API credential save from a page whose direct list changed elsewhere is refused": "credentials/manage-source",
+          "a direct API credential save names every Source whose grant failed and says how to retry": "drivers/iam/grant-access",
+          "Refresh during a direct credential grant prevents another grant from the retired editor": "drivers/iam/grant-access",
+          "a refocus that shows deletion stops the retired editor before it creates a role": "drivers/iam/grant-access",
+          "Refresh after reading the policy prevents the retired editor from writing a binding": "drivers/iam/grant-access",
+          "session expiry during a direct grant returns to sign-in without granting the next Source": "drivers/iam/grant-access",
+          "a refused direct grant stays distinct from an unanswered grant on the current page": "drivers/iam/grant-access",
+          "generated: tests/browser/console-direct-credential-sources.test.ts :: `an interrupted grant body preserves a received ${status} while an unreadable success stays unconfirmed`": "drivers/iam/grant-access",
+          "a direct API credential save with an unknown outcome holds the page until Reload": "credentials/manage-source",
           "a member Direct API save receipt follows Deploy permission": "drivers/iam/grant-access"
         }
       }
     },
     {
       "path": "tests/browser/console-dialogs.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "cases": {
+          "Stop, Delete, Plugins, Slack and Credential Source dialogs share one chrome, become bottom sheets on a phone and return focus to their opener": "console/navigate",
+          "Stop, row Stop and Namespace deletion dialogs keep focus that moved on before they closed": "console/navigate",
+          "On a phone the Credential Source sheet keeps its actions in the visible area above the keyboard": "credentials/manage-source"
+        }
+      }
     },
     {
       "path": "tests/browser/console-create-agent-provisioning-400.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "cases": {
+          "Dedicated Agent provisioning shows the API's 400 message for an inline model credential": "agent/first-start",
+          "Dedicated Agent provisioning refuses a taken Agent name at admission and marks the field": "agent/first-start",
+          "A taken-name refusal after an unknown provisioning outcome unlocks the name field": "agent/first-start",
+          "Create Agent names a refused Slack token form once, under its Configuration JSON": "drivers/channel/deliver",
+          "Create Agent submits a managed model Source to guided provisioning": "agent/first-start",
+          "dedicated Codex Configuration binds and replaces a Gateway Credential Source": "credentials/start-gateway",
+          "an uncertain Source write keeps the draft and prevents duplicate enrollment across navigation": "credentials/manage-source",
+          "Create Agent saves a PAT Source before loading hosted Apps": "credentials/manage-source",
+          "Credential Source maintenance checks exact update authority, replaces custody, and refuses referenced deletion": "credentials/manage-source",
+          "Credential Sources lists and creates public metadata; an exact create denial saves nothing": "credentials/manage-source",
+          "Credentials creates an OAuth Template Source only after eligible-client consent returns through the real callback": "credentials/manage-source",
+          "a lost successful Source create reply blocks another create until Refresh reveals the committed Source": "credentials/manage-source",
+          "Create Agent retries restricted Namespace capabilities before enrolling a model Source": "credentials/manage-source",
+          "Create Agent restores a known Source after discovery read is revoked": "credentials/manage-source",
+          "Create Agent reuses API key and Codex PAT Sources without enrollment; replacement persists the exact Reference": "credentials/manage-source",
+          "Agent Credentials preserves and offers the current Source under a custom destination": "credentials/manage-source",
+          "Codex Agent Credentials with an openai model provider excludes codex-pat Sources": "credentials/manage-source",
+          "Replacing an OpenAI Source with a fixed Codex Source drops the prior model provider override before deployment": "agent/switch-model",
+          "Source operate denial refuses Create before any credential or draft write": "credentials/manage-source",
+          "Agent Credentials saves its existing model source without replacing the binding": "credentials/manage-source",
+          "A refused Create Agent submit clears its progress and focuses the refusal": "agent/edit-draft",
+          "Dedicated Agent provisioning names a Namespace that is not ready": "agent/first-start",
+          "Without a provisioning Sandbox Driver, Create Agent withholds Dedicated OpenClaw": "agent/first-start",
+          "With a selected Sandbox Driver that cannot provision Dedicated OpenClaw, Create Agent copy does not recommend Embedded unconditionally": "agent/first-start",
+          "With a selected Sandbox Driver that admits no OpenClaw mode, Create Agent refuses before any write": "agent/first-start",
+          "When the Sandbox Driver's settings refuse Dedicated OpenClaw, Create Agent names the setting": "agent/first-start",
+          "Provisioning names the placement setting a Codex-bound Preset cannot work around": "agent/first-start",
+          "Create Agent refuses an unplaceable Dedicated Agent before static Source custody": "agent/first-start",
+          "Create Agent's preflight refuses a Codex-bound Preset the Installation cannot place": "agent/first-start",
+          "Create Agent trims placement advice when the Sandbox Driver refuses Embedded execution": "agent/first-start",
+          "During a Sandbox Driver outage, Create Agent says Agents are unavailable for now, not that the driver cannot run OpenClaw": "agent/first-start",
+          "Without a Sandbox Driver, the same Create Agent steps save an Embedded OpenClaw Agent": "agent/first-start",
+          "Create Agent's harness hint holds while Create is pending and drops the Codex choice once the harness is locked": "agent/override-harness",
+          "Create Agent keeps the Codex PAT selection editable until the Configuration is saved": "credentials/manage-source",
+          "With a Sandbox Driver that provisions Dedicated OpenClaw, Create Agent preselects Dedicated": "agent/first-start",
+          "OpenClaw chosen before the Installation answers switches to the mode it admits": "agent/first-start",
+          "Operator-managed Preset credentials name the Preset when the Installation refuses Embedded OpenClaw": "agent/first-start",
+          "Create Agent switches only a mode it chose itself when the Installation answers": "agent/first-start",
+          "Operator-managed Preset credentials without a mode keep Embedded when the Installation refuses it": "agent/first-start",
+          "Create Agent shows a provisioning refusal's own reason and keeps catch-all answers generic": "agent/first-start",
+          "Agent name counts characters, as the API does, not UTF-16 code units": "agent/edit-draft"
+        }
+      }
     },
     {
       "path": "tests/browser/console-repository-dedicated.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "scenario": "drivers/repo/git-access"
+      }
     },
     {
       "path": "tests/browser/console-repository-picker-network.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "scenario": "drivers/repo/git-access"
+      }
     },
     {
       "path": "tests/browser/console-runtime-credentials.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "cases": {
+          "draft Agent offers deployment without a generated-credential step": "agent/deploy",
+          "Deploy names a 503 refused before admission and keeps Deploy available": "agent/deploy",
+          "active Agent can deploy the current saved draft as a new version": "agent/deploy",
+          "unsaved Configuration blocks deployment from an admitted revision": "agent/deploy",
+          "revision deployment blocks unavailable reads and does not replay a lost response": "agent/deploy",
+          "Slack credential gate checks Source bindings when enabled is omitted": "drivers/channel/deliver",
+          "swapped Slack token references use variable-key Source picker labels": "drivers/channel/deliver",
+          "Credentials shows a model Source denial only for methods that use the picker": "credentials/manage-source",
+          "a model Source denial received during ChatGPT OAuth is reachable after switching back": "credentials/manage-source",
+          "operator-managed console binding saves and deploys without a managed credential gate": "agent/deploy",
+          "refreshing a Slack Source picker preserves staged choices and discovers a newly enrolled Source": "drivers/channel/deliver"
+        }
+      }
     },
     {
-      "path": "tests/integration/ci-impact.test.ts"
+      "path": "tests/integration/ci-impact.test.ts",
+      "ownership": {
+        "scenario": "tooling/select-tests"
+      }
     },
     {
       "path": "tests/browser/console-agent-saves.test.ts",
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
       "ownership": {
         "cases": {
+          "saving a Configuration with negative zero confirms the value sent as JSON": "agent/edit-draft",
+          "collaboration and safety toggles stage their settings in the Configuration JSON and save with it": "agent/edit-draft",
+          "an unbound Slack token is refused at save, under its picker and under the Configuration JSON": "drivers/channel/deliver",
+          "a bound Slack token reference that is not the whole value is refused under the Configuration JSON": "drivers/channel/deliver",
+          "generated: tests/browser/console-agent-saves.test.ts :: c.name": "agent/edit-draft",
+          "saving and reloading the authentication source update the Agent page in place": "credentials/manage-source",
+          "the Credentials and Repositories tabs are one card each with a heading gap": "console/navigate",
+          "Retry sharing, the Configuration editor and the Create Agent shortcuts keep keyboard focus": "drivers/iam/grant-access",
+          "saving and reloading plugin selections update the Agent page in place": "drivers/plugin/use-tool",
+          "repository saves, Cancel and Reload draft update the Agent page in place": "drivers/repo/git-access",
+          "repository Cancel keeps the replaced editor locked while choices finish loading": "drivers/repo/git-access",
+          "a kept Slack edit reopened over a changed Configuration cannot be saved": "drivers/channel/deliver",
+          "a kept Slack edit from a save with an unknown outcome cannot be saved again": "drivers/channel/deliver",
+          "a Channels conflict offers Reload draft, which recovers in place": "drivers/channel/deliver",
+          "a Channels conflict keeps the editor's edits for Reload draft": "drivers/channel/deliver",
+          "a Channels conflict does not carry a Source picked back to the saved one": "drivers/channel/deliver",
+          "closing an editor reopened by Reload draft focuses Edit Slack": "drivers/channel/deliver",
+          "a carried Slack list adds the reader's entry without undoing another browser's revoke": "drivers/channel/deliver",
+          "a carried DM policy keeps another browser's DM users and names its saved policy": "drivers/channel/deliver",
+          "a carried DM user is named as not applied when another browser opened DMs": "drivers/channel/deliver",
+          "generated: tests/browser/console-agent-saves.test.ts :: `carried Slack edits are dropped with a note when the Agent was ${c.name}`": "drivers/channel/deliver",
+          "generated: tests/browser/console-agent-saves.test.ts :: `a ${c.name} save refused ${generic ? \"with the catch-all conflict\" : \"for provisioning\"} shows ${generic ? \"its own conflict text\" : \"the refusal\"}, not Reload draft`": "agent/edit-draft",
+          "an unsaved channel Source choice blocks Deploy new version until it is saved": "drivers/channel/deliver",
+          "the Deploy gate names a missing Slack binding before an unsaved Source choice": "drivers/channel/deliver",
+          "a Configuration conflict merges the JSON edits over the reread document": "agent/edit-draft",
+          "a channel credentials conflict carries the chosen Source over the reread bindings": "drivers/channel/deliver",
+          "Reload draft does not reapply Slack Source choices after another actor disables Slack": "drivers/channel/deliver",
+          "carried channel Source choices survive the page load after a failed reread": "drivers/channel/deliver",
+          "the other tabs stay locked while a saved channel draft refreshes": "drivers/channel/deliver",
+          "a Configuration save that lands late does not move the cards below the editor": "agent/edit-draft",
+          "a keyboard Configuration save keeps focus on its status while the save is checked": "agent/edit-draft",
+          "a late Configuration save leaves focus on the Agents link when the reader moved there": "agent/edit-draft",
+          "generated: tests/browser/console-agent-saves.test.ts :: `a ${c.name} save raced after its reread is refused and offers Reload draft`": "agent/edit-draft",
+          "Edit current Configuration opens the draft's Configuration editor in view and focused": "agent/edit-draft",
+          "Edit current Configuration in a short window brings the editor to the top": "agent/edit-draft",
+          "Edit current Configuration opens the editor of a kept draft it returns to": "agent/edit-draft",
           "a saved Slack Source receipt follows refreshed Deploy permission": "drivers/iam/grant-access",
           "a member without Deploy gets a recovery step after saving a Slack Source": "drivers/iam/grant-access",
-          "Retry sharing, the Configuration editor and the Create Agent shortcuts keep keyboard focus": "drivers/iam/grant-access",
           "an Edit Slack save receipt follows Deploy permission": "drivers/iam/grant-access"
         }
-      },
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      }
     },
     {
       "path": "tests/browser/console-agent-save-refusals.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "cases": {
+          "generated: tests/browser/console-agent-save-refusals.test.ts :: `a refused ${c.name} save names Configuration update and keeps the edits`": "agent/edit-draft",
+          "a member who can only read the Configuration sees the collaboration and safety settings unavailable": "agent/edit-draft",
+          "a member without Agent update sees the Agent-side saves and fields disabled with the reason": "agent/edit-draft",
+          "an Agent editor without operate on the bound Source sees the Agent-side saves disabled": "credentials/manage-source",
+          "saving authentication after Configuration read is revoked names the missing grant": "credentials/manage-source",
+          "a member without Agent update cannot edit repository access": "drivers/repo/git-access",
+          "an unknown permission answer keeps the repository access editor": "drivers/repo/git-access",
+          "a refused repository choices read names the Agent update it needs": "drivers/repo/git-access",
+          "a granted Agent update enables the Agent-side save on the next draft refresh": "agent/edit-draft",
+          "a plugin edit kept across a revoked Agent update no longer holds Deploy": "drivers/plugin/use-tool",
+          "generated: tests/browser/console-agent-save-refusals.test.ts :: `a refused read before saving the ${c.name} names read access`": "agent/edit-draft",
+          "a refused workspace file save names Agent operate": "agent/edit-workspace",
+          "a member without Agent operate reads workspace files without Save actions": "agent/edit-workspace",
+          "restoring Workspace applies the operate answer the page already observed": "agent/edit-workspace",
+          "an operate answer that arrives while Workspace is shown applies to it": "agent/edit-workspace",
+          "a Stop refusal clears once a later answer grants Agent operate": "agent/deploy",
+          "a refused Request Stop again stays reachable with its reason": "agent/deploy",
+          "generated: tests/browser/console-agent-save-refusals.test.ts :: `Agent policy handles ${reply} without repeating a mutation`": "network/enforce-egress",
+          "generated: tests/browser/console-agent-save-refusals.test.ts :: `a transient read before saving the ${c.name} retains the editor for explicit retry`": "agent/edit-draft"
+        }
+      }
     },
     {
       "path": "tests/browser/console-agent-deploy-focus.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "scenario": "agent/deploy"
+      }
     },
     {
       "path": "tests/browser/console-agents-list-return.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "scenario": "console/navigate"
+      }
     },
     {
       "path": "tests/browser/console-refocus-focus.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "cases": {
+          "a pending sign-in keeps keyboard focus without taking it back after a refusal": "identity/sign-in",
+          "refocusing the Agents list restores its focused link unless the reader moved on": "console/navigate",
+          "Agents Retry restores the interrupted search selection unless the reader moved on": "console/navigate",
+          "Back keeps the keyboard-focused Agent in view when the filtered list changes": "console/navigate",
+          "The Namespace selector keeps keyboard focus acquired during Agents list revalidation": "console/navigate",
+          "Namespaces refocus keeps the active row control in view after the list changes": "console/navigate",
+          "Namespaces search uses current readable names and IDs without selecting a Namespace": "console/navigate",
+          "refocusing the Agents list while a row reads its deployment keeps the reader's place": "console/navigate",
+          "refocusing during a deployment reread keeps focus on that deployment": "console/navigate",
+          "generated: tests/browser/console-refocus-focus.test.ts :: `Agents list refocus keeps the reader's place on ${column} when ${change}`": "console/navigate",
+          "generated: tests/browser/console-refocus-focus.test.ts :: `Agents list refocus after a replacement deployment when the reader ${movement}`": "console/navigate",
+          "refocusing the Agents list after a row read failed keeps the reader's place": "console/navigate",
+          "refocusing an Agents list after a grant restores Delete and keeps focus on the Agent link": "drivers/iam/grant-access",
+          "refocusing a rebuilt Agents list whose focused Stop is gone focuses the row's name": "console/navigate",
+          "refocusing after a refused row's Agent was deleted elsewhere drops the refusal": "console/navigate",
+          "refocusing the Agents list restores focus on sidebar and header controls": "console/navigate",
+          "refocusing at phone width with the navigation drawer open focuses the drawer toggle": "console/navigate",
+          "generated: tests/browser/console-refocus-focus.test.ts :: `a Tab lap past the end of ${view} reaches its content again, and a refocus ${view === \"Agent page\" ? \"still rechecks\" : \"keeps its form\"}`": "console/navigate",
+          "a session reply missing its binding blocks private reads until Retry": "identity/sign-in",
+          "generated: tests/browser/console-refocus-focus.test.ts :: `discovery ${status} preserves keyboard focus when revealing passwords`": "identity/sign-in",
+          "recovery-only discovery preserves explicitly opened recovery sign-in": "identity/sign-in",
+          "mounted Agent refocus preserves a stable Configuration denial": "agent/edit-draft",
+          "mounted Agent refocus cannot infer revision omission from a malformed page": "agent/deploy",
+          "a slow Agent refocus shows the pending status beside the scrolled draft": "console/navigate",
+          "a transient refocus failure recovers the same focused Agent draft automatically": "console/navigate",
+          "keyboard Retry restores the Agent name and reading position on a phone after an exact read reset": "console/navigate",
+          "Agent Retry rejects a mismatch already refused by the mounted editor": "agent/edit-draft",
+          "persistent refocus failure leaves a local warning and Retry checks fresh access": "console/navigate",
+          "generated: tests/browser/console-refocus-focus.test.ts :: `Agent refocus keeps Delete gated ${recover ? \"after a recovered 5xx\" : \"after healthy reads\"}`": "agent/deploy",
+          "a failed sharing refresh retains permissions confirmed on Agent refocus": "drivers/iam/grant-access",
+          "Agent refocus keeps Save gated on a replacement view after a permission outage": "agent/edit-draft",
+          "a rate-limited Agent refocus respects the longest delay and waits for explicit Retry": "console/navigate",
+          "session expiry during a refocus retry removes the private Agent": "identity/sign-in",
+          "switching Namespace during the refocus retry drops the stale Agent result": "console/navigate",
+          "generated: tests/browser/console-refocus-focus.test.ts :: `Credentials preflight scrubs bindings when ${revoked} read is revoked`": "credentials/manage-source",
+          "Agents list restores search after a recheck unless focus moved": "console/navigate",
+          "generated: tests/browser/console-refocus-focus.test.ts :: `Configuration draft focus on browser activation (${scenario})`": "agent/edit-draft"
+        }
+      }
     },
     {
       "path": "tests/browser/console-focus-ring.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "scenario": "console/navigate"
+      }
     },
     {
       "path": "tests/browser/console-drafts-kept.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "cases": {
+          "a refused Create stays a draft for a reload and a return, and the retry reuses what it saved": "agent/edit-draft",
+          "a draft kept after a refusal between the Credential Source and the Configuration keeps that Source": "agent/edit-draft",
+          "an administrator's kept draft that a Restriction now refuses says why Create Agent waits": "agent/edit-draft",
+          "a failed Namespace read keeps drafts; a read that no longer lists their Namespace drops them": "agent/edit-draft",
+          "a failed Namespace recheck keeps the Agent page's Configuration edit": "agent/edit-draft",
+          "a pending save holds the sidebar links and Back on the Agent page": "agent/edit-draft",
+          "generated: tests/browser/console-drafts-kept.test.ts :: `${pending.kind} holds the sidebar, Back and ← Agents and says why`": "console/navigate",
+          "a pending plugin save blocks navigation to the deletion controls": "agent/edit-draft",
+          "Back during a Configuration save preserves the previous Agent tab": "agent/edit-draft",
+          "Back during a Configuration save survives a synthetic marker that wraps to zero": "agent/edit-draft",
+          "Back during a Configuration save survives a synthetic marker outside the history stack": "agent/edit-draft",
+          "Back during a Configuration save leaves an overflowing synthetic marker untracked": "agent/edit-draft",
+          "Back refused by unsaved repository changes preserves the previous Agent tab": "agent/edit-draft",
+          "an uncertain Configuration save holds ← Agents, but the sidebar may leave the kept draft": "agent/edit-draft",
+          "untouched forms, unchanged drawers and search text do not ask before a reload": "console/navigate",
+          "a changed Preset variable still asks before a reload after a return": "agent/manage-preset",
+          "Source choices carried through Reload draft do not ask before a reload": "drivers/channel/deliver",
+          "Reload draft retains a newly created Slack Source without discovery access": "drivers/channel/deliver",
+          "Slack Source creation holds Back and keeps recovery after cancel": "drivers/channel/deliver",
+          "an uncertain Create outcome keeps no draft": "agent/edit-draft",
+          "a refused read of an admitted provisioning job keeps no draft": "agent/edit-draft",
+          "a failed provisioning job that names its Agent keeps no draft": "agent/edit-draft",
+          "a repository-scoped Agent refusal keeps no draft": "agent/edit-draft",
+          "draft scope retirement preserves exact neighbors and literal null namespaces": "agent/edit-draft"
+        }
+      }
     },
     {
       "path": "tests/browser/console-button-hierarchy.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "cases": {
+          "Agents, Agent detail, Workspace, Create Agent and Logs each show at most one primary action at 1440 and 390": "console/navigate",
+          "Secondary buttons have an edge of at least 3:1 against their fill and the surface behind": "console/apply-theme",
+          "Stop, Delete and Save Configuration show busy, not only disabled, while their request runs": "console/navigate",
+          "Save repository access shows busy while its request runs": "drivers/repo/git-access",
+          "a permanently disabled button says not allowed, not busy": "drivers/plugin/use-tool",
+          "Create Agent shows busy while its request runs and clears it on refusal, success and navigation away": "agent/edit-draft",
+          "The version picker names the service selection, and bindings and Namespaces use badges and cards": "console/apply-theme",
+          "Deleting and unreadable configuration badges take their tones on the list and the detail page": "console/apply-theme",
+          "Links and disclosures use the link colour with an underline, not the accent": "console/apply-theme"
+        }
+      }
     },
     {
       "path": "tests/browser/console-status-block.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "cases": {
+          "Share Agent refusals": "drivers/iam/grant-access",
+          "Notices and the sign-in alert": "identity/sign-in",
+          "Authentication source save outcomes": "credentials/manage-source",
+          "Repository access save refusals": "drivers/repo/git-access",
+          "Configuration save outcomes": "agent/edit-draft",
+          "Run diagnostics access and outcomes": "agent/diagnose"
+        }
+      }
     },
     {
       "path": "tests/browser/console-page-header.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "scenario": "console/navigate"
+      }
     },
     {
       "path": "tests/browser/console-next-steps.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "cases": {
+          "a version link the page cannot list says the version may not exist": "agent/deploy",
+          "a version link stays hedged when the reader can read no version": "agent/deploy",
+          "a listed version the reader can no longer read is not called possibly missing": "agent/deploy",
+          "older history identifies a refused version while Configuration stays open": "agent/deploy",
+          "older history identifies a refused version while Deployment stays open": "agent/deploy",
+          "a rejected model credential tells a member without Agent update which grants fix it": "credentials/manage-source",
+          "a rejected credential names the grant a member lacks and what deploying needs": "credentials/manage-source",
+          "a rejected credential's record stops alerting once the Agent binds another credential": "credentials/manage-source",
+          "a member's own deploy of a version she cannot read is accepted, not possibly missing": "agent/deploy",
+          "a redeploy the member cannot read leads with the accepted deployment and keeps Stop": "agent/deploy",
+          "a redeploy the member cannot read leads with the accepted deployment with an older page of versions": "agent/deploy"
+        }
+      }
     },
     {
       "path": "tests/browser/console-disabled-reasons.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "cases": {
+          "a reader's disabled Deploy and authentication controls name their reasons": "agent/deploy",
+          "a reader sees an Agents list without actions and can reach disabled Slack token controls": "drivers/iam/grant-access",
+          "an appointed administrator without Namespace action grants gets neutral access checks": "drivers/iam/grant-access",
+          "Configure Slack on an embedded Agent is described by the execution mode": "drivers/channel/deliver",
+          "the Namespace selector names no missing reason on a page without the no-Namespace panel": "console/navigate",
+          "the Namespace selector with no readable Namespace is reachable and names the panel": "console/navigate",
+          "Create Agent without default-codex opens with No Preset and lists the others": "agent/manage-preset",
+          "a draft's disabled Save and Discard name their reasons": "agent/edit-draft",
+          "Create Agent names the default Preset and offers Use Preset once it is chosen": "agent/manage-preset",
+          "a pending Codex Create keeps Execution mode natively disabled": "agent/override-harness"
+        }
+      }
     },
     {
       "path": "tests/browser/console-namespace-delete.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "scenario": "installation/remove-namespace"
+      }
     },
     {
       "path": "tests/browser/console-network-policy-ceiling.test.ts",
-      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "scenario": "network/enforce-egress"
+      }
     }
   ]
 }

@@ -52,8 +52,9 @@ editing. When the Installation selects no Sandbox Driver,
 validate, save and apply return the same 409 right after authorization. Policy GET
 then returns `capability: null` and the cause in `unavailableReason`.
 
-Only a valid `unprotected` v2 revision permits live application. For an active
-`standalone` v8 revision, GET reports `protectedExecution: true`. OCC refuses
+Live application requires a valid revision without staged credential delivery.
+If the active revision has `credentialDeployment`, GET reports
+`protectedExecution: true`. OCC refuses
 new network additions and live application. An authorized editor can clear
 saved additions.
 

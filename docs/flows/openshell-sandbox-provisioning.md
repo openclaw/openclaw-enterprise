@@ -1,7 +1,7 @@
 ---
 created: "2026-09-21"
-updated: 2026-12-09
-last_updated_session: authoring-run/d049cef7-9bfc-4a3e-9f7c-ec0ed20ef67b
+updated: 2026-12-16
+last_updated_session: authoring-run/0559520f-ae4e-4d23-9b0f-0dce8dc1c045
 ---
 
 # OpenShell Sandbox provisioning flow
@@ -178,6 +178,13 @@ and calls `DeleteWorkspace`. See [Workspace ownership](openshell-managed-workloa
 for retry behavior. Compute deletes the Kubernetes namespace only after Sandbox
 cleanup succeeds.
 
+`apps/controller/src/drivers/sandbox/openshell/managed.ts:cleanupWorkspace`
+checks each runtime profile through
+`apps/controller/src/drivers/sandbox/openshell/driver.ts:deleteRuntimeProfileIfUnused`.
+If `listProviders` receives a repeated or whitespace-padded page token,
+`apps/controller/src/backends/openshell/gateway-client.ts:inventoryPageToken`
+throws `OpenShellGatewayFailure`. Cleanup stops before `DeleteWorkspace`.
+
 ### 6. Withdraw Git without retiring the execution
 
 `apps/controller/src/worker.ts:ControllerWorker.withdrawStagedRepositoryAccess`
@@ -223,9 +230,13 @@ setup, retry and restart under setgid parents. It excludes Kubernetes and model 
 
 ## Changelog
 
+- 2026-12-16 11:45: Trace inventory failure before Workspace deletion. (authoring-run/0559520f-ae4e-4d23-9b0f-0dce8dc1c045 - e8b43e25c284bffb9fd7d8e2f4d9d970a4cca667)
+
 - 2026-12-09 01:27: Trace local built-in network policy defaults and authenticated OpenShell managed GitHub setup. (authoring-run/d049cef7-9bfc-4a3e-9f7c-ec0ed20ef67b - c91470cd78f8dc536a0c58b39b88d65455a58b6c)
 
 - 2026-12-07 22:54: Trace development Gateway CA delivery to OpenShell supervisors with the accompanying setup fix. (authoring-run/ee959bb2-a3d1-4b9a-851a-338c8a4a642d - 6e4e92a45ef58bb2311154916d43089dc30d14ac)
+
+- 2026-12-07 08:51: Record the provider page failure in Namespace cleanup. (authoring-run/bd56724b-121c-488a-86fc-8683b73eaf14 - c16a93bb176db03cbc3d80a7cb6683330414e045)
 
 - 2026-12-03 11:02: Trace managed Workspace setup with the OpenShell 0.1.11 Gateway listener. (authoring-run/489ab2b3-7eba-4137-8fd8-7502b8dd4ed8 - 1a197ac46398b8fd3f0cdca9c9f0d517e9ea1505)
 - 2026-12-06 01:24: Trace managed GitHub configuration in fresh OpenShell quickstarts. (authoring-run/8dddd2cc-4dab-4322-8ca1-1b3ca28649fd - da40f288)

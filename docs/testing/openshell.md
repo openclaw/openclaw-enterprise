@@ -296,8 +296,8 @@ OCC_K3D_CONTAINER_ENGINE=podman ./scripts/k3d test --harness openclaw \
   --base-url https://models.example.com/v1 --model-id vendor/model
 ```
 
-Set `OPENAI_API_KEY` privately to the endpoint's authorized key. Use HTTPS port 443,
-a URL ending in `/v1`, and the provider's exact namespaced model ID. Without flags,
+Set `OPENAI_API_KEY` privately to the endpoint's authorized key. Use the HTTPS
+base URL on port 443 and the provider's exact namespaced model ID. Without flags,
 `OCC_TEST_OPENSHELL_MODEL_BASE_URL` and `OCC_TEST_OPENAI_MODEL` select the endpoint
 and model. Explicit flags override inherited and prepared settings. Native helper
 bootstrap and its selected native test use `OPENAI_API_KEY`, not `CODEX_ACCESS_TOKEN`.
@@ -306,7 +306,7 @@ The local helper retains its destination through resource preparation and reset.
 The staged first-Agent, model Source withdrawal, and Gateway tool-policy tests use the
 built-in TokenService OpenAI preset at `https://api.openai.com/v1`. The upstream
 outage test also supports an approved custom HTTPS endpoint through a
-Namespace-scoped Static Template. Use a DNS host and a base path ending in `/v1`.
+Namespace-scoped Static Template. Use a DNS hostname for the outage test.
 Whole-lane CI preparation rejects endpoint overrides before setup.
 
 Both commands disable ServiceAccount token projection for the OpenShell Harness.

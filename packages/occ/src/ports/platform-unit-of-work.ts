@@ -1,4 +1,3 @@
-import type { EgressSendReceiptRepository } from "../egress-send-receipts.ts";
 import type { AgentProvisioningRepository } from "./agent-provisioning.ts";
 import type {
   AgentRepository,
@@ -36,7 +35,6 @@ export interface PlatformAuditRepository {
 
 export interface PlatformUnitOfWork extends PlatformReadView {
   readonly preparedTokenProof: PreparedTokenCurrentProof;
-  readonly egressSendReceipts: EgressSendReceiptRepository;
   readonly sandboxPolicies: SandboxPolicyRepository;
   readonly installations: InstallationRepository;
   readonly modelProviders: ModelProviderRepository;
@@ -68,12 +66,6 @@ export function bindPlatformUnitOfWork(
 ): PlatformUnitOfWork {
   return Object.freeze({
     preparedTokenProof: bindRepository(repositories.preparedTokenProof, lifetime, ["current"]),
-    egressSendReceipts: bindRepository(repositories.egressSendReceipts, lifetime, [
-      "find",
-      "insert",
-      "save",
-      "authorize",
-    ]),
     sandboxPolicies: bindRepository(repositories.sandboxPolicies, lifetime, [
       ...platformReadMethods.sandboxPolicies,
       "save",
