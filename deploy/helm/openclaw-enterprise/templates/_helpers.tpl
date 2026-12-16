@@ -1041,9 +1041,14 @@ capabilities:
 {{- end }}
 {{- end -}}
 
-{{/* API and worker startup and the Installation check use the same chart listener
-     settings when they compose the selected Drivers. */}}
-{{- define "openclaw.listenerEnv" -}}
+{{/* API, worker and Installation check must load the same reviewed startup file. */}}
+{{- define "openclaw.startupEnv" -}}
+- name: OCC_CONFIG_PATH
+  value: /etc/openclaw/installation/installation.yaml
+{{- with .Values.controlPlane.installationChecksum }}
+- name: OCC_INSTALLATION_CHECKSUM
+  value: {{ . | quote }}
+{{- end }}
 {{- if not .Values.installation.provisionSecretStore }}
 - name: OCC_CHART_SECRET_STORE
   value: "false"
