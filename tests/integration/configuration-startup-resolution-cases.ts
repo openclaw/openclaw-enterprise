@@ -646,14 +646,20 @@ export function registerStartupProcessResolutionCases(
     const lookup = join(root, "existing", short);
     await mkdir(join(root, "existing"));
     await writeFile(existing, "previous observation");
-    if (!statSync(lookup, { throwIfNoEntry: false })) {
+    let shortContents: string;
+    try {
+      shortContents = await readFile(lookup, "utf8");
+    } catch (error) {
+      if (asRecord(error)?.code !== "ENOENT") {
+        throw error;
+      }
       t.diagnostic(
         "No generated WORKER~1.JSO on this volume; testing the names as distinct files.",
       );
       await check(`existing/${short}`, `existing/${long}`, reachedDatabase);
       return;
     }
-    assert.equal(await readFile(lookup, "utf8"), "previous observation");
+    assert.equal(shortContents, "previous observation");
     await check(`existing/${short}`, `existing/${long}`, refused);
     assert.equal(await readFile(existing, "utf8"), "previous observation");
 
