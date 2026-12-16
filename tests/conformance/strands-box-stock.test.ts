@@ -795,29 +795,42 @@ test("a held stock revision projects material only on its launcher and refuses m
     () => render({ ...staged, requirements: context.requirements }, stagedOptions),
     refused,
   );
-  // The saved rule includes both ports. Only the narrowed port from OCC
-  // may render as an ordinary route alongside the managed Responses call.
+  // One saved rule spans the managed model port, an exact approval and
+  // a public-only approval. Only the last two are ordinary permits.
   const alternate = { binary: "/**", host: route.host, ports: [{ from: 8443, to: 8443 }] };
+  const delegated = { ...alternate, ports: [{ from: 9443, to: 9443 }] };
   const snapshot = staged.revision.sandboxPolicy!;
   const restricted = {
     ...staged.revision,
     sandboxPolicy: {
       ...snapshot,
-      additions: [{ ...alternate, id: "catalog", ports: [...route.ports, ...alternate.ports] }],
+      additions: [
+        {
+          ...alternate,
+          id: "catalog",
+          ports: [...route.ports, ...alternate.ports, ...delegated.ports],
+        },
+      ],
+      publicOnlyAdditions: [{ id: "catalog", ports: [...route.ports, ...delegated.ports] }],
     },
     credentialDeployment: {
       ...deployment,
-      networkAccessPolicy: { allowed: [alternate, ...allowed] },
+      networkAccessPolicy: { allowed: [alternate, delegated, ...allowed] },
     },
   };
   const narrowed = render({ ...staged, revision: restricted }, stagedOptions).data;
   const ordinary = narrowed["policy.dw"]!.split("@id").filter((rule) => rule.includes("ordinary_"));
-  assert.equal(ordinary.length, 2);
+  assert.equal(ordinary.length, 4);
   for (const rule of ordinary) {
-    assert.ok(rule.includes("context.input.port == 8443"));
     assert.ok(!rule.includes("context.input.port == 443"));
+    const publicOnly = rule.includes("context.input.port == 9443");
+    assert.equal(rule.includes("context.input.port == 8443"), !publicOnly);
+    if (rule.includes("ordinary_connect")) {
+      assert.equal(rule.includes('context.input.ip4 like "10.*"'), publicOnly);
+      assert.equal(rule.includes("context.input has ip6"), publicOnly);
+    }
   }
-  assert.doesNotMatch(narrowed["box.toml"]!, /api\.openai\.com:8443/u);
+  assert.doesNotMatch(narrowed["box.toml"]!, /api\.openai\.com:(8443|9443)/u);
   assert.throws(
     () =>
       render({ ...staged, revision: { ...restricted, sandboxPolicy: snapshot } }, stagedOptions),

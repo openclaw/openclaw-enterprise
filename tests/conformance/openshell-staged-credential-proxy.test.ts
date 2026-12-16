@@ -6900,7 +6900,11 @@ test("OpenShell keeps the any-executable model route to its own paths beside sav
     binding: directBinding,
     requests: [anyRoute(host, path, "GET")],
   });
-  const beside = policyWith([model], [direct("/v1/models")], [l4("/usr/bin/curl", host, 444)]);
+  const beside = policyWith(
+    [model],
+    [direct("/v1/models")],
+    [l4("/usr/bin/curl", host, 444), l4("/usr/bin/*", "tools.example.com", 443)],
+  );
   const compiled = compileOpenShellCredentialPolicy(beside).credentialRoutes;
   assert.deepEqual(routesOf(beside), [
     modelRoute,
@@ -6979,6 +6983,11 @@ test("OpenShell keeps the any-executable model route to its own paths beside sav
       ports: [{ from: 443, to: 443 }],
     },
   ];
+  // Do not reopen a saved port that is missing from the frozen approval.
+  assert.throws(
+    () => renderRules(policyWith([model]), additions),
+    /saved network additions differ/u,
+  );
   assert.deepEqual(
     renderRules(beside, additions),
     [
@@ -7343,23 +7352,51 @@ async function checkDirectCoexistence(
       /admitted repository credential policy is unsupported/,
     );
   }
-  // Only the direct API port is replaced. Its neighboring ports stay in the idle policy.
+  // One saved rule has both address scopes. Removing the direct API port must
+  // retain the public-only restriction on its neighbors and the exact grant on 445.
   const snapshot = context.revision.sandboxPolicy!;
-  const ranged = openShellRepositoryDeploymentPolicy(
-    {
-      ...context.revision,
-      sandboxPolicy: {
-        ...snapshot,
-        additions: [{ ...snapshot.additions[0]!, ports: [{ from: 442, to: 444 }] }],
+  const { id, host, binary } = snapshot.additions[0]!;
+  const rangedRevision = {
+    ...context.revision,
+    sandboxPolicy: {
+      ...snapshot,
+      additions: [{ id, host, binary, ports: [{ from: 442, to: 445 }] }],
+      publicOnlyAdditions: [{ id, ports: [{ from: 442, to: 444 }] }],
+    },
+    credentialDeployment: {
+      ...policy,
+      networkAccessPolicy: {
+        allowed: [
+          { binary, host, ports: [{ from: 445, to: 445 }] },
+          {
+            binary,
+            host,
+            ports: [
+              { from: 442, to: 442 },
+              { from: 444, to: 444 },
+            ],
+          },
+          ...policy.networkAccessPolicy.allowed,
+        ],
       },
     },
-    baseline,
-    allRoutes,
-  );
-  const retained = Object.values(record(ranged.idle.network_policies))
-    .flatMap((rule) => (record(rule).endpoints as Wire[] | undefined) ?? [])
-    .find((endpoint) => endpoint.host === "api.github.com" && endpoint.path === undefined);
-  assert.deepEqual(retained?.ports, [442, 444]);
+  };
+  const ranged = openShellRepositoryDeploymentPolicy(rangedRevision, baseline, allRoutes);
+  const checkOrdinary = (network: unknown) => {
+    const retained = Object.entries(record(network)).flatMap(([name, rule]) =>
+      ((record(rule).endpoints as Wire[] | undefined) ?? [])
+        .filter((endpoint) => endpoint.host === host && endpoint.path === undefined)
+        .map(({ ports }) => ({ name, ports })),
+    );
+    assert.equal(retained.length, 2);
+    assert.deepEqual(retained.find(({ name }) => name === `oce-agent-${id}`)?.ports, [445]);
+    assert.deepEqual(
+      retained.find(({ name }) => /^oce-staged-extra-.*\.public$/u.test(name))?.ports,
+      [442, 444],
+    );
+  };
+  checkOrdinary(ranged.idle.network_policies);
+  checkOrdinary(ranged.combined.network_policies);
   const directCombinedEndpoint = Object.values(record(fullCombined.combined.network_policies))
     .flatMap((rule) => (record(rule).endpoints as Wire[] | undefined) ?? [])
     .find((endpoint) => endpoint.host === "api.github.com" && endpoint.path === "/user")!;
@@ -7369,10 +7406,11 @@ async function checkDirectCoexistence(
     ({ binding: candidate }) => candidate.bindingRef !== directBinding.bindingRef,
   );
   const afterDirectRemovalPolicy = openShellRepositoryDeploymentPolicy(
-    context.revision,
+    rangedRevision,
     baseline,
     withoutDirectRoutes,
   );
+  checkOrdinary(afterDirectRemovalPolicy.combined.network_policies);
   assert.equal(
     Object.values(record(afterDirectRemovalPolicy.combined.network_policies))
       .flatMap((rule) => (record(rule).endpoints as Wire[] | undefined) ?? [])
@@ -7396,7 +7434,7 @@ async function checkDirectCoexistence(
   const port443 = [{ from: 443, to: 443 }];
   assert.throws(
     withAddition({ id: "wildcard", binary: "/usr/bin/curl", host: "*.github.com", ports: port443 }),
-    /overlaps the Repository credential route/i,
+    /wildcard network rule covers a direct credential host/i,
   );
   const otherExecutable = withAddition({
     id: "rogue-wget",

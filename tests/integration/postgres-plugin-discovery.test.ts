@@ -20,7 +20,11 @@ import type {
   ConnectionTemplate,
   DeploymentRequestPolicy,
 } from "../../packages/contracts/src/index.ts";
-import { OpenClawController, type UpdateAgentInput } from "../../packages/occ/src/index.ts";
+import {
+  OpenClawController,
+  pluginNetworkAuthorityRetained,
+  type UpdateAgentInput,
+} from "../../packages/occ/src/index.ts";
 import { unconfiguredGateway } from "../helpers/openshell-gateway-client.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
@@ -2307,30 +2311,33 @@ test(
       googleCustody,
     );
 
-    // Exercise admission with a public discovery route from a controlled Plugin
-    // Driver. Direct credentials must never be injected into this route.
+    // The Plugin Driver declares the same public discovery request for two Plugins.
+    // Direct credentials must never be injected into this route.
+    const discoveryRequest = {
+      host: discovery.host,
+      binary: google.binaryPath,
+      ports: modelGrant.ports,
+      requestPolicy: { type: "http", method: "GET", path: discovery.path },
+    } as const;
     t.mock.method(
       realPluginDriver,
       "describeDeployment",
       async (input: Parameters<typeof describeDeployment>[0]) => {
         const description = await describeDeployment(input);
-        if (input.plugin.pluginId !== google.id) {
+        if (input.plugin.pluginId !== google.id && input.plugin.pluginId !== graph.id) {
           return description;
         }
+        const tool = description.tools.find(({ role }) => role === "harness");
+        assert.ok(tool);
         return {
           ...description,
           networkRequirements: [
             ...description.networkRequirements,
             {
               id: "public-discovery",
-              toolId: "gmail",
+              toolId: tool.id,
               purpose: "invocation",
-              match: {
-                host: discovery.host,
-                binary: google.binaryPath,
-                ports: modelGrant.ports,
-                requestPolicy: { type: "http", method: "GET", path: discovery.path },
-              },
+              match: discoveryRequest,
             },
           ],
         };
@@ -2371,7 +2378,7 @@ test(
         configurationId,
         harnessAuth: { method: "credential_source", sourceId: modelId },
         credentialSources: [...explicit, { sourceId: directId, environment: "DIRECT_API_TOKEN" }],
-        plugins: { [google.id]: plugins[google.id] },
+        plugins: { [google.id]: plugins[google.id], [graph.id]: plugins[graph.id] },
       },
       app,
     );
@@ -2429,6 +2436,40 @@ test(
       view.revisions.findRevision(namespaceId, directAgentId, admitted.json().data.id),
     );
     assert.ok(directRevision?.credentialDeployment);
+    // The Sandbox receives one rule. Both approvals survive the database round trip
+    // without exposing internal network authority in the revision API.
+    assert.deepEqual(Object.keys(admitted.json().data.plugins).sort(), ["driver", "plugins"]);
+    assert.ok(directRevision.plugins);
+    const { publicNetworkRequests, ...legacyPlugins } = directRevision.plugins;
+    assert.deepEqual(
+      new Set(publicNetworkRequests?.filter(({ request }) => request.host === discovery.host)),
+      new Set([google.id, graph.id].map((pluginId) => ({ pluginId, request: discoveryRequest }))),
+    );
+    assert.deepEqual(
+      directRevision.credentialDeployment.networkAccessPolicy.allowed.filter(
+        ({ host, requestPolicy }) =>
+          host === discovery.host && requestPolicy?.path === discovery.path,
+      ),
+      [discoveryRequest],
+    );
+    const approvedCeiling = await native.getInstallationSandboxNetworkPolicyCeiling(principal.id);
+    assert.equal(pluginNetworkAuthorityRetained(directRevision, approvedCeiling.rules), true);
+    assert.equal(
+      pluginNetworkAuthorityRetained(
+        directRevision,
+        approvedCeiling.rules.filter(({ host }) => host !== discovery.host),
+      ),
+      false,
+      "the wildcard cannot replace the revoked exact Plugin approval",
+    );
+    assert.equal(
+      pluginNetworkAuthorityRetained(
+        { ...directRevision, plugins: legacyPlugins },
+        approvedCeiling.rules,
+      ),
+      false,
+      "a historical revision with no recorded Plugin authority cannot go live",
+    );
     const { publicRoutes, credentialRoutes } = compileOpenShellCredentialPolicy(
       directRevision.credentialDeployment,
     );

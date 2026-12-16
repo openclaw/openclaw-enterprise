@@ -2,8 +2,6 @@ import { isIPv4 } from "node:net";
 import { isDeepStrictEqual } from "node:util";
 import {
   ANY_EXECUTABLE,
-  intersectPorts,
-  splitSandboxNetworkAdditions,
   hostPatternsMayOverlap,
   sandboxNetworkPolicyBinaries,
   SandboxNetworkPoliciesSchema,
@@ -13,6 +11,7 @@ import {
   type AgentRevision,
   validateSandboxNetworkGrants,
 } from "@openclaw-enterprise/contracts";
+import { effectiveSandboxAdditions } from "@openclaw-enterprise/occ";
 import { Check } from "typebox/value";
 import {
   destinationLimits,
@@ -75,8 +74,7 @@ export function strandsBoxDefaults(
   return defaults;
 }
 
-/** Only uncredentialed revisions use the saved additions directly. A managed
- * deployment already contains the narrower requests that OCC approved. */
+/** Keep the address scope OCC approved for each remaining port, including on renewal. */
 export function executionGrants(
   revision: Readonly<AgentRevision>,
   excludedCidrs: readonly string[],
@@ -94,34 +92,8 @@ export function executionGrants(
   if (policy.additions.some((grant) => grant.binary !== ANY_EXECUTABLE)) {
     throw new Error("Strands Box requires whole-Agent network rules.");
   }
-  const additions = splitSandboxNetworkAdditions(policy);
-  if (!revision.credentialDeployment) {
-    return [...defaults, ...additions];
-  }
-  // Preserve the ceiling's address restriction on each transport range left
-  // after OCC removes the exact ports reserved for credentialed requests.
-  const ports = new Map<string, Destination["ports"][number][]>();
-  for (const request of revision.credentialDeployment.networkAccessPolicy.allowed) {
-    if (!request.requestPolicy) {
-      const current = ports.get(request.host) ?? [];
-      current.push(...request.ports);
-      ports.set(request.host, current);
-    }
-  }
-  // Intersect a host at most once per address scope. Combining scopes would
-  // let one grant's exact approval widen another grant's public-only ports.
-  const groups = new Map<string, Destination>();
-  for (const { host, publicOnly, ports } of additions) {
-    const key = JSON.stringify([host, publicOnly]);
-    const group = groups.get(key) ?? { host, publicOnly, ports: [] };
-    group.ports.push(...ports);
-    groups.set(key, group);
-  }
-  const remaining = [...groups.values()].flatMap((grant) => {
-    const allowed = intersectPorts(grant.ports, ports.get(grant.host) ?? []);
-    return allowed.length ? [{ ...grant, ports: allowed }] : [];
-  });
-  return [...defaults, ...remaining];
+  const additions = effectiveSandboxAdditions(policy, revision.credentialDeployment);
+  return [...defaults, ...additions.filter(({ ports }) => ports.length > 0)];
 }
 
 /** Read only explicit selectors from snapshots, including the derived Git rule. */

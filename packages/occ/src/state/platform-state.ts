@@ -1,6 +1,7 @@
 import type { InstallationSandboxNetworkPolicyCeiling } from "@openclaw-enterprise/contracts";
 import { BackgroundAuditDelivery } from "@openclaw-enterprise/audit";
 import { GIT_SOURCE_GRACE_MS } from "../ports/credential-sources.ts";
+import { canonicalProvisioningJson } from "../agent-provisioning.ts";
 import { connectionCallbackPath, matchesOAuthTemplate } from "../oauth-template.ts";
 import type { SelectedPluginBinding } from "../plugin-credential-bindings.ts";
 import {
@@ -519,7 +520,11 @@ export function credentialSourcesMatch(
   const bindings = (revision.credentialDeployment?.bindings ?? []).filter(
     (binding) => binding.consumer.kind === "plugin",
   );
-  if (selected.length > 0 || bindings.length > 0) {
+  if (
+    selected.length > 0 ||
+    bindings.length > 0 ||
+    revision.plugins?.publicNetworkRequests?.length
+  ) {
     if (!owner.plugins || !isDeepStrictEqual(revision.plugins?.driver, owner.pluginDriver)) {
       return false;
     }
@@ -696,6 +701,30 @@ export function validCredentialSourceSnapshots(value: unknown): boolean {
     seen.add(snapshot.sourceId as string);
     return valid;
   });
+}
+
+/** A public Plugin request must be one of the approved matches in this same revision. */
+export function validRevisionPlugins(
+  plugins: AgentRevision["plugins"],
+  deployment: AgentRevision["credentialDeployment"],
+  operation: "read" | "write",
+): boolean {
+  if (!validPluginRevisionState(plugins)) {
+    return false;
+  }
+  if (!plugins || !deployment) {
+    return plugins?.publicNetworkRequests === undefined;
+  }
+  const requests = plugins.publicNetworkRequests;
+  if (!requests) {
+    // Historical revisions remain readable for cleanup. Worker refuses to run them.
+    return operation === "read";
+  }
+  if (!requests.length) {
+    return true;
+  }
+  const allowed = new Set(deployment.networkAccessPolicy.allowed.map(canonicalProvisioningJson));
+  return requests.every(({ request }) => allowed.has(canonicalProvisioningJson(request)));
 }
 
 /** Full-revision invariant; the execution fence also runs on partial Driver admission inputs. */
@@ -882,7 +911,7 @@ function assertAdmittedAgentRevision(revision: AgentRevision): void {
     !validStandaloneCredentialDeployment(revision) ||
     (revision.repositoryCredentials?.authorization === "credential_source" &&
       revision.executionAdmission.mode !== "standalone") ||
-    !validPluginRevisionState(revision.plugins) ||
+    !validRevisionPlugins(revision.plugins, revision.credentialDeployment, "write") ||
     !validPluginApprovers(revision.pluginApprovers) ||
     (revision.repositoryCredentials !== undefined &&
       !validRepositoryRevisionState(revision.repositoryCredentials))

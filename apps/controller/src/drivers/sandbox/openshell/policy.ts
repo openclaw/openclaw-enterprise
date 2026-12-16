@@ -2,8 +2,9 @@ import {
   ConfigurationValidationError,
   hostPatternsMayOverlap,
   isSandboxNetworkPolicyBinaries,
-  splitSandboxNetworkAdditions,
+  type DeploymentPolicy,
 } from "@openclaw-enterprise/contracts";
+import { effectiveSandboxAdditions } from "@openclaw-enterprise/occ";
 import { destinationLimits } from "../../compute/kubernetes/sandbox-destinations.ts";
 import { isDeepStrictEqual } from "node:util";
 import { isIPv4 } from "node:net";
@@ -106,50 +107,78 @@ export function openShellAgentNetworkRules(
   publicOnlyAdditions?: SandboxPolicySnapshot["publicOnlyAdditions"],
   allowed = allowsHost,
 ) {
-  validateSandboxNetworkGrants(additions);
-  const scoped = splitSandboxNetworkAdditions({ additions, publicOnlyAdditions });
+  return openShellEffectiveAgentRules(
+    { additions, ...(publicOnlyAdditions && { publicOnlyAdditions }) },
+    undefined,
+    allowed,
+  ).rules;
+}
+
+export function openShellEffectiveAgentRules(
+  snapshot: Pick<SandboxPolicySnapshot, "additions" | "publicOnlyAdditions">,
+  deployment?: DeploymentPolicy,
+  allowed = allowsHost,
+) {
+  validateSandboxNetworkGrants(snapshot.additions);
+  const scoped = effectiveSandboxAdditions(snapshot, deployment);
   const counts = new Map<string, number>();
-  return Object.fromEntries(
-    scoped.map((grant) => {
-      if (!validOpenShellNetworkHost(grant.host, allowed)) {
-        throw new Error(
-          "OpenShell requires an approved IP address or an unambiguous DNS label pattern.",
-        );
-      }
-      const ports = [
-        ...new Set(
-          grant.ports.flatMap(({ from, to }) => {
-            if (to - from > 1023) {
-              throw new Error("OpenShell grants support at most 1024 ports.");
-            }
-            return Array.from({ length: to - from + 1 }, (_, i) => from + i);
-          }),
-        ),
-      ];
-      const total = (counts.get(grant.id) ?? 0) + ports.length;
-      if (total > 1024) {
-        throw new Error("OpenShell grants support at most 1024 ports.");
-      }
-      counts.set(grant.id, total);
-      const suffix = grant.publicOnly && !grant.host.includes("*") ? OPEN_SHELL_PUBLIC_SUFFIX : "";
-      const name = `${AGENT_POLICY_PREFIX}${grant.id}${suffix}`;
-      return [
+  const replaced = new Set<string>();
+  const entries = [];
+  for (const grant of scoped) {
+    if (!validOpenShellNetworkHost(grant.host, allowed)) {
+      throw new Error(
+        "OpenShell requires an approved IP address or an unambiguous DNS label pattern.",
+      );
+    }
+    const ports = [
+      ...new Set(
+        grant.ports.flatMap(({ from, to }) => {
+          if (to - from > 1023) {
+            throw new Error("OpenShell grants support at most 1024 ports.");
+          }
+          return Array.from({ length: to - from + 1 }, (_, i) => from + i);
+        }),
+      ),
+    ];
+    const total = (counts.get(grant.id) ?? 0) + ports.length;
+    if (total > 1024) {
+      throw new Error("OpenShell grants support at most 1024 ports.");
+    }
+    counts.set(grant.id, total);
+    const suffix = grant.publicOnly && !grant.host.includes("*") ? OPEN_SHELL_PUBLIC_SUFFIX : "";
+    const original = `${AGENT_POLICY_PREFIX}${grant.id}${suffix}`;
+    // Only a replaced scope can give its name to a staged HTTP rule.
+    // Its sibling can still need the original name on unrelated ports.
+    if (grant.narrowed) {
+      replaced.add(original);
+    }
+    if (!ports.length) {
+      continue;
+    }
+    const name = grant.narrowed
+      ? `${OPEN_SHELL_EXTRA_RULE_PREFIX}${sha256Hex(original, 12)}${suffix}`
+      : original;
+    entries.push([
+      name,
+      {
         name,
-        {
-          name,
-          binaries: [{ path: grant.binary }],
-          endpoints: [
-            {
-              host: grant.host,
-              ports,
-              tls: "NETWORK_TLS_MODE_SKIP",
-              enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
-            },
-          ],
-        },
-      ];
-    }),
-  );
+        binaries: [{ path: grant.binary }],
+        endpoints: [
+          {
+            host: grant.host,
+            ports,
+            tls: "NETWORK_TLS_MODE_SKIP",
+            enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
+          },
+        ],
+      },
+    ] as const);
+  }
+  const rules = Object.fromEntries(entries);
+  if (Object.keys(rules).length !== entries.length) {
+    throw new Error("OpenShell network policy names must be unique.");
+  }
+  return { rules, replaced };
 }
 
 // The Gateway requires overlapping endpoints to have identical allowed_ips,

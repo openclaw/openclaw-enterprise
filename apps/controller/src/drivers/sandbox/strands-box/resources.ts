@@ -629,11 +629,7 @@ export function strandsBoxResources(
   };
   data["workload.json"] = JSON.stringify(manifest);
   const defaults = executionGrants(context.revision, excludedCidrs);
-  const hasOrdinary =
-    defaults.length > 0 ||
-    context.revision.credentialDeployment?.networkAccessPolicy.allowed.some(
-      (rule) => rule.requestPolicy === undefined,
-    );
+  const hasOrdinary = defaults.length > 0;
   const stockRoutes =
     staged && context.revision.credentialDeployment
       ? compileStockRoutes(

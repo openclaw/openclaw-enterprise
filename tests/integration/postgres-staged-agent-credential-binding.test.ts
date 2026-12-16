@@ -2346,6 +2346,7 @@ test(
     mixedSpec.plugins = {
       driver: { id: pluginDriver.id, implementation: pluginDriver.implementation },
       plugins: graphSelection,
+      publicNetworkRequests: [],
     };
     mixedSpec.credential_sources.push({
       sourceId: graphSource.id,
@@ -2371,6 +2372,20 @@ test(
       true,
       "a mixed policy preserves the exact model/Harness linkage",
     );
+    for (const publicNetworkRequests of [
+      undefined,
+      [{ pluginId: "not-selected", request: pluginRequest }],
+      [{ pluginId: graph.id, request: { ...pluginRequest, host: "elsewhere.example.org" } }],
+    ]) {
+      assert.equal(
+        await structurallyValid({
+          ...mixedSpec,
+          plugins: { ...mixedSpec.plugins, publicNetworkRequests },
+        }),
+        false,
+        "new staged revisions require Plugin approvals tied to an enabled owner and an admitted rule",
+      );
+    }
     const missingReceipt = structuredClone(mixedSpec);
     delete missingReceipt.credential_sources[1].connectionTemplate;
     assert.equal(
@@ -2671,6 +2686,11 @@ test(
       view.revisions.findRevision(namespaceId, twoSourceAgent.id, twoSourceDeployment.id),
     );
     assert.ok(twoSourceRevision?.credentialDeployment);
+    assert.deepEqual(
+      twoSourceRevision.plugins?.publicNetworkRequests,
+      [],
+      "a credential-only Plugin records that it has no public network requests",
+    );
     assert.deepEqual(
       twoSourceRevision.credentialDeployment.bindings.map(({ sourceRef }) => sourceRef.id),
       [nativeSource.id, slackSource.id],

@@ -1,6 +1,5 @@
 import {
   admitGitHubRepositoryCredentials,
-  publicRepositoryMetadataRequests,
   resolveGitHubRepositorySourceBinding,
   stagedRepositoryAccessApproved,
 } from "./composition/github-repository-admission.ts";
@@ -369,13 +368,7 @@ async function holdNetworkAuthority(unit: PlatformUnitOfWork, revision: Readonly
   return (
     ceiling !== undefined &&
     (!policy || sandboxNetworkAuthorityRetained(policy, ceiling.rules)) &&
-    pluginNetworkAuthorityRetained(
-      revision,
-      ceiling.rules,
-      policy?.repositoryNetworkPolicy && isNativeStagedRepositoryRevision(revision)
-        ? publicRepositoryMetadataRequests(policy.repositoryNetworkPolicy.grants)
-        : [],
-    )
+    pluginNetworkAuthorityRetained(revision, ceiling.rules)
   );
 }
 
@@ -7405,7 +7398,11 @@ export class ControllerWorker {
       current?.configurationId !== revision.configurationId ||
       current.executionAdmission.version !== 8 ||
       current.executionAdmission.mode !== "standalone" ||
-      !isDeepStrictEqual(current.credentialDeployment, policy)
+      !isDeepStrictEqual(current.credentialDeployment, policy) ||
+      !isDeepStrictEqual(
+        current.plugins?.publicNetworkRequests,
+        revision.plugins?.publicNetworkRequests,
+      )
     ) {
       throw new DependencyUnavailableError("The staged Agent revision is no longer current.");
     }

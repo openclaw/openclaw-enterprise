@@ -74,7 +74,7 @@ interface SandboxPolicyDependencies {
   readonly reviewCredentialNetwork: (
     state: PlatformReadView,
     agent: Readonly<Agent>,
-    additions: readonly SandboxNetworkGrant[],
+    snapshot: SandboxPolicySnapshot,
     resolveHarness: HarnessResolver | undefined,
   ) => Promise<readonly CredentialNetworkRestriction[]>;
   readonly repositoryCeiling: (namespaceId: string) => RepositoryNetworkPolicyCeiling;
@@ -748,7 +748,7 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
       const restrictions = await dependencies.reviewCredentialNetwork(
         state,
         agent,
-        snapshot.additions,
+        snapshot,
         resolveHarness,
       );
       return {

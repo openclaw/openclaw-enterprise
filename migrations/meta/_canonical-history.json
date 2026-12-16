@@ -1200,7 +1200,7 @@
       "when": 1787000000152,
       "tag": "0152_shared_sandbox_network_policy",
       "breakpoints": true,
-      "sha256": "a20ed4ffff66d0836fd650565a02b855c54037066d8f0bec8e457edea2919f28"
+      "sha256": "cb65916800cd489ec1df85396d0b0bb5c392b6e4059ee481261ca41810a79d4c"
     }
   ],
   "initialSchemaStates": {

@@ -12,7 +12,6 @@ import {
   assertExecutionAdmission,
   isCanonicalRepositoryNetworkPolicy,
   validPluginApprovers,
-  validPluginRevisionState,
 } from "@openclaw-enterprise/contracts";
 import { asRecord, immutableCopy } from "@openclaw-enterprise/utils";
 import {
@@ -30,6 +29,7 @@ import {
   harnessAuthMatches,
   validCredentialSourceSnapshots,
   validHarnessAuthSnapshot,
+  validRevisionPlugins,
   validStandaloneCredentialDeployment,
 } from "./platform-state.ts";
 import {
@@ -280,7 +280,7 @@ function revisionFromRow(
       "Persisted AgentRevision Gateway credential owner is inconsistent.",
     );
   }
-  if (!validPluginRevisionState(admitted.plugins)) {
+  if (!validRevisionPlugins(admitted.plugins, admitted.credential_deployment, "read")) {
     throw new SavedConfigurationReadError(
       "plugins",
       "Persisted AgentRevision plugin state is invalid.",
@@ -697,7 +697,7 @@ export function postgresRevisions(
         secretBindings,
         revision.gatewayTokenServiceInstanceId,
       );
-      if (!validPluginRevisionState(revision.plugins)) {
+      if (!validRevisionPlugins(revision.plugins, revision.credentialDeployment, "write")) {
         throw new ScopeViolationError("The AgentRevision plugin state is invalid.");
       }
       if (!validPluginApprovers(revision.pluginApprovers)) {

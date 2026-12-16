@@ -35,17 +35,12 @@ import {
   isGitHubRepositoryReadRequest,
 } from "../../repo/github/access/registry.ts";
 import {
-  compileOpenShellCredentialPolicy,
   openShellCredentialMethodLimits,
   requestPaths,
   OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX,
   type OpenShellCredentialRoute,
 } from "../../sandbox/openshell/credential-policy.ts";
-import {
-  AGENT_POLICY_PREFIX,
-  openShellAgentNetworkRules,
-  openShellNetworkRouteMayOverlap,
-} from "../../sandbox/openshell/policy.ts";
+import { openShellNetworkRouteMayOverlap } from "../../sandbox/openshell/policy.ts";
 import { stagedCredentialPolicies } from "../../sandbox/openshell/staged-credential-policy.ts";
 import { openShellGitServiceRules } from "../../sandbox/openshell/git-network-policy.ts";
 
@@ -275,40 +270,40 @@ export function openShellRepositoryDeploymentPolicy(
   if (!snapshot || !deployment?.bindings.some(({ consumer }) => consumer.kind === "repository")) {
     throw new Error("The admitted Repository policy is unavailable.");
   }
-  const admittedNonRepoRoutes = compileOpenShellCredentialPolicy(
-    deployment,
-    snapshot.defaults,
-  ).credentialRoutes.filter(({ binding }) => binding.consumer.kind !== "repository");
-  const additions = openShellAgentNetworkRules(snapshot.additions, snapshot.publicOnlyAdditions);
-  // A repository overlap check considers one port at a time. Ignore the exact generic
-  // rules replaced on that port, even after the non-repository binding is withdrawn.
-  const replacedByPort = new Map<number, string[]>();
-  for (const route of admittedNonRepoRoutes) {
-    const names = replacedByPort.get(route.port) ?? [];
-    for (const grant of snapshot.additions) {
-      if (
-        (route.binary === grant.binary || route.binary === ANY_EXECUTABLE) &&
-        route.host.toLowerCase() === grant.host.toLowerCase()
-      ) {
-        names.push(`${AGENT_POLICY_PREFIX}${grant.id}`);
-      }
-    }
-    replacedByPort.set(route.port, names);
-  }
-  if (
-    repositoryRoutes.some((route) =>
-      openShellNetworkRouteMayOverlap(additions, route, replacedByPort.get(route.port)),
-    )
-  ) {
-    throw new Error("A generic network grant overlaps the Repository credential route.");
-  }
   const activeBindingRefs = new Set(routes.map(({ binding }) => binding.bindingRef));
   const {
     idle,
+    ordinary,
+    credentialRoutes,
     admitted: generic,
     repositoryPublicRuleNames,
     deploymentRuleBindings,
   } = stagedCredentialPolicies(baseline, revision, snapshot, activeBindingRefs, nativeSourceOwner);
+  // A retained executable-specific binding cannot stand in for another
+  // executable on the Repository port. Use the frozen routes even after withdrawal.
+  const nonRepository = credentialRoutes.filter(
+    ({ binding }) => binding.consumer.kind !== "repository",
+  );
+  for (const route of repositoryRoutes) {
+    const executables = new Set(
+      nonRepository
+        .filter(({ host, port }) => host === route.host && port === route.port)
+        .map(({ binary }) => binary),
+    );
+    if (
+      openShellNetworkRouteMayOverlap(ordinary, route) ||
+      (executables.size > 0 &&
+        !executables.has(ANY_EXECUTABLE) &&
+        snapshot.additions.some(
+          (grant) =>
+            grant.host === route.host &&
+            !executables.has(grant.binary) &&
+            grant.ports.some(({ from, to }) => from <= route.port && route.port <= to),
+        ))
+    ) {
+      throw new Error("A generic network grant overlaps the Repository credential route.");
+    }
+  }
   const genericNetworks = asRecord(generic.network_policies);
   if (!genericNetworks) {
     throw new Error("The admitted Sandbox network policy is unavailable.");

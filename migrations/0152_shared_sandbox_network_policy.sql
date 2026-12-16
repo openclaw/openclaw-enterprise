@@ -559,6 +559,22 @@ BEGIN
     OR jsonb_typeof(auth) IS DISTINCT FROM 'object'
     OR NOT occ.harness_auth_is_valid(auth, owner_namespace, true)
     OR NOT occ.credential_source_snapshots_are_valid(snapshots) THEN RETURN false; END IF;
+  -- Keep each public Plugin approval, including requests shared with other owners.
+  -- The NOT VALID constraint below leaves historical revisions readable for cleanup.
+  IF spec ? 'plugins' THEN
+    IF jsonb_typeof(spec #> '{plugins,publicNetworkRequests}') IS DISTINCT FROM 'array'
+      THEN RETURN false; END IF;
+    FOR requested IN SELECT value FROM jsonb_array_elements(spec #> '{plugins,publicNetworkRequests}') LOOP
+      IF jsonb_typeof(requested) IS DISTINCT FROM 'object'
+        OR requested - 'pluginId' - 'request' <> '{}'::jsonb
+        OR jsonb_typeof(requested->'pluginId') IS DISTINCT FROM 'string'
+        OR btrim(requested->>'pluginId') = ''
+        OR spec #> ARRAY['plugins','plugins',requested->>'pluginId','enabled'] IS DISTINCT FROM 'true'::jsonb
+        OR NOT EXISTS (SELECT 1 FROM jsonb_array_elements(policy #> '{networkAccessPolicy,allowed}') AS a(value)
+                       WHERE a.value = requested->'request')
+      THEN RETURN false; END IF;
+    END LOOP;
+  END IF;
   IF policy #>> '{driver,implementation}' = 'strands-box'
     AND policy @? '$.networkAccessPolicy.allowed[*] ? (@.binary != "/**")' THEN RETURN false; END IF;
   IF jsonb_array_length(policy->'bindings') = 0

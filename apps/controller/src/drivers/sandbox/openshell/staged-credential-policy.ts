@@ -23,10 +23,8 @@ import { githubRepositoryMetadataRequest } from "../../repo/github/access/regist
 import {
   AGENT_POLICY_PREFIX,
   OPEN_SHELL_EXTRA_RULE_PREFIX,
-  OPEN_SHELL_PUBLIC_SUFFIX,
-  openShellPublicOnlyRule,
   OPEN_SHELL_STAGED_HTTP_RULE_PREFIX,
-  openShellAgentNetworkRules,
+  openShellEffectiveAgentRules,
   openShellNetworkRouteMayOverlap,
   sameOpenShellPolicy,
 } from "./policy.ts";
@@ -115,38 +113,19 @@ export function stagedCredentialPolicies(
       desiredDefaults[name] = desired;
     }
   }
-  const extraPrefix = OPEN_SHELL_EXTRA_RULE_PREFIX;
   const trusted = Object.fromEntries(
     Object.entries(networks).filter(
       ([name]) =>
         !name.startsWith(AGENT_POLICY_PREFIX) &&
-        !name.startsWith(extraPrefix) &&
+        !name.startsWith(OPEN_SHELL_EXTRA_RULE_PREFIX) &&
         !name.startsWith(OPEN_SHELL_STAGED_HTTP_RULE_PREFIX) &&
         !name.startsWith(OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX) &&
         !Object.hasOwn(defaults, name),
     ),
   );
-  const additions = openShellAgentNetworkRules(
-    snapshot.additions,
-    snapshot.publicOnlyAdditions,
-  ) as Record<string, unknown>;
-  // A split addition can keep its original name on an unrelated port
-  // while the protected port came from its public-only sibling.
-  const replaced = new Set<string>();
-  for (const [name, rule] of Object.entries(additions)) {
-    const desired = withoutHttpRoutes(rule);
-    if (sameOpenShellPolicy(rule, desired)) {
-      continue;
-    }
-    delete additions[name];
-    replaced.add(name);
-    if (desired !== undefined) {
-      const extraName = `${extraPrefix}${sha256Hex(name, 12)}${openShellPublicOnlyRule(name) ? OPEN_SHELL_PUBLIC_SUFFIX : ""}`;
-      if (Object.hasOwn(defaults, extraName) || Object.hasOwn(additions, extraName)) {
-        credentialPolicyFailure();
-      }
-      additions[extraName] = { ...asRecord(desired), name: extraName };
-    }
+  const { rules: additions, replaced } = openShellEffectiveAgentRules(snapshot, deployment);
+  if (Object.keys(additions).some((name) => Object.hasOwn(defaults, name))) {
+    credentialPolicyFailure();
   }
   const idleNetworks = { ...trusted, ...desiredDefaults, ...additions };
   assertPublicGitReads(defaults, idleNetworks);
@@ -232,6 +211,30 @@ export function stagedCredentialPolicies(
     ...routes,
     ...publicRoutes,
   ];
+  function stagedRuleName(route: (typeof compiled)[number], index: number) {
+    const matching = snapshot.additions.filter(
+      (grant) =>
+        grant.binary === route.binary &&
+        grant.host.toLowerCase() === route.host.toLowerCase() &&
+        grant.ports.some(({ from, to }) => from <= route.port && route.port <= to),
+    );
+    const originalName =
+      matching.length === 1 ? `${AGENT_POLICY_PREFIX}${matching[0]!.id}` : undefined;
+    const matchingRoutes =
+      originalName === undefined
+        ? []
+        : compiled.filter(
+            (candidate) =>
+              candidate.binary === route.binary &&
+              candidate.host.toLowerCase() === route.host.toLowerCase() &&
+              matching[0]!.ports.some(
+                ({ from, to }) => from <= candidate.port && candidate.port <= to,
+              ),
+          );
+    return originalName !== undefined && matchingRoutes.length === 1 && replaced.has(originalName)
+      ? originalName
+      : `${OPEN_SHELL_STAGED_HTTP_RULE_PREFIX}${sha256Hex(JSON.stringify([route.binary, route.host.toLowerCase(), route.port, route.path, "provider" in route ? route.provider : "public", index]), 16)}`;
+  }
   const groupedPublicRoutes = new Map<
     string,
     {
@@ -288,29 +291,7 @@ export function stagedCredentialPolicies(
       group.entries.push({ route, index });
       continue;
     }
-    const matching = snapshot.additions.filter(
-      (grant) =>
-        grant.binary === route.binary &&
-        grant.host.toLowerCase() === route.host.toLowerCase() &&
-        grant.ports.some(({ from, to }) => from <= route.port && route.port <= to),
-    );
-    const originalName =
-      matching.length === 1 ? `${AGENT_POLICY_PREFIX}${matching[0]!.id}` : undefined;
-    const matchingRoutes =
-      originalName === undefined
-        ? []
-        : compiled.filter(
-            (candidate) =>
-              candidate.binary === route.binary &&
-              candidate.host.toLowerCase() === route.host.toLowerCase() &&
-              matching[0]!.ports.some(
-                ({ from, to }) => from <= candidate.port && candidate.port <= to,
-              ),
-          );
-    const name =
-      originalName !== undefined && matchingRoutes.length === 1 && replaced.has(originalName)
-        ? originalName
-        : `${OPEN_SHELL_STAGED_HTTP_RULE_PREFIX}${sha256Hex(JSON.stringify([route.binary, route.host.toLowerCase(), route.port, route.path, "provider" in route ? route.provider : "public", index]), 16)}`;
+    const name = stagedRuleName(route, index);
     if (Object.hasOwn(admitted, name)) {
       credentialPolicyFailure();
     }
@@ -344,29 +325,7 @@ export function stagedCredentialPolicies(
     let name: string;
     if (group.entries.length === 1) {
       const { route, index } = group.entries[0]!;
-      const matching = snapshot.additions.filter(
-        (grant) =>
-          grant.binary === route.binary &&
-          grant.host.toLowerCase() === route.host.toLowerCase() &&
-          grant.ports.some(({ from, to }) => from <= route.port && route.port <= to),
-      );
-      const originalName =
-        matching.length === 1 ? `${AGENT_POLICY_PREFIX}${matching[0]!.id}` : undefined;
-      const matchingRoutes =
-        originalName === undefined
-          ? []
-          : compiled.filter(
-              (candidate) =>
-                candidate.binary === route.binary &&
-                candidate.host.toLowerCase() === route.host.toLowerCase() &&
-                matching[0]!.ports.some(
-                  ({ from, to }) => from <= candidate.port && candidate.port <= to,
-                ),
-            );
-      name =
-        originalName !== undefined && matchingRoutes.length === 1 && replaced.has(originalName)
-          ? originalName
-          : `${OPEN_SHELL_STAGED_HTTP_RULE_PREFIX}${sha256Hex(JSON.stringify([route.binary, route.host.toLowerCase(), route.port, route.path, "public", index]), 16)}`;
+      name = stagedRuleName(route, index);
     } else {
       name = `${OPEN_SHELL_STAGED_HTTP_RULE_PREFIX}${sha256Hex(
         JSON.stringify([
@@ -404,6 +363,8 @@ export function stagedCredentialPolicies(
     }
   }
   return {
+    ordinary: additions,
+    credentialRoutes: routes,
     idle: { ...policy, network_policies: idleNetworks },
     admitted: { ...policy, network_policies: admitted },
     repositoryPublicRuleNames,
