@@ -29,11 +29,17 @@
         "demo Kubernetes identifiers remain strings for true",
         "demo Kubernetes identifiers remain strings for null",
         "demo Kubernetes identifiers remain strings for 1e3"
-      ]
+      ],
+      "ownership": {
+        "scenario": "observability/dashboard"
+      }
     },
     {
       "path": "tests/integration/observability-demo-k3d.test.ts",
-      "expectedTests": ["demo Helm stack ingests fixture metrics and OTLP logs through Grafana"]
+      "expectedTests": ["demo Helm stack ingests fixture metrics and OTLP logs through Grafana"],
+      "ownership": {
+        "scenario": "observability/dashboard"
+      }
     }
   ]
 }

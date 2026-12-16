@@ -213,7 +213,7 @@ export async function reconcileSandboxPolicy(
         return "permanent";
       }
       // Recheck queued work before it can replace a credential deployment's frozen policy.
-      if (revision.executionAdmission.mode !== "unprotected") {
+      if (revision.credentialDeployment !== undefined) {
         await fail("SANDBOX_POLICY_PROTECTED_EXECUTION");
         return "permanent";
       }

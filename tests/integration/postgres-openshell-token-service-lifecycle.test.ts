@@ -101,7 +101,7 @@ test(
     const stored = await state.read((view) =>
       view.credentialSources.findCredentialSource(namespaceId, sourceRef.id),
     );
-    assert.ok(stored?.ownerCapability === "token_service" && stored.tokenServiceInstanceId);
+    assert.ok(stored?.tokenServiceInstanceId);
     const tokenServiceInstanceId = stored.tokenServiceInstanceId;
     const name = openShellProviderName(sourceRef.id);
     const provider = await client.getProvider(workspace, name, t.signal);
@@ -266,7 +266,7 @@ test(
       view.credentialSources.findCredentialSource(namespaceId, sourceRef.id),
     );
     assert.ok(updatedSource);
-    assert.equal(updatedSource.ownerCapability, "token_service");
+    assert.equal(updatedSource.tokenServiceInstanceId, stored.tokenServiceInstanceId);
     assert.equal(updatedSource.tokenServiceInstanceId, tokenServiceInstanceId);
     assert.deepEqual(updatedSource.backendRef, { workspace, workspaceId, providerId: provider.id });
     assert.equal(Object.hasOwn(updatedSource, "secrets"), false);
@@ -375,7 +375,6 @@ test(
         namespaceId,
         name: "Earlier preview Source",
         type: "static",
-        ownerCapability: "token_service",
         tokenServiceInstanceId,
         state: "ready",
         config: { provider_preset: "openai" },

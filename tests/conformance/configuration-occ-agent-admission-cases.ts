@@ -14,7 +14,7 @@ import type {
   CredentialProxyDriver,
   CredentialUpdateNotification,
   Namespace,
-  StoredCredentialSource,
+  CredentialSource,
   TokenServiceDriver,
 } from "../../packages/contracts/src/index.ts";
 import { createAgentCredentialRetry } from "../../packages/occ/src/agent-credential-retry.ts";
@@ -295,6 +295,12 @@ export function registerAgentAdmissionCases(): void {
       activeRevisionId: revisionId,
       servicePrincipalId: "prn_agent_target",
     } as unknown as Agent;
+    const routes = ["model", "oauth", "repository"].map((name) => ({
+      binary: "/usr/bin/node",
+      host: name + ".example.org",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http", method: "GET", path: "/status" },
+    }));
     const revision = {
       id: revisionId,
       namespaceId,
@@ -302,8 +308,6 @@ export function registerAgentAdmissionCases(): void {
       harnessAuth: {
         method: "credential_source",
         sourceId: staticSourceId,
-        sourceType: "static",
-        tokenServiceInstanceId,
       },
       credentialDeployment: {
         proxyDriverId: driverRef.id,
@@ -318,7 +322,7 @@ export function registerAgentAdmissionCases(): void {
           {
             bindingRef: `credential_source:${oauthSourceId}`,
             sourceRef: { kind: "credential_source", namespaceId, id: oauthSourceId },
-            consumer: { kind: "credential_source", sourceId: oauthSourceId },
+            consumer: { kind: "credential_source" },
             projection: { environment: "OAUTH_TOKEN" },
           },
           {
@@ -327,9 +331,13 @@ export function registerAgentAdmissionCases(): void {
             consumer: { kind: "repository" },
             projection: { environment: "GITHUB_TOKEN" },
           },
-        ],
-        networkAccessPolicy: { allowed: [] },
-        injectionPolicies: [],
+        ].map((binding, index) => ({
+          ...binding,
+          injectionPolicy: {
+            allowedRequests: [{ ...routes[index], presentation: { header: "authorization" } }],
+          },
+        })),
+        networkAccessPolicy: { allowed: routes },
       },
       credentialSources: [
         { sourceId: staticSourceId, sourceType: "static", tokenServiceInstanceId },
@@ -342,21 +350,20 @@ export function registerAgentAdmissionCases(): void {
       ],
     } as unknown as AgentRevision;
 
-    const sourcesById = new Map<string, StoredCredentialSource>([
+    const sourcesById = new Map<string, CredentialSource>([
       [
         staticSourceId,
         {
           id: staticSourceId,
           namespaceId,
           name: "Static model",
-          ownerCapability: "token_service",
           tokenServiceInstanceId,
           state: "ready",
           type: "static",
           config: {},
           lifecycleConfig: { settings: {} },
           createdAt: "2026-12-09T00:00:00.000Z",
-        } as unknown as StoredCredentialSource,
+        } as unknown as CredentialSource,
       ],
       [
         oauthSourceId,
@@ -364,12 +371,11 @@ export function registerAgentAdmissionCases(): void {
           id: oauthSourceId,
           namespaceId,
           name: "Rotating OAuth",
-          ownerCapability: "token_service",
           tokenServiceInstanceId,
           state: "ready",
           type: "oauth2-refresh-token",
           createdAt: "2026-12-09T00:00:00.000Z",
-        } as unknown as StoredCredentialSource,
+        } as unknown as CredentialSource,
       ],
       [
         githubSourceId,
@@ -377,12 +383,11 @@ export function registerAgentAdmissionCases(): void {
           id: githubSourceId,
           namespaceId,
           name: "Rotating GitHub",
-          ownerCapability: "token_service",
           tokenServiceInstanceId,
           state: "ready",
           type: "github-app-installation",
           createdAt: "2026-12-09T00:00:00.000Z",
-        } as unknown as StoredCredentialSource,
+        } as unknown as CredentialSource,
       ],
     ]);
 
@@ -410,6 +415,7 @@ export function registerAgentAdmissionCases(): void {
         return { state: "ready" as const };
       },
       async removeDeployment() {},
+      async retireSource() {},
       async notifyCredentialUpdated(
         notification: CredentialUpdateNotification,
         resolveCredential: () => Promise<{ credential: string; version: string }>,

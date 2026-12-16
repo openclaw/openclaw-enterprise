@@ -4145,7 +4145,7 @@ exec "$0.fixture" "$@"
   });
 
   // Run the generated API program with the real resolver. Catalog rows may use full refs or
-  // remainders, but each must name a selected primary or fallback, including entry selections.
+  // remainders for primary and fallback models, including entry selections.
   test("the release checks saved model catalogs before stopping writers", async (t) => {
     if (skipWithoutHelm(t, realHelm)) {
       return;
@@ -4196,7 +4196,7 @@ exec "$0.fixture" "$@"
             const stderr = commandStderr(error);
             assert.match(
               stderr,
-              /Agent agt_test "Mail triage" in Namespace ns_test: Configuration setting models\.providers\.openai\.models may list only entries whose id names a primary or fallback model set in agents\.defaults\.model or agents\.entries\./,
+              /Agent agt_test "Mail triage" in Namespace ns_test: Configuration setting models\.providers\.openai\.models may list only a primary, fallback, or selectable model configured for this provider\./,
             );
             assert.match(stderr, /No OCC writer was stopped; the old release keeps serving\./);
             assert.doesNotMatch(commandStdout(error) + stderr, /synthetic-/);

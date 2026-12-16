@@ -112,6 +112,9 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
   const enrollment = {
     admission: { groupsClaim: "groups", anyOf: ["admitted"] },
     groupIds: ["directory-test"],
+    // Every admitted claim in this suite selects this rule, so only the SCIM gates keep a
+    // directory User out of its Group.
+    groupMappings: [{ claimValue: "admitted", groupIds: ["group_config_ui"] }],
     createAccount: { enabled: true, role: { id: roles.admin.id, scope: "installation" } },
   };
   const compose = (
@@ -123,7 +126,8 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
         defaultUserGroups,
         roles: [{ id: "owner", permissions: ["namespace:read"] }],
         ownerRole: "owner",
-        roleBindings: [],
+        // The mapped Group is configured; its Namespace does not exist, so it grants nothing.
+        roleBindings: [{ group: "ui", role: "owner", scope: { namespace: "team-ui" } }],
       },
     });
   app = await compose({
@@ -664,15 +668,20 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
   // A locally attached user regains enrollment at sign-in and can administer
   // SCIM with a grant scoped to this Installation.
   const manualHeaders = await signInManual(accounts.manual.id);
-  const inEnrollmentGroup = async (id: string) =>
+  const enrollmentGroups = async (id: string) =>
     (
       await pool.query(
-        "SELECT 1 FROM occ.iam_group_memberships WHERE group_id='directory-test' AND principal_id=$1",
+        "SELECT group_id FROM occ.iam_group_memberships WHERE group_id IN ('directory-test','group_config_ui') AND principal_id=$1 ORDER BY group_id",
         [await accountPrincipalId(pool, id)],
       )
-    ).rowCount === 1;
-  assert.equal(await inEnrollmentGroup(accounts.manual.id), true);
-  assert.equal(await inEnrollmentGroup(user.id), false);
+    ).rows.map((row) => row.group_id);
+  assert.deepEqual(await enrollmentGroups(accounts.manual.id), [
+    "directory-test",
+    "group_config_ui",
+  ]);
+  // The directory User's sign-in above matched the rule, but SCIM owns its memberships
+  // even after the source is disabled.
+  assert.deepEqual(await enrollmentGroups(user.id), []);
   const reenabled = (await mutate("enable", 3, 200, manualHeaders)).status;
   assert.equal(reenabled.version, 4);
   assert.equal(reenabled.sourceId, source);
@@ -1123,6 +1132,7 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
   assert.equal((await check(path, "GET", 200)).active, true);
   const cookie = await assertConsoleSignIn(app, (await login(subject)).callback, user.id);
   const principal = await accountPrincipalId(pool, user.id);
+  // With SCIM enabled, this admitted claim also matches the mapping rule and adds nothing.
   const grants = await pool.query(
     "SELECT id FROM occ.iam_access_bindings WHERE identity_subject_id=$1 UNION ALL SELECT group_id FROM occ.iam_group_memberships WHERE principal_id=$1",
     [principal],
@@ -1310,7 +1320,10 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
         app,
         cookieHeaderFromSetCookie(callback.headers["set-cookie"]),
       );
-      assert.equal(await inEnrollmentGroup(session.user.id), true);
+      assert.deepEqual(await enrollmentGroups(session.user.id), [
+        "directory-test",
+        "group_config_ui",
+      ]);
       // A new verified address cannot resurrect an inactive or retired directory identity.
       for (const denied of ["inactive", subject]) {
         const attempt = await login(denied, { email: "fresh@example.test", name: "New User" });

@@ -143,7 +143,6 @@
     "tests/integration/client-address.test.ts",
     "tests/integration/full-integration-preflight.test.ts",
     "tests/integration/full-integration-schedule.test.ts",
-    "tests/integration/full-integration-reuse.test.ts",
     "tests/integration/full-integration-coverage.test.ts",
     "tests/integration/full-integration-workflow.test.ts",
     "tests/integration/qa-repository-materialization.test.ts",
@@ -170,7 +169,18 @@
   },
   "files": [
     {
-      "path": "tests/integration/channel-driver-startup.test.ts"
+      "path": "tests/integration/channel-driver-startup.test.ts",
+      "ownership": {
+        "cases": {
+          "Installation startup installs every bundled Channel Driver when drivers.channel is omitted": "drivers/channel/deliver",
+          "drivers.channel selects the installed providers": "drivers/channel/deliver",
+          "drivers.channel rejects unknown, duplicate and malformed selections at startup": "drivers/channel/deliver",
+          "Agent configuration save refuses Slack when drivers.channel installs no Slack Driver": "drivers/channel/deliver",
+          "SSH Compute deployment refuses an enabled channel without an installed Channel Driver": "drivers/channel/deliver",
+          "Agent provisioning refuses an enabled channel without an installed Channel Driver in the API": "drivers/channel/deliver",
+          "Configuration save protects a declared callback against native hook dispatch": "drivers/configuration/apply"
+        }
+      }
     },
     {
       "path": "tests/conformance/strands-box-transport.test.ts",
@@ -205,7 +215,41 @@
         "only Worker diagnostics expose held versions and a fresh challenge on the pinned control channel",
         "Strands workspace outcome accepts held baseline, migration, and state-lock checks and rejects invalid payloads",
         "stock staging routes direct static and rotating Sources to credsd, binds multi-static materialProof, and inner.mjs enforces phantoms"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "Strands rejected half-open clients release listener capacity without Harness I/O": "drivers/sandbox/strands-box/serve-model",
+          "the worker port allows readiness but refuses native upgrades with the same valid bearer": "drivers/sandbox/strands-box/serve-model",
+          "Strands TLS listeners reclaim stalled handshakes at capacity while preserving an authenticated channel": "drivers/sandbox/strands-box/serve-model",
+          "Strands shutdown closes pending TLS handshakes on both listeners": "drivers/sandbox/strands-box/serve-model",
+          "Strands shutdown closes clients still reading headers and refuses queued Gateway opens": "drivers/sandbox/strands-box/serve-model",
+          "Strands supervisor refuses a racing channel without disconnecting admitted clients": "drivers/sandbox/strands-box/serve-model",
+          "Strands contained receiver refuses capacity overflow and retains native connections": "drivers/sandbox/strands-box/serve-model",
+          "Strands slow downstream closes only its channel and retains the shared transport": "drivers/sandbox/strands-box/serve-model",
+          "Strands large stream pauses for shared pipe pressure without truncation": "drivers/sandbox/strands-box/serve-model",
+          "Strands malformed or oversized IPC fails closed exactly once": "drivers/sandbox/strands-box/serve-model",
+          "Strands disconnected channel releases its pending drain and a fresh channel works": "drivers/sandbox/strands-box/serve-model",
+          "Strands preserves promisified execFile results and routing with a reduced environment": "drivers/sandbox/strands-box/serve-model",
+          "Strands routing keeps explicit connection factories on the provider proxy": "drivers/sandbox/strands-box/serve-model",
+          "a loopback readiness probe retains capacity when all session channels are busy": "drivers/sandbox/strands-box/serve-model",
+          "a terminal frame flushes queued TCP output": "drivers/sandbox/strands-box/serve-model",
+          "the policy proxy delivers the complete response to a slow reader at EOF": "drivers/sandbox/strands-box/serve-model",
+          "policy proxy connections release capacity after upstream EOF with half-open clients": "drivers/sandbox/strands-box/serve-model",
+          "stock version probe requires a successful exact version and reaps on abort or timeout": "drivers/sandbox/strands-box/serve-model",
+          "stock control connection honors AbortSignal without waiting for timeout": "drivers/sandbox/strands-box/serve-model",
+          "contained proxy survives a disconnected Gateway client and a reset policy connection": "drivers/sandbox/strands-box/serve-model",
+          "Strands Gateway drops a late open and isolates a congested first write": "drivers/sandbox/strands-box/serve-model",
+          "Strands congested channel releases both ends and restores supervisor capacity": "drivers/sandbox/strands-box/serve-model",
+          "Strands terminal delivery is bounded and stops closed on loss or channel ID reuse": "drivers/sandbox/strands-box/serve-model",
+          "Strands policy channel releases both sockets when its first write fails": "drivers/sandbox/strands-box/serve-model",
+          "stock control waits for its pin, connects once and stops the child on loss": "drivers/sandbox/strands-box/replace-listener",
+          "a missing pin or a replacement Pod cannot activate stock control": "drivers/sandbox/strands-box/replace-listener",
+          "stock bootstrap refuses missing or overridden placeholders without logging credentials": "drivers/sandbox/strands-box/serve-model",
+          "only Worker diagnostics expose held versions and a fresh challenge on the pinned control channel": "drivers/sandbox/strands-box/replace-listener",
+          "Strands workspace outcome accepts held baseline, migration, and state-lock checks and rejects invalid payloads": "drivers/sandbox/strands-box/isolate-workspace",
+          "stock staging routes direct static and rotating Sources to credsd, binds multi-static materialProof, and inner.mjs enforces phantoms": "drivers/sandbox/strands-box/serve-model"
+        }
+      }
     },
     {
       "path": "tests/conformance/strands-box-runtime-guards.test.ts",
@@ -213,7 +257,14 @@
         "stock-credsd enforces byte-accurate MAX_REQUEST_BYTES framing on multi-byte UTF-8 payloads",
         "stock-credsd rejects phantom and non-printable credential values on startup and refresh",
         "acceptStockControl aborts promptly during receipt polling and control accept without leaking handles"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "stock-credsd enforces byte-accurate MAX_REQUEST_BYTES framing on multi-byte UTF-8 payloads": "drivers/sandbox/strands-box/serve-model",
+          "stock-credsd rejects phantom and non-printable credential values on startup and refresh": "drivers/sandbox/strands-box/serve-model",
+          "acceptStockControl aborts promptly during receipt polling and control accept without leaking handles": "drivers/sandbox/strands-box/replace-listener"
+        }
+      }
     },
     {
       "path": "tests/integration/staging-upgrade-return.test.ts",
@@ -231,46 +282,161 @@
         "interrupted rehearsal runners stop concurrent command groups before exiting",
         "interrupted commands close local pipes without killing a separate-session holder",
         "fixture command reports independently signalled child as unsettled"
-      ]
+      ],
+      "ownership": {
+        "scenario": "installation/upgrade"
+      }
     },
     {
-      "path": "tests/integration/controller-endpoint-observation.test.ts"
+      "path": "tests/integration/controller-endpoint-observation.test.ts",
+      "ownership": {
+        "scenario": "installation/upgrade"
+      }
     },
     {
-      "path": "tests/integration/controlled-tls-origin.test.ts"
+      "path": "tests/integration/controlled-tls-origin.test.ts",
+      "ownership": {
+        "scenario": "tooling/select-tests"
+      }
     },
     {
-      "path": "tests/integration/tls-peer-certificate.test.ts"
+      "path": "tests/integration/tls-peer-certificate.test.ts",
+      "ownership": {
+        "scenario": "tooling/select-tests"
+      }
     },
     {
-      "path": "tests/helpers/native-ui-chat.test.ts"
+      "path": "tests/helpers/native-ui-chat.test.ts",
+      "ownership": {
+        "scenario": "agent/chat"
+      }
     },
     {
-      "path": "tests/helpers/password-hasher.test.ts"
+      "path": "tests/helpers/password-hasher.test.ts",
+      "ownership": {
+        "scenario": "identity/sign-in"
+      }
     },
     {
-      "path": "tests/helpers/socket-relay.test.ts"
+      "path": "tests/helpers/socket-relay.test.ts",
+      "ownership": {
+        "scenario": "tooling/select-tests"
+      }
     },
     {
-      "path": "tests/integration/qa-fixture-credentials-diagnostics.test.ts"
+      "path": "tests/integration/qa-fixture-credentials-diagnostics.test.ts",
+      "ownership": {
+        "scenario": "tooling/select-tests"
+      }
     },
     {
-      "path": "tests/integration/qa-fixture-results.test.ts"
+      "path": "tests/integration/qa-fixture-results.test.ts",
+      "ownership": {
+        "cases": {
+          "Advisory paths require the selected outcomes and cleanup from the same job": "tooling/select-tests",
+          "Advisory timing distinguishes failed cleanup, skipped work and missing evidence": "tooling/select-tests",
+          "QA matrix summary refuses malformed evidence without printing its contents": "tooling/select-tests",
+          "QA matrix summary distinguishes an initial snapshot from recorded outcomes": "tooling/select-tests",
+          "Full QA exposes only fixed failure labels and keeps blocked work separate": "tooling/select-tests",
+          "native cron positive control requires its own successful completed run": "automation/manage-schedule",
+          "Agent audit links a deployment across pages without reading past the evidence": "observability/trace-audit"
+        }
+      }
     },
     {
-      "path": "tests/integration/qa-fixture-inputs.test.ts"
+      "path": "tests/integration/qa-fixture-inputs.test.ts",
+      "ownership": {
+        "cases": {
+          "QA Agent reads the selected Preset in its Namespace": "agent/manage-preset",
+          "QA credentials require a private regular file and reject symlink substitution": "tooling/select-tests",
+          "API-key QA injection stays in the consumer and its errors are redacted": "tooling/select-tests",
+          "parallel QA stages publish complete outcomes, failures and timings": "tooling/select-tests",
+          "QA selection keeps prerequisite credentials and reports omitted coverage": "tooling/select-tests",
+          "agent/chat reports a missing model key before starting either Preset": "agent/chat",
+          "hosted QA materializes only selected credentials and rejects missing selected inputs": "tooling/select-tests",
+          "QA waits report the last observation when they time out": "tooling/select-tests",
+          "QA log redaction hides each line of a registered multi-line secret": "tooling/select-tests",
+          "QA log redaction hides JSON-escaped, base64 and percent-encoded copies of a registered secret": "tooling/select-tests",
+          "approval review evidence tells a reviewer error from a deny judgement": "drivers/plugin/approve-action",
+          "a failed reviewed read names the review outcome before the evidence": "drivers/plugin/approve-action",
+          "QA model failure evidence preserves the failure and its admitted revision": "agent/diagnose",
+          "a failed image build keeps its failed step's output as redacted QA evidence": "tooling/select-tests",
+          "the QA command runner records a failed image build step as redacted evidence": "tooling/select-tests",
+          "QA command failures distinguish deadlines from signal exits without disclosing output": "tooling/select-tests",
+          "only a complete Podman Compose marker can replace an earlier stage": "tooling/select-tests",
+          "a startup timeout reports the first wait without a completed timing or recorder": "tooling/select-tests",
+          "failed QA startup retains only bounded timing records and respects output protection": "tooling/select-tests",
+          "an image build step's unterminated private key is masked past the evidence window": "tooling/select-tests",
+          "Gateway policy evidence identifies a fresh native Codex child and its own completed work": "drivers/plugin/use-tool",
+          "native tool evidence reads compressed rows, prompt snapshots and command exit status": "drivers/plugin/use-tool",
+          "a QA Agent deployment timeout names its last status, attempt and Pods": "agent/diagnose",
+          "a QA deployment refusal survives unavailable authentication and probe diagnostics": "agent/diagnose",
+          "a QA Agent stop timeout names the remaining Pods and keeps redacted platform logs": "agent/diagnose",
+          "a refused QA deployment preserves the previous stop obligation": "agent/deploy",
+          "ordinary QA cleanup never retries a Stop whose accepted response was lost": "agent/deploy",
+          "HTTP chat cleanup drains each owned Agent once and preserves a lost stop": "agent/chat",
+          "chat registers its peer before grants can fail and never guesses a missing ID": "agent/chat",
+          "a QA Agent stop waits for the Gateway stop bound and records a slow stop without failing": "agent/deploy",
+          "QA HTTP chat finalization records outcomes and disposes registered handles in order": "agent/chat",
+          "QA HTTP chat finalization preserves the body failure when recording and disposal fail": "agent/chat",
+          "QA HTTP chat finalization preserves an undefined body rejection": "agent/chat",
+          "QA HTTP chat finalization disposes registered handles after recording fails": "agent/chat",
+          "QA HTTP chat finalization continues after a disposal fails": "agent/chat",
+          "QA HTTP chat finalization aggregates recording and disposal failures in order": "agent/chat",
+          "QA checks anonymous denial with the same valid Gateway chat request": "agent/chat",
+          "generated: tests/integration/qa-http-chat-routing-cases.ts :: name": "agent/chat",
+          "QA HTTP chat refuses malformed or missing Kubernetes Gateway identity before transport": "agent/chat",
+          "QA HTTP chat records the first failed SSE check in the serialized fixture outcome": "agent/chat",
+          "QA HTTP chat records a service failure after a valid incremental human response": "agent/chat",
+          "QA HTTP chat completes both incremental responses without a failure receipt": "agent/chat",
+          "QA HTTP chat preserves valid coalesced delivery as unmeasured": "agent/chat",
+          "QA HTTP chat observes a complete CRLF event before DONE at the same clock tick": "agent/chat",
+          "QA HTTP chat requires a complete event ahead of the terminal read": "agent/chat",
+          "QA HTTP chat leaves a completed HTTP response unmeasured across multiple reads": "agent/chat",
+          "QA HTTP chat keeps the final answer within one choice": "agent/chat",
+          "QA HTTP chat requires one valid text/event-stream Content-Type": "agent/chat",
+          "QA HTTP chat checks terminal framing and structured application errors": "agent/chat",
+          "OpenShift QA refuses an inherited model credential override": "tooling/select-tests"
+        }
+      }
     },
     {
-      "path": "tests/integration/compose-network.test.ts"
+      "path": "tests/integration/compose-network.test.ts",
+      "ownership": {
+        "scenario": "installation/initialize"
+      }
     },
     {
-      "path": "tests/integration/qa-repository-installation.test.ts"
+      "path": "tests/integration/qa-repository-installation.test.ts",
+      "ownership": {
+        "scenario": "drivers/repo/git-access"
+      }
     },
     {
-      "path": "tests/integration/qa-failure-diagnostics.test.ts"
+      "path": "tests/integration/qa-failure-diagnostics.test.ts",
+      "ownership": {
+        "scenario": "tooling/select-tests"
+      }
     },
     {
-      "path": "tests/integration/github-app-observer.test.ts"
+      "path": "tests/integration/github-app-observer.test.ts",
+      "ownership": {
+        "cases": {
+          "GitHub App observer input rejects symlinked private key files": "drivers/repo/git-access",
+          "GitHub App observer input rejects FIFO private key files without hanging": "drivers/repo/git-access",
+          "GitHub App observer mints a one-repository runner token and reuses it before expiry": "drivers/repo/git-access",
+          "GitHub App observer refreshes before the installation token expires": "drivers/repo/git-access",
+          "GitHub App observer can close pull requests with the scoped runner token": "drivers/repo/write",
+          "GitHub App observer deleteBranch uses a credential helper and leased Git push": "drivers/repo/git-access",
+          "GitHub App observer credential helper mints only for valid get operations": "drivers/repo/git-access",
+          "GitHub App observer credential helper does not mint for store or erase": "drivers/repo/git-access",
+          "GitHub App observer credential helper rejects unsupported operations and wrong targets": "drivers/repo/git-access",
+          "GitHub App observer credential helper keeps API origin override test-only and loopback": "drivers/repo/git-access",
+          "GitHub App observer token mint times out while reading a stalled response body": "drivers/repo/git-access",
+          "GitHub App observer REST calls time out while reading a stalled response body": "drivers/repo/git-access",
+          "GitHub App observer fails closed when GitHub cannot prove exact repository scope": "drivers/repo/git-access"
+        }
+      }
     },
     {
       "path": "tests/integration/qa-repository-remote-cleanup.test.ts",
@@ -279,7 +445,22 @@
         "repository cleanup retains the ref and PR on ownership mismatch",
         "repository cleanup rejects a malformed PR number before mutation",
         "repository cleanup preserves a concurrent ref update when Git refuses its stale lease"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "repository cleanup reconciles an unknown write and removes only the owned ref": "drivers/repo/write",
+          "repository cleanup retains the ref and PR on ownership mismatch": "drivers/repo/write",
+          "repository cleanup rejects a malformed PR number before mutation": "drivers/repo/write",
+          "repository cleanup preserves a concurrent ref update when Git refuses its stale lease": "drivers/repo/git-access",
+          "OpenShell reconciles each attempted draft after detachment, including lost replies": "drivers/repo/write",
+          "OpenShell retains both branches if Stop or Provider detachment is uncertain": "drivers/repo/write",
+          "OpenShell retains a foreign draft without losing the other cleanup or the proof error": "drivers/repo/write",
+          "OpenShell leaves a draft converted to Ready between list and close untouched": "drivers/repo/write",
+          "OpenShell reconciles a lost file write only while the exact prepared commit is visible": "drivers/repo/write",
+          "OpenShell retains the branch when the PR list disagrees with the publication attempt": "drivers/repo/write",
+          "OpenShell requires the complete draft link in the goal reply": "drivers/repo/write"
+        }
+      }
     },
     {
       "path": "tests/integration/first-agent-startup.test.ts",
@@ -292,7 +473,34 @@
         "embedded first-Agent retries Deploy with the replaced Source after a lost reply",
         "plain Codex first-Agent enrolls a Source only after a complete lookup",
         "first-Agent refuses missing or mismatched confirmed Installation state"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "first-Agent starts without installed workspace dependencies": "agent/first-start",
+          "first-Agent applies the Name rule before local setup": "agent/first-start",
+          "first-Agent accepts current Compose-backed Kubernetes development state": "agent/first-start",
+          "existing Local Setup uses the same Compose provider for first-Agent and QA": "agent/first-start",
+          "first-Agent requires dedicated Codex for OpenShell before external calls": "agent/first-start",
+          "first-Agent recognizes the prior OpenShell PAT policy only on an identified revision": "agent/first-start",
+          "first-Agent flags a prior OpenShell PAT revision and points at --replace-key": "agent/first-start",
+          "first-Agent admits dedicated Codex Control UI with OpenShell development state": "agent/first-start",
+          "first-Agent validates launcher-owned HTTPS endpoints before external calls": "agent/first-start",
+          "first-Agent admits a native admin origin on the default HTTPS port": "agent/first-start",
+          "first-Agent refuses missing or mismatched confirmed Installation state": "agent/first-start",
+          "first-Agent counts a prompt's characters as code points": "agent/first-start",
+          "first-Agent does not take the next flag as the prompt or harness": "agent/first-start",
+          "model verification retains safe failure metadata without forwarding probe output": "agent/diagnose",
+          "first-Agent diagnostics bind runtime streams and bound the authenticated HTTP read": "agent/diagnose",
+          "first-Agent follows the saved deployment outcome": "agent/first-start",
+          "first-Agent preserves live and abandoned locks until inspected recovery": "agent/first-start",
+          "first-Agent refuses a lock symlink without following or removing it": "agent/first-start",
+          "first-Agent keeps its saved record readable after a restrictive-umask attempt": "agent/first-start",
+          "first-Agent explains an invalid saved credential reference without changing the run": "agent/first-start",
+          "first-Agent refuses an unrecognized saved record without calling it old": "agent/first-start",
+          "embedded first-Agent retries Deploy with the replaced Source after a lost reply": "agent/first-start",
+          "plain Codex first-Agent enrolls a Source only after a complete lookup": "agent/first-start"
+        }
+      }
     },
     {
       "path": "tests/integration/first-agent-smoke.test.ts",
@@ -313,7 +521,96 @@
         "failed diagnostic reads return a fixed marker without exposing or throwing the error",
         "diagnostics project only fixed lifecycle fields",
         "the PostgreSQL copy retains stdout progress from its signalled pull command"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "smoke timing records overlapping admissions on one elapsed timeline": "tooling/select-tests",
+          "smoke timing retains failure and omits pending branches and free-form data": "tooling/select-tests",
+          "smoke timing records overlapping proxy readiness on one elapsed timeline": "drivers/channel/change-proxy",
+          "channel proxies bind only the advertised IPv4 address and refuse a wildcard": "drivers/channel/change-proxy",
+          "channel proxy readiness waits for both branches before handoff or failure": "drivers/channel/change-proxy",
+          "smoke timing isolates channel proxy deployments from subsequent checks": "drivers/channel/change-proxy",
+          "initial deployment timing stays open until the peer finishes verification": "agent/deploy",
+          "a failed B stops further A polls without replacing the first rejection": "agent/deploy",
+          "smoke timing preserves a rejected proxy wait and omits unreached waits": "drivers/channel/change-proxy",
+          "channel proxy waits for both signals in one poll and reports each first observation once": "drivers/channel/change-proxy",
+          "gateway timings report bounded intervals from the exact Ready Pod": "agent/deploy",
+          "the Actions smoke command reports no retirement waits when image setup is missing": "tooling/select-tests",
+          "runtime audit certificate commands use the caller's filtered environment": "observability/trace-audit",
+          "smoke stops after Local Setup if the channel proxy bridge is unavailable": "drivers/channel/change-proxy",
+          "the smoke installer reads a complete saved image selection": "delivery/verify-artifact",
+          "chat proof accepts the deterministic assistant answer": "agent/chat",
+          "chat proof rejects a prompt echo, missing role, and other non-assistant replies": "agent/chat",
+          "chat proof still requires HTTP success and the current nonce as text": "agent/chat",
+          "smoke API sends its key only to the selected controller origin": "tooling/select-tests",
+          "smoke API refuses a redirect instead of resending its key": "tooling/select-tests",
+          "generated: tests/integration/first-agent-smoke.test.ts :: `smoke API sends ${responseType} only once on HTTP 421`": "tooling/select-tests",
+          "smoke API preserves an HTTP chat stream and its request ID": "agent/chat",
+          "generated: tests/integration/first-agent-smoke.test.ts :: `deployment poll over HTTP: ${name}`": "agent/deploy",
+          "generated: tests/integration/first-agent-smoke.test.ts :: `deployment poll handles cancellation ${when} the lost-socket retry`": "agent/deploy",
+          "lost proxy updates and deployment submissions are never replayed": "drivers/channel/change-proxy",
+          "generated: tests/integration/first-agent-smoke.test.ts :: `deployment poll checks its deadline before retrying a socket lost at ${elapsed}ms (log takes ${logDelay}ms)`": "agent/deploy",
+          "deployment poll reports the terminal revision with late 503 on the Agent read": "agent/deploy",
+          "deployment poll reports the terminal revision with late socket on the Agent read": "agent/deploy",
+          "deployment poll reports the terminal revision with concurrent socket on the Agent read": "agent/deploy",
+          "deployment poll closes the retry window when either read fails": "agent/deploy",
+          "deployment poll reports the first of two reads that reject in the same turn": "agent/deploy",
+          "deployment poll preserves the earlier Agent error (rejected)": "agent/deploy",
+          "deployment poll preserves the earlier Agent error (synchronous)": "agent/deploy",
+          "deployment poll preserves the earlier Agent error (already rejected)": "agent/deploy",
+          "deployment poll requires the active revision and enforces its original deadline": "agent/deploy",
+          "stop observation accepts a fast shutdown and checks Pods afterward": "agent/deploy",
+          "default stop observation covers the selected gateway grace": "agent/deploy",
+          "the second stop can wait behind the serial worker's first gateway drain": "agent/deploy",
+          "an explicit shorter deadline is authoritative and does not start a later Pod read": "agent/deploy",
+          "permanent nonconvergence retains the active-pointer assertion and bounded state": "agent/deploy",
+          "a desired-state reversal fails without accepting an empty active pointer": "agent/deploy",
+          "an empty active pointer does not accept remaining Pods": "agent/deploy",
+          "both observation stages share the explicit deadline": "agent/deploy",
+          "invalid bounds fail before any observation": "agent/deploy",
+          "an observation that returns after its explicit deadline cannot report success": "agent/deploy",
+          "platform diagnostics identify a failed init stage even when bootstrap logs are unavailable": "agent/diagnose",
+          "failed diagnostic reads return a fixed marker without exposing or throwing the error": "agent/diagnose",
+          "diagnostics project only fixed lifecycle fields": "agent/diagnose",
+          "a stopped gateway summary names its shutdown outcome and every clean-close receipt": "agent/diagnose",
+          "a successful setup stops an idle watcher at once without another capture": "tooling/select-tests",
+          "a failed setup stops the watcher at once with one final capture": "tooling/select-tests",
+          "a successful setup stops and reaps an in-flight watcher command": "tooling/select-tests",
+          "smoke slots keep CI's names at slot 0 and give other slots distinct host resources": "tooling/select-tests",
+          "a malformed or out-of-range smoke slot fails with the setting's name": "tooling/select-tests",
+          "cluster events print oldest to newest by observed instant, whatever field carries it": "agent/diagnose",
+          "installed Git API keeps credentials off ambient proxies and redirects": "drivers/sandbox/openshell/git-access",
+          "Git expiry observation stops on exact-scope runtime retirement without exposing supplier text": "drivers/sandbox/openshell/git-access",
+          "prepared-Git image registry handoff: lost-create": "delivery/verify-artifact",
+          "prepared-Git image registry handoff: lost-start": "delivery/verify-artifact",
+          "prepared-Git image registry handoff: success": "delivery/verify-artifact",
+          "the smoke bake only pushes the controller and runtime images, and loads the provider image": "delivery/verify-artifact",
+          "an artifact-backed smoke derives trust and provider images without compiling a runtime": "delivery/verify-artifact",
+          "the prepared-Git bake still loads both images and builds no provider image": "delivery/verify-artifact",
+          "only the registry acceptance selects the loopback registry and the PostgreSQL copy": "delivery/verify-artifact",
+          "bake metadata selects both pushed images by registry digest": "delivery/verify-artifact",
+          "the provider image is the runtime's pinned Node base with only the runtime's ws package": "delivery/verify-artifact",
+          "the smoke copies Local Setup's PostgreSQL pin, not another image": "delivery/verify-artifact",
+          "the PostgreSQL copy pulls the pin and returns the loopback registry digest": "delivery/verify-artifact",
+          "the PostgreSQL copy retains stdout progress from its signalled pull command": "delivery/verify-artifact",
+          "the PostgreSQL copy refuses a registry manifest that names another image": "delivery/verify-artifact",
+          "the PostgreSQL copy refuses manifest bytes that do not match the recorded digest": "delivery/verify-artifact",
+          "the PostgreSQL copy needs a loopback registry and touches nothing otherwise": "delivery/verify-artifact",
+          "the PostgreSQL copy refuses a registry that does not serve the pushed manifest": "delivery/verify-artifact",
+          "the PostgreSQL copy needs the digest docker push reports": "delivery/verify-artifact",
+          "with the containerd image store PostgreSQL keeps the archive path": "delivery/verify-artifact",
+          "smoke API sends one JSON PUT and fails on HTTP 421": "agent/edit-workspace",
+          "workspace reads observe paired and solo channel proxy deployments through the smoke API": "agent/edit-workspace",
+          "workspace reads sample only A's Gateway Service and drain a late lookup without blocking either Agent": "agent/edit-workspace",
+          "generated: tests/integration/first-agent-smoke-workspace-cases.ts :: `workspace Gateway samples report unknown for ${label} and count an empty slice`": "agent/edit-workspace",
+          "workspace reads bound a stalled Gateway lookup and preserve the deployment error": "agent/edit-workspace",
+          "workspace reads require the peer edit before starting the solo deployment": "agent/edit-workspace",
+          "workspace reads require an exact baseline before starting deployment": "agent/edit-workspace",
+          "generated: tests/integration/first-agent-smoke-workspace-cases.ts :: `workspace reads fail if ${scenario.label}`": "agent/edit-workspace",
+          "generated: tests/integration/first-agent-smoke-workspace-cases.ts :: `workspace observer ${scenario.label}`": "agent/edit-workspace",
+          "workspace reads drain a pending read and preserve the original deployment failure": "agent/edit-workspace"
+        }
+      }
     },
     {
       "path": "tests/integration/compute-singleton-worker.test.ts",
@@ -321,13 +618,28 @@
         "before-commit Compute Drivers must expose an activation operation",
         "Compute Driver maintenance intervals must be positive safe integers",
         "worker timer settings must fit a Node.js timer"
-      ]
+      ],
+      "ownership": {
+        "scenario": "agent/deploy"
+      }
     },
     {
-      "path": "tests/integration/worker-shutdown.test.ts"
+      "path": "tests/integration/worker-shutdown.test.ts",
+      "ownership": {
+        "scenario": "drivers/repo/manage-session"
+      }
     },
     {
-      "path": "tests/integration/local-first-agent-session-identity.test.ts"
+      "path": "tests/integration/local-first-agent-session-identity.test.ts",
+      "ownership": {
+        "cases": {
+          "only a verified startup session can tolerate a short gap in Gateway reads": "agent/first-start",
+          "native model failure reports only the bounded Credential Proxy refusal": "agent/diagnose",
+          "native placement capture rejects foreign or missing identity before reading placement": "agent/first-start",
+          "native placement capture preserves owned failure and later fresh diagnostics": "agent/diagnose",
+          "the native placement failure receipt distinguishes Gateway queue and catalog errors": "agent/diagnose"
+        }
+      }
     },
     {
       "path": "tests/integration/ci-runner.test.ts",
@@ -340,14 +652,20 @@
         "complete lifecycle restricts manifest selection before effects",
         "complete lifecycle losing an attempt claim cannot run phases or clean its winner",
         "complete lifecycle owns detached test groups after deadline or coordinator loss"
-      ]
+      ],
+      "ownership": {
+        "scenario": "tooling/select-tests"
+      }
     },
     {
       "path": "tests/integration/ci-runner-native-child.test.ts",
       "expectedTests": [
         "native child query retains only an observed stage from its own failed exec",
         "runner reports a native child stage only on the canonical failed topology case"
-      ]
+      ],
+      "ownership": {
+        "scenario": "tooling/select-tests"
+      }
     },
     {
       "path": "tests/integration/ci-runner-process-ownership.test.ts",
@@ -360,7 +678,10 @@
         "run reports a cleanup that fails once a cancelled job's shell is gone as cancelled",
         "run kills a timed-out file's whole process group after the timeout record",
         "run records a timed-out file's interrupted test and output tail in the diagnostics report"
-      ]
+      ],
+      "ownership": {
+        "scenario": "tooling/select-tests"
+      }
     },
     {
       "path": "tests/integration/ci-runner-openshell-progress.test.ts",
@@ -370,7 +691,10 @@
         "CI retains the unfinished upstream stage without changing the failed case",
         "CI records only observed upstream replacement checkpoints on failure",
         "CI binds upstream replacement progress to the case cutoff"
-      ]
+      ],
+      "ownership": {
+        "scenario": "tooling/select-tests"
+      }
     },
     {
       "path": "tests/integration/ci-runner-case-enforcement.test.ts",
@@ -378,7 +702,10 @@
         "unknown selection options fail before running tests or writing receipts",
         "focused runs retain case enforcement and cleanup but cannot complete a full lane",
         "run fails missing expected tests, skipped expected tests, skips, todos, and missing required env"
-      ]
+      ],
+      "ownership": {
+        "scenario": "tooling/select-tests"
+      }
     },
     {
       "path": "tests/integration/ci-runner-file-outcomes.test.ts",
@@ -389,37 +716,87 @@
         "run records a sanitized file failure after all reported cases pass",
         "run records failed, skipped, todo, and passed dispositions separately",
         "run keeps the enrollment operation pending when the parent is interrupted"
-      ]
+      ],
+      "ownership": {
+        "scenario": "tooling/select-tests"
+      }
     },
     {
-      "path": "tests/integration/ci-runner-deadline.test.ts"
+      "path": "tests/integration/ci-runner-deadline.test.ts",
+      "ownership": {
+        "scenario": "tooling/select-tests"
+      }
     },
     {
-      "path": "tests/integration/ci-runner-cleanup-allowance.test.ts"
+      "path": "tests/integration/ci-runner-cleanup-allowance.test.ts",
+      "ownership": {
+        "scenario": "tooling/select-tests"
+      }
     },
     {
-      "path": "tests/integration/ci-runner-preparation.test.ts"
+      "path": "tests/integration/ci-runner-preparation.test.ts",
+      "ownership": {
+        "scenario": "tooling/select-tests"
+      }
     },
     {
-      "path": "tests/integration/ci-runner-failure-output.test.ts"
+      "path": "tests/integration/ci-runner-failure-output.test.ts",
+      "ownership": {
+        "scenario": "tooling/select-tests"
+      }
     },
     {
-      "path": "tests/integration/ci-runner-aggregate.test.ts"
+      "path": "tests/integration/ci-runner-aggregate.test.ts",
+      "ownership": {
+        "scenario": "tooling/select-tests"
+      }
     },
     {
-      "path": "tests/integration/ci-runner-scheduling.test.ts"
+      "path": "tests/integration/ci-runner-scheduling.test.ts",
+      "ownership": {
+        "scenario": "tooling/select-tests"
+      }
     },
     {
-      "path": "tests/integration/ci-runner-redaction.test.ts"
+      "path": "tests/integration/ci-runner-redaction.test.ts",
+      "ownership": {
+        "scenario": "tooling/select-tests"
+      }
     },
     {
-      "path": "tests/integration/ci-runner-first-agent-startup.test.ts"
+      "path": "tests/integration/ci-runner-first-agent-startup.test.ts",
+      "ownership": {
+        "scenario": "tooling/select-tests"
+      }
     },
     {
-      "path": "tests/integration/k3d-quickstart-diagnostics.test.ts"
+      "path": "tests/integration/k3d-quickstart-diagnostics.test.ts",
+      "ownership": {
+        "cases": {
+          "quickstart registers the staged token as a Codex PAT and keeps its ready Source ID": "credentials/manage-source",
+          "quickstart refuses a changed static Source example before writing setup scripts": "credentials/manage-source",
+          "quickstart setup failure projects startup and deployment diagnostics without private output": "agent/diagnose",
+          "quickstart browser recall publishes a source location without the private state path": "agent/chat",
+          "quickstart Linear failures keep malformed evidence and diagnostic errors private": "drivers/plugin/use-tool",
+          "quickstart Linear history rejects array rows and content blocks": "drivers/plugin/use-tool",
+          "quickstart Linear history checks fields before accepting the matched run": "drivers/plugin/use-tool",
+          "quickstart Linear history requires prompt and result text": "drivers/plugin/use-tool",
+          "k3d demo helpers keep persistent signal listeners, log concise notices once, and drain LIFO cleanups": "installation/initialize",
+          "k3d demo runs cleanups in LIFO order removing the state file last even when a cleanup throws": "installation/initialize",
+          "k3d demo aborts before workspace connect and billed model turn when SIGINT arrives during startup": "installation/initialize",
+          "k3d demo finishes workspace connect on SIGTERM without calling the billed model turn or failing with a stack trace": "installation/initialize",
+          "k3d demo ignores duplicate SIGINT and SIGTERM during teardown and logs one concise notice": "installation/initialize",
+          "quickstart browser matcher accepts bare or prose nonce replies and reports secret-free drop counters": "agent/chat",
+          "quickstart browser matcher enforces token boundaries, normalized prompt echoes, session drop order, and counter clamping": "agent/chat",
+          "quickstart private-step forwards only exact numeric terminal assistant timeout counters": "agent/chat"
+        }
+      }
     },
     {
-      "path": "tests/integration/ci-impact-gate.test.ts"
+      "path": "tests/integration/ci-impact-gate.test.ts",
+      "ownership": {
+        "scenario": "tooling/select-tests"
+      }
     },
     {
       "path": "tests/integration/metrics-monitoring-readiness.test.ts",
@@ -433,58 +810,96 @@
         "Prometheus readiness retries an interrupted response body",
         "null or malformed Prometheus responses retain their stage and status",
         "a container exit preserves the role and exit code without attempting a query"
-      ]
+      ],
+      "ownership": {
+        "scenario": "observability/dashboard"
+      }
     },
     {
-      "path": "tests/integration/full-integration-preflight.test.ts"
+      "path": "tests/integration/full-integration-preflight.test.ts",
+      "ownership": {
+        "scenario": "tooling/select-tests"
+      }
     },
     {
-      "path": "tests/integration/full-integration-schedule.test.ts"
+      "path": "tests/integration/full-integration-schedule.test.ts",
+      "ownership": {
+        "scenario": "tooling/select-tests"
+      }
     },
     {
-      "path": "tests/integration/full-integration-reuse.test.ts"
+      "path": "tests/integration/full-integration-coverage.test.ts",
+      "ownership": {
+        "scenario": "tooling/select-tests"
+      }
     },
     {
-      "path": "tests/integration/full-integration-coverage.test.ts"
+      "path": "tests/integration/full-integration-workflow.test.ts",
+      "ownership": {
+        "scenario": "tooling/select-tests"
+      }
     },
     {
-      "path": "tests/integration/full-integration-workflow.test.ts"
+      "path": "tests/integration/qa-repository-materialization.test.ts",
+      "ownership": {
+        "cases": {
+          "hosted repository egress selects only public GitHub API and Git IPv4 networks": "network/enforce-egress",
+          "QA credential materializer reads reviewed registry files only for repository scenarios": "tooling/select-tests",
+          "QA credential materializer validates isolated repository fixture target": "tooling/select-tests"
+        }
+      }
     },
     {
-      "path": "tests/integration/qa-repository-materialization.test.ts"
+      "path": "tests/integration/ci-cleanup.test.ts",
+      "ownership": {
+        "scenario": "tooling/select-tests"
+      }
     },
     {
-      "path": "tests/integration/ci-cleanup.test.ts"
+      "path": "tests/integration/ci-prepare-postgres.test.ts",
+      "ownership": {
+        "scenario": "tooling/select-tests"
+      }
     },
     {
-      "path": "tests/integration/ci-prepare-postgres.test.ts"
+      "path": "tests/integration/ci-prepare-postgres-diagnostics.test.ts",
+      "ownership": {
+        "scenario": "tooling/select-tests"
+      }
     },
     {
-      "path": "tests/integration/ci-prepare-postgres-diagnostics.test.ts"
+      "path": "tests/integration/runtime-image-failure-output.test.ts",
+      "ownership": {
+        "scenario": "delivery/start-images"
+      }
     },
     {
-      "path": "tests/integration/runtime-image-failure-output.test.ts"
+      "path": "tests/integration/ci-image-reconciliation.test.ts",
+      "ownership": {
+        "scenario": "tooling/select-tests"
+      }
     },
     {
-      "path": "tests/integration/ci-image-reconciliation.test.ts"
-    },
-    {
-      "path": "tests/integration/ci-prepare-image-cache.test.ts"
+      "path": "tests/integration/ci-prepare-image-cache.test.ts",
+      "ownership": {
+        "scenario": "tooling/select-tests"
+      }
     },
     {
       "path": "tests/integration/migration-source-refusal.test.ts",
       "ownership": {
         "cases": {
-          "receipt refusals locate the first difference in each eligible history without printing row data": "installation/upgrade"
+          "the journal lists every SQL migration shipped in the controller image exactly once": "delivery/verify-artifact",
+          "receipt refusals locate the first difference in each eligible history without printing row data": "installation/upgrade",
+          "the migration command reports malformed release metadata before connecting": "installation/upgrade",
+          "the migration command gives redacted connection guidance only for a refused connection": "installation/upgrade"
         }
       }
     },
     {
       "path": "tests/integration/ci-prepare.test.ts",
       "ownership": {
-        "cases": {
-          "CI requires registered scenarios and reuse of existing test fixtures": "tooling/select-tests"
-        }
+        "scenario": "tooling/select-tests"
       }
     },
     {
@@ -492,124 +907,571 @@
       "expectedTests": [
         "focused CI selection fails before tool setup or lane preparation",
         "installer cache selection covers whole lanes and preserves focused image selection"
-      ]
+      ],
+      "ownership": {
+        "scenario": "tooling/select-tests"
+      }
     },
     {
-      "path": "tests/integration/ci-prepare-k3d.test.ts"
+      "path": "tests/integration/ci-prepare-k3d.test.ts",
+      "ownership": {
+        "scenario": "tooling/select-tests"
+      }
     },
     {
-      "path": "tests/integration/ci-image-pull.test.ts"
+      "path": "tests/integration/ci-image-pull.test.ts",
+      "ownership": {
+        "scenario": "delivery/verify-artifact"
+      }
     },
     {
-      "path": "tests/integration/ci-image-config-digest.test.ts"
+      "path": "tests/integration/ci-image-config-digest.test.ts",
+      "ownership": {
+        "scenario": "delivery/verify-artifact"
+      }
     },
     {
-      "path": "tests/integration/skipper-release.test.ts"
+      "path": "tests/integration/skipper-release.test.ts",
+      "ownership": {
+        "cases": {
+          "Skipper cold recovery accepts clipped duration and joins only bounded absolute deadlines": "drivers/repo/manage-session",
+          "cold model resources reach the ownership receipt before the next Docker operation": "tooling/select-tests",
+          "aggregate qualifies only the independently selected Skipper image set with complete installed proof": "delivery/verify-artifact",
+          "prepared Skipper writes runtime credentials only for explicit false": "drivers/repo/git-access",
+          "installed Skipper receiver reports failures without exposing response content": "drivers/repo/git-access",
+          "private Git installer retains its process exit through wrapper cleanup": "drivers/repo/git-access",
+          "installed Skipper failure retention preserves known checkpoints and withholds unknown data": "tooling/select-tests",
+          "installed Skipper retains only attributed evidence on rejected gateway requests": "tooling/select-tests"
+        }
+      }
     },
     {
-      "path": "tests/integration/repository-credentials-draft-pr-cli.test.ts"
+      "path": "tests/integration/repository-credentials-draft-pr-cli.test.ts",
+      "ownership": {
+        "scenario": "drivers/repo/write"
+      }
     },
     {
-      "path": "tests/integration/ci-keycloak.test.ts"
+      "path": "tests/integration/ci-keycloak.test.ts",
+      "ownership": {
+        "scenario": "identity/sign-in"
+      }
     },
     {
-      "path": "tests/integration/ci-download-pinned.test.ts"
+      "path": "tests/integration/ci-download-pinned.test.ts",
+      "ownership": {
+        "scenario": "tooling/select-tests"
+      }
     },
     {
-      "path": "tests/integration/ci-registry-transport.test.ts"
+      "path": "tests/integration/ci-registry-transport.test.ts",
+      "ownership": {
+        "scenario": "tooling/select-tests"
+      }
     },
     {
-      "path": "tests/integration/k3d-launcher.test.ts"
+      "path": "tests/integration/k3d-launcher.test.ts",
+      "ownership": {
+        "cases": {
+          "k3d defaults to the foreground OpenClaw and OCC console demo": "installation/initialize",
+          "k3d model flags override inherited and prepared settings for both Harnesses": "agent/switch-model",
+          "k3d model options retain environment-only use and accept equals syntax": "agent/switch-model",
+          "k3d rejects missing model option values and unsupported actions before preparation": "installation/initialize",
+          "k3d demo selects native OpenClaw through OpenShell": "installation/initialize",
+          "k3d fails immediately without a model credential in non-interactive use": "installation/initialize",
+          "k3d demo runs all teardown even when the state path cannot be removed": "installation/initialize",
+          "k3d reset does not require a model credential": "installation/initialize",
+          "k3d reset stops before the database reset when namespace enumeration fails": "installation/initialize",
+          "k3d reset removes a stale demo marker": "installation/initialize",
+          "k3d reset deletes owned auxiliary test namespaces and leaves system namespaces intact": "installation/initialize",
+          "k3d down removes a stale demo marker": "installation/initialize",
+          "k3d down discovers native OpenClaw state without a Harness flag": "installation/initialize",
+          "k3d serializes demo, test, reset, and down against an active lifecycle owner": "installation/initialize",
+          "k3d rejects another checkout's prepared state before reset or reuse": "installation/initialize",
+          "k3d rejects a prepared native image built from a checkout": "installation/initialize",
+          "k3d validates prepared state metadata before reset": "installation/initialize",
+          "k3d refuses to reuse or clean up another container endpoint's state": "installation/initialize",
+          "k3d refuses a foreign container endpoint behind a custom state directory": "installation/initialize",
+          "k3d refuses a foreign endpoint before reset-resume preparation": "installation/initialize",
+          "k3d refuses an unreadable journal before preparation": "installation/initialize",
+          "k3d get prints one selected demo or cluster value without preparing resources": "installation/initialize",
+          "k3d get reports an unavailable field without printing incomplete demo state": "installation/initialize",
+          "k3d copy sends sensitive values only to the clipboard": "installation/initialize",
+          "generated: tests/integration/k3d-launcher-state-cases.ts :: `k3d copy leaves the clipboard untouched for a ${reason} demo`": "installation/initialize",
+          "k3d copy propagates a clipboard failure after reading the password": "installation/initialize",
+          "k3d copy reads an explicitly selected password exactly": "installation/initialize",
+          "k3d copy enforces PID liveness even with --harness or OCC_K3D_STATE_DIR": "installation/initialize",
+          "k3d password copy discovers an active native OpenClaw demo without a Harness flag": "installation/initialize",
+          "k3d copy requires a Harness flag when multiple demos are active": "installation/initialize",
+          "k3d copy supports a Linux Wayland clipboard": "installation/initialize",
+          "k3d get rejects sensitive fields": "installation/initialize",
+          "k3d info reports local state and non-secret connection values": "installation/initialize",
+          "k3d info reports stale demo state instead of ready for a dead PID or corrupt demo JSON": "installation/initialize",
+          "k3d info reports incomplete cleanly for missing or corrupt prepared state without stack traces": "installation/initialize",
+          "generated: tests/integration/k3d-launcher-dispatch-cases.ts :: `${engine} k3d launcher selects the dedicated Codex routing integration`": "tooling/select-tests",
+          "k3d test selects the dedicated native OpenClaw integration": "tooling/select-tests",
+          "k3d pulls every pinned Node build base before offline image preparation": "installation/initialize",
+          "k3d rejects an unsupported Harness option": "installation/initialize",
+          "Linux Podman uses its native API socket": "installation/initialize",
+          "Linux Podman clears an inherited named connection": "installation/initialize",
+          "k3d rejects podman-docker shims instead of treating them as Docker": "installation/initialize",
+          "auto engine selection falls back to Docker when Podman preflight fails, while explicit Podman fails hard": "installation/initialize",
+          "k3d rejects unknown flags and extra positional args with exit 2 and accepts --help after a subcommand": "installation/initialize",
+          "native OpenClaw preparation requires its API key instead of a Codex token": "installation/initialize",
+          "generated: tests/integration/k3d-launcher-destination-cases.ts :: `native launcher preserves custom destinations through ${afterReset ? \"reset\" : \"fresh\"} preparation`": "agent/switch-model",
+          "native launcher rejects malformed destinations before preparation": "agent/switch-model"
+        }
+      }
     },
     {
-      "path": "tests/integration/ci-openshell-preparation.test.ts"
+      "path": "tests/integration/ci-openshell-preparation.test.ts",
+      "ownership": {
+        "scenario": "drivers/sandbox/openshell/provision"
+      }
     },
     {
-      "path": "tests/integration/ci-openshell.test.ts"
+      "path": "tests/integration/ci-openshell.test.ts",
+      "ownership": {
+        "cases": {
+          "OpenShell native MCP evidence ties the reply to a fresh authenticated call": "drivers/plugin/use-tool",
+          "OpenShell durable proof requires two ordered successful commands in one complete rollout": "drivers/sandbox/openshell/enforce-policy",
+          "OpenShell durable proof requires exactly two distinct nonblank nonces": "drivers/sandbox/openshell/enforce-policy",
+          "OpenShell durable proof rejects corruption before proof and ignores later records": "drivers/sandbox/openshell/enforce-policy",
+          "OpenShell failure summaries retain bounded Compute causes without provider or chat text": "agent/diagnose",
+          "OpenShell worker sinks omit response text and share both credential checks": "agent/diagnose",
+          "OpenShell persisted queue records survive the reporter's per-line limit": "agent/diagnose",
+          "OpenShell activation diagnostics share one deadline and preserve the original failure": "agent/diagnose",
+          "OpenShell replacement failure detail preserves denied and adjacent worker state": "agent/diagnose",
+          "OpenShell turnover accepts established relay failures, not connection admission denials": "drivers/sandbox/openshell/enforce-policy",
+          "a failed protected update reports its stored job state without disclosing Gateway text": "agent/diagnose",
+          "OpenShell Helm chart image values use the registry and digest contract": "drivers/sandbox/openshell/provision",
+          "the OpenShell installation wait surfaces terminal deployment refusals on the first poll": "drivers/sandbox/openshell/provision",
+          "OpenShell worker completion requires the original activation event": "drivers/sandbox/openshell/provision",
+          "OpenShell worker completion reports committed failure after an unavailable read": "drivers/sandbox/openshell/provision",
+          "OpenShell worker completion reports only a matching model probe cause": "drivers/sandbox/openshell/provision",
+          "optional activation binds the Gateway observation to the failed deployment": "drivers/sandbox/openshell/withdraw-plugin",
+          "the OpenShell policy replacement timeout reports only the last recognized deployment status": "drivers/sandbox/openshell/enforce-policy",
+          "OpenShell outage proof reads the status only for work queued after an attempt": "drivers/sandbox/openshell/provision",
+          "OpenShell outage proof counts a pass that waited on the gateway without an attempt": "drivers/sandbox/openshell/provision",
+          "OpenShell host probes retain the exposed hostname while connecting to loopback": "network/change-routing",
+          "model outage requires an accepted turn and its own failed terminal": "drivers/sandbox/openshell/enforce-policy",
+          "OpenShell probe observes its command after the turn ends, or preserves the unknown outcome": "drivers/sandbox/openshell/enforce-policy",
+          "OpenShell probe waits for a command that outlives its turn up to the fixture's bound": "drivers/sandbox/openshell/enforce-policy",
+          "a turn the model answered at capacity runs again only for its own final error before any action": "drivers/sandbox/openshell/enforce-policy",
+          "OpenShell fixture networking admits the supervisor callback without granting tenant Pods": "drivers/sandbox/openshell/enforce-policy",
+          "the upstream Git probe distinguishes a disconnected receiver, a new credential and stale evidence": "drivers/sandbox/openshell/git-access",
+          "unexpected model output cannot enter Git outage diagnostics": "drivers/sandbox/openshell/git-access"
+        }
+      }
     },
     {
-      "path": "tests/integration/ci-logging.test.ts"
+      "path": "tests/integration/ci-logging.test.ts",
+      "ownership": {
+        "scenario": "observability/trace-turn"
+      }
     },
     {
-      "path": "tests/integration/ci-go-test.test.ts"
+      "path": "tests/integration/ci-go-test.test.ts",
+      "ownership": {
+        "scenario": "tooling/select-tests"
+      }
     },
     {
-      "path": "tests/integration/container-release.test.ts"
+      "path": "tests/integration/container-release.test.ts",
+      "ownership": {
+        "cases": {
+          "chart release binds one exact image publication to the OCE version": "delivery/verify-artifact",
+          "release preparation uses the reviewed image recipe, base and Helm files after main advances": "delivery/verify-artifact",
+          "staged release chart records both verified digests and defaults to the controller digest": "delivery/verify-artifact",
+          "a chart retry accepts matching files across Helm package timestamps and rejects changed templates": "delivery/verify-artifact",
+          "chart bootstrap package is valid OCI chart content but cannot be installed": "delivery/verify-artifact",
+          "chart push accepts a digest on stderr only after a successful exit": "delivery/verify-artifact",
+          "container release requires manual execution of the trusted main workflow": "delivery/verify-artifact",
+          "private-source container preparation requires the exact false string": "delivery/verify-artifact",
+          ".github/workflows/container-promote.yml requires public source and workflow identity even with PUBLISH false": "delivery/verify-artifact",
+          ".github/workflows/container-bootstrap.yml requires public source and workflow identity even with PUBLISH false": "delivery/verify-artifact",
+          ".github/workflows/container-resume.yml requires public source and workflow identity even with PUBLISH false": "delivery/verify-artifact",
+          "only explicit bootstrap lookups tolerate missing package metadata": "delivery/verify-artifact",
+          "container context rejects malformed repository privacy in preparation and publication": "delivery/verify-artifact",
+          "post-marker metadata retries only 404 and remains bounded": "delivery/verify-artifact",
+          "GHCR publication accepts omitted repository metadata without approval and rejects unsafe packages": "delivery/verify-artifact",
+          "container release requires exact successful CI identity and its aggregate job": "delivery/verify-artifact",
+          "generated: tests/integration/container-release.test.ts :: `container source ${scenario.name}`": "delivery/verify-artifact",
+          "container publication requires main-only environments and public matching packages": "delivery/verify-artifact",
+          "private packages are accepted only for explicit marker bootstrap": "delivery/verify-artifact",
+          "prepared OCI metadata cannot cross source, image, attempt, CI or base-image boundaries": "delivery/verify-artifact",
+          "offline download client projection binds image metadata to the selected publication platform": "delivery/verify-artifact",
+          "OCI archive validation binds both platforms to their real manifest and config blobs": "delivery/verify-artifact",
+          "metadata GET transport retries are bounded, diagnostic and do not retry denials": "delivery/verify-artifact",
+          "native platform exports verify offline and assemble into a digest-bound archive": "delivery/verify-artifact",
+          "the runtime release smoke runs every Image Runtime Startup file": "delivery/start-images",
+          "native smoke rejects a transported image with another configuration before startup": "delivery/start-images"
+        }
+      }
     },
     {
-      "path": "tests/integration/release-oce.test.ts"
+      "path": "tests/integration/release-oce.test.ts",
+      "ownership": {
+        "scenario": "delivery/verify-artifact"
+      }
     },
     {
       "path": "tests/integration/cli-release.test.ts",
       "expectedTests": [
         "CLI release builds four installable platform binaries and rejects changed assets"
-      ]
+      ],
+      "ownership": {
+        "scenario": "delivery/verify-artifact"
+      }
     },
     {
-      "path": "tests/integration/container-resume.test.ts"
+      "path": "tests/integration/container-resume.test.ts",
+      "ownership": {
+        "scenario": "delivery/verify-artifact"
+      }
     },
     {
-      "path": "tests/integration/container-promote.test.ts"
+      "path": "tests/integration/container-promote.test.ts",
+      "ownership": {
+        "scenario": "delivery/verify-artifact"
+      }
     },
     {
-      "path": "tests/conformance/ssh-compute.test.ts"
+      "path": "tests/conformance/ssh-compute.test.ts",
+      "ownership": {
+        "scenario": "drivers/compute/manage-host"
+      }
     },
     {
-      "path": "tests/integration/ssh-compute-startup.test.ts"
+      "path": "tests/integration/ssh-compute-startup.test.ts",
+      "ownership": {
+        "scenario": "drivers/compute/manage-host"
+      }
     },
     {
-      "path": "tests/conformance/runtime-probe-cpu-counter.test.ts"
+      "path": "tests/conformance/runtime-probe-cpu-counter.test.ts",
+      "ownership": {
+        "scenario": "agent/diagnose"
+      }
     },
     {
-      "path": "tests/conformance/runtime-gateway-state-migration.test.ts"
+      "path": "tests/conformance/runtime-gateway-state-migration.test.ts",
+      "ownership": {
+        "cases": {
+          "Gateway state migration skips fresh, current, uninitialized and newer databases": "installation/upgrade",
+          "Gateway state migration runs Doctor for an older shared state database beside current agent databases": "installation/upgrade",
+          "Gateway state migration waits for the settled Doctor result and preserves warnings": "installation/upgrade",
+          "Gateway state migration refuses incomplete maintenance even after schemas advance": "installation/upgrade",
+          "Gateway state migration names the failure when Doctor leaves an older agent database": "installation/upgrade",
+          "Gateway state migration leaves an agent database it cannot read to OpenClaw's own check": "installation/upgrade",
+          "Gateway state migration names a Doctor that could not start or was killed": "installation/upgrade",
+          "Gateway state migration stops Doctor with the signal it got and exits": "installation/upgrade",
+          "Kubernetes state migration releases a Doctor that did not complete before it exits or holds": "installation/upgrade",
+          "Kubernetes and Docker Gateway programs share the migration step and stay down after a failure": "installation/upgrade",
+          "Docker development Gateway starts current state without Doctor": "installation/upgrade",
+          "Docker development Gateway refuses an unreadable pending-maintenance marker before native startup": "installation/upgrade",
+          "Docker development Gateway migrates an older agent database before starting OpenClaw": "installation/upgrade",
+          "Docker development Gateway exits without starting OpenClaw when Doctor leaves an older agent database": "installation/upgrade",
+          "Docker development Gateway exits without starting OpenClaw on an unexpected migration error": "installation/upgrade",
+          "Harness starts current and fresh workspace node state without Doctor": "installation/upgrade",
+          "Harness migrates older workspace node state with the node's environment before native setup": "installation/upgrade",
+          "Harness retries refused maintenance after schemas advance and skips it only after successful settlement": "installation/upgrade",
+          "Harness holds without native setup or children when Doctor leaves older workspace node state": "installation/upgrade",
+          "Harness holds on a failed native setup with one bounded line and serves the held check": "agent/diagnose",
+          "Harness keeps OpenClaw's recovery hints out of a failed native setup's log": "agent/diagnose",
+          "Harness keeps the cause beside OpenClaw's recovery hint": "agent/diagnose",
+          "Harness keeps holding when the status port cannot be bound": "agent/diagnose",
+          "Harness replays a successful native setup's diagnostics": "agent/diagnose",
+          "Harness names a failed native setup that reported no message": "agent/diagnose",
+          "Harness releases the node state of a Doctor stopped with its Pod before it exits": "agent/recover",
+          "Harness exits within the stop's grace when its stopped Doctor's CLI keeps the locks": "agent/recover",
+          "Harness holds a node state lock whose holder it cannot verify stopped, naming OpenClaw's holders": "agent/recover",
+          "Harness keeps the failed step's check when the inspection names no holder": "agent/diagnose",
+          "Harness releases a native setup that did not exit 0 and never one that did not start": "agent/recover",
+          "Strands split file-node publishes gateway-state-lock to workspace outcome after lock inspection": "drivers/sandbox/strands-box/isolate-workspace",
+          "Native worker requires a matching placeholder or explicit public access for imported MCP": "drivers/plugin/use-tool",
+          "Native worker connects current and fresh node state without Doctor": "installation/upgrade",
+          "Native worker readiness shares one running identity check among concurrent requests": "drivers/compute/reconnect",
+          "Native worker readiness checks again after a failed check and ignores a disconnected caller": "drivers/compute/reconnect",
+          "Native worker readiness answers 503 at its deadline when a check never settles": "drivers/compute/reconnect",
+          "Native worker migrates older node state without the model credential before it connects": "installation/upgrade",
+          "Native worker holds unready without connecting when Doctor leaves older node state": "installation/upgrade"
+        }
+      }
     },
     {
-      "path": "tests/conformance/node-test-summary.test.ts"
+      "path": "tests/conformance/node-test-summary.test.ts",
+      "ownership": {
+        "scenario": "tooling/select-tests"
+      }
     },
     {
-      "path": "tests/conformance/runtime-model-probe-settlement.test.ts"
+      "path": "tests/conformance/runtime-model-probe-settlement.test.ts",
+      "ownership": {
+        "cases": {
+          "probe settlement accepts ready and failed outcomes without accepting partial readiness": "agent/diagnose",
+          "diagnostics ignore malformed mixed logs and do not retain input": "agent/diagnose",
+          "measurement records rounded finite values and leaves absent values null": "agent/diagnose",
+          "raw probe fields preserve diagnostics and reject nonfinite measurements": "agent/diagnose",
+          "actual starved-case callback accepts READY; guard-removal control does not": "agent/diagnose",
+          "owned inert Node child proves marker observation and terminal settlement": "tooling/select-tests",
+          "a rejected owned inert child is not counted as started": "tooling/select-tests",
+          "real Node reporter retains only closed probe failure observations": "tooling/select-tests",
+          "reporter rejects unknown categories and strips unbounded or arbitrary fields": "tooling/select-tests",
+          "the upfront credential check runs only where OpenClaw would send the same request": "credentials/start-gateway",
+          "the upfront check keeps only closed-set body tokens from its child": "credentials/start-gateway",
+          "the upfront request exits 3 only when the provider answers 401": "credentials/start-gateway",
+          "the upfront child names a 401 body's shape and closed-set code and type, never its text": "credentials/start-gateway",
+          "real generated probe marks spawn return and cleanup without changing CAP": "agent/diagnose",
+          "an OpenClaw probe timeout is classified by CPU wait inside its window (finding 2675)": "agent/diagnose",
+          "the probe CLI preload records the CPU wait of OpenClaw's timeout window": "agent/diagnose"
+        }
+      }
     },
     {
-      "path": "tests/conformance/plugin-runtime-policy.test.ts"
+      "path": "tests/conformance/plugin-runtime-policy.test.ts",
+      "ownership": {
+        "cases": {
+          "repository Workspace admission requires managed mode and the Agent-owned node route": "drivers/sandbox/openshell/enforce-policy",
+          "inspected Dedicated OpenClaw uses the enrolled native worker and exact bounded reply policy": "drivers/sandbox/openshell/isolate-workspace",
+          "inspected workspace starts for ordinary setup then selects the exact revision-owned node": "drivers/sandbox/openshell/isolate-workspace",
+          "generated: tests/conformance/plugin-runtime-policy-inspected-workspace-cases.ts :: `inspected workspace retires an acknowledged binding that is ${cause}`": "drivers/sandbox/openshell/isolate-workspace",
+          "inspected workspace rejects a plugin result after its binding disappears": "drivers/sandbox/openshell/isolate-workspace",
+          "inspected workspace preserves existing exact path and approval rights": "drivers/sandbox/openshell/isolate-workspace",
+          "inspected workspace refuses preexisting policies it cannot preserve": "drivers/sandbox/openshell/isolate-workspace",
+          "inspected workspace refuses implicit pairing and unowned launch inputs": "drivers/sandbox/openshell/isolate-workspace",
+          "inspected workspace refuses existing rights before a binding and hot application preserves a conflicting file": "drivers/sandbox/openshell/isolate-workspace",
+          "inspected workspace settings stay absent without the private launch profile": "drivers/sandbox/openshell/isolate-workspace",
+          "generated: tests/conformance/plugin-runtime-policy-dedicated-gateway-cases.ts :: `${launcher.name} applies the reviewed tool ceiling before native startup`": "drivers/plugin/use-tool",
+          "generated: tests/conformance/plugin-runtime-policy-dedicated-gateway-cases.ts :: `${launcher.name} holds ${failure} unready without starting model work`": "drivers/plugin/use-tool",
+          "a dedicated Gateway permits concrete OCE tool additions and preserves empty or narrower policy": "drivers/plugin/use-tool",
+          "a dedicated Gateway takes approved tools from the immutable revision rather than native admin config": "drivers/plugin/use-tool",
+          "the embedded Docker launcher retains ordinary Gateway configuration": "drivers/configuration/apply",
+          "OpenClaw runtime helper installs exact admitted package pins and verifies the install record": "drivers/plugin/use-tool",
+          "OpenClaw runtime helper opens Diffs viewer links only through the native admin origin": "agent/open-native-admin",
+          "OpenClaw runtime helper disables a failed Diffs install behind the native admin origin": "agent/open-native-admin",
+          "OpenClaw runtime helper rejects foreign Diffs config beside the native admin origin": "agent/open-native-admin",
+          "OpenClaw runtime helper reports install warnings and preserves profile grants": "drivers/plugin/use-tool",
+          "OpenClaw runtime helper reports install warnings and preserves explicit allowlist": "drivers/plugin/use-tool",
+          "OpenClaw runtime helper reports install warnings and preserves operator plugin grant": "drivers/plugin/use-tool",
+          "OpenClaw runtime helper fails before readiness when raw Codex bridge config conflicts": "drivers/plugin/use-tool",
+          "OpenClaw runtime helper fails before readiness when installed metadata drifts": "drivers/plugin/use-tool",
+          "OpenClaw runtime helper fails before readiness when bundled metadata shadows the install": "drivers/plugin/use-tool",
+          "OpenClaw startup composes plugin grants with explicit allowlist": "drivers/plugin/use-tool",
+          "OpenClaw startup composes plugin grants with profile grants": "drivers/plugin/use-tool",
+          "OpenClaw startup composes plugin grants with existing grant": "drivers/plugin/use-tool",
+          "OpenClaw startup composes plugin grants with empty allowlist": "drivers/plugin/use-tool",
+          "generated: tests/conformance/plugin-runtime-policy-installation-cases.ts :: `OpenClaw startup rejects blocked selection before installation: ${JSON.stringify(plugins)}`": "drivers/plugin/use-tool",
+          "OpenClaw startup preserves restrictions for a disabled selection": "drivers/plugin/use-tool",
+          "OpenClaw startup rejects a blocked Codex bridge before readiness": "drivers/plugin/use-tool",
+          "deployment admission and the Gateway entrypoint agree on the workspace node's plugins": "drivers/plugin/use-tool",
+          "Kubernetes admission and the Dedicated Codex Gateway entrypoint agree on the codex plugin policy": "drivers/plugin/use-tool",
+          "Gateway omits managed Slack approvers for no channels while preserving admitted denies": "drivers/plugin/approve-action",
+          "Gateway omits managed Slack approvers for unrelated channel while preserving admitted denies": "drivers/plugin/approve-action",
+          "Gateway omits managed Slack approvers for disabled Slack while preserving admitted denies": "drivers/plugin/approve-action",
+          "Gateway validates only the generated Slack policy before writing the effective configuration": "drivers/plugin/approve-action",
+          "generated: tests/conformance/plugin-runtime-policy-slack-approval-cases.ts :: `Gateway rejects ${label} before replacing its effective configuration`": "drivers/plugin/approve-action",
+          "Gateway maps approver probe tmpdir failures to the approver configuration error": "drivers/plugin/approve-action",
+          "OpenClaw runtime merges matching inherited native approvers": "drivers/plugin/approve-action",
+          "OpenClaw startup rejects native approvers that bypass an Agent ancestor": "drivers/plugin/approve-action",
+          "Codex bridge preserves an unrelated native tool approver for the same plugin": "drivers/plugin/approve-action",
+          "a workspace-node Gateway keeps owner Codex tool excludes, pins the codex provider, and refuses malformed settings": "drivers/plugin/use-tool",
+          "Gateway launch binds the enrolled node without expanding owner writes or changing its snapshot": "drivers/compute/reconnect",
+          "a Dedicated Codex Gateway marks a retained projection's catalog for native routing before startup": "drivers/plugin/use-tool",
+          "a running Gateway hot-applies its workspace node under plugins.* and acks only OpenClaw's reload": "drivers/compute/reconnect",
+          "a Gateway reports why OpenClaw has not applied its workspace node and clears it on success": "drivers/compute/reconnect",
+          "a Gateway that refuses its local probe as unauthorized reports it at once; other refusals keep waiting": "drivers/compute/reconnect",
+          "a Gateway that starts after its node paired applies the binding before OpenClaw starts": "drivers/compute/reconnect",
+          "a Gateway starting with its node bound measures the apply budget from OpenClaw's spawn": "drivers/compute/reconnect",
+          "a Gateway given its node in the environment configures it at start and arms no poll": "drivers/compute/reconnect",
+          "a timed-out workspace binding probe releases the poll and can recover": "drivers/compute/reconnect"
+        }
+      }
     },
     {
       "path": "tests/conformance/plugin-driver.test.ts",
       "ownership": {
         "cases": {
+          "direct MCP imports retain one fixed server with stable identity across previews": "drivers/plugin/publish",
+          "direct MCP inspection refuses unsafe locators and invalid names without echoing secrets": "drivers/plugin/publish",
+          "bundled Plugin Drivers enforce Harness identity": "drivers/plugin/use-tool",
+          "credentialless Diffs keeps its pinned Gateway installation when its tool is disabled": "drivers/plugin/use-tool",
           "Google grants only the selected Gmail tool on the reviewed MCP server": "drivers/plugin/use-tool",
-          "only active MCP servers reserve worker names when an Agent combines Google and an import": "drivers/plugin/use-tool"
+          "Microsoft Graph accepts a tenant-specific manual OAuth Template only for eligible routes": "drivers/plugin/use-tool",
+          "released Google and Slack slots accept authorized typed Template Sources without inspecting credential material": "drivers/plugin/use-tool",
+          "Slack describes only the selected account at its single default projection": "drivers/plugin/use-tool",
+          "managed Plugin placement requires staged credential delivery for every bound Plugin": "drivers/plugin/use-tool",
+          "a multi-server import segregates exact endpoint tools, credentials and approved calls": "drivers/plugin/use-tool",
+          "managed MCP policy asks once before dispatch and refuses unselected tools": "drivers/plugin/approve-action",
+          "OpenClaw Plugin Driver lists the vetted Diffs catalog entry": "drivers/plugin/use-tool",
+          "dedicated OpenClaw admits Google and Slack together and validates Slack's reviewed account binding": "drivers/plugin/use-tool",
+          "managed MCP bindings preserve both servers' credentials and require unambiguous runtime names": "drivers/plugin/use-tool",
+          "only active MCP servers reserve worker names when an Agent combines Google and an import": "drivers/plugin/use-tool",
+          "OpenClaw plugin startup translation renders native install and enablement": "drivers/plugin/use-tool",
+          "Plugin approver translation keeps Agent, plugin, and exact scoped tool overrides": "drivers/plugin/approve-action",
+          "Codex Plugin Driver admits only Agent-wide approvers; OpenClaw keeps plugin and tool overrides": "drivers/plugin/approve-action",
+          "Plugin Drivers refuse two selection keys for the same native plugin": "drivers/plugin/use-tool",
+          "Plugin Drivers name themselves when a selection names a plugin they do not offer": "drivers/plugin/use-tool",
+          "OpenClaw plugin startup translation rejects unsupported policies": "drivers/plugin/use-tool",
+          "OpenClaw tool enablement overrides tool defaults without enabling a disabled plugin": "drivers/plugin/use-tool",
+          "OpenClaw Plugin Driver refuses a selection a roster entry's tools.deny blocks": "drivers/plugin/use-tool",
+          "OpenClaw Plugin Driver refuses a selection the primary model's tools.byProvider deny lists block": "drivers/plugin/use-tool",
+          "OpenClaw Plugin Driver refuses a sole entry's tools.alsoAllow that drops the plugin grant under a tool profile": "drivers/plugin/use-tool",
+          "Codex authorizes only exact, unambiguous hosted plugin routes from the account catalog": "drivers/plugin/use-tool",
+          "Codex curated catalog discovery projects arbitrary marketplace entries": "drivers/plugin/use-tool",
+          "native Codex catalog reader accepts initialized logged-in accounts and opaque remote IDs": "drivers/plugin/use-tool",
+          "native Codex catalog reader rejects, without crashing, when Codex closes its input early": "drivers/plugin/use-tool",
+          "native Codex catalog reader does not echo the Codex app-server error message": "drivers/plugin/use-tool",
+          "native Codex catalog reader kills a Codex process that ignores SIGTERM after an abort": "drivers/plugin/use-tool",
+          "Codex native catalog rejects a non-object response without escaping discovery": "drivers/plugin/use-tool",
+          "Codex native catalog rejects a malformed plugin/list result as discovery failure": "drivers/plugin/use-tool",
+          "Codex startup default-denies plugins": "drivers/plugin/use-tool",
+          "Codex bridge keeps runtime binaries readable after the last plugin is removed": "drivers/plugin/use-tool",
+          "Codex bridge configuration carries repository broker network policy without plugins": "drivers/repo/git-access",
+          "Codex bridge configuration grants plugin skill reads without broker policy": "agent/install-skill",
+          "Codex startup translation renders selected marketplace app plugins": "drivers/plugin/use-tool",
+          "Codex activates selected skills independently of app tools": "agent/install-skill",
+          "Codex startup translation preserves explicit approval defaults and routed reviewer selection": "drivers/plugin/approve-action",
+          "Codex scoped tools override write action defaults and retain omitted native fields": "drivers/plugin/approve-action",
+          "Codex catalog tool policies resolve through owned action metadata to native names": "drivers/plugin/use-tool",
+          "Codex shared apps accept identical policies using mixed catalog and native IDs": "drivers/plugin/use-tool",
+          "Codex destructive defaults project to native config and the hosted-app bridge": "drivers/plugin/approve-action",
+          "Codex startup translation admits a selected plugin with native skills": "agent/install-skill",
+          "Codex startup translation fails selected-only policy gaps at startup": "drivers/plugin/use-tool",
+          "Codex rejects shared app enablement conflicts in either selection order": "drivers/plugin/use-tool",
+          "Codex startup translation rejects malformed native plugin detail metadata": "drivers/plugin/use-tool",
+          "Codex catalog art stays local and binary skill icons stay out of deployed files": "drivers/plugin/use-tool",
+          "marketplace listing isolates broken entries and preserves the selected package identity": "drivers/plugin/publish",
+          "Claude and portable indexes resolve local sources without following remote entries": "drivers/plugin/publish",
+          "uploaded indexes use preview precedence and reject ambiguous entries and links": "drivers/plugin/publish",
+          "a selected GitHub package has identical review bytes across archive orderings": "drivers/plugin/publish",
+          "selective archive packing enforces limits even for highly compressible files": "drivers/plugin/publish",
+          "repeated Claude paths retain one skill and the last server declaration wins": "drivers/plugin/publish",
+          "MCP declarations share one budget across files even when server names overlap": "drivers/plugin/publish"
         }
       }
     },
     {
-      "path": "tests/conformance/slack-channel-directory.test.ts"
+      "path": "tests/conformance/slack-channel-directory.test.ts",
+      "ownership": {
+        "cases": {
+          "Slack directory sends HTTPS requests through its selected CONNECT proxy": "drivers/channel/change-proxy",
+          "Slack directory accepts only literal IP or managed Service proxy endpoints": "drivers/channel/change-proxy",
+          "Slack directory rejects a user token before listing names": "drivers/channel/lookup-directory",
+          "Slack directory searches paginated user names and qualifies results with workspace identity": "drivers/channel/lookup-directory",
+          "Slack channel lookup includes private channels and preserves an incomplete cursor": "drivers/channel/lookup-directory",
+          "Slack user search finds a real name when the display name differs": "drivers/channel/lookup-directory",
+          "Slack search stays incomplete when the bounded page budget finds no match": "drivers/channel/lookup-directory",
+          "Slack resolves saved IDs directly while leaving inaccessible IDs unlabeled": "drivers/channel/lookup-directory",
+          "Slack resolves a saved user ID from users.info": "drivers/channel/lookup-directory",
+          "Slack directory returns safe scope and rate-limit errors without exposing the token": "drivers/channel/lookup-directory",
+          "Slack HTTP errors release the connection for a subsequent directory lookup": "drivers/channel/lookup-directory",
+          "Slack credential checks refuse redirects instead of resending the bot token": "drivers/channel/lookup-directory",
+          "Slack credential checks read only a whole ${NAME} token string as an env reference": "drivers/channel/lookup-directory",
+          "production Slack calls fail before transport when managed egress is absent": "drivers/channel/change-proxy"
+        }
+      }
     },
     {
-      "path": "tests/conformance/bounded-response-reads.test.ts"
+      "path": "tests/conformance/bounded-response-reads.test.ts",
+      "ownership": {
+        "cases": {
+          "private reply overflow tears down even when the consumer throws": "drivers/repo/manage-session",
+          "receipt settlement preserves the first refusal or outgoing error": "drivers/repo/manage-session",
+          "private reply readers preserve bounded wire outcomes": "drivers/repo/manage-session",
+          "an oversized control reply rejects instead of hanging (finding 1328)": "drivers/repo/manage-session",
+          "SSH executor drops output past its limit while the child ignores SIGTERM (finding 1330)": "drivers/compute/manage-host",
+          "Slack stops reading a response past its size limit (finding 1329)": "drivers/channel/lookup-directory",
+          "generated: tests/conformance/bounded-response-reads.test.ts :: `runtime status readback stops reading a ${status} past its size limit (finding 1327)`": "agent/deploy",
+          "generated: tests/conformance/bounded-response-reads.test.ts :: `an oversized ${status} from the status port still reads as not serving (finding 1339)`": "agent/deploy",
+          "generated: tests/conformance/bounded-response-reads.test.ts :: `runtime status readback still parses an in-limit ${status} status`": "agent/deploy",
+          "runtime status readback refuses a redirect even on a client built elsewhere (finding 1347)": "agent/deploy",
+          "generated: tests/conformance/bounded-response-reads.test.ts :: `runtime status readback settles a ${status} as a redirect without reading its body`": "agent/deploy",
+          "runtime status readback reports a 400 as the client's error, not a redirect": "agent/deploy"
+        }
+      }
     },
     {
-      "path": "tests/conformance/native-admin-upgrade-reset.test.ts"
+      "path": "tests/conformance/native-admin-upgrade-reset.test.ts",
+      "ownership": {
+        "cases": {
+          "a client reset during native-admin upgrade admission does not crash": "agent/open-native-admin",
+          "a client reset during a pending native-admin denial still records the denial": "observability/trace-audit",
+          "generated: tests/conformance/native-admin-upgrade-reset.test.ts :: `a client reset while the native-admin ${phase} is pending never opens the Agent gateway`": "agent/open-native-admin",
+          "generated: tests/conformance/native-admin-upgrade-audit-cases.ts :: `native-admin shutdown releases a rejected ${failedAudit} audit`": "observability/trace-audit",
+          "generated: tests/conformance/native-admin-upgrade-audit-cases.ts :: `native-admin shutdown drains connect and follow-on close audits${deadline ? \" under one deadline\" : \" before onClose\"}`": "observability/trace-audit",
+          "real native-admin transport closes a refused upgrade while its audit is pending": "agent/open-native-admin",
+          "real native-admin transport closes both relay ends before a denied lease audit settles": "agent/open-native-admin",
+          "native browser lease closes when the selected Compute loses browser delegation": "agent/open-native-admin",
+          "real native-admin transport audits a late denial once after its admission deadline": "observability/trace-audit",
+          "native-admin denial ownership consumes a denial after timeout": "observability/trace-audit",
+          "native-admin denial ownership consumes a denial after disconnect": "observability/trace-audit",
+          "native-admin denial ownership consumes a denial after shutdown-wait-expiry": "observability/trace-audit",
+          "native-admin denial ownership drains admission through append under one deadline": "observability/trace-audit",
+          "native-admin denial ownership never opens a gateway after timeout": "agent/open-native-admin",
+          "native-admin denial ownership never opens a gateway after disconnect": "agent/open-native-admin",
+          "native-admin denial ownership never opens a gateway after shutdown": "agent/open-native-admin",
+          "native-admin denial ownership closes a denied lease before append settles": "agent/open-native-admin",
+          "native-admin denial ownership attempts one audit at the deadline (denial-first)": "observability/trace-audit",
+          "native-admin denial ownership attempts one audit at the deadline (deadline-first)": "observability/trace-audit",
+          "native-admin denial ownership audits a lease denial after its timeout closes the connection": "observability/trace-audit",
+          "native-admin denial ownership preserves reset handling while transport is pending": "agent/open-native-admin",
+          "native-admin denial ownership preserves reset handling during admission": "agent/open-native-admin",
+          "native-admin denial ownership keeps dependency failures distinct from denials": "agent/open-native-admin",
+          "native-admin denial ownership closes before a delayed or rejected append": "agent/open-native-admin",
+          "native-admin denial ownership retains HTTP audit failure and timeout responses": "observability/trace-audit",
+          "native-admin HTTP admission preserves typed refusals and dependency failures": "agent/open-native-admin",
+          "native-admin denial ownership preserves a timely HTTP denial response": "agent/open-native-admin",
+          "native-admin denial ownership permits a completed HTTP request on a live connection": "agent/open-native-admin"
+        }
+      }
     },
     {
-      "path": "tests/conformance/native-admin-websocket-relay.test.ts"
+      "path": "tests/conformance/native-admin-websocket-relay.test.ts",
+      "ownership": {
+        "scenario": "agent/open-native-admin"
+      }
     },
     {
-      "path": "tests/conformance/hosted-plugin-discovery.test.ts"
+      "path": "tests/conformance/hosted-plugin-discovery.test.ts",
+      "ownership": {
+        "scenario": "drivers/plugin/use-tool"
+      }
     },
     {
-      "path": "tests/conformance/plugin-runtime-templates.test.ts"
+      "path": "tests/conformance/plugin-runtime-templates.test.ts",
+      "ownership": {
+        "cases": {
+          "selected plugin search requires exact identity and the admitted marketplace": "drivers/plugin/use-tool",
+          "serialized Agent startup ignores template metadata and configures only concrete apps": "drivers/plugin/use-tool",
+          "serialized Agent startup carries repository broker policy into bridge config": "drivers/repo/git-access",
+          "serialized Agent startup cannot use templates in place of a concrete app mapping": "drivers/plugin/use-tool"
+        }
+      }
     },
     {
-      "path": "tests/integration/plugin-driver-startup.test.ts"
+      "path": "tests/integration/plugin-driver-startup.test.ts",
+      "ownership": {
+        "scenario": "drivers/plugin/use-tool"
+      }
     },
     {
-      "path": "tests/integration/plugin-driver-real-preflight.test.ts"
+      "path": "tests/integration/plugin-driver-real-preflight.test.ts",
+      "ownership": {
+        "scenario": "drivers/plugin/use-tool"
+      }
     },
     {
-      "path": "tests/conformance/repository-transactions.test.ts"
+      "path": "tests/conformance/repository-transactions.test.ts",
+      "ownership": {
+        "scenario": "storage/commit-transaction"
+      }
     },
     {
-      "path": "tests/conformance/postgres-transaction-commit.test.ts"
+      "path": "tests/conformance/postgres-transaction-commit.test.ts",
+      "ownership": {
+        "scenario": "storage/commit-transaction"
+      }
     },
     {
       "path": "tests/conformance/postgres-transaction-unknown-commit.test.ts",
@@ -619,8 +1481,15 @@
         "IAM work escaped from a rollback transaction cannot acquire another client",
         "IAM work escaped from a unknown transaction cannot acquire another client",
         "a BEGIN abandoned by the client query timeout discards the connection",
-        "a SELECT abandoned by the client query timeout discards the connection"
-      ]
+        "a SELECT abandoned by the client query timeout discards the connection",
+        "catching a client timeout cannot admit more SQL or commit",
+        "a client timeout while draining after the callback returns discards the connection",
+        "a client timeout while draining after the callback throws discards the connection",
+        "a server cancellation still permits rollback and connection reuse"
+      ],
+      "ownership": {
+        "scenario": "storage/commit-transaction"
+      }
     },
     {
       "path": "tests/integration/native-admin-access.test.mjs",
@@ -629,16 +1498,52 @@
         "native browser disabled status still requires exact Agent authority",
         "native admin shared session configuration validates cookie scope and rejects keys",
         "native admin proxy strips browser credentials and preserves the Agent gateway base path"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "native admin stays available before the shared stop boundary, then becomes unavailable": "agent/open-native-admin",
+          "native HTTP framing preserves bodyless requests and nominated lengths": "agent/open-native-admin",
+          "native HTTP integrity 01 preserves framing for an admitted chunked GET": "agent/open-native-admin",
+          "native HTTP integrity 02 preserves incomplete upstream responses": "agent/open-native-admin",
+          "native HTTP integrity 03 keeps browser state headers controller-owned": "agent/open-native-admin",
+          "native HTTP integrity 04 cancels discarded avatar error streams": "agent/open-native-admin",
+          "native admin retained domains preserve controller access and refuse unusable targets": "agent/open-native-admin",
+          "native admin shared session configuration validates cookie scope and rejects keys": "identity/sign-in",
+          "native browser admission reports a failed session lookup and accepts the same session after recovery": "agent/open-native-admin",
+          "native Agent requests retain their own origin boundary": "agent/open-native-admin",
+          "session mutations reject sibling origins before changing Agent or audit state": "identity/sign-in",
+          "sign-out requires the console origin for session requests": "identity/sign-in",
+          "an unreachable Gateway or a deployment answers an authorized probe 503, a stop shows a page, and outsiders see neither": "agent/open-native-admin",
+          "native browser disabled status still requires exact Agent authority": "agent/open-native-admin",
+          "a copied Agent chat link redirects an activated browser navigation to the configured console without granting access": "agent/open-native-admin",
+          "native admin proxy resolves a host only to the live Agent it names": "agent/open-native-admin",
+          "native admin status decodes only the revisions it uses": "agent/open-native-admin",
+          "a browser Back to a denied Agent gateway stays 403 and links to the console": "agent/open-native-admin",
+          "native browser status selects exact Agent authority and reports lifecycle availability": "agent/open-native-admin",
+          "native browser status names why a Configuration is unsupported": "agent/open-native-admin",
+          "redeploy after explicit Stop keeps the old native endpoint closed": "agent/open-native-admin",
+          "native admin proxy strips browser credentials and preserves the Agent gateway base path": "agent/open-native-admin",
+          "generated: tests/integration/native-admin-compute-owner-cases.ts :: `native admin retains the revision Compute owner after restart: ${changedField ?? \"matching\"}`": "agent/open-native-admin"
+        }
+      }
     },
     {
-      "path": "tests/integration/console-provisioning-request.test.ts"
+      "path": "tests/integration/console-provisioning-request.test.ts",
+      "ownership": {
+        "scenario": "agent/deploy"
+      }
     },
     {
-      "path": "tests/integration/console-theme.test.ts"
+      "path": "tests/integration/console-theme.test.ts",
+      "ownership": {
+        "scenario": "console/apply-theme"
+      }
     },
     {
-      "path": "tests/integration/console-storybook-workflow.test.ts"
+      "path": "tests/integration/console-storybook-workflow.test.ts",
+      "ownership": {
+        "scenario": "tooling/preview-console"
+      }
     },
     {
       "path": "tests/integration/workspace-setup-api.test.ts",
@@ -655,46 +1560,121 @@
         "managed OpenShell advertises dedicated OpenClaw and rejects embedded Agent admission",
         "Agent save refuses a dedicated Harness the Kubernetes Compute settings cannot place",
         "Create Agent's preflight refuses a planned Harness authentication that Agent save refuses"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "managed OpenShell advertises dedicated OpenClaw and rejects embedded Agent admission": "drivers/sandbox/openshell/provision",
+          "Agent create stages exact partial workspace bytes privately and rejects replay without changing them": "agent/edit-workspace",
+          "omitted and empty workspace maps retain native setup while an explicit empty file is staged": "agent/edit-workspace",
+          "invalid workspace content and stale defaults reject the complete create without an Agent": "agent/edit-workspace",
+          "Agent create accepts four maximum UTF-8 files even when JSON escape expansion exceeds the ordinary body limit": "agent/edit-workspace",
+          "workspace setup creation requires exact Namespace permission, Configuration ownership, and same-site session writes": "agent/edit-workspace",
+          "Agent save and deployment refuse initial workspace files the Configuration's main Agent cannot read": "agent/edit-workspace",
+          "Agent save accepts initial workspace files for a main roster entry in any letter case": "agent/edit-workspace",
+          "Agent save refuses initial workspace files in a Sandbox with a 409 that names the Sandbox": "agent/edit-workspace",
+          "Agent create admits private workspace files through the OpenShell initializer contract": "drivers/sandbox/openshell/provision",
+          "Agent save refuses a dedicated Harness the Kubernetes Compute settings cannot place": "agent/edit-draft",
+          "Create Agent's preflight refuses a planned Harness authentication that Agent save refuses": "agent/edit-draft"
+        }
+      }
     },
     {
-      "path": "tests/integration/agent-create-validate-api.test.ts"
+      "path": "tests/integration/agent-create-validate-api.test.ts",
+      "ownership": {
+        "cases": {
+          "Agent create preflight refuses what Agent create refuses, with its message, and saves nothing": "agent/edit-draft",
+          "Agent create preflight accepts what Agent create accepts": "agent/edit-draft",
+          "Agent create preflight accepts the same depth as a saved Configuration": "agent/edit-draft",
+          "Agent create preflight applies the required Configuration Driver admission": "agent/edit-draft",
+          "Agent create preflight checks Configuration Source scope without reading saved Sources": "agent/edit-draft",
+          "Agent create preflight refuses a caller without Agent create as Agent create does": "agent/edit-draft",
+          "ordinary creators enable browser access atomically on an unshared Configuration": "agent/open-native-admin"
+        }
+      }
     },
     {
-      "path": "tests/integration/model-provider.test.ts"
+      "path": "tests/integration/model-provider.test.ts",
+      "ownership": {
+        "scenario": "agent/switch-model"
+      }
     },
     {
-      "path": "tests/conformance/repository-credentials-source-boundary.test.ts"
+      "path": "tests/conformance/repository-credentials-source-boundary.test.ts",
+      "ownership": {
+        "scenario": "tooling/check-boundaries"
+      }
     },
     {
-      "path": "tests/conformance/startup-environment-boundary.test.ts"
+      "path": "tests/conformance/startup-environment-boundary.test.ts",
+      "ownership": {
+        "scenario": "installation/initialize"
+      }
     },
     {
-      "path": "tests/conformance/repository-credentials-contracts.test.ts"
+      "path": "tests/conformance/repository-credentials-contracts.test.ts",
+      "ownership": {
+        "cases": {
+          "partial fixture cleanup retains the startup failure and releases files": "tooling/select-tests",
+          "a cleanup deadline is a failure and does not prevent remaining resource release": "tooling/select-tests",
+          "a prepared draft keeps GitHub's spelling of the repository and still reads stored rows": "drivers/repo/write"
+        }
+      }
     },
     {
-      "path": "tests/conformance/repository-credentials-github.test.ts"
+      "path": "tests/conformance/repository-credentials-github.test.ts",
+      "ownership": {
+        "cases": {
+          "gateway authentication preserves canonical syntax, token bounds and route-specific challenges": "drivers/repo/git-access",
+          "Git endpoint spellings share authentication and canonical request plans": "drivers/repo/git-access",
+          "Git normalization refuses malformed endpoints before dispatch": "drivers/repo/git-access",
+          "literal .git repository names normalize against the admitted identity": "drivers/repo/git-access",
+          "GitHub request plans reconstruct headers without forwarding caller credentials": "drivers/repo/git-access",
+          "provider transport pins destination and exact issuance scope before receiving credentials": "drivers/repo/manage-session",
+          "installation response parsing separates unique root custody from unambiguous evidence": "drivers/repo/manage-session"
+        }
+      }
     },
     {
-      "path": "tests/conformance/repository-credentials-receive-pack.test.ts"
+      "path": "tests/conformance/repository-credentials-receive-pack.test.ts",
+      "ownership": {
+        "scenario": "drivers/repo/git-access"
+      }
     },
     {
-      "path": "tests/conformance/repository-credentials-sessions.test.ts"
+      "path": "tests/conformance/repository-credentials-sessions.test.ts",
+      "ownership": {
+        "scenario": "drivers/repo/manage-session"
+      }
     },
     {
-      "path": "tests/conformance/repository-credentials-admission.test.ts"
+      "path": "tests/conformance/repository-credentials-admission.test.ts",
+      "ownership": {
+        "scenario": "drivers/repo/manage-session"
+      }
     },
     {
-      "path": "tests/conformance/repository-credentials-custody.test.ts"
+      "path": "tests/conformance/repository-credentials-custody.test.ts",
+      "ownership": {
+        "scenario": "drivers/repo/manage-session"
+      }
     },
     {
-      "path": "tests/conformance/repository-credentials-lifecycle.test.ts"
+      "path": "tests/conformance/repository-credentials-lifecycle.test.ts",
+      "ownership": {
+        "scenario": "drivers/repo/manage-session"
+      }
     },
     {
-      "path": "tests/conformance/repository-credentials-ownership-boundaries.test.ts"
+      "path": "tests/conformance/repository-credentials-ownership-boundaries.test.ts",
+      "ownership": {
+        "scenario": "drivers/repo/manage-session"
+      }
     },
     {
-      "path": "tests/conformance/repository-credentials-tool-evidence.test.ts"
+      "path": "tests/conformance/repository-credentials-tool-evidence.test.ts",
+      "ownership": {
+        "scenario": "drivers/repo/git-access"
+      }
     },
     {
       "path": "tests/conformance/repository-credentials-fixture-ownership.test.ts",
@@ -705,13 +1685,22 @@
         "creation completes after 500ms",
         "uncertain network creation remains unresolved when its cleanup budget expires empty",
         "network cleanup reports failed readback and refuses foreign ownership"
-      ]
+      ],
+      "ownership": {
+        "scenario": "tooling/select-tests"
+      }
     },
     {
-      "path": "tests/integration/repository-credentials-config.test.ts"
+      "path": "tests/integration/repository-credentials-config.test.ts",
+      "ownership": {
+        "scenario": "drivers/repo/manage-session"
+      }
     },
     {
-      "path": "tests/integration/repository-credentials-http.test.ts"
+      "path": "tests/integration/repository-credentials-http.test.ts",
+      "ownership": {
+        "scenario": "drivers/repo/git-access"
+      }
     },
     {
       "path": "tests/integration/repository-original-lease.test.ts",
@@ -721,46 +1710,122 @@
         "a confirmed TLS close before the first write is not dispatched",
         "authentication rejection after the first write remains uncertain",
         "observed owned-session expiry fences the first write after clock rollback"
-      ]
+      ],
+      "ownership": {
+        "scenario": "drivers/repo/manage-session"
+      }
     },
     {
-      "path": "tests/integration/public-github-read-http.test.ts"
+      "path": "tests/integration/public-github-read-http.test.ts",
+      "ownership": {
+        "scenario": "drivers/repo/read-public"
+      }
     },
     {
-      "path": "tests/integration/repository-credentials-transport-bounds.test.ts"
+      "path": "tests/integration/repository-credentials-transport-bounds.test.ts",
+      "ownership": {
+        "scenario": "drivers/repo/git-access"
+      }
     },
     {
-      "path": "tests/integration/repository-credentials-server-timeout.test.ts"
+      "path": "tests/integration/repository-credentials-server-timeout.test.ts",
+      "ownership": {
+        "scenario": "drivers/repo/git-access"
+      }
     },
     {
-      "path": "tests/integration/repository-credentials-control.test.ts"
+      "path": "tests/integration/repository-credentials-control.test.ts",
+      "ownership": {
+        "cases": {
+          "lost control admission response recovers one session and never replays provider writes": "drivers/repo/manage-session",
+          "known control nondelivery closes the actual admitted session": "drivers/repo/manage-session",
+          "private control socket opens, inspects and closes real sessions with bounded input": "drivers/repo/manage-session",
+          "control startup rejects unsafe parents and refuses existing paths": "drivers/repo/manage-session",
+          "close after asynchronous authentication prevents actual upstream dispatch": "drivers/repo/manage-session",
+          "Agent response completion and premature close preserve lifecycle outcomes": "drivers/repo/git-access",
+          "registry provider transports reject origin overrides and preserve valid requests": "drivers/repo/write",
+          "registry control requires exact bound inputs and retains the original absolute expiry on recovery": "drivers/repo/manage-session",
+          "control refuses loose requests before acting on them": "drivers/repo/manage-session",
+          "lookup-only missing durably fences a delayed first admission across restart": "drivers/repo/manage-session",
+          "a refused bound open leaves no durable reservation, so retry and recovery converge": "drivers/repo/manage-session",
+          "a session disposed and evicted while its binding awaits the journal still settles the receipt": "drivers/repo/manage-session",
+          "a reservation the broker cannot bind is fenced, so retry and recovery answer missing": "drivers/repo/manage-session",
+          "a refused admission keeps a reservation whose fence did not commit and the next recovery fences it": "drivers/repo/manage-session",
+          "reservations whose fence did not commit are fenced again and forgotten past their window": "drivers/repo/manage-session",
+          "the control client refuses socket paths over 103 bytes before connecting": "drivers/repo/manage-session"
+        }
+      }
     },
     {
-      "path": "tests/integration/repository-credential-operator-recovery.test.ts"
+      "path": "tests/integration/repository-credential-operator-recovery.test.ts",
+      "ownership": {
+        "scenario": "drivers/repo/manage-session"
+      }
     },
     {
-      "path": "tests/integration/repository-receipt-observation.test.ts"
+      "path": "tests/integration/repository-receipt-observation.test.ts",
+      "ownership": {
+        "cases": {
+          "generated: tests/integration/repository-receipt-observation.test.ts :: name": "drivers/repo/manage-session",
+          "generated: tests/integration/repository-receipt-observation.test.ts :: `observed expiry denies a prepared exchange at ${stage}`": "drivers/repo/write"
+        }
+      }
     },
     {
-      "path": "tests/integration/repository-credentials-shutdown.test.ts"
+      "path": "tests/integration/repository-credentials-shutdown.test.ts",
+      "ownership": {
+        "scenario": "drivers/repo/manage-session"
+      }
     },
     {
-      "path": "tests/integration/repository-credentials-router.test.ts"
+      "path": "tests/integration/repository-credentials-router.test.ts",
+      "ownership": {
+        "scenario": "drivers/repo/git-access"
+      }
     },
     {
-      "path": "tests/integration/repository-credentials-package.test.ts"
+      "path": "tests/integration/repository-credentials-package.test.ts",
+      "ownership": {
+        "cases": {
+          "detached credential service and client run without workspace packages or node_modules": "delivery/verify-artifact",
+          "credential artifact builder rejects dependencies outside its emitted closure": "delivery/verify-artifact",
+          "emitted credential Docker contexts contain only staged runtime inputs": "delivery/verify-artifact",
+          "runtime image client stage emits the full build's client from its own inputs": "delivery/verify-artifact",
+          "credential readiness waits for pending control socket setup": "drivers/repo/manage-session"
+        }
+      }
     },
     {
-      "path": "tests/integration/package-prepack.test.ts"
+      "path": "tests/integration/package-prepack.test.ts",
+      "ownership": {
+        "scenario": "delivery/verify-artifact"
+      }
     },
     {
       "path": "tests/integration/repository-credentials-service-loss.test.ts",
-      "expectedTests": ["a broker restart cannot accept bound admissions without durable fencing"]
+      "expectedTests": ["a broker restart cannot accept bound admissions without durable fencing"],
+      "ownership": {
+        "cases": {
+          "a broker restart cannot accept bound admissions without durable fencing": "drivers/repo/manage-session",
+          "the broker process logs one line per refused credentialed request": "observability/read-controller-logs"
+        }
+      }
     },
     {
       "path": "tests/conformance/repository-credentials-registry.test.ts",
       "ownership": {
         "cases": {
+          "Git network grants require the canonical repository and exact Namespace contents rights": "drivers/repo/git-access",
+          "native API limits are strict, canonical and bound to credential authority": "drivers/repo/write",
+          "canonical registry fingerprints bind exact authority and the selected Namespace policy": "drivers/repo/git-access",
+          "Git-only registry policy binds its transport and exact ref before opening a session": "drivers/repo/git-access",
+          "a draft policy's operator opt-out of the one-draft limit is its own grant": "drivers/repo/write",
+          "push-ref policy normalizes branch refs and changes grant identity": "drivers/repo/git-access",
+          "registry refuses ambiguous repositories, wildcard policy, unsupported profiles and noncanonical IDs": "drivers/repo/git-access",
+          "registry loader accepts a bounded projected regular file and rejects unsafe file contents": "drivers/repo/git-access",
+          "TokenService GitHub App Source scope drops unreachable permissions and tracks PR creation eligibility": "drivers/token-service/renew",
+          "checks and statuses recognizer and renewal Source scope": "drivers/token-service/renew",
+          "GitHub write subtree builder and recogniser round trip": "drivers/repo/write",
           "selected repository standing approval binds permissions and rechecks the registry": "drivers/repo/git-access"
         }
       }
@@ -773,67 +1838,224 @@
         "unexpired material is created and the retained session is reused",
         "expiry during retained Secret read is not reported as missing material",
         "expiry during retained Secret validation is not reported as missing material"
-      ]
+      ],
+      "ownership": {
+        "scenario": "drivers/repo/manage-session"
+      }
     },
     {
-      "path": "tests/conformance/repository-runtime-material.test.ts"
+      "path": "tests/conformance/repository-runtime-material.test.ts",
+      "ownership": {
+        "cases": {
+          "Dedicated repository custody and networking belong only to Codex": "drivers/repo/git-access",
+          "prepared Git admits only the dedicated Harness peer and retires it without evicting another Agent": "drivers/repo/git-access",
+          "prepared Git leaves out the gh api publication skill": "drivers/repo/git-access",
+          "prepared Git refuses malformed skills at admission while omitting the gh api skill": "drivers/repo/git-access",
+          "prepared Git keeps reconciling a revision the previous worker prepared with the gh api skill": "drivers/repo/git-access",
+          "prepared Git binds the session origin to the selected broker Service": "drivers/repo/manage-session",
+          "Dedicated Codex redeploys without the expired predecessor's Git material": "drivers/repo/manage-session",
+          "Dedicated credential refresh preserves its enrolled workspace node": "drivers/repo/manage-session",
+          "Kubernetes keeps original admission correlation out of runtime resources": "drivers/repo/manage-session",
+          "generated: tests/conformance/repository-runtime-material-readiness-cases.ts :: `Repository material is rechecked after plugin status (${mode})`": "drivers/repo/manage-session",
+          "Embedded successor is not ready when material expires during policy reconciliation": "drivers/repo/manage-session",
+          "Dedicated successor material is rechecked after workspace-node status": "drivers/repo/manage-session",
+          "Dedicated successor is not ready when material expires during workspace-node status": "drivers/repo/manage-session",
+          "Dedicated activation refuses material that expires during workspace-node status": "drivers/repo/manage-session",
+          "Dedicated retained-material loss reports only the missing session and accepts worker replacement": "drivers/repo/manage-session",
+          "Dedicated material readiness ignores another revision, gateway role and terminating Pods": "drivers/repo/manage-session",
+          "Dedicated rotation retains material referenced by an owned template before its Pod exists": "drivers/repo/manage-session",
+          "Dedicated retirement preserves the successor gateway, Agent and repository material": "drivers/repo/manage-session",
+          "Dedicated Codex repository bindings receive broker network policy centrally": "drivers/repo/git-access",
+          "Dedicated Codex repository policy is independent of preset shape": "drivers/repo/git-access",
+          "Dedicated Codex repository policy preserves compatible domain decisions": "drivers/repo/git-access",
+          "Dedicated Codex repository policy preserves an explicitly disabled network proxy": "drivers/repo/git-access",
+          "Dedicated Codex repository policy preserves explicit broker host denies": "drivers/repo/git-access",
+          "Dedicated Codex repository policy accepts stock private-network settings": "drivers/repo/git-access",
+          "Dedicated Codex repository policy rejects malformed domain policy containers": "drivers/repo/git-access",
+          "Dedicated Codex without repository bindings does not receive broker policy": "drivers/repo/git-access",
+          "enabling the reader cannot grant an already admitted revision during activation or repair": "drivers/repo/read-public",
+          "withdrawing a selected reader narrows access and stops only its revision": "drivers/repo/revoke-reader",
+          "withdrawal precedes missing or expired repository material in preparation and activation": "drivers/repo/revoke-reader",
+          "reader withdrawal uses the admitted Compute ownership when the Sandbox changes": "drivers/repo/revoke-reader",
+          "stop and retirement fence an admitted reader when the Sandbox is unavailable or changed": "drivers/repo/revoke-reader",
+          "reader withdrawal refuses an ambiguous workload profile": "drivers/repo/revoke-reader",
+          "withdrawal cannot complete when Pod termination cannot be observed completely": "drivers/repo/revoke-reader",
+          "withdrawal fails if the reader policy reappears during Pod termination": "drivers/repo/revoke-reader",
+          "ordinary dedicated revision gets only the public reader peer and skill; a disabled proxy or deny removes both": "drivers/repo/read-public",
+          "generated: tests/conformance/repository-runtime-material-public-reader-lifecycle-cases.ts :: `successor that ${change} the public reader changes only its own grant, through exact retirement`": "drivers/repo/revoke-reader",
+          "Embedded OpenClaw repository bindings without Codex plugins do not receive broker policy": "drivers/repo/git-access",
+          "Embedded OpenClaw plugin runtime does not receive Codex broker policy": "drivers/repo/git-access",
+          "An embedded OpenClaw revision pinned to Codex cannot mount the repository broker bridge": "drivers/repo/git-access",
+          "generated: tests/conformance/repository-runtime-material-native-projection-cases.ts :: `Repository consumer projects a combined broker CA bundle (${mode})`": "drivers/repo/manage-session",
+          "Kubernetes projects the repository client into native exec paths without changing admitted configuration": "drivers/repo/git-access",
+          "Kubernetes supplies a native repository exec prefix when no tools configuration exists": "drivers/repo/git-access",
+          "Kubernetes preserves native exec settings without repository bindings": "drivers/repo/git-access",
+          "Kubernetes rejects malformed repository exec configuration before any API access": "drivers/repo/git-access",
+          "Kubernetes rejects invalid repository text before any API access": "drivers/repo/git-access",
+          "generated: tests/conformance/repository-runtime-material-session-lifecycle-cases.ts :: `Kubernetes repository material lifecycle (${mode})`": "drivers/repo/manage-session"
+        }
+      }
     },
     {
-      "path": "tests/conformance/repository-sessions-memory.test.ts"
+      "path": "tests/conformance/repository-sessions-memory.test.ts",
+      "ownership": {
+        "scenario": "drivers/repo/manage-session"
+      }
     },
     {
-      "path": "tests/integration/repository-credentials-admission.test.mjs"
+      "path": "tests/integration/repository-credentials-admission.test.mjs",
+      "ownership": {
+        "cases": {
+          "Repository options preserve the full valid GitHub catalog and refuse overflow": "drivers/repo/git-access",
+          "Repository options refuse Driver display text with C0 controls or DEL": "drivers/repo/git-access",
+          "Repository policy rejects invalid create and PATCH before changing stored Agents": "drivers/repo/git-access",
+          "Repository admission refuses retired Installation-wide access at save and deploy": "drivers/repo/git-access",
+          "Agent repository access preserves request order when the Driver returns bindings in another order": "drivers/repo/git-access",
+          "Provisioning refuses repository bindings on a topology Agent create refuses before queueing": "drivers/repo/git-access",
+          "the SandboxPolicy read shows only current Namespace repository approvals": "drivers/sandbox/openshell/enforce-policy",
+          "the SandboxPolicy read preserves saved grants when the built-in repository owner fails": "drivers/sandbox/openshell/enforce-policy",
+          "the policy worker fails a Driver's named policy refusal at once": "drivers/sandbox/openshell/enforce-policy",
+          "the policy worker fails a gateway policy rejection permanently without retrying and preserves closed diagnostics": "drivers/sandbox/openshell/enforce-policy",
+          "the policy worker does not dispatch a write at a known stale provider version": "drivers/sandbox/openshell/enforce-policy",
+          "the policy worker fails a write when the provider moves after preflight": "drivers/sandbox/openshell/enforce-policy",
+          "the policy worker retries a refused write while the provider version is unchanged": "drivers/sandbox/openshell/enforce-policy",
+          "the policy worker accepts a write that landed although the response failed": "drivers/sandbox/openshell/enforce-policy",
+          "the policy worker rolls back when shutdown interrupts the recovery read": "drivers/sandbox/openshell/enforce-policy",
+          "the policy worker rolls back when shutdown starts during a successful recovery read": "drivers/sandbox/openshell/enforce-policy",
+          "the policy worker rolls back when its lease is lost after the recovery read": "drivers/sandbox/openshell/enforce-policy",
+          "the policy worker rolls back when shutdown starts during the recovery heartbeat": "drivers/sandbox/openshell/enforce-policy",
+          "Repository options expose only Namespace-approved display choices behind Agent create authorization": "drivers/repo/git-access",
+          "Exact-Agent repository choices require Agent update authorization": "drivers/repo/git-access",
+          "Repository options preserve an empty successful discovery": "drivers/repo/git-access",
+          "Repository discovery supports a dedicated-only Compute Driver without admitting unsupported Harnesses": "drivers/repo/git-access",
+          "Missing repository composition cannot hide denied or unavailable IAM": "drivers/repo/git-access",
+          "Successful repository discovery does not authorize later writes": "drivers/repo/git-access",
+          "Repository bindings normalize through Agent create and preserve or clear through PATCH": "drivers/repo/git-access",
+          "Agent repository access preserves inheritance intent and admits only resolved approved profiles": "drivers/repo/git-access",
+          "Agent updates apply repository access and validate plugin policy together": "drivers/repo/git-access",
+          "Deploy freezes public repository selection without exposing provider grants": "drivers/repo/read-public",
+          "Deploy rechecks repository policy after a draft was accepted": "drivers/repo/git-access",
+          "Repository refusals wait for the Agent grant: a missing and an unreadable Agent answer alike": "drivers/repo/git-access",
+          "Unsupported Compute refuses repository deployment while ordinary deployment remains optional": "drivers/repo/git-access",
+          "Repository admission retains unknown Harness and execution-mode rejection": "drivers/repo/git-access",
+          "Dedicated repository admission still rejects a selected Sandbox Driver": "drivers/repo/git-access",
+          "Deploy refuses malformed Gateway settings before saving a repository revision": "agent/deploy",
+          "Kubernetes admission supports dedicated Codex repositories for every profile": "drivers/repo/git-access",
+          "Agent save and deployment refuse a Codex network proxy that blocks the repository broker": "drivers/repo/git-access",
+          "Embedded OpenClaw skips the Codex broker proxy and refuses Codex plugin selections": "drivers/repo/git-access",
+          "Provisioning refuses a Codex network proxy that blocks the repository broker before queueing": "drivers/repo/git-access",
+          "Repository capability remains optional when no repository Backend or Driver is configured": "drivers/repo/git-access",
+          "Provisioning rejects a forbidden repository profile before queueing or creating resources": "drivers/repo/git-access"
+        }
+      }
     },
     {
       "path": "tests/integration/repository-native-cutover.test.ts",
       "expectedTests": [
         "prepared OPEN constructs only the selected route after its original reservation"
-      ]
+      ],
+      "ownership": {
+        "scenario": "drivers/repo/manage-session"
+      }
     },
     {
-      "path": "tests/integration/repository-credentials-driver.test.ts"
+      "path": "tests/integration/repository-credentials-driver.test.ts",
+      "ownership": {
+        "scenario": "drivers/repo/manage-session"
+      }
     },
     {
-      "path": "tests/integration/repository-credentials-sender-recovery.test.ts"
+      "path": "tests/integration/repository-credentials-sender-recovery.test.ts",
+      "ownership": {
+        "scenario": "drivers/repo/manage-session"
+      }
     },
     {
-      "path": "tests/integration/repository-credentials-projected-inputs.test.ts"
+      "path": "tests/integration/repository-credentials-projected-inputs.test.ts",
+      "ownership": {
+        "scenario": "drivers/repo/manage-session"
+      }
     },
     {
-      "path": "tests/integration/repository-credentials-restart.test.ts"
+      "path": "tests/integration/repository-credentials-restart.test.ts",
+      "ownership": {
+        "scenario": "drivers/repo/manage-session"
+      }
     },
     {
-      "path": "tests/integration/repository-runtime-materialization.test.ts"
+      "path": "tests/integration/repository-runtime-materialization.test.ts",
+      "ownership": {
+        "cases": {
+          "the actual repository init process turns projected Secrets into private runtime files": "drivers/repo/manage-session",
+          "the actual repository init process combines broker CA with system roots": "drivers/repo/manage-session",
+          "the second repository init fails when native Git configuration cannot be prepared": "drivers/repo/git-access",
+          "repository init validates the complete projection before publishing any session": "drivers/repo/manage-session",
+          "repository init refuses a projected file outside its Secret generation": "drivers/repo/manage-session",
+          "repository init refuses session identity drift in the projected client document": "drivers/repo/manage-session",
+          "repository init refuses drift in the selected push-ref policy": "drivers/repo/git-access",
+          "generated: tests/integration/repository-runtime-materialization.test.ts :: `repository init refuses ${name} in the projected session`": "drivers/repo/manage-session",
+          "repository init never follows an existing output symlink": "drivers/repo/manage-session",
+          "native preparation retries partial output and retains directory custody checks": "drivers/repo/git-access",
+          "native preparation refuses altered private client material": "drivers/repo/git-access",
+          "session file bytes remain exact across the encoder and Compute admission": "drivers/repo/manage-session"
+        }
+      }
     },
     {
-      "path": "tests/integration/codex-plugin-startup-reads.test.ts"
+      "path": "tests/integration/codex-plugin-startup-reads.test.ts",
+      "ownership": {
+        "scenario": "drivers/plugin/use-tool"
+      }
     },
     {
       "path": "tests/integration/codex-plugin-preparation.test.ts",
       "expectedTests": [
         "Codex no-account preparation uses its supplied caller for disable and readback"
-      ]
+      ],
+      "ownership": {
+        "scenario": "drivers/plugin/use-tool"
+      }
     },
     {
       "path": "tests/integration/kubernetes-peer-status.test.ts",
       "expectedTests": [
         "real peer-status HTTPS transport authenticates its revision and verifies server trust"
-      ]
+      ],
+      "ownership": {
+        "scenario": "drivers/compute/reconnect"
+      }
     },
     {
-      "path": "tests/integration/runtime-assets.test.ts"
+      "path": "tests/integration/runtime-assets.test.ts",
+      "ownership": {
+        "cases": {
+          "final image inventory measures selected native download clients and rejects invalid executables": "delivery/verify-artifact",
+          "only the Debian base stages of the image recipes use Debian package tools": "delivery/verify-artifact",
+          "Code Mode image verification rejects replies that skip the handshake": "delivery/start-images",
+          "runtime assembly preserves executable assets and links while excluding development files": "delivery/verify-artifact"
+        }
+      }
     },
     {
       "path": "tests/integration/runtime-ai-package-relocation.test.ts",
       "expectedTests": [
         "the runtime Dockerfile preserves AI dependency resolution when copying the workspace package"
-      ]
+      ],
+      "ownership": {
+        "scenario": "delivery/verify-artifact"
+      }
     },
     {
-      "path": "tests/integration/openclaw-source.test.ts"
+      "path": "tests/integration/openclaw-source.test.ts",
+      "ownership": {
+        "scenario": "delivery/verify-artifact"
+      }
     },
     {
-      "path": "tests/conformance/module-boundaries.test.ts"
+      "path": "tests/conformance/module-boundaries.test.ts",
+      "ownership": {
+        "scenario": "tooling/check-boundaries"
+      }
     },
     {
       "path": "tests/conformance/module-policy.test.ts",
@@ -841,49 +2063,110 @@
         "repository source obeys its dependency policy with exact current exceptions",
         "repository policy allows a public root and rejects a new HTTP Driver import",
         "repository policy keeps Gateway client imports in the controller gateway directory"
-      ]
+      ],
+      "ownership": {
+        "scenario": "tooling/check-boundaries"
+      }
     },
     {
-      "path": "tests/integration/google-id-token.test.ts"
+      "path": "tests/integration/google-id-token.test.ts",
+      "ownership": {
+        "scenario": "identity/sign-in"
+      }
     },
     {
-      "path": "tests/integration/google-login-transport.test.ts"
+      "path": "tests/integration/google-login-transport.test.ts",
+      "ownership": {
+        "scenario": "identity/sign-in"
+      }
     },
     {
-      "path": "tests/integration/oidc-id-token.test.ts"
+      "path": "tests/integration/oidc-id-token.test.ts",
+      "ownership": {
+        "scenario": "identity/sign-in"
+      }
     },
     {
-      "path": "tests/integration/oidc-login-transport.test.ts"
+      "path": "tests/integration/oidc-login-transport.test.ts",
+      "ownership": {
+        "scenario": "identity/sign-in"
+      }
     },
     {
-      "path": "tests/integration/password-sign-in-policy.test.ts"
+      "path": "tests/integration/password-sign-in-policy.test.ts",
+      "ownership": {
+        "scenario": "identity/sign-in"
+      }
     },
     {
-      "path": "tests/integration/client-address.test.ts"
+      "path": "tests/integration/client-address.test.ts",
+      "ownership": {
+        "scenario": "identity/sign-in"
+      }
     },
     {
-      "path": "tests/integration/password-sign-in-admission.test.ts"
+      "path": "tests/integration/password-sign-in-admission.test.ts",
+      "ownership": {
+        "scenario": "identity/sign-in"
+      }
     },
     {
-      "path": "tests/integration/password-sign-in-audit.test.ts"
+      "path": "tests/integration/password-sign-in-audit.test.ts",
+      "ownership": {
+        "cases": {
+          "a wrong password whose denial audit fails is 503 and still spends the budget": "identity/sign-in",
+          "guarded profile: a wrong password whose denial audit fails is 503 and still spends the budget": "identity/sign-in",
+          "guarded profile: a spent provider result budget says to wait a minute, with no Retry-After": "identity/sign-in",
+          "a password reset during a sign-in revokes the known-device entry that sign-in sets": "identity/sign-in",
+          "an email no account can hold is a 400 that spends the password budget": "identity/sign-in",
+          "guarded profile: an email no account can hold is a 400 that spends the password budget": "identity/sign-in",
+          "password-only: malformed email skips known-device state and preserves denial auditing": "observability/trace-audit",
+          "guarded: malformed email skips known-device state and preserves denial auditing": "observability/trace-audit",
+          "recovery-only: malformed email skips known-device state and preserves denial auditing": "observability/trace-audit",
+          "password-only distinguishes unsupported stored email from an unusual password": "identity/sign-in",
+          "generated: tests/integration/password-sign-in-audit-email-cases.ts :: `guarded ${passwordSignIn}: literal replacement email reaches normal credential checks`": "identity/sign-in",
+          "a password-only sign-in reports refusals to the audit seam": "observability/trace-audit",
+          "a sign-in that fails on its dependency is 503, not an audited or counted refusal": "identity/sign-in",
+          "generated: tests/integration/password-sign-in-audit-outcome-cases.ts :: `a dependency APIError ${status} is unavailable without spending the password budget`": "identity/sign-in",
+          "generated: tests/integration/password-sign-in-audit-outcome-cases.ts :: `dependency APIError ${JSON.stringify(status)} preserves its non-5xx classification`": "identity/sign-in"
+        }
+      }
     },
     {
-      "path": "tests/integration/known-device-cookie.test.ts"
+      "path": "tests/integration/known-device-cookie.test.ts",
+      "ownership": {
+        "scenario": "identity/sign-in"
+      }
     },
     {
-      "path": "tests/conformance/postgres-auth-binding.test.ts"
+      "path": "tests/conformance/postgres-auth-binding.test.ts",
+      "ownership": {
+        "scenario": "identity/connect-database"
+      }
     },
     {
-      "path": "tests/conformance/postgres-controller-auth-binding.test.ts"
+      "path": "tests/conformance/postgres-controller-auth-binding.test.ts",
+      "ownership": {
+        "scenario": "identity/connect-database"
+      }
     },
     {
-      "path": "tests/conformance/schema-auth-boundary-v1.test.ts"
+      "path": "tests/conformance/schema-auth-boundary-v1.test.ts",
+      "ownership": {
+        "scenario": "identity/connect-database"
+      }
     },
     {
-      "path": "tests/conformance/controller-stop-yields.test.ts"
+      "path": "tests/conformance/controller-stop-yields.test.ts",
+      "ownership": {
+        "scenario": "agent/deploy"
+      }
     },
     {
-      "path": "tests/integration/dev-up-model-provider.test.ts"
+      "path": "tests/integration/dev-up-model-provider.test.ts",
+      "ownership": {
+        "scenario": "installation/initialize"
+      }
     },
     {
       "path": "tests/integration/egress-connected-preflight.test.ts",
@@ -898,33 +2181,74 @@
         "synthetic provider separates TLS handshakes from partial HTTP bytes",
         "connected adversarial wire carries split and nested-JSON material without raw reflection",
         "connected request bytes pass the real Fastify parser and preserve missing-capability refusals"
-      ]
+      ],
+      "ownership": {
+        "scenario": "drivers/credential-proxy/authorize"
+      }
     },
     {
-      "path": "tests/integration/staging-qualification.test.ts"
+      "path": "tests/integration/staging-qualification.test.ts",
+      "ownership": {
+        "cases": {
+          "staging workflow command consumes bound digests and refuses invalid release evidence": "delivery/verify-artifact",
+          "staging runtime lane preserves the reviewed Codex startup inputs in its child": "delivery/start-images",
+          "staging pair pull binds sealed images and cleans failed pulls": "delivery/verify-artifact",
+          "generated: tests/integration/staging-qualification.test.ts :: `staging sign-in preparation checks the current ${change} source pair`": "identity/sign-in"
+        }
+      }
     },
     {
-      "path": "tests/integration/gateway-workspace-readiness.test.ts"
+      "path": "tests/integration/gateway-workspace-readiness.test.ts",
+      "ownership": {
+        "cases": {
+          "replacement workspace read waits for enrollment: node not connected": "drivers/compute/reconnect",
+          "replacement workspace read waits for enrollment: GatewayClientRequestError: node not connected: code=UNAVAILABLE": "drivers/compute/reconnect",
+          "workspace readiness never retries other protocol, authorization or transport failures": "drivers/compute/reconnect",
+          "a permanently disconnected workspace fails within the readiness deadline": "drivers/compute/reconnect",
+          "installed history polling waits for a current session sharing acquisition": "agent/chat",
+          "generated: tests/integration/gateway-workspace-readiness.test.ts :: `the browser probe reports HTTP ${upgradeStatus} from the WebSocket upgrade`": "network/change-routing",
+          "a Gateway refusal after upgrade reports only the delegation denial": "network/change-routing",
+          "a failed profile read preserves the accepted browser hello": "network/change-routing",
+          "the routed probe keeps the sent turn while history becomes available": "agent/chat",
+          "generated: tests/integration/gateway-workspace-readiness.test.ts :: `the routed probe stops on ${name}`": "agent/chat",
+          "a large history retry hint still stops at the turn deadline": "agent/chat"
+        }
+      }
     },
     {
-      "path": "tests/integration/openshell-full-integration.test.ts"
+      "path": "tests/integration/openshell-full-integration.test.ts",
+      "ownership": {
+        "scenario": "tooling/select-tests"
+      }
     },
     {
       "path": "tests/integration/openshell-stock-destination-ca.test.ts",
       "expectedTests": [
         "OpenShell destination CA fixture accepts a single CA and refuses a substituted ConfigMap",
         "OpenShell stock Supervisor fixture refuses a substituted imported image"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "OpenShell destination CA fixture accepts a single CA and refuses a substituted ConfigMap": "drivers/sandbox/openshell/enforce-policy",
+          "OpenShell stock Supervisor fixture refuses a substituted imported image": "drivers/sandbox/openshell/provision"
+        }
+      }
     },
     {
-      "path": "tests/integration/oidc-provider.test.ts"
+      "path": "tests/integration/oidc-provider.test.ts",
+      "ownership": {
+        "scenario": "identity/sign-in"
+      }
     },
     {
       "path": "tests/integration/signin-network-probe.test.ts",
       "expectedTests": [
         "sign-in TCP commands preserve outcomes and fail missing positive controls",
         "only the initial egress control retries bounded transport rejections"
-      ]
+      ],
+      "ownership": {
+        "scenario": "network/enforce-egress"
+      }
     },
     {
       "path": "tests/integration/port-forward-cleanup.test.ts",
@@ -933,7 +2257,10 @@
         "operator forwarder shutdown escalates a stubborn child before returning",
         "operator forwarder shutdown refuses an exited child with an open inherited pipe",
         "forwarder launch failure remains available after confirmed cleanup"
-      ]
+      ],
+      "ownership": {
+        "scenario": "tooling/select-tests"
+      }
     },
     {
       "path": "tests/integration/first-agent-sandbox-policy.test.ts",
@@ -947,7 +2274,10 @@
         "parent abort during Sandbox retry sleep preserves the abort reason",
         "the installer reports fixed forward startup errors and closes each child",
         "policy failure remains the cause when Gateway client cleanup fails"
-      ]
+      ],
+      "ownership": {
+        "scenario": "drivers/sandbox/openshell/enforce-policy"
+      }
     },
     {
       "path": "tests/integration/staged-signin-proof.test.ts",
@@ -956,10 +2286,16 @@
         "sign-in proof reader refuses incomplete or misbound observations without reflecting proof",
         "sign-in proof reader binds a regular file and enforces its own size limit",
         "sign-in coordinator refuses a missed issuance window before using the control"
-      ]
+      ],
+      "ownership": {
+        "scenario": "identity/sign-in"
+      }
     },
     {
-      "path": "tests/integration/shared-session-cookie.test.ts"
+      "path": "tests/integration/shared-session-cookie.test.ts",
+      "ownership": {
+        "scenario": "identity/sign-in"
+      }
     },
     {
       "path": "tests/integration/workspace-gateway-host-route.test.ts",
@@ -968,10 +2304,29 @@
         "Gateway TLS readiness fails when its forwarder exits after loopback readiness",
         "Gateway Service mapping failure retains forwarder cleanup and reports shutdown failure",
         "Gateway relay rejects a malformed HTTPS Service target before starting a forwarder"
-      ]
+      ],
+      "ownership": {
+        "scenario": "network/change-routing"
+      }
     },
     {
-      "path": "tests/integration/install-script.test.ts"
+      "path": "tests/integration/install-script.test.ts",
+      "ownership": {
+        "cases": {
+          "install.sh passes bash -n and is executable": "delivery/verify-artifact",
+          "a truncated installer stream cannot drop --help and start installing": "delivery/verify-artifact",
+          "HUP during the first download clears staging and preserves the installed CLI": "delivery/verify-artifact",
+          "install.sh tool versions and SHA-256 pins match repository manifests": "delivery/verify-artifact",
+          "end-to-end download verifies checksums for explicit version and latest redirect": "delivery/verify-artifact",
+          "tool reuse, --force-tools, and --skip-tools control pinned tool downloads": "delivery/verify-artifact",
+          "checksum mismatches, SHA256SUMS anomalies, and symlinks fail closed without temp debris": "delivery/verify-artifact",
+          "security validations reject invalid URLs, versions, bin-dirs, flags, and platforms": "delivery/verify-artifact",
+          "installing occ works anywhere and the installed CLI checks startup": "installation/initialize",
+          "startup works inside and outside a checkout and passes --open only when supported and requested": "installation/initialize",
+          "404 or non-tag redirect on /releases/latest reports a friendly no-published-release error": "delivery/verify-artifact",
+          "PATH hint safely escapes metacharacters and loopback redirects never leave loopback": "delivery/verify-artifact"
+        }
+      }
     }
   ]
 }

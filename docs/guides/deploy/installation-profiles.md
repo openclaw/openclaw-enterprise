@@ -98,7 +98,9 @@ then rerender with `repository.enabled: true`.
 ## Prepare inputs
 
 Create a JSON file outside the repository or under an ignored local output
-directory. The renderer rejects any field it does not consume.
+directory. The renderer rejects any field it does not consume. For the
+`openclaw` and `codex` profiles on OpenShift, see
+[let OpenShift assign Pod identity](openshift.md#let-openshift-assign-pod-identity).
 `controlPlane.releaseName` must satisfy Helm's lowercase
 release-name syntax and be at most 53 characters. Image references in
 `controlPlane.controllerImage`, `runtime.image`, and enabled `repository.image`

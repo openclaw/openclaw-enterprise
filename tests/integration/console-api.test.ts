@@ -522,6 +522,7 @@ test("caller permission summaries report primary IAM decisions without authorizi
     configurationSecretsOperate: true,
     configurationSecretsOperateDeniedBindings: [],
     agentSourcesOperate: true,
+    deployGrantsSources: false,
     sandboxPolicyRead: true,
     readLogs: true,
   });
@@ -565,6 +566,7 @@ test("caller permission summaries report primary IAM decisions without authorizi
     configurationSecretsOperate: false,
     configurationSecretsOperateDeniedBindings: [],
     agentSourcesOperate: false,
+    deployGrantsSources: false,
     sandboxPolicyRead: false,
     readLogs: false,
   });

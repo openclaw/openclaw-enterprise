@@ -69,6 +69,7 @@ function clientAgent(agent: Readonly<AgentRead>): Record<string, unknown> {
     executionMode: agent.executionMode,
     gatewayManagedMode: agent.gatewayManagedMode,
     networkProxy: agent.networkProxy,
+    modelProviderId: agent.modelProviderId,
     plugins: agent.plugins,
     pluginApprovers: agent.pluginApprovers,
     ...clientRepositoryAssignment(agent.repositoryAccess),
@@ -114,7 +115,7 @@ function clientRevision(revision: Readonly<AgentRevisionRead>): Record<string, u
   const directEnvironments = new Map<string, string>();
   for (const binding of revision.credentialDeployment?.bindings ?? []) {
     if (binding.consumer.kind === "credential_source") {
-      directEnvironments.set(binding.consumer.sourceId, binding.projection.environment);
+      directEnvironments.set(binding.sourceRef.id, binding.projection.environment);
     }
   }
   return {
