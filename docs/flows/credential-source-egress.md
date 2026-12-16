@@ -1,22 +1,37 @@
 ---
 created: "2026-10-14"
-updated: 2026-12-03
-last_updated_session: authoring-run/e811ce1e-6f29-4994-a09e-3de4034d7f62
+updated: 2026-12-14
+last_updated_session: authoring-run/ef12d718-a611-455f-ac60-a0b127205b17
 ---
 
 # Protected credential request flow
 
-This page records behavior and verification on earlier releases of the retired
-protected egress implementation. Use [Credential Design 1.0](https://github.com/openclaw/openclaw-enterprise/tree/main/specs/rfcs/20261124-credential-design-1-0) for the current design.
-
 ## Overview
 
-The legacy credential-egress Driver and its protected metadata and repository
-exchanges are retired. An ordinary credential-free metadata GET uses an
-admitted Sandbox network rule and returns the upstream response. In earlier
-releases, OpenClaw Control Plane (OCC) authorized each protected exchange. See the
-[legacy supervisor cutoff](../reference/credential-sources/protected-inference.md#execution-admission-cutoff)
-and [threat model](../reference/security/credential-proxy.md).
+Current releases refuse the protected exchanges described below.
+For managed credentials, see [Credential delivery](credential-source-lifecycle.md#3-prepare-credential-delivery).
+For public metadata, an admitted Sandbox rule permits a GET that returns the upstream response.
+
+### Current execution admission
+
+`packages/occ/src/agent-deployment-admission.ts:admitPreparedDeployment` selects
+`standalone` v8 for staged credential delivery and `unprotected` v2 otherwise.
+Once [legacy delivery is settled](../guides/deploy/production-upgrade-credentials.md),
+the [upgrade](../../migrations/0147_retire_protected_revision_settings.sql)
+clears the network proxy fields of each retired `protected` revision.
+It replaces `admitted_spec` with `retired: true`, the Configuration ID and
+generation, and the Harness ID, version and mode.
+For each such revision, `packages/occ/src/state/postgres-revisions.ts:revisionForBrowsingFromRow`
+returns [metadata and a settings error](../reference/agents.md#unreadable-saved-settings).
+OCC counts it when numbering new versions. If work targets a retired
+revision, the Worker reports `EXECUTION_ADMISSION_UNAVAILABLE` before Compute
+prepares a workload.
+
+For a standalone revision, `apps/controller/src/worker/revision-inputs.ts:validateExecutionAdmission`
+checks that the selected credential delivery Driver matches the saved Driver.
+
+The remaining trace and source pointers describe **earlier releases** of
+OpenClaw Control Plane (OCC). See the [historical threat model](../reference/security/credential-proxy.md).
 
 ## Entry Points
 
@@ -64,11 +79,9 @@ graph TD
 
 ### 1. Admit source and install the revision plan
 
-Bundled OpenShell rejects new static OpenAI use via
-`InstalledDriver.assertNewStaticProviderUse`: source refusal precedes material
-reads; deployment refusal precedes counterpart probes. Retained revisions keep
-their provider, authorization, withdrawal and cleanup under the
-[current Sandbox contract](../reference/credential-sources/protected-inference.md#bundled-openshell-admission).
+The legacy OpenShell Driver stopped admitting new protected OpenAI Sources
+before the exchange was retired. Only the original release could run the
+[retained profile](../reference/credential-sources/protected-inference.md#bundled-openshell-admission).
 
 For a qualifying installed sender, OCC checks Source and Secret grants.
 Version 3 binds Sandbox and protected Proxy to one Driver. `admitProxyPlan`
@@ -87,7 +100,7 @@ release or custody settlement.
 
 Compute's `validateExecutionAdmission` requires pairing only for protected
 revisions. Workers recheck before launch. PostgreSQL rejects unknown decisions
-and mixed v2/v3 fields. Upgrade all writers before admitting v3.
+and mixed v2/v3 fields.
 
 For each route, `apps/controller/src/drivers/compute/kubernetes/index.ts:preparedEgressReady`
 selects the issuer, projects the admitted source and checks readiness. Compute has
@@ -254,12 +267,13 @@ permission can settle as undispatched. After possible permission, inspect the
 exact attempt without retrying; returning bytes does not prove delivery.
 
 <a id="5-configure-the-regular-harness-caller"></a>
+<a id="5-run-a-retained-protected-inference-caller"></a>
 
-### 5. Run a retained protected inference caller
+### 5. Historical inference caller
 
-`apps/controller/src/drivers/compute/plugin-runtime.ts:codexToml` selects HTTP
-Responses with local tools. It disables provider tools, WebSockets, and retries.
-Startup probes also disable retries.
+In the retired profile, `apps/controller/src/drivers/compute/plugin-runtime.ts:codexToml`
+selected HTTP Responses with local tools. It disabled provider tools,
+WebSockets and retries. Startup probes also disabled retries.
 
 `apps/controller/src/drivers/egress-proxy/openai-provider.ts:createOpenAiStaticProvider`
 applies the [request policy](../reference/credential-sources/protected-inference.md#static-source-and-response-policy)
@@ -299,10 +313,8 @@ another worker's persisted route before credential access. `verifyExecution`
 refuses historical installation-wide renewal. `retireExpiredRepositoryAccess`
 settles the original fenced detach.
 
-Before transport startup, `openshell-repository-git-evidence.ts:openShellGitRecipientEvidence`
-checks discovered sessions. Issuance requires selected online delivery or explicit
-observed-hook preview. Historical v4 and installation-wide v5 cannot issue.
-See [restart behavior](../reference/repository-credentials/protected-openshell-git.md#route-state-restarts-and-recovery).
+Earlier senders checked the recipient before issuing Git credentials.
+See [historical restart behavior](../reference/repository-credentials/protected-openshell-git.md#route-state-restarts-and-recovery).
 
 Deletion retains custody but stops use.
 `apps/controller/src/drivers/egress-proxy/openshell-git-route-store.ts:confirmDetached`
@@ -310,7 +322,7 @@ verifies the original fence, recipient, material, policy and request without rea
 
 ## Debugging and Verification
 
-Follow the [testing guide](../testing/static-egress.md) to qualify model execution,
+On the earlier release, follow the [testing guide](../testing/static-egress.md) to qualify model execution,
 response custody and NetworkPolicy; observe origin and caller separately.
 `openclaw.egress.authorize` rows describe attempts. Pre-reservation refusals
 can reuse `requestId`; correlate actor, source, revision and time.
@@ -334,6 +346,12 @@ Caller refusals stay generic.
 None.
 
 ## Changelog
+
+- 2026-12-14 13:23: Retain version identity after automatic settings cleanup. (authoring-run/ef12d718-a611-455f-ac60-a0b127205b17 - 16cde93432)
+
+- 2026-12-14 12:50: Keep revision history without decoding protected plans. (authoring-run/8962eef1-7419-4574-a323-f1084dcda107 - 5a0251b9a9)
+- 2026-12-14 12:22: Separate current execution admission from the retired protected exchange. (authoring-run/87a4d8e9-0945-4eaa-889e-9e3df9523f2d - 50a8b078fc)
+- Removed the remaining legacy protected execution paths. (NOT_IN_SPEC)
 
 - 2026-12-03 16:36: Link the retired exchanges to their implementation before removal. (authoring-run/e811ce1e-6f29-4994-a09e-3de4034d7f62 - 7ec128c324a6908da0f182cba1022a9318cbd559)
 

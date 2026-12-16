@@ -9,6 +9,7 @@ import type { TSchema } from "typebox";
 import { IsSchema } from "typebox/schema";
 import { Check } from "typebox/value";
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
+import { OpenClawController } from "../../packages/occ/src/index.ts";
 import type { ControllerWorkspaceFileReadRequest } from "../../apps/controller/src/gateway/contracts.ts";
 import {
   AgentResponse,
@@ -37,6 +38,7 @@ import {
   holdRequests,
   inViewport,
   login,
+  loginThroughForm,
   MEMBER_WRITE,
   nativeValues,
   newPage,
@@ -45,6 +47,7 @@ import {
   pathRequests,
   recordLayoutShifts,
   revealNativeConfiguration,
+  revokeAdministratorGrant,
   revokeMemberGrant,
   settlePageRequests,
   statusTone,
@@ -53,6 +56,7 @@ import {
   waitForChosenVersion,
   waitForEnabled,
   waitForInputValue,
+  waitForShownInputValue,
 } from "./console-agents-browser-helpers.ts";
 
 import {
@@ -64,7 +68,7 @@ import {
 import { createRuntimeAuthFixture } from "./console-agents-runtime-auth-fixture.ts";
 import { responseTo } from "./console-action-helpers.ts";
 import { createProxyModelFixture } from "./console-proxy-model-fixture.ts";
-import { refocusHeld, tagView, viewTag } from "./console-refocus-helpers.ts";
+import { refocus, refocusHeld, tagView, viewTag } from "./console-refocus-helpers.ts";
 import {
   withholdPermissionSummary,
   agentStopRequests,
@@ -127,7 +131,7 @@ function text(value: unknown): string {
 declare global {
   interface Window {
     reloadedText?: (string | null)[];
-    __createStates?: ("disabled" | "enabled")[];
+    __createActionSeen?: boolean;
   }
 }
 
@@ -266,6 +270,8 @@ test("an update-only Agent editor replaces a direct model Source without Create 
   assert.equal(advice.update, true);
   assert.equal(object(advice.modelDelivery).dedicatedModelDelivery, "direct");
   const picker = page.getByLabel("Model credential", { exact: true });
+  // Permissions can arrive before the editor mounts. Refocus needs a visible view to hold.
+  await waitForShownInputValue(picker, current.id);
   // Returning to the tab revalidates the permission summary, including the placement hint.
   const reread = responseTo(page, "GET", fixture.origin + path + "/permissions");
   await refocusHeld(t, page);
@@ -283,9 +289,9 @@ test("an update-only Agent editor replaces a direct model Source without Create 
   // A real later revocation must close credential custody as well as the Agent PATCH path.
   await page.getByLabel("Authentication source", { exact: true }).selectOption("api_key");
   await picker.selectOption("new");
-  await page.getByLabel("Model credential Source name", { exact: true }).fill("Not admitted");
-  await page.getByLabel("Model credential value", { exact: true }).fill("synthetic-unsent-value");
-  const create = page.getByRole("button", { name: "Create credential", exact: true });
+  await page.getByLabel("Source name", { exact: true }).fill("Not admitted");
+  await page.getByLabel("Credential value", { exact: true }).fill("synthetic-unsent-value");
+  const create = page.getByRole("button", { name: "Create Source", exact: true });
   assert.equal(await create.isEnabled(), true);
   const denial = restrict(fixture.policy, "update", "agent", {
     namespaceId: namespace.id,
@@ -294,7 +300,8 @@ test("an update-only Agent editor replaces a direct model Source without Create 
   const revoked = responseTo(page, "GET", fixture.origin + path + "/permissions");
   await refocusHeld(t, page);
   assert.equal(object(object(await (await revoked).json()).data).update, false);
-  assert.equal(await create.isDisabled(), true);
+  assert.equal(await picker.isDisabled(), true);
+  await create.waitFor({ state: "hidden" });
   assert.equal(
     pathRequests(requests, "POST", `/namespaces/${namespace.id}/credential-sources`).length,
     0,
@@ -312,7 +319,7 @@ test("an update-only Agent editor replaces a direct model Source without Create 
   );
 });
 
-test("changing authentication method cancels pending enrollment and clears the typed credential", async (t) => {
+test("canceling model credential creation clears the key before switching to a PAT", async (t) => {
   const fixture = await createConsoleAppFixture(t, { dedicatedModelDelivery: () => "direct" });
   await fixture.bootstrap();
   const namespace = await fixture.createNamespace("Authentication method switch", { ready: true });
@@ -347,17 +354,50 @@ test("changing authentication method cancels pending enrollment and clears the t
   const method = page.getByLabel("Authentication source", { exact: true });
   await method.selectOption("api_key");
   await page.getByLabel("Model credential", { exact: true }).selectOption("new");
-  const value = page.getByLabel("Model credential value", { exact: true });
+  const value = page.getByLabel("Credential value", { exact: true });
   await value.fill("synthetic-api-key-that-must-not-be-reused");
   const oldInput = await value.evaluateHandle((node) => node as HTMLInputElement);
 
-  // Switching to PAT invalidates the previous write-only API key enrollment. If Add new is
-  // reopened, the input must be empty, and the saved compatible PAT must still be saveable.
+  const modal = page.getByRole("dialog", { name: "Create Credential Source" });
+  assert.equal(await modal.getByLabel("Preset or Connection Template").inputValue(), "plain");
+  await page.keyboard.press("Escape");
+  await modal.waitFor({ state: "detached" });
+  // The pending key cannot carry over, and the saved PAT must still be selectable.
   await method.selectOption("codex_pat");
   assert.equal(await oldInput.evaluate((node) => node.value), "");
   const picker = page.getByLabel("Model credential", { exact: true });
   await picker.selectOption("new");
-  assert.equal(await page.getByLabel("Model credential value", { exact: true }).inputValue(), "");
+  assert.equal(
+    await modal.getByLabel("Preset or Connection Template").inputValue(),
+    "model:codex-pat",
+  );
+  assert.equal(await value.inputValue(), "");
+  await modal.getByRole("button", { name: "Cancel" }).click();
+  assert.equal(
+    pathRequests(requests, "POST", `/namespaces/${namespace.id}/credential-sources`).length,
+    0,
+  );
+
+  // A create receipt can arrive before this Source is listed. It only applies to its own method.
+  await method.selectOption("api_key");
+  await picker.selectOption("new");
+  // Reopen before the browser delivers the previous dialog's queued close event.
+  // The submit button must target the visible form even in that same turn.
+  const submitsToOpenDialog = await picker.evaluate((select: HTMLSelectElement) => {
+    document.querySelector<HTMLDialogElement>("dialog[open]")!.requestClose();
+    select.value = "new";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    const submit = document.querySelector<HTMLButtonElement>("dialog[open] button[type=submit]");
+    return submit?.form?.closest("dialog")?.open;
+  });
+  assert.equal(submitsToOpenDialog, true);
+  await modal.getByLabel("Source name").fill("New API key");
+  await value.fill("synthetic-new-api-key");
+  await modal.getByRole("button", { name: "Create Source", exact: true }).click();
+  await modal.waitFor({ state: "detached" });
+  assert.match(await picker.inputValue(), /^cs_/);
+  await method.selectOption("codex_pat");
+  assert.equal(await picker.locator("option:checked").getAttribute("value"), "");
   await picker.selectOption(pat.id);
   const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
   const saving = responseTo(page, "PATCH", fixture.origin + path);
@@ -369,8 +409,345 @@ test("changing authentication method cancels pending enrollment and clears the t
   });
   assert.equal(
     pathRequests(requests, "POST", `/namespaces/${namespace.id}/credential-sources`).length,
-    0,
+    1,
   );
+});
+
+test("Automation deep link survives sign-in and session expiry", async (t) => {
+  const fixture = await createConsoleAppFixture(t);
+  await fixture.bootstrap();
+  const namespace = await fixture.createNamespace("Automation sign-in return", { ready: true });
+  const agent = await fixture.createAgent(namespace.id, "Scheduled Agent", nativeValues("cron"));
+  const { revision } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  const destination = detailUrl(fixture, namespace.id, agent.id, revision.id, "automations");
+  const { page } = await newPage(t, fixture);
+  const tab = page.getByRole("tab", { name: "Automations", selected: true, exact: true });
+  await trackSettledFetches(page);
+
+  await loginThroughForm(page, fixture, destination);
+  await page.waitForURL(destination.href, { timeout: 5_000 });
+  await tab.waitFor();
+
+  // Expire the actual Console session. The next job-list read must prompt sign-in again.
+  await expireSessionsWhenSettled(page, fixture);
+  await page.getByRole("button", { name: "Refresh automations", exact: true }).click();
+  await page.getByText("Your session has expired").waitFor();
+  await page.getByLabel("Email", { exact: true }).fill(fixture.credentials.email);
+  await page.getByLabel("Password", { exact: true }).fill(fixture.credentials.password);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.waitForURL(destination.href, { timeout: 5_000 });
+  await tab.waitFor();
+});
+
+test("Automation schedule switch ignores inactive fields", async (t) => {
+  const fixture = await createConsoleAppFixture(t);
+  await fixture.bootstrap();
+  const namespace = await fixture.createNamespace("Automation schedule change", { ready: true });
+  const agent = await fixture.createAgent(namespace.id, "Scheduled Agent", nativeValues("cron"));
+  const { revision } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  const { page } = await newPage(t, fixture);
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}/automations`;
+  const endpoint = fixture.origin + path;
+  // Supply the empty Gateway-backed list so the editor opens. The save still goes to OCC.
+  await page.route(
+    (url) => url.pathname === path && url.searchParams.has("offset"),
+    (route) => route.fulfill({ json: { data: { jobs: [], nextOffset: null } } }),
+  );
+  await login(
+    page,
+    fixture,
+    detailUrl(fixture, namespace.id, agent.id, revision.id, "automations"),
+  );
+  await page.getByRole("button", { name: "New automation", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "New automation", exact: true });
+  await dialog.getByLabel("Name", { exact: true }).fill("Shift handoff");
+  await dialog.getByLabel("Prompt", { exact: true }).fill("Summarize the shift notes.");
+  const interval = dialog.getByLabel("Repeat every", { exact: true });
+  await interval.fill("-1");
+  const schedule = dialog.getByLabel("Schedule", { exact: true });
+  await schedule.selectOption("cron");
+  await dialog.getByLabel("Cron expression", { exact: true }).fill("0 9 * * 1-5");
+  await dialog.getByLabel("Time zone (optional)", { exact: true }).fill("America/New_York");
+  await schedule.selectOption("every");
+  assert.equal(await interval.inputValue(), "-1", "switching kinds keeps the entered interval");
+  const create = dialog.getByRole("button", { name: "Create automation", exact: true });
+  await create.click();
+  assert.equal(await interval.evaluate((input) => input.matches(":invalid:focus")), true);
+  await schedule.selectOption("cron");
+  const [request] = await Promise.all([
+    page.waitForRequest((request) => request.url() === endpoint && request.method() === "POST", {
+      timeout: 5_000,
+    }),
+    create.click(),
+  ]);
+  assert.deepEqual(request.postDataJSON(), {
+    name: "Shift handoff",
+    prompt: "Summarize the shift notes.",
+    enabled: true,
+    schedule: { kind: "cron", expr: "0 9 * * 1-5", tz: "America/New_York" },
+  });
+  assert.equal((await request.response())?.status(), 503, "no native Gateway is configured here");
+});
+
+async function automationBrowser(t: TestContext, timezoneId?: string) {
+  const fixture = await createConsoleAppFixture(t);
+  await fixture.bootstrap();
+  const namespace = await fixture.createNamespace("Automation browser", { ready: true });
+  const agent = await fixture.createAgent(namespace.id, "Scheduled Agent", nativeValues("cron"));
+  const { revision } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  const { page } = await newPage(
+    t,
+    fixture,
+    timezoneId === undefined ? {} : { context: { timezoneId } },
+  );
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const endpoint = fixture.origin + path + "/automations";
+  const listUrl = endpoint + "?offset=0&limit=20";
+  async function open() {
+    await login(
+      page,
+      fixture,
+      detailUrl(fixture, namespace.id, agent.id, revision.id, "automations"),
+    );
+  }
+  async function editor() {
+    await page.getByRole("button", { name: "New automation", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "New automation", exact: true });
+    await dialog.getByLabel("Name", { exact: true }).fill("Shift handoff");
+    await dialog.getByLabel("Prompt", { exact: true }).fill("Summarize the shift notes.");
+    return {
+      dialog,
+      create: dialog.getByRole("button", { name: "Create automation", exact: true }),
+    };
+  }
+  return { fixture, namespace, agent, revision, page, path, endpoint, listUrl, open, editor };
+}
+
+test("Automation editor rejects a local daylight-saving gap without shifting the time", async (t) => {
+  const { page, listUrl, endpoint, open, editor } = await automationBrowser(t, "America/New_York");
+  await page.route(listUrl, (route) =>
+    route.fulfill({ json: { data: { jobs: [], nextOffset: null } } }),
+  );
+  await open();
+  const { dialog, create } = await editor();
+  await dialog.getByLabel("Schedule", { exact: true }).selectOption("at");
+  const date = dialog.getByLabel("Date and time", { exact: true });
+  await date.fill("2027-03-14T02:30");
+  await create.click();
+  await dialog
+    .getByText("That date and time does not exist in your time zone. Choose another time.")
+    .waitFor({ timeout: 5_000 });
+  assert.equal(await date.inputValue(), "2027-03-14T02:30");
+
+  await date.fill("2027-03-14T03:30:15.125");
+  const [saved] = await Promise.all([responseTo(page, "POST", endpoint), create.click()]);
+  assert.deepEqual(saved.request().postDataJSON().schedule, {
+    kind: "at",
+    at: "2027-03-14T07:30:15.125Z",
+  });
+  assert.equal(saved.status(), 503, "the fixture does not run a Gateway");
+});
+
+test("Automation editor converts decimal intervals to exact safe whole milliseconds", async (t) => {
+  const { page, listUrl, endpoint, open, editor } = await automationBrowser(t);
+  await page.route(listUrl, (route) =>
+    route.fulfill({ json: { data: { jobs: [], nextOffset: null } } }),
+  );
+  await open();
+  const { dialog, create } = await editor();
+  const interval = dialog.getByLabel("Repeat every", { exact: true });
+  const unit = dialog.getByLabel("Interval unit", { exact: true });
+  const error = dialog.getByText("Enter a positive interval in whole milliseconds.", {
+    exact: true,
+  });
+  for (const [value, label] of [
+    ["1.0001", "Seconds"],
+    ["9007199254740992", "Milliseconds"],
+  ] as const) {
+    await unit.selectOption({ label });
+    await interval.fill(value);
+    await create.click();
+    await error.waitFor({ timeout: 5_000 });
+  }
+
+  await unit.selectOption({ label: "Seconds" });
+  await interval.fill("1.001");
+  const [saved] = await Promise.all([responseTo(page, "POST", endpoint), create.click()]);
+  assert.deepEqual(saved.request().postDataJSON().schedule, { kind: "every", everyMs: 1001 });
+  assert.equal(saved.status(), 503, "the fixture does not run a Gateway");
+});
+
+test("Automation edit preserves an unchanged name and releases navigation before the list refresh", async (t) => {
+  const { page, listUrl, endpoint, open } = await automationBrowser(t);
+  const job = {
+    id: "handoff-job",
+    name: "  Shift handoff  ",
+    enabled: true,
+    schedule: { kind: "cron", expr: "0 9 * * 1-5" },
+    payload: { kind: "agentTurn", message: "Summarize the shift notes." },
+    configRevision: "before-edit",
+  };
+  const nativeJob = {
+    ...job,
+    id: "native-job",
+    name: "Native reminder",
+    payload: { kind: "systemEvent", text: "Check the shift notes." },
+  };
+  const edited = {
+    ...job,
+    payload: { kind: "agentTurn", message: "Summarize notes and list open follow-ups." },
+    configRevision: "after-edit",
+  };
+  const jobUrl = endpoint + "/" + job.id;
+  // The browser executes the actual Console and its edit flow. These replies stand in for the
+  // Gateway’s records; the assertions below check what the editor sends and when it lets us leave.
+  await page.route(listUrl, (route) =>
+    route.fulfill({ json: { data: { jobs: [job, nativeJob], nextOffset: null } } }),
+  );
+  await page.route(jobUrl, (route) =>
+    route.request().method() === "GET" ? route.fulfill({ json: { data: job } }) : route.fallback(),
+  );
+  await open();
+  const nativeRow = page.locator(".automation-row").filter({ hasText: "Native reminder" });
+  await nativeRow.getByText("The Console can only edit jobs that run a prompt.").waitFor();
+  assert.equal(await nativeRow.getByRole("button", { name: /^Edit/ }).count(), 0);
+  await nativeRow.getByRole("button", { name: "Pause Native reminder", exact: true }).waitFor();
+  await nativeRow.getByText("0 9 * * 1-5 (Gateway time zone)", { exact: false }).waitFor();
+
+  await page.getByRole("button", { name: "New automation", exact: true }).click();
+  const create = page.getByRole("dialog", { name: "New automation", exact: true });
+  await create.getByText(/does not send a run notification/).waitFor();
+  const unit = create.getByLabel("Interval unit", { exact: true });
+  assert.equal(await unit.inputValue(), "60000");
+  assert.deepEqual(await unit.getByRole("option").allTextContents(), [
+    "Hours",
+    "Minutes",
+    "Seconds",
+    "Milliseconds",
+  ]);
+  await create.getByLabel("Schedule", { exact: true }).selectOption("at");
+  await create.getByText("Choose a future date and time in your browser’s time zone.").waitFor();
+  await create.getByRole("button", { name: "Cancel", exact: true }).click();
+
+  await page.getByRole("button", { name: "Edit Shift handoff", exact: true }).click();
+  const edit = page.getByRole("dialog", { name: "Edit automation", exact: true });
+  await edit.getByText("Leave blank to use the Gateway’s time zone.").waitFor();
+  assert.equal(await edit.getByLabel("Name", { exact: true }).inputValue(), job.name);
+  await edit.getByLabel("Prompt", { exact: true }).fill(edited.payload.message);
+  const saving = await holdRequests(t, page, jobUrl, {
+    method: "PATCH",
+    once: true,
+    fulfill: { json: { data: edited } },
+  });
+  const reloading = await holdRequests(t, page, listUrl, {
+    once: true,
+    fulfill: { json: { data: { jobs: [edited, nativeJob], nextOffset: null } } },
+  });
+  const patch = page.waitForRequest(
+    (request) => request.method() === "PATCH" && request.url() === jobUrl,
+  );
+  await edit.getByRole("button", { name: "Save changes", exact: true }).click();
+  await saving.requested;
+  await edit.getByText("Saving…", { exact: true }).waitFor();
+  assert.deepEqual((await patch).postDataJSON(), {
+    prompt: edited.payload.message,
+    expectedConfigRevision: job.configRevision,
+  });
+  saving.release();
+  await reloading.requested;
+  await page.getByText("Automation updated.", { exact: true }).waitFor();
+  await page.getByRole("tab", { name: "Deployment", exact: true }).click({ timeout: 5_000 });
+  await page.waitForURL((url) => url.searchParams.get("tab") === "deployment");
+  const refreshed = responseTo(page, "GET", listUrl);
+  reloading.release();
+  assert.equal((await refreshed).status(), 200);
+  await page.getByRole("tab", { name: "Deployment", selected: true, exact: true }).waitFor();
+});
+
+test("Mounted Automations retires stale reads and preserves a pending save across runtime changes", async (t) => {
+  const { fixture, namespace, agent, revision, page, path, endpoint, listUrl, open, editor } =
+    await automationBrowser(t);
+  const requests = apiRequests(page, fixture.origin);
+  await trackSettledFetches(page);
+  const jobs = (name: string) => ({
+    json: { data: { jobs: [{ id: "job-1", name, enabled: true }], nextOffset: null } },
+  });
+  let list = jobs("Old shift job");
+  await page.route(listUrl, (route) => route.fulfill(list));
+  await open();
+  const panel = page.getByRole("region", { name: "Agent automations", exact: true });
+  const original = await panel.elementHandle();
+  assert.ok(original);
+  const refresh = panel.getByRole("button", { name: "Refresh automations", exact: true });
+  const newJob = panel.getByRole("button", { name: "New automation", exact: true });
+  const stopped = panel.getByText("Start the Agent to manage its automations.", { exact: true });
+  await panel.getByText("Old shift job", { exact: true }).waitFor();
+
+  // Hold an answer from the old runtime across another actor's stop request.
+  const late = await holdRequests(t, page, listUrl, { once: true, fulfill: list });
+  await refresh.click();
+  await late.requested;
+  assert.equal((await fixture.request("POST", path + "/stop")).status, 202);
+  await refocusHeld(t, page);
+  await stopped.waitFor({ timeout: 5_000 });
+  for (const button of [newJob, refresh]) {
+    assert.equal(await button.getAttribute("aria-disabled"), "true");
+  }
+  late.release();
+  await waitForIdleFetches(page);
+  assert.equal(await panel.getByText("Old shift job", { exact: true }).count(), 0);
+
+  list = jobs("Current shift job");
+  const controller: unknown = fixture.controller;
+  assert.ok(controller instanceof OpenClawController);
+  assert.ok(
+    await controller.transact((unit) =>
+      unit.agents.compareAndClearActiveRevision(namespace.id, agent.id, revision.id),
+    ),
+  );
+  const restarted = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  await refocusHeld(t, page);
+  await panel.getByText("Current shift job", { exact: true }).waitFor({ timeout: 5_000 });
+  assert.equal(await original.evaluate((element) => element.isConnected), true);
+  await waitForEnabled(newJob);
+
+  // Refocus starts a revision-list read for an unknown serving version. Open the editor from
+  // the still-mounted list, then let the runtime update settle before the write response.
+  await fixture.seedActiveAgentRevision(namespace.id, agent.id, restarted.revision.id);
+  let admissionRead = true;
+  const newer = await holdRequests(
+    t,
+    page,
+    (url) => {
+      if (url.pathname !== path + "/revisions") {
+        return false;
+      }
+      if (admissionRead) {
+        admissionRead = false;
+        return false;
+      }
+      return true;
+    },
+    { once: true },
+  );
+  await refocusHeld(t, page);
+  await newer.requested;
+  const { dialog, create } = await editor();
+  const saving = await holdRequests(t, page, endpoint, {
+    method: "POST",
+    once: true,
+    afterServer: true,
+  });
+  await create.click();
+  assert.equal((await saving.requested)?.status(), 503);
+  list = jobs("Replacement shift job");
+  newer.release();
+  await panel.getByText("Replacement shift job", { exact: true }).waitFor({ timeout: 5_000 });
+  await dialog.getByText("Saving…", { exact: true }).waitFor();
+  saving.release();
+  await dialog.getByText("Could not save automation", { exact: true }).waitFor();
+  assert.equal(await create.isDisabled(), true);
+  assert.equal(pathRequests(requests, "POST", path + "/automations").length, 1);
 });
 
 test("session expiry clears an unsent model credential value without creating a Source", async (t) => {
@@ -399,13 +776,11 @@ test("session expiry clears an unsent model credential value without creating a 
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"));
   await page.getByLabel("Authentication source", { exact: true }).selectOption("api_key");
   await page.getByLabel("Model credential", { exact: true }).selectOption("new");
-  const field = page.getByLabel("Model credential value", { exact: true });
+  const field = page.getByLabel("Credential value", { exact: true });
   await field.fill("synthetic-unsent-value");
   const input = await field.evaluateHandle((node) => node as HTMLInputElement);
   await expireSessionsWhenSettled(page, fixture);
-  const refused = responseTo(page, "GET", fixture.origin + path);
-  await page.getByRole("button", { name: "Refresh Source list", exact: true }).click();
-  assert.equal((await refused).status(), 401);
+  await refocus(page);
   await page.getByText("Your session has expired").waitFor();
   assert.equal(await input.evaluate((node) => node.value), "");
   assert.equal(pathRequests(requests, "POST", path).length, 0);
@@ -498,32 +873,40 @@ test("the Agent Network proxy editor sends a Source reference and refuses URL cr
   const sourcesPath = `/namespaces/${namespace.id}/credential-sources`;
   // Opening the draft and editing the endpoint do not discover unrelated credentials.
   assert.ok(!requests.some(({ method, path }) => method === "GET" && path === sourcesPath));
-  const listing = page.waitForResponse(
-    (response) =>
-      response.url() === fixture.origin + sourcesPath && response.request().method() === "GET",
-  );
+  // A member can create and operate on a known Source without discovering any Sources.
+  const denial = restrict(fixture.policy, "read", "credential_source", {
+    namespaceId: namespace.id,
+  });
+  const listing = responseTo(page, "GET", fixture.origin + sourcesPath);
   await picker.focus();
-  assert.equal((await listing).status(), 200);
+  const listed = await listing;
+  assert.equal(listed.status(), 200);
+  assert.deepEqual((await listed.json()).data, []);
   await page.getByRole("button", { name: "Refresh proxy credential list", exact: true }).waitFor();
   await picker.selectOption("new");
-  await page.getByLabel("Proxy credential Source name").fill("Proxy Basic authentication");
+  await page.getByLabel("Source name").fill("Proxy Basic authentication");
   const credential = `Basic ${Buffer.from(`proxy-user:${password}`).toString("base64")}`;
-  await page.getByLabel("Proxy credential value").fill(credential);
+  await page.getByLabel("Credential value").fill(credential);
   // The pending response will select the created Source. Keep the editor locked until then.
   const enrollment = await holdRequests(t, page, fixture.origin + sourcesPath, {
     method: "POST",
     afterServer: true,
     once: true,
   });
-  await page.getByRole("button", { name: "Create credential", exact: true }).click();
+  await page.getByRole("button", { name: "Create Source", exact: true }).click();
   await enrollment.requested;
   assert.equal(await picker.isDisabled(), true);
   enrollment.release();
   await page.getByText(/^Credential Source created:/).waitFor();
+  assert.doesNotMatch(
+    await page.locator("#agent-network-proxy-credential-status").innerText(),
+    /Listing confirms read access/,
+  );
+  liftRestriction(fixture.policy, denial);
   assert.equal(await picker.isEnabled(), true);
   const sourceId = await picker.inputValue();
   assert.match(sourceId, /^cs_/);
-  assert.equal(await page.getByLabel("Proxy credential value").inputValue(), "");
+  assert.equal(await page.locator("#credential-source-value").count(), 0);
 
   // Inspect the request the Console sends. The enforcing Kubernetes lane covers proxy admission.
   const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
@@ -540,8 +923,8 @@ test("the Agent Network proxy editor sends a Source reference and refuses URL cr
 // Proxy placement still needs an explicit exact Source grant to the Agent principal. The
 // TokenService and IAM routes use the selected production Drivers; Kubernetes and the Gateway
 // client are fixtures, so these cases do not establish a running proxy or a model turn.
-async function proxyHarnessFixture(t: TestContext, name: string) {
-  const { fixture, namespace } = await createProxyModelFixture(t, name);
+async function proxyHarnessFixture(t: TestContext, name: string, stateOwnedIAM = false) {
+  const { fixture, namespace } = await createProxyModelFixture(t, name, { stateOwnedIAM });
   async function enroll(name: string) {
     const result = await fixture.request("POST", `/namespaces/${namespace.id}/credential-sources`, {
       body: {
@@ -565,11 +948,11 @@ async function proxyHarnessFixture(t: TestContext, name: string) {
 }
 
 const HARNESS_GRANT_REFUSED =
-  "Authentication source saved, but the request to grant this Agent access to the selected credential source was refused. Granting it needs Installation administration access: ask an Installation administrator to open this Agent's Credentials and select Save authentication source. Select Retry credential access once you have that access.";
+  "Authentication source saved, but the request to grant this Agent access to the selected credential source was refused. Retry credential access or reload the authentication source. Deployment checks Credential Source access. If the Agent lacks access, ask an Installation administrator to grant it.";
 const HARNESS_GRANT_MISSING =
-  "This Agent has no access to its authentication credential source, so deploying it would be refused. Select Save authentication source to grant it.";
+  "This Agent lacks access to its authentication Credential Source. Deployment checks Credential Source access. If the Agent lacks access, ask an Installation administrator to grant it. Select Save authentication source to grant access now.";
 const HARNESS_SAVED_FOR_MEMBER =
-  "Authentication source saved. Deployment checks exact Credential Source operate permission and the Agent's access.";
+  "Authentication source saved. Deployment checks Credential Source access. If the Agent lacks access, ask an Installation administrator to grant it.";
 
 test("Proxy authentication retains the saved Source after a grant refusal and retries only the exact access grant", async (t) => {
   const { fixture, namespace, enroll, createAgent } = await proxyHarnessFixture(
@@ -723,6 +1106,77 @@ test("a Proxy member saves a Source without probing IAM; an administrator can gr
   );
 });
 
+test("Credentials refreshes the missing Source grant warning when Deploy is revoked", async (t) => {
+  const { fixture, namespace, enroll, createAgent } = await proxyHarnessFixture(
+    t,
+    "Deploy advice",
+    true,
+  );
+  const source = await enroll("Saved model");
+  const agent = await createAgent("Deploy advice", source);
+  const { page } = await newPage(t, fixture);
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"));
+  const warning = page.getByText(
+    /^This Agent lacks access to its authentication Credential Source/,
+  );
+  await warning.filter({ hasText: "Deployment grants this Agent access" }).waitFor();
+
+  // Returning to the window rechecks Deploy while the same reader can still edit the Source.
+  t.after(revokeAdministratorGrant(fixture, ["deploy", "agent"]));
+  const refreshed = responseTo(
+    page,
+    "GET",
+    fixture.origin + `/namespaces/${namespace.id}/agents/${agent.id}/permissions`,
+  );
+  await refocus(page);
+  const { data } = wireBody(
+    fixture,
+    AgentCallerPermissionsResponse,
+    await (await refreshed).json(),
+  );
+  assert.equal(data.deploy, false);
+  assert.equal(data.update, true);
+  await warning.filter({ hasText: "Ask someone who can deploy this Agent" }).waitFor();
+});
+
+test("Credentials refreshes the failed grant receipt when Deploy is revoked", async (t) => {
+  const { fixture, namespace, enroll, createAgent } = await proxyHarnessFixture(
+    t,
+    "Grant receipt",
+    true,
+  );
+  const original = await enroll("Original model");
+  const replacement = await enroll("Replacement model");
+  const agent = await createAgent("Grant receipt", original);
+  const { page } = await newPage(t, fixture);
+  const grantPath = fixture.origin + `/namespaces/${namespace.id}/iam/access-bindings`;
+  const requestId = "req_00000000-0000-4000-8000-000000000633";
+  // Only the follow-up grant fails. The Agent PATCH and permission refresh use the real routes.
+  await page.route(grantPath, (route) =>
+    route.request().method() === "POST"
+      ? route.fulfill(apiErrorResponse(403, "FORBIDDEN", "Grant denied", { requestId }))
+      : route.continue(),
+  );
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"));
+  await page.getByLabel("Model credential", { exact: true }).selectOption(replacement.id);
+  await page.getByRole("button", { name: "Save authentication source", exact: true }).click();
+  const receipt = page.getByRole("alert").filter({ hasText: requestId });
+  await receipt.filter({ hasText: "Deployment grants this Agent access" }).waitFor();
+  t.after(revokeAdministratorGrant(fixture, ["deploy", "agent"]));
+  await refocus(page);
+  await receipt
+    .filter({ hasText: "Ask someone who can deploy this Agent" })
+    .waitFor({ timeout: 5000 });
+  assert.match(
+    await receipt.innerText(),
+    /Retry credential access or reload the authentication source/,
+  );
+  await waitForEnabled(page.getByRole("button", { name: "Retry credential access", exact: true }));
+  await waitForEnabled(
+    page.getByRole("button", { name: "Reload authentication source", exact: true }),
+  );
+});
+
 test("the Proxy missing-grant warning follows the saved Source across tab and selection changes", async (t) => {
   const { fixture, namespace, enroll, createAgent } = await proxyHarnessFixture(
     t,
@@ -748,8 +1202,19 @@ test("the Proxy missing-grant warning follows the saved Source across tab and se
   );
   await held.requested;
   await page.getByRole("tab", { name: "Configuration", exact: true }).click();
+  const deploy = page.getByRole("button", { name: "Deploy new version" });
+  await waitForEnabled(deploy);
+  const deployWarning = page
+    .locator(".agent-draft-actions .card-actions")
+    .getByText(
+      "This Agent lacks access to its authentication Credential Source. Ask an Installation administrator to grant access before deploying.",
+      { exact: true },
+    );
+  assert.equal(await deployWarning.count(), 0);
   held.release();
-  await page.getByText("Confirm authentication access in Credentials before deploying.").waitFor();
+  await waitForIdleFetches(page);
+  await deployWarning.waitFor({ timeout: 5000 });
+  await waitForEnabled(deploy);
   await page.getByRole("tab", { name: "Credentials", exact: true }).click();
   await page.getByText(HARNESS_GRANT_MISSING, { exact: true }).waitFor();
   const picker = page.getByLabel("Model credential", { exact: true });
@@ -766,13 +1231,13 @@ test("the Proxy missing-grant warning follows the saved Source across tab and se
   revoke();
   // Access was visible under the prior permission answer. The real IAM route refuses this read
   // after revocation, and the Console must discard the unverified missing-grant claim.
-  const rolesRead = page.waitForResponse(
+  const bindingsRead = page.waitForResponse(
     (response) =>
       response.request().method() === "GET" &&
-      new URL(response.url()).pathname === `/namespaces/${namespace.id}/iam/roles`,
+      new URL(response.url()).pathname === `/namespaces/${namespace.id}/iam/access-bindings`,
   );
   await page.getByRole("tab", { name: "Access", exact: true }).click();
-  assert.equal((await rolesRead).status(), 403);
+  assert.equal((await bindingsRead).status(), 403);
   await page.getByRole("tab", { name: "Configuration", selected: true }).waitFor();
   await page.getByRole("tab", { name: "Credentials", exact: true }).click();
   const updateDenied =
@@ -780,6 +1245,7 @@ test("the Proxy missing-grant warning follows the saved Source across tab and se
   await page.getByText(updateDenied, { exact: true }).waitFor();
   assert.equal(await page.getByText(HARNESS_GRANT_MISSING, { exact: true }).count(), 0);
   assert.equal(await save.isDisabled(), true);
+  assert.equal(await deployWarning.count(), 0);
 });
 
 test("a refused Proxy grant read does not falsely hold Deploy", async (t) => {
@@ -1751,7 +2217,10 @@ test("Agent stop keeps a used card for a viewer who reads no version", async (t)
   const tabs = page.getByRole("tablist", { name: "Agent configuration views" });
   // Agent operate keeps the live workspace and Stop available without AgentRevision read.
   await tabs.getByRole("tab", { name: "Workspace files", selected: true }).waitFor();
-  assert.deepEqual(await tabs.getByRole("tab").allTextContents(), ["Workspace files"]);
+  assert.deepEqual(await tabs.getByRole("tab").allTextContents(), [
+    "Workspace files",
+    "Automations",
+  ]);
   assert.equal(await page.getByRole("button", { name: "Open draft" }).count(), 0);
   assert.equal(await page.getByLabel("Viewing version", { exact: true }).isVisible(), false);
   assert.equal(
@@ -2053,8 +2522,8 @@ test("a read-only principal sees Agent mutation controls disabled or absent befo
   const requests = apiRequests(page, fixture.origin);
 
   await login(page, fixture, `/console/agents?namespace=${namespace.id}`, viewer.credentials);
-  await page.getByText(AGENT_CREATE_DENIED).waitFor();
-  assert.equal(await page.getByRole("button", { name: "Create Agent" }).isDisabled(), true);
+  await page.getByRole("link", { name: "Read-only Agent", exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Create Agent" }).count(), 0);
 
   const current = detailUrl(fixture, namespace.id, agent.id, active.revision.id, "configuration");
   await page.goto(current.href);
@@ -2312,19 +2781,17 @@ test("the danger zone keeps both rows when the permission answer fails", async (
   }
 });
 
-// A member's full load of Agents painted Create Agent enabled, then disabled it and put the note
-// above the table: 59 px at 390x844, 36 px on desktop (finding 1517). In an empty Namespace the
-// copy then invited creating, and Create Agent by URL refused only at submit (finding 1521).
-for (const viewport of [
-  { width: 1440, height: 900 },
-  { width: 390, height: 844 },
-]) {
-  test(`a member without Agent create is refused from the first paint at ${viewport.width}x${viewport.height}`, async (t) => {
+// A denied Create Agent never appears during a fresh list load on desktop or mobile.
+for (const screen of ["desktop", "phone"]) {
+  test(`a member without Agent create sees no Create Agent action on ${screen}`, async (t) => {
+    const viewport =
+      screen === "desktop" ? { width: 1440, height: 900 } : { width: 390, height: 844 };
     const fixture = await createConsoleAppFixture(t);
     await fixture.bootstrap();
     const listed = await fixture.createNamespace("Member list", { ready: true });
     const empty = await fixture.createNamespace("Member empty", { ready: true });
     await fixture.createAgent(listed.id, "Member visible Agent", nativeValues("m1"));
+    // Allow row deletion so this layout check isolates the missing Create action.
     const member = await fixture.createAccountWithPolicy("agent-list-member", (principal) => {
       for (const namespace of [listed, empty]) {
         fixture.policy.roles.push({
@@ -2333,6 +2800,7 @@ for (const viewport of [
           permissions: [
             { action: "read", resourceKind: "namespace" },
             { action: "read", resourceKind: "agent" },
+            { action: "delete", resourceKind: "agent" },
           ],
         });
         fixture.policy.bindings.push({
@@ -2351,26 +2819,23 @@ for (const viewport of [
     // A full load has no recent input to excuse a shift.
     await page.addInitScript(recordLayoutShifts);
     await page.addInitScript(() => {
-      const states: ("disabled" | "enabled")[] = [];
-      globalThis.window.__createStates = states;
+      globalThis.window.__createActionSeen = false;
       new globalThis.MutationObserver(() => {
-        const create = [...globalThis.document.querySelectorAll("button")].find(
-          (node) => node.textContent === "Create Agent",
-        );
-        // An unavailable Create Agent with its reason is aria-disabled (finding 2899).
-        const unavailable = create?.disabled || create?.getAttribute("aria-disabled") === "true";
-        const state = create ? (unavailable ? "disabled" : "enabled") : null;
-        if (state && states.at(-1) !== state) {
-          states.push(state);
+        if (
+          [...globalThis.document.querySelectorAll("button")].some(
+            (node) => node.textContent === "Create Agent",
+          )
+        ) {
+          globalThis.window.__createActionSeen = true;
         }
       }).observe(globalThis.document, { subtree: true, childList: true, attributes: true });
     });
     await page.reload();
     const note = page.getByText(AGENT_CREATE_DENIED);
-    await note.waitFor();
     await page.locator('.content [aria-live="polite"][aria-busy="false"]').waitFor();
     await page.getByText("Reading deployment…").first().waitFor({ state: "detached" });
-    assert.deepEqual(await page.evaluate(() => globalThis.window.__createStates), ["disabled"]);
+    assert.equal(await page.evaluate(() => globalThis.window.__createActionSeen), false);
+    assert.equal(await note.count(), 0);
     const { shifts } = await takeLayoutShifts(page);
     // Headless Chromium reports a body entry when the page gets shorter; the list must not move.
     const listShifts = shifts.filter((entry) =>
@@ -2378,13 +2843,13 @@ for (const viewport of [
     );
     assert.deepEqual(listShifts, []);
 
-    // With no readable Agents in this Namespace, the list scope is clear under the note.
+    // The empty state explains which Agents the member can see.
     await page.goto(`${fixture.origin}/console/agents?namespace=${empty.id}`);
     assert.equal(
       await page.getByRole("heading", { name: /^No Agents/ }).textContent(),
       "No Agents to show",
     );
-    await note.waitFor();
+    assert.equal(await note.count(), 0);
     await page
       .getByText("Agents you can read in this Namespace appear here.", { exact: true })
       .waitFor();
@@ -2471,6 +2936,7 @@ test("a version editor without Agent update can recover a failed deployment from
     configurationSecretsOperate: true,
     configurationSecretsOperateDeniedBindings: [],
     agentSourcesOperate: false,
+    deployGrantsSources: false,
     sandboxPolicyRead: false,
     readLogs: false,
   });
@@ -2599,6 +3065,7 @@ test("a reader without update views the version draft read-only", async (t) => {
       configurationSecretsOperate: false,
       configurationSecretsOperateDeniedBindings: [],
       agentSourcesOperate: false,
+      deployGrantsSources: false,
       sandboxPolicyRead: false,
       readLogs: false,
     },
@@ -2657,6 +3124,7 @@ test("a reader without update views the version draft read-only", async (t) => {
     "Plugins",
     "Channels",
     "Workspace files",
+    "Automations",
     "Deployment",
   ]);
   await tabs.getByRole("tab", { name: "Workspace files" }).click();
@@ -2806,6 +3274,7 @@ test("an Agent editor without Configuration update sees the Configuration read-o
       configurationSecretsOperate: false,
       configurationSecretsOperateDeniedBindings: [],
       agentSourcesOperate: true,
+      deployGrantsSources: false,
       sandboxPolicyRead: false,
       readLogs: false,
     },
@@ -3208,6 +3677,7 @@ test("a negative permission answer reaching an open Stop or Delete dialog preven
           configurationSecretsOperate: false,
           configurationSecretsOperateDeniedBindings: [],
           agentSourcesOperate: false,
+          deployGrantsSources: false,
           sandboxPolicyRead: false,
           readLogs: false,
         },
@@ -3383,4 +3853,36 @@ test("a parked Plugins tab becomes editable after a denied Slack Source is repla
   await page.getByText(PLUGINS_READ_ONLY, { exact: true }).waitFor();
   reread.release();
   await page.getByRole("button", { name: "Save plugin selections" }).waitFor();
+});
+
+test("a member authentication save receipt follows Deploy permission", async (t) => {
+  const { fixture, namespace, enroll, createAgent } = await proxyHarnessFixture(
+    t,
+    "Authentication receipt",
+    true,
+  );
+  const first = await enroll("First model");
+  const second = await enroll("Second model");
+  const agent = await createAgent("Authentication receipt", first);
+  const member = await fixture.createNamespaceMember("receipt-editor", namespace.id, MEMBER_WRITE);
+  const { page } = await newPage(t, fixture);
+  await login(
+    page,
+    fixture,
+    detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"),
+    member.credentials,
+  );
+  const picker = page.getByLabel("Model credential", { exact: true });
+  await picker.selectOption(second.id);
+  await page.getByRole("button", { name: "Save authentication source", exact: true }).click();
+  const receipt = page.getByRole("status").filter({ hasText: "Authentication source saved." });
+  await receipt.filter({ hasText: "Deployment grants this Agent access" }).waitFor();
+  t.after(revokeMemberGrant(fixture, "receipt-editor", ["deploy", "agent"]));
+  await refocus(page);
+  await receipt
+    .filter({ hasText: "Ask someone who can deploy this Agent" })
+    .waitFor({ timeout: 5000 });
+  assert.equal(await picker.inputValue(), second.id);
+  await picker.selectOption(first.id);
+  assert.equal(await receipt.count(), 0);
 });

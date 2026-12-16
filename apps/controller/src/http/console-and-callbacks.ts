@@ -230,6 +230,12 @@ export function registerConsoleAndCallbackRoutes(
 
   app.route({
     method: ["GET", "HEAD"],
+    url: "/",
+    schema: { hide: true },
+    handler: async (_request, reply) => reply.redirect("/console"),
+  });
+  app.route({
+    method: ["GET", "HEAD"],
     url: "/console",
     handler: async (request, reply) => serveConsole(request, reply),
   });

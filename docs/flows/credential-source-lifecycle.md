@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: 2026-12-08
-last_updated_session: authoring-run/248fd787-c236-4147-90d8-397997d42196
+updated: "2026-12-15"
+last_updated_session: "authoring-run/7ed96e52-fc46-47da-b48a-326592a58dc8"
 ---
 
 # Credential source lifecycle flow
@@ -104,18 +104,18 @@ GitHub App Sources follow the [issuance and renewal flow](#issue-and-renew-a-git
 
 ### 2. Bind and admit an Agent revision
 
-`packages/occ/src/harness-auth.ts:authorizeHarnessAuthSource`, `packages/occ/src/agent-credential-access.ts:authorizeAgentCredentialSources`, `packages/occ/src/agent-deployment-admission.ts:createAgentDeploymentAdmission`, `apps/controller/src/composition/model-credential-presets.ts:resolveModelCredentialPreset`
+`packages/occ/src/harness-auth.ts:authorizeModelSource`, `packages/occ/src/agent-credential-access.ts:authorizeAgentCredentialSources`, `packages/occ/src/agent-deployment-admission.ts:createAgentDeploymentAdmission`, `apps/controller/src/composition/model-credential-presets.ts:resolveModelCredentialPreset`
 
-OCC checks Source readiness, owner, Namespace, and caller and Agent permissions.
+OCC checks Source readiness, ownership, Namespace and caller and Agent permissions. It locks the model Source selected by `harnessAuth.sourceId` for authentication and routing, regardless of binding order.
 
-OCC selects the model Source by `harnessAuth.sourceId`, regardless of binding order. For [custom model endpoints](../reference/credential-sources/managed-static.md#custom-openai-compatible-endpoints), OpenShell requires a Static Template and a DNS host. Dedicated Codex supports Responses on an approved HTTPS port. Dedicated OpenClaw supports Responses or Chat Completions on port 443. OCC derives the exact inference POST from the selected protocol and base URL. Saved grants must fit the ceiling; on OpenShell derived routes need not, and plaintext requests can still receive the key.
+For [custom endpoints](../reference/credential-sources/managed-static.md#custom-openai-compatible-endpoints), OCC derives the POST URL from the protocol and base URL and checks the Static Template. OpenShell’s [`compileOpenShellCredentialPolicy`](../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts) uses the approved DNS name or private IPv4 address and port for access and key injection. The ceiling applies to saved grants. OpenShell can inject keys into plaintext requests.
 
 [Direct bindings](../reference/credential-sources.md#bind-a-source-to-an-agent) require a distinct Source, Sandbox, and Static or configured manual OAuth Template with explicit methods and DNS hosts on port 443. Each names its Source and environment variable. OCC rejects reserved or duplicate `credentialSources[].environment` names, collisions with Secret bindings or normalized Configuration variables, and direct requests matching public Plugin or repository requests; OAuth also requires active matching consent.
 
 OCC saves each request’s [credential header](../reference/drivers/credential-proxy.md#properties) separately from network grants:
 
 - [OpenShell](../../apps/controller/src/composition/openshell-credential-admission.ts) lets every Sandbox process use model and direct routes (`binary: "/**"`) without saved Agent rules or ceiling entries. HTTP rules replace that port on exact hosts. Admission rejects covering wildcards and conflicting `HEAD` grants. The compiler denies `HEAD` on direct and Plugin `GET`-only routes, including subtree bases. Credential Proxy verifies the denials. Public Plugin discovery carries no binding.
-- [Strands Box](strands-box-companion.md#managed-source-startup) pairs a dedicated Codex Agent with its static OpenAI preset Source through `agentGrants`. The only model route is `POST api.openai.com:443/v1/responses`. The [Box qualifier](../../apps/controller/src/composition/strands-box-credential-admission.ts) admits direct routes on configured port-443 endpoints. It rejects prefixes overlapping another binding or public route. Network and injection policies both use `subject: "agent"`.
+- [Strands Box](strands-box-companion.md#managed-source-startup) checks each Agent’s Source grants. Every process in its Box can use the approved routes. [Admission](../../apps/controller/src/composition/strands-box-credential-admission.ts) restricts destinations and rejects overlapping bindings.
 
 OCC rechecks model, Plugin and direct Template versions together, then selected Drivers. [PostgreSQL State](../../packages/occ/src/state/postgres-state.ts) locks each Template version through commit (`409` on mismatch). The revision stores versions and approved requests; changing them requires a new deployment.
 
@@ -138,17 +138,19 @@ Worker authenticates the Box launcher and verifies access and projections before
 
 On OpenShell, admission grants every Sandbox process [three OAuth](../reference/credential-sources.md#codex-account-model-requests) or [seven PAT](../reference/credential-sources/managed-static.md#codex-pat) base requests. [Enabled hosted plugins](agent-plugins.md#2-admit-an-immutable-plugin-deployment) add requests to either binding. Both use placeholders. Worker projects trusted OAuth account metadata.
 
-Sandbox rejects overlapping public routes and unsupported broad Plugin grants. [Managed MCP](../reference/drivers/credential-proxy.md) limits RPCs and tools to the approved endpoint. For Git, Proxy checks full policy, allowing name-only rules for approved attached Providers. OpenShell derives each policy request ID from Agent revision and Sandbox resource version. Compute waits for Sandbox policy and Proxy readiness.
+Sandbox rejects overlapping public routes and unsupported broad Plugin grants. [Managed MCP](../reference/drivers/credential-proxy.md) limits RPCs and tools to the approved endpoint. For Git, Proxy checks full policy, allowing name-only rules for approved attached Providers. OpenShell derives each policy request ID from Agent revision and Sandbox resource version. Compute waits for policy and credential readiness.
+
+[OpenShell Proxy](../../apps/controller/src/drivers/credential-proxy/openshell/driver.ts) reports pending until the supervisor accepts the current configuration. The Worker rechecks readiness until success, rejection or the [deployment deadline](../reference/agents/deployment.md#pending-deployment-progress).
 
 ### 4. Activate and stop the Agent
 
 `apps/controller/src/worker.ts:authorizedCredentialDeployment`, `apps/controller/src/worker.ts:stagedRevision`, `apps/controller/src/drivers/compute/kubernetes/index.ts:activateRevision`
 
-Worker combines `preparedSourceIds` from preparation and activation, then rechecks authority and active revision at handoff. For initial Box material and release, it rechecks after SDK authentication, immediately before POST. A [release already sent](strands-box-companion.md#managed-source-startup) can reach the launcher after Stop.
+Worker combines preparation and activation `preparedSourceIds`. It rechecks authority and revision at handoff and after authentication, just before [Box startup writes](strands-box-companion.md#managed-source-startup) or [OpenShell attachment and activation](../../apps/controller/src/backends/openshell/gateway-client.ts). Stop cannot recall dispatched requests.
 
 OpenShell OAuth requires eligible custody and a Provider-version readiness receipt. Sandbox starts the Harness. Compute publishes chat and delegated browser routes after authenticated readiness and workspace-node enrollment. Pending readiness delays activation. Terminal errors fail it.
 
-On Stop, Compute deletes the Sandbox and retains the saved target until Proxy confirms removal or absence. If cleanup keeps the Sandbox, Sandbox Driver removes the policy Provider reference before Proxy detaches it and retires its delivery copy and profile after the last detach. OpenShell custody retains the authoritative Provider until Source DELETE.
+On Stop, Compute deletes the Sandbox and keeps the target until Proxy confirms removal or absence. For retained Sandboxes, Sandbox Driver removes the policy reference before Proxy detaches the Provider. Proxy retires the copy and profile after final detach. Native Providers remain until Source DELETE.
 
 ### 5. Withdraw an Agent binding
 
@@ -176,21 +178,21 @@ With OCC custody, OpenShell Proxy retires copies and profiles after the last det
 
 `packages/occ/src/managed-credential-sources.ts:updateManagedCredentialSource`, `packages/occ/src/managed-credential-sources.ts:deleteCredentialSource`
 
-OCC checks exact Source permission and dispatches static replacement to TokenService. OpenShell can replace keys during use; Box returns `409` for active or retained revisions. Changing or removing the provider preset requires an unbound Source and separate request.
+OCC checks permission on the Source. Under the admission locks, [TokenService](../../apps/controller/src/composition/token-service.ts) refuses static replacement (`409`) while a protected Box revision can receive or retain a copy. Compute checks the interceptor’s startup Secret even after a failed launch. Proxy checks managed copies. A direct receiver gets the new value on redeploy. OpenShell can replace keys during use. Changing the preset requires a separate request on an unbound Source.
 
 #### Deliver Source updates
 
 `apps/controller/src/composition/token-service.ts:installTokenServiceDriver`, `apps/controller/src/drivers/token-service/occ/driver.ts:updateSource`, `apps/controller/src/drivers/credential-proxy/openshell/driver.ts:notifyCredentialUpdated`
 
-Before each push, TokenService authorizes recipient Agent `operate`. Static and OAuth pushes check only the pushed Source (a lost grant elsewhere is that Source's withdrawal); GitHub App pushes check every active binding. Denials refuse delivery (`iam_authorization_denied`).
+Source-wide updates omit `recipient` so Proxy updates every serving copy. Before each push, TokenService checks recipient Agent `operate`. If one Box loses access, OCC still updates the others.
 
-With OCC custody, OpenShell Proxy uses trusted Namespace placement, checks each Provider’s recipients and resource version before resolving the Source, and rechecks recipients before writing against that version (withdrawal can still race with the write). For matching Source versions, Proxy re-lists recipients after resolution and checks authorization and serving receipts without rewriting; versionless repairs rewrite copies until the version changes. Earlier writes stand.
+With OCC custody, OpenShell Proxy uses trusted Namespace placement, checks each Provider’s recipients and resource version before resolving, and rechecks before writing (withdrawal can race). For matching versions, Proxy re-lists recipients after resolution and checks authorization and serving receipts without rewriting; versionless repairs rewrite until the version changes. Earlier writes stand.
 
-For rotating OAuth and GitHub tokens, [Box Proxy](../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts) reads the refresh Secret before resolving the token, rechecking authority and re-reading both on conflict.
+On conflict, [Box Proxy](strands-box-companion.md#renewal-after-release) rechecks authority, the refresh Secret and the token.
 
-With OpenShell custody, TokenService updates the authoritative Workspace Provider, Proxy checks its new resource version, and OpenShell updates attached Sandboxes.
+With OpenShell custody, TokenService updates the Workspace Provider, Proxy checks its resource version, and OpenShell updates attached Sandboxes.
 
-Delivery failure leaves committed material in custody: PATCH audits update and failure separately and returns `503 DEPENDENCY_UNAVAILABLE`; OAuth keeps the old schedule due and retries the committed version without re-exchanging the grant.
+Failed delivery preserves custody. PATCH audits both outcomes (`503 DEPENDENCY_UNAVAILABLE`). OAuth retries until renewal.
 
 <a id="6-issue-and-renew-a-github-installation-token"></a>
 
@@ -217,9 +219,9 @@ OCC retries retirement after deployment-created Git Sources lose their last bloc
 
 `apps/controller/src/http/credential-sources.ts:pushAgentCredentials`, `packages/occ/src/agent-credential-retry.ts:pushAgentCredentials`, `apps/controller/src/drivers/credential-proxy/openshell/driver.ts:notifyCredentialUpdated`
 
-OCC selects unwithdrawn bindings from the active revision and checks caller `agent:operate`, exact `credential_source:update`, and Agent `credential_source:operate` for the whole request before notifying Proxy. Principal denials request restored access and name only selected or readable Sources.
+OCC selects unwithdrawn active-revision bindings (`sources: "all"` skips static Sources when Proxy sets `requiresRuntimeRetirementForStaticUpdate`), checks caller `agent:operate`, exact `credential_source:update`, and Agent `credential_source:operate` before notifying Proxy with `{ agentId, revisionId }` as `recipient`. Principal denials request restored access and name only selected or readable Sources.
 
-OCC sends Proxy each authorized Source reference and TokenService-bound resolver. For OCC custody, Proxy retries the conditional update (which can affect other Agents sharing that Provider) and verifies serving receipts, including stale targets at the same version. With OpenShell custody, Proxy checks Provider and renewal status; verify delivery in the running Sandbox. OCC reports `succeeded`, `resolution_failed`, or `delivery_failed` per Source (see [verification scope](../reference/credential-sources.md#implementation-status)).
+OCC sends Proxy each authorized Source reference, `recipient`, and TokenService-bound resolver. Box Proxy scopes delivery to that revision; OCC-custody OpenShell still checks all Sandboxes sharing the Provider; native OpenShell checks the authoritative Provider read-only. OCC reports `succeeded`, `resolution_failed`, or `delivery_failed` per Source (see [verification scope](../reference/credential-sources.md#implementation-status)).
 
 #### Retire the Source
 
@@ -233,7 +235,7 @@ Under ordinary Source creation grants, a caller enrolls a static `codex-pat` pre
 
 ## Debugging and Verification
 
-[OpenShell](../../tests/integration/postgres-staged-agent-credential-binding.test.ts) tests Fastify withdrawal during reconciliation. Activation waits, the withdrawal Worker detaches the Provider after claim release, and later maintenance keeps the model route. [Box](../../tests/integration/postgres-staged-strands-github-admission.test.ts) tests repository downgrades, refusal audits, authority loss before both POSTs and after material send, and rollback before either write. These PostgreSQL fixtures use controlled transports. Stop cannot recall a release already sent. [Worker tests](../../tests/integration/postgres-worker-agent-revision-credential-sources.test.ts) cover PATCH, retry authorization and Proxy receipts. See [custody verification](token-service-static-custody.md#debugging-and-verification).
+[OpenShell](../../tests/integration/postgres-staged-agent-credential-binding.test.ts) tests Fastify withdrawal during reconciliation. Activation waits, the withdrawal Worker detaches the Provider after claim release, and later maintenance keeps the model route. [Box](../../tests/integration/postgres-staged-strands-github-admission.test.ts) tests repository downgrades, refusal audits, authority loss before both POSTs and after material send, and rollback before either write. These PostgreSQL fixtures use controlled transports. [Worker tests](../../tests/integration/postgres-worker-agent-revision-credential-sources.test.ts) cover PATCH, retry authorization and Proxy receipts. See [custody verification](token-service-static-custody.md#debugging-and-verification).
 
 Retry audit and `credential.resolution_failed` or `credential.delivery_failed` logs identify Namespace, Source, request and error code without credentials or backend errors.
 
@@ -251,10 +253,17 @@ Retry audit and `credential.resolution_failed` or `credential.delivery_failed` l
 
 ## Changelog
 
+- 2026-12-15 02:36: Wait for supervisor acceptance. (authoring-run/7ed96e52-fc46-47da-b48a-326592a58dc8 - 176ab04b73d1adf50e61a2fdf5706e535adbc27f)
+- 2026-12-15 01:42: Trace OpenShell readiness checks. (authoring-run/ca6cf29d-ed26-4fd3-85a8-c46dfe9bcb43 - debd12fd4fc7cbf69093ad190f25891a519332b5)
+- 2026-12-14 19:21: Trace approved private model endpoints and custom HTTPS ports. (authoring-run/1ba6fa99-d76f-45db-8543-9e0a8528c486 - d69248628955b21d76813fc6e3b0518893e21787)
+- 2026-12-11 08:38: Trace OpenShell dispatch. (authoring-run/b8126e90-1d02-4b74-9652-f45543e891b5 - 00dd0c1d7bcbdeb9ac7f173287b3462e959004e6)
+- 2026-12-11 01:38: Trace model admission within one transaction. (authoring-run/ec034774-297a-408d-afc7-f574ad81d74a - 3db1e6e04ed8b4e1f3d4792da295e3f191b3504e)
 - 2026-12-08 22:12: Clarify GitHub retries. (authoring-run/248fd787-c236-4147-90d8-397997d42196 - 3d1b695c3fbc324bbc21f4e84a98520b95a397c3)
+- 2026-12-08 07:21: Trace protected startup copies and independent delivery retries. (authoring-run/c68d22f9-b64d-4dbc-bf14-56511feb3960 - 37e6be8bc12ee7a0f2747a643ba5dfb2253ac401)
+- 2026-12-08 05:15: Describe Strands authorization through revision bindings and Source grants. (authoring-run/7c41b075-839d-4f48-8b61-d4bb9e215b45 - fcad26d3c3b7f723565845a203616044ead8512a)
 - 2026-12-08 04:24: Explain how Stop settles late startup withdrawals. (authoring-run/96764c99-2ec2-4f54-8ae4-27f5782de876 - 80b33037203f4c3908b49875c3f522ca7fda1afb)
 - 2026-12-07 22:26: Include hosted requests on Codex OAuth bindings. (authoring-run/0f74a4a6-67ed-434b-b8cd-e8fefa9cebea - 5ce686733db72428e47ebf5463d77c98e08c14d5)
 - 2026-12-06 00:42: Link the Box checks to their PostgreSQL suite. (authoring-run/224db829-f9b8-4d7d-b806-2d825d094acc - c97d2b6de3e8c320b21b124fa3fe3cfd4af6b33a)
 - 2026-12-04 23:33: Reconcile staged Box dispatch with pending withdrawal and serialized Worker claims. (authoring-run/d9fe46a7-38c7-43a7-8649-527a7740d868 - 242fc27b89d9f87b629bee77b8f5916ed0371dcc)
 
-Earlier entries are preserved in [credential source lifecycle documentation history](credential-source-lifecycle/history.md).
+[Earlier changes](credential-source-lifecycle/history.md).

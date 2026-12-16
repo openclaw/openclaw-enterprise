@@ -49,7 +49,7 @@ Keep the model Source and Git Source permissions separate.
 
 ## Connect a Plugin account
 
-Use the [Plugin setup guide](topics/openclaw-plugins.md) to connect an OAuth account or select a static MCP Source. [Gmail checks](../testing/plugins.md#verify-google-workspace-delivery) cover list and read with each TokenService Driver. [Slack OAuth checks](https://github.com/openclaw/openclaw-enterprise/pull/4673) cover search and denial of an unselected tool. Static Slack MCP remains unverified.
+Use the [Plugin setup guide](topics/openclaw-plugins.md) to connect an OAuth account or select a static MCP Source. For [Google Workspace](../testing/plugins.md#verify-google-workspace-delivery), use OCC TokenService to share a sign-in across MCP servers. [Slack OAuth checks](https://github.com/openclaw/openclaw-enterprise/pull/4673) cover search and denial of an unselected tool. Static Slack MCP remains unverified.
 
 ## Verify use, loss, and withdrawal
 
@@ -89,8 +89,12 @@ If the Worker retires the runtime, confirm shutdown. If the same version keeps
 running, ask the OpenShell operator to [verify removal](../flows/openshell-sandbox-provisioning.md#6-withdraw-git-without-retiring-the-execution).
 Check that the Sandbox loaded the policy without the binding's rules and
 detached the Git Provider. If that Sandbox could read a private repository
-through the binding, repeat the same HTTPS Git read. Match the refusal to a
-new Sandbox policy denial. Verify a fresh model reply from the same version.
+through the binding, repeat the same HTTPS Git read. Verify that the
+read fails without another credential. Check the Sandbox policy logs. A
+public route can reach GitHub without the managed credential, so GitHub
+may refuse the read.
+[Public Git reads](../reference/repository-credentials/public-git-reads.md)
+can still succeed. Verify a fresh model reply from the same version.
 
 Restoring managed Git access, even for reads, requires a new version. The
 old version cannot regain its withdrawn binding.

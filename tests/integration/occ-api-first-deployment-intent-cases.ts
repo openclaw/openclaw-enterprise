@@ -1,3 +1,4 @@
+import { waitUntil } from "../helpers/wait-for.ts";
 import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
 
@@ -232,6 +233,11 @@ async function assertCapturedAdmission(
   assert.equal(queued[0]?.namespaceId, namespace.id);
   assert.equal(queued[0]?.actorId, actorId);
   assert.equal(queued[0]?.action, "reconcile");
+  await waitUntil("captured deployment audit delivery", async () =>
+    fixture.auditSink.events.some(
+      (event) => event.resource.kind === "agent_revision" && event.resource.id === revision.id,
+    ),
+  );
   const events = fixture.auditSink.events.slice(beforeAudit);
   assert.equal(events.length, 1);
   const event = events[0];

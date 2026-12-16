@@ -87,10 +87,6 @@ export const notIncluded = (task, grant) =>
   `Your access does not include ${task}. ${askForGrant(grant)}`;
 export const AGENT_STOP_DENIED = notIncluded("stopping this Agent", "Agent operate on it");
 export const AGENT_DELETE_DENIED = notIncluded("deleting this Agent", "Agent delete on it");
-export const AGENT_STOP_AND_DELETE_DENIED = notIncluded(
-  "stopping or deleting this Agent",
-  "Agent operate and Agent delete on it",
-);
 // Deploy's status line on the draft for a reader without Agent deploy names the grant (D753).
 export const AGENT_DEPLOY_NOT_INCLUDED = notIncluded("deploying this Agent", "Agent deploy on it");
 // The Stop confirmation, on the Agents list and the Agent page, by what the page read of the
@@ -266,7 +262,7 @@ export const selectableModelOffProvider = (policy, provider) =>
 // A provider catalog row (`provider` such as models.providers.openai) that names no selected
 // model; with no model selected at all, the refusal names the model setting instead.
 export const catalogRowUnselected = (provider) =>
-  `Configuration setting ${provider}.models may list only entries whose id names a primary or fallback model set in agents.defaults.model or agents.entries.`;
+  `Configuration setting ${provider}.models may list only a primary, fallback, or selectable model configured for this provider.`;
 export const catalogRowNoModel = (provider) =>
   `Configuration setting ${provider}.models lists models, but no model is selected: set agents.defaults.model or an agents.entries model.`;
 // Deployment progress that asks an administrator to act, in fixed copy that never shows the
@@ -286,6 +282,8 @@ export const DEPLOYMENT_FAILED = {
     "The Backend this revision was admitted with is no longer configured on the Installation. Ask an Installation administrator to restore it, or move the Agent to a configured Backend, then deploy again.",
   DEPENDENCY_UNAVAILABLE:
     "A dependency the controller needs stayed unavailable through every attempt. Deploy again; if it keeps failing, ask an Installation administrator to check the controller worker log.",
+  INVALID_GATEWAY_CONFIGURATION:
+    "This version's saved Configuration has a tools, skills or agents setting Compute cannot apply, so the controller did not retry. Fix the setting, then deploy a new version; a new deploy or the worker log names the setting.",
   REPOSITORY_BINDING_UNAVAILABLE:
     "A repository this revision binds, or its access level, is no longer approved for the Agent's Namespace. Choose approved repository access on the Agent, or ask an Installation administrator to approve it again, then deploy again.",
   REPOSITORY_DRIVER_MISMATCH:
@@ -488,7 +486,7 @@ export const PROVISIONING_NOT_COMPLETED = "Agent provisioning could not complete
 // An Installation without repository access. Only an Installation administrator can set it up,
 // so only one gets the setup guide link; anyone else is told whom to ask (finding D754).
 export const REPOSITORY_ACCESS_NOT_CONFIGURED =
-  "This Installation has no repository access, so this Agent cannot use repositories.";
+  "This Installation has no managed repository access configured.";
 export const REPOSITORY_SETUP_ASK = "Ask an Installation administrator to set it up.";
 
 // Finding 2536, slice 4. The bundled OpenShell Credential Proxy refuses installation-wide

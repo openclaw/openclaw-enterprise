@@ -82,10 +82,30 @@ const callbackObservation = Type.Object({
 test(
   "OIDC CA chart wiring adds trust only to the API and preserves Gateway selection",
   tooling,
-  async () => {
-    for (const gateway of [{}, gatewayValues, externalGateway, externalGatewayCa]) {
-      const original = await render({ ...oidcValues, ...gateway, ...databaseCaValues });
-      const configured = await render({ ...oidcValues, ...gateway, ...caValues });
+  async (t) => {
+    const multiOidcValues = {
+      "auth.recoveryUserId": "existing-administrator",
+      "auth.oidc.enabled": "true",
+      "auth.oidc.providers.corp.issuer": "https://corp.sso.example.test",
+      "auth.oidc.providers.corp.authorizationUrl": "https://corp.sso.example.test/authorize",
+      "auth.oidc.providers.corp.tokenUrl": "https://corp.sso.example.test/token",
+      "auth.oidc.providers.corp.jwksUrl": "https://corp.sso.example.test/jwks",
+      "auth.oidc.providers.corp.secretName": "occ-oidc-corp",
+      "auth.oidc.providers.partner.issuer": "https://partner.sso.example.test",
+      "auth.oidc.providers.partner.authorizationUrl": "https://partner.sso.example.test/authorize",
+      "auth.oidc.providers.partner.tokenUrl": "https://partner.sso.example.test/token",
+      "auth.oidc.providers.partner.jwksUrl": "https://partner.sso.example.test/jwks",
+      "auth.oidc.providers.partner.secretName": "occ-oidc-partner",
+    };
+    for (const [providers, gateway] of [
+      [oidcValues, {}],
+      [oidcValues, gatewayValues],
+      [oidcValues, externalGateway],
+      [oidcValues, externalGatewayCa],
+      [multiOidcValues, {}],
+    ] as const) {
+      const original = await render({ ...providers, ...gateway, ...databaseCaValues });
+      const configured = await render({ ...providers, ...gateway, ...caValues });
       const api = pod(configured, "api");
       const init = assembler(api);
       const container = firstContainer(api);
@@ -160,13 +180,44 @@ test(
         ...(hasGatewayCa ? ["/etc/openclaw/gateway-ca/ca.crt"] : []),
       ]);
       // The new public CA must not reach workers, Jobs, or other rendered workloads.
-      assert.deepEqual(pod(configured, "worker"), pod(original, "worker"));
+      const worker = pod(configured, "worker");
+      assert.deepEqual(worker, pod(original, "worker"));
+      if (providers === multiOidcValues) {
+        assert.deepEqual(
+          container.env.filter(({ name }) => name === "OCC_AUTH_OIDC_PROVIDERS"),
+          [{ name: "OCC_AUTH_OIDC_PROVIDERS", value: "corp,partner" }],
+        );
+        assert.equal(worker.initContainers, undefined);
+        assert.equal(
+          firstContainer(worker).env.some(({ name }) => name.startsWith("OCC_AUTH_OIDC_")),
+          false,
+        );
+      }
       assert.deepEqual(
         configured.filter((object) => object.metadata?.name !== "openclaw-enterprise-api"),
         original.filter((object) => object.metadata?.name !== "openclaw-enterprise-api"),
       );
       assert.equal(pod(original, "api").initContainers, undefined);
     }
+
+    await t.test("the shared CA cannot use a named provider's credential Secret", async () => {
+      await assert.rejects(
+        renderProductionChart({
+          ...multiOidcValues,
+          ...caValues,
+          "auth.oidc.caSecretName": "occ-oidc-corp",
+        }),
+        (failure: unknown) => {
+          const error = execFailure(failure);
+          assert.equal(error.code, 1);
+          assert.match(
+            error.stderr,
+            /auth\.oidc\.caSecretName must name a dedicated Secret; occ-oidc-corp is also auth\.oidc\.providers\.corp\.secretName/,
+          );
+          return true;
+        },
+      );
+    });
   },
 );
 

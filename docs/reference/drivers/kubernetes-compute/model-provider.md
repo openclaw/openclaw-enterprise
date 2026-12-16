@@ -1,5 +1,45 @@
 # Configure model providers for Agent revisions
 
+## Saved Model Providers
+
+Open **Model providers** in the Console sidebar. If you can create Agents in
+the selected Namespace, you can browse saved providers, model names, IDs and
+defaults without a credential. The list includes providers whose Connection
+Template still approves the inference request. Your credential determines
+which models the endpoint lets you use.
+
+Installation administrators see the full catalog, including providers that
+need a Template update. To publish a provider, choose **Add model provider**,
+name the endpoint and enter the server’s HTTPS base URL. Use the host root
+(for example, `https://models.example.com`) or include the server’s base path.
+Include `/v1` only if the server uses it. Omit the operation path. The Console
+appends it to the base URL when you choose the API format.
+
+| Request at the host root                 | API format                                                                            | Dedicated Harness on OpenShell |
+| ---------------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------ |
+| `POST /responses` with `input`           | [OpenAI Responses](https://platform.openai.com/docs/api-reference/responses/create)   | Codex or OpenClaw              |
+| `POST /chat/completions` with `messages` | [OpenAI Chat Completions](https://platform.openai.com/docs/api-reference/chat/create) | OpenClaw                       |
+
+Use a DNS name or a [private IPv4 address](../../credential-sources/managed-static.md#custom-openai-compatible-endpoints).
+OCC retains the HTTPS port and base path. Check the request
+preview and select or create an Installation-wide Static Template that approves it.
+
+Enter each offered model ID and optionally select a default for new Agents.
+For Dedicated OpenClaw, enter the context window, maximum output tokens and
+all four cost values for each model you want to offer on that Harness. Enter
+zero for costs that do not apply. Choose **Save provider**. Each team
+[selects its own Namespace key](../../console/create-and-deploy.md#create-an-agent).
+
+Agent create and provisioning accept `modelProviderId`. On update, omit it to
+keep the selection or send `null` to clear it. The Source must use the selected
+Template even if another Template approves the same request. On each deployment,
+OCC loads the current provider and Template, validates the selected models and
+records the resolved settings on the revision. A removed model or withdrawn
+approval can block the next deployment. Running revisions keep their saved route.
+A named provider rejects inline Harness overrides.
+
+## Defaults without a saved provider
+
 For OpenAI API keys, a valid [deployment override](#deployment-overrides)
 takes precedence. Otherwise the default depends on the Harness and key.
 
@@ -19,14 +59,14 @@ modelProvider:
 ```
 
 Compute translates the selected provider into each Harness's native configuration.
-Model IDs and OpenClaw model metadata remain in the Agent's Configuration.
+Without a saved provider, model IDs and metadata remain in the Agent’s Configuration.
 Other providers and ChatGPT account authentication keep their existing paths.
 
-| Field                         | Requirement                         | Behavior                                                                  |
-| ----------------------------- | ----------------------------------- | ------------------------------------------------------------------------- |
-| `protocol`                    | Required when the object is present | `openai-responses` or `openai-completions`. Codex requires Responses.     |
-| `baseUrl`                     | Required when the object is present | HTTPS endpoint ending in `/v1`, optionally after a prefix such as `/api`. |
-| `supportsStandaloneWebSearch` | Optional boolean                    | Declares support for Codex standalone web search. Defaults to `false`.    |
+| Field                         | Requirement                         | Behavior                                                               |
+| ----------------------------- | ----------------------------------- | ---------------------------------------------------------------------- |
+| `protocol`                    | Required when the object is present | `openai-responses` or `openai-completions`. Codex requires Responses.  |
+| `baseUrl`                     | Required when the object is present | HTTPS base URL with an optional path. Omit the operation path.         |
+| `supportsStandaloneWebSearch` | Optional boolean                    | Declares support for Codex standalone web search. Defaults to `false`. |
 
 For a Dedicated Harness with a managed key, also check
 [credential destination authorization](#credential-destination-authorization).
@@ -62,8 +102,7 @@ stock Strands Box, complete Stop or retire the revision to remove its copy.
 
 ## Deployment overrides
 
-Only a Dedicated Harness with a Source-backed OpenAI API key accepts a provider
-override. Set `harnessOverrides.modelProvider` on an ordinary or first deployment.
+A Dedicated Harness with a Source-backed OpenAI API key and no saved provider accepts a provider override. Set `harnessOverrides.modelProvider` on an ordinary or first deployment.
 
 ```json
 {
@@ -87,6 +126,72 @@ Check the Agent revision for the resolved destination. Automated image upgrades
 submit the overrides from the selected baseline revision. For first-deployment
 receipt recovery, supply the same normalized values. See
 [Agent revisions](../../../guides/topics/agent-revisions.md).
+
+## Use a team inference gateway on OpenShell
+
+Choose the Harness from the API the gateway exposes for the selected model.
+For a base URL of `https://models.example.com/team/ai`, the Static Template
+must allow the corresponding request on `models.example.com:443`.
+
+| Gateway protocol     | Dedicated Harness | Request                          |
+| -------------------- | ----------------- | -------------------------------- |
+| `openai-responses`   | Codex or OpenClaw | `POST /team/ai/responses`        |
+| `openai-completions` | OpenClaw          | `POST /team/ai/chat/completions` |
+
+### Keep team credentials separate
+
+1. In the team’s Namespace, [create a Static Template](../../connection-templates.md#create-a-template)
+   for the exact method, host, port and path. Check the
+   [proxy transport and process limits](../../credential-sources/managed-static.md#custom-openai-compatible-endpoints)
+   before granting access.
+2. [Register a static Credential Source](../../credential-sources/managed-static.md#register-a-source)
+   with that Template in the same Namespace. Use a credential the gateway
+   accepts directly as a Bearer token. The built-in `openai` preset has a
+   fixed destination.
+3. Select the Source for the Agent, grant access to that specific Source and
+   use a model ID the gateway grants to the team. An OCE Agent service
+   principal controls access to the Source. The gateway sees the identity
+   represented by the token. To attribute requests to separate teams, use
+   distinct upstream identities and restrict who can operate each Source.
+
+**OAuth client credentials require a token exchange.** A static model Source
+sends the supplied value as the bearer credential. It cannot exchange a client
+ID and secret or renew an expiring access token. Never put a client secret in
+the model key field. For unattended use, arrange token acquisition and renewal
+at a trusted gateway that accepts a supported credential from OCE. Keep the
+upstream client secret outside the Agent and its Configuration.
+
+### Override the first Codex deployment
+
+If the Installation already uses the right provider, run the standard
+[deployment step](../../../guides/deploy/deploy-first-agent.md#3-grant-model-access-and-deploy).
+Otherwise, after granting access and provisioning transport in that step,
+run this block once in the same Bash session. Replace the example URL with
+the approved Responses base URL. Keep the Gateway’s loopback URL unchanged.
+
+```bash
+deploy_with_provider() {
+  local revision
+  deployment_preflight || return 1
+  revision=$(request POST "$base/agents/$agent/deploy" --data '{
+    "harnessOverrides": {
+      "modelProvider": {
+        "baseUrl": "https://models.example.com/team/ai",
+        "protocol": "openai-responses"
+      }
+    }
+  }' | jq -er '.data.id | strings | select(length > 0)') || return 1
+  printf '%s\n' "$revision" > "$RUN_DIR/requested-revision" || return 1
+  wait_deployment "$revision"
+}
+deploy_with_provider
+```
+
+If the response is lost, inspect the Agent’s revisions before submitting
+another deployment. Check the saved revision’s `harness.configuration` for
+the resolved provider. Repeat the override on later deployments that need
+it. A successful chat-completions request alone cannot establish
+[Codex compatibility](../../../guides/operate/model-verification.md#qualify-a-custom-codex-provider).
 
 ## Credential destination authorization
 
@@ -122,10 +227,10 @@ before deploying the replacement.
 ## Validation and recovery
 
 URLs reject credentials, `@`, wildcards, whitespace, controls, queries, fragments,
-port zero, and ambiguous IPv4 spellings. OpenShell requires DNS hostnames for
-managed model routes. Dedicated native OpenClaw retains its HTTPS port 443 restriction.
-Check [Kubernetes egress policies](networking-and-isolation.md) if an approved
-endpoint is unreachable.
+port zero, and ambiguous IPv4 spellings. For a private OpenShell endpoint
+such as `https://10.42.0.12:8443/v1`, approve `10.42.0.12` on port `8443`
+in the Static Template. If deployment fails, [check the route from the
+OpenShell supervisor](../../../guides/operate/model-verification.md#check-a-private-endpoint-on-openshell).
 
 The removed `runtime.codexModelBaseUrl` and
 `runtime.codexModelSupportsStandaloneWebSearch` settings fail validation. Replace

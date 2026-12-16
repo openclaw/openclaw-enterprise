@@ -21,6 +21,7 @@ import test, { after } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { currentComputeAbortSignal } from "../../apps/controller/src/drivers/compute/operation-context.ts";
+import { RevisionSnapshotConflict } from "../../apps/controller/src/drivers/compute/ownership-failure.ts";
 import { createOccLogger, createWorkerLogEmitter } from "../../apps/controller/src/logging.ts";
 import {
   ActivationFailedError,
@@ -31,6 +32,7 @@ import {
 } from "../../packages/occ/src/index.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { waitFor } from "../helpers/wait-for.ts";
+import { waitForAuditRows } from "../helpers/wait-for-audit.ts";
 import {
   assertFailedDeployment,
   runRuntimeFailureCases,
@@ -55,8 +57,13 @@ import {
   assertFailedReplacementStaysActive,
   assertGatewayLabelRefusal,
   assertGatewayPolicyRefusal,
+  assertGatewaySettingsRefusal,
+  assertMutableConfigurationRetry,
   assertSecretWriteRefusal,
+  assertSnapshotConflictRefusal,
   assertUnsupportedSandboxRefusal,
+  gatewaySettingsMaintenanceCases,
+  gatewaySettingsRefusal,
   maintenanceRefusalCases,
 } from "./postgres-worker-agent-revision-refusal-cases.ts";
 
@@ -456,12 +463,18 @@ revisionTest(
     const secondActive = await fixture.activePointer(normal);
     assert.equal(secondActive.rows[0].active_revision_id, second.id);
 
-    await fixture.waitForAudit();
-    const denial = await fixture.observerPool.query(
-      `SELECT kind, action, resource_id, outcome
-       FROM occ.audit_events
-       WHERE resource_id = $1 AND kind = 'authorization_denial'`,
-      [denied.id],
+    const denial = await waitForAuditRows(
+      fixture.waitForAudit,
+      "revoked revision denial audit",
+      async () => {
+        const result = await fixture.observerPool.query(
+          `SELECT kind, action, resource_id, outcome
+           FROM occ.audit_events
+           WHERE resource_id = $1 AND kind = 'authorization_denial'`,
+          [denied.id],
+        );
+        return result.rows.length > 0 ? result : undefined;
+      },
     );
     assert.deepEqual(denial.rows, [
       {
@@ -471,12 +484,19 @@ revisionTest(
         outcome: "denied",
       },
     ]);
-    const activation = await fixture.observerPool.query(
-      `SELECT resource_id, details->>'previousRevisionId' AS previous
-       FROM occ.audit_events
-       WHERE namespace_id = $1 AND action = 'openclaw.agents.lifecycle.activate'
-       ORDER BY occurred_at`,
-      [fixture.namespace.id],
+    const activation = await waitForAuditRows(
+      fixture.waitForAudit,
+      "revision activation audits",
+      async () => {
+        const result = await fixture.observerPool.query(
+          `SELECT resource_id, details->>'previousRevisionId' AS previous
+           FROM occ.audit_events
+           WHERE namespace_id = $1 AND action = 'openclaw.agents.lifecycle.activate'
+           ORDER BY occurred_at`,
+          [fixture.namespace.id],
+        );
+        return result.rows.length >= 2 ? result : undefined;
+      },
     );
     assert.deepEqual(activation.rows, [
       { resource_id: first.id, previous: null },
@@ -1095,13 +1115,19 @@ for (const scenario of [
   revisionTest(scenario.name, async (fixture) => {
     const [{ candidate }] = await runRuntimeFailureCases(fixture, [scenario]);
     if (scenario.label === "rejected-runtime") {
-      await fixture.waitForAudit();
-      const evidence = await fixture.observerPool.query(
-        `SELECT details->>'reasonCode' AS reason FROM occ.audit_events
-         WHERE resource_id = $1 AND details->>'reasonCode' IN
-           ('REVISION_INCOMPLETE', 'RUNTIME_AUTHENTICATION_FAILED')
-         ORDER BY occurred_at`,
-        [candidate.id],
+      const evidence = await waitForAuditRows(
+        fixture.waitForAudit,
+        "rejected runtime audit records",
+        async () => {
+          const result = await fixture.observerPool.query(
+            `SELECT details->>'reasonCode' AS reason FROM occ.audit_events
+             WHERE resource_id = $1 AND details->>'reasonCode' IN
+               ('REVISION_INCOMPLETE', 'RUNTIME_AUTHENTICATION_FAILED')
+             ORDER BY occurred_at`,
+            [candidate.id],
+          );
+          return result.rows.length >= 2 ? result : undefined;
+        },
       );
       assert.deepEqual(
         evidence.rows.map(({ reason }) => reason),
@@ -1269,6 +1295,36 @@ revisionTest(
 revisionTest(
   "a Kubernetes 403 on a private Secret write fails deployment on the first attempt",
   assertSecretWriteRefusal,
+);
+
+revisionTest(
+  "a changed immutable revision snapshot fails deployment on the first attempt",
+  assertSnapshotConflictRefusal,
+);
+
+test(
+  "invalid stored Gateway settings fail deployment on the first attempt",
+  requiresPostgres,
+  async (context) => {
+    const repository = repositoryBoundary();
+    const fixture = await setup(context, { repoDriver: repository.driver });
+    await assertGatewaySettingsRefusal(fixture, repository.snapshot, false);
+  },
+);
+
+test(
+  "a yielded stop preserves the Gateway setting refusal without preparing the candidate again",
+  requiresPostgres,
+  async (context) => {
+    const repository = repositoryBoundary();
+    const fixture = await setup(context, { repoDriver: repository.driver });
+    await assertGatewaySettingsRefusal(fixture, repository.snapshot, true);
+  },
+);
+
+revisionTest(
+  "a mutable proxy credential error still retries after its configuration diagnostic",
+  assertMutableConfigurationRetry,
 );
 
 revisionTest(
@@ -1502,6 +1558,29 @@ for (const refusal of [
     },
     cause: "KubernetesSecretWriteForbiddenError",
   },
+  {
+    // Issue 8494: activation and a published revision's next preparation reconcile immutable
+    // snapshots too, so a conflict there must not wait for the convergence deadline either.
+    label: "that meets a changed immutable revision snapshot",
+    slug: "activation-snapshot-conflict",
+    failure: () =>
+      new RevisionSnapshotConflict(
+        "Refusing invalid immutable Kubernetes ConfigMap harness-trust-fixture: its data differs from this revision's current rendering.",
+      ),
+    error: {
+      code: "REVISION_SNAPSHOT_CONFLICT",
+      message:
+        "This version's immutable configuration in the cluster no longer matches what the controller renders for it, for example because an Installation setting changed during the deployment. The controller never rewrites it. Deploy a new version.",
+    },
+    cause: "RevisionSnapshotConflict",
+  },
+  {
+    // Issue 8792: activation projects the same Gateway tool/skill settings, so a stored
+    // malformed revision fails at once there too instead of waiting for convergence.
+    label: "that refuses invalid stored Gateway settings",
+    slug: "activation-gateway-settings",
+    ...gatewaySettingsRefusal,
+  },
 ]) {
   for (const pendingPasses of [0, 1]) {
     revisionTest(
@@ -1589,6 +1668,15 @@ for (const { label, run } of maintenanceRefusalCases) {
   );
 }
 
+// Issue 8792: periodic maintenance on an already-running revision keeps its maintenance chain
+// even when a controller upgrade introduces a stricter Gateway setting projection refusal.
+for (const { label, run } of gatewaySettingsMaintenanceCases) {
+  revisionTest(
+    `invalid stored Gateway settings during maintenance ${label} keep the maintenance chain`,
+    run,
+  );
+}
+
 /** @param {NonNullable<import("../../apps/controller/src/worker.ts").ControllerWorkerOptions["drivers"]>} drivers */
 function withBothPluginDrivers(drivers) {
   return { ...drivers, pluginDrivers: [new OCCPluginDriver(), new CodexPluginDriver()] };
@@ -1596,6 +1684,7 @@ function withBothPluginDrivers(drivers) {
 
 const {
   missingPinnedPluginDriver,
+  codexImportedSkills,
   pluginStartupWarnings,
   pluginWarningsAfterPointer,
   foreignPluginWarnings,
@@ -1608,6 +1697,11 @@ const {
 revisionTest(
   "a worker with a missing pinned Plugin Driver keeps the previous revision active",
   missingPinnedPluginDriver,
+);
+
+revisionTest(
+  "a dedicated Codex worker loads imported skills and rejects a mixed native selection",
+  codexImportedSkills,
 );
 
 revisionTest(
@@ -1743,14 +1837,18 @@ test(
       },
     });
     await fixture.work(candidate, "failed_permanent");
-    const failure = await waitFor("the denied revision's reconciliation audit", async () => {
-      const result = await fixture.observerPool.query(
-        `SELECT details->>'reasonCode' AS code FROM occ.audit_events
-         WHERE resource_id = $1 AND action = 'reconcile' AND outcome = 'failure'`,
-        [candidate.id],
-      );
-      return result.rows.length === 0 ? undefined : result;
-    });
+    const failure = await waitForAuditRows(
+      fixture.waitForAudit,
+      "the denied revision's reconciliation audit",
+      async () => {
+        const result = await fixture.observerPool.query(
+          `SELECT details->>'reasonCode' AS code FROM occ.audit_events
+           WHERE resource_id = $1 AND action = 'reconcile' AND outcome = 'failure'`,
+          [candidate.id],
+        );
+        return result.rows.length === 0 ? undefined : result;
+      },
+    );
     assert.deepEqual(failure.rows, [{ code: "AUTHORIZATION_DENIED" }]);
     assert.equal(repository.calls.filter(({ operation }) => operation === "open").length, 1);
     await waitFor("the repository cleanup to retire the runtime", async () =>
@@ -1886,14 +1984,18 @@ revisionTest(
     }
     assert.equal(prepare.mock.callCount(), 0);
     // The Worker commits the failed claims before it queues their audit events.
-    const denied = await waitFor("the revision authorization denials", async () => {
-      const { rows } = await fixture.observerPool.query(
-        `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
-         FROM occ.audit_events WHERE namespace_id = $1 AND kind = 'authorization_denial'`,
-        [namespaceId],
-      );
-      return rows.length >= expected.length ? rows : undefined;
-    });
+    const denied = await waitForAuditRows(
+      fixture.waitForAudit,
+      "the revision authorization denials",
+      async () => {
+        const { rows } = await fixture.observerPool.query(
+          `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
+           FROM occ.audit_events WHERE namespace_id = $1 AND kind = 'authorization_denial'`,
+          [namespaceId],
+        );
+        return rows.length >= expected.length ? rows : undefined;
+      },
+    );
     assert.deepEqual(new Set(denied.map(({ authorization }) => authorization)), new Set(expected));
   },
 );

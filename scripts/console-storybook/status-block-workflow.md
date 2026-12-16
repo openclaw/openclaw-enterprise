@@ -84,6 +84,21 @@ at 390.
     the failure asks a platform operator to check the worker diagnostic. Open
     **v7 Logs** and confirm v7 remains selected. This is simulated UI evidence.
 
+20. Open **Pages / Agent detail / New version failed, immutable configuration changed**
+    (`pages-agent-detail--deployment-failed-snapshot-conflict`). At 1440 and 390,
+    confirm the message ends with "Deploy a new version." and no logs advice
+    follows it. Select **Deploy again** (filled): the draft opens with
+    **Deploy new version** focused, and no deployment is submitted. This is
+    simulated UI evidence.
+
+21. Open **Pages / Agent detail / New version failed, invalid Gateway configuration**
+    (`pages-agent-detail--deployment-failed-gateway-configuration`). At 1440 and 390,
+    confirm the message shows `INVALID_GATEWAY_CONFIGURATION` and the
+    saved-Configuration remedy without appended generic logs advice, and that the
+    recovery block offers **Open v7 Logs** without **Deploy again**. Select
+    **Open v7 Logs** and confirm v7 stays selected with no deployment submitted.
+    This is simulated UI evidence.
+
 ## Check Console startup recovery
 
 At 1440 and 390, open `/console/index.html` on the built Storybook server

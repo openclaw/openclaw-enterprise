@@ -9,8 +9,8 @@ commands from the repository root. For browser deployment, see the
 
 ### Use a driver-managed Kubernetes namespace
 
-Use `default` or run `occ namespace create NAME`. Wait for `occ namespace list`
-to show the Namespace as ready, then export its ID.
+Use `default` or run `occ namespace create NAME`. Export the Namespace ID as soon
+as it appears in `occ namespace list`.
 
 ```bash
 occ namespace list
@@ -23,7 +23,7 @@ The request may still commit, or permissions may hide the Namespace. If the
 outcome is unclear, ask an Installation administrator to check the audit log.
 Retry only after confirming the original request ended without creating a Namespace.
 
-The worker creates a separate Kubernetes namespace labeled
+The Worker creates a separate Kubernetes namespace labeled
 `openclaw.dev/namespace=$NAMESPACE_ID`. As soon as that namespace exists, record
 its name and grant the tenant RoleBindings below before waiting for the OCC
 Namespace to report `ready`.
@@ -34,8 +34,8 @@ TENANT_NAMESPACE="$(kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT"
   python3 -c 'import json,sys; items=json.load(sys.stdin)["items"]; print(items[0]["metadata"]["name"]) if len(items)==1 else sys.exit("Expected one backing Namespace; check worker provisioning")')" && export TENANT_NAMESPACE
 ```
 
-If discovery finds no backing namespace, check the worker logs and run
-discovery again after the worker creates it.
+If discovery finds no backing namespace, check the Worker logs. Repeat the
+lookup after the Worker creates it.
 
 ### Grant tenant RoleBindings
 
@@ -76,7 +76,9 @@ tenant_kubectl create rolebinding openclaw-enterprise-worker \
 ```
 
 The Secret role also grants Deployment list access for credential preflight and
-Pod read/proxy access for diagnostics. With `agentRuntimeLogs.enabled` (default),
+Pod read/proxy access for diagnostics. With `agentNativeAdmin.enabled`, it grants
+HTTPRoute `get` for [Agent browser access](../../reference/drivers/kubernetes-compute/gateway-authentication.md#occ-browser-delegation);
+without it, browser access returns `503`. With `agentRuntimeLogs.enabled` (default),
 it grants `pods/log get` and `events get,list` for [Agent logs](../topics/agent-logs.md).
 Custom roles need the same rules; missing log grants return `503 RUNTIME_LOGS_CLUSTER_RBAC`.
 Missing credential grants return `503 RUNTIME_CREDENTIALS_CLUSTER_RBAC`; API logs

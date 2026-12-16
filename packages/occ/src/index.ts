@@ -1,5 +1,10 @@
-export { CONNECTION_CALLBACK_PATH, connectionCallbackPath } from "./oauth-template.ts";
+export {
+  CONNECTION_CALLBACK_PATH,
+  connectionCallbackPath,
+  matchesPluginTemplate,
+} from "./oauth-template.ts";
 export { OpenClawController } from "./controller.ts";
+export { decodePluginArchive } from "./plugin-releases.ts";
 export type { ClientCleanupWarning } from "./credential-client-cleanup.ts";
 export { oauthConsentUpgradeRequired } from "./credential-source-metadata.ts";
 export { BOOTSTRAP_DEFAULT_NAMESPACE_NAME } from "./namespace-operations.ts";
@@ -35,6 +40,27 @@ export {
   readOAuthTokenResponse,
   refreshPinnedOAuthGrant,
 } from "./oauth-token-endpoint.ts";
+export {
+  PostgresScimUsers,
+  ScimError,
+  type ScimProfile,
+  type ScimUserRecord,
+} from "./state/scim-users.ts";
+export { PostgresScimConfiguration } from "./state/scim-configuration.ts";
+export type {
+  AuthorizedScimContext,
+  ScimAdministrationActor,
+  ScimOperatorConfiguration,
+} from "./state/scim-configuration.ts";
+export { PostgresScimGroups, scimGroupMemberLimit } from "./state/scim-groups.ts";
+export type {
+  ScimGroupFilter,
+  ScimGroupInput,
+  ScimGroupMember,
+  ScimGroupProfile,
+  ScimGroupRecord,
+  ScimUserGroupReference,
+} from "./state/scim-groups.ts";
 export { CredentialDeliveries } from "./state/credential-deliveries.ts";
 export type { CredentialDeliveryKey } from "./state/credential-deliveries.ts";
 export { CredentialDeliveryReductions } from "./state/credential-delivery-reductions.ts";
@@ -46,15 +72,6 @@ export {
 export { preparedGitHubRejectedMaterialMatch } from "./state/prepared-github-state.ts";
 export type { PreparedGitHubMetadataAdmission } from "./state/prepared-github-state.ts";
 export type {
-  AcceptedEgressAssociation,
-  AuthorizedSend,
-  CapturedEgressUse,
-  EgressExchangeOwner,
-  EgressPeer,
-  EgressResolution,
-  EgressSendDecision,
-  EgressStreamLease,
-  EgressStreamProgress,
   RuntimeFailureCause,
   RuntimeFailureEvidence,
   FirstDeploymentReceipt,
@@ -174,6 +191,7 @@ export {
   KubernetesSecretWriteForbiddenError,
   ModelCredentialValueError,
   ModelProviderSettingError,
+  ModelProviderValidationError,
   NamespaceNotEmptyError,
   NamespaceNotReadyError,
   NativeWorkerSupportError,
@@ -284,7 +302,7 @@ export type {
 export type { PlatformStateStore } from "./ports/platform-state-store.ts";
 export type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 export type { ServiceAccountReadRepository } from "./ports/service-accounts.ts";
-export { resolveConfiguredHarnessId } from "./configured-harness.ts";
+export { modelCatalogChoices, resolveConfiguredHarnessId } from "./configured-harness.ts";
 export { imageReferenceProblem } from "./image-reference.ts";
 export type { ImageReferenceProblem } from "./image-reference.ts";
 export { DEPLOYMENT_FAILURE_STEPS, deploymentFailureStep } from "./deployment-failure-steps.ts";
@@ -358,13 +376,32 @@ export {
   PostgresHumanAuthenticationMaintenance,
   WritersNotStoppedError,
 } from "./state/human-authentication-maintenance.ts";
+export { RetiredRevisionError } from "./state/postgres-revisions.ts";
 export { createPostgresPool } from "./state/postgres-pool.ts";
+export type {
+  AuditOtlpClaim,
+  AuditOtlpClaimItem,
+  AuditOtlpClaimResult,
+  AuditOtlpEvent,
+  AuditOtlpPrepareResult,
+  AuditOtlpPreparedCancelled,
+  AuditOtlpPreparedDeferred,
+  AuditOtlpPreparedReady,
+  AuditOtlpPreparedSelection,
+  AuditOtlpSettlement,
+} from "./state/postgres-audit-otlp.ts";
 export type {
   AgentAuditState,
   AgentScope,
+  AuditPolicyRecord,
   RuntimeEvidence,
   RuntimeEvidenceStore,
 } from "./ports/agent-audit.ts";
+export type {
+  AuditDeliveryHealthView,
+  AuditRetentionPolicyView,
+  NamespaceAuditPolicyView,
+} from "./agent-audit-reader.ts";
 export type {
   RepositoryBrokerReceipt,
   RepositorySessionAttempt,
@@ -463,7 +500,4 @@ export type { RotateCredentialSourceInput } from "./credential-source-operations
 export { PostgresMetricsSnapshot } from "./state/postgres-metrics.ts";
 export type { PlatformMetricsSnapshot } from "./state/postgres-metrics.ts";
 
-export {
-  repositoryNetworkLimitForSelection,
-  supportsScopedRepositoryHistory,
-} from "./repository-network-policy.ts";
+export { repositoryNetworkLimitForSelection } from "./repository-network-policy.ts";

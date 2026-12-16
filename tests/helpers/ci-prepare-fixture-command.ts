@@ -48,6 +48,7 @@ type CommandState = {
   tag?: string;
   controller?: string;
   runtime?: string;
+  missingIntermediate?: boolean;
   importedNodes?: NodeState<boolean>;
   routeLookups?: number;
   aliases?: NodeState<string>;
@@ -591,6 +592,18 @@ async function fakeCommand({
       args.includes("-f")
     ) {
       assert.ok(argument(args.indexOf("-f") + 1).endsWith("/deploy/runtime/Dockerfile"));
+      if (
+        (scenario === "podman-intermediate-once" && !state.missingIntermediate) ||
+        scenario === "podman-intermediate-always" ||
+        scenario === "podman-base-missing"
+      ) {
+        state.missingIntermediate = true;
+        commitState();
+        const image =
+          scenario === "podman-base-missing" ? "docker.io/library/node:24" : "a".repeat(64);
+        stderr(`Error: creating build container: ${image}: image not known\n`);
+        return exit(125);
+      }
       if (scenario === "image-build-hung") {
         stderr("#14 exporting to image\n");
         return hang();
@@ -684,12 +697,16 @@ async function fakeCommand({
     if (equals(args, ["image", "rm", "-f", state.tag])) {
       return finish();
     }
-    // The hung tag never created its local tag, nor did a build stopped for the lane's time,
-    // so the engine has nothing to remove.
+    // A failed build may have no local tag to remove.
     if (
-      ["hung-host-tag", "image-probe-hung", "image-build-hung", "image-out-of-time"].includes(
-        scenario,
-      ) &&
+      [
+        "hung-host-tag",
+        "image-probe-hung",
+        "image-build-hung",
+        "image-out-of-time",
+        "podman-base-missing",
+        "podman-intermediate-always",
+      ].includes(scenario) &&
       equals(args.slice(0, 3), ["image", "rm", "-f"]) &&
       args[3]?.startsWith("localhost/")
     ) {

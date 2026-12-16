@@ -60,7 +60,7 @@ processes must use the same migrated PostgreSQL database.
 
 Both processes resolve the persisted singleton Installation internally. Their
 YAML selects approved IAM, Compute, and Configuration Drivers. It also requires
-the Kubernetes Secret Driver unless OpenShell TokenService owns credentials.
+a [Secret Driver](drivers/secret.md) unless OpenShell TokenService owns credentials.
 Reviewed bundled and installed implementations are
 available according to the [Driver selection reference](drivers/selection.md#supported-selections).
 Driver-owned closed schemas are validated before construction;

@@ -63,6 +63,7 @@ spec:
     spec:
       serviceAccountName: openclaw-enterprise-initialization
       automountServiceAccountToken: false
+      enableServiceLinks: false
       restartPolicy: Never
       securityContext:
         {{- include "openclaw.podSecurity" . | nindent 8 }}

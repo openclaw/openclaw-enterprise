@@ -19,6 +19,23 @@ const RETAINED_OPEN_SHELL_GIT_BINARIES: ReadonlySet<string> = new Set([
   "/usr/libexec/git-core/git-remote-http",
 ]);
 
+/** Pull request creation was admitted for `gh` only before it moved to `/**`. */
+const RETAINED_PULL_REQUEST_CREATION_BINARY = "/usr/local/bin/gh";
+
+type RepositoryRequest = DeploymentRequestMatch | CredentialInjectionRule;
+
+/** The `/**` form of a retained `gh` pull request creation request; other requests as is. */
+export function currentRepositoryRequest<T extends RepositoryRequest>(request: T): T {
+  const policy = request.requestPolicy;
+  const retained =
+    request.binary === RETAINED_PULL_REQUEST_CREATION_BINARY &&
+    request.host === "api.github.com" &&
+    policy?.type === "http" &&
+    policy.method === "POST" &&
+    /^\/repos\/[^/]+\/[^/]+\/pulls$/u.test(policy.path);
+  return retained ? { ...request, binary: ANY_EXECUTABLE } : request;
+}
+
 export function isGitHubHttps({ host, ports }: DeploymentRequestMatch): boolean {
   return (
     host.toLowerCase() === "github.com" && ports.some(({ from, to }) => from <= 443 && 443 <= to)
@@ -41,14 +58,14 @@ export function isAllowedOpenShellGitBinary(binary: string | undefined): boolean
 /**
  * Canonicalize repository requests for destination comparison across the Git any-executable
  * upgrade. OpenShell Git routes may use `/**` (current) or retained legacy Git executables
- * (never mixed, never arbitrary or missing executables, and never duplicate entries). Non-Git
- * routes (such as pull request creation) and whole-Agent Sandbox (`subject`) requests keep
- * their exact executable or subject.
+ * (never mixed, never arbitrary or missing executables, and never duplicate entries). Pull
+ * request creation retained with `gh` compares as `/**`. Other routes and whole-Agent Sandbox
+ * (`subject`) requests keep their exact executable or subject.
  */
 export function canonicalizeRepositoryRequests(
-  requests: readonly (DeploymentRequestMatch | CredentialInjectionRule)[],
+  requests: readonly RepositoryRequest[],
 ): readonly Readonly<Record<string, unknown>>[] | undefined {
-  const seenExact: (DeploymentRequestMatch | CredentialInjectionRule)[] = [];
+  const seenExact: RepositoryRequest[] = [];
   const canonical: Record<string, unknown>[] = [];
   let gitMode: "any" | "retained" | undefined;
 
@@ -74,7 +91,7 @@ export function canonicalizeRepositoryRequests(
     if (request.binary === undefined && request.subject === undefined) {
       return undefined;
     }
-    canonical.push({ ...request });
+    canonical.push({ ...currentRepositoryRequest(request) });
   }
   return canonical;
 }
@@ -82,9 +99,9 @@ export function canonicalizeRepositoryRequests(
 /**
  * Whether the frozen repository injection requests of a revision still match the current
  * admission of its grants. A retained OpenShell revision admitted before `/**` names the legacy
- * Git executables; non-Git routes (like pull request creation) and whole-Agent (`subject`)
- * requests still require an exact match. Newly eligible publication does not change an existing
- * revision; publication that is no longer eligible is refused.
+ * Git executables or `gh` for pull request creation; other non-Git routes and whole-Agent
+ * (`subject`) requests still require an exact match. Newly eligible publication does not change
+ * an existing revision; publication that is no longer eligible is refused.
  */
 export function frozenRepositoryRequestsApproved(
   frozen: readonly CredentialInjectionRule[],

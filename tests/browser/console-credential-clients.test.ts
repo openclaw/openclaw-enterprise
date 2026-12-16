@@ -20,7 +20,7 @@ import { createTlsMaterial, listen } from "../fixtures/repository-credentials/pr
 import { sharedRsaKeyPair } from "../fixtures/repository-credentials/shared-keys.ts";
 
 import type { NamespaceWire } from "../../packages/contracts/src/api/resources.ts";
-import { restrict } from "../helpers/iam-grants.ts";
+import { grantRole, restrict } from "../helpers/iam-grants.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import {
@@ -28,6 +28,7 @@ import {
   fileBrowser,
   hasFocus,
   login,
+  MEMBER_WRITE,
   newPage,
   pathRequests,
 } from "./console-agents-browser-helpers.ts";
@@ -124,6 +125,21 @@ async function clientConsoleFixture(
   return fixture;
 }
 
+// A manually imported Template can contain several paths on a single host.
+const googleExample = {
+  displayName: "Google OAuth",
+  mode: "manual",
+  issuer: "https://accounts.google.com",
+  authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
+  tokenUrl: "https://oauth2.googleapis.com/token",
+  scopes: [],
+  destinations: [
+    { host: "gmail.googleapis.com", path: "/gmail/**" },
+    { host: "www.googleapis.com", path: "/calendar/**" },
+    { host: "www.googleapis.com", path: "/drive/**" },
+  ],
+};
+
 test("Credentials opens the unified inventory and lets an Installation administrator manage shared templates", async (t) => {
   const fixture = await clientConsoleFixture(t, { publicOrigin: true });
   const namespace = await fixture.createNamespace("Template editors", { ready: true });
@@ -141,13 +157,25 @@ test("Credentials opens the unified inventory and lets an Installation administr
     .and(page.locator('[aria-current="page"]'))
     .waitFor();
   await sections.getByRole("link", { name: "Connection templates" }).click();
-  await page.getByText("Setup required", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Create connection template" }).click();
+  const create = dialog(page, "Create connection template");
+  assert.equal(await create.getByLabel("Start from").count(), 0);
+  await create.getByRole("button", { name: "Import JSON" }).click();
+  await create.getByLabel("Template JSON").fill(JSON.stringify(googleExample));
+  await create.getByRole("button", { name: "Use JSON" }).click();
+  await create.getByText("API destinations (3)", { exact: true }).waitFor();
+  // Importing JSON leaves a fresh installation empty until the administrator saves.
+  assert.deepEqual((await fixture.request("GET", "/connection-templates")).data, []);
+  assert.equal(await create.getByLabel("Template availability").inputValue(), namespace.id);
+  await create.getByLabel("Template availability").selectOption({ label: "Installation-wide" });
+  await create.getByRole("button", { name: "Create template", exact: true }).click();
+  await page.getByText("Saved Google OAuth, version 1.", { exact: true }).waitFor();
   const registerGoogle = page.getByRole("button", { name: "Register client using Google OAuth" });
-  // The starter already identifies the issuer and token URL. Only sign-in needs the callback.
   await registerGoogle.click();
   const registration = dialog(page, "Register credential client");
-  await registration.getByText(/You can register a client now/).waitFor();
-  assert.equal(await registration.getByLabel("Callback URL", { exact: true }).count(), 0);
+  const registeredCallback = await registration
+    .getByLabel("Callback URL", { exact: true })
+    .inputValue();
   await registration.getByLabel("Client name").fill("Shared Google client");
   await registration.getByLabel("Client ID", { exact: true }).fill("google-test-client");
   await registration
@@ -163,7 +191,6 @@ test("Credentials opens the unified inventory and lets an Installation administr
   await page
     .getByText("Registered Shared Google client. Manage it in Credential clients.")
     .waitFor();
-  await page.getByText("Setup required", { exact: true }).waitFor();
   const editGoogle = page.getByRole("button", { name: "Edit Google OAuth", exact: true });
   await editGoogle.click();
   const googleEditor = dialog(page, "Edit connection template");
@@ -171,10 +198,9 @@ test("Credentials opens the unified inventory and lets an Installation administr
     await googleEditor.getByLabel("Template availability").locator("option:checked").textContent(),
     "Installation-wide",
   );
-  assert.equal(await googleEditor.getByLabel("Callback URL", { exact: true }).count(), 0);
   assert.equal(await googleEditor.getByLabel("Use shared callback URL").isChecked(), false);
-  // Edit the installed template in place. Saving must not append another Google template.
-  const summary = googleEditor.locator("summary").filter({ hasText: /^API destinations \(26\)$/ });
+  // Editing the saved template must not append another Google template or change the callback.
+  const summary = googleEditor.locator("summary").filter({ hasText: /^API destinations \(3\)$/ });
   const table = googleEditor.getByRole("table", { name: "HTTPS destinations" });
   assert.equal(await table.isVisible(), false);
   await summary.press("Enter");
@@ -182,8 +208,8 @@ test("Credentials opens the unified inventory and lets an Installation administr
     .getByRole("row")
     .filter({ has: page.locator('input[value="gmail.googleapis.com"]') });
   await gmail.getByRole("button", { name: "Remove destination" }).click();
-  await googleEditor.getByText("API destinations (25)", { exact: true }).waitFor();
-  assert.equal(await googleEditor.getByLabel("OAuth scope limit").inputValue(), "unrestricted");
+  await googleEditor.getByText("API destinations (2)", { exact: true }).waitFor();
+  assert.equal(await googleEditor.getByLabel("Scope selection").inputValue(), "unrestricted");
   const patch = page.waitForResponse(
     (response) =>
       response.request().method() === "PATCH" &&
@@ -212,6 +238,7 @@ test("Credentials opens the unified inventory and lets an Installation administr
   assert.equal(template.current.configured, true);
   assert.equal(template.current.useSharedCallback, false);
   const callback = template.current.redirectUri;
+  assert.equal(callback, registeredCallback);
   assert.equal(new URL(callback).origin, fixture.origin);
   assert.match(new URL(callback).pathname, /^\/oauth\/callback\/[A-Za-z0-9_-]{22}$/);
   assert.equal(template.current.version, 2);
@@ -297,10 +324,19 @@ test("a manual OAuth template shares its callback only when the administrator se
   await create.getByLabel("Authorization URL").fill(issuer + "/authorize");
   await create.getByRole("textbox", { name: "Host", exact: true }).fill("directory.example.test");
   await toggle.check();
+  // The same entries are required in manual mode and limit the account owner's choices in MCP.
+  await create.getByLabel("Scope selection").selectOption({ label: "Use fixed scopes" });
+  await create.getByLabel("Requested scopes").fill("directory.read");
   const mode = create.getByLabel("OAuth configuration");
   await mode.selectOption("mcp_discovery");
   assert.equal(await toggle.isVisible(), false);
+  assert.equal(
+    await create.getByLabel("OAuth scope limit").locator("option:checked").textContent(),
+    "Limit to allowed scopes",
+  );
+  assert.equal(await create.getByLabel("Allowed OAuth scopes").inputValue(), "directory.read");
   await mode.selectOption("manual");
+  assert.equal(await create.getByLabel("Requested scopes").inputValue(), "directory.read");
   assert.equal(await toggle.isChecked(), true);
   await create.getByRole("button", { name: "Create template", exact: true }).click();
 
@@ -437,16 +473,16 @@ test("a template needs an explicit availability when the administrator has no Na
   assert.deepEqual(pathRequests(requests, "POST", "/connection-templates"), []);
   // Only the administrator's explicit selection permits saving an Installation-wide client.
   await availability.selectOption({ label: "Installation-wide" });
-  const policy = editor.getByLabel("OAuth scope limit");
-  assert.equal(await policy.locator("option:checked").textContent(), "No template limit");
-  await policy.selectOption({ label: "Limit to allowed scopes" });
-  // Whitespace in a restricted allowlist can never turn into an unrestricted template.
-  const scopes = editor.getByLabel("Allowed OAuth scopes");
+  const policy = editor.getByLabel("Scope selection");
+  assert.equal(await policy.locator("option:checked").textContent(), "Choose when connecting");
+  await policy.selectOption({ label: "Use fixed scopes" });
+  // A blank fixed list must not silently let the account owner choose scopes.
+  const scopes = editor.getByLabel("Requested scopes");
   await scopes.fill("   ");
   await save.click();
   assert.equal(await scopes.evaluate((el) => el === document.activeElement), true);
   assert.deepEqual(pathRequests(requests, "POST", "/connection-templates"), []);
-  await policy.selectOption({ label: "No template limit" });
+  await policy.selectOption({ label: "Choose when connecting" });
   const created = responseTo(page, "POST", fixture.origin + "/connection-templates");
   await save.click();
   const response = await created;
@@ -506,10 +542,10 @@ test("a template needs an explicit availability when the administrator has no Na
     await editing.getByLabel("Template availability").locator("option:checked").textContent(),
     "Installation-wide",
   );
-  const savedPolicy = editing.getByLabel("OAuth scope limit");
-  assert.equal(await savedPolicy.locator("option:checked").textContent(), "No template limit");
-  await savedPolicy.selectOption({ label: "Limit to allowed scopes" });
-  await editing.getByLabel("Allowed OAuth scopes").fill("tools.read");
+  const savedPolicy = editing.getByLabel("Scope selection");
+  assert.equal(await savedPolicy.locator("option:checked").textContent(), "Choose when connecting");
+  await savedPolicy.selectOption({ label: "Use fixed scopes" });
+  await editing.getByLabel("Requested scopes").fill("tools.read");
   const updated = responseTo(
     page,
     "PATCH",
@@ -521,8 +557,8 @@ test("a template needs an explicit availability when the administrator has no Na
   assert.deepEqual((await patch.json()).data.current.scopes, ["tools.read"]);
   await page.getByRole("button", { name: "Edit Company tools" }).click();
   const reopened = dialog(page, "Edit connection template");
-  assert.equal(await reopened.getByLabel("OAuth scope limit").inputValue(), "restricted");
-  assert.equal(await reopened.getByLabel("Allowed OAuth scopes").inputValue(), "tools.read");
+  assert.equal(await reopened.getByLabel("Scope selection").inputValue(), "restricted");
+  assert.equal(await reopened.getByLabel("Requested scopes").inputValue(), "tools.read");
 });
 
 test("editing a manual OAuth template in Console preserves saved destination HTTP methods", async (t) => {
@@ -583,10 +619,8 @@ test("editing a manual OAuth template in Console preserves saved destination HTT
   // Editing an unrelated OAuth setting that bumps the version must still preserve methods.
   await page.getByRole("button", { name: "Edit Renamed read-only API" }).click();
   const secondEditor = dialog(page, "Edit connection template");
-  await secondEditor
-    .getByLabel("OAuth scope limit")
-    .selectOption({ label: "Limit to allowed scopes" });
-  await secondEditor.getByLabel("Allowed OAuth scopes").fill("items.read");
+  await secondEditor.getByLabel("Scope selection").selectOption({ label: "Use fixed scopes" });
+  await secondEditor.getByLabel("Requested scopes").fill("items.read");
   const scopedPatch = responseTo(
     page,
     "PATCH",
@@ -607,6 +641,98 @@ test("editing a manual OAuth template in Console preserves saved destination HTT
   assert.deepEqual(persisted.data.current.destinations, [
     { host: "api.example.org", port: 443, path: "/v1/**", methods: ["GET"] },
   ]);
+});
+
+test("an administrator publishes a model provider with a matching static template for Agent creators to browse", async (t) => {
+  const fixture = await createConsoleAppFixture(t);
+  await fixture.bootstrap();
+  const { page } = await newPage(t, fixture, { browser });
+  await login(page, fixture, "/console/model-providers");
+  await page.getByRole("button", { name: "Add model provider" }).click();
+  assert.equal(await page.locator("#namespace-selector").count(), 0);
+  const editor = dialog(page, "Add model provider");
+  await editor.getByLabel("Provider name").fill("Team gateway");
+  await editor.getByLabel("Inference base URL").fill("https://10.42.0.12:8443/team/ai/");
+  await editor
+    .getByText("Dedicated OpenClaw needs token limits and all four costs for each model it uses.", {
+      exact: true,
+    })
+    .waitFor();
+  await editor.getByRole("button", { name: "Create connection template" }).click();
+  const template = dialog(page, "Create connection template");
+  assert.equal(await template.getByLabel("Authentication method").isDisabled(), true);
+  const creatingTemplate = responseTo(page, "POST", fixture.origin + "/connection-templates");
+  await template.getByRole("button", { name: "Create template" }).click();
+  const created = await creatingTemplate;
+  assert.equal(created.status(), 201, await created.text());
+  const approved = (await created.json()).data;
+  assert.equal(approved.namespaceId, undefined);
+  assert.deepEqual(approved.current.destinations, [
+    { method: "POST", host: "10.42.0.12", port: 8443, path: "/team/ai/responses" },
+  ]);
+  await template.waitFor({ state: "hidden" });
+
+  // Chat Completions on the same host needs a different request authorization.
+  const format = editor.getByLabel("API format", { exact: true });
+  const selected = editor.getByRole("combobox", { name: "Connection template", exact: true });
+  await format.selectOption("openai-completions");
+  assert.equal(await selected.inputValue(), "");
+  await editor.getByText("POST https://10.42.0.12:8443/team/ai/chat/completions").waitFor();
+  await format.selectOption("openai-responses");
+  assert.equal(await selected.inputValue(), approved.id);
+  await editor.getByLabel("Model ID").fill("qwen3-8b");
+  await editor.getByRole("button", { name: "Add model" }).click();
+  await editor.getByLabel("Model ID").last().fill("qwen3-32b");
+  await editor.getByLabel("Default model").selectOption("qwen3-32b");
+  const creatingProvider = responseTo(page, "POST", fixture.origin + "/model-providers");
+  await editor.getByRole("button", { name: "Save provider" }).click();
+  const provider = await creatingProvider;
+  assert.equal(provider.status(), 201, await provider.text());
+  await page.getByRole("button", { name: "Edit Team gateway" }).click();
+  const edit = dialog(page, "Edit model provider");
+  assert.equal(await edit.getByLabel("Default model").inputValue(), "qwen3-32b");
+  assert.equal(
+    await edit.getByLabel("Connection template", { exact: true }).inputValue(),
+    approved.id,
+  );
+
+  // The same member can create Agents in only one of two readable Namespaces.
+  const team = await fixture.createNamespace("Research", { ready: true });
+  const other = await fixture.createNamespace("Operations", { ready: true });
+  const member = await fixture.createNamespaceMember("provider-reader", team.id, MEMBER_WRITE);
+  grantRole(fixture.policy, member.principal.id, {
+    id: "operations-reader",
+    namespaceId: other.id,
+    permissions: { namespace: ["read"], agent: ["read"] },
+  });
+  const { page: reader } = await newPage(t, fixture, { browser });
+  await login(reader, fixture, `/console/agents?namespace=${team.id}`, member.credentials);
+  const requests = apiRequests(reader, fixture.origin);
+  const link = reader
+    .getByRole("navigation", { name: "Main navigation" })
+    .getByRole("link", { name: "Model providers" });
+  await link.click();
+  const row = reader.getByRole("row", { name: /Team gateway/ });
+  await row.waitFor();
+  assert.equal(await link.getAttribute("aria-current"), "page");
+  assert.match(await row.innerText(), /qwen3-8b/);
+  assert.match(await row.innerText(), /qwen3-32b \(default\)/);
+  assert.equal(
+    await reader.getByRole("button", { name: /Add model provider|Edit Team gateway/ }).count(),
+    0,
+  );
+  assert.ok(pathRequests(requests, "GET", `/namespaces/${team.id}/model-providers`).length);
+  assert.equal(pathRequests(requests, "GET", "/model-providers").length, 0);
+  assert.equal(pathRequests(requests, "GET", "/connection-templates").length, 0);
+
+  // A denied switch must clear the previous Namespace's rows, even though providers are shared.
+  await reader.locator("#namespace-selector").selectOption(other.id);
+  await reader
+    .getByText(
+      "You need permission to create Agents in this Namespace to view its model providers.",
+    )
+    .waitFor();
+  assert.equal(await row.count(), 0);
 });
 
 test("an administrator configures manual OAuth destination HTTP methods, Plugin-only templates, and sees the GitHub hint", async (t) => {
@@ -733,29 +859,37 @@ test("an administrator configures manual OAuth destination HTTP methods, Plugin-
 test("a manual OAuth template with methods on only some destinations reads as not direct", async (t) => {
   const fixture = await clientConsoleFixture(t);
   const namespace = await fixture.createNamespace("Manual OAuth partial methods", { ready: true });
-  const created = await fixture.request("POST", "/connection-templates", {
-    body: {
-      displayName: "Partial API",
-      namespaceId: namespace.id,
-      mode: "manual",
-      issuer: "https://identity.example.test",
-      authorizationUrl: "https://identity.example.test/authorize",
-      tokenUrl: "https://identity.example.test/token",
-      scopes: [],
-      destinations: [
-        { host: "api.example.org", port: 443, path: "/v1/**", methods: ["GET"] },
-        { host: "files.example.org", port: 443, path: "/**" },
-      ],
-    },
-  });
-  assert.equal(created.status, 201);
-
   const { page } = await newPage(t, fixture, { browser });
   await login(
     page,
     fixture,
     `/console/credentials/connection-templates?namespace=${encodeURIComponent(namespace.id)}`,
   );
+  await page.getByRole("button", { name: "Create connection template" }).click();
+  const form = dialog(page, "Create connection template");
+  await form.getByRole("button", { name: "Import JSON" }).click();
+  const draft = {
+    displayName: "Partial API",
+    mode: "manual",
+    authorizationParameters: { custom_hint: "report " },
+    issuer: "https://identity.example.test",
+    authorizationUrl: "https://identity.example.test/authorize",
+    tokenUrl: "https://identity.example.test/token",
+    scopes: [],
+    destinations: [
+      { host: "api.example.org", port: 443, path: "/v1/**", methods: ["GET"] },
+      { host: "files.example.org", port: 443, path: "/**" },
+    ],
+  };
+  const json = form.getByLabel("Template JSON");
+  // A portable draft must not choose its own availability.
+  await json.fill(JSON.stringify({ ...draft, namespaceId: namespace.id }));
+  await form.getByRole("button", { name: "Use JSON" }).click();
+  await form.getByText(/Remove credentials, namespaceId/).waitFor();
+  await json.fill(JSON.stringify(draft));
+  await form.getByRole("button", { name: "Use JSON" }).click();
+  assert.equal(await form.getByLabel("Template availability").inputValue(), namespace.id);
+  await form.getByRole("button", { name: "Create template", exact: true }).click();
   const row = page.getByRole("row").filter({
     has: page.getByRole("rowheader", { name: "Partial API", exact: true }),
   });
@@ -763,8 +897,15 @@ test("a manual OAuth template with methods on only some destinations reads as no
   assert.equal(await row.getByText(/^Methods:/).count(), 0);
 
   await row.getByRole("button", { name: "Edit Partial API" }).click();
-  await dialog(page, "Edit connection template")
-    .getByText(/Direct access needs at least one method on every destination\.$/)
+  const edit = dialog(page, "Edit connection template");
+  assert.equal(
+    await edit.getByLabel("Authorization parameters (optional)").inputValue(),
+    "custom_hint=report ",
+  );
+  await edit
+    .getByText(
+      /To attach a credential without a plugin, select at least one method on every destination\.$/,
+    )
     .waitFor({ state: "attached" });
 });
 
@@ -851,10 +992,9 @@ test("an administrator registers independent OAuth clients with exact availabili
 test("a Template neither assigns nor fences an independent credential client", async (t) => {
   const fixture = await clientConsoleFixture(t);
   const namespace = await fixture.createNamespace("Customer support", { ready: true });
-  const google = (await fixture.request("GET", "/connection-templates")).data.find(
-    (template: { displayName: string }) => template.displayName === "Google OAuth",
-  );
-  assert.ok(google);
+  const created = await fixture.request("POST", "/connection-templates", { body: googleExample });
+  assert.equal(created.status, 201);
+  const google = created.data;
   const registered = await fixture.request("POST", "/credential-clients", {
     body: {
       kind: "oauth2",

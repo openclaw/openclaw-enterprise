@@ -1,8 +1,16 @@
+import { globSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { stripTypeScriptTypes } from "node:module";
+import { createRequire, stripTypeScriptTypes } from "node:module";
+import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { brotliCompress, constants as zlib, gzip } from "node:zlib";
 
+import {
+  modelProviderBrowserModules,
+  SandboxNetworkGrantsSchema,
+} from "@openclaw-enterprise/contracts";
+
+import { templateDraftProblem, type TemplateDraft } from "./console/connection-template-draft.mts";
 import { renderConsoleThemeShell, type ConsoleTheme } from "./console-theme.ts";
 
 export interface ConsoleAsset {
@@ -45,12 +53,19 @@ const CONSOLE_ASSETS = new Map([
       "sign-in-presentation.mts",
       "configuration-fields.mts",
       "connection-templates.mts",
+      "model-providers.mts",
+      "model-provider-options.mts",
+      "mcp-template-editor.mts",
+      "connection-template-import.mts",
+      "connection-template-draft.mts",
       "credential-clients.mts",
       "oauth-catalog.mts",
       "oauth-deletion.mts",
       "oauth-client-registration.mts",
       "github-app-access.mts",
       "driver-configurations.mts",
+      "network-policy-ceiling.mts",
+      "scim-settings.mts",
       "view-lifetime.mts",
       "request-turns.mts",
       "navigation.mts",
@@ -62,6 +77,7 @@ const CONSOLE_ASSETS = new Map([
       "credential-sources.mts",
       "credential-consent.mts",
       "credential-source-metadata.mts",
+      "credential-source-dialog.mts",
       "credential-source-picker.mts",
       "credential-source-actions.mts",
       "runtime-images.mts",
@@ -75,13 +91,20 @@ const CONSOLE_ASSETS = new Map([
       "agents/logs-view.mts",
       "agents/presets.mts",
       "agents/create.mts",
+      "agents/named-provider-choices.mts",
       "agents/provisioning-job.mts",
       "agents/plugin-connection.mts",
       "agents/plugin-discovery.mts",
       "agents/slack-directory.mts",
       "agents/slack-approvers.mts",
       "agents/plugin-fields.mts",
+      "plugin-directory.mts",
+      "plugin-details.mts",
+      "plugin-logo.mts",
+      "skill-markdown.mts",
       "plugin-import.mts",
+      "plugin-components.mts",
+      "plugin-marketplace-picker.mts",
       "agents/plugins.mts",
       "agents/repositories.mts",
       "agents/repository-profiles.mts",
@@ -89,6 +112,8 @@ const CONSOLE_ASSETS = new Map([
       "agents/workspace.mts",
       "agents/access.mts",
       "agents/detail.mts",
+      "agents/automation-editor.mts",
+      "agents/automations.mts",
       "agents/deployment-evidence.mts",
       "agents/deployment-diagnostics.mts",
       "agents/deployment-recovery.mts",
@@ -120,6 +145,13 @@ const CONSOLE_ASSETS = new Map([
       return [url, { path: new URL(path, CONSOLE_ROOT), contentType }] as const;
     }),
   ),
+  [
+    "/console/marked.mjs",
+    {
+      path: pathToFileURL(createRequire(import.meta.url).resolve("marked")),
+      contentType: "text/javascript; charset=utf-8",
+    },
+  ],
   [
     "/console/workspace-defaults.mjs",
     {
@@ -153,6 +185,28 @@ const CONSOLE_ASSETS = new Map([
     "/console/environment-references.mjs",
     {
       path: new URL("../../../packages/occ/src/environment-references.ts", import.meta.url),
+      contentType: "text/javascript; charset=utf-8",
+    },
+  ],
+  // Preview the same inference request and template matching rules used at admission.
+  [
+    "/console/model-provider-contract.mjs",
+    {
+      path: modelProviderBrowserModules.modelProviders,
+      contentType: "text/javascript; charset=utf-8",
+    },
+  ],
+  [
+    "/console/connection-template-contract.mjs",
+    {
+      path: modelProviderBrowserModules.connectionTemplates,
+      contentType: "text/javascript; charset=utf-8",
+    },
+  ],
+  [
+    "/console/request-path.mjs",
+    {
+      path: modelProviderBrowserModules.requestPath,
       contentType: "text/javascript; charset=utf-8",
     },
   ],
@@ -204,6 +258,8 @@ const CONSOLE_SHELL_ROUTES = new Set([
   "/console/",
   "/console/login",
   "/console/agents",
+  "/console/plugins",
+  "/console/model-providers",
   "/console/backends",
   "/console/namespaces",
   "/console/credentials",
@@ -218,16 +274,62 @@ export const CONSOLE_CONTENT_SECURITY_POLICY = [
   "connect-src 'self'",
   "form-action 'self'",
   "frame-ancestors 'none'",
-  // Catalog Drivers can supply public HTTPS images from plugin publishers.
-  "img-src 'self' https:",
+  // Package images are embedded as data URLs. Hosted catalogs can supply HTTPS images.
+  "img-src 'self' https: data:",
   "object-src 'none'",
   "script-src 'self'",
   "style-src 'self'",
 ].join("; ");
 
+const templateExamplesPath = "/console/connection-template-examples.mjs";
+
+// Public build assets come only from the bundled marketplace, never from uploaded plugins.
+function bundledExamples() {
+  const root = new URL("../plugins/", import.meta.url);
+  const read = (path: string) => JSON.parse(readFileSync(new URL(path, root), "utf8"));
+  const { plugins } = read("marketplace.json") as { plugins: { name: string }[] };
+  return plugins.flatMap(({ name }) => {
+    const pkg = read(name + "/plugin.json");
+    const pluginId = pkg.extensions["ai.openclaw.oce"].id + "@" + pkg.version;
+    return globSync(name + "/ai.openclaw.oce/connection-templates/*.json", { cwd: root })
+      .sort()
+      .map((file) => {
+        const draft: TemplateDraft = read(file);
+        const problem = templateDraftProblem(draft);
+        if (problem) {
+          throw new Error(file + ": " + problem);
+        }
+        const link = pkg.extensions["ai.openclaw.oce"].setupLink;
+        if (!link) {
+          return { pluginId, draft };
+        }
+        // Only the bundled package can supply a setup link, never an imported template.
+        const { mcpServers } = read(name + "/mcp.json") as {
+          mcpServers: Record<string, { url: string }>;
+        };
+        const url = new URL(link.url);
+        const valuesByServer = Object.fromEntries(
+          Object.entries(mcpServers).map(([id, { url }]) => [url, link.valuesByServer[id]]),
+        );
+        if (
+          url.protocol !== "https:" ||
+          url.username ||
+          url.password ||
+          !("mcpServers" in draft) ||
+          draft.mcpServers.length !== Object.keys(mcpServers).length ||
+          draft.mcpServers.some(({ serverUrl }) => !valuesByServer[serverUrl]?.length)
+        ) {
+          throw new Error(file + ": Provide an HTTPS setup link and values for each MCP server.");
+        }
+        return { pluginId, draft, setupLink: { ...link, valuesByServer } };
+      });
+  });
+}
+const templateExamples = Buffer.from("export default " + JSON.stringify(bundledExamples()) + ";\n");
+
 /** The public files Storybook gets from the same reader as the controller. */
 export function consoleAssetPaths(): Iterable<string> {
-  return CONSOLE_ASSETS.keys();
+  return [...CONSOLE_ASSETS.keys(), templateExamplesPath, "/console/network-policy-definition.mjs"];
 }
 
 const browserModules = new Map<string, { source: Buffer; javascript: Buffer }>();
@@ -295,6 +397,22 @@ export async function readConsoleAsset(
       encodedThemes.set(theme, cache);
     }
     return encodedAsset(pathname, asset.body, asset.contentType, acceptEncoding, cache);
+  }
+  if (pathname === "/console/network-policy-definition.mjs") {
+    return encodedAsset(
+      pathname,
+      Buffer.from(`export default ${JSON.stringify(SandboxNetworkGrantsSchema)};\n`),
+      "text/javascript; charset=utf-8",
+      acceptEncoding,
+    );
+  }
+  if (pathname === templateExamplesPath) {
+    return encodedAsset(
+      pathname,
+      templateExamples,
+      "text/javascript; charset=utf-8",
+      acceptEncoding,
+    );
   }
   if (pathname === "/console/default-codex-preset.mjs") {
     const preset = JSON.parse(

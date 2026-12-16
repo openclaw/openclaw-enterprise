@@ -3,7 +3,7 @@
 An Installation administrator can let people create Agents without other
 grants. The Installation configuration declares ordinary Roles, Groups, and
 Group bindings. Each account created through the accounts API joins the
-configured default Groups. [OIDC enrollment](../authentication/team-enrollment.md)
+locally managed default Groups. [OIDC enrollment](../authentication/team-enrollment.md)
 also uses these Groups unless its policy supplies `groupIds`. A Group binding can let members create Agents,
 Configurations, and credential sources in the shared `default`
 Namespace, or create Namespaces. When `ownerRole` is set, OCC binds the creator
@@ -21,7 +21,7 @@ has four fields:
 | Field               | Value                                                                                                                                   |
 | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
 | `roles`             | Roles, each an `id` and a nonempty `permissions` list of `resourceKind:action` strings, such as `agent:create`.                         |
-| `defaultUserGroups` | Group names. Each account created through `POST /api/auth/accounts` joins each of these Groups.                                         |
+| `defaultUserGroups` | Group names. New accounts join these Groups unless SCIM manages their membership.                                                       |
 | `ownerRole`         | The ID of a configured Role. OCC binds each creator to it on what it creates.                                                           |
 | `roleBindings`      | Entries of `group`, `role`, and `scope`. The scope is `installation`, or `{ namespace: <name> }` for each Namespace that has that name. |
 
@@ -146,16 +146,19 @@ configured Role as `roleId`.
 
 ## Group membership
 
-Each account that `POST /api/auth/accounts` creates joins every
-`defaultUserGroups` Group in the transaction that creates it. Its
-`openclaw.auth.accounts.create` audit event lists them in `groupIds`. The accounts
-API applies these defaults only when it creates an account.
+`POST /api/auth/accounts` applies `defaultUserGroups` when it creates an account.
+It skips Groups that [SCIM](../../guides/deploy/scim-users.md) manages, even
+when provisioning is paused. The `openclaw.auth.accounts.create` audit event
+lists the Groups the account joined in `groupIds`. It omits `groupIds` if the
+account joined none.
 
 With [OIDC enrollment](../authentication/team-enrollment.md#select-admission-and-initial-access)
-configured, each admitted login adds missing memberships to new and existing
-accounts. If the enrollment policy omits `groupIds`, OCC uses
+configured, eligible accounts can join locally managed Groups at sign-in. If the enrollment policy omits `groupIds`, OCC uses
 `defaultUserGroups`. An explicit `groupIds` list replaces those defaults for
-enrollment, and `[]` adds no memberships. OCC preserves all other memberships.
+enrollment, and `[]` disables only fixed assignments. OCC preserves all other memberships,
+except those in [mapped Groups](../authentication/team-enrollment.md#map-claim-values-to-groups):
+a configured `groupMappings` rule adds a membership at sign-in and removes it
+when the claim no longer selects it.
 OCC applies an initial Role binding only if enrollment creates the account.
 
 Removing a Group binding and disabling an account have different results:
@@ -234,7 +237,9 @@ transaction makes every create return `503` and write nothing.
 
 The Agent's ServicePrincipal needs `operate` on each Credential Source it uses. With transactional Native IAM, OCC can grant missing access
 when you save a Plugin selection or deploy the Agent. Otherwise the selected IAM
-policy must already allow access. Deployment checks the following inputs.
+policy must already allow access. The Agent permissions response reports
+`deployGrantsSources` when deployment can add those grants. Check `deploy`
+separately for the caller's permission. Deployment checks the following inputs.
 
 - The Sources in the Configuration's `secretBindings`.
 - The Source in the Agent's `harnessAuth`.
@@ -270,12 +275,24 @@ A Default user cannot read the Installation, so the console's Create Agent
 reads `GET /namespaces/:namespaceId/agent-capabilities` instead. The caller
 needs `agent:create` in that Namespace. The answer holds the Installation
 capabilities the form uses, including the supported TokenService provider
-presets. For a managed model credential, the Console saves a draft with the
-selected Source. Enrollment requires `credential_source:create`. Saving or
-deploying with an existing Source requires `credential_source:operate`.
+presets and `agentProvisioning` when available. Enrollment requires
+`credential_source:create`. Saving or deploying with an existing Source
+requires `credential_source:operate`.
 
-The response omits only `agentProvisioning` because guided provisioning
-requires Installation `administer`. When the Installation enables browser
+Guided creation of a supported Dedicated Agent requires a ready Namespace,
+Agent and Configuration `create`, and access to the selected Sources. Only an
+Installation administrator can set `gatewayManagedMode` to `false`. OCC checks
+that permission again for status, retry and worker execution. Only the requester
+can read or retry the job.
+
+The worker grants the Agent access to the planned Sources and audits new
+grants as `agent_deploy` with the requester as actor. A disabled requester
+or a missing permission stops the work with `PROVISIONING_REJECTED`. After
+creation the requester needs Agent `read`, `operate` and `deploy` and
+Configuration `read` and `update`. Check the Owner Role and other grants
+before retrying. Access to resources already created depends on current permissions.
+
+When the Installation enables browser
 access, the response includes `nativeAdmin: true`. Deployment writes any
 missing grants described above. See [Agent browser access](../agent-native-admin.md).
 
@@ -283,12 +300,15 @@ missing grants described above. See [Agent browser access](../agent-native-admin
 
 These parts of the Default users design are not implemented:
 
-- Identity provider group mappings, automatic removal of Group memberships at
-  sign-in, and an API to add or remove Group members.
+- Identity provider group mappings that an administrator changes at runtime,
+  mappings for Google sign-in, and an API to add or remove Group members.
+  OIDC provider configuration has
+  [group mappings](../authentication/team-enrollment.md#map-claim-values-to-groups)
+  that add and remove memberships at sign-in.
 - Namespace-wide and Group bindings through the Namespace policy API.
 - Shared team Namespaces.
 - Removal of deploy-time grants when an Agent stops using a source.
-- CLI support for Default users and guided provisioning from a member's console.
+- CLI support for Default users.
 
 ## Related
 

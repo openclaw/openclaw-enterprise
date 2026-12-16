@@ -16,14 +16,13 @@ const aggregate = "Full Integration Aggregate";
 const admittedStep = "Confirm full admission marker";
 const exercisedStep = "Confirm full coverage marker";
 const executionPrefix = "Execute / ";
-// Targeted dispatches can build the shared image. CI reuse still requires run_all.
-const reuseJob = "Reuse successful same-SHA CI";
 const nonSuiteJobs = new Set([
   preflight,
   aggregate,
   "Approve manual integration",
   "Reject missing or inconsistent selection",
-  reuseJob,
+  // Earlier runs can still affect cooldown. Their CI lookup did not run the suite.
+  "Reuse successful same-SHA CI",
 ]);
 
 type Json = Record<string, unknown>;
@@ -239,16 +238,11 @@ function executionJobName(job: Json): string {
 }
 
 function skippedFullPreparation(job: Json): boolean {
-  if (
-    executionJobName(job) !== preflight ||
-    job.status !== "completed" ||
-    job.conclusion !== "success" ||
-    !Array.isArray(job.steps)
-  ) {
+  if (job.status !== "completed" || job.conclusion !== "success" || !Array.isArray(job.steps)) {
     return false;
   }
   const steps = job.steps.map(record);
-  return ["Prepare fresh lane fallback", "Prepare full admission marker"].every((name) => {
+  return ["Inspect selected full-suite manifest", "Prepare full admission marker"].every((name) => {
     const matches = steps.filter((step) => step.name === name);
     return (
       matches.length === 1 &&
@@ -361,27 +355,25 @@ async function readUnmarkedClock(
     );
     let selectionUnknown = false;
     if (event === "workflow_dispatch") {
-      const reuseJobs = jobs.filter((job) => executionJobName(job) === reuseJob);
-      requireValid(reuseJobs.length <= 1);
-      const [reuse] = reuseJobs;
+      const executions = jobs.filter((job) => job.name === executionPrefix + preflight);
+      requireValid(executions.length <= 1);
+      const [execution] = executions;
       // The execution workflow gates these suite jobs on full selection.
       const fullSuiteWork = occupied.some((job) => {
         const name = executionJobName(job);
         return name === "Runtime Image Fixture" || name.startsWith("Same-SHA ");
       });
       if (!fullSuiteWork) {
-        // Cancellation can skip reuse. Only explicit full-only preparation
-        // skips on a successful preflight establish a targeted selection.
-        const skippedReuse = reuse?.conclusion === "skipped";
-        if (skippedReuse && run.conclusion !== "cancelled" && jobs.some(skippedFullPreparation)) {
+        // A targeted run can build the shared image. Require a successful
+        // execution preflight that explicitly skipped both full-only steps.
+        if (execution && run.conclusion !== "cancelled" && skippedFullPreparation(execution)) {
           continue;
         }
-        selectionUnknown = !reuse || skippedReuse;
+        selectionUnknown = true;
       }
       if (live) {
         // Started suite work or a started, viable preflight may still be full.
         if (
-          !selectionUnknown ||
           occupied.length > 0 ||
           jobs.some(
             (job) =>
@@ -533,13 +525,18 @@ async function readSkipFromShortPages(
   }
   requireValid(
     fresh.updated_at === run.updated_at &&
-      jobs.every(
-        (job) =>
+      jobs.every((job) => {
+        const start = timestamp(job.started_at);
+        const end = timestamp(job.completed_at);
+        // GitHub can stamp a skipped job's start after its completion.
+        // Both timestamps must still fall within the completed run's upper bound.
+        return (
           job.status === "completed" &&
           typeof job.conclusion === "string" &&
-          timestamp(job.started_at) <= timestamp(job.completed_at) &&
-          timestamp(job.completed_at) <= finishedAt,
-      ),
+          end <= finishedAt &&
+          start <= (job.conclusion === "skipped" ? finishedAt : end)
+        );
+      }),
   );
   // The full clock starts no earlier than admission. Using the verified lane's
   // own start could overstate the wait if another suite job started first.

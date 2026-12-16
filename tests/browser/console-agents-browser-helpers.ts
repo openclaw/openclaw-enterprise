@@ -8,6 +8,7 @@ import { validatePresetTemplate } from "../../packages/contracts/src/index.ts";
 import {
   AgentDeploymentStatusSchema,
   CredentialSourceSchema,
+  PluginPackagePreviewResponse,
   type CredentialSourceWire,
 } from "../../packages/contracts/src/api/resources.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
@@ -102,6 +103,29 @@ import { waitUntil } from "../helpers/wait-for.ts";
 // Shared with the API tests, which drive the same fixture without a browser.
 export { authorizationDenials, grantMember } from "../helpers/console-app.mjs";
 
+export async function publishPluginRelease(
+  fixture: Fixture,
+  namespaceId: string | null,
+  archiveBase64: string,
+) {
+  const releases =
+    namespaceId === null ? "/plugin-releases" : `/namespaces/${namespaceId}/plugin-releases`;
+  const preview = await fixture.request("POST", releases + "/preview", { body: { archiveBase64 } });
+  const { data } = fixture.fixtureResponse(
+    preview,
+    200,
+    PluginPackagePreviewResponse,
+    "preview plugin release",
+  );
+  assert.ok("digest" in data, "Expected a single plugin preview");
+  const { digest, archiveSha256 } = data;
+  const publish = await fixture.request("POST", releases, {
+    body: { archiveBase64, digest, archiveSha256 },
+  });
+  assert.equal(publish.status, 200, JSON.stringify(publish.body));
+  return digest;
+}
+
 /**
  * Real Console/Fastify/IAM/TokenService Source enrollment for browser tests. The selected
  * Compute and its qualification callback are fixtures: this proves UI and admission interactions,
@@ -111,6 +135,7 @@ export async function createSlackSourceConsoleFixture(
   t: TestContext,
   name: string,
   options: {
+    stateOwnedIAM?: boolean;
     defaultPresets?: unknown[];
     filesystemConfiguration?: boolean;
     computeImplementation?: string;
@@ -192,7 +217,7 @@ export const AGENT_READ: typeof MEMBER_WRITE = [
 
 // The Credentials tab reports when Channel Source bindings are saved and ready for deployment.
 export const CHANNEL_SECRETS_SAVED = "Channel credential bindings saved.";
-export const CHANNEL_SECRETS_SAVED_DEPLOY = `${CHANNEL_SECRETS_SAVED} Deploy the new version to deliver them.`;
+export const CHANNEL_SECRETS_SAVED_DEPLOY = `${CHANNEL_SECRETS_SAVED} Deployment checks Credential Source access. If the Agent lacks access, ask an Installation administrator to grant it.`;
 
 /**
  * Removes one [action, resourceKind] grant from member `label`'s Role, which must hold it.
@@ -366,6 +391,18 @@ async function sharedBrowser(args: string[] = []) {
   return launching;
 }
 
+// The Console closes the provider tab on receipt. Signal completion directly so
+// the close cannot interrupt a Playwright click on a simulated provider button.
+export async function finishPluginConsent(popup: Page, sourceId: string) {
+  const closed = popup.waitForEvent("close");
+  await popup.evaluate((id) => {
+    const channel = new BroadcastChannel(sessionStorage.getItem("oce.pluginAccountConsent")!);
+    channel.postMessage({ outcome: "saved", sourceId: id });
+    channel.close();
+  }, sourceId);
+  await closed;
+}
+
 // The file's shared browser, for callers that pass it as newPage's `browser` option. newPage
 // uses the same one by default.
 export function fileBrowser() {
@@ -429,7 +466,8 @@ export async function newPage(
   return { page, artifacts };
 }
 
-const signedInPath = /\/console\/(agents|backends|credentials|namespaces|settings|secrets)/;
+const signedInPath =
+  /\/console\/(agents|backends|credentials|model-providers|namespaces|plugins|settings|secrets)/;
 
 function assertCredentials(credentials: unknown): asserts credentials is Credentials {
   assert.ok(

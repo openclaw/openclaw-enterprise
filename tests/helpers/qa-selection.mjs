@@ -22,12 +22,86 @@ const scenarioPresets = {
   "git-push-denied": ["Codex"],
   slack: ["Codex"],
   "gateway-startup-credentials": ["Codex"],
+  "vault-gateway-startup-credentials": ["Codex"],
 };
+
+// Include explicit targets without adding them to the default selection.
+export const qaSelectors = [
+  ...Object.keys(scenarioPresets),
+  "openshift-restricted-v2",
+  "scim-staging",
+];
 
 // One selection contract serves local execution and hosted credential setup.
 // Dependencies (installation, preset, Agent and cleanup) are always included.
 export function selectQaMatrix(env = process.env) {
   const installation = env.OCC_TEST_QA_INSTALLATION ?? "all";
+  const input = env.OCC_TEST_QA_SCENARIOS ?? "all";
+  if (input === "openshift-restricted-v2") {
+    assert.equal(installation, "openshift", "select the disposable OpenShift target explicitly");
+    const preset = env.OCC_TEST_QA_PRESET;
+    assert.ok(preset === "OpenClaw" || preset === "Codex", "select the installed preset");
+    return {
+      openshiftAdmission: true,
+      installations: [installation],
+      presets: [preset],
+      scenarios: [input],
+      cells: [
+        {
+          cell: `openshift/${preset}`,
+          installation,
+          preset,
+          scenarios: [input],
+          unselected: [],
+          notApplicable: [],
+        },
+      ],
+      scope: "partial:selected",
+      exclusions: ["Other Security Context Constraints and Sandbox-owned workloads"],
+      requiredEnv: [
+        "OCC_TEST_QA_OPENSHIFT_DISPOSABLE",
+        "OCC_TEST_QA_OPENSHIFT_ORIGIN",
+        "OCC_TEST_QA_OPENSHIFT_INSTALLATION",
+        "OCC_TEST_QA_OPENSHIFT_NAMESPACE",
+        "OCC_TEST_QA_OPENSHIFT_SERVICE_KEY_FILE",
+        "OCC_TEST_KUBERNETES_KUBECONFIG",
+        "OCC_TEST_KUBERNETES_CONTEXT",
+        "OCC_TEST_QA_OPENAI_KEY_FILE",
+        preset === "OpenClaw" ? "OCC_TEST_QA_OPENAI_MODEL" : "OCC_TEST_QA_CODEX_MODEL",
+      ],
+    };
+  }
+  // This target already exists. Never include it in "all" or provision Agent fixtures on it.
+  if (input === "scim-staging") {
+    assert.equal(installation, "staging", "scim-staging requires an explicit staging target");
+    assert.ok(!env.OCC_TEST_QA_PRESET, "scim-staging does not use an Agent preset");
+    return {
+      scimStaging: true,
+      installations: [installation],
+      presets: [],
+      scenarios: [input],
+      cells: [
+        {
+          cell: "staging/controller",
+          installation,
+          scenarios: [input],
+          unselected: [],
+          notApplicable: Object.keys(scenarioPresets),
+        },
+      ],
+      scope: "partial:selected",
+      exclusions: ["IdP delivery and signed sign-in require separate provider receipts"],
+      requiredEnv: [
+        "OCC_TEST_QA_SCIM_DISPOSABLE",
+        "OCC_TEST_QA_SCIM_ORIGIN",
+        "OCC_TEST_QA_SCIM_INSTALLATION_ID",
+        "OCC_TEST_QA_SCIM_SOURCE",
+        "OCC_TEST_QA_SCIM_PROVIDER_ID",
+        "OCC_TEST_QA_SCIM_ADMIN_EMAIL",
+        "OCC_TEST_QA_SCIM_ADMIN_PASSWORD_FILE",
+      ],
+    };
+  }
   assert.ok(
     ["all", "compose", "kubernetes"].includes(installation),
     "invalid QA installation selection",
@@ -35,10 +109,10 @@ export function selectQaMatrix(env = process.env) {
   const preset = env.OCC_TEST_QA_PRESET ?? "all";
   assert.ok(["all", "OpenClaw", "Codex"].includes(preset), "invalid QA preset selection");
   const allScenarios = Object.keys(scenarioPresets);
-  const input = env.OCC_TEST_QA_SCENARIOS ?? "all";
   const defaultScenarios = allScenarios.filter(
     (name) =>
       ![
+        "vault-gateway-startup-credentials",
         "native-restart",
         "channel-egress-upgrade",
         "namespace-lifecycle",
@@ -60,6 +134,13 @@ export function selectQaMatrix(env = process.env) {
     "invalid QA scenario selection",
   );
   assert.equal(new Set(scenarios).size, scenarios.length, "duplicate QA scenario selection");
+  assert.ok(
+    !(
+      scenarios.includes("gateway-startup-credentials") &&
+      scenarios.includes("vault-gateway-startup-credentials")
+    ),
+    "Standard and Vault Gateway credentials require separate installations",
+  );
   const channelUpgrade = scenarios.includes("channel-egress-upgrade");
   if (channelUpgrade) {
     assert.equal(scenarios.length, 1, "channel-egress-upgrade requires an exclusive QA selection");
@@ -103,7 +184,8 @@ export function selectQaMatrix(env = process.env) {
   const applies = (scenario, installation, preset) =>
     scenarioPresets[scenario].includes(preset) &&
     (scenario !== "agent-audit" || installation === "compose") &&
-    (scenario !== "gateway-startup-credentials" || installation === "kubernetes");
+    (!["gateway-startup-credentials", "vault-gateway-startup-credentials"].includes(scenario) ||
+      installation === "kubernetes");
   for (const name of scenarios) {
     assert.ok(
       input === "all" ||
@@ -441,6 +523,28 @@ export function selectQaMatrix(env = process.env) {
 export function validateQaInputs(selection, env = process.env) {
   for (const name of selection.requiredEnv) {
     assert.ok(env[name]?.trim(), `${name} is required for the selected QA scenarios`);
+  }
+  if (selection.openshiftAdmission) {
+    assert.equal(
+      env.OCC_TEST_QA_OPENSHIFT_DISPOSABLE,
+      "1",
+      "confirm a disposable OpenShift Installation",
+    );
+    assert.ok(
+      env.OCC_TEST_QA_MODEL_API_KEY === undefined,
+      "Unset OCC_TEST_QA_MODEL_API_KEY for OpenShift QA; use OCC_TEST_QA_OPENAI_KEY_FILE.",
+    );
+  }
+  if (selection.scimStaging) {
+    assert.ok(env.OCC_TEST_QA_SCIM_DISPOSABLE === "1", "confirm a disposable SCIM Installation");
+    const origin = env.OCC_TEST_QA_SCIM_ORIGIN;
+    const url = URL.parse(origin);
+    assert.ok(
+      url?.protocol === "https:" &&
+        url.origin === origin &&
+        env.NODE_TLS_REJECT_UNAUTHORIZED !== "0",
+      "SCIM QA requires an exact HTTPS origin and certificate verification",
+    );
   }
   if (selection.repository) {
     assert.equal(

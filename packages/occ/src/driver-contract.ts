@@ -99,6 +99,8 @@ export function driverHasCapabilityContract(driver: Driver): boolean {
       ["deployProxy", "configureDeployment", "getDeploymentStatus", "removeDeployment"].every(
         (operation) => typeof candidate[operation] === "function",
       ) &&
+      (candidate.requiresRuntimeRetirementForStaticUpdate === undefined ||
+        candidate.requiresRuntimeRetirementForStaticUpdate === true) &&
       (candidate.notifyCredentialUpdated === undefined ||
         typeof candidate.notifyCredentialUpdated === "function")
     );

@@ -340,6 +340,14 @@
                         "label": "Overview"
                       },
                       {
+                        "page": "guides/topics/audit-storage",
+                        "label": "Manage Audit Storage"
+                      },
+                      {
+                        "page": "guides/topics/audit-export",
+                        "label": "Audit Export"
+                      },
+                      {
                         "page": "guides/topics/agent-runtime-audit",
                         "label": "Tool, Approval, and Send Audit"
                       },
@@ -537,6 +545,14 @@
                       {
                         "page": "reference/drivers/kubernetes-secret",
                         "label": "Kubernetes"
+                      },
+                      {
+                        "page": "reference/drivers/vault-private-store",
+                        "label": "Vault KV v2"
+                      },
+                      {
+                        "page": "guides/vault-private-store",
+                        "label": "Configure Vault"
                       }
                     ]
                   },
@@ -597,6 +613,10 @@
                       {
                         "page": "reference/repository-credentials/access-levels",
                         "label": "Access Levels"
+                      },
+                      {
+                        "page": "reference/repository-credentials/public-git-reads",
+                        "label": "Public Git Reads"
                       },
                       {
                         "page": "reference/repository-credentials/prepared-native-git",
@@ -701,6 +721,10 @@
                     "label": "Private Images"
                   },
                   {
+                    "page": "guides/deploy/image-bases",
+                    "label": "Image Bases"
+                  },
+                  {
                     "page": "guides/deploy/eks-private-access",
                     "label": "Private EKS Access"
                   },
@@ -721,8 +745,16 @@
                     "label": "OIDC Sign-in"
                   },
                   {
+                    "page": "guides/deploy/scim-users",
+                    "label": "SCIM Provisioning"
+                  },
+                  {
                     "page": "guides/deploy/oidc-keycloak",
                     "label": "Keycloak Sign-in"
+                  },
+                  {
+                    "page": "guides/deploy/external-openshell-gateway",
+                    "label": "External OpenShell Gateway"
                   },
                   {
                     "group": "Settings",
@@ -1008,6 +1040,10 @@
                     "label": "Manual Tests"
                   },
                   {
+                    "page": "testing/scenario-taxonomy",
+                    "label": "Scenario Taxonomy"
+                  },
+                  {
                     "page": "testing/fixtures-and-scenarios",
                     "label": "Fixtures and Scenarios"
                   }
@@ -1066,6 +1102,7 @@
               "testing/docker",
               "testing/ssh",
               "testing/kubernetes",
+              "testing/openshift-restricted-v2",
               "testing/harness-restart-recovery",
               "testing/native-agent-browser",
               "testing/populated-controller-return",
@@ -1355,6 +1392,7 @@
               "flows/local-k3d-launcher",
               "flows/common-logging",
               "flows/audit-ledger",
+              "flows/audit-otlp-export",
               "flows/controller-worker",
               "flows/agent-deployment-diagnostics",
               "flows/agent-runtime-logs",
@@ -1370,6 +1408,7 @@
               "flows/configuration-driver",
               "flows/configuration-driver/persistence-and-revisions",
               "flows/local-password-authentication",
+              "flows/scim-provisioning",
               "flows/namespace-iam-policy",
               "flows/native-service-account-credential-delivery",
               "flows/secret-storage-and-delivery",
@@ -1414,7 +1453,9 @@
               "flows/credential-source-egress",
               "reference/sandbox-policies",
               "guides/topics/agent-sandbox-policy",
-              "flows/agent-sandbox-policy"
+              "flows/agent-sandbox-policy",
+              "reference/settings/installation-network-policy-ceiling",
+              "testing/vault"
             ]
           }
         ]
