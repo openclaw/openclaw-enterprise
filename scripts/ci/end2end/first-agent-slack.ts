@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -105,6 +105,13 @@ function challenge(combined?: Combined) {
   };
 }
 
+function threadOwner({ slack, senderIdentity, gatewayIdentity }: Slack) {
+  // Bind recovery to the verified bot pair and channel without persisting Slack responses.
+  return createHash("sha256")
+    .update(JSON.stringify([slack.channelId, senderIdentity.bot_id, gatewayIdentity.bot_id]))
+    .digest("hex");
+}
+
 async function removeSlackThread(
   connection: Slack,
   nonce: string,
@@ -117,9 +124,7 @@ async function removeSlackThread(
   const entry = record(JSON.parse(await readFile(path, "utf8")));
   const oldest = entry.oldest;
   assert.ok(typeof oldest === "string" && /^\d{10}(?:\.\d+)?$/.test(oldest));
-  assert.equal(entry.channel, channel);
-  assert.equal(entry.sender, senderIdentity.bot_id);
-  assert.equal(entry.gateway, gatewayIdentity.bot_id);
+  assert.equal(entry.owner, threadOwner(connection));
   // A lost POST response can still leave a message in Slack. Reconcile by
   // sender and unique marker without resending or touching a different thread.
   const roots = await allMessages("conversations.history", senderBotToken, { channel, oldest });
@@ -199,12 +204,7 @@ export async function verifySlack(
   // when a timeout stops Node before the in-process teardown runs.
   await writeFile(
     join(connection.inputs, request.nonce),
-    JSON.stringify({
-      oldest,
-      channel: connection.slack.channelId,
-      sender: connection.senderIdentity.bot_id,
-      gateway: connection.gatewayIdentity.bot_id,
-    }),
+    JSON.stringify({ oldest, owner: threadOwner(connection) }),
     { flag: "wx", mode: 0o600 },
   );
   let delivered: (Delivery & { expectedReply: string }) | undefined = undefined;

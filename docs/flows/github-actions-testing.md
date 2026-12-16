@@ -60,9 +60,10 @@ graph TD
 
 ## Execution Trace
 
-`.github/workflows/end2end.yml:jobs` checks dispatcher approval and image attempt.
+`.github/workflows/end2end.yml:jobs` checks approval and image attempt.
+`.github/actions/setup-end2end/action.yml` prepares both jobs.
 [Bootstrap](../testing/ci.md#run-a-bootstrap-check) uses `scripts/ci/end2end/k3d.sh`
-or `k8s.ts:install`. Both require cleanup in `result.sh`.
+or `k8s.ts:install`. `result.sh` checks cleanup.
 [First Agent](../testing/ci.md#run-first-agent-by-api) shares the Slack queue.
 `scripts/ci/end2end/first-agent-api.ts:journey` checks accounts before installation.
 It redeploys one Agent through Slack, GitHub and Linear. After the combined

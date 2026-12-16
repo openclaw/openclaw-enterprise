@@ -588,7 +588,6 @@ test("End2End accepts only approved bootstrap pairs and requires matching proof 
   assert.deepEqual(Object.keys(record(on)), ["workflow_dispatch"]);
   const selection = text(present(present(jobs.select).steps)[0]?.run);
   const steps = present(present(jobs.bootstrap).steps);
-  const gate = text(steps[0]?.run);
   const result = text(steps.at(-1)?.run);
   const directory = await temporaryDirectory(t, "bootstrap-request-");
   const run = (program: string, env: NodeJS.ProcessEnv) => {
@@ -618,15 +617,19 @@ test("End2End accepts only approved bootstrap pairs and requires matching proof 
     OCC_CI_RUNTIME_ARTIFACT_RUN_ID: request.GITHUB_RUN_ID,
     OCC_CI_RUNTIME_ARTIFACT_ATTEMPT: "1",
   };
-  assert.equal(run(gate, artifact), 0);
-  for (const change of [
-    { ARTIFACT_ID: "" },
-    { GITHUB_RUN_ATTEMPT: "2" },
-    { OCC_CI_RUNTIME_ARTIFACT_SOURCE_SHA: "c".repeat(40) },
-    { OCC_CI_RUNTIME_ARTIFACT_RUN_ID: "456" },
-    { OCC_CI_RUNTIME_ARTIFACT_ATTEMPT: "2" },
-  ]) {
-    assert.equal(run(gate, { ...artifact, ...change }), 1);
+  // Both jobs must reject a stale producer before checkout and local actions.
+  for (const selected of [steps, present(present(jobs["first-agent-api"]).steps)]) {
+    const gate = text(selected[0]?.run);
+    assert.equal(run(gate, artifact), 0);
+    for (const change of [
+      { ARTIFACT_ID: "" },
+      { GITHUB_RUN_ATTEMPT: "2" },
+      { OCC_CI_RUNTIME_ARTIFACT_SOURCE_SHA: "c".repeat(40) },
+      { OCC_CI_RUNTIME_ARTIFACT_RUN_ID: "456" },
+      { OCC_CI_RUNTIME_ARTIFACT_ATTEMPT: "2" },
+    ]) {
+      assert.equal(run(gate, { ...artifact, ...change }), 1);
+    }
   }
   for (const local of [true, false]) {
     const env = {
