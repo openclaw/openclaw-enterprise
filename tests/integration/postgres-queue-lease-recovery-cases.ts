@@ -422,9 +422,9 @@ export function registerQueueLeaseRecoveryCases() {
     requiresPostgres,
     async (context) => {
       const { pool, queue } = await dependencies(context, { maxAttempts: 5 });
-      const { namespaceId, agents } = await createResources(pool, 2);
-      const [first, second] = agents;
-      assert.ok(first && second);
+      const { namespaceId, agents } = await createResources(pool, 3);
+      const [first, second, third] = agents;
+      assert.ok(first && second && third);
       const prefix = `queue-claimable:${randomUUID()}`;
       for (let index = 0; index < 200; index += 1) {
         const leftover = await queue.claim();
@@ -462,6 +462,30 @@ export function registerQueueLeaseRecoveryCases() {
       assert.equal(await queue.claimableWorkWaiting(), false);
       await makeWorkDue(pool, `${prefix}:second`);
       assert.equal(await queue.claimableWorkWaiting(), true);
+
+      // A concurrent transaction may hold the only otherwise claimable row.
+      const blocker = await pool.connect();
+      try {
+        await blocker.query<never>("BEGIN");
+        const locked = await blocker.query<{ idempotency_key: string }>(
+          "SELECT idempotency_key FROM occ.controller_work WHERE idempotency_key = $1 FOR UPDATE",
+          [`${prefix}:second`],
+        );
+        assert.equal(locked.rowCount, 1);
+        assert.equal(await queue.claim(), undefined);
+        assert.equal(await queue.claimableWorkWaiting(), false);
+
+        const thirdRevision = await createQueueRevision(pool, namespaceId, third);
+        await queue.enqueue(revisionWork(namespaceId, `${prefix}:third`, third, thirdRevision));
+        assert.equal(await queue.claimableWorkWaiting(), true);
+        await queue.complete(await claimExpected(queue, `${prefix}:third`));
+        assert.equal(await queue.claimableWorkWaiting(), false);
+      } finally {
+        await blocker.query<never>("ROLLBACK");
+        blocker.release();
+      }
+      assert.equal(await queue.claimableWorkWaiting(), true);
+
       // A draining stop names the stops that yielded during their own drain (finding 1093): they
       // do not count, while any other claimable Work still does.
       assert.equal(await queue.claimableWorkWaiting({ except: [`${prefix}:second`] }), false);

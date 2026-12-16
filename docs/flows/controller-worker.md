@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
 updated: 2026-12-16
-last_updated_session: authoring-run/f9585022-ec97-4655-89a6-574d56b5765e
+last_updated_session: authoring-run/codex-skip-locked-work-when-yielding
 ---
 
 # Controller Worker Flow
@@ -115,7 +115,9 @@ Each pass calls `recoverStale()`. When idle and every five claims,
 `withdrawHarnessExposure` sweeps one active-at-start or failed version with
 five logged attempts.
 
-`FOR UPDATE SKIP LOCKED` protects claims. Exclusive Namespace row locks
+`FOR UPDATE SKIP LOCKED` protects claims. Before yielding, the worker also
+skips locked rows in `claimableWorkWaiting`. Its standalone query releases
+the lock without claiming work. Exclusive Namespace row locks
 (including GitHub repository-assignment and installation-limit edits) use
 `FOR NO KEY UPDATE`: they block each other and `FOR SHARE`, but not foreign-key
 checks. Other GitHub review paths use `FOR SHARE`. PostgreSQL commits the
@@ -431,6 +433,8 @@ runtime on failure). So does a deployment whose predecessor stop yielded
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-16 19:05: Skip locked work when deciding whether to yield. (authoring-run/codex-skip-locked-work-when-yielding - 44c75db49efb0e5e53662bcee8289cd18d3ae354)
 
 - 2026-12-16 00:53: Count unfinished stops. (authoring-run/f9585022-ec97-4655-89a6-574d56b5765e - a59dd81c5d51c654d5a7c8ced28e92a264073156)
 
