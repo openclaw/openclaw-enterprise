@@ -181,12 +181,15 @@ export async function checkProviderActivationBeforeRouting() {
     ...authContext(fixture.revision),
   };
   const resolved = context.harnessAuth;
-  assert.ok(resolved.method === "credential_source" && resolved.tokenServiceInstanceId);
+  assert.ok(resolved.method === "credential_source" && resolved.startup);
   const invalidContexts: (ComputeRevisionContext | undefined)[] = [
     undefined,
     { harnessAuth: resolved },
     { ...context, harnessAuth: { ...resolved, sourceId: "cs_other" } },
-    { ...context, harnessAuth: { ...resolved, tokenServiceInstanceId: "another-owner" } },
+    {
+      ...context,
+      harnessAuth: { ...resolved, startup: { ...resolved.startup, loginMode: "codex_pat" } },
+    },
   ];
   for (const invalidContext of invalidContexts) {
     await assert.rejects(

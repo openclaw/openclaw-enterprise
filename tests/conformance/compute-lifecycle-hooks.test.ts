@@ -45,7 +45,6 @@ const revision = Object.freeze({
     configuration: {},
   }),
   harnessAuth: { method: "runtime" },
-  executionAdmission: { version: 2, mode: "unprotected" },
   compute: Object.freeze({ id: "compute-docker-development", implementation: "docker-local" }),
   servicePrincipalId: "service-principal-support",
   createdAt: namespace.createdAt,

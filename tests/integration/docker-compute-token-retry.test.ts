@@ -113,7 +113,6 @@ function revision(driver: DockerComputeDriver, owner: Namespace): DirectDockerRe
     configurationId: `cfg_${randomUUID()}`,
     configurationKind: "agent",
     configurationGeneration: 1,
-    executionAdmission: { version: 2, mode: "unprotected" },
     configuration: admitLoggingConfiguration(nativeConfiguration, "info"),
     harness: { id: "codex", version: "1.0.0", mode: "dedicated", overrides: {}, configuration: {} },
     compute: { id: driver.id, implementation: driver.implementation },

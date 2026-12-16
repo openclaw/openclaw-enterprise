@@ -478,7 +478,7 @@ function createCredentialServices({
       const source = await transactions.read((state) =>
         state.credentialSources.findCredentialSource(namespaceId, sourceId),
       );
-      if (source?.ownerCapability !== "token_service" || source.type !== "oauth2-refresh-token") {
+      if (source === undefined || source.type !== "oauth2-refresh-token") {
         throw new ScopeViolationError("The OAuth Source is unavailable.");
       }
       return driverOperation(

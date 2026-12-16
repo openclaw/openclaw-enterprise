@@ -4,11 +4,7 @@ import type {
   OpenClawConfigurationDocument,
   RevisionHarnessDescriptor,
 } from "@openclaw-enterprise/contracts";
-import {
-  ConfigurationHarnessError,
-  keyedSettingPath,
-  StoredCredentialSourceConfigError,
-} from "@openclaw-enterprise/occ";
+import { ConfigurationHarnessError, keyedSettingPath } from "@openclaw-enterprise/occ";
 import { asRecord, baseUrlRewritesIpv4 } from "@openclaw-enterprise/utils";
 import { normalizeOpenAiBaseUrl } from "../openai-endpoint.ts";
 
@@ -161,20 +157,6 @@ export function modelProviderBaseUrl(provider?: ModelProviderConfiguration): str
     throw new Error("Invalid model provider endpoint.");
   }
   return endpoint;
-}
-
-/** Authorization can refuse a destination, but cannot choose a different route. */
-export function requireModelSourceDestination(
-  config: Readonly<Record<string, string>>,
-  provider?: ModelProviderConfiguration,
-): void {
-  if (config.base_url !== undefined) {
-    throw new StoredCredentialSourceConfigError("base_url");
-  }
-  const authorized = normalizeOpenAiBaseUrl(config.authorized_base_url ?? DEFAULT_MODEL_BASE_URL);
-  if (authorized === undefined || authorized !== modelProviderBaseUrl(provider)) {
-    throw new StoredCredentialSourceConfigError("authorized_base_url");
-  }
 }
 
 /** Translate the selected provider without allowing native settings to override its route. */

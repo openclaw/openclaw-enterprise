@@ -105,7 +105,9 @@ flowchart TB
 
 The Worker checks its claim, the current revision, Source ownership, permissions and withdrawals.
 A pending withdrawal blocks reconfiguration. Omitting a binding does not detach it. OpenShell must
-reject an omitted binding if its Provider remains attached.
+reject an omitted binding if its Provider remains attached. Strands Box releases material for
+the entire revision. It must require exactly the admitted binding IDs before it calls a resolver
+or writes material. A withdrawal on Box requires runtime retirement.
 
 ```ts
 interface ConfigureInput extends CredentialDeploymentConfiguration {
@@ -148,7 +150,9 @@ at deployment and before release.
   remove `execution_admission` and use the shape above. Check the repository policy version on
   the policy itself. Preserve each revision's approved requests. Before converting a record,
   verify the Source owner, the delivery path and the one-to-one match between bindings and
-  injection policies. Reject inconsistent records. Retired revisions remain metadata only.
+  injection policies. Update the public-route constraint in the same transaction. It must
+  compare public grants with every binding’s allowed requests. Reject inconsistent records.
+  Keep retired revisions and stopped revisions with retired Gateway Sources as metadata only.
 - In [`credential_sources`](../../../docs/reference/cheatsheets/database-entities.md#credential_sources),
   retain `token_service_instance_id`. Remove the constant `owner_capability` and the unused
   `driver_id` and `egress` columns.
@@ -183,7 +187,9 @@ its explicit Installation selection.
 
 [Compute](../../../packages/contracts/src/drivers/compute/index.ts) checks the Harness, authentication,
 Source snapshots and required bindings in `validateExecutionAdmission` instead of accepting an
-execution label. Remove the obsolete catalog argument to `validateHarnessAuth`. A missing required
+execution label. Remove the obsolete catalog argument to `validateHarnessAuth`. During
+configuration, OCC passes the `builtin_codex` preset to `resolveHarnessConfiguration` so Compute
+can distinguish OAuth from a static key before OCC creates the snapshot. A missing required
 Proxy deployment must never select direct startup. Preserve supported Embedded OpenClaw and
 Dedicated Codex startup, runtime and ServiceAccount authentication, and Stop before replacement
 of a staged revision.
@@ -208,17 +214,19 @@ for implementation, not results of this proposal.
   and unsupported Drivers block launch. Existing eligible prepared Git sessions still work.
   [Prepared Git](../../../packages/occ/src/state/postgres-repository-sessions.ts) refuses new
   sessions for retired revisions and those with Proxy delivery or a repository network policy.
-  Policy editing permissions stay unchanged.
+  PostgreSQL must accept a disjoint public grant and reject one that overlaps a credential
+  route. Policy editing permissions stay unchanged.
 - **AC-2 — Withdrawal.** With [OpenShell](../../../tests/integration/postgres-staged-agent-credential-binding.test.ts),
   withdraw one optional Plugin Source, restart the Worker and retry. Verify the model still works,
   the withdrawn credential stays absent and an independently approved public request carries no key.
   On [Strands Box](../../../tests/integration/postgres-staged-strands-credential-binding.test.ts),
-  verify withdrawal waits for runtime retirement.
+  verify withdrawal waits for runtime retirement. Try to configure the model without another
+  admitted binding and verify that Box refuses before reading or writing credentials.
 - **AC-3 — Recovery.** Lose the Worker claim or replace the Sandbox before the Worker authorizes
   a write. Verify the Worker refuses the write and cleanup leaves the replacement untouched.
   Retry a failed update and Source retirement. Verify that only the intended recipients change
   and deletion waits for confirmed cleanup.
 
-Record these checks in the implementation plan. Verify injection on real OpenShell and Strands Box
+Record these checks in the [implementation plan](../../plans/20261124-credential-design-1-0.md). Verify injection on real OpenShell and Strands Box
 runtimes with authorized credentials. Stored state and readiness alone do not prove which requests
 carried a credential.

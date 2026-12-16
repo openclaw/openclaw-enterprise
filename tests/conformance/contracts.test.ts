@@ -738,7 +738,6 @@ test("an admitted AgentRevision is a detached and deeply immutable deployment sn
     agentId: "agent-a",
     development: true,
     revision: 1,
-    executionAdmission: { version: 2, mode: "unprotected" },
     backendId: "chatgpt",
     configurationId: "configuration-a",
     configurationKind: "agent",
@@ -909,7 +908,7 @@ test("an admitted AgentRevision is a detached and deeply immutable deployment sn
   }, TypeError);
 });
 
-test("an admitted standalone credential policy cannot be retargeted through its draft", () => {
+test("an admitted staged credential policy cannot be retargeted through its draft", () => {
   const namespaceId = `ns_${randomUUID()}`;
   const sourceId = `cs_${randomUUID()}`;
   const tokenServiceInstanceId = randomUUID();
@@ -931,7 +930,6 @@ test("an admitted standalone credential policy cannot be retargeted through its 
     agentId: `agt_${randomUUID()}`,
     development: true,
     revision: 1,
-    executionAdmission: { version: 8, mode: "standalone" },
     backendId: null,
     configurationId: `cfg_${randomUUID()}`,
     configurationKind: "agent",
@@ -944,19 +942,18 @@ test("an admitted standalone credential policy cannot be retargeted through its 
     harnessAuth: {
       method: "credential_source",
       sourceId,
-      tokenServiceInstanceId,
-      sourceType: "static",
     },
     credentialSources: [{ sourceId, tokenServiceInstanceId, sourceType: "static" }],
     credentialDeployment: {
       driver: { id: "openshell", implementation: "openshell", configurationId: "a".repeat(64) },
       proxyDriverId: "native-proxy",
       networkAccessPolicy: { allowed: [request] },
-      bindings: [binding],
-      injectionPolicies: [
+      bindings: [
         {
-          bindingRef: binding.bindingRef,
-          allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
+          ...binding,
+          injectionPolicy: {
+            allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
+          },
         },
       ],
     },
@@ -973,7 +970,7 @@ test("an admitted standalone credential policy cannot be retargeted through its 
   binding.sourceRef.id = `cs_${randomUUID()}`;
   assert.equal(policy.networkAccessPolicy.allowed[0]?.host, "api.openai.com");
   assert.equal(
-    policy.injectionPolicies[0]?.allowedRequests[0]?.requestPolicy?.path,
+    policy.bindings[0]?.injectionPolicy.allowedRequests[0]?.requestPolicy?.path,
     "/v1/responses",
   );
   assert.equal(policy.bindings[0]?.sourceRef.id, sourceId);

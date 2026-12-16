@@ -216,7 +216,7 @@ export function createServiceAccountOperations(deps: ServiceAccountOperationsDep
       );
       const source = await state.credentialSources.lockCredentialSource(namespaceId, sourceId);
       if (
-        source?.ownerCapability !== "token_service" ||
+        source === undefined ||
         source.type !== "static" ||
         source.state !== "ready" ||
         source.tokenServiceInstanceId !== deps.currentTokenServiceInstanceId() ||

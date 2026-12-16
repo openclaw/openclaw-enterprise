@@ -1,4 +1,5 @@
 import {
+  startupSource,
   apiKeyAuth,
   authContext,
   embeddedAuth,
@@ -371,8 +372,8 @@ export async function fixture(
       configuration: {},
     },
     harnessAuth: mode === "dedicated" ? apiKeyAuth : embeddedAuth,
+    credentialSources: [startupSource],
     compute: { id: driver.id, implementation: driver.implementation },
-    executionAdmission: { version: 2, mode: "unprotected" },
     servicePrincipalId: "principal-repository-material",
     createdAt: "2026-09-18T00:00:00.000Z",
     repositoryCredentials: {

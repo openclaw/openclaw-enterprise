@@ -1477,29 +1477,6 @@ export class CredentialSourceConfigError extends Error {
 }
 
 /**
- * A stored credential source's config breaks a Credential Gateway rule added after it was saved
- * (OpenShell: an IP or numeric host, findings 1293 and 1360). Updating it, or deploying an Agent
- * that binds it, can never succeed, so it is a 409 naming the fix, not a 404 (finding 2536).
- * Raised after the caller's grant on the source and its lookup; the text names only the field.
- */
-export class StoredCredentialSourceConfigError extends ResourceStateConflictError {
-  static message(field: string): string {
-    if (field === "base_url") {
-      return "Saved config.base_url was removed. If supported, register a replacement for the same URL. Its config.authorized_base_url must permit the destination selected by the Agent revision. Rebind and redeploy Agents, then delete the old source once unused.";
-    }
-    return `This credential source's saved ${field} no longer meets the OpenShell Credential Gateway's rules, so it cannot be used. Create a new source with a valid ${field}, bind it in place of this one, then delete this one.`;
-  }
-
-  readonly field: string;
-
-  constructor(field: string) {
-    super(StoredCredentialSourceConfigError.message(field));
-    this.name = "StoredCredentialSourceConfigError";
-    this.field = field;
-  }
-}
-
-/**
  * Finding 2362: the Installation selects no repository credential Driver (it has no
  * `repository` settings), so an Agent cannot bind repositories. Save answered a generic 503
  * for this permanent configuration state. This names the setting after the caller's Agent grant.

@@ -13,7 +13,7 @@ import {
 import {
   credentialSourcesMatch,
   InMemoryPlatformState,
-  validStandaloneCredentialDeployment,
+  validCredentialDeploymentContext,
 } from "../../packages/occ/src/state/platform-state.ts";
 import {
   completeAgentDeletion,
@@ -95,7 +95,7 @@ test("parseAgentCredentialSources validates optional direct environment names an
   }
 });
 
-test("validStandaloneCredentialDeployment accepts valid credential_source bindings and rejects malformed ones", () => {
+test("direct credential admission checks Template identity and request constraints", () => {
   const namespaceId = `ns_${randomUUID()}`;
   const modelSourceId = `cs_${randomUUID()}`;
   const directSourceId = `cs_${randomUUID()}`;
@@ -115,7 +115,6 @@ test("validStandaloneCredentialDeployment accepts valid credential_source bindin
   };
   const validRevision = {
     namespaceId,
-    executionAdmission: { version: 8 as const, mode: "standalone" as const },
     harness: {
       id: "codex",
       version: "1.0.0",
@@ -127,8 +126,6 @@ test("validStandaloneCredentialDeployment accepts valid credential_source bindin
     harnessAuth: {
       method: "credential_source" as const,
       sourceId: modelSourceId,
-      sourceType: "static",
-      tokenServiceInstanceId: instanceId,
     },
     credentialSources: [
       { sourceId: modelSourceId, sourceType: "static", tokenServiceInstanceId: instanceId },
@@ -149,58 +146,55 @@ test("validStandaloneCredentialDeployment accepts valid credential_source bindin
           sourceRef: { kind: "credential_source" as const, namespaceId, id: modelSourceId },
           consumer: { kind: "model" as const, providerId: "openai" },
           projection: { environment: "OPENAI_API_KEY" },
+          injectionPolicy: {
+            allowedRequests: [{ ...modelReq, presentation: { header: "authorization" } }],
+          },
         },
         {
           bindingRef: `credential_source:${directSourceId}`,
           sourceRef: { kind: "credential_source" as const, namespaceId, id: directSourceId },
-          consumer: { kind: "credential_source" as const, sourceId: directSourceId },
+          consumer: { kind: "credential_source" as const },
           projection: { environment: "REST_API_TOKEN" },
-        },
-      ],
-      injectionPolicies: [
-        {
-          bindingRef: "model",
-          allowedRequests: [{ ...modelReq, presentation: { header: "authorization" } }],
-        },
-        {
-          bindingRef: `credential_source:${directSourceId}`,
-          allowedRequests: [{ ...directReq, presentation: { header: "authorization" } }],
+          injectionPolicy: {
+            allowedRequests: [{ ...directReq, presentation: { header: "authorization" } }],
+          },
         },
       ],
     },
   };
-  assert.equal(validStandaloneCredentialDeployment(validRevision), true);
+  assert.equal(validCredentialDeploymentContext(validRevision), true);
 
   // Reject missing connectionTemplate snapshot
   const withoutTemplate = structuredClone(validRevision);
   delete withoutTemplate.credentialSources[1]!.connectionTemplate;
-  assert.equal(validStandaloneCredentialDeployment(withoutTemplate), false);
+  assert.equal(validCredentialDeploymentContext(withoutTemplate), false);
 
   // Reject non-443 port
   const non443 = structuredClone(validRevision);
-  non443.credentialDeployment.injectionPolicies[1]!.allowedRequests[0]!.ports = [
+  non443.credentialDeployment.bindings[1]!.injectionPolicy.allowedRequests[0]!.ports = [
     { from: 8443, to: 8443 },
   ];
-  assert.equal(validStandaloneCredentialDeployment(non443), false);
+  assert.equal(validCredentialDeploymentContext(non443), false);
 
   // Reject non-standard HTTP method
   const badMethod = structuredClone(validRevision);
-  badMethod.credentialDeployment.injectionPolicies[1]!.allowedRequests[0]!.requestPolicy.method =
+  badMethod.credentialDeployment.bindings[1]!.injectionPolicy.allowedRequests[0]!.requestPolicy.method =
     "OPTIONS";
-  assert.equal(validStandaloneCredentialDeployment(badMethod), false);
+  assert.equal(validCredentialDeploymentContext(badMethod), false);
 
   // Reject wildcard, IPv4 literal, and single-label hosts
   for (const rejectedHost of ["*.example.org", "127.0.0.1", "169.254.169.254", "localhost"]) {
     const candidate = structuredClone(validRevision);
-    candidate.credentialDeployment.injectionPolicies[1]!.allowedRequests[0]!.host = rejectedHost;
-    assert.equal(validStandaloneCredentialDeployment(candidate), false, rejectedHost);
+    candidate.credentialDeployment.bindings[1]!.injectionPolicy.allowedRequests[0]!.host =
+      rejectedHost;
+    assert.equal(validCredentialDeploymentContext(candidate), false, rejectedHost);
   }
 
   // Reject malformed names
   for (const malformed of ["lower", "1TOKEN", `T${"A".repeat(128)}`]) {
     const candidate = structuredClone(validRevision);
     candidate.credentialDeployment.bindings[1]!.projection.environment = malformed;
-    assert.equal(validStandaloneCredentialDeployment(candidate), false, malformed);
+    assert.equal(validCredentialDeploymentContext(candidate), false, malformed);
   }
 
   // A stored name that the reserved-name rule refuses today still decodes: the rule follows
@@ -208,7 +202,7 @@ test("validStandaloneCredentialDeployment accepts valid credential_source bindin
   for (const reserved of ["PATH", "LD_PRELOAD", "GITHUB_TOKEN", "OPENCLAW_STATE_DIR"]) {
     const candidate = structuredClone(validRevision);
     candidate.credentialDeployment.bindings[1]!.projection.environment = reserved;
-    assert.equal(validStandaloneCredentialDeployment(candidate), true, reserved);
+    assert.equal(validCredentialDeploymentContext(candidate), true, reserved);
     assert.throws(
       () => parseAgentCredentialSources([{ sourceId: directSourceId, environment: reserved }]),
       AgentCredentialSourceBindingError,
@@ -266,7 +260,6 @@ test("credentialSourcesMatch requires exact bidirectional direct sourceId and en
     configurationGeneration: 1,
     configuration: {},
     gatewayManagedMode: false,
-    executionAdmission: { version: 8 as const, mode: "standalone" as const },
     harness: {
       id: "openclaw",
       version: "1.0.0",
@@ -279,8 +272,6 @@ test("credentialSourcesMatch requires exact bidirectional direct sourceId and en
     harnessAuth: {
       method: "credential_source" as const,
       sourceId: modelSourceId,
-      sourceType: "static",
-      tokenServiceInstanceId: instanceId,
     },
     credentialSources: [
       { sourceId: modelSourceId, sourceType: "static", tokenServiceInstanceId: instanceId },
@@ -301,22 +292,18 @@ test("credentialSourcesMatch requires exact bidirectional direct sourceId and en
           sourceRef: { kind: "credential_source" as const, namespaceId, id: modelSourceId },
           consumer: { kind: "model" as const, providerId: "openai" },
           projection: { environment: "OPENAI_API_KEY" },
+          injectionPolicy: {
+            allowedRequests: [{ ...modelReq, presentation: { header: "authorization" } }],
+          },
         },
         {
           bindingRef: `credential_source:${directSourceId}`,
           sourceRef: { kind: "credential_source" as const, namespaceId, id: directSourceId },
-          consumer: { kind: "credential_source" as const, sourceId: directSourceId },
+          consumer: { kind: "credential_source" as const },
           projection: { environment: "CRM_API_TOKEN" },
-        },
-      ],
-      injectionPolicies: [
-        {
-          bindingRef: "model",
-          allowedRequests: [{ ...modelReq, presentation: { header: "authorization" } }],
-        },
-        {
-          bindingRef: `credential_source:${directSourceId}`,
-          allowedRequests: [{ ...directReq, presentation: { header: "authorization" } }],
+          injectionPolicy: {
+            allowedRequests: [{ ...directReq, presentation: { header: "authorization" } }],
+          },
         },
       ],
     },
@@ -348,7 +335,8 @@ test("credentialSourcesMatch requires exact bidirectional direct sourceId and en
   extraBinding.credentialDeployment.bindings.push({
     bindingRef: `credential_source:${extraSourceId}`,
     sourceRef: { kind: "credential_source", namespaceId, id: extraSourceId },
-    consumer: { kind: "credential_source", sourceId: extraSourceId },
+    consumer: { kind: "credential_source" },
+    injectionPolicy: extraBinding.credentialDeployment.bindings[1]!.injectionPolicy,
     projection: { environment: "EXTRA_TOKEN" },
   });
   assert.equal(credentialSourcesMatch(baseOwner, extraBinding), false);
@@ -427,7 +415,6 @@ test("qualifyAssociatedTemplate uses the direct label for an unconfigured OAuth 
       id: sourceId,
       namespaceId,
       name: "Partner OAuth Direct Source",
-      ownerCapability: "token_service",
       type: "oauth2-refresh-token",
       tokenServiceInstanceId: instanceId,
       credentialClientId: oauthClientId,
@@ -515,7 +502,7 @@ test("qualifyAssociatedTemplate uses the direct label for an unconfigured OAuth 
     );
 
     const source = await unit.credentialSources.findCredentialSource(namespaceId, sourceId);
-    assert.ok(source && source.ownerCapability === "token_service");
+    assert.ok(source);
     await assert.rejects(
       access.qualifyPluginCredentialSource(withUnconfiguredConsent, namespaceId, source),
       (error: unknown) => {

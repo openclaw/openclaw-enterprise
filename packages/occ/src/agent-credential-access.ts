@@ -5,7 +5,6 @@ import {
   pluginSourceIds,
   type SelectedPluginBinding,
 } from "./plugin-credential-bindings.ts";
-import { isManagedTokenServiceSource } from "./credential-source-metadata.ts";
 import {
   MAX_AGENT_CREDENTIAL_SOURCES,
   isAllowedDirectCredentialEnvironment,
@@ -20,7 +19,6 @@ import {
   type ConnectionEndpoint,
   type ConnectionTemplateVersion,
   type CredentialSource,
-  type StoredCredentialSource,
   type CredentialSourceReference,
   type CredentialSourceSnapshot,
   type HarnessAuthBinding,
@@ -291,7 +289,7 @@ export function createAgentCredentialAccess({
     harnessAuth: HarnessAuthBinding | null | undefined,
     lockedModelSource?: Readonly<CredentialSource>,
   ): Promise<{
-    readonly sources: readonly StoredCredentialSource[];
+    readonly sources: readonly CredentialSource[];
     readonly directBindings: readonly DirectTemplateCredentialBinding[];
   }> {
     // Authorize operate on every referenced Source before locking or inspecting any metadata,
@@ -299,7 +297,7 @@ export function createAgentCredentialAccess({
     for (const { sourceId } of bindings) {
       await authorizeSourceOperate(principalId, namespaceId, sourceId);
     }
-    const sources: StoredCredentialSource[] = [];
+    const sources: CredentialSource[] = [];
     const directBindings: DirectTemplateCredentialBinding[] = [];
     for (const binding of bindings) {
       const { sourceId, environment } = binding;
@@ -311,9 +309,6 @@ export function createAgentCredentialAccess({
         throw new ScopeViolationError(
           "The credential source is unavailable in the exact Namespace.",
         );
-      }
-      if (!isManagedTokenServiceSource(source)) {
-        throw new ResourceStateConflictError("Re-enroll this credential with TokenService.");
       }
       requireTokenServiceOwner(source.tokenServiceInstanceId);
       if (source.type === "github-app-installation") {
@@ -401,7 +396,7 @@ export function createAgentCredentialAccess({
         sourceId,
       );
       if (
-        !isManagedTokenServiceSource(source) ||
+        source === undefined ||
         source.state !== "ready" ||
         source.connectionTemplateId === undefined
       ) {
@@ -604,8 +599,8 @@ export function createAgentCredentialAccess({
     principalId: string,
     namespaceId: string,
     bindings: readonly SelectedPluginBinding[],
-    resolveSource: (sourceId: string) => Promise<Readonly<StoredCredentialSource> | undefined>,
-    attached: readonly StoredCredentialSource[] = [],
+    resolveSource: (sourceId: string) => Promise<Readonly<CredentialSource> | undefined>,
+    attached: readonly CredentialSource[] = [],
   ) {
     const sources = new Map(attached.map((source) => [source.id, source]));
     const templates = new Map<string, ConnectionTemplateVersion>();
@@ -615,7 +610,7 @@ export function createAgentCredentialAccess({
         await authorizeSourceOperate(principalId, namespaceId, sourceId);
         source = await resolveSource(sourceId);
       }
-      if (!isManagedTokenServiceSource(source)) {
+      if (source === undefined) {
         continue;
       }
       templates.set(sourceId, await qualifyPluginCredentialSource(state, namespaceId, source));
@@ -696,9 +691,6 @@ export function createAgentCredentialAccess({
         id: sourceId,
       });
       compute.validateHarnessCredentialSources?.(harness, [source]);
-      if (!isManagedTokenServiceSource(source)) {
-        throw new ResourceStateConflictError("Re-enroll this credential with TokenService.");
-      }
       const current =
         plugin.templates.get(sourceId) ??
         directTemplates.get(sourceId) ??

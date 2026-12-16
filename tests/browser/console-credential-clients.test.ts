@@ -1170,7 +1170,6 @@ test("an administrator registers a GitHub App, rotates its key and sees a pendin
       name: "Repository access",
       type: "github-app-installation",
       state: "registering",
-      ownerCapability: "token_service",
       tokenServiceInstanceId: controller.currentTokenServiceInstanceId(),
       createdAt: new Date().toISOString(),
       credentialClientId: client.id,

@@ -156,7 +156,7 @@ export class RepositoryCredentialLifecycle {
     const snapshot = revision.repositoryCredentials;
     const sender = this.dependencies.nativeSender;
     return (
-      revision.executionAdmission.mode === "unprotected" &&
+      revision.credentialDeployment === undefined &&
       revision.sandboxDriverId === undefined &&
       snapshot !== undefined &&
       snapshot.authorization !== "credential_source" &&
@@ -257,7 +257,7 @@ export class RepositoryCredentialLifecycle {
       throw new RepositoryCredentialAuthorityError("REPOSITORY_DRIVER_MISMATCH");
     }
     if (
-      (revision.executionAdmission.mode === "standalone" ||
+      (revision.credentialDeployment !== undefined ||
         snapshot.authorization === "credential_source") &&
       !isNativeStagedRepositoryRevision(revision)
     ) {

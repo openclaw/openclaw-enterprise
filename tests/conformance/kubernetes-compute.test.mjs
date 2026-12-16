@@ -83,6 +83,7 @@ import {
   unsubstitutedReferenceRefusal,
 } from "../helpers/refusal-text.mjs";
 import {
+  startupSource,
   tenant,
   apiKeyAuth,
   embeddedAuth,
@@ -1009,10 +1010,8 @@ test("staged Codex account and PAT authentication use fixed routing while static
   const accountAuth = {
     method: "credential_source",
     sourceId: "cs_codex_account",
-    tokenServiceInstanceId: "tokens",
-    sourceType: "oauth2-refresh-token",
   };
-  const staticAuth = { ...accountAuth, sourceType: "static" };
+  const staticAuth = { ...accountAuth, sourceId: "cs_static" };
   const configuration = { agents: { defaults: { model: "codex/model-fixture" } } };
   const withProvider = {
     ...harness,
@@ -1024,7 +1023,7 @@ test("staged Codex account and PAT authentication use fixed routing while static
     },
   };
   for (const [auth, preset] of [
-    [accountAuth, undefined],
+    [accountAuth, "builtin_codex"],
     [staticAuth, "codex-pat"],
   ]) {
     assert.deepEqual(driver.resolveHarnessConfiguration(harness, auth, configuration, preset), {});
@@ -1049,8 +1048,6 @@ async function verifyNativeCodexStartup(t, { sourceType, loginMode, providerPat 
   const auth = {
     method: "credential_source",
     sourceId: "cs_codex_account",
-    tokenServiceInstanceId: "tokens",
-    sourceType,
   };
   const preset = resolveModelCredentialPreset({
     presetId: providerPat ? "codex-pat" : "builtin_codex",
@@ -1096,6 +1093,12 @@ async function verifyNativeCodexStartup(t, { sourceType, loginMode, providerPat 
     sourceRef: { kind: "credential_source", namespaceId: tenant.id, id: auth.sourceId },
     consumer: { kind: "model", providerId: "codex" },
     projection: { environment: "CODEX_ACCESS_TOKEN" },
+    injectionPolicy: {
+      allowedRequests: requests.map((request) => ({
+        ...request,
+        presentation: { header: "authorization" },
+      })),
+    },
   };
   const captured = new Error("captured staged Codex launch");
   let requirements;
@@ -1122,6 +1125,7 @@ async function verifyNativeCodexStartup(t, { sourceType, loginMode, providerPat 
     id: sandbox.id,
     implementation: sandbox.implementation,
     capability: "credential_proxy",
+    async retireSource() {},
     async deployProxy() {
       return {};
     },
@@ -1166,8 +1170,8 @@ async function verifyNativeCodexStartup(t, { sourceType, loginMode, providerPat 
       credentialSources: [
         {
           sourceId: auth.sourceId,
-          sourceType: auth.sourceType,
-          tokenServiceInstanceId: auth.tokenServiceInstanceId,
+          sourceType,
+          tokenServiceInstanceId: "tokens",
         },
       ],
       sandboxPolicy: {
@@ -1177,7 +1181,6 @@ async function verifyNativeCodexStartup(t, { sourceType, loginMode, providerPat 
         defaults: {},
         additions: grants,
       },
-      executionAdmission: { version: 8, mode: "standalone" },
       credentialDeployment: {
         proxyDriverId: proxy.id,
         driver: owner.ref,
@@ -1185,15 +1188,6 @@ async function verifyNativeCodexStartup(t, { sourceType, loginMode, providerPat 
           allowed: grants.map(({ binary, host, ports }) => ({ binary, host, ports })),
         },
         bindings: [binding],
-        injectionPolicies: [
-          {
-            bindingRef: binding.bindingRef,
-            allowedRequests: requests.map((request) => ({
-              ...request,
-              presentation: { header: "authorization" },
-            })),
-          },
-        ],
       },
     },
   });
@@ -1292,6 +1286,7 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
           id: sandbox.id,
           implementation: sandbox.implementation,
           capability: "credential_proxy",
+          async retireSource() {},
           async deployProxy() {
             return {};
           },
@@ -1314,8 +1309,6 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
         const auth = {
           method: "credential_source",
           sourceId: "cs_model",
-          sourceType: harnessId === "codex" ? "oauth2-refresh-token" : "static",
-          tokenServiceInstanceId: "tokens",
         };
         const model = {
           bindingRef: "model",
@@ -1334,9 +1327,15 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
         const reports = {
           bindingRef: "reports",
           sourceRef: { kind: "credential_source", namespaceId: tenant.id, id: "cs_reports" },
-          consumer: { kind: "credential_source", sourceId: "cs_reports" },
+          consumer: { kind: "credential_source" },
           projection: { environment: "REPORTS_TOKEN" },
         };
+        const injection = (requests) => ({
+          allowedRequests: requests.map((request) => ({
+            ...request,
+            presentation: { header: "authorization" },
+          })),
+        });
         const reportsRequest = {
           binary: "/usr/bin/curl",
           host: "reports.example.com",
@@ -1387,7 +1386,14 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
             context: { harnessAuth: auth, async configureCredentialDeployment() {} },
             revision: {
               ...nativeSandboxRevision(sandbox.id),
-              harness: { id: harnessId, version: "1.0.0", mode: "dedicated", overrides: {} },
+              harness: {
+                id: harnessId,
+                version: "1.0.0",
+                mode: "dedicated",
+                overrides: {},
+                // OAuth uses fixed Codex account routing rather than the Installation endpoint.
+                ...(harnessId === "codex" && { configuration: {} }),
+              },
               configuration: {
                 ...configuration,
                 agents: {
@@ -1403,7 +1409,7 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
               credentialSources: [
                 {
                   sourceId: auth.sourceId,
-                  sourceType: auth.sourceType,
+                  sourceType: harnessId === "codex" ? "oauth2-refresh-token" : "static",
                   tokenServiceInstanceId: "tokens",
                 },
                 {
@@ -1421,7 +1427,6 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
                     ]
                   : []),
               ],
-              executionAdmission: { version: 8, mode: "standalone" },
               repositoryCredentials: {
                 authorization: "credential_source",
                 driver: { id: "repository", implementation: "github" },
@@ -1447,7 +1452,11 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
               credentialDeployment: {
                 proxyDriverId: proxy.id,
                 driver: registration.ref,
-                bindings: [model, repository, ...(direct ? [reports] : [])],
+                bindings: [
+                  { ...model, injectionPolicy: injection([modelRequest]) },
+                  { ...repository, injectionPolicy: injection(repositoryRequests) },
+                  ...(direct ? [{ ...reports, injectionPolicy: injection([reportsRequest]) }] : []),
+                ],
                 networkAccessPolicy: {
                   allowed: [
                     modelRequest,
@@ -1455,31 +1464,6 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
                     ...(direct ? [reportsRequest] : []),
                   ],
                 },
-                injectionPolicies: [
-                  {
-                    bindingRef: model.bindingRef,
-                    allowedRequests: [
-                      { ...modelRequest, presentation: { header: "authorization" } },
-                    ],
-                  },
-                  ...(direct
-                    ? [
-                        {
-                          bindingRef: reports.bindingRef,
-                          allowedRequests: [
-                            { ...reportsRequest, presentation: { header: "authorization" } },
-                          ],
-                        },
-                      ]
-                    : []),
-                  {
-                    bindingRef: repository.bindingRef,
-                    allowedRequests: repositoryRequests.map((request) => ({
-                      ...request,
-                      presentation: { header: "authorization" },
-                    })),
-                  },
-                ],
               },
             },
           });
@@ -1549,9 +1533,6 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
             credentialDeployment: {
               ...fixture.revision.credentialDeployment,
               bindings: fixture.revision.credentialDeployment.bindings.filter(
-                ({ bindingRef }) => bindingRef !== "repository",
-              ),
-              injectionPolicies: fixture.revision.credentialDeployment.injectionPolicies.filter(
                 ({ bindingRef }) => bindingRef !== "repository",
               ),
             },
@@ -1978,8 +1959,8 @@ test("replacing an embedded Gateway revokes the predecessor runtime audit grant 
     gatewayManagedMode: true,
     harness: { id: "openclaw", version: "1.0.0", mode: "embedded" },
     harnessAuth: embeddedAuth,
+    credentialSources: [startupSource],
     compute: { id: driver.id, implementation: driver.implementation },
-    executionAdmission: { version: 2, mode: "unprotected" },
     servicePrincipalId: "service-principal-embedded-audit-predecessor",
     createdAt: tenant.createdAt,
     configuration: {
@@ -2169,17 +2150,26 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
   const graph = bundledImage("occ-plugin:microsoft-graph@1.0.1");
   assert.ok(graph && "skill" in graph);
   const slot = Object.keys(graph.credentials)[0];
-  const pluginSource = {
-    id: "cs_staged_graph",
+  const sourceMetadata = {
     namespaceId: tenant.id,
-    name: "Graph credential",
-    ownerCapability: "token_service",
     tokenServiceInstanceId: "tokens",
-    type: "oauth2-refresh-token",
-    config: {},
-    secrets: {},
     state: "ready",
     createdAt: tenant.createdAt,
+  };
+  const pluginSource = {
+    ...sourceMetadata,
+    id: "cs_staged_graph",
+    name: "Graph credential",
+    type: "oauth2-refresh-token",
+    credentialClientId: "graph-client",
+    connectionTemplateId: "graph-template",
+    consent: {
+      kind: "connection_template",
+      version: 1,
+      ownerPrincipalId: "graph-user",
+      requestedScopes: ["Calendars.Read"],
+      grantedScopes: ["Calendars.Read"],
+    },
   };
   const pluginGrant = {
     id: "graph-egress",
@@ -2200,12 +2190,13 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
     projection: {
       environment: graph.credentials[slot].delivery.env,
     },
+    injectionPolicy: {
+      allowedRequests: [{ ...pluginRequest, presentation: { header: "authorization" } }],
+    },
   };
   const stagedAuth = {
     method: "credential_source",
     sourceId: "cs_staged_model",
-    tokenServiceInstanceId: "tokens",
-    sourceType: "static",
   };
   const modelGrant = {
     id: "model-egress",
@@ -2218,6 +2209,17 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
     sourceRef: { kind: "credential_source", namespaceId: tenant.id, id: stagedAuth.sourceId },
     consumer: { kind: "model", providerId: "openai" },
     projection: { environment: "OPENAI_API_KEY" },
+    injectionPolicy: {
+      allowedRequests: [
+        {
+          presentation: { header: "authorization" },
+          binary: modelGrant.binary,
+          host: modelGrant.host,
+          ports: modelGrant.ports,
+          requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
+        },
+      ],
+    },
   };
   let target;
   let prepared;
@@ -2261,6 +2263,7 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
     id: sandbox.id,
     implementation: sandbox.implementation,
     capability: "credential_proxy",
+    async retireSource() {},
     async deployProxy() {
       return {};
     },
@@ -2286,9 +2289,10 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
   };
   const harnessAuth = stagedAuth;
   const modelSource = {
-    ...pluginSource,
+    ...sourceMetadata,
     id: stagedAuth.sourceId,
-    type: stagedAuth.sourceType,
+    name: "Model credential",
+    type: "static",
     config: { provider_preset: "openai" },
   };
   const context = {
@@ -2312,6 +2316,7 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
           sourceId: pluginSource.id,
           sourceType: pluginSource.type,
           tokenServiceInstanceId: "tokens",
+          connectionTemplate: { id: pluginSource.connectionTemplateId, version: 1 },
         },
         {
           sourceId: stagedAuth.sourceId,
@@ -2336,7 +2341,6 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
         defaults: {},
         additions: [modelGrant],
       },
-      executionAdmission: { version: 8, mode: "standalone" },
       credentialDeployment: {
         proxyDriverId: proxy.id,
         driver: registration.ref,
@@ -2347,27 +2351,47 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
           ],
         },
         bindings,
-        injectionPolicies: [
-          {
-            bindingRef: pluginBinding.bindingRef,
-            allowedRequests: [{ ...pluginRequest, presentation: { header: "authorization" } }],
-          },
-          {
-            bindingRef: modelBinding.bindingRef,
-            allowedRequests: [
-              {
-                presentation: { header: "authorization" },
-                binary: modelGrant.binary,
-                host: modelGrant.host,
-                ports: modelGrant.ports,
-                requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
-              },
-            ],
-          },
-        ],
       },
     },
   });
+  // A staged model must not fall back to direct startup if the saved deployment
+  // disappears or keeps only the optional Plugin binding.
+  await assert.rejects(
+    fixture.driver.prepareRevision(
+      { ...fixture.revision, credentialDeployment: undefined },
+      context,
+    ),
+    /require staged credential delivery/,
+  );
+  await assert.rejects(
+    fixture.driver.prepareRevision(
+      {
+        ...fixture.revision,
+        credentialDeployment: {
+          ...fixture.revision.credentialDeployment,
+          bindings: [pluginBinding],
+        },
+      },
+      context,
+    ),
+    /Invalid staged credential deployment admission/,
+  );
+  // OpenClaw cannot treat a saved OAuth model Source as an ordinary API key.
+  await assert.rejects(
+    fixture.driver.prepareRevision(
+      {
+        ...fixture.revision,
+        credentialSources: fixture.revision.credentialSources.map((snapshot) =>
+          snapshot.sourceId === stagedAuth.sourceId
+            ? { ...snapshot, sourceType: "oauth2-refresh-token" }
+            : snapshot,
+        ),
+      },
+      context,
+    ),
+    /OAuth model credentials require Dedicated Codex/,
+  );
+  assert.equal(target, undefined);
   // A staged Proxy admission cannot include the direct startup recipient.
   assert.throws(
     () =>
@@ -2378,7 +2402,7 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
         },
         registration,
       ),
-    /Invalid staged credential source snapshot/,
+    /Invalid staged credential deployment admission/,
   );
   await fixture.prepare();
   fixture.markReady(fixture.gatewayName);
@@ -2423,8 +2447,6 @@ test("staged Compute prepares an idle target, activates the Harness, and publish
   const auth = {
     method: "credential_source",
     sourceId: "cs_staged_model",
-    tokenServiceInstanceId: "tokens",
-    sourceType: "static",
   };
   const grant = {
     id: "model-egress",
@@ -2443,6 +2465,9 @@ test("staged Compute prepares an idle target, activates the Harness, and publish
     sourceRef: { kind: "credential_source", namespaceId: tenant.id, id: auth.sourceId },
     consumer: { kind: "model", providerId: "openai" },
     projection: { environment: "OPENAI_API_KEY" },
+    injectionPolicy: {
+      allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
+    },
   };
   const projection = {
     bindingRef: binding.bindingRef,
@@ -2540,6 +2565,7 @@ test("staged Compute prepares an idle target, activates the Harness, and publish
     id: sandboxDriver.id,
     implementation: sandboxDriver.implementation,
     capability: "credential_proxy",
+    async retireSource() {},
     async deployProxy() {
       events.push("deploy-proxy");
       return {};
@@ -2599,6 +2625,9 @@ test("staged Compute prepares an idle target, activates the Harness, and publish
     ...nativeSandboxRevision(sandboxDriver.id),
     agentId: context.workspaceSetup.agentId,
     harnessAuth: auth,
+    credentialSources: [
+      { sourceId: auth.sourceId, sourceType: "static", tokenServiceInstanceId: "tokens" },
+    ],
     sandboxPolicy: {
       driverId: sandboxDriver.id,
       implementation: sandboxDriver.implementation,
@@ -2606,7 +2635,6 @@ test("staged Compute prepares an idle target, activates the Harness, and publish
       defaults: {},
       additions: [grant],
     },
-    executionAdmission: { version: 8, mode: "standalone" },
     credentialDeployment: {
       proxyDriverId: proxyDriver.id,
       driver: selectedOwner.ref,
@@ -2614,12 +2642,6 @@ test("staged Compute prepares an idle target, activates the Harness, and publish
         allowed: [{ binary: grant.binary, host: grant.host, ports: grant.ports }],
       },
       bindings: [binding],
-      injectionPolicies: [
-        {
-          bindingRef: binding.bindingRef,
-          allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
-        },
-      ],
     },
   };
   const mismatched = dedicatedFirstDeployFixture({
@@ -2960,6 +2982,7 @@ function stagedReconfigurationDrivers() {
     id: sandboxDriver.id,
     implementation: sandboxDriver.implementation,
     capability: "credential_proxy",
+    async retireSource() {},
     async deployProxy() {
       events.push("deploy-proxy");
       return {};
@@ -2982,8 +3005,6 @@ function stagedReconfigurationFixture(sandboxDriver, proxyDriver) {
   const auth = {
     method: "credential_source",
     sourceId: "cs_reconfig_model",
-    sourceType: "static",
-    tokenServiceInstanceId: "tokens",
   };
   const grant = {
     binary: "/usr/local/bin/node",
@@ -2995,10 +3016,13 @@ function stagedReconfigurationFixture(sandboxDriver, proxyDriver) {
     requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
   };
   const binding = {
-    bindingRef: "model-reconfig",
+    bindingRef: "model",
     sourceRef: { kind: "credential_source", namespaceId: tenant.id, id: auth.sourceId },
     consumer: { kind: "model", providerId: "openai" },
     projection: { environment: "OPENAI_API_KEY" },
+    injectionPolicy: {
+      allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
+    },
   };
   const projection = {
     bindingRef: binding.bindingRef,
@@ -3016,6 +3040,9 @@ function stagedReconfigurationFixture(sandboxDriver, proxyDriver) {
     ...nativeSandboxRevision(sandboxDriver.id),
     agentId: "agent-reconfig",
     harnessAuth: auth,
+    credentialSources: [
+      { sourceId: auth.sourceId, sourceType: "static", tokenServiceInstanceId: "tokens" },
+    ],
     sandboxPolicy: {
       driverId: sandboxDriver.id,
       implementation: sandboxDriver.implementation,
@@ -3023,24 +3050,17 @@ function stagedReconfigurationFixture(sandboxDriver, proxyDriver) {
       defaults: {},
       additions: [grant],
     },
-    executionAdmission: { version: 8, mode: "standalone" },
     credentialDeployment: {
       proxyDriverId: proxyDriver.id,
       driver: original.credentialDeliveryRegistration.ref,
       networkAccessPolicy: { allowed: [{ ...grant }] },
       bindings: [binding],
-      injectionPolicies: [
-        {
-          bindingRef: binding.bindingRef,
-          allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
-        },
-      ],
     },
   };
   return dedicatedFirstDeployFixture({ ...original, context, revision });
 }
 
-test("staged standalone driver reconfiguration refuses launch of older revisions while allowing stop, retire, and cleanup", async () => {
+test("Credential Proxy reconfiguration refuses launch of older revisions while allowing stop, retire, and cleanup", async () => {
   const { sandboxDriver, proxyDriver, events, targets } = stagedReconfigurationDrivers();
   const {
     driver,
@@ -3674,8 +3694,7 @@ test("native OpenClaw preparation and activation use only outbound Sandbox enrol
         harness: { id: "codex", version: "1.0.0", mode: "dedicated" },
         harnessAuth: apiKeyAuth,
         credentialDeployment: undefined,
-        credentialSources: undefined,
-        executionAdmission: { version: 2, mode: "unprotected" },
+        credentialSources: [startupSource],
       },
       { name: namespace, plane: "execution" },
     )
@@ -5794,17 +5813,15 @@ test("non-model credential sources resolved at dispatch must match the revision'
     facets: ["networking", "filesystem", "process"],
     provisionHarness() {},
   };
-  const credentialGatewayId = "credential-gateway";
+  const tokenServiceInstanceId = "00000000-0000-4000-8000-000000000013";
   const driver = new KubernetesComputeDriver(options(), { sandboxDriver });
   const source = (id) => ({
     id,
     namespaceId: tenant.id,
     name: `token-${id.slice(-4)}`,
-    type: "bearer-token",
+    type: "static",
     config: {},
-    secrets: {},
-    ownerCapability: "credential_gateway",
-    driverId: credentialGatewayId,
+    tokenServiceInstanceId,
     state: "ready",
     createdAt: "2026-09-26T00:00:00.000Z",
   });
@@ -5815,8 +5832,8 @@ test("non-model credential sources resolved at dispatch must match the revision'
     namespaceId: tenant.id,
     credentialSources: [first, second].map(({ id }) => ({
       sourceId: id,
-      credentialGatewayId,
-      sourceType: "bearer-token",
+      tokenServiceInstanceId,
+      sourceType: "static",
     })),
   };
   // The worker omits withdrawn sources, so a shorter list is valid.
@@ -5828,8 +5845,8 @@ test("non-model credential sources resolved at dispatch must match the revision'
     [[source("cs_00000000-0000-4000-8000-000000000853")], "a source the revision never admitted"],
     [[first, first], "the same source twice"],
     [[{ ...first, namespaceId: "ns_00000000-0000-4000-8000-0000000000ff" }], "another Namespace"],
-    [[{ ...first, driverId: "other-gateway" }], "another gateway"],
-    [[{ ...first, type: "openai" }], "another type"],
+    [[{ ...first, tokenServiceInstanceId: "another-owner" }], "another TokenService"],
+    [[{ ...first, type: "oauth2-refresh-token" }], "another type"],
     [[{ ...first, state: "deleting" }], "a deleting source"],
   ]) {
     assert.throws(
@@ -5841,24 +5858,26 @@ test("non-model credential sources resolved at dispatch must match the revision'
 
   // Plugin selection references an Agent credential. Compute always passes every
   // active source to its owner, including when a selected source has been withdrawn.
-  const accounts = [first, second].map((tool) => ({
+  const accounts = [first, second].map(({ config, ...tool }) => ({
     ...tool,
     type: "oauth2-refresh-token",
-    config: {
-      env_var: "MICROSOFT_GRAPH_TOKEN",
-      host: "graph.microsoft.com",
-      path: "/v1.0/me/messages",
-      token_url: "https://login.microsoftonline.com/common/oauth2/v2.0/token",
-      scope: "https://graph.microsoft.com/Mail.Read",
+    credentialClientId: "graph-client",
+    connectionTemplateId: "graph-template",
+    consent: {
+      kind: "connection_template",
+      version: 1,
+      ownerPrincipalId: "graph-user",
+      requestedScopes: ["Mail.Read"],
+      grantedScopes: ["Mail.Read"],
     },
   }));
   const native = {
     ...revision,
     harness: { id: "openclaw", mode: "dedicated" },
-    harnessAuth: { method: "api_key" },
     credentialSources: revision.credentialSources.map((ref) => ({
       ...ref,
       sourceType: "oauth2-refresh-token",
+      connectionTemplate: { id: "graph-template", version: 1 },
     })),
   };
   const context = { credentialSources: accounts };
@@ -5897,7 +5916,6 @@ test("dedicated OpenClaw gateway receives Agent plugin approvers without plugin 
     agentId,
     development: true,
     revision: 1,
-    executionAdmission: { version: 2, mode: "unprotected" },
     configurationId: "cfg-native-approvers",
     configurationKind: "agent",
     configurationGeneration: 1,
@@ -6466,12 +6484,12 @@ test("native channel settings require readable Credential Source bindings", asyn
     agentId,
     development: true,
     revision: 1,
-    executionAdmission: { version: 2, mode: "unprotected" },
     configurationId: "cfg_00000000-0000-4000-8000-000000000001",
     configurationKind: "agent",
     configurationGeneration: 1,
     harness: { id: "codex", version: "1.0.0", mode: "dedicated" },
     harnessAuth: apiKeyAuth,
+    credentialSources: [startupSource],
     compute: { id: driver.id, implementation: driver.implementation },
     servicePrincipalId: "service-principal-agent-a",
     createdAt: tenant.createdAt,
@@ -6775,8 +6793,8 @@ async function exerciseEmbeddedReplacement(scenario) {
     gatewayManagedMode: true,
     harness: { id: "openclaw", version: "1.0.0", mode: "embedded" },
     harnessAuth: embeddedAuth,
+    credentialSources: [startupSource],
     compute: { id: driver.id, implementation: driver.implementation },
-    executionAdmission: { version: 2, mode: "unprotected" },
     servicePrincipalId: "service-principal-embedded-recovery",
     createdAt: tenant.createdAt,
   };
@@ -7233,7 +7251,6 @@ test("Kubernetes lifecycle hooks never run before cluster ownership and workload
     agentId: "agent-foreign",
     development: true,
     revision: 1,
-    executionAdmission: { version: 2, mode: "unprotected" },
     configurationId: "cfg_00000000-0000-4000-8000-000000000001",
     configurationKind: "agent",
     configurationGeneration: 1,
@@ -7249,6 +7266,7 @@ test("Kubernetes lifecycle hooks never run before cluster ownership and workload
     },
     harness: { id: "codex", version: "1.0.0", mode: "dedicated" },
     harnessAuth: apiKeyAuth,
+    credentialSources: [startupSource],
     compute: { id: "another-driver", implementation: "another-implementation" },
     servicePrincipalId: "service-principal-agent-foreign",
     createdAt: tenant.createdAt,
@@ -7607,7 +7625,6 @@ test("revision lifecycle rejects invalid ownership and unsupported workloads bef
     agentId: "agent-a",
     development: true,
     revision: 1,
-    executionAdmission: { version: 2, mode: "unprotected" },
     configurationId: "cfg_00000000-0000-4000-8000-000000000001",
     configurationKind: "agent",
     configurationGeneration: 1,
@@ -7624,6 +7641,7 @@ test("revision lifecycle rejects invalid ownership and unsupported workloads bef
     },
     harness: { id: "codex", version: "1.0.0", mode: "dedicated" },
     harnessAuth: apiKeyAuth,
+    credentialSources: [startupSource],
     compute: { id: driver.id, implementation: driver.implementation },
     servicePrincipalId: "service-principal-agent-a",
     createdAt: tenant.createdAt,
@@ -7710,7 +7728,7 @@ test("revision lifecycle rejects invalid ownership and unsupported workloads bef
   ]) {
     // Invalid explicit topology must fail before a missing kubeconfig can touch cluster resources.
     await assert.rejects(driver.prepareRevision({ ...revision, harness }), {
-      message: "Staged credential deployment requires its own execution admission.",
+      message: "The selected credentials require staged credential delivery.",
     });
   }
 
@@ -7748,6 +7766,7 @@ test("revision lifecycle rejects invalid ownership and unsupported workloads bef
     compute: { id: production.id, implementation: production.implementation },
     harness: { id: "openclaw", version: "1.0.0", mode: "embedded" },
     harnessAuth: embeddedAuth,
+    credentialSources: [startupSource],
     configuration: { ...revision.configuration, agents: { defaults: { model: "openai/gpt-5" } } },
   };
   await assertEmbeddedOpenClawConfiguration(production, revision.harness, embeddedRevision);
@@ -7985,6 +8004,7 @@ async function assertKubernetesOperatorCredentials(production, revision) {
     ...revision,
     compute: { id: production.id, implementation: production.implementation },
     harnessAuth: serviceAccount,
+    credentialSources: undefined,
     harness: { ...revision.harness, configuration: {} },
   };
 
@@ -8300,17 +8320,9 @@ test("stop and retirement end credential-source access through Sandbox cleanup",
     },
   };
   const driver = new KubernetesComputeDriver(options(), { sandboxDriver });
-  const harnessAuth = {
-    method: "credential_source",
-    sourceId: "cs_00000000-0000-4000-8000-000000000146",
-    credentialGatewayId: "credential-gateway-stop",
-    sourceType: "openai",
-    loginMode: "api_key",
-  };
   const revision = routedRevision(driver, {
     id: "revision-credential-stop",
     sandboxDriverId: sandboxDriver.id,
-    harnessAuth,
   });
   const namespace = kubernetesNamespaceName(revision.namespaceId);
   const namespaceReads = lifecycleNamespaceReads(driver, namespace, revision.namespaceId);
@@ -9743,12 +9755,12 @@ test("managed Strands Box requires canonical skills.allowBundled in immutable Ga
         {
           sourceId,
           sourceType: "static",
-          tokenServiceInstanceId: revision.harnessAuth.tokenServiceInstanceId,
+          tokenServiceInstanceId: revision.credentialSources[0].tokenServiceInstanceId,
         },
         {
           sourceId: repoSourceId,
           sourceType: "github-app-installation",
-          tokenServiceInstanceId: revision.harnessAuth.tokenServiceInstanceId,
+          tokenServiceInstanceId: revision.credentialSources[0].tokenServiceInstanceId,
         },
       ];
       revision.repositoryCredentials = {
@@ -9784,21 +9796,17 @@ test("managed Strands Box requires canonical skills.allowBundled in immutable Ga
             },
             consumer: { kind: "repository" },
             projection: { environment: "GITHUB_TOKEN" },
+            injectionPolicy: {
+              allowedRequests: repositoryRequests.map((request) => ({
+                ...request,
+                presentation: { header: "authorization" },
+              })),
+            },
           },
         ],
         networkAccessPolicy: {
           allowed: [...deployment.networkAccessPolicy.allowed, ...repositoryRequests],
         },
-        injectionPolicies: [
-          ...deployment.injectionPolicies,
-          {
-            bindingRef: "repository",
-            allowedRequests: repositoryRequests.map((request) => ({
-              ...request,
-              presentation: { header: "authorization" },
-            })),
-          },
-        ],
       };
     }
     // Use a fresh revision so the scenario writes its own immutable Gateway ConfigMap.

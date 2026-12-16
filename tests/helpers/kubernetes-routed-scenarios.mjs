@@ -16,6 +16,9 @@ export const tenant = {
 export const embeddedAuth = /** @type {const} */ ({
   method: "credential_source",
   sourceId: "cs_00000000-0000-4000-8000-000000000001",
+});
+export const startupSource = /** @type {const} */ ({
+  sourceId: embeddedAuth.sourceId,
   sourceType: "static",
   tokenServiceInstanceId: "00000000-0000-4000-8000-000000000001",
 });
@@ -69,6 +72,7 @@ export function preparedAuth(
       ? { id: "openclaw", version: "1.0.0", mode: "embedded" }
       : { id: "codex", version: "1.0.0", mode: "dedicated" },
     harnessAuth,
+    credentialSources: [startupSource],
     configuration: { agents: { defaults: { model: embedded ? "openai/gpt-5" : "codex/gpt-5" } } },
   };
   revision.harness.overrides = {};
@@ -102,7 +106,6 @@ export function routedRevision(driver, overrides = {}) {
   const revision = {
     id: "revision-routed-1",
     backendId: null,
-    executionAdmission: { version: 2, mode: "unprotected" },
     namespaceId: tenant.id,
     agentId: "agent-routed",
     development: true,
@@ -123,6 +126,7 @@ export function routedRevision(driver, overrides = {}) {
     },
     harness: { id: "codex", version: "1.0.0", mode: "dedicated" },
     harnessAuth: overrides.harness?.mode === "embedded" ? embeddedAuth : apiKeyAuth,
+    credentialSources: [startupSource],
     compute: { id: driver.id, implementation: driver.implementation },
     servicePrincipalId: "service-principal-routed",
     createdAt: tenant.createdAt,

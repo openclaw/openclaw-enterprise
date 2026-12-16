@@ -672,17 +672,13 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     }
     const { policy } = await client.getPolicyStatus(request, signal);
     const deployment = revision.credentialDeployment;
-    const staged =
-      revision.executionAdmission.mode === "standalone" &&
-      revision.executionAdmission.version === 8 &&
-      revision.sandboxDriverId === this.id &&
-      deployment !== undefined;
+    const staged = revision.sandboxDriverId === this.id && deployment !== undefined;
     const stagedRepository =
       staged &&
       deployment.bindings.some(
         (binding) =>
           binding.consumer.kind === "repository" &&
-          bindingUsesHeader(deployment, binding.bindingRef, "authorization") &&
+          bindingUsesHeader(binding, "authorization") &&
           binding.sourceRef.namespaceId === revision.namespaceId,
       );
     // Reconstruct the same idle policy that reconcileHarness recorded. Generated

@@ -235,7 +235,6 @@ export {
   SecretBindingValidationError,
   SecretBackendMissingError,
   SecretBackendUnavailableError,
-  StoredCredentialSourceConfigError,
   TransientDependencyError,
   WorkClaimLostError,
   AgentAuditDisclosureUnavailableError,

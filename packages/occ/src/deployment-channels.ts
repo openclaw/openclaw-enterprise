@@ -19,7 +19,7 @@ import type {
   CredentialSourceReference,
   OpenClawConfigurationDocument,
   SecretBindings,
-  StoredCredentialSource,
+  CredentialSource,
   TokenServiceDriver,
 } from "@openclaw-enterprise/contracts";
 import type { ControllerAuthority } from "./controller-authority.ts";
@@ -159,7 +159,7 @@ export function createDeploymentChannelChecks(dependencies: DeploymentChannelDep
     binding: string,
     source: CredentialSourceReference,
     handoff: (
-      current: Readonly<StoredCredentialSource> | undefined,
+      current: Readonly<CredentialSource> | undefined,
       assertPolicy?: () => void,
     ) => ChannelValidation,
   ): Promise<ChannelValidation> {
@@ -233,12 +233,8 @@ export function createDeploymentChannelChecks(dependencies: DeploymentChannelDep
     const authorizeOperate = () => dependencies.authority.authorize(principalId, "operate", source);
     const find = (state: PlatformReadView) =>
       state.credentialSources.findCredentialSource(source.namespaceId, source.id);
-    const readySource = (current: Readonly<StoredCredentialSource> | undefined) => {
-      if (
-        current?.ownerCapability !== "token_service" ||
-        current.type !== "static" ||
-        current.state !== "ready"
-      ) {
+    const readySource = (current: Readonly<CredentialSource> | undefined) => {
+      if (current === undefined || current.type !== "static" || current.state !== "ready") {
         throw new ResourceStateConflictError(
           "Channel credentials require a ready static TokenService Credential Source.",
         );
@@ -256,7 +252,7 @@ export function createDeploymentChannelChecks(dependencies: DeploymentChannelDep
     const { owner, compute } = dependencies.requireGatewaySourceDelivery(
       selected.tokenServiceInstanceId,
     );
-    const currentSource = (current: Readonly<StoredCredentialSource> | undefined) => {
+    const currentSource = (current: Readonly<CredentialSource> | undefined) => {
       const active = readySource(current);
       const qualified = dependencies.requireGatewaySourceDelivery(active.tokenServiceInstanceId);
       if (
@@ -325,7 +321,7 @@ export function createDeploymentChannelChecks(dependencies: DeploymentChannelDep
     }
     const startProvider = captureProvider(resolved.credential);
     const handoff = (
-      current: Readonly<StoredCredentialSource> | undefined,
+      current: Readonly<CredentialSource> | undefined,
       assertPolicy?: () => void,
     ): ChannelValidation => {
       currentSource(current);

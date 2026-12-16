@@ -102,6 +102,7 @@ import {
   preparedHarnessFixture,
   selection,
   stagedStockFixture,
+  stockGitAccess,
 } from "../fixtures/strands-box.ts";
 import {
   gatewayRouting,
@@ -791,13 +792,15 @@ test("a held stock revision projects material only on its launcher and refuses m
     for (const override of [
       { networkAccessPolicy: { allowed: grants } },
       {
-        injectionPolicies: [
+        bindings: [
           {
-            bindingRef: "model",
-            allowedRequests: grants.map((request) => ({
-              ...request,
-              presentation: { header: "authorization" },
-            })),
+            ...deployment.bindings[0]!,
+            injectionPolicy: {
+              allowedRequests: grants.map((request) => ({
+                ...request,
+                presentation: { header: "authorization" },
+              })),
+            },
           },
         ],
       },
@@ -1081,23 +1084,19 @@ test("staged Box with repository access renders GitHub Git, PR API, gitconfig, a
         projection: {
           environment: "GITHUB_TOKEN",
         },
-      },
-    ],
-    injectionPolicies: [
-      deployment.injectionPolicies[0]!,
-      {
-        bindingRef: "repository",
-        allowedRequests: [
-          { ...gitInfo, presentation: { header: "authorization" } },
-          { ...gitUpload, presentation: { header: "authorization" } },
-          { ...gitReceive, presentation: { header: "authorization" } },
-          { ...ghPrCreate, presentation: { header: "authorization" } },
-          { ...ghIssueCreate, presentation: { header: "authorization" } },
-          ...ghReads.map((request) => ({
-            ...request,
-            presentation: { header: "authorization" as const },
-          })),
-        ],
+        injectionPolicy: {
+          allowedRequests: [
+            { ...gitInfo, presentation: { header: "authorization" } },
+            { ...gitUpload, presentation: { header: "authorization" } },
+            { ...gitReceive, presentation: { header: "authorization" } },
+            { ...ghPrCreate, presentation: { header: "authorization" } },
+            { ...ghIssueCreate, presentation: { header: "authorization" } },
+            ...ghReads.map((request) => ({
+              ...request,
+              presentation: { header: "authorization" as const },
+            })),
+          ],
+        },
       },
     ],
     networkAccessPolicy: {
@@ -1115,11 +1114,12 @@ test("staged Box with repository access renders GitHub Git, PR API, gitconfig, a
   };
 
   assert.equal(staged.revision.harnessAuth?.method, "credential_source");
-  const tokenServiceInstanceId = staged.revision.harnessAuth.tokenServiceInstanceId!;
+  const tokenServiceInstanceId = staged.revision.credentialSources![0]!.tokenServiceInstanceId;
   const repoContext: Context = {
     ...staged,
     revision: {
       ...staged.revision,
+      ...stockGitAccess(staged.revision),
       credentialDeployment: repoDeployment,
       credentialSources: [
         { sourceId, sourceType: "static", tokenServiceInstanceId },
@@ -1255,14 +1255,16 @@ test("staged Box with repository access renders GitHub Git, PR API, gitconfig, a
     ];
     const credentialDeployment = {
       ...repoDeployment,
-      injectionPolicies: [
-        repoDeployment.injectionPolicies[0]!,
+      bindings: [
+        repoDeployment.bindings[0]!,
         {
-          bindingRef: "repository",
-          allowedRequests: requests.map((request) => ({
-            ...request,
-            presentation: { header: "authorization" as const },
-          })),
+          ...repoDeployment.bindings[1]!,
+          injectionPolicy: {
+            allowedRequests: requests.map((request) => ({
+              ...request,
+              presentation: { header: "authorization" as const },
+            })),
+          },
         },
       ],
       networkAccessPolicy: {
@@ -1319,7 +1321,7 @@ test("staged Box with repository access renders GitHub Git, PR API, gitconfig, a
     const forged = structuredClone(repoDeployment);
     for (const request of [
       ...forged.networkAccessPolicy.allowed,
-      ...forged.injectionPolicies[1]!.allowedRequests,
+      ...forged.bindings[1]!.injectionPolicy.allowedRequests,
     ]) {
       if (request.requestPolicy?.path === "/repositories/42/issues/**") {
         Object.assign(request.requestPolicy, { method, path });
@@ -1339,15 +1341,18 @@ test("staged Box with repository access renders GitHub Git, PR API, gitconfig, a
     })),
   );
   const checksDeployment = structuredClone(repoDeployment);
-  checksDeployment.injectionPolicies[1] = {
-    ...checksDeployment.injectionPolicies[1]!,
-    allowedRequests: [
-      ...checksDeployment.injectionPolicies[1]!.allowedRequests,
-      ...checkReads.map((request) => ({
-        ...request,
-        presentation: { header: "authorization" as const },
-      })),
-    ],
+  checksDeployment.bindings[1] = {
+    ...checksDeployment.bindings[1]!,
+    injectionPolicy: {
+      ...checksDeployment.bindings[1]!.injectionPolicy,
+      allowedRequests: [
+        ...checksDeployment.bindings[1]!.injectionPolicy.allowedRequests,
+        ...checkReads.map((request) => ({
+          ...request,
+          presentation: { header: "authorization" as const },
+        })),
+      ],
+    },
   };
   checksDeployment.networkAccessPolicy.allowed.push(...checkReads);
   assert.equal(supportsStockPolicy(checksDeployment, capabilities), true);
@@ -1369,11 +1374,14 @@ test("staged Box with repository access renders GitHub Git, PR API, gitconfig, a
     );
   }
   const publicRead = structuredClone(repoDeployment);
-  publicRead.injectionPolicies[1] = {
-    ...publicRead.injectionPolicies[1]!,
-    allowedRequests: publicRead.injectionPolicies[1]!.allowedRequests.filter(
-      (request) => request.requestPolicy?.path !== "/repositories/42/issues/**",
-    ),
+  publicRead.bindings[1] = {
+    ...publicRead.bindings[1]!,
+    injectionPolicy: {
+      ...publicRead.bindings[1]!.injectionPolicy,
+      allowedRequests: publicRead.bindings[1]!.injectionPolicy.allowedRequests.filter(
+        (request) => request.requestPolicy?.path !== "/repositories/42/issues/**",
+      ),
+    },
   };
   assert.equal(
     supportsStockPolicy(publicRead, capabilities),
@@ -1402,13 +1410,9 @@ test("staged Box with repository access renders GitHub Git, PR API, gitconfig, a
           connection: "default",
         },
         projection: { environment: "VENDOR_API_KEY" },
-      },
-    ],
-    injectionPolicies: [
-      ...repoDeployment.injectionPolicies,
-      {
-        bindingRef: "plugin:vendor:api-key",
-        allowedRequests: [{ ...vendorRequest, presentation: { header: "authorization" } }],
+        injectionPolicy: {
+          allowedRequests: [{ ...vendorRequest, presentation: { header: "authorization" } }],
+        },
       },
     ],
     networkAccessPolicy: {
@@ -2873,32 +2877,33 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
   const staticDirectBinding = {
     bindingRef: `credential_source:${staticDirectId}`,
     sourceRef: { kind: "credential_source" as const, namespaceId, id: staticDirectId },
-    consumer: { kind: "credential_source" as const, sourceId: staticDirectId },
+    consumer: { kind: "credential_source" as const },
     projection: { environment: "STRIPE_API_KEY" },
   };
   const oauthDirectBinding = {
     bindingRef: `credential_source:${oauthDirectId}`,
     sourceRef: { kind: "credential_source" as const, namespaceId, id: oauthDirectId },
-    consumer: { kind: "credential_source" as const, sourceId: oauthDirectId },
+    consumer: { kind: "credential_source" as const },
     projection: { environment: "LINEAR_TOKEN" },
   };
 
   assert.equal(staged.revision.harnessAuth?.method, "credential_source");
-  const tokenServiceInstanceId = staged.revision.harnessAuth.tokenServiceInstanceId!;
+  const tokenServiceInstanceId = staged.revision.credentialSources![0]!.tokenServiceInstanceId;
 
   // Static-only direct Source: renders credsd://api_0 + secret.type = "token" + secret.env,
   // enables secret-sources = true, grants /usr/bin/curl without git/gh, and mounts NO stock-refresh Secret.
   const staticOnlyDeployment = {
     ...deployment,
-    bindings: [deployment.bindings[0]!, staticDirectBinding],
-    injectionPolicies: [
-      deployment.injectionPolicies[0]!,
+    bindings: [
+      deployment.bindings[0]!,
       {
-        bindingRef: staticDirectBinding.bindingRef,
-        allowedRequests: [
-          { ...stripeGet, presentation: authorization },
-          { ...stripePost, presentation: authorization },
-        ],
+        ...staticDirectBinding,
+        injectionPolicy: {
+          allowedRequests: [
+            { ...stripeGet, presentation: authorization },
+            { ...stripePost, presentation: authorization },
+          ],
+        },
       },
     ],
     networkAccessPolicy: {
@@ -2993,12 +2998,11 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
   // api_1 uses credsd://api_1 (rotating: true) with stock-refresh Secret mounted RO only on box-workload.
   const combinedDeployment = {
     ...staticOnlyDeployment,
-    bindings: [...staticOnlyDeployment.bindings, oauthDirectBinding],
-    injectionPolicies: [
-      ...staticOnlyDeployment.injectionPolicies,
+    bindings: [
+      ...staticOnlyDeployment.bindings,
       {
-        bindingRef: oauthDirectBinding.bindingRef,
-        allowedRequests: [{ ...linearPost, presentation: authorization }],
+        ...oauthDirectBinding,
+        injectionPolicy: { allowedRequests: [{ ...linearPost, presentation: authorization }] },
       },
     ],
     networkAccessPolicy: {
@@ -3081,7 +3085,7 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
           ...staticOnlyDeployment,
           bindings: [
             staticOnlyDeployment.bindings[0]!,
-            { ...staticDirectBinding, projection: { environment } },
+            { ...staticOnlyDeployment.bindings[1]!, projection: { environment } },
           ],
         },
         { endpoints: apiOptions.policy.network.endpoints },
@@ -3094,7 +3098,7 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
   const conflictingMethodBinding = {
     bindingRef: "credential_source:cs_conflict",
     sourceRef: { kind: "credential_source" as const, namespaceId, id: "cs_conflict" },
-    consumer: { kind: "credential_source" as const, sourceId: "cs_conflict" },
+    consumer: { kind: "credential_source" as const },
     projection: { environment: "STRIPE_CONFLICT_KEY" },
   };
   const stripeDelete = {
@@ -3107,12 +3111,13 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
     supportsStockPolicy(
       {
         ...staticOnlyDeployment,
-        bindings: [...staticOnlyDeployment.bindings, conflictingMethodBinding],
-        injectionPolicies: [
-          ...staticOnlyDeployment.injectionPolicies,
+        bindings: [
+          ...staticOnlyDeployment.bindings,
           {
-            bindingRef: conflictingMethodBinding.bindingRef,
-            allowedRequests: [{ ...stripeDelete, presentation: authorization }],
+            ...conflictingMethodBinding,
+            injectionPolicy: {
+              allowedRequests: [{ ...stripeDelete, presentation: authorization }],
+            },
           },
         ],
         networkAccessPolicy: {
@@ -3138,16 +3143,15 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
       supportsStockPolicy(
         {
           ...deployment,
-          bindings: [deployment.bindings[0]!, staticDirectBinding, conflictingMethodBinding],
-          injectionPolicies: [
-            deployment.injectionPolicies[0]!,
+          bindings: [
+            deployment.bindings[0]!,
             {
-              bindingRef: staticDirectBinding.bindingRef,
-              allowedRequests: [{ ...reports, presentation: authorization }],
+              ...staticDirectBinding,
+              injectionPolicy: { allowedRequests: [{ ...reports, presentation: authorization }] },
             },
             {
-              bindingRef: conflictingMethodBinding.bindingRef,
-              allowedRequests: [{ ...other, presentation: authorization }],
+              ...conflictingMethodBinding,
+              injectionPolicy: { allowedRequests: [{ ...other, presentation: authorization }] },
             },
           ],
           networkAccessPolicy: {
@@ -3179,12 +3183,13 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
     supportsStockPolicy(
       {
         ...deployment,
-        bindings: [deployment.bindings[0]!, staticDirectBinding],
-        injectionPolicies: [
-          deployment.injectionPolicies[0]!,
+        bindings: [
+          deployment.bindings[0]!,
           {
-            bindingRef: staticDirectBinding.bindingRef,
-            allowedRequests: [{ ...openaiOverlap, presentation: authorization }],
+            ...staticDirectBinding,
+            injectionPolicy: {
+              allowedRequests: [{ ...openaiOverlap, presentation: authorization }],
+            },
           },
         ],
         networkAccessPolicy: {
@@ -3234,19 +3239,20 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
         supportsStockPolicy(
           {
             ...deployment,
-            bindings: [deployment.bindings[0]!, repoBinding, staticDirectBinding],
-            injectionPolicies: [
-              deployment.injectionPolicies[0]!,
+            bindings: [
+              deployment.bindings[0]!,
               {
-                bindingRef: "repository",
-                allowedRequests: repoRequests.map((item) => ({
-                  ...item,
-                  presentation: authorization,
-                })),
+                ...repoBinding,
+                injectionPolicy: {
+                  allowedRequests: repoRequests.map((item) => ({
+                    ...item,
+                    presentation: authorization,
+                  })),
+                },
               },
               {
-                bindingRef: staticDirectBinding.bindingRef,
-                allowedRequests: [{ ...direct, presentation: authorization }],
+                ...staticDirectBinding,
+                injectionPolicy: { allowedRequests: [{ ...direct, presentation: authorization }] },
               },
             ],
             networkAccessPolicy: {
@@ -3279,7 +3285,7 @@ test("strands-box-model rejects duplicate sourceId entries in revision.credentia
       namespaceId: staged.namespace.id,
       id: directSourceId,
     },
-    consumer: { kind: "credential_source" as const, sourceId: directSourceId },
+    consumer: { kind: "credential_source" as const },
     projection: { environment: "STRIPE_API_KEY" },
   };
   const directRequest = {
@@ -3310,20 +3316,21 @@ test("strands-box-model rejects duplicate sourceId entries in revision.credentia
   );
   const tokenServiceInstanceId =
     staged.revision.harnessAuth.method === "credential_source"
-      ? staged.revision.harnessAuth.tokenServiceInstanceId!
+      ? staged.revision.credentialSources![0]!.tokenServiceInstanceId
       : "ts";
   const dupRevision = {
     ...staged.revision,
     credentialDeployment: {
       ...baseDeployment,
-      bindings: [baseDeployment.bindings[0]!, directBinding],
-      injectionPolicies: [
-        baseDeployment.injectionPolicies[0]!,
+      bindings: [
+        baseDeployment.bindings[0]!,
         {
-          bindingRef: directBinding.bindingRef,
-          allowedRequests: [
-            { ...directRequest, presentation: { header: "authorization" as const } },
-          ],
+          ...directBinding,
+          injectionPolicy: {
+            allowedRequests: [
+              { ...directRequest, presentation: { header: "authorization" as const } },
+            ],
+          },
         },
       ],
       networkAccessPolicy: {
@@ -3406,13 +3413,12 @@ test("the Box credential deployment hook returns false for a refusal it names", 
       {
         bindingRef,
         sourceRef: { ...deployment.bindings[0]!.sourceRef, id },
-        consumer: { kind: "credential_source" as const, sourceId: id },
+        consumer: { kind: "credential_source" as const },
         projection: { environment: "UNLISTED_TOKEN" },
+        injectionPolicy: {
+          allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
+        },
       },
-    ],
-    injectionPolicies: [
-      ...deployment.injectionPolicies,
-      { bindingRef, allowedRequests: [{ ...request, presentation: { header: "authorization" } }] },
     ],
     networkAccessPolicy: { allowed: [...deployment.networkAccessPolicy.allowed, request] },
   };
@@ -3735,24 +3741,22 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
         sourceRef: { kind: "credential_source" as const, namespaceId: "ns-1", id: "source-1" },
         consumer: { kind: "model" as const, providerId: "openai" },
         projection: { environment: "OPENAI_API_KEY" },
+        injectionPolicy: {
+          allowedRequests: [
+            { ...STOCK_RESPONSES_MATCH, presentation: { header: "authorization" as const } },
+          ],
+        },
       },
       {
         bindingRef: "repository",
         sourceRef: { kind: "credential_source" as const, namespaceId: "ns-1", id: "repo-1" },
         consumer: { kind: "repository" as const },
         projection: { environment: "GITHUB_TOKEN" },
-      },
-    ],
-    injectionPolicies: [
-      {
-        bindingRef: "model",
-        allowedRequests: [
-          { ...STOCK_RESPONSES_MATCH, presentation: { header: "authorization" as const } },
-        ],
-      },
-      {
-        bindingRef: "repository",
-        allowedRequests: [{ ...gitReadMatch, presentation: { header: "authorization" as const } }],
+        injectionPolicy: {
+          allowedRequests: [
+            { ...gitReadMatch, presentation: { header: "authorization" as const } },
+          ],
+        },
       },
     ],
   };
@@ -3886,13 +3890,11 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
         projection: {
           environment: "GITHUB_TOKEN",
         },
-      },
-    ],
-    injectionPolicies: [
-      stagedDeployment.injectionPolicies[0]!,
-      {
-        bindingRef: "repository",
-        allowedRequests: [{ ...gitReadMatch, presentation: { header: "authorization" as const } }],
+        injectionPolicy: {
+          allowedRequests: [
+            { ...gitReadMatch, presentation: { header: "authorization" as const } },
+          ],
+        },
       },
     ],
     networkAccessPolicy: {
@@ -3900,7 +3902,7 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
     },
   };
   assert.equal(staged.revision.harnessAuth?.method, "credential_source");
-  const tokenServiceInstanceId = staged.revision.harnessAuth.tokenServiceInstanceId!;
+  const tokenServiceInstanceId = staged.revision.credentialSources![0]!.tokenServiceInstanceId;
   const savedContext: Context = {
     ...staged,
     revision: {
@@ -4054,22 +4056,18 @@ test("Strands Box compiles GitHub commit checks and statuses reads with guardRep
         sourceRef: { kind: "credential_source", namespaceId: "ns-checks", id: sourceId },
         consumer: { kind: "model", providerId: "openai" },
         projection: { environment: "OPENAI_API_KEY" },
+        injectionPolicy: {
+          allowedRequests: [
+            { ...STOCK_RESPONSES_MATCH, presentation: { header: "authorization" } },
+          ],
+        },
       },
       {
         bindingRef: "repository",
         sourceRef: { kind: "credential_source", namespaceId: "ns-checks", id: repoSourceId },
         consumer: { kind: "repository" },
         projection: { environment: "GITHUB_TOKEN" },
-      },
-    ],
-    injectionPolicies: [
-      {
-        bindingRef: "model",
-        allowedRequests: [{ ...STOCK_RESPONSES_MATCH, presentation: { header: "authorization" } }],
-      },
-      {
-        bindingRef: "repository",
-        allowedRequests: [...gitMatches, ...repoRequests],
+        injectionPolicy: { allowedRequests: [...gitMatches, ...repoRequests] },
       },
     ],
   });
@@ -4156,22 +4154,19 @@ test("Strands Box renders Write as guarded issue and pull request write subtrees
           sourceRef: { kind: "credential_source", namespaceId: "ns-writes", id: "src-model" },
           consumer: { kind: "model", providerId: "openai" },
           projection: { environment: "OPENAI_API_KEY" },
+          injectionPolicy: {
+            allowedRequests: [
+              { ...STOCK_RESPONSES_MATCH, presentation: { header: "authorization" } },
+            ],
+          },
         },
         {
           bindingRef: "repository",
           sourceRef: { kind: "credential_source", namespaceId: "ns-writes", id: "src-repository" },
           consumer: { kind: "repository" },
           projection: { environment: "GITHUB_TOKEN" },
+          injectionPolicy: { allowedRequests: repository },
         },
-      ],
-      injectionPolicies: [
-        {
-          bindingRef: "model",
-          allowedRequests: [
-            { ...STOCK_RESPONSES_MATCH, presentation: { header: "authorization" } },
-          ],
-        },
-        { bindingRef: "repository", allowedRequests: repository },
       ],
     };
   };
@@ -4382,16 +4377,12 @@ test("Strands Box public Git reads render Cedar predicates, scope managed gitcon
         sourceRef: { kind: "credential_source" as const, namespaceId, id: repoSourceId },
         consumer: { kind: "repository" as const },
         projection: { environment: "GITHUB_TOKEN" },
-      },
-    ],
-    injectionPolicies: [
-      deployment.injectionPolicies[0]!,
-      {
-        bindingRef: "repository",
-        allowedRequests: gitRequests.map((req) => ({
-          ...req,
-          presentation: { header: "authorization" as const },
-        })),
+        injectionPolicy: {
+          allowedRequests: gitRequests.map((req) => ({
+            ...req,
+            presentation: { header: "authorization" as const },
+          })),
+        },
       },
     ],
     networkAccessPolicy: {
@@ -4399,7 +4390,7 @@ test("Strands Box public Git reads render Cedar predicates, scope managed gitcon
     },
   };
   assert.equal(staged.revision.harnessAuth?.method, "credential_source");
-  const tokenServiceInstanceId = staged.revision.harnessAuth.tokenServiceInstanceId!;
+  const tokenServiceInstanceId = staged.revision.credentialSources![0]!.tokenServiceInstanceId;
   const mixedContext: Context = {
     ...modelWithPublicGit,
     revision: {
@@ -4531,17 +4522,13 @@ test("Strands Box public Git reads render Cedar predicates, scope managed gitcon
       {
         bindingRef: `credential_source:${directGitHubId}`,
         sourceRef: { kind: "credential_source" as const, namespaceId, id: directGitHubId },
-        consumer: { kind: "credential_source" as const, sourceId: directGitHubId },
+        consumer: { kind: "credential_source" as const },
         projection: { environment: "CUSTOM_GH_TOKEN" },
-      },
-    ],
-    injectionPolicies: [
-      deployment.injectionPolicies[0]!,
-      {
-        bindingRef: `credential_source:${directGitHubId}`,
-        allowedRequests: [
-          { ...directGitHubReq, presentation: { header: "authorization" as const } },
-        ],
+        injectionPolicy: {
+          allowedRequests: [
+            { ...directGitHubReq, presentation: { header: "authorization" as const } },
+          ],
+        },
       },
     ],
     networkAccessPolicy: {

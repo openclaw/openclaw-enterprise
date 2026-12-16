@@ -1240,6 +1240,7 @@ export async function assertNativeRestartUpgrade(
   if (revision !== undefined) {
     assert.ok(before);
     delete before.restart_continuation;
+    delete before.execution_admission;
     assert.deepEqual(
       (
         await db.app.query<{ admitted_spec: unknown }>(

@@ -103,7 +103,6 @@ export async function projectRepositorySessions(
     harnessAuth: { method: "runtime" },
     servicePrincipalId: "service-principal-material",
     createdAt: new Date().toISOString(),
-    executionAdmission: { version: 2, mode: "unprotected" },
     repositoryCredentials: {
       driver: { id: "repository-credentials", implementation: "repository-credentials" },
       deadlineWallMs,
