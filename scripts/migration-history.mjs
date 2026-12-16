@@ -25,6 +25,8 @@ const installationIdPattern =
     ? new RegExp(InstallationId.pattern, "u")
     : undefined;
 
+// TODO: Remove the 0153 preflight and conversion when the minimum supported
+// upgrade and database restore baseline includes migration 0153.
 const credentialBindingMigration = "0153_credential_deployment_bindings";
 const credentialBindingUpgradeRefusal = {
   code: "MIGRATION_CREDENTIAL_BINDING_UPGRADE",
