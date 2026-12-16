@@ -63,6 +63,7 @@ import {
   staticCredentialSourceSelection,
 } from "../credential-source-picker.mjs";
 import { providerSupportsCodex, providerSupportsOpenClaw } from "../model-provider-options.mjs";
+import { openModelProviderEditor, providerTemplates } from "../model-providers.mjs";
 import { namedProviderChoices, providerModelTable } from "./named-provider-choices.mjs";
 import { openStaticCredentialSourceDialog } from "../credential-source-dialog.mjs";
 import { type DeviceLogin, createDeviceLogin, deviceLoginOffered } from "./device-login.mjs";
@@ -1168,6 +1169,10 @@ function renderAgentForm(
   );
   nativeProvider.value = initialModel?.startsWith("anthropic/") ? "anthropic" : "openai";
   const providers = namedProviderChoices(context, nativeProvider, draft.inputs?.nativeProvider);
+  let loadingProviderTemplates = false;
+  const providerActionStatus = element("p", { className: "hint", role: "status" });
+  const addProvider = button("Add model provider", () => void addModelProvider(), { size: "sm" });
+  const providerActions = element("div", { hidden: true }, addProvider, providerActionStatus);
   const providerFamily = () => (providers.named() ? "openai" : nativeProvider.value);
   function modelOptions(provider = nativeProvider.value) {
     const prompt = element("option", { value: "" }, "Choose a model");
@@ -1420,6 +1425,7 @@ function renderAgentForm(
     { className: "harness-auth-fields" },
     element("legend", {}, "Model provider"),
     field("Provider", nativeProvider),
+    providerActions,
     field("Harness", harness),
     providers.status,
     harnessHint,
@@ -1937,6 +1943,7 @@ function renderAgentForm(
     modelSourcePicker.reset();
   }
   nativeProvider.addEventListener("change", () => {
+    providerActionStatus.textContent = "";
     // Operator-managed Presets retain the embedded harness required by their fixed binding.
     const provider = providers.selected();
     const targetHarness =
@@ -3618,10 +3625,16 @@ function renderAgentForm(
     }
     oauthLogin.setActive(usesOAuth && modelSourcePicker.creating);
     oauthLogin.setDisabled(planLocked || saved || oauthDeliveryUnavailable());
-    // Anthropic and a runtime binding fix the mode too; with a pending or saved form they keep it
-    // natively disabled. The Codex harness lock is applied below, once its hint is set.
+    providerActions.hidden =
+      context.installationAdmin !== true ||
+      Boolean(binding) ||
+      dedicatedModelDelivery() !== "proxy" ||
+      namespacePermissions?.agents?.create === false;
+    addProvider.disabled = nativeProvider.disabled;
+    addProvider.setAttribute("aria-busy", String(loadingProviderTemplates));
     const provider = providers.selected();
     const named = providers.named();
+    // The Codex Harness lock is applied below, after its hint is set.
     const modeNativelyDisabled =
       named ||
       mode.disabled ||
@@ -4272,17 +4285,74 @@ function renderAgentForm(
     }
     capabilityDiscoveryDone = true;
   }
+  function loadProviders() {
+    return providers.load(openclawModeUsable("dedicated"), () => {
+      modelChoice.replaceChildren(...modelOptions());
+      modelChoice.value = model.value;
+      updateControls();
+    });
+  }
+  async function addModelProvider() {
+    if (loadingProviderTemplates || presets.refuseUnused()) {
+      return;
+    }
+    const isCurrent = () => context.isCurrent() && addProvider.isConnected;
+    loadingProviderTemplates = true;
+    providerActionStatus.textContent = "Loading Connection Templates…";
+    updateControls();
+    try {
+      const templates = await providerTemplates(context);
+      if (!isCurrent()) {
+        return;
+      }
+      providerActionStatus.textContent = "";
+      if (nativeProvider.disabled) {
+        return;
+      }
+      openModelProviderEditor(context, {
+        parent: context.view,
+        templates,
+        onReload: () => void loadProviders(),
+        async onSaved(saved) {
+          const previousProvider = nativeProvider.value;
+          const loaded = await loadProviders();
+          if (!isCurrent()) {
+            return;
+          }
+          const selected =
+            loaded &&
+            !nativeProvider.disabled &&
+            nativeProvider.value === previousProvider &&
+            providers.select(saved.id);
+          providerActionStatus.textContent = selected
+            ? "Model provider saved. Choose a matching Model credential."
+            : "Model provider saved. Check its availability in the Provider list.";
+        },
+      });
+    } catch (error) {
+      if (!isCurrent()) {
+        return;
+      }
+      if (requestFailure(error).status === 401) {
+        context.onExpired();
+        return;
+      }
+      providerActionStatus.textContent =
+        "Could not load Connection Templates. Select Add model provider to retry.";
+    } finally {
+      loadingProviderTemplates = false;
+      if (isCurrent()) {
+        updateControls();
+      }
+    }
+  }
   function afterCapabilities() {
     if (
       !binding &&
       dedicatedModelDelivery() === "proxy" &&
       namespacePermissions?.agents?.create !== false
     ) {
-      void providers.load(openclawModeUsable("dedicated"), () => {
-        modelChoice.replaceChildren(...modelOptions());
-        modelChoice.value = model.value;
-        updateControls();
-      });
+      void loadProviders();
     }
     // A mode the form chose but the Installation refuses becomes the usable one, if any.
     if (

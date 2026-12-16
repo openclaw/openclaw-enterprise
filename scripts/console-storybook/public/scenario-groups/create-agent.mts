@@ -400,6 +400,38 @@ const providerForm = {
 } as const;
 
 export const createAgentFormScenarios = {
+  addModelProviderOnCreate: {
+    ...providerForm,
+    name: "Add a model provider in Create Agent",
+    initialCredentialSources: [
+      {
+        ...previewTemplateSource,
+        name: "Team inference key",
+        connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000025",
+      },
+      ...previewModelSources,
+    ],
+    description:
+      "Register an endpoint and choose the Namespace key without leaving the Agent draft.",
+    steps: [
+      "Select Add model provider. Enter a name and https://10.42.0.12:8443/v1.",
+      "Select OpenAI Chat Completions. Check the request preview and select Team gateway's template.",
+      "Add a model ID, context window, maximum output tokens and all four costs. Save the provider.",
+      "Check that the provider is selected and Dedicated OpenClaw is the Harness. Choose a matching key and check the model you added.",
+    ],
+  },
+  addModelProviderTemplatesUnavailable: {
+    ...providerForm,
+    name: "Retry loading model provider templates",
+    description: "The first read of Connection Templates fails. The Agent draft stays editable.",
+    rules: [
+      { path: "/connection-templates", status: 503, code: "DEPENDENCY_UNAVAILABLE", once: true },
+    ],
+    steps: [
+      "Select Add model provider. Read the retry message below the button.",
+      "Select Add model provider again. The editor opens and the Agent name stays in the draft.",
+    ],
+  },
   createSavedProvider: {
     ...providerForm,
     name: "Saved provider with a Namespace key",

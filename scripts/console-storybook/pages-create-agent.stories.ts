@@ -4,6 +4,8 @@ export const CreateNetworkProxy = { ...story("createNetworkProxy"), name: "Gatew
 
 export default { title: "Pages/Create Agent" };
 
+export const AddModelProviderOnCreate = story("addModelProviderOnCreate");
+export const AddModelProviderTemplatesUnavailable = story("addModelProviderTemplatesUnavailable");
 export const CreateSavedProvider = story("createSavedProvider");
 export const CreateMultipleModels = story("createMultipleModels");
 export const CreateBuiltInModels = story("createBuiltInModels");

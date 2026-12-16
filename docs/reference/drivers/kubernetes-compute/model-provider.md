@@ -15,6 +15,11 @@ name the endpoint and enter the server’s HTTPS base URL. Use the host root
 Include `/v1` only if the server uses it. Omit the operation path. The Console
 appends it to the base URL when you choose the API format.
 
+On **Create Agent → Basics**, Installation administrators can also select
+**Add model provider**. The same editor publishes to the Installation catalog.
+The form selects the provider if it is available to the Namespace and supports
+a Harness. You can then select a Namespace Credential Source that uses its Template.
+
 | Request at the host root                 | API format                                                                            | Dedicated Harness on OpenShell |
 | ---------------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------ |
 | `POST /responses` with `input`           | [OpenAI Responses](https://platform.openai.com/docs/api-reference/responses/create)   | Codex or OpenClaw              |
