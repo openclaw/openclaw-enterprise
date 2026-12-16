@@ -3679,7 +3679,7 @@ function nativeRuntimeConfiguration(
     if (endpoint === undefined || baseUrlRewritesIpv4(baseUrl as string)) {
       throw createError(
         `${setting}.baseUrl`,
-        "(or models.providers.openai.baseUrl) must be an HTTPS endpoint ending in /v1 without credentials, query, fragment, or wildcard on Dedicated OpenClaw",
+        "(or models.providers.openai.baseUrl) must be an HTTPS endpoint without credentials, query, fragment, or wildcard on Dedicated OpenClaw",
       );
     }
     if (authMethod !== "credential_source" && endpoint !== "https://api.openai.com/v1") {
@@ -4591,7 +4591,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
               openAiBaseUrlSpellingMessage("Model provider endpoint", modelBaseUrl) ??
                 (rewritten
                   ? "Codex model endpoint IPv4 host must be four decimal octets from 0 to 255 with no leading zeros; other spellings parse as a different address."
-                  : "Codex model endpoint requires HTTPS, a nonzero port, and a path ending in /v1 without credentials, wildcards, query, or fragment."),
+                  : "Codex model endpoint requires HTTPS, a nonzero port, and no credentials, wildcards, query, or fragment."),
               "/runtime/modelProvider/baseUrl",
             );
           }
@@ -17487,7 +17487,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
           openAiBaseUrlSpellingMessage("Model provider endpoint", openaiBaseUrl) ??
             (rewritten
               ? "Codex model endpoint IPv4 host must be four decimal octets from 0 to 255 with no leading zeros; other spellings parse as a different address."
-              : "Codex model endpoint requires a valid HTTPS /v1 URL with a nonzero port and no hostname wildcards."),
+              : "Codex model endpoint requires a valid HTTPS base URL with a nonzero port and no hostname wildcards."),
         );
       }
       openaiBaseUrl = normalized;

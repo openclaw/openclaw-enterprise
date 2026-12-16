@@ -5997,7 +5997,7 @@ List Installation model providers
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `data` | `array<Model Provider>` | Yes | — |
-| `data[].baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; Exact HTTPS inference URL with a DNS hostname or private IPv4 address and a path ending in /v1. |
+| `data[].baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation. |
 | `data[].connectionTemplateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`; Installation-wide static-key Connection Template that approves the inference request. |
 | `data[].defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Optional default from the models offered by this provider. |
 | `data[].displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -6074,7 +6074,7 @@ Create an Installation model provider
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; Exact HTTPS inference URL with a DNS hostname or private IPv4 address and a path ending in /v1. |
+| `baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation. |
 | `connectionTemplateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`; Installation-wide static-key Connection Template that approves the inference request. |
 | `defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Optional default from the models offered by this provider. |
 | `displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -6126,7 +6126,7 @@ Example request
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `data` | `Model Provider` | Yes | — |
-| `data.baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; Exact HTTPS inference URL with a DNS hostname or private IPv4 address and a path ending in /v1. |
+| `data.baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation. |
 | `data.connectionTemplateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`; Installation-wide static-key Connection Template that approves the inference request. |
 | `data.defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Optional default from the models offered by this provider. |
 | `data.displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -6206,7 +6206,7 @@ Read a model provider
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `data` | `Model Provider` | Yes | — |
-| `data.baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; Exact HTTPS inference URL with a DNS hostname or private IPv4 address and a path ending in /v1. |
+| `data.baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation. |
 | `data.connectionTemplateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`; Installation-wide static-key Connection Template that approves the inference request. |
 | `data.defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Optional default from the models offered by this provider. |
 | `data.displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -6277,7 +6277,7 @@ Replace model provider settings if the saved fingerprint matches
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; Exact HTTPS inference URL with a DNS hostname or private IPv4 address and a path ending in /v1. |
+| `baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation. |
 | `connectionTemplateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`; Installation-wide static-key Connection Template that approves the inference request. |
 | `defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Optional default from the models offered by this provider. |
 | `displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -6331,7 +6331,7 @@ Example request
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `data` | `Model Provider` | Yes | — |
-| `data.baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; Exact HTTPS inference URL with a DNS hostname or private IPv4 address and a path ending in /v1. |
+| `data.baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation. |
 | `data.connectionTemplateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`; Installation-wide static-key Connection Template that approves the inference request. |
 | `data.defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Optional default from the models offered by this provider. |
 | `data.displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -6411,7 +6411,7 @@ List the model providers available when creating an Agent
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `data` | `array<Model Provider>` | Yes | — |
-| `data[].baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; Exact HTTPS inference URL with a DNS hostname or private IPv4 address and a path ending in /v1. |
+| `data[].baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation. |
 | `data[].connectionTemplateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`; Installation-wide static-key Connection Template that approves the inference request. |
 | `data[].defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Optional default from the models offered by this provider. |
 | `data[].displayName` | `string` | Yes | min length: 1; max length: 200 |

@@ -315,6 +315,9 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 148 && completedCount > 148) {
     return "preModelProviders";
   }
+  if (count === 149 && completedCount > 149) {
+    return "preModelProviderBasePaths";
+  }
   if (count === completedCount) {
     return "completed";
   }

@@ -3259,7 +3259,7 @@ export const modelProviders = occSchema.table(
     ),
     check(
       "model_providers_base_url_check",
-      sql`length(${table.baseUrl}) <= 2048 AND ${table.baseUrl} ~ '^https://[^/?#@[:space:]]+(/[^?#[:space:]]+)?/v1$'`,
+      sql`length(${table.baseUrl}) <= 2048 AND ${table.baseUrl} ~ '^https://[^/?#@[:space:]]+(/[^/?#[:space:]]+)*$'`,
     ),
     check(
       "model_providers_protocol_check",
