@@ -22,7 +22,6 @@ import {
   NetworkProxyEnforcementUnavailableError,
   ConfigurationSizeError,
   CredentialSourceConfigError,
-  CredentialSourceDriverError,
   CredentialTokenUnsettledError,
   CredentialWithdrawalInProgressError,
   CredentialWithdrawalNotFoundError,
@@ -37,6 +36,7 @@ import {
   ModelCredentialValueError,
   ModelDiscoveryError,
   ModelProviderSettingError,
+  ModelProviderValidationError,
   PluginDiscoveryError,
   NamespaceNotEmptyError,
   NamespaceNotReadyError,
@@ -821,7 +821,10 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
       pointerDetail(`/${error.group}`, error.field),
     );
   }
-  if (error instanceof ConnectionTemplateValidationError) {
+  if (
+    error instanceof ConnectionTemplateValidationError ||
+    error instanceof ModelProviderValidationError
+  ) {
     return failure(400, "INVALID_REQUEST", error.message, [
       { path: `/${error.field}`, code: "INVALID_VALUE" },
     ]);
@@ -950,10 +953,6 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
       "DEPENDENCY_UNAVAILABLE",
       "The operation outcome is unknown. Do not retry automatically; inspect current state before a deliberate new action.",
     );
-  }
-  if (error instanceof CredentialSourceDriverError) {
-    // A fixed message naming the fix; raised only after the source's grant and lookup.
-    return failure(503, "DEPENDENCY_UNAVAILABLE", error.message);
   }
   if (error instanceof RetryLaterError) {
     // A fixed message naming the retry or restart after the caller's grant and lookup.

@@ -172,7 +172,6 @@ test("An administrator can disconnect a registering OAuth Source but cannot sele
       name: "Unfinished login",
       type: "oauth2-refresh-token",
       state: "registering",
-      ownerCapability: "token_service",
       tokenServiceInstanceId: instanceId,
       createdAt: new Date().toISOString(),
       consent: {

@@ -394,10 +394,8 @@ async function fixture(t: TestContext, options: Options = {}) {
     },
     {
       method: "credential_source",
-      loginMode: "codex_pat",
+      startup: { delivery: "direct", loginMode: "codex_pat" },
       sourceId: "cs_00000000-0000-4000-8000-000000000001",
-      credentialGatewayId: "openshell-credentials",
-      sourceType: "codex-pat",
     },
   );
   return {

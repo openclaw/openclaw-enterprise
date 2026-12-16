@@ -1,9 +1,11 @@
 import { isDeepStrictEqual } from "node:util";
-import { isLabelGlob, hostPatternsMayOverlap } from "@openclaw-enterprise/contracts";
 import {
   ANY_EXECUTABLE,
   bindingUsesHeader,
   DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
+  hostPatternsMayOverlap,
+  isApprovedDestinationHost,
+  isLabelGlob,
   isStandardHttpMethod,
   validateInjectionRules,
   pathCovered,
@@ -23,6 +25,7 @@ import {
   managedMcpSettings,
   managedPluginRequestAllowed,
 } from "../../plugin/managed-catalog.ts";
+import { isManagedMcpToolName } from "../../plugin/mcp-tool-name.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "./codex-artifacts.ts";
 import { managedMcpRule } from "./managed-mcp-policy.ts";
 import { OpenShellSandboxConfigurationFailure } from "./errors.ts";
@@ -255,7 +258,7 @@ function requireExecutable(request: DeploymentRequestMatch): asserts request is 
   }
 }
 
-function checkedRequest(request: ExecutableRequest, publicHost = false): CheckedRequest {
+function checkedRequest(request: ExecutableRequest): CheckedRequest {
   const selector = request.requestPolicy;
   const port = request.ports[0]?.from;
   const path = selector?.path;
@@ -264,10 +267,6 @@ function checkedRequest(request: ExecutableRequest, publicHost = false): Checked
     // A credentialed route may name every executable; any other glob stays refused.
     (request.binary !== ANY_EXECUTABLE && /[\0*?[\]]/.test(request.binary)) ||
     request.binary.split("/").includes("..") ||
-    !(publicHost
-      ? isLabelGlob(request.host)
-      : /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/i.test(request.host)) ||
-    !/[a-z]/i.test(request.host) ||
     request.ports.length !== 1 ||
     !Number.isInteger(port) ||
     !port ||
@@ -286,7 +285,7 @@ function checkedRequest(request: ExecutableRequest, publicHost = false): Checked
   if (
     !/^[A-Za-z0-9_./-]{1,128}$/.test(selector.method) ||
     (selector.method === "tools/call") !== (selector.toolName !== undefined) ||
-    (selector.toolName !== undefined && !/^[A-Za-z0-9_.-]{1,128}$/.test(selector.toolName))
+    (selector.toolName !== undefined && !isManagedMcpToolName(selector.toolName))
   ) {
     credentialPolicyFailure();
   }
@@ -297,14 +296,6 @@ function checkedRequest(request: ExecutableRequest, publicHost = false): Checked
     path,
     port,
   };
-}
-
-function checkedHttpRequest(request: ExecutableRequest, publicHost = false) {
-  const checked = checkedRequest(request, publicHost);
-  if (checked.protocol !== "rest") {
-    credentialPolicyFailure();
-  }
-  return checked;
 }
 
 function networkCoversRequest(
@@ -379,17 +370,7 @@ export function compileOpenShellCredentialPolicy(
   readonly credentialRoutes: readonly OpenShellCredentialRoute[];
   readonly publicRoutes: readonly OpenShellPublicRoute[];
 } {
-  const injections = new Map(
-    policy.injectionPolicies.map(({ bindingRef, allowedRequests }) => [
-      bindingRef,
-      allowedRequests,
-    ]),
-  );
-  if (
-    policy.bindings.length < 1 ||
-    injections.size !== policy.injectionPolicies.length ||
-    injections.size !== policy.bindings.length
-  ) {
+  if (!policy.bindings.length) {
     credentialPolicyFailure();
   }
   // One native Provider has one placeholder. Reusing it would let either binding present the
@@ -404,18 +385,23 @@ export function compileOpenShellCredentialPolicy(
   }
   let deployment: ReturnType<typeof deploymentForRevision> | undefined;
   const environments = new Set<string>();
+  const bindingRefs = new Set<string>();
   const routes = new Map<string, MutableCredentialRoute>();
   for (const network of policy.networkAccessPolicy.allowed) {
     requireExecutable(network);
     if (network.requestPolicy !== undefined) {
-      checkedRequest(network, true);
+      if (!isLabelGlob(network.host)) {
+        credentialPolicyFailure();
+      }
+      checkedRequest(network);
     }
   }
   for (const binding of policy.bindings) {
     const environment = binding.projection.environment;
-    const requests = injections.get(binding.bindingRef);
+    const requests = binding.injectionPolicy?.allowedRequests;
     if (
       !binding.bindingRef ||
+      bindingRefs.has(binding.bindingRef) ||
       !requests?.length ||
       (binding.consumer.kind !== "model" &&
         binding.consumer.kind !== "plugin" &&
@@ -427,18 +413,17 @@ export function compileOpenShellCredentialPolicy(
       // A saved policy is checked by shape only: admission applied the reserved-name rule,
       // whose blocked lists follow the OpenClaw pin and must not strand a running revision.
       (binding.consumer.kind === "credential_source" &&
-        (binding.consumer.sourceId !== binding.sourceRef.id ||
-          environment.length > DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH)) ||
+        environment.length > DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH) ||
       (binding.consumer.kind === "repository" && environment !== "GITHUB_TOKEN") ||
       validateInjectionRules(requests, "").length !== 0 ||
       // Both enrolled and pushed Providers currently have an Authorization-only profile.
-      !bindingUsesHeader(policy, binding.bindingRef, "authorization") ||
+      !bindingUsesHeader(binding, "authorization") ||
       !/^[A-Z][A-Z0-9_]*$/.test(environment) ||
       environments.has(environment)
     ) {
       credentialPolicyFailure();
     }
-    injections.delete(binding.bindingRef);
+    bindingRefs.add(binding.bindingRef);
     environments.add(environment);
     const provider = openShellBindingProviderName(binding, nativeSourceOwner);
     const plugin = binding.consumer.kind === "plugin" ? binding.consumer : undefined;
@@ -465,9 +450,9 @@ export function compileOpenShellCredentialPolicy(
       } catch {
         credentialPolicyFailure();
       }
-      const selected = deployment.servers.find(
-        ({ install }) => install.id === plugin.pluginId && install.slotId === plugin.requirement,
-      );
+      const selected = deployment
+        .find((p) => p.release.id === plugin.pluginId)
+        ?.servers.find(({ install }) => install.slotId === plugin.requirement);
       if (!selected || selected.sourceId !== binding.sourceRef.id) {
         credentialPolicyFailure();
       }
@@ -476,6 +461,9 @@ export function compileOpenShellCredentialPolicy(
     }
     for (const request of requests) {
       requireExecutable(request);
+      if (!isApprovedDestinationHost(request.host)) {
+        credentialPolicyFailure();
+      }
       const checked = checkedRequest(request);
       const { method, path, port, protocol } = checked;
       if (plugin && !managedPluginRequestAllowed(plugin, environment, request)) {
@@ -705,8 +693,8 @@ function openShellPublicRoutes(
   policy: DeploymentPolicy,
   routes: readonly OpenShellCredentialRoute[],
 ): readonly OpenShellPublicRoute[] {
-  const credentialRequests = policy.injectionPolicies.flatMap(
-    (injection) => injection.allowedRequests,
+  const credentialRequests = policy.bindings.flatMap(
+    ({ injectionPolicy }) => injectionPolicy.allowedRequests,
   );
   const networkOnly = policy.networkAccessPolicy.allowed.filter(
     (request) =>
@@ -728,8 +716,9 @@ function openShellPublicRoutes(
   >();
   for (const request of networkOnly) {
     requireExecutable(request);
-    const { method, path, port } = checkedHttpRequest(request, true);
+    const { method, path, port, protocol } = checkedRequest(request);
     if (
+      protocol !== "rest" ||
       routes.some(
         (route) =>
           hostPatternsMayOverlap(route.host.toLowerCase(), request.host.toLowerCase()) &&

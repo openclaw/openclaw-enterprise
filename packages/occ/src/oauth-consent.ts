@@ -74,7 +74,7 @@ export async function publishOAuthSource(
     source.id,
   );
   if (
-    published?.ownerCapability !== "token_service" ||
+    published === undefined ||
     published.type !== "oauth2-refresh-token" ||
     !isDeepStrictEqual(published, { ...source, state: "ready" })
   ) {
@@ -440,7 +440,6 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
       if (
         source.type !== "oauth2-refresh-token" ||
         (source.state !== "ready" && source.state !== "registering") ||
-        source.ownerCapability !== "token_service" ||
         source.tokenServiceInstanceId !== tokenServiceInstanceId ||
         source.namespaceId !== session.namespaceId ||
         source.consent.kind !== "connection_template" ||
@@ -490,7 +489,7 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
         registrationSource ??
         (await view.credentialSources.findCredentialSource(ref.namespaceId, ref.sourceId));
       if (
-        source?.ownerCapability !== "token_service" ||
+        source === undefined ||
         source.type !== "oauth2-refresh-token" ||
         source.id !== ref.sourceId ||
         source.namespaceId !== ref.namespaceId ||

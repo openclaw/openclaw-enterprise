@@ -1022,7 +1022,13 @@ async function checkRuntimeChild(t: TestContext) {
       lanes: {
         [lane]: {
           ...original,
-          files: [{ path: runtimeFile, expectedTests: [runtimeChildCase] }],
+          files: [
+            {
+              path: runtimeFile,
+              expectedTests: [runtimeChildCase],
+              ownership: { scenario: "delivery/start-images" },
+            },
+          ],
           parallelFiles: [],
         },
       },

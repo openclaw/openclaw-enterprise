@@ -8,6 +8,7 @@ import type {
   AgentRevisionRead,
   Configuration,
   HarnessAuthBinding,
+  ModelProvider,
   OpenClawConfigurationDocument,
   SecretBindings,
   RepositoryNetworkGrant,
@@ -71,6 +72,7 @@ import {
 } from "./harness-auth.mjs";
 import { renderAgentAccess } from "./access.mjs";
 import { renderNativeAdminAccess } from "./native-admin.mjs";
+import { usableProviders } from "./named-provider-choices.mjs";
 import { createAgentDeletion } from "./deletion.mjs";
 import { createAgentStop } from "./stop.mjs";
 import { gatewaySafetyControls } from "./gateway-safety.mjs";
@@ -79,7 +81,7 @@ import {
   askAdministratorTo,
   askForGrant,
   CONFIGURATION_UPDATE_DENIED,
-  credentialCheckedAtDeploy,
+  credentialAccessAtDeploy,
   DEPLOY_SANDBOX_POLICY_READ_DENIED,
   deployAcceptedVersionUnreadable,
   FORMER_CURRENT_VERSION_UNREADABLE,
@@ -93,11 +95,7 @@ import {
   VERSION_UNAVAILABLE,
 } from "./access-reasons.mjs";
 import { renderAgentPlugins } from "./plugins.mjs";
-import {
-  readableRepositoryGrants,
-  renderAgentSandboxPolicy,
-  repositoryRestrictionText,
-} from "./sandbox-policy.mjs";
+import { readableRepositoryGrants, repositoryRestrictionText } from "./sandbox-policy.mjs";
 import {
   githubAccessLabel,
   repositoryProfile,
@@ -146,13 +144,11 @@ import {
   type CredentialGrantProblem,
   grantProblemFor,
   grantWarning,
-  harnessGrantSubject,
   createChannelCredentialsPanel,
   createSlackCredentialBindingFields,
   slackCredentialBindingKeys,
   slackSourceForBinding,
   CHANNEL_CREDENTIALS_CONFIGURATION_READ_ONLY,
-  CHECKING_CREDENTIAL_ACCESS,
   CREDENTIALS_READY,
   channelBindingsToReplace,
   channelReplaceHint,
@@ -212,6 +208,7 @@ const unconfirmedPermissions: Permissions = {
   configurationSecretsOperate: false,
   configurationSecretsOperateDeniedBindings: [],
   agentSourcesOperate: false,
+  deployGrantsSources: false,
   sandboxPolicyRead: false,
   readLogs: false,
 };
@@ -328,11 +325,15 @@ type AuthenticationFields = ReturnType<ReturnType<typeof createHarnessAuthFields
 interface AuthenticationDraft {
   fields: AuthenticationFields;
   originalFields: AuthenticationFields;
-  baseline: Pick<Agent, "configurationId" | "harnessAuth" | "servicePrincipalId">;
+  baseline: Pick<
+    Agent,
+    "configurationId" | "harnessAuth" | "servicePrincipalId" | "modelProviderId"
+  >;
   savedAuthentication: Agent | null;
   outcomeUnknown: boolean;
   // Why the saved source's grant is outstanding, once a grant attempt answered (finding 2259).
   grantProblem?: CredentialGrantProblem;
+  grantDetails?: string;
 }
 
 interface DirectCredentialsDraft {
@@ -356,17 +357,16 @@ interface DraftDetails {
     refreshConfigurationSave?: () => void;
   };
   setAuthenticationPending(pending: boolean): void;
-  setManagedGrantState(state: "checking" | "missing" | "clear"): void;
   setAuthenticationUnsaved(unsaved: boolean): void;
   setDirectCredentialsUnsaved(unsaved: boolean): void;
   setDraftEditorState(state: Partial<EditorState>): void;
   setAuthenticationSaveState(state: SaveState): void;
   setDirectCredentialsSaveState(state: SaveState): void;
   setAuthenticationForm(form: HTMLElement): void;
+  readonly modelGrantMissing: boolean;
+  setModelGrantMissing(form: HTMLElement, missing: boolean): void;
   setDirectCredentialsForm(form: HTMLElement): void;
   setPluginEditorState(state: Partial<EditorState>): void;
-  // Whether this draft's IAM policy shows the harness authentication grant missing; the first
-  // call reads it (finding 2260).
 }
 
 interface VersionDetails {
@@ -378,7 +378,7 @@ interface VersionDetails {
 type Details = DraftDetails | VersionDetails;
 type DetailsResult = Details | { error: unknown } | undefined;
 type DraftFocus = string | readonly string[] | null | undefined;
-type DraftRefresh = { agent?: AgentRead | null; saved?: string; focus?: DraftFocus };
+type DraftRefresh = { agent?: AgentRead | null; saved?: string | Text; focus?: DraftFocus };
 
 // A parked tab owns its exact DOM, unsaved-work registrations and navigation explanation.
 interface MountedTab {
@@ -401,17 +401,17 @@ interface MountedTab {
 const refusedWriteStatuses: readonly (number | undefined)[] = [400, 403, 404, 409, 429];
 
 // The pending write of each status that announceAfterShown is waiting to fill.
-const pendingAnnouncements = new WeakMap<Element, { text: string; timer: number }>();
+const pendingAnnouncements = new WeakMap<Element, { text: string | Text; timer: number }>();
 
 // Empties a status just inserted with `text` and writes it again once screen readers have seen
 // it empty, so they announce it as a change. A timer, unlike a frame, also runs in a hidden tab.
 // A newer call replaces the pending write, so the status is written once (finding 1976).
-function announceAfterShown(status: Element, text: string) {
+function announceAfterShown(status: Element, text: string | Text) {
   clearTimeout(pendingAnnouncements.get(status)?.timer);
   status.textContent = "";
   const timer = setTimeout(() => {
     pendingAnnouncements.delete(status);
-    status.textContent = pending.text;
+    status.replaceChildren(pending.text);
   }, 100);
   const pending = { text, timer };
   pendingAnnouncements.set(status, pending);
@@ -659,7 +659,6 @@ type VersionDetailTarget = { deploy?: boolean; edit?: boolean };
 let linkedVersionView: {
   key: string;
   load: number;
-  repositoryReview?: RepositoryReview;
   open?: VersionDetailTarget | undefined;
   resumeConfiguration?: boolean;
 } | null = null;
@@ -681,7 +680,7 @@ function repositoryPolicyFrom(value: unknown, namespaceId: string, agentId: stri
   }
 }
 
-export function repositoryReviewFrom(
+function repositoryReviewFrom(
   value: unknown,
   namespaceId: string,
   agentId: string,
@@ -690,21 +689,6 @@ export function repositoryReviewFrom(
   if (policy && readableRepositoryGrants(policy.grants)) {
     return { version: policy.version, grants: policy.grants };
   }
-}
-
-export function reviewRepositoryDraft(
-  namespaceId: string,
-  agentId: string,
-  repositoryReview: RepositoryReview,
-) {
-  const target = `agents/${encodeURIComponent(agentId)}?revision=draft&tab=configuration&reviewRepositories=1`;
-  linkedVersionView = {
-    repositoryReview,
-    key: JSON.stringify([namespaceId, target]),
-    load: consoleLoads + 1,
-    open: { deploy: true },
-  };
-  return target;
 }
 
 /** The console starts a page load (navigation, Back, refocus): earlier link requests lapse. */
@@ -870,6 +854,15 @@ export async function renderAgentDetail(
   // refocus starts with restricted controls unless this view's permission read confirms them.
   let callerPermissions: Permissions | null = null;
   let callerPermissionsSettled = false;
+  let refreshSavedCredentialReceipt = () => {};
+  function credentialSaveReceipt(confirmation: string) {
+    const receipt = document.createTextNode("");
+    // A successful save rebuilds the draft. Keep only its latest receipt, including while its tab is parked.
+    refreshSavedCredentialReceipt = () =>
+      setText(receipt, `${confirmation} ${credentialAccessAtDeploy(callerPermissions)}`);
+    refreshSavedCredentialReceipt();
+    return receipt;
+  }
   let foregroundPermissionGeneration = 0;
   let pendingForegroundPermissionScope: (() => boolean) | undefined;
   const callerPermissionsRead: Promise<Permissions | null> = readPermissions(confirmPermissions)
@@ -1040,6 +1033,7 @@ export async function renderAgentDetail(
     labelDraftEntry();
     renderVersionNotice();
     activeCredentials?.applyAccess();
+    refreshSavedCredentialReceipt();
     // A draft refresh rebuilds the shown tab and then redraws what its answer changed.
     if (!refreshingDraft) {
       redrawConfigurationAccessViews();
@@ -1062,16 +1056,8 @@ export async function renderAgentDetail(
   let visibleRevisionsLoaded = false;
   const selected = url.searchParams.get("revision") ?? agent.activeRevisionId ?? "draft";
   const tab = url.searchParams.get("tab");
-  let configureRepositories =
-    tab === "repositories" && url.searchParams.get("repositoryAccess") === "1";
   const isDedicatedCodex = (values: OpenClawConfigurationDocument) =>
     agent.executionMode === "dedicated" && configuredHarnessId(values) === "codex";
-  const hasRepositoryPermissions = (values: OpenClawConfigurationDocument) =>
-    isDedicatedCodex(values) &&
-    !agent.repositoryAccess?.githubInstallationId &&
-    repositorySelections(agent.repositoryAccess).some(
-      ({ profile }) => profile === "github-repository",
-    );
   // Sharing policy reads need Installation administration and a denial is audited, so the
   // Access tab is left out (not disabled) when the session probe already showed that access is
   // missing (spec 3.8). It is about the whole Agent, so every version's strip has it, last.
@@ -1177,12 +1163,7 @@ export async function renderAgentDetail(
     JSON.stringify([namespaceId, target(revision, tab)]);
   // The entry point decides where to focus. Returning from a saved version to edit the
   // draft has the same insertion point whether the reader uses a button, picker, or link.
-  function navigateVersion(
-    revision: string,
-    tab: string,
-    open?: VersionDetailTarget,
-    destination = target(revision, tab),
-  ) {
+  function navigateVersion(revision: string, tab: string, open?: VersionDetailTarget) {
     const resumeConfiguration =
       selected !== "draft" && revision === "draft" && tab === "configuration" && !open?.deploy;
     if (open || resumeConfiguration) {
@@ -1193,18 +1174,12 @@ export async function renderAgentDetail(
         resumeConfiguration,
       };
     }
-    context.navigate(destination);
+    context.navigate(target(revision, tab));
   }
   // A link to one of this Agent's version tabs that brings the tab into view once it opens.
   // With `deploy`, a draft link brings that draft's Deploy new version into view instead.
-  function versionLink(
-    label: string,
-    revision: string,
-    tab: string,
-    { deploy = false, permissions = false } = {},
-  ) {
-    const destination = target(revision, tab) + (permissions ? "&repositoryAccess=1" : "");
-    const node = element("a", { href: context.pageUrl(destination) }, label);
+  function versionLink(label: string, revision: string, tab: string, { deploy = false } = {}) {
+    const node = element("a", { href: context.pageUrl(target(revision, tab)) }, label);
     node.addEventListener("click", (event) => {
       if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
         return;
@@ -1226,7 +1201,7 @@ export async function renderAgentDetail(
         openVersionDetail({ animate: true });
         return;
       }
-      navigateVersion(revision, tab, { deploy }, destination);
+      navigateVersion(revision, tab, { deploy });
     });
     return node;
   }
@@ -2306,7 +2281,7 @@ export async function renderAgentDetail(
   // Opened by a recovery link: show its tab once this page shows. Logs waits for its output
   // first and scrolls itself.
   const linkedOnLoad = takeLinkedVersionView(linkedKey());
-  let repositoryReview = linkedOnLoad?.repositoryReview;
+  let repositoryReview: RepositoryReview | undefined;
   let repositoryReviewGeneration = 0;
   if (linkedOnLoad?.open && selectedTab !== "logs") {
     scrollOnReveal = () => {
@@ -2466,7 +2441,8 @@ export async function renderAgentDetail(
   });
   // Shown once by the tab a draft refresh rebuilds after a save (finding 1445).
   let savedNotice = "";
-  let directCredentialsSavedNotice = "";
+  let savedCredentialNotice: Text | null = null;
+  let directCredentialsSavedNotice: string | Text = "";
   let directCredentialsSavedTone: "warning" | null = null;
   let activityPanel = deploymentStatus;
   let activityReads: ReturnType<typeof createDeploymentStatusPanel> | null = null;
@@ -4239,6 +4215,7 @@ export async function renderAgentDetail(
     const embeddedStartup =
       executionMode === "embedded" && configuredHarnessId(values) === "openclaw";
     const harnessSourceId =
+      !agent.modelProviderId &&
       agent.harnessAuth?.method === "credential_source" &&
       (embeddedStartup ||
         (executionMode === "dedicated" && configuredHarnessId(values) === "codex"))
@@ -4252,8 +4229,7 @@ export async function renderAgentDetail(
       { className: "hint", hidden: true },
       FIRST_REPOSITORY_DEPLOYMENT_WARNING,
     );
-    // A normal Agent link has no creation receipt. The same GitHub credential
-    // profile supports legacy access and saved grants, including deny-all.
+    // A profile binding can also have a separately saved policy, including an empty list.
     const automaticGit = Boolean(
       agent.repositoryAccess?.githubAppClientId && agent.repositoryAccess.repositories.length,
     );
@@ -4434,6 +4410,7 @@ export async function renderAgentDetail(
       }
     }
     let authenticationForm: HTMLElement | undefined;
+    let modelGrantMissing = false;
     let directCredentialsForm: HTMLElement | undefined;
     const retainedAuthentication = context.drafts.get("authentication") as
       AuthenticationDraft | undefined;
@@ -4442,7 +4419,6 @@ export async function renderAgentDetail(
     let authenticationPending = Boolean(
       retainedAuthentication?.outcomeUnknown || retainedAuthentication?.savedAuthentication,
     );
-    let managedGrantState: "checking" | "missing" | "clear" = "clear";
     // Authentication edits staged in Credentials but not yet saved.
     let authenticationUnsaved = false;
     const retainedDirect = context.drafts.get("directCredentials") as
@@ -4507,6 +4483,7 @@ export async function renderAgentDetail(
                   snapshot.secretBindings,
                 ),
           bindingsToReplace: () => credentialBindingsReplace(values),
+          accessAtDeploy: () => credentialAccessAtDeploy(callerPermissions),
           onReadDenied: context.onProtectedReadDenied,
           onChange() {
             updateNavigationControls();
@@ -4587,7 +4564,6 @@ export async function renderAgentDetail(
         directCredentialsSaveState !== "idle" ||
         Boolean(deployReloadMessage) ||
         authenticationPending ||
-        managedGrantState !== "clear" ||
         authenticationUnsaved ||
         directCredentialsUnsaved ||
         retainedConfiguration.dirty ||
@@ -4750,8 +4726,10 @@ export async function renderAgentDetail(
         refusal !== undefined && step !== undefined ? { message: refusal, step } : null;
       updateDeployControls();
     }
+    const missingGrantAtDeploy = () =>
+      modelGrantMissing && callerPermissions?.deployGrantsSources === false;
     function updateDeployControls() {
-      harnessControls.hidden = callerPermissions?.deploy !== true;
+      harnessControls.hidden = Boolean(agent.modelProviderId) || callerPermissions?.deploy !== true;
       harnessControls.toggleAttribute("inert", deployPending || sourceDestinationChecking);
       const channelCredentialsBusy = Boolean(credentials?.mutationPending());
       authenticationForm?.toggleAttribute(
@@ -4877,12 +4855,9 @@ export async function renderAgentDetail(
           deployMessage = "Wait for the Network proxy save before deploying.";
         } else if (proxyDirty) {
           deployMessage = "Save or cancel Network proxy edits before deploying.";
-        } else if (managedGrantState === "checking") {
-          deployMessage = CHECKING_CREDENTIAL_ACCESS;
-        } else if (managedGrantState === "missing") {
-          deployMessage = "Confirm authentication access in Credentials before deploying.";
         } else if (authenticationPending) {
-          deployMessage = "Confirm authentication access in Credentials before deploying.";
+          deployMessage =
+            "Reload authentication source or select Retry credential access in Credentials before deploying.";
         } else if (authenticationUnsaved) {
           deployMessage =
             "Save or reload the authentication source in Credentials before deploying.";
@@ -4914,7 +4889,7 @@ export async function renderAgentDetail(
         } else if (configurationRefusal() !== null) {
           deployMessage = configurationRefusal()?.message ?? "";
         } else if (computeEntryKeyChecking) {
-          // A check that settles within 250 ms never shows this text, as for credential access.
+          // A check that settles within 250 ms never shows this text.
           setDelayedText(deployStatus, "", CHECKING_COMPUTE_CONFIGURATION);
         } else if (revisionResult.status !== "fulfilled") {
           deployMessage = "Version history is required before deploying this new version.";
@@ -4927,8 +4902,12 @@ export async function renderAgentDetail(
             ? `${PREVIOUS_DEPLOYMENT_AUTH_FAILURE}. Ask an operator to check that the credential is available on the runtime host and can use the selected model before deploying again.`
             : "Configured on the runtime host; OpenClaw Enterprise does not check it. Gateway readiness does not confirm model access.";
         } else {
-          const gate =
+          let gate =
             credentials?.deployGateMessage() ?? "Credential readiness could not be confirmed.";
+          if (gate === CREDENTIALS_READY && missingGrantAtDeploy()) {
+            gate =
+              "This Agent lacks access to its authentication Credential Source. Ask an Installation administrator to grant access before deploying.";
+          }
           // Secret values can change in place. Warn about the failed authentication without
           // blocking deployment or saying the draft is ready.
           // Channel edit access does not grant access to change the Agent's authentication source.
@@ -4940,15 +4919,10 @@ export async function renderAgentDetail(
             : gate === CREDENTIALS_READY
               ? rejected
               : `${gate} ${rejected}`;
-          if (status === CHECKING_CREDENTIAL_ACCESS && !draftReadOnly()) {
-            // A read that settles within 250 ms never shows this text (finding 2576).
-            setDelayedText(deployStatus, "", status);
-          } else {
-            deployMessage =
-              draftReadOnly() && status !== CREDENTIALS_READY && !credentialRejected()
-                ? `${status} Your access does not include changing this version draft.`
-                : status;
-          }
+          deployMessage =
+            draftReadOnly() && status !== CREDENTIALS_READY && !credentialRejected()
+              ? `${status} Your access does not include changing this version draft.`
+              : status;
         }
         if (deployMessage !== undefined) {
           if (deployMessage === CREDENTIALS_READY && !deployUnavailable) {
@@ -5026,9 +5000,7 @@ export async function renderAgentDetail(
       ...checklistSteps.map((step) => step.item),
     );
     const confirmation = element("p", { className: "hint", role: "status" });
-    const adjustRepositories = hasRepositoryPermissions(values)
-      ? versionLink("Edit repository permissions", "draft", "repositories", { permissions: true })
-      : versionLink("Open draft repositories", "draft", "repositories");
+    const adjustRepositories = versionLink("Open draft repositories", "draft", "repositories");
     const reviewAccess = button("Review saved GitHub access", async () => {
       const generation = repositoryReviewGeneration;
       const current = () =>
@@ -5090,10 +5062,6 @@ export async function renderAgentDetail(
       confirmation.hidden = !canReview || !repositoryReview;
       reviewAccess.hidden = !canReview || Boolean(repositoryReview);
       if (canReview && repositoryReview) {
-        const label =
-          repositoryReview === linkedOnLoad?.repositoryReview
-            ? "GitHub access saved at creation"
-            : "Saved GitHub access";
         const grants = repositoryReview.grants
           .map((grant) => {
             const { repository, access } = grant;
@@ -5102,7 +5070,7 @@ export async function renderAgentDetail(
             return `${repository} (${level}${restrictions ? ` · ${restrictions}` : ""})`;
           })
           .join(", ");
-        setText(confirmation, `${label}: ${grants || "No repository grants"}`);
+        setText(confirmation, `Saved GitHub access: ${grants || "No repository grants"}`);
       } else {
         setText(confirmation, "");
       }
@@ -5129,8 +5097,8 @@ export async function renderAgentDetail(
         Boolean(agent.harnessAuth) &&
         authenticationSaveState === "idle" &&
         !authenticationPending &&
-        managedGrantState === "clear" &&
         !authenticationUnsaved &&
+        !missingGrantAtDeploy() &&
         (runtimeAuth || Boolean(credentials?.credentialsReady()));
       setStep(
         checklistSteps[1],
@@ -5215,6 +5183,9 @@ export async function renderAgentDetail(
       return {};
     }
     function requestedDestination(): string {
+      if (agent.modelProviderId) {
+        return `Use saved model provider · ${agent.modelProviderId}`;
+      }
       if (harnessChoice.value === "custom") {
         return providerUrl.value
           ? `Requested destination: ${providerUrl.value}`
@@ -5272,7 +5243,6 @@ export async function renderAgentDetail(
         focusSaveOutcome(draftActions, [], deployStatus);
         let submitted = false;
         try {
-          const harnessOverrides = requestedHarnessOverrides();
           const freshAgent = await readAgent();
           if (!context.isCurrent()) {
             return;
@@ -5297,6 +5267,7 @@ export async function renderAgentDetail(
             return;
           }
           if (
+            freshAgent.modelProviderId !== agent.modelProviderId ||
             freshAgent.executionMode !== agent.executionMode ||
             freshAgent.gatewayManagedMode !== agent.gatewayManagedMode ||
             freshAgent.backendId !== agent.backendId ||
@@ -5331,11 +5302,6 @@ export async function renderAgentDetail(
               credentials?.deployGateMessage() ?? "Credential readiness could not be confirmed.";
             return;
           }
-          if (managedGrantState !== "clear") {
-            deployFeedback.textContent =
-              "Confirm authentication access in Credentials before deploying.";
-            return;
-          }
           if (
             reviewRepositories &&
             (!repositoryReview || callerPermissions?.sandboxPolicyRead !== true)
@@ -5350,7 +5316,9 @@ export async function renderAgentDetail(
               method: "POST",
               body: {
                 development: requestedDevelopment,
-                harnessOverrides,
+                ...(freshAgent.modelProviderId
+                  ? {}
+                  : { harnessOverrides: requestedHarnessOverrides() }),
                 // Adding a first policy need not change these bindings.
                 ...(repositoryReview || firstGitHubDraft
                   ? { expectedRepositoryPolicyVersion: repositoryReview?.version ?? null }
@@ -5528,16 +5496,6 @@ export async function renderAgentDetail(
       "section",
       { className: "card agent-draft-actions" },
       draftActionsHeading,
-      !reviewRepositories && !automaticGit && hasRepositoryPermissions(values)
-        ? element(
-            "p",
-            { className: "hint" },
-            versionLink("Set repository permissions", "draft", "repositories"),
-            currentRevisionId || visibleRevisions.length
-              ? " for the next deployment."
-              : " before the first deployment to control this Agent’s access.",
-          )
-        : null,
       checklist,
       reviewRepositories ? confirmation : null,
       reviewRepositories ? reviewAccess : null,
@@ -5654,10 +5612,6 @@ export async function renderAgentDetail(
         authenticationPending = pending;
         updateDeployControls();
       },
-      setManagedGrantState(state) {
-        managedGrantState = state;
-        updateDeployControls();
-      },
       setAuthenticationUnsaved(unsaved) {
         if (authenticationUnsaved !== unsaved) {
           authenticationUnsaved = unsaved;
@@ -5697,7 +5651,17 @@ export async function renderAgentDetail(
       },
       setAuthenticationForm(form) {
         authenticationForm = form;
+        modelGrantMissing = false;
         updateDeployControls();
+      },
+      get modelGrantMissing() {
+        return modelGrantMissing;
+      },
+      setModelGrantMissing(form, missing) {
+        if (form === authenticationForm && modelGrantMissing !== missing) {
+          modelGrantMissing = missing;
+          updateDeployControls();
+        }
       },
       setDirectCredentialsForm(form) {
         directCredentialsForm = form;
@@ -5902,7 +5866,11 @@ export async function renderAgentDetail(
     return read;
   }
 
-  async function refreshDraft(freshAgent: PageAgent | null, saved: string, focus: DraftFocus) {
+  async function refreshDraft(
+    freshAgent: PageAgent | null,
+    saved: string | Text,
+    focus: DraftFocus,
+  ) {
     if (freshAgent) {
       agent = freshAgent;
       updateCurrentAgent(freshAgent, latestRevisionResult, viewedSnapshot);
@@ -5942,7 +5910,8 @@ export async function renderAgentDetail(
     if (mountedTab) {
       mountedTab.reusable = false;
     }
-    savedNotice = saved;
+    savedNotice = typeof saved === "string" ? saved : "";
+    savedCredentialNotice = saved instanceof Text ? saved : null;
     // When a save collapses the editor, keep the cards below it in place if visible.
     // If they were farther down the page, keep them below the viewport (finding 1482).
     const anchorBottom = Math.min(
@@ -5965,6 +5934,7 @@ export async function renderAgentDetail(
       await renderTab();
     } finally {
       savedNotice = "";
+      savedCredentialNotice = null;
       directCredentialsSavedNotice = "";
       directCredentialsSavedTone = null;
     }
@@ -5986,8 +5956,8 @@ export async function renderAgentDetail(
         !candidate.closest("[hidden]"),
     );
     const status = saved
-      ? [...content.querySelectorAll<HTMLElement>('[role="status"]')].find(
-          (node) => node.textContent === saved,
+      ? [...content.querySelectorAll<HTMLElement>('[role="status"]')].find((node) =>
+          typeof saved === "string" ? node.textContent === saved : node.firstChild === saved,
         )
       : null;
     let control: HTMLElement | undefined = named ?? tabControls.get(selectedTab);
@@ -6175,10 +6145,6 @@ export async function renderAgentDetail(
       // The deployment may have settled while this tab was parked.
       renderVersionNotice();
       retained.resumeDrafts?.();
-      if (configureRepositories && tab === "repositories") {
-        configureRepositories = false;
-        content.querySelector<HTMLButtonElement>("#manage-repository-permissions")?.click();
-      }
       // So may a permission answer that changes Configuration access (finding 2421).
       redrawConfigurationAccessViews();
       return;
@@ -6325,7 +6291,7 @@ export async function renderAgentDetail(
           control.hidden = true;
           leaveDeniedAccess({ refocus: focused });
         },
-        // Refresh sharing rereads the Agent's permission answer, so the page's controls follow
+        // Retry rereads the Agent's permission answer, so the page's controls follow
         // a grant or revoke since it loaded, and asks again whether a caller this tab settled as
         // no administrator administers the Installation (finding 2943). Neither read is audited.
         rereadAccess: () => {
@@ -6530,10 +6496,25 @@ export async function renderAgentDetail(
           }
         }
       }
+      let provider: ModelProvider | null | undefined;
+      if (agent.modelProviderId && tab === "credentials" && data.draft) {
+        provider = null;
+        try {
+          if (permissions?.update && (await tabContext.agentsCreateAllowed?.())) {
+            const catalog = await usableProviders(tabContext);
+            provider = catalog.find((item) => item.id === agent.modelProviderId) ?? null;
+          }
+        } catch (cause) {
+          if (requestFailure(cause).status === 401) {
+            tabContext.onExpired();
+            return;
+          }
+        }
+      }
       if (!tabContext.isCurrent()) {
         return;
       }
-      renderConfigurationTab(tabContext, tab, data, modelCapability, grantDelivery);
+      renderConfigurationTab(tabContext, tab, data, modelCapability, grantDelivery, provider);
     }
     content.style.minHeight = "";
   }
@@ -6544,32 +6525,13 @@ export async function renderAgentDetail(
     data: Details,
     modelCapability?: ModelDeliveryCapabilities,
     grantDelivery?: ModelDeliveryCapabilities["dedicatedModelDelivery"],
+    modelProvider?: ModelProvider | null,
   ) {
     const { snapshot, values, draft, executionMode } = data;
     content.append(
       statusBlock("info", null, versionNotice(), [], { className: "version-selection-notice" }),
     );
     if (selectedTab === "repositories" && draft) {
-      if (hasRepositoryPermissions(values)) {
-        content.append(
-          renderAgentSandboxPolicy(context, {
-            agent,
-            revisionId: selected,
-            repositoryEditor: {
-              openOnLoad: configureRepositories ? revealed : undefined,
-              policyReadable: () => rereadPermissions().then((fresh) => fresh?.sandboxPolicyRead),
-              canOpen: () => {
-                if (draftEditorBlocksNavigation()) {
-                  showLeaveBlock();
-                  return false;
-                }
-                return true;
-              },
-            },
-          }),
-        );
-      }
-      configureRepositories = false;
       content.append(renderRepositoryTab(context, data));
     } else if (selectedTab === "plugins") {
       const plugins = renderAgentPlugins(context, {
@@ -6629,7 +6591,8 @@ export async function renderAgentDetail(
       }
     } else if (selectedTab === "channels") {
       const { servicePrincipalId } = agent;
-      // Bound Slack token Secrets this caller may not operate, which a save must replace.
+      let channelNotice: string | Text = "Channels saved.";
+      // Bound Slack Sources this caller may not operate, which a save must replace.
       const channelReplace = draft ? channelBindingsReplace() : null;
       const readOnlyReason = draft ? channelsReadOnlyReason() : undefined;
       const channels = renderChannels({
@@ -6720,6 +6683,12 @@ export async function renderAgentDetail(
             }
             mutationStarted = true;
             await saveConfigurationEdit(freshConfig, updatedValues, options.secretBindings);
+            if (
+              options.secretBindings &&
+              !sameValue(options.secretBindings, freshConfig.secretBindings)
+            ) {
+              channelNotice = credentialSaveReceipt("Channels saved.");
+            }
             configurationSaved = true;
             details = null;
             if (context.isCurrent()) {
@@ -6775,11 +6744,11 @@ export async function renderAgentDetail(
             });
           }
         },
-        savedNotice,
+        savedNotice: savedCredentialNotice ?? savedNotice,
         // The section calls these once its dialog has closed; both rebuild the tab in place.
         onSaved: (focus) =>
           refreshDraftInPlace({
-            saved: "Channels saved.",
+            saved: channelNotice,
             focus,
           }),
         // The section forgets its editor draft first unless a save conflict carried it.
@@ -6810,6 +6779,7 @@ export async function renderAgentDetail(
       const { credentials, channelSourcesNote } = data;
       const retained = context.drafts.get("authentication") as AuthenticationDraft | undefined;
       const baseline = retained?.baseline ?? {
+        ...(agent.modelProviderId ? { modelProviderId: agent.modelProviderId } : {}),
         configurationId: agent.configurationId,
         harnessAuth: agent.harnessAuth,
         servicePrincipalId: agent.servicePrincipalId,
@@ -6826,6 +6796,7 @@ export async function renderAgentDetail(
           executionMode: agent.executionMode,
           configuration: values,
           ...(modelCapability ? { capabilities: modelCapability } : {}),
+          ...(modelProvider !== undefined ? { modelProvider } : {}),
           draft: retained?.fields,
           onChange: () => syncUnsavedAuthentication(),
           onStartSettled: () => recordAuthentication(),
@@ -6836,10 +6807,10 @@ export async function renderAgentDetail(
           },
         },
       );
-      const feedback = element("p", { role: "status", className: "hint" }, savedNotice);
       // The saved notice describes the saved source. Once the selection differs, the picker's
       // "staged" hint is the card's one status, not both at once (finding D748).
-      const shownSavedNotice = savedNotice;
+      const shownSavedNotice = savedCredentialNotice ?? document.createTextNode(savedNotice);
+      const feedback = element("p", { role: "status", className: "hint" }, shownSavedNotice);
       // Progress stays a quiet hint; a refusal is a danger block that takes focus, and a save
       // whose Credential Source access is unconfirmed a warning (finding 1966).
       const say = (text: string, tone: "danger" | "warning" | null = null) => {
@@ -6939,6 +6910,7 @@ export async function renderAgentDetail(
       // Ordinary permission changes update controls in place. If the selected delivery profile
       // changes, rebuild the authentication editor from its tracked draft so its options follow
       // the authoritative hint. Removing the old picker also clears its open Source dialog.
+      const grantAdvice = document.createTextNode("");
       followConfigurationAccess(() => {
         if (!context.isCurrent() || !form.isConnected) {
           return;
@@ -6961,17 +6933,33 @@ export async function renderAgentDetail(
           return;
         }
         applyUpdateDenial(agentSaveReason());
+        if (grantAdvice.parentNode === feedback) {
+          const advice = credentialAccessAtDeploy(callerPermissions);
+          if (grantAdvice.data !== advice) {
+            grantAdvice.data = advice;
+          }
+        }
+        syncUnsavedAuthentication();
       });
       let savedAuthentication = retained?.savedAuthentication ?? null;
       let grantProblem = retained?.grantProblem ?? null;
-      // The shared grant wording (finding 1920), for the saved source's credential kind. A
-      // refused grant request keeps Retry: it works once the reader's access is restored.
-      const grantText = (problem: CredentialGrantProblem) =>
-        grantWarning(problem, harnessGrantSubject()) +
-        (problem === "refused" ? " Select Retry credential access once you have that access." : "");
-      let managedGrantMissing = false;
-      const missingManagedGrant = () =>
-        grantWarning("missing", harnessGrantSubject(), !updateDenied);
+      // A failed grant leaves the previous Agent on screen until Retry or Reload refreshes it.
+      let grantDetails = retained?.grantDetails ?? "";
+      const showGrantReceipt = (problem: CredentialGrantProblem) => {
+        grantAdvice.data = credentialAccessAtDeploy(callerPermissions);
+        setStatusTone(feedback, "warning");
+        feedback.replaceChildren(
+          `${grantWarning(problem)} Retry credential access or reload the authentication source. `,
+          grantAdvice,
+          grantDetails,
+        );
+      };
+      const missingManagedGrant = () => {
+        const action = updateDenied
+          ? ""
+          : " Select Save authentication source to grant access now.";
+        return `This Agent lacks access to its authentication Credential Source. ${credentialAccessAtDeploy(callerPermissions)}${action}`;
+      };
       const originalFields = retained?.originalFields ?? auth.capture();
       const bindingFields = ({ method, credentialSource }: AuthenticationFields) =>
         JSON.stringify({ method, credentialSource });
@@ -6981,10 +6969,15 @@ export async function renderAgentDetail(
         data.setAuthenticationUnsaved(
           !pending && !outcomeUnknown && !savedAuthentication && changed,
         );
-        if (changed && shownSavedNotice && feedback.textContent === shownSavedNotice) {
+        if (
+          changed &&
+          (feedback.firstChild === shownSavedNotice ||
+            pendingAnnouncements.get(feedback)?.text === shownSavedNotice)
+        ) {
+          cancelAnnouncement(feedback);
           feedback.textContent = "";
         }
-        if (managedGrantMissing && !changed && !savedAuthentication && !outcomeUnknown) {
+        if (data.modelGrantMissing && !changed && !savedAuthentication && !outcomeUnknown) {
           setStatusTone(feedback, "warning");
           feedback.textContent = missingManagedGrant();
         } else if (feedback.textContent === missingManagedGrant()) {
@@ -7007,7 +7000,7 @@ export async function renderAgentDetail(
               baseline,
               savedAuthentication,
               outcomeUnknown: outcomeUnknown || pending,
-              ...(grantProblem ? { grantProblem } : {}),
+              ...(grantProblem ? { grantProblem, grantDetails } : {}),
             }
           : undefined;
       };
@@ -7018,10 +7011,13 @@ export async function renderAgentDetail(
       if (savedAuthentication) {
         save.textContent = "Retry credential access";
         setAuthUnavailable(true);
-        setStatusTone(feedback, "warning");
-        feedback.textContent = grantProblem
-          ? grantText(grantProblem)
-          : "Authentication source saved. Retry credential access to confirm this Agent can use the selected Credential Source.";
+        if (grantProblem) {
+          showGrantReceipt(grantProblem);
+        } else {
+          setStatusTone(feedback, "warning");
+          feedback.textContent =
+            "Authentication source saved. Retry credential access to confirm this Agent can use the selected Credential Source.";
+        }
       }
       if (outcomeUnknown) {
         setSaveUnavailable(true);
@@ -7037,17 +7033,16 @@ export async function renderAgentDetail(
         savedModelSourceId !== undefined &&
         typeof agent.servicePrincipalId === "string"
       ) {
-        data.setManagedGrantState("checking");
         void credentialOperateGrants(context, agent, [savedModelSourceId]).then(
           (grants) => {
             if (!(context.isPageCurrent?.() ?? context.isCurrent())) {
               return;
             }
-            managedGrantMissing = grants.get(savedModelSourceId) === false;
-            data.setManagedGrantState(managedGrantMissing ? "missing" : "clear");
+            data.setModelGrantMissing(form, grants.get(savedModelSourceId) === false);
             syncUnsavedAuthentication();
           },
-          () => data.setManagedGrantState("clear"),
+          // An unavailable policy read cannot establish a missing grant.
+          () => undefined,
         );
       }
       form.addEventListener("submit", async (event) => {
@@ -7110,6 +7105,7 @@ export async function renderAgentDetail(
           if (
             !samePrincipal ||
             current.configurationId !== expected.configurationId ||
+            current.modelProviderId !== expected.modelProviderId ||
             !sameValue(current.harnessAuth, expected.harnessAuth)
           ) {
             say(
@@ -7168,13 +7164,13 @@ export async function renderAgentDetail(
             // Granting writes IAM policy, which needs Installation administration. The session
             // already knows this member lacks it, so it sends no grant that would be refused, and
             // no IAM read either (findings 2109, 2259). The save is finished: the card rebuilds
-            // editable, with one status that says the deploy checks the Agent's access and who
+            // editable, with one status that explains how the Agent gets access and who
             // gives it, and Deploy is not held (findings 2547, D748).
             if (context.isCurrent()) {
               context.drafts.forget("authentication");
               await refreshDraftInPlace({
                 agent: savedAgent,
-                saved: `Authentication source saved. ${credentialCheckedAtDeploy()}`,
+                saved: credentialSaveReceipt("Authentication source saved."),
                 focus: "Save authentication source",
               });
             }
@@ -7223,13 +7219,10 @@ export async function renderAgentDetail(
               // keeps Retry; a lost answer or a server error stays unconfirmed (findings 1920,
               // 2259).
               grantProblem = grantProblemFor(status) ?? "unconfirmed";
-              say(
-                grantText(grantProblem) +
-                  // The grant request's own reason, never a form's "entered values".
-                  (grantProblem === "refused" ? "" : ` ${describeFailure(error)}`) +
-                  requestNote,
-                "warning",
-              );
+              grantDetails =
+                (grantProblem === "refused" ? "" : ` ${describeFailure(error)}`) + requestNote;
+              showGrantReceipt(grantProblem);
+              revealStatus(feedback, form);
             }
           } else {
             const fields = responseFields(error);
@@ -7290,13 +7283,16 @@ export async function renderAgentDetail(
             environment: row.environment.trim(),
           })),
         );
+      const shownDirectSavedNotice =
+        typeof directCredentialsSavedNotice === "string"
+          ? document.createTextNode(directCredentialsSavedNotice)
+          : directCredentialsSavedNotice;
       const directFeedback = element(
         "p",
         { role: "status", className: "hint" },
-        directCredentialsSavedNotice,
+        shownDirectSavedNotice,
       );
       setStatusTone(directFeedback, directCredentialsSavedTone);
-      const shownDirectSavedNotice = directCredentialsSavedNotice;
       const sayDirect = (text: string, tone: "danger" | "warning" | null = null) => {
         setStatusTone(directFeedback, tone);
         directFeedback.textContent = text;
@@ -7379,11 +7375,7 @@ export async function renderAgentDetail(
           serializeDirectRows(directEditor.capture()) !== serializeDirectRows(originalDirectRows);
         data.setDirectCredentialsUnsaved(!directPending && !directOutcomeUnknown && changed);
         context.drafts.record("directCredentials", captureDirectCredentials);
-        if (
-          changed &&
-          shownDirectSavedNotice &&
-          directFeedback.textContent === shownDirectSavedNotice
-        ) {
+        if (changed && directFeedback.firstChild === shownDirectSavedNotice) {
           directFeedback.textContent = "";
         }
       };
@@ -7539,7 +7531,7 @@ export async function renderAgentDetail(
             } else {
               directCredentialsSavedNotice =
                 directEntries.length > 0 && context.installationAdmin === false
-                  ? `Direct API credentials saved. ${credentialCheckedAtDeploy()}`
+                  ? credentialSaveReceipt("Direct API credentials saved.")
                   : "Direct API credentials saved.";
             }
             await refreshDraftInPlace({
@@ -7730,11 +7722,7 @@ export async function renderAgentDetail(
       let snapshotHeading: HTMLElement | null = null;
       if (!draft) {
         const credentialsLink = versionLink("Draft credentials", "draft", "credentials");
-        const repositoriesLink = hasRepositoryPermissions(values)
-          ? versionLink("Edit repository permissions", "draft", "repositories", {
-              permissions: true,
-            })
-          : versionLink("Draft repositories", "draft", "repositories");
+        const repositoriesLink = versionLink("Draft repositories", "draft", "repositories");
         const draftLinks = element(
           "div",
           { className: "agent-toolbar-actions" },
@@ -9003,8 +8991,6 @@ export async function renderAgentDetail(
       repositoryReviewGeneration += 1;
       repositoryReview = undefined;
     }
-    configureRepositories =
-      nextTab === "repositories" && next.searchParams.get("repositoryAccess") === "1";
     selectedTab = nextTab;
     showTabNotice(unavailableTabNotice(requestedTab));
     void renderTab({ activated: true });

@@ -63,7 +63,6 @@ import {
   ServiceAccountBackendBindingError,
   ServiceAccountCredentialSecretExistsError,
   ServiceAccountDriverNotConfiguredError,
-  StoredCredentialSourceConfigError,
   TokenServiceSourceInputError,
   type TokenServiceSourceInputReason,
 } from "../../packages/occ/src/index.ts";
@@ -78,7 +77,6 @@ import {
   namespaceListDenied,
   RESOURCE_CONFLICT,
   RESOURCE_NOT_FOUND,
-  storedCredentialSourceConfig,
   dedicatedOpenClawSandboxRefusal,
 } from "../helpers/refusal-text.mjs";
 import {
@@ -246,13 +244,13 @@ const cases = [
     },
   ],
   [
-    "network policy additions refused at deploy under protected execution name the rule",
-    new ProtectedExecutionNetworkPolicyError("deploy"),
+    "network policy additions refused at save explain how to clear the rules",
+    new ProtectedExecutionNetworkPolicyError(),
     {
       status: 409,
       code: "SANDBOX_POLICY_PROTECTED_EXECUTION",
       message:
-        "Protected execution keeps only the Credential Proxy egress policy, so this Agent's network policy additions are refused. Remove them, then deploy.",
+        "The active version has a fixed network policy. Clear the saved additions before deploying again.",
     },
   ],
   [
@@ -333,25 +331,6 @@ const cases = [
       code: "DEPENDENCY_UNAVAILABLE",
       message:
         "GitHub access could not be prepared. Verify that the registered GitHub App is installed for the selected repositories, then retry.",
-    },
-  ],
-  [
-    "a stored credential source that breaks a later Gateway rule names the replacement",
-    new StoredCredentialSourceConfigError("token_url"),
-    {
-      status: 409,
-      code: "RESOURCE_CONFLICT",
-      message: storedCredentialSourceConfig("token_url"),
-    },
-  ],
-  [
-    "a stored openai credential source with removed base_url names the supported replacement and rollout order",
-    new StoredCredentialSourceConfigError("base_url"),
-    {
-      status: 409,
-      code: "RESOURCE_CONFLICT",
-      message:
-        "Saved config.base_url was removed. If supported, register a replacement for the same URL. Its config.authorized_base_url must permit the destination selected by the Agent revision. Rebind and redeploy Agents, then delete the old source once unused.",
     },
   ],
   [

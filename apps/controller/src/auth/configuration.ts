@@ -1,7 +1,12 @@
-import { isIP } from "node:net";
 import { domainToASCII } from "node:url";
 import { parse as parseDomain } from "tldts";
-import { isNonEmptyString } from "@openclaw-enterprise/utils";
+import {
+  ipv4HostRewritten,
+  isNonEmptyString,
+  stripUrlEdges,
+  writtenUrlHost,
+  writtenUserinfo,
+} from "@openclaw-enterprise/utils";
 
 // Kept apart from index.ts so callers can check auth configuration and name the issuer
 // without loading Better Auth (the initialization Job's already-bootstrapped path).
@@ -21,48 +26,14 @@ export function betterAuthIssuer(installationId: string): string {
   return `${OCC_BETTER_AUTH_ISSUER_PREFIX}${installationId}:better-auth`;
 }
 
-/** A bare hostname Node would dial as a different IPv4 address (`198.51.100` becomes `198.51.0.100`).
- * A hostname the URL parser rejects, such as `1.2.3.4.5` or `example.0x10`, cannot be dialled either.
- * isIP accepts only four decimal octets from 0 to 255 with no leading zeros, so a parsed host equal
- * to the written one is already in that form. */
+/** A bare hostname must parse and must not dial a different IPv4 address. */
 export function rewrittenIpv4Hostname(hostname: string): boolean {
-  let parsed: URL;
-  try {
-    parsed = new URL(`http://${hostname}`);
-  } catch {
-    return true;
-  }
-  if (isIP(parsed.hostname) !== 4) {
-    return false;
-  }
-  return parsed.hostname !== hostname;
-}
-// URL parsing strips only C0 controls and spaces from the ends. A character
-// class cannot spell that range: the linter rejects a null in a regex.
-function stripUrlEdges(value: string): string {
-  let start = 0;
-  let end = value.length;
-  while (start < end && value.charCodeAt(start) <= 0x20) {
-    start += 1;
-  }
-  while (end > start && value.charCodeAt(end - 1) <= 0x20) {
-    end -= 1;
-  }
-  return value.slice(start, end);
+  const parsed = URL.parse(`http://${hostname}`);
+  return parsed === null || ipv4HostRewritten(parsed, hostname);
 }
 
-// Refuses a URL whose IPv4 host Node rewrote. Node's URL parser reads a leading zero as octal,
-// and also accepts hex, shorthand and a single integer, then URL.toString() publishes that
-// other address. isIP accepts only four decimal octets from 0 to 255 with no leading zeros,
-// so a written host equal to the parsed one is already in that form. `setting` names the
-// URL in the error (OCC_AUTH_BASE_URL, observability.url).
 export function refuseRewrittenIpv4Host(setting: string, raw: string, parsed: URL): void {
-  if (isIP(parsed.hostname) !== 4) {
-    return;
-  }
-  const stripped = stripUrlEdges(raw);
-  const written = /^[a-z][a-z\d+.-]*:\/\/(?:[^/?#@]*@)?([^/?#:]+)/i.exec(stripped)?.[1];
-  if (written === parsed.hostname) {
+  if (!ipv4HostRewritten(parsed, writtenUrlHost(stripUrlEdges(raw)))) {
     return;
   }
   throw new Error(
@@ -70,12 +41,8 @@ export function refuseRewrittenIpv4Host(setting: string, raw: string, parsed: UR
   );
 }
 
-// Node drops an empty user info (https://@host, https://:@host, https:@host) and publishes the
-// host alone, while the chart refuses any @ in auth.baseUrl. Like URL parsing, this drops tabs
-// and newlines and skips slashes or backslashes after the scheme, so any @ before the host
-// counts. `setting` names the URL in the error.
 export function refuseWrittenUserinfo(setting: string, raw: string): void {
-  if (/^[a-z][a-z\d+.-]*:[/\\]*[^/\\?#]*@/i.test(stripUrlEdges(raw).replace(/[\t\n\r]/g, ""))) {
+  if (writtenUserinfo(raw)) {
     throw new Error(`${setting} must not contain user info or an @ before the host.`);
   }
 }

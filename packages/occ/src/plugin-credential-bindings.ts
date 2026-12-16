@@ -4,7 +4,7 @@ import {
   pathCovered,
   validRequestPath,
   type ConnectionTemplateVersion,
-  type StoredCredentialSource,
+  type CredentialSource,
   type CredentialSourceReference,
   type CredentialInjectionRule,
   validateInjectionRules,
@@ -50,7 +50,7 @@ export async function describePluginBindings(
   driver: PluginDriver | undefined,
   plugins: PluginDesiredState | undefined,
   bindings: readonly SelectedPluginBinding[],
-  sources: readonly StoredCredentialSource[],
+  sources: readonly CredentialSource[],
   releases?: PluginReleaseMap,
 ): Promise<ReadonlyMap<string, PluginDeploymentDescription>> {
   const descriptions = new Map<string, PluginDeploymentDescription>();

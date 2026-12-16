@@ -15,7 +15,10 @@
   "files": [
     {
       "path": "tests/integration/strands-stock-model-real.test.ts",
-      "expectedTests": ["an active stock Strands Box revision answers a fresh Codex model turn"]
+      "expectedTests": ["an active stock Strands Box revision answers a fresh Codex model turn"],
+      "ownership": {
+        "scenario": "drivers/sandbox/strands-box/serve-model"
+      }
     }
   ]
 }

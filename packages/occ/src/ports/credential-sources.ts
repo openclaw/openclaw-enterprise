@@ -1,10 +1,4 @@
-import type { CredentialPolicyReductionState } from "./credential-policy-reduction.ts";
-import type {
-  CredentialSource,
-  CredentialWithdrawal,
-  EgressInstallation,
-  EgressMaterialEvidence,
-} from "@openclaw-enterprise/contracts";
+import type { CredentialSource, CredentialWithdrawal } from "@openclaw-enterprise/contracts";
 
 /** Allow deployment to save its first reference, or interrupted registration to finish. */
 export const GIT_SOURCE_GRACE_MS = 5 * 60_000;
@@ -12,21 +6,6 @@ export const GIT_SOURCE_GRACE_MS = 5 * 60_000;
 export type StoredCredentialWithdrawal = CredentialWithdrawal;
 
 export interface CredentialSourceReadRepository {
-  listCredentialPolicyReductions(
-    namespaceId: string,
-    revisionId: string,
-  ): Promise<readonly CredentialPolicyReductionState[]>;
-  isEgressMaterialRejected(evidence: EgressMaterialEvidence): Promise<boolean>;
-  findEgressInstallation(
-    senderId: string,
-    sandboxId: string,
-  ): Promise<Readonly<EgressInstallation> | undefined>;
-
-  findRevisionEgressInstallation(
-    namespaceId: string,
-    revisionId: string,
-  ): Promise<Readonly<EgressInstallation> | undefined>;
-
   findCredentialSource(
     namespaceId: string,
     credentialSourceId: string,
@@ -56,16 +35,6 @@ export type CredentialSourceBlockingReference = "reference" | "withdrawal_work";
 export interface CredentialSourceRepository extends CredentialSourceReadRepository {
   requestOAuthRevocation(namespaceId: string, sourceId: string, principalId: string): Promise<void>;
   confirmOAuthRevocation(namespaceId: string, sourceId: string, at: string): Promise<void>;
-  rejectEgressMaterial(evidence: EgressMaterialEvidence): Promise<void>;
-  recordEgressInstallation(installation: EgressInstallation): Promise<void>;
-  retireEgressInstallation(namespaceId: string, revisionId: string): Promise<void>;
-  saveCredentialPolicyReduction(
-    namespaceId: string,
-    revisionId: string,
-    sourceId: string,
-    expected: CredentialPolicyReductionState | undefined,
-    next: CredentialPolicyReductionState,
-  ): Promise<boolean>;
   lockCredentialSource(
     namespaceId: string,
     credentialSourceId: string,

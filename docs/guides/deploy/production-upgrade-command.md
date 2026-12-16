@@ -17,6 +17,15 @@ from the [installation profile renderer](installation-profiles.md#render-files).
 Relative paths for the kubeconfig, rendered Installation, and CLI resolve from
 the profile directory. Relative expert paths resolve from the release checkout.
 
+When the controller image reference changes, even at the same digest,
+`plan`, `preflight`, and a new `apply` reject `stockLauncher.agentGrants`
+in either Strands Box Installation file. If only the candidate contains it,
+correct the candidate and plan again. If the baseline contains it, keep the
+current controller running. Removing the list can give other Agents access
+to the same Source. Review
+[Agent and Source permissions](../../reference/drivers/strands-box.md#use-a-managed-openai-source)
+and verify a migration and rollback procedure before changing the Installation.
+
 If Strands Box uses separate Gateway and companion images, skip the
 `imagePublication` and `images.runtime` examples. Both select one runtime for
 both image fields. The published Gateway image lacks the Box companion files.
@@ -255,8 +264,11 @@ to inspect the recorded state without contacting the cluster:
 occ installation upgrade status /path/to/original/evidence
 ```
 
-Status compares two reads of local markers. Run it again if the markers changed
-during inspection. For standalone preflight, it reports recorded startup checks
+Status reads the local markers twice. It then checks that the path still names
+the same directory. If status reports a change, verify the path and run status
+again. The evidence can change after the check.
+
+For standalone preflight, status reports recorded startup checks
 and any original-worker blocker. A startup marker alone leaves the final
 preflight outcome unknown. Standalone preflight exits without preparing an
 upgrade. Resolve any blocker and use fresh evidence for `apply`.
@@ -279,6 +291,17 @@ It can write the recorded local `installation.yaml`, replace data in the live
 mutable Installation Secret, or switch the Helm release to the recorded
 immutable Installation Secret. Treat those effects as possible even when the
 local files already match the candidate.
+
+If the upgrade changes the Installation, the rollout checksum covers the exact
+candidate bytes. Before Helm submission, resume can replace the original live
+bytes recorded in `before-live-installation.yaml`. After the command records
+Helm intent, the Secret must contain the exact `candidate-installation.yaml`
+bytes. Even a newline changes the checksum.
+
+On a mismatch, keep the maintenance freeze. Writers may already be stopped.
+Preserve the evidence and compare the selected Secret key privately with both
+files. Check admission changes and [reconcile the release](production-upgrade-recovery.md)
+before retrying. Do not edit the evidence to match the Secret.
 
 Resume asks for `yes` at a terminal. In automation, pass `--auto-approve`.
 Append the original expert options and required attestations after `--`.

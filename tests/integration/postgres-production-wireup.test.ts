@@ -272,6 +272,9 @@ function withCredentialDeliveryRegistration(
     async getDeploymentStatus() {
       assert.fail("Startup does not observe a deployment.");
     },
+    async retireSource() {
+      assert.fail("Startup does not retire credentials.");
+    },
     async removeDeployment() {
       assert.fail("Shutdown does not remove deployments.");
     },

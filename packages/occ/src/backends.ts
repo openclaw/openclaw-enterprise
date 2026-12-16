@@ -8,7 +8,13 @@ import type {
   OpenShellBackendDefinition,
 } from "@openclaw-enterprise/contracts";
 import { BACKEND_ID_MAX_CHARACTERS, isBackendId } from "@openclaw-enterprise/contracts";
-import { asRecord, deepFreeze, isNonEmptyString } from "@openclaw-enterprise/utils";
+import {
+  asRecord,
+  deepFreeze,
+  ipv4HostRewritten,
+  isNonEmptyString,
+  writtenUrlHost,
+} from "@openclaw-enterprise/utils";
 import {
   DriverSelectionError,
   ScopeViolationError,
@@ -18,27 +24,12 @@ import {
 const WORKSPACE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MAX_CHATGPT_CREDENTIAL_TTL_SECONDS = 30 * 24 * 60 * 60;
 
-/**
- * Both gateway clients parse a bare `host:port` as `http://<value>` and an origin
- * with `new URL`. Shorthand, a single integer, hex, and leading zeros then dial a
- * different IPv4 address (`192.168.1` becomes `192.168.0.1`). `isIP` accepts only four
- * decimal octets from 0 to 255 with no leading zeros, so comparing the written host with
- * the parsed one is enough.
- */
+/** Both gateway clients parse a bare host:port as HTTP, but its entire host is literal. */
 export function gatewayEndpointRewritesIpv4(raw: string): boolean {
-  let parsed: URL;
-  try {
-    parsed = new URL(raw.includes("://") ? raw : `http://${raw}`);
-  } catch {
-    return false;
+  if (raw.includes("://")) {
+    return ipv4HostRewritten(URL.parse(raw), writtenUrlHost(raw));
   }
-  if (isIP(parsed.hostname) !== 4) {
-    return false;
-  }
-  const written = raw.includes("://")
-    ? /^[a-z][a-z\d+.-]*:\/\/(?:[^/?#@]*@)?([^/?#:]+)/i.exec(raw)?.[1]
-    : raw.slice(0, raw.lastIndexOf(":"));
-  return written !== parsed.hostname;
+  return ipv4HostRewritten(URL.parse(`http://${raw}`), raw.slice(0, raw.lastIndexOf(":")));
 }
 
 type BackendMap = ReadonlyMap<string, BackendDefinition>;

@@ -287,14 +287,13 @@ process.exit(result.status ?? 1);
   );
 }
 
+const secondPass = "Enabling Keycloak sign-in (second Helm pass)";
+
 export function assertKeycloakSecondPassFailure(error: unknown) {
   const stdout = ownField(error, "stdout");
   const stderr = ownField(error, "stderr");
-  const code = ownField(error, "code");
-  const signal = ownField(error, "signal");
   const out = typeof stdout === "string" ? stdout : "";
   const err = typeof stderr === "string" ? stderr : "";
-  const secondPass = "Enabling Keycloak sign-in (second Helm pass)";
   const checkpoints: [string, string, string][] = [
     ["Keycloak second Helm pass", out, secondPass],
     ["injected second Helm pass failure", err, "injected second Helm pass failure"],
@@ -305,6 +304,24 @@ export function assertKeycloakSecondPassFailure(error: unknown) {
     return true;
   }
 
+  throw new Error(`dev up expected ${expected[0]}; ${keycloakStartupDiagnostic(error)}`);
+}
+
+export function requireKeycloakStartup<T>(startup: Promise<T>): Promise<T> {
+  // execFile copies stderr into the message. Keep the original error out of the cause chain.
+  return startup.catch((error: unknown) => {
+    throw new Error(`dev up failed during Keycloak startup; ${keycloakStartupDiagnostic(error)}`);
+  });
+}
+
+function keycloakStartupDiagnostic(error: unknown) {
+  const stdout = ownField(error, "stdout");
+  const stderr = ownField(error, "stderr");
+  const code = ownField(error, "code");
+  const signal = ownField(error, "signal");
+  const killed = ownField(error, "killed");
+  const out = typeof stdout === "string" ? stdout : "";
+  const err = typeof stderr === "string" ? stderr : "";
   // Launcher streams can contain credentials with arbitrary delimiters. Publish only
   // fixed labels, even when the launcher stops before either fault is injected.
   const stages: [string, string][] = [
@@ -332,9 +349,17 @@ export function assertKeycloakSecondPassFailure(error: unknown) {
       : typeof signal === "string" && Object.hasOwn(osConstants.signals, signal)
         ? signal
         : "unknown";
-  throw new Error(
-    `dev up expected ${expected[0]}; last observed stage=${stage}; exit=${exit} signal=${termination}; failed-build=${failedBuild} build-error=${buildError}.`,
-  );
+  // A progress marker is not the failure record. Trust only a complete, ordinary exit.
+  const startup = startupFailureObservation();
+  startup.write(out);
+  const observation = startup.finish(exit, signal, killed !== false || signal !== null);
+  let primary = "primary-stage=unavailable";
+  if (observation) {
+    primary = `primary-stage=${observation.primaryStage} cleanup-failed=${observation.cleanupFailed} parent-context-done=${observation.parentContextDone}`;
+  } else if (code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
+    primary += " output-limit=true";
+  }
+  return `last observed stage=${stage}; exit=${exit} signal=${termination}; failed-build=${failedBuild} build-error=${buildError}; ${primary}.`;
 }
 
 export function registerInstallationKeycloak() {
@@ -371,7 +396,7 @@ export function registerInstallationKeycloak() {
       const password = ` ${randomUUID()} `;
       const environment: NodeJS.ProcessEnv = fixture.environment;
       environment.OPENCLAW_DEV_PASSWORD = `${password}\r\n`;
-      const up = await fixture.dev("up");
+      const up = await requireKeycloakStartup(fixture.dev("up"));
       assert.equal((await fixture.read("initial-admin-password")) === password, true);
       const instructions = keycloakInstructions(up.stdout);
       const { browserPort } = fixture;

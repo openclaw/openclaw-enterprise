@@ -14,7 +14,10 @@
   ],
   "files": [
     {
-      "path": "tests/integration/ssh-compute-real.test.ts"
+      "path": "tests/integration/ssh-compute-real.test.ts",
+      "ownership": {
+        "scenario": "drivers/compute/manage-host"
+      }
     }
   ]
 }
