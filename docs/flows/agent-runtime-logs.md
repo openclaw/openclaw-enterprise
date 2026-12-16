@@ -1,7 +1,7 @@
 ---
 created: 2026-09-30
-updated: "2026-12-07"
-last_updated_session: "authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667"
+updated: "2026-12-16"
+last_updated_session: "authoring-run/357a8544-bb56-434f-a0db-cbed9306fd08"
 ---
 
 # Agent runtime logs flow
@@ -117,35 +117,38 @@ container's exact kubelet `400` waiting-to-start Status (`PodInitializing`,
 status cannot hide output. Other failures keep their mapping.
 `kubernetesRuntimeLogLine` separates kubelet's RFC3339 timestamp from each raw
 line and converts numeric offsets to UTC while retaining every fractional digit.
-Unknown or malformed offset prefixes remain untimed raw text. A cursor
-poll derives `sinceSeconds` from the cursor: from its newest delivered line, or,
-when the view has delivered nothing yet, from the previous read (a full or
-byte-cut tail then emits `window_exceeded`). If every poll stalls because a line cannot fit the 1 MiB read limit, and that
-cut line is over about 3 seconds old, the cursor resumes from the current read.
-`window_exceeded` dates the lost interval. A carried PEM block loses its time
-boundary and stays conservatively masked. Earlier lines are dropped.
-Cursors are signed, not encrypted. Keyed line and window hashes prevent testing masked values;
-even verified `v1` cursors expire into a new audited view.
-For the frontier time, the cursor stores `frontierComplete`, `frontierCount`
-and the last 16 hashes. Positional de-duplication requires a complete frontier,
-its group's first line in the read (an earlier timestamp or a short uncut page),
-ordered valid times and matching suffix hashes. It skips `frontierCount`
-occurrences, preserving groups larger than 16. Hash fallback consumes matching
-occurrences and invalidates the count when delivering at that frontier. A new
-hash is accepted only with complete hash history; extra identical occurrences
-also require frontier completeness.
+Unknown or malformed offset prefixes remain untimed raw text.
+OCC keeps the initial `sinceSeconds` bound after a nonempty read and filters
+older overlap. Otherwise polls resume from the last delivered timestamp or,
+for empty views, the previous read (full or cut tails report `window_exceeded`).
 
-Completeness requires an ordered consumed prefix after the earliest fetched time,
-or a short uncut Driver page, and persists while time stays unchanged. Otherwise
-matching-time text stays suppressed; the page advancing time reports
-`window_exceeded` at it. Enlarging a cut tail must not reveal old occurrences as new. Legacy counts are inferred only below
-16 hashes. Byte cuts preserve counts for complete frontiers.
-It emits `stream_replaced`,
-`window_exceeded`, `cursor_expired` or `truncated` gaps, and passes the rest to
-`runtime-logs/sanitize.ts:sanitizeRuntimeLogChunk`, the only producer of
-`SanitizedRuntimeLogRecord`. `page-budget.ts` measures serialized pages,
-signed cursors and the HTTP envelope against 512 KiB. Oversized pages shrink to a fitting, not maximal, prefix without new I/O or audits. Fetched masking/withholding persist;
-state advances through delivered rows.
+A 1 MiB Driver cut advances the read within that bound. If the same overlap
+blocks every poll, OCC waits until all timed rows, including the partial row,
+are over 3 seconds old. It resumes from this read, dates `window_exceeded` at
+the cut and keeps open PEM blocks masked.
+
+Keyed hashes protect masked values in signed, unencrypted cursors. Verified
+`v1` cursors expire into new audited views. After a clock step back, OCC
+tracks the matching prefix across page cuts to identify earlier appends.
+If one to eight rows roll off, the entire remaining suffix (at least two
+rows) must match the new prefix. Quiet polls preserve this position.
+
+An ordered prefix after an earlier timestamp or a short uncut page establishes
+`frontierComplete`. With the group start and matching suffix hashes in order,
+OCC skips `frontierCount` occurrences, even beyond 16. Otherwise each hash
+matches one occurrence. New text requires full history; extra copies also
+require completeness. Hash recovery invalidates the count. Advancing past
+ambiguous rows reports `window_exceeded` at their time.
+
+`cursor.ts` keeps up to 16 hashes. To fit 1,900 payload characters it shortens
+only the latest history. A `null` count prevents inference from a short history
+as on legacy cursors.
+
+OCC reports `stream_replaced`, `window_exceeded`, `cursor_expired` or `truncated`
+and passes rows to `runtime-logs/sanitize.ts:sanitizeRuntimeLogChunk`, the only
+producer of `SanitizedRuntimeLogRecord`. `page-budget.ts` fits the serialized
+response, cursor and HTTP metadata within 512 KiB without more reads or audits.
+Fetched masking and withholding persist; only delivered rows advance state.
 
 Signed `pemOpen`/`pemAfterTime` describe delivered boundaries, never fetched overlap.
 Timestamp order is validated through the last delivered line; each line is
@@ -275,6 +278,10 @@ Driver failures use fixed `RUNTIME_LOGS_*` codes; requests have ten-second deadl
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-16 01:34: Clarify time bounds, quiet rolls and cursor size after cuts. (authoring-run/357a8544-bb56-434f-a0db-cbed9306fd08 - 9e2bf9c7e1e160a033d976bd96873933ac678019)
+
+- 2026-12-16 00:57: Preserve container cursor progress when timestamps go backward. (authoring-run/0ab24b4d-ba12-40d2-8bd8-498dfd719e45 - 0169974da6eda40d0518caca1c1d45633e8e9013)
 
 - 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
 
