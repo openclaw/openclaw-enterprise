@@ -160,18 +160,17 @@ uncertain installation.
 ## Runtime status and logs
 
 `occ agent runtime AGENT_ID` and `occ agent logs AGENT_ID` read the
-[Agent logs](../guides/topics/agent-logs.md) routes. Without `--revision ID`,
-a candidate with Pods is read unless exact active metadata proves it older.
-Unreadable or invalid active metadata does not exclude that Pod candidate.
-A candidate with only provider Harness status (`running`, `starting`, or `lost`)
-needs to be proven newer; `unknown` alone is not runtime evidence. Otherwise
-both read the selected version, else the latest version you can `read`. They print the revision ID they
-read to stderr; a reader without Agent `operate` cannot probe runtime status, so the
-notice names the other readable version to pass. Notices call any other version newer or
-older only when the selected version's metadata proves it. If a runtime probe
-selects a different revision from the active one and the CLI cannot write that
-notice, it exits nonzero before showing status or fetching logs. Pass
-`--revision ID` to choose a revision explicitly.
+[Agent logs](../guides/topics/agent-logs.md) routes. Pin a version with
+`--revision ID`. Otherwise both prefer a candidate with Pods unless active
+revision metadata proves it older. Harness status alone (`running`, `starting`,
+or `lost`, excluding `unknown`) requires a proven newer candidate. Both fall
+back to the selected version, then the latest readable one.
+
+Automatic selection names the revision on stderr, stating its order only
+when active metadata proves it. Without Agent `operate`, the CLI cannot probe
+runtime status and suggests the other readable ID. If it cannot announce a
+switch from the active revision, it exits nonzero before showing status or
+fetching logs.
 
 `runtime` accepts `-o table|json|yaml`
 and needs Agent `operate` and `read` plus `read` on the Agent revision. Its table output

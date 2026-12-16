@@ -1,7 +1,7 @@
 ---
 created: 2026-09-30
 updated: "2026-12-16"
-last_updated_session: "codex/report-runtime-selection-failure"
+last_updated_session: "authoring-run/21ddb49e-c816-499a-8e17-842d74e36b5c"
 ---
 
 # Agent runtime logs flow
@@ -279,7 +279,7 @@ Driver failures use fixed `RUNTIME_LOGS_*` codes; requests have ten-second deadl
 
 ## Changelog
 
-- 2026-12-16 10:36: Document failed notices when selecting a non-active revision. (codex/report-runtime-selection-failure)
+- 2026-12-16 10:36: Document failed notices when selecting a non-active revision. (authoring-run/21ddb49e-c816-499a-8e17-842d74e36b5c - a4db556d525cfd4200e293e351588522b37e0fa5)
 
 - 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
 
