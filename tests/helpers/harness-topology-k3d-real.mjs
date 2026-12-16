@@ -3236,6 +3236,7 @@ const gatewayPrivatePaths = [
   ["client", "/home/node/.openclaw/client"],
   ["agent", "/home/node/.openclaw/agents/main/agent"],
   ["media", "/home/node/.openclaw/media"],
+  ["delivery-queue-media", "/home/node/.openclaw/delivery-queue-media"],
   ["worktrees", "/home/node/.openclaw/worktrees"],
   ["worktree-sources", "/home/node/.openclaw/worktree-sources"],
   ["skill-library", "/home/node/.openclaw/skill-library"],
