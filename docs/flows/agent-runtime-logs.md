@@ -1,7 +1,7 @@
 ---
 created: 2026-09-30
 updated: "2026-12-16"
-last_updated_session: "authoring-run/24ccf11f-2461-45e2-a79b-d48488fbcc66"
+last_updated_session: "authoring-run/0a0e26b3-6852-4124-b986-47b6230a4758"
 ---
 
 # Agent runtime logs flow
@@ -182,12 +182,12 @@ exposes nothing else. The client rejects impossible `since_time` dates before gR
 timestamped supervisor lines and filters by those timestamps. Resume overlaps
 `SANDBOX_LOG_OVERLAP_MS`; the cursor's delivered line hashes are consumed on reread
 ([limits](../guides/topics/agent-logs.md#sandbox-source)). First pages retain the requested window start.
-Signed checkpoints retain prefix digest/count, query floor and baseline, with
-2-second container overlap. Timed windows resume progress; changed tails or
-ambiguous replacements reset with gaps. Sandbox pins short/unordered windows,
-untimed rows and overflowing groups. Full timed groups use counted overlap;
-cuts retain a rollover witness. Uncertain context resets with a gap and replay;
-container recovery omits the gap only for proven overlap on short, uncut reads.
+Signed checkpoints retain prefix digest/count, query floor and baseline.
+Sandbox pins short/unordered windows, untimed rows and overflowing groups.
+Full timed groups use counted overlap; cuts retain a rollover witness.
+Uncertain context resets with a gap and replay.
+After container checkpoint loss, only proven short overlap between uncut
+Driver reads avoids a gap. A prior cut warns even if its partial row returned.
 All-untimed Driver byte cuts retain progress;
 mixed cuts advance through time with an explicit reset that may replay untimed rows.
 Matching checkpoints retain positional proof. Stable windows drain overflowing groups. UID/restarts reset progress; PEM recovery
@@ -281,6 +281,8 @@ Driver failures use fixed `RUNTIME_LOGS_*` codes; requests have ten-second deadl
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-16 03:27: Clarify prior cuts. (authoring-run/0a0e26b3-6852-4124-b986-47b6230a4758 - 9e2bf9c7e1e160a033d976bd96873933ac678019)
 
 - 2026-12-16 03:08: Clarify shorter overlaps. (authoring-run/24ccf11f-2461-45e2-a79b-d48488fbcc66 - 9e2bf9c7e1e160a033d976bd96873933ac678019)
 

@@ -291,6 +291,48 @@ test("container clock rollover advances on a full tail beyond the stored hash co
   }
 });
 
+test("container checkpoint recovery accounts for prior Driver cuts and full tails", async (t) => {
+  const start = Date.parse("2026-09-30T12:09:48Z");
+  const row = (raw: string, second: number) => ({ time: iso(start + second * 1000), raw });
+  const high = row("H", 12);
+  const a = row("A", 8);
+  const b = row("B", 9);
+  const partial = row("P", 5);
+  const next = [a, b, row("C", 13)];
+  const check = async (before: LogLine[], tailLines: number, gaps: number, truncated = false) => {
+    const reader = pollReader();
+    const first = await reader.poll(before, {
+      query: { tailLines: Math.max(before.length, tailLines) },
+      truncated,
+    });
+    const query = { tailLines };
+    const page = await reader.poll(next, { query, elapsed: 1000 });
+    if (truncated) {
+      // At second 13 the overlap starts at 7. P was never delivered and is now outside it.
+      assert.equal(gapCount(first, "truncated"), 1);
+      assert.ok(!messages(first).includes("P"));
+      assert.equal(reader.requests.at(-1)?.sinceSeconds, 6);
+    }
+    assert.deepEqual(messages(page), ["C"]);
+    assert.equal(gapCount(page, "window_exceeded"), gaps);
+    assert.deepEqual((await reader.poll(next, { query, elapsed: 2000 })).records, []);
+  };
+
+  await t.test("a unique suffix does not account for P", () =>
+    check([high, a, b, partial], 4, 1, true),
+  );
+  // The narrowed read also excludes X, so only the timestamp frontier matches.
+  await t.test("a covered frontier does not account for P", () =>
+    check([high, a, row("X", 6), b, partial], 5, 1, true),
+  );
+  await t.test("a short uncut suffix accounts for the overlap", () => check([high, a, b], 4, 0));
+  await t.test("a full suffix reports one gap", () => check([high, a, b], 3, 1));
+  // Dropping nine rows exceeds the signed shifts. The frontier is still present.
+  const long = [...range(9).map((i) => row(`H${i}`, 12)), a, b];
+  await t.test("a short uncut frontier needs no gap", () => check(long, 4, 0));
+  await t.test("a full frontier reports one gap", () => check(long, 3, 1));
+});
+
 test("container clock rollover retains progress until a Driver byte cut clears", async () => {
   const reader = pollReader();
   const now = Date.parse("2026-09-30T12:10:00Z");

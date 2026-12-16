@@ -644,11 +644,8 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
       return false;
     });
   }
-  // Recovery from delivered progress loses nothing when the changed window still
-  // starts before the delivered frontier and holds its delivered lines (a clock
-  // step back can order new lines before it): its ordered timed lines then hold
-  // every later line, and de-duplication proved each withheld frontier line
-  // delivered. Full or cut windows still report the closing checkpoint's gap below.
+  // An ordered window covers the frontier if it starts earlier and every
+  // withheld occurrence at the frontier was already delivered.
   const recoveredFrontier =
     recoverDelivered &&
     dedupResume !== undefined &&
@@ -658,15 +655,16 @@ export async function readRuntimeLogPage(input: ReadRuntimeLogPageInput): Promis
     completeLines.length > 0 &&
     orderedTimedLines(completeLines) &&
     compareRuntimeLogTime(completeLines[0]!.time!, dedupResume.lastTime!) < 0;
-  const recoveredRoll =
-    rolled > 0 &&
+  // Both proofs cover only complete rows. A prior Driver cut can leave an
+  // undelivered partial row below the new read bound, even on a unique roll.
+  const recoveryCoversWindow =
+    checkpoint?.truncated === false &&
     chunk.lines.length < query.tailLines &&
     !chunk.truncated &&
-    !hasShorterOverlap(completeLines, rolled);
+    (recoveredFrontier || (rolled > 0 && !hasShorterOverlap(completeLines, rolled)));
   if (
     checkpointLost &&
-    !recoveredRoll &&
-    !recoveredFrontier &&
+    !recoveryCoversWindow &&
     !leading.some((record) => record.type === "gap" && record.reason === "window_exceeded")
   ) {
     leading.push(runtimeLogGap("window_exceeded", observedStream, earliest));
