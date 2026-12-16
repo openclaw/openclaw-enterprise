@@ -85,3 +85,35 @@ Other catalog discovery calls omit the new field. IAM, Source ownership, consent
 
 - 2026-11-25: Propose selected-Driver ownership of authenticated MCP tool results.
 - 2026-10-30: Propose per-Agent plugin catalog selection.
+
+## Amendment: separate tool discovery from Agent request permissions
+
+An Agent's static Connection Template may permit only `POST` to a server. The Model Context Protocol client in OCC can also open an event stream with `GET` or end its own session with `DELETE`. Do not add these methods to the Agent's permissions to let OCC manage a session.
+
+For authenticated discovery, keep permission to use the Source and bind the credential to its intended server. OCC runs the discovery client against that server, without applying the Agent's method list to the session. Keep the checks for OAuth consent, delegated access and changes to the selected account. Public discovery sends no credential. This replaces the method check in the authenticated discovery amendment above. Agent configuration and deployment still check the Template.
+
+### Interface changes
+
+#### APIs
+
+No changes.
+
+#### IAM
+
+No changes.
+
+#### Database entities
+
+No changes.
+
+#### Driver contracts
+
+For discovery, the Plugin Driver qualifies the server independently of the Agent's permitted HTTP methods. It does not grant access to a different server. Runtime slot validation is unchanged.
+
+### Simplifications
+
+Use a single discovery transport for public and authenticated sessions. Do not copy Agent request policy into the control plane or broaden a shared Template for session cleanup.
+
+### Acceptance Criteria
+
+With a static Source restricted to POST for Agent use, verify that OCC lists tools and closes its session. Verify that an unrelated server receives no credential, read permission alone cannot start discovery, and deployment still enforces the Agent's request rules.
