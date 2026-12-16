@@ -804,11 +804,6 @@
     },
     {
       "path": "tests/integration/postgres-worker-stale-claim.test.ts",
-      "ownership": {
-        "cases": {
-          "queued heartbeats do not extend a claim after the worker stops Compute on lease loss": "installation/initialize"
-        }
-      },
       "expectedTests": [
         "a worker stopped while claiming a Namespace leaves its only attempt for the next worker",
         "a stopping worker cannot return a Namespace claim after another worker takes it",
@@ -828,6 +823,7 @@
           "a stopping worker returns the new attempt for repository cleanup below the cap": "drivers/repo/manage-session",
           "a worker that loses its claim during Compute cannot publish Namespace status, lifecycle audit, or completion": "installation/create-namespace",
           "a worker whose lease renewal answers after the lease drops the claim before its Compute effect": "installation/create-namespace",
+          "queued heartbeats do not extend a claim after the worker stops Compute on lease loss": "installation/create-namespace",
           "a stale worker whose held renewal succeeds after a takeover starts no Compute effect": "installation/create-namespace",
           "a stale worker whose held interval renewal succeeds after a takeover stopped its effect first": "installation/create-namespace",
           "a worker whose lease renewal is never answered stops its Compute effect once the lease runs out": "installation/create-namespace",
