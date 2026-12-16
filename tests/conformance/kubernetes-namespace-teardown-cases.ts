@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import type { TestContext } from "node:test";
 
 import type { Namespace, SandboxDriver } from "@openclaw-enterprise/contracts";
 import { sandboxNamespaceLifecycleBinding } from "../../apps/controller/src/composition/namespace-lifecycle.ts";
@@ -28,6 +29,7 @@ import {
 import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
 import { twoClusterOptions } from "./kubernetes-gateway-routing-cases.ts";
 import {
+  adoptedSplitLayoutNamespaces,
   namespaceListClient,
   previousTenantNamespaceName,
 } from "./kubernetes-namespace-placement-cases.ts";
@@ -38,6 +40,10 @@ function forbidden() {
   const require = createRequire(new URL("../../apps/controller/package.json", import.meta.url));
   const { ApiException }: Pick<KubernetesSdk, "ApiException"> = require("@kubernetes/client-node");
   return new ApiException(403, "Forbidden", JSON.stringify({ code: 403 }), {});
+}
+
+function unavailable() {
+  return Object.assign(new Error("unavailable"), { statusCode: 503 });
 }
 
 function repositoryTeardownOptions() {
@@ -69,6 +75,140 @@ function sandboxDeletion(
       new AbortController().signal,
       () => {},
     );
+}
+
+const deletingTenant: Namespace = { ...tenant, status: "deleting" };
+const removed = { namespaceId: tenant.id, namespaceDeleted: true };
+const refused = { namespaceId: tenant.id, namespaceDeleted: false, failure: "permanent" };
+const retryable = { namespaceId: tenant.id, namespaceDeleted: false, failure: "retryable" };
+const cleanupReason = "Namespace cleanup failed.";
+const tenantAccessHint = "KUBERNETES_TENANT_ACCESS_DENIED";
+
+type Core = InstanceType<KubernetesSdk["CoreV1Api"]>;
+type DeleteRequest = Parameters<Core["deleteNamespace"]>[0];
+// Strings record read observations. Tuples record every attempted side effect in call order.
+type NamespaceTrace = (
+  string | [string, DeleteRequest] | ["provider setup" | "provider cleanup"]
+)[];
+
+function namespacePlane(
+  plane: "tenant" | "control" | "execution",
+  items: Parameters<typeof namespaceListClient>[0][number][],
+  trace: NamespaceTrace,
+) {
+  return {
+    ...namespaceListClient(items),
+    async readNamespace({ name }: { name: string }) {
+      const item = items.find(({ metadata }) => metadata?.name === name);
+      trace.push(`${plane} ${name} ${item ? "hit" : "miss"}`);
+      if (!item) {
+        throw Object.assign(new Error("Not found"), { statusCode: 404 });
+      }
+      return structuredClone(item);
+    },
+    async deleteNamespace(request: DeleteRequest) {
+      trace.push([plane, structuredClone(request)]);
+      const index = items.findIndex(({ metadata }) => metadata?.name === request.name);
+      const uid = items[index]?.metadata?.uid;
+      assert.ok(uid);
+      assert.equal(request.body?.preconditions?.uid, uid);
+      items.splice(index, 1);
+    },
+  };
+}
+
+function uidDelete({ name, uid }: { name: string; uid?: string | undefined }) {
+  assert.ok(uid);
+  return { name, body: { preconditions: { uid } } };
+}
+
+export async function checkAdoptedNamespaceDeletion(t: TestContext) {
+  const { adopted, relabelled } = adoptedSplitLayoutNamespaces();
+  const items = [adopted, relabelled];
+  const trace: NamespaceTrace = [];
+  const core = namespacePlane("tenant", items, trace);
+  const list = t.mock.method(core, "listNamespace");
+  const version = { getCode: async () => ({ gitVersion: "v1.35.0" }) };
+  const driver = new KubernetesComputeDriver(options());
+  Object.assign(driver, { apiClients: Promise.resolve({ core, version }) });
+
+  assert.deepEqual(await driver.preflight(), { warnings: [] });
+  const [preflight] = list.mock.calls;
+  assert.equal(preflight?.arguments[0]?.labelSelector, "openclaw.dev/gateway-namespace");
+  assert.deepEqual((await preflight?.result)?.items, [adopted]);
+  assert.deepEqual(await driver.deleteNamespace(deletingTenant), removed);
+  assert.deepEqual(trace.filter(Array.isArray), [["tenant", uidDelete(adopted.metadata)]]);
+  assert.deepEqual(items, [relabelled]);
+}
+
+function gatewayDeletionFixture(external = false) {
+  const driver = new KubernetesComputeDriver(twoClusterOptions());
+  const gateway = driver["gatewayNamespaceManifest"]({ namespaceId: tenant.id });
+  gateway.metadata.uid = "owned-gateway-namespace-uid";
+  const customer = { apiVersion: "v1", kind: "Namespace", metadata: { name: "customer-support" } };
+  const trace: NamespaceTrace = [];
+  const control = namespacePlane("control", [gateway], trace);
+  const execution = namespacePlane("execution", external ? [customer] : [], trace);
+  Object.assign(driver, {
+    apiClients: Promise.resolve({ core: control }),
+    executionApiClients: Promise.resolve({ core: execution }),
+  });
+  return { driver, gateway, trace };
+}
+
+function eligibilityReads(gateway: string, external = false) {
+  const missing = `execution ${kubernetesNamespaceName(tenant.id)} miss`;
+  return [external ? "execution customer-support hit" : missing, `control ${gateway} hit`];
+}
+
+export async function checkTenantLabelRefusal() {
+  const { driver, gateway, trace } = gatewayDeletionFixture();
+  gateway.metadata.labels = { ...gateway.metadata.labels, "openclaw.dev/namespace": tenant.id };
+
+  assert.deepEqual(await driver.deleteNamespace(deletingTenant), refused);
+  assert.deepEqual(trace, eligibilityReads(gateway.metadata.name));
+}
+
+export async function checkGatewayDeletionAfterDataPlaneLoss(t: TestContext) {
+  for (const external of [false, true]) {
+    for (const foreign of [false, true]) {
+      const { driver, gateway, trace } = gatewayDeletionFixture(external);
+      const { metadata } = gateway;
+      if (foreign) {
+        metadata.annotations = { ...metadata.annotations, "openclaw.dev/namespace-id": "ns_other" };
+      }
+      const eligibility = t.mock.method(driver, "checkNamespaceDeletion");
+      const hooks = {
+        async ensureNamespace(): Promise<never> {
+          trace.push(["provider setup"]);
+          assert.fail("Deletion must not run setup.");
+        },
+        async deleteNamespace() {
+          trace.push(["provider cleanup"]);
+          return { ...removed };
+        },
+      };
+      const result = await reconcileNamespaceLifecycle(
+        driver,
+        [{ id: "provider", hooks }],
+        external ? { ...deletingTenant, existingNamespace: "customer-support" } : deletingTenant,
+        "deleted",
+        new AbortController().signal,
+        () => assert.ok(!foreign, "Foreign ownership must stop at eligibility"),
+      );
+      assert.equal(eligibility.mock.callCount(), 1);
+      assert.deepEqual(result, foreign ? refused : removed);
+      // Eligibility must inspect both targets before OCC lets the provider or Compute delete.
+      const reads = eligibilityReads(metadata.name, external);
+      assert.deepEqual(foreign ? trace : trace.slice(0, reads.length), reads);
+      if (foreign) {
+        continue;
+      }
+      const deletion = ["control", uidDelete(metadata)];
+      const expected = external ? [deletion] : [["provider cleanup"], deletion];
+      assert.deepEqual(trace.filter(Array.isArray), expected);
+    }
+  }
 }
 
 export async function checkSandboxCleanupBeforeNamespaceDeletion() {
@@ -137,19 +277,11 @@ export async function checkSandboxCleanupBeforeNamespaceDeletion() {
   const remove = sandboxDeletion(driver, sandboxDriver, { ...tenant, status: "deleting" });
 
   // A provider cleanup failure must leave the Kubernetes Namespace intact for a safe retry.
-  assert.deepEqual(await remove(), {
-    namespaceId: tenant.id,
-    namespaceDeleted: false,
-    failure: "retryable",
-    reason: "Namespace cleanup failed.",
-  });
+  assert.deepEqual(await remove(), { ...retryable, reason: cleanupReason });
   assert.equal(present, true);
   assert.deepEqual(calls, ["sandbox-cleanup"]);
 
-  assert.deepEqual(await remove(), {
-    namespaceId: tenant.id,
-    namespaceDeleted: true,
-  });
+  assert.deepEqual(await remove(), removed);
   assert.deepEqual(calls, ["sandbox-cleanup", "sandbox-cleanup", "kubernetes-delete"]);
 }
 
@@ -166,13 +298,11 @@ export async function checkNamespaceDeletionPermissionHint() {
   // RBAC is checked before existence, so a Namespace that never received its tenant
   // RoleBindings cannot clean up and needs a hint naming the missing grant.
   assert.deepEqual(await deleteWith(forbidden()), {
-    observation: { namespaceId: tenant.id, namespaceDeleted: false, failure: "permanent" },
-    hintCode: "KUBERNETES_TENANT_ACCESS_DENIED",
+    observation: refused,
+    hintCode: tenantAccessHint,
   });
   // Any other failure keeps the plain observation, so the hint never hides a different cause.
-  assert.deepEqual(await deleteWith(Object.assign(new Error("unavailable"), { statusCode: 503 })), {
-    observation: { namespaceId: tenant.id, namespaceDeleted: false, failure: "retryable" },
-  });
+  assert.deepEqual(await deleteWith(unavailable()), { observation: retryable });
 
   // The Sandbox cleans its tenant resources before Compute deletes anything, so its denial needs the hint too.
   const sandboxDeleteWith = (cleanupError: Error) => {
@@ -195,25 +325,12 @@ export async function checkNamespaceDeletionPermissionHint() {
     });
   };
   assert.deepEqual(await sandboxDeleteWith(forbidden()), {
-    observation: {
-      namespaceId: tenant.id,
-      namespaceDeleted: false,
-      failure: "permanent",
-      reason: "Namespace cleanup failed.",
-    },
-    hintCode: "KUBERNETES_TENANT_ACCESS_DENIED",
+    observation: { ...refused, reason: cleanupReason },
+    hintCode: tenantAccessHint,
   });
-  assert.deepEqual(
-    await sandboxDeleteWith(Object.assign(new Error("unavailable"), { statusCode: 503 })),
-    {
-      observation: {
-        namespaceId: tenant.id,
-        namespaceDeleted: false,
-        failure: "retryable",
-        reason: "Namespace cleanup failed.",
-      },
-    },
-  );
+  assert.deepEqual(await sandboxDeleteWith(unavailable()), {
+    observation: { ...retryable, reason: cleanupReason },
+  });
 
   // Tenant RoleBindings cannot authorize the control-plane Gateway namespace, so its denial stays unhinted.
   const twoCluster = new KubernetesComputeDriver(twoClusterOptions());
@@ -248,7 +365,7 @@ export async function checkNamespaceDeletionPermissionHint() {
   Object.assign(twoCluster, { apiClients: Promise.resolve(apiClients) });
   assert.deepEqual(
     await captureNamespaceHint(() => twoCluster.deleteNamespace({ ...tenant, status: "deleting" })),
-    { observation: { namespaceId: tenant.id, namespaceDeleted: false, failure: "permanent" } },
+    { observation: refused },
   );
 }
 
@@ -348,8 +465,8 @@ export async function checkRepositoryWorkloadPermissionHint() {
     throw forbidden();
   };
   assert.deepEqual(await captureNamespaceHint(() => fixture.teardown()), {
-    observation: { namespaceId: tenant.id, namespaceDeleted: false, failure: "permanent" },
-    hintCode: "KUBERNETES_TENANT_ACCESS_DENIED",
+    observation: refused,
+    hintCode: tenantAccessHint,
   });
 }
 
@@ -358,9 +475,7 @@ export async function checkBrokerIngressDenialHasNoTenantHint() {
   fixture.driver["reconcileRepositoryIngress"] = async () => {
     throw forbidden();
   };
-  assert.deepEqual(await captureNamespaceHint(() => fixture.teardown()), {
-    observation: { namespaceId: tenant.id, namespaceDeleted: false, failure: "permanent" },
-  });
+  assert.deepEqual(await captureNamespaceHint(() => fixture.teardown()), { observation: refused });
 }
 
 interface AdoptionNamespace {
@@ -532,7 +647,7 @@ export async function checkExistingNamespaceAdoption() {
   );
 
   const neverAdopted = await run({ deleting: true });
-  assert.deepEqual(neverAdopted.result, { namespaceId: tenant.id, namespaceDeleted: true });
+  assert.deepEqual(neverAdopted.result, removed);
   assert.deepEqual(neverAdopted.patches, []);
 
   for (const mutate of [
@@ -541,11 +656,7 @@ export async function checkExistingNamespaceAdoption() {
     (namespace) => (namespace.metadata.annotations["openclaw.dev/namespace-id"] = "ns_other"),
   ] satisfies MutateNamespace[]) {
     const ambiguous = await run({ mutate, deleting: true });
-    assert.deepEqual(ambiguous.result, {
-      namespaceId: tenant.id,
-      namespaceDeleted: false,
-      failure: "permanent",
-    });
+    assert.deepEqual(ambiguous.result, refused);
     assert.deepEqual(ambiguous.patches, []);
   }
 
@@ -878,9 +989,8 @@ function adoptedNamespaceTeardownFixture(
 // Finding 1400: an existing namespace outlives its OCC Namespace, so teardown removes the
 // orphans a failed create left there, matched by this Namespace's full ownership only.
 export async function checkAdoptedNamespaceOrphanTeardown() {
-  const deleted = { namespaceId: tenant.id, namespaceDeleted: true };
   const swept = adoptedNamespaceTeardownFixture();
-  assert.deepEqual(await swept.teardown(), deleted);
+  assert.deepEqual(await swept.teardown(), removed);
   // Without repository credentials the worker may not list Secrets (finding 2201), so the
   // Secret orphan stays: the documented gap. ConfigMaps and ServiceAccounts are swept.
   assert.deepEqual(swept.remaining(), [...swept.kept, "Secret:secret-orphan"].sort());
@@ -888,7 +998,7 @@ export async function checkAdoptedNamespaceOrphanTeardown() {
 
   const repositoryOptions = repositoryTeardownOptions();
   const all = adoptedNamespaceTeardownFixture(repositoryOptions);
-  assert.deepEqual(await all.teardown(), deleted);
+  assert.deepEqual(await all.teardown(), removed);
   assert.deepEqual(all.remaining(), [...all.kept].sort());
   // Only the orphans and OCE's fixed infrastructure were deleted.
   assert.deepEqual(all.state.calls.filter((call) => call.startsWith("delete ")).sort(), [
@@ -906,7 +1016,7 @@ export async function checkAdoptedNamespaceOrphanTeardown() {
   // infrastructure stays until a retry finishes the sweep.
   for (const [step, error, failure] of [
     ["list Secret", Object.assign(new Error("forbidden"), { statusCode: 403 }), "permanent"],
-    ["list ConfigMap", Object.assign(new Error("unavailable"), { statusCode: 503 }), "retryable"],
+    ["list ConfigMap", unavailable(), "retryable"],
     ["delete ServiceAccount", Object.assign(new Error("failed"), { statusCode: 500 }), "retryable"],
   ] as const) {
     const failed = adoptedNamespaceTeardownFixture(repositoryOptions);
@@ -916,14 +1026,14 @@ export async function checkAdoptedNamespaceOrphanTeardown() {
     assert.equal(result.failure, failure, step);
     assert.ok(failed.objects.has("ResourceQuota:openclaw-quota"), step);
     delete failed.state.fail[step];
-    assert.deepEqual(await failed.teardown(), deleted, step);
+    assert.deepEqual(await failed.teardown(), removed, step);
     assert.deepEqual(failed.remaining(), [...failed.kept].sort(), step);
   }
 
   // An orphan another actor deletes first is gone all the same.
   const vanished = adoptedNamespaceTeardownFixture();
   vanished.state.vanished = "ConfigMap:configuration-orphan";
-  assert.deepEqual(await vanished.teardown(), deleted);
+  assert.deepEqual(await vanished.teardown(), removed);
   assert.ok(!vanished.objects.has("ConfigMap:configuration-orphan"));
 
   // A list answer with an object outside the selector is refused before anything is deleted.
@@ -933,11 +1043,7 @@ export async function checkAdoptedNamespaceOrphanTeardown() {
     kind: "ServiceAccount",
     metadata: { name: "operator-unlabelled", namespace: "customer-support", uid: "foreign-uid" },
   });
-  assert.deepEqual(await unselected.teardown(), {
-    namespaceId: tenant.id,
-    namespaceDeleted: false,
-    failure: "permanent",
-  });
+  assert.deepEqual(await unselected.teardown(), refused);
   assert.ok(!unselected.state.calls.some((call) => call.startsWith("delete ServiceAccount")));
   assert.ok(unselected.objects.has("ServiceAccount:agent-orphan"));
   assert.ok(unselected.objects.has("ResourceQuota:openclaw-quota"));
