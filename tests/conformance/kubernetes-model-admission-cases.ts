@@ -95,6 +95,9 @@ export async function validateDedicatedCodexModelEndpoint() {
   for (const baseUrl of [
     "https://models.example.test/v1",
     "https://models.example.test/api/v1/",
+    "https://models.example.test/teams//edge/v1",
+    "https://models.example.test/v2",
+    "https://models.example.test",
     "https://API.OpenAI.com:443/v1/",
     "https://models.example.test:443/v1",
     "https://bücher.example.test/v1",
@@ -199,7 +202,6 @@ function checkRejectedModelEndpoints(
       port: undefined,
       pathname: "/v1",
     }),
-    "https://models.example.test/v2",
     "https://models.example.test/*/v1",
     "https://**/v1",
     "https://*.example.test/v1",

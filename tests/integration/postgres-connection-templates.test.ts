@@ -359,6 +359,7 @@ test(
     // A matching Namespace template cannot authorize an Installation-wide provider.
     for (const change of [
       { connectionTemplateId: scoped.json().data.id },
+      { baseUrl: "https://models.example.test/api" },
       { protocol: "openai-completions" },
     ]) {
       const denied = await inject("POST", "/model-providers", { ...provider, ...change });

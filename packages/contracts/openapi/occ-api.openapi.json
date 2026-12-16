@@ -1893,7 +1893,7 @@
         "additionalProperties": false,
         "properties": {
           "baseUrl": {
-            "description": "Exact HTTPS inference URL with a DNS hostname or private IPv4 address and a path ending in /v1.",
+            "description": "HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation.",
             "maxLength": 2048,
             "pattern": "^https://",
             "type": "string"
@@ -22821,7 +22821,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "baseUrl": {
-                    "description": "Exact HTTPS inference URL with a DNS hostname or private IPv4 address and a path ending in /v1.",
+                    "description": "HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation.",
                     "maxLength": 2048,
                     "pattern": "^https://",
                     "type": "string"
@@ -23174,7 +23174,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "baseUrl": {
-                    "description": "Exact HTTPS inference URL with a DNS hostname or private IPv4 address and a path ending in /v1.",
+                    "description": "HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation.",
                     "maxLength": 2048,
                     "pattern": "^https://",
                     "type": "string"

@@ -4,6 +4,10 @@ inputs:
   lane:
     description: Lane name passed to the CI runner.
     required: true
+  qa-request:
+    description: QA Matrix request from ordinary CI, QA Advisory or the observability demo.
+    required: false
+    default: ""
   test-file:
     description: Exact manifest file for focused proof. Empty runs the complete lane.
     required: false
@@ -121,6 +125,18 @@ runs:
             raise SystemExit(f"OpenShell requires Landlock ABI >=3; got {abi}, errno={ctypes.get_errno()}")
         print(f"Kernel {os.uname().release}: Landlock ABI {abi}")
         PYTHON
+    - name: Resolve the QA Matrix job before preparing resources
+      id: qa-matrix-job
+      if: inputs.qa-request != ''
+      shell: bash
+      env:
+        CI_QA_REQUEST: ${{ inputs.qa-request }}
+        CI_SELECTED_LANE: ${{ inputs.lane }}
+        CI_SELECTED_TEST_FILE: ${{ inputs.test-file }}
+        CI_ADVISORY_PATHS: ${{ inputs.advisory-paths }}
+        CI_ADVISORY_INDEX: ${{ inputs.advisory-index }}
+        CI_SHARED_RUNTIME: ${{ inputs.require-runtime-artifact }}
+      run: node scripts/ci/qa-matrix-jobs.mjs
     - name: Validate focused test selection
       id: validate-selection
       if: inputs.test-file != ''
@@ -698,6 +714,8 @@ runs:
         CI_SELECTED_LANE: ${{ inputs.lane }}
         CI_SELECTED_TEST_FILE: ${{ inputs.test-file }}
         CI_ADVISORY_PATHS: ${{ inputs.advisory-paths }}
+        CI_ADVISORY_INDEX: ${{ inputs.advisory-index }}
+        CI_SHARED_RUNTIME: ${{ inputs.require-runtime-artifact }}
       run: node scripts/ci/qa-advisory-results.ts
     - name: Summarize QA phase timing
       id: qa-phase-timing
@@ -764,6 +782,7 @@ runs:
           deadline=${{ steps.deadline.conclusion }}
           setup-node=${{ steps.setup-node.conclusion }}
           verify-landlock=${{ steps.verify-landlock.conclusion }}
+          qa-matrix-job=${{ steps.qa-matrix-job.conclusion }}
           validate-selection=${{ steps.validate-selection.conclusion }}
           require-runtime-artifact=${{ steps.require-runtime-artifact.conclusion }}
           image-mode=${{ steps.image-mode.conclusion }}

@@ -5,7 +5,7 @@ rfc: ../rfcs/20261130-integration-test-strategy/index.md
 # Move OCE tests to QA Matrix and End2End
 
 - **ID** RFC-20261130-integration-test-strategy
-- **Delivery status** PRs 1–6 and three follow-ups merged. PRs 7–9 are open. PRs 10–14 are planned. See the [delivery record](#delivery-record).
+- **Delivery status** PRs 1–9 and three follow-ups merged. PR 10 implements mandatory tag selection. PRs 11–14 are planned. See the [delivery record](#delivery-record).
 - **Owners** CI maintainers own selection. Feature and release maintainers verify results.
 - **Authority** [Proposed test strategy](../rfcs/20261130-integration-test-strategy/index.md)
 - **Original inventory** [main at d5575b5efeec7568d6e58985eb1410d4711bd882](https://github.com/openclaw/openclaw-enterprise/commit/d5575b5efeec7568d6e58985eb1410d4711bd882)
@@ -21,7 +21,7 @@ mandatory checks. It must never select the entire Advisory catalog by default.
 
 Assign each test and configuration one scenario, one workflow, its current
 callers and an explicit list of [run tags](../rfcs/20261130-integration-test-strategy/merge.md#selection-tags).
-PR 9 records what runs today. PR 10 will use the tags to select tests.
+PR 9 records what runs today. PR 10 uses the mandatory tag in full CI mode.
 Tags do not grant access or change which failures block publication.
 
 | Run tags | Existing lanes | Selection |
@@ -92,18 +92,18 @@ not establish performance.
 
 ### 4. Consolidate other CI tests in the same format
 
-- [ ] **PR 7 — Open.** [Baseline checks](https://github.com/openclaw/openclaw-enterprise/pull/8795)
+- [x] **PR 7 — Merged.** [Baseline checks](https://github.com/openclaw/openclaw-enterprise/pull/8795)
   - [x] Assign Node, Go, browser, docs tooling, interface sketch and conformance
     tests by caller. Stop [Full Integration result reuse](../rfcs/20261130-integration-test-strategy/merge.md#check-both-workflow-transitions)
     before changing the lane table.
   - [x] Resolve the conflicts with `main` and recheck ownership and CI.
-  - [ ] Merge PR 7.
-- [ ] **PR 8 — Open on PR 7.** [Installed tests](https://github.com/openclaw/openclaw-enterprise/pull/8804)
+  - [x] [Check CI on main](https://github.com/openclaw/openclaw-enterprise/actions/runs/49643020903) after the merge.
+- [x] **PR 8 — Merged.** [Installed tests](https://github.com/openclaw/openclaw-enterprise/pull/8804)
   - [x] Assign PostgreSQL, images, Kubernetes, the demo and the three Smoke
     flows. Compare the 17 ordinary installed lanes and shared cleanup.
   - [x] Resolve the conflicts with the updated PR 7. Compare the new CI results.
-  - [ ] After PR 7 merges, verify the new base and merge PR 8.
-- [ ] **PR 9 — Open on PR 8.** [Label every test and configuration](https://github.com/openclaw/openclaw-enterprise/pull/8814)
+  - [x] Verify the new base after PR 7 merges. [Check CI on main](https://github.com/openclaw/openclaw-enterprise/actions/runs/49648219600) after PR 8 merges.
+- [x] **PR 9 — Merged.** [Label every test and configuration](https://github.com/openclaw/openclaw-enterprise/pull/8814)
   - [x] Add the remaining scenario owners. Mark mandatory QA Advisory cases
     `require-on-every-merge`. Mark Full Integration cases in both QA Advisory
     and End2End `full-integ`. Record direct calls, native images and staging.
@@ -113,16 +113,23 @@ not establish performance.
     without an explanation. Keep existing triggers and execution.
   - [x] Compare the runner inputs, Advisory selections, ordinary CI results,
     Smoke phases and demo cleanup with PR 8. See the [delivery record](#implemented-and-open).
-  - [ ] Recheck the final base after PR 8 merges. Require the same cases,
-    configurations, jobs, credentials and shared cleanup for each trigger
-    before merging PR 9.
-- [ ] **PR 10 — Planned. Switch selection.** In `ci.yml`, select
-  `require-on-every-merge` for ordinary main pushes. Keep static checks,
-  docs-only handling, PR impact selection, Smoke and one `CI Required` result.
-  Run existing Advisory and demo selections through the same QA Matrix
-  jobs. Preserve their triggers. Keep broad QA off on push.
-  Verify [timing, isolation and gates](../rfcs/20261130-integration-test-strategy/merge.md#which-result-counts)
-  before replacing a caller. Update coverage recording with any job name change.
+  - [x] Recheck the final base after PR 8 merges. [PR 9](https://github.com/openclaw/openclaw-enterprise/actions/runs/49648581690)
+    matched all 13,312 ordinary results, 39 Smoke phases and 12 demo results.
+    The 319 Advisory inputs selected the same jobs and shared fixtures.
+- [x] **PR 10 — Implementation.** [Select mandatory tests by tag](https://github.com/openclaw/openclaw-enterprise/pull/8822).
+  - [x] In `ci.yml`, select `require-on-every-merge` for full CI. Keep static checks,
+    docs exceptions, PR impact selection, Smoke and one `CI Required` result.
+  - [x] Check CI, Advisory and demo requests in the same QA Matrix lane action.
+    Keep trigger workflows separate. Preserve job names, credentials, coverage
+    recording and shared setup and teardown. Leave broad QA off by default.
+  - [x] Compare the selected jobs, runner settings and shared images with PR 9.
+  - [x] Compare the first hosted run with PR 9, including results and cleanup.
+  - Compare with [PR 9 on main](https://github.com/openclaw/openclaw-enterprise/actions/runs/49654253084)
+    and require normal review and CI before merging.
+  - [ ] Verify live cleanup after failure, runner capacity, account isolation
+    and [cold-start and seven-push timing](../rfcs/20261130-integration-test-strategy/merge.md#which-result-counts).
+    On 2026-12-15 the maintainer waived these prerequisites for the PR 10
+    merge only. The 20-minute target remains unverified.
 
 **Future option, outside PRs 9 and 10.** A separate GitHub Action can request
 [extra scenarios for a merge](../rfcs/20261130-integration-test-strategy/merge.md#ad-hoc-requests).
@@ -163,8 +170,8 @@ results. Repeat the affected checks before switching again.
 
 ## Open Decisions
 
-- Before PR 10, CI maintainers must confirm runner capacity, isolated accounts
-  and credentials for mandatory cases. The [full Advisory sample](../rfcs/20261130-integration-test-strategy/merge.md#what-the-timing-data-shows) measures a different selection.
+- CI maintainers still need to confirm capacity and isolated accounts and
+  credentials for mandatory cases. The [full Advisory sample](../rfcs/20261130-integration-test-strategy/merge.md#what-the-timing-data-shows) measures a different selection.
 - Before adding new use cases to release qualification, release and feature
   maintainers must approve their environments and the change in coverage.
 
@@ -210,6 +217,41 @@ cleanup also matched. All 39 [First Agent Smoke phases](https://github.com/openc
 passed in both runs. [The demo](https://github.com/openclaw/openclaw-enterprise/actions/runs/49460203812)
 matched on 12 results and produced all three Grafana images.
 
+On December 15, PRs 7–9 incorporated [main at `a59dd81c5`](https://github.com/openclaw/openclaw-enterprise/commit/a59dd81c5d51c654d5a7c8ced28e92a264073156).
+`CI Impact` checks ownership before the test jobs. Against PR 9 at `6547b7129`,
+PR 10 matched all 28 CI matrix inputs and 319 Advisory requests. All 2,494
+Advisory job selections matched before setup and during result verification.
+A full request still plans 21 test jobs. Six share one runtime build.
+
+[PR 10 at `a478b1646`](https://github.com/openclaw/openclaw-enterprise/actions/runs/49600248674)
+matched [PR 9](https://github.com/openclaw/openclaw-enterprise/actions/runs/49597899270)
+on 13,282 ordinary results, file order, concurrency and cleanup. Both passed
+39 Smoke phases and 12 demo results. The 21 lanes used 77.37 active
+runner-minutes on PR 10 and 82.57 on PR 9. `CI Required` took 25m 34s on PR 10.
+The image jobs waited 17m 32s for runners. The run missed the target.
+
+After [main at `dfbe49060`](https://github.com/openclaw/openclaw-enterprise/commit/dfbe49060e45028d003b3bb3c64d1045cbb5637f),
+[PR 10 at `3ead2f90a`](https://github.com/openclaw/openclaw-enterprise/actions/runs/49611227467)
+passed all 13,291 ordinary results and 39 Smoke phases on its first attempt.
+[The demo](https://github.com/openclaw/openclaw-enterprise/actions/runs/49611227332) passed 12 results.
+[PR 9](https://github.com/openclaw/openclaw-enterprise/actions/runs/49610656533)
+selected the same tests and scenarios. Its first attempt failed the concurrent
+SCIM group test and its parent. Cleanup passed. PR 10 took 12m 06s through
+`CI Required` and 17m 41s through Smoke. This run alone cannot verify the target.
+
+[Main at `f8ab15707`](https://github.com/openclaw/openclaw-enterprise/commit/f8ab1570774ab84e17df8e67e22353f590d67063)
+added six model provider cases under `agent/switch-model` and six database
+upgrade results. [PR 9](https://github.com/openclaw/openclaw-enterprise/actions/runs/49624885650)
+and [PR 10](https://github.com/openclaw/openclaw-enterprise/actions/runs/49624939411)
+matched on 13,303 ordinary results, file order, concurrency and cleanup.
+`CI Required` took 18m 41s and 17m 54s respectively. Both workflows exceeded
+20 minutes including Smoke.
+
+[OpenShift](../../docs/testing/openshift-restricted-v2.md) requires an
+explicit selection for either runtime. Keep both configurations outside
+the default CI, Advisory and Full Integration selections. Recheck results
+against PR 9 on the same base before merging.
+
 ### Remaining work
 
 These runs do not verify the manual Azure case, Full Integration or the
@@ -222,7 +264,12 @@ Stages 4 and 5 remain open until the applicable verification passes.
 
 ## Changelog
 
+- 2026-12-15 13:42 PST — Recorded the merges through `56577e2d5` and the PR 10 exception.
+- 2026-12-15 11:37 PST — Recorded the provider comparison and the explicit OpenShift selection.
+- 2026-12-15 11:09 PST — Recorded the second PR 10 run and the new provider cases.
+- 2026-12-15 10:06 PST — Linked PR 10 and recorded the first hosted comparison.
 - 2026-12-15 10:04 PST — Counted private model checks under the OpenShell caller.
+- 2026-12-15 09:12 PST — Recorded the stack refresh, PR 10 selection and remaining merge checks.
 - 2026-12-14 20:17 PST — Linked PR 9 and recorded the CI and demo results for `d27be9489`.
 - 2026-12-14 19:54 PST — Recorded the PR 7 and 8 updates and the PR 9 comparison against `216254c54`.
 - 2026-12-14 17:58 PST — Revised the merge and Full Integration selections.

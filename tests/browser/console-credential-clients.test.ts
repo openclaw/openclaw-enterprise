@@ -652,7 +652,7 @@ test("an administrator publishes a model provider with a matching static templat
   assert.equal(await page.locator("#namespace-selector").count(), 0);
   const editor = dialog(page, "Add model provider");
   await editor.getByLabel("Provider name").fill("Team gateway");
-  await editor.getByLabel("Inference base URL").fill("https://10.42.0.12:8443/team/v1/");
+  await editor.getByLabel("Inference base URL").fill("https://10.42.0.12:8443/team/ai/");
   await editor
     .getByText("Dedicated OpenClaw needs token limits and all four costs for each model it uses.", {
       exact: true,
@@ -668,7 +668,7 @@ test("an administrator publishes a model provider with a matching static templat
   const approved = (await created.json()).data;
   assert.equal(approved.namespaceId, undefined);
   assert.deepEqual(approved.current.destinations, [
-    { method: "POST", host: "10.42.0.12", port: 8443, path: "/team/v1/responses" },
+    { method: "POST", host: "10.42.0.12", port: 8443, path: "/team/ai/responses" },
   ]);
   await template.waitFor({ state: "hidden" });
 
@@ -677,7 +677,7 @@ test("an administrator publishes a model provider with a matching static templat
   const selected = editor.getByRole("combobox", { name: "Connection template", exact: true });
   await format.selectOption("openai-completions");
   assert.equal(await selected.inputValue(), "");
-  await editor.getByText("POST https://10.42.0.12:8443/team/v1/chat/completions").waitFor();
+  await editor.getByText("POST https://10.42.0.12:8443/team/ai/chat/completions").waitFor();
   await format.selectOption("openai-responses");
   assert.equal(await selected.inputValue(), approved.id);
   await editor.getByLabel("Model ID").fill("qwen3-8b");

@@ -3374,12 +3374,11 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   width: 16px;
   height: 16px;
 }
-.icon-button-spacer {
-  width: 34px;
-  height: 34px;
+.agent-table:not(:has(.agent-row-actions-cell button))
+  :is(.agent-actions-heading, .agent-row-actions-cell) {
+  display: none;
 }
-/* Like the deployment cell: a set width and one reserved note line, so permission advice that
-   lands after the first paint neither grows its row nor re-flows the columns. */
+/* Keep space for both icons and for a refusal that requires Refresh. */
 .agent-table .agent-row-actions-cell::before {
   content: "";
   display: block;
@@ -4655,6 +4654,9 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   }
   .agent-table .agent-deployment::before {
     grid-row: span 2;
+  }
+  .agent-table .agent-row-actions-cell:not(:has(button)) {
+    display: none;
   }
   /* The row actions and their reserved note line sit beside one label, like the deployment. */
   .agent-table .agent-row-actions-cell::before {

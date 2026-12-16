@@ -80,7 +80,7 @@ export function normalizeHarnessSettings(
     baseUrlRewritesIpv4(provider.baseUrl)
   ) {
     throw new ConfigurationHarnessError(
-      "Harness modelProvider requires a supported protocol, HTTPS /v1 baseUrl, and optional boolean supportsStandaloneWebSearch.",
+      "Harness modelProvider requires a supported protocol, HTTPS baseUrl, and optional boolean supportsStandaloneWebSearch.",
     );
   }
   return {
