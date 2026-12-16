@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import {
   assertSourceRef,
@@ -355,4 +357,16 @@ test("manual approval API failures stop before protected environment access", as
     );
     assert.equal(fetched.includes("/environments/integration-main"), false);
   }
+});
+
+test("full integration preflight runs when started as the entry script", () => {
+  // An entry guard that never matches exits 0 with no output, which would let a refused run pass.
+  const result = spawnSync(
+    process.execPath,
+    [fileURLToPath(new URL("../../scripts/ci/full-integration-preflight.ts", import.meta.url))],
+    { env: { PATH: process.env.PATH }, encoding: "utf8" },
+  );
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /must run from main/);
 });
