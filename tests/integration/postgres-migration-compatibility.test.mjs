@@ -1647,12 +1647,14 @@ async function assertSignInResultStorage(app) {
   );
 }
 
+// 0060 required this label. 0153 preserves existing rows but rejects it on new writes.
+const writesExecutionAdmission = (prefix) => prefix >= 62 && prefix < 151;
 const legacyExecutionAdmission = { version: 2, mode: "unprotected" };
 
 // A revision admitted before 0060 carries no execution admission. The upgrade records
 // the unprotected decision it was admitted under. Revisions saved before 0129
 // did not opt into development mode.
-function upgradedCanonicalData(data) {
+function upgradedCanonicalData(data, prefix) {
   // Agent drafts and admitted revisions both replace the old proxy Secret reference.
   function upgradedProxy({ network_proxy_secret_id: _old, ...value }) {
     return {
@@ -1685,7 +1687,7 @@ function upgradedCanonicalData(data) {
         platform: value.platform ?? [],
         development: value.development ?? false,
         admitted_spec: {
-          execution_admission: legacyExecutionAdmission,
+          ...(prefix < 62 && { execution_admission: legacyExecutionAdmission }),
           ...value.admitted_spec,
         },
       },
@@ -1932,7 +1934,7 @@ test(
         const namespace = `ns_${randomUUID()}`;
         const { agent, revision } = await seedCanonicalAgent(db, namespace, {
           computeAdmission: true,
-          executionAdmission: true,
+          executionAdmission: writesExecutionAdmission(prefix),
           harnessSettings: true,
         });
         const applicationId = randomUUID();
@@ -2201,7 +2203,8 @@ test(
   async (context) => {
     const fixture = await migrationHistoryFixture();
     for (const owner of ["queued", "revision", "source"]) {
-      const db = await historyDatabase(context, fixture, `configuration_${owner}`, { prefix: 120 });
+      const prefix = 120;
+      const db = await historyDatabase(context, fixture, `configuration_${owner}`, { prefix });
       const { namespaceId, revision, secretId, values, harnessAuth } =
         await seedCredentialMigration(db);
       const draft = { ...values, cron: { webhookToken: "${WEBHOOK_TOKEN}" } };
@@ -2323,7 +2326,7 @@ WHERE s.id=$1`,
         ok: true,
         history: "preConfigurationCredentialSources",
       });
-      assert.deepEqual(await canonicalData(db), upgradedCanonicalData(before));
+      assert.deepEqual(await canonicalData(db), upgradedCanonicalData(before, prefix));
       assert.deepEqual(await owners(), originalOwners);
       assert.equal(
         (await db.app.query("SELECT to_regclass('occ.secrets') AS old")).rows[0].old,
@@ -3815,8 +3818,7 @@ test(
         const namespaceId = await seedCanonicalData(db, {
           preset: prefix >= 25,
           computeAdmission: prefix >= 55,
-          // 0060 requires an execution admission on every revision written after it.
-          executionAdmission: prefix >= 62,
+          executionAdmission: writesExecutionAdmission(prefix),
           // 0072 requires settings on new rows; earlier prefixes retain their historical shape.
           harnessSettings: prefix >= 72,
         });
@@ -3871,7 +3873,7 @@ test(
           }
           await assertCompletedHistory(db, receipts, prefix === 94 ? 1 : 0, policyVersion);
           await assertUpgradedRevisionReadable(db);
-          assert.deepEqual(await canonicalData(db), upgradedCanonicalData(before));
+          assert.deepEqual(await canonicalData(db), upgradedCanonicalData(before, prefix));
           if (history === "preRuntimeAudit") {
             // Verify that the application can also deny access to the saved message.
             const result = await db.app.query(
@@ -7434,7 +7436,7 @@ test(
           await seedCanonicalData(db, {
             preset: prefix >= 25,
             computeAdmission: prefix >= 55,
-            executionAdmission: prefix >= 62,
+            executionAdmission: writesExecutionAdmission(prefix),
             harnessSettings: prefix >= 72,
           });
         }
@@ -7919,7 +7921,7 @@ test(
     await assertCompletedHistory(db, before.receipts);
     const completed = await historySnapshot(db);
     const upgradedData = await canonicalData(db);
-    assert.deepEqual(upgradedData, upgradedCanonicalData(data));
+    assert.deepEqual(upgradedData, upgradedCanonicalData(data, before.receipts.length));
     assert.deepEqual(
       completed.receipts.slice(59).map(({ hash, created_at }) => [hash, Number(created_at)]),
       manifest.entries.slice(59).map(({ sha256, when }) => [sha256, when]),
@@ -8966,7 +8968,10 @@ test(
       history: "preAuditMetadataRetention",
     });
     await assertCompletedHistory(db, history.receipts);
-    assert.deepEqual(await canonicalData(db), upgradedCanonicalData(before));
+    assert.deepEqual(
+      await canonicalData(db),
+      upgradedCanonicalData(before, history.receipts.length),
+    );
     assert.deepEqual(
       (await db.app.query("SELECT * FROM occ.audit_metadata_retention_policy")).rows,
       policy.rows,
