@@ -1,7 +1,7 @@
 ---
 created: 2026-10-10
-updated: 2026-12-13
-last_updated_session: authoring-run/0d353be9-f29f-4240-99a7-5ccc3ded766a
+updated: 2026-12-15
+last_updated_session: authoring-run/f566de04-57d7-488d-84c1-50f1c926fa44
 ---
 
 # CLI Agent metadata browsing flow
@@ -39,7 +39,11 @@ CLI presentation does not grant access or make unreadable fields usable.
 graph TD
   A["Read authorized Agent metadata"] --> J{"Deployment status?"}
   J -->|Yes| K["Read saved deployment and try current Agent read"]
-  K --> L["Render saved status and available current Agent state"]
+  K --> M{"Deployment ID supplied?"}
+  M -->|Yes| L["Render saved status and available current Agent state"]
+  M -->|No| N["Write selection notice to stderr"]
+  N -->|Success| L
+  N -->|Failure| O["Return write error<br/>Leave stdout empty"]
   J -->|No| B{"Version history?"}
   B -->|No| F["Render metadata and saved-settings error"]
   B -->|Yes| C["Read one page of version summaries with deployment status"]
@@ -184,6 +188,8 @@ for each version, and that `--cursor` continues the history. See the PostgreSQL 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-15 11:55: Show when the CLI writes the selection notice and when it returns without printing status. (authoring-run/f566de04-57d7-488d-84c1-50f1c926fa44 - fb0ce1468eebf45dfa82b4d4f2e23bc74e8a466c)
 
 - 2026-12-13 08:31: Stop before printing status when the revision notice fails. (authoring-run/0d353be9-f29f-4240-99a7-5ccc3ded766a - 01fb35f3b80ad8547facf92b15ad95f548519d77)
 
