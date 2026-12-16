@@ -387,7 +387,7 @@ export async function verifyManagedCodexModelPolicy(): Promise<void> {
     endpoints: [{ host: "example.org", ports: [443] }],
     binaries: [{ path: "/app/bin/model-client" }],
   });
-  const { gateway, driver, binding, revision, context, live, modelTarget, sandbox } =
+  const { gateway, driver, binding, revision, context, live, modelTarget, sandbox, grant } =
     await stagedModelFixture({
       nativeSourceOwner: true,
       harnessId: "codex",
@@ -425,7 +425,13 @@ export async function verifyManagedCodexModelPolicy(): Promise<void> {
   const changed = structuredClone(admitted);
   const rules = changed.network_policies as Record<
     string,
-    { endpoints: { rules: { allow: { path: string } }[] }[] }
+    {
+      endpoints: {
+        ports: number[];
+        provider_credentialed?: boolean;
+        rules: { allow: { path: string } }[];
+      }[];
+    }
   >;
   const model = Object.entries(rules).find(([, rule]) =>
     rule.endpoints.some((endpoint) => "credential_binding" in endpoint),
@@ -442,16 +448,66 @@ export async function verifyManagedCodexModelPolicy(): Promise<void> {
   assert.equal(live.version, version, "a conflicting policy must never be overwritten");
 
   live.policy = admitted;
-  gateway.getSandboxConfig = async (workspace) => ({
-    workspace,
-    policy: live.policy,
-    version: live.version,
-    configuration_admitted: true,
-  });
+  // A live edit must leave port 443 bound to the model, not the ordinary grant.
+  const edit = {
+    snapshot: {
+      ...snapshot,
+      version: snapshot.version + 1,
+      additions: [{ ...grant, ports: [...grant.ports, { from: 8443, to: 8443 }] }],
+    },
+    expectedProviderVersion: active.resourceVersion,
+    operationId: crypto.randomUUID(),
+  };
+  await driver.applyNetworkPolicy(context, edit);
+  const networks = live.policy.network_policies as typeof rules;
+  assert.deepEqual(networks[model[0]], (admitted.network_policies as typeof rules)[model[0]]);
+  const ordinary = networks["oce-agent-model"]!;
+  assert.deepEqual(
+    ordinary.endpoints.map(({ ports }) => ports),
+    [[8443]],
+  );
+  const runtime = driver.gitRuntimeProviderName(revision);
+  assert.ok(idleProviders.includes(runtime));
+  const inert = "_provider_" + runtime.replaceAll("-", "_");
+  let marked = false;
+  gateway.getSandboxConfig = async (workspace) => {
+    const effective = structuredClone(live.policy.network_policies as typeof rules);
+    if (marked && effective[model[0]]) {
+      effective[model[0]]!.endpoints[0]!.provider_credentialed = true;
+    }
+    return {
+      workspace,
+      policy: { ...live.policy, network_policies: { ...effective, [inert]: { name: inert } } },
+      version: live.version,
+      policy_source: 1,
+      policy_validation_failure_mode: "fail_closed",
+      configuration_admitted: true,
+    };
+  };
+  await assert.rejects(
+    driver.observeNetworkPolicy(context, edit.snapshot),
+    /effective Sandbox policy differs/,
+  );
+  marked = true;
+  assert.equal((await driver.observeNetworkPolicy(context, edit.snapshot)).matches, true);
+
+  // Simulate loss of the confirmation before OCC commits it. Withdraw using the
+  // original revision and never reinstall the route while the Provider detaches.
   await driver.withdrawStagedCredentialRoute(context, modelTarget.sandboxId, binding.bindingRef);
-  assert.deepEqual(live.policy, idle);
+  const reduced = {
+    ...idle,
+    network_policies: {
+      ...(idle.network_policies as Record<string, unknown>),
+      "oce-agent-model": ordinary,
+    },
+  };
+  assert.deepEqual(live.policy, reduced);
+  await assert.rejects(
+    driver.applyNetworkPolicy(context, edit),
+    /running credential routes have changed/,
+  );
   await driver.withdrawStagedCredentialRoute(context, modelTarget.sandboxId, binding.bindingRef);
-  assert.deepEqual(live.policy, idle);
+  assert.deepEqual(live.policy, reduced);
 }
 
 export async function verifyStagedModelPolicyObservation(
@@ -534,29 +590,26 @@ export async function verifyStagedModelPolicyObservation(
     return;
   }
 
-  // A serving model Sandbox created by main stores the request path in its REST rule,
-  // with no endpoint selector. Recovery must observe that exact policy as already applied.
-  const retained = {
-    ...idle,
-    network_policies: {
-      ...idle.network_policies,
-      "oce-agent-model": {
-        name: "oce-agent-model",
-        binaries: [{ path: grant.binary }],
-        endpoints: [
-          {
-            host: grant.host,
-            ports: [443],
-            protocol: "rest",
-            enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
-            rules: [{ allow: { method: "POST", path: "/v1/responses" } }],
-            credential_binding: { provider },
-          },
-        ],
-      },
-    },
-  };
-  live.policy = retained;
+  // The credential route is independent of the addition that covered its port.
+  await driver.applyNetworkPolicy(context, {
+    snapshot: revision.sandboxPolicy!,
+    expectedProviderVersion: "1",
+    operationId: revision.id,
+  });
+  const retained = live.policy;
+  const model = Object.values(
+    retained.network_policies as Record<string, { endpoints: { host: string }[] }>,
+  )
+    .flatMap(({ endpoints }) => endpoints)
+    .find(({ host }) => host === grant.host);
+  assert.deepEqual(model, {
+    host: grant.host,
+    ports: [443],
+    protocol: "rest",
+    enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
+    rules: [{ allow: { method: "POST", path: "/v1/responses" } }],
+    credential_binding: { provider },
+  });
   async function assertBaselineMismatch(
     target: typeof context,
     snapshot: NonNullable<AgentRevision["sandboxPolicy"]>,
@@ -571,8 +624,8 @@ export async function verifyStagedModelPolicyObservation(
     live.policy = {
       ...retained,
       network_policies: {
-        ...retained.network_policies,
-        [name]: retained.network_policies["oce-agent-model"],
+        ...(retained.network_policies as Record<string, unknown>),
+        [name]: { name, binaries: [{ path: grant.binary }], endpoints: [model] },
       },
     };
     await assertBaselineMismatch(context, revision.sandboxPolicy!);
@@ -2301,7 +2354,12 @@ ${NATIVE_WORKER_ENTRYPOINT}
     network_middlewares?: Record<string, unknown>;
   };
   assert.deepEqual(sourcePolicy.network_middlewares ?? {}, {});
-  assert.equal(sourcePolicy.network_policies["oce-agent-model"], undefined);
+  assert.equal(
+    sourcePolicy.network_policies["oce-agent-model"]!.endpoints.some(
+      ({ ports }) => Array.isArray(ports) && ports.includes(443),
+    ),
+    false,
+  );
   assert.deepEqual(
     sourcePolicy.network_policies["model-egress"]!.endpoints.map(({ host, ports }) => ({
       host,
@@ -2314,13 +2372,11 @@ ${NATIVE_WORKER_ENTRYPOINT}
     "staged policy must preserve unaffected endpoints and ports in an overlapping default",
   );
   assert.ok(
-    Object.entries(sourcePolicy.network_policies).some(
-      ([name, rule]) =>
-        name.startsWith("oce-staged-extra-") &&
-        rule.endpoints.some(
-          ({ host, ports }) =>
-            host === grant.host && Array.isArray(ports) && ports.length === 1 && ports[0] === 8443,
-        ),
+    Object.values(sourcePolicy.network_policies).some((rule) =>
+      rule.endpoints.some(
+        ({ host, ports }) =>
+          host === grant.host && Array.isArray(ports) && ports.length === 1 && ports[0] === 8443,
+      ),
     ),
     "staged policy must preserve the Agent grant's other port",
   );
@@ -2339,7 +2395,13 @@ ${NATIVE_WORKER_ENTRYPOINT}
   gateway.getSandboxConfig = async (workspace) => {
     const effective = structuredClone(policyRevision);
     // OpenShell marks the retained model endpoint when composing effective withdrawal evidence.
-    effective.network_policies["oce-agent-model"]!.endpoints[0]!.provider_credentialed = true;
+    for (const { endpoints } of Object.values(effective.network_policies)) {
+      for (const endpoint of endpoints) {
+        if (endpoint.credential_binding) {
+          endpoint.provider_credentialed = true;
+        }
+      }
+    }
     return { workspace, policy: effective, version: policyVersion, configuration_admitted: true };
   };
   assert.equal(
@@ -2415,7 +2477,10 @@ ${NATIVE_WORKER_ENTRYPOINT}
   // OpenShell replay requires the same ID for an identical retry and a new ID for a new CAS version.
   assert.equal(policyRequestIds[1], policyRequestIds[0]);
   assert.notEqual(policyRequestIds[2], policyRequestIds[0]);
-  assert.deepEqual(policyRevision.network_policies["oce-agent-model"]!.endpoints[0], {
+  const modelEndpoint = Object.values(policyRevision.network_policies)
+    .flatMap(({ endpoints }) => endpoints)
+    .find(({ host, credential_binding }) => host === grant.host && credential_binding);
+  assert.deepEqual(modelEndpoint, {
     host: grant.host,
     ports: [443],
     path: "/v1/responses",

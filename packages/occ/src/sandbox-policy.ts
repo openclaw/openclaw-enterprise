@@ -25,7 +25,9 @@ function editableSandboxPolicy(
 }
 
 import {
+  ANY_EXECUTABLE,
   assertExecutionAdmission,
+  hostPatternsMayOverlap,
   ConfigurationValidationError,
   networkGrantAdmissionDetails,
   requireConfiguration,
@@ -95,8 +97,22 @@ function requireNetworkPolicyFacet(facet: SandboxFacet): void {
   }
 }
 
-export function revisionAllowsPolicyEdits(revision: Readonly<AgentRevision> | undefined): boolean {
-  if (!revision || revision.credentialDeployment !== undefined) {
+function revisionAllowsPolicyEdits(
+  revision: Readonly<AgentRevision> | undefined,
+  driver: SandboxDriver | undefined,
+): boolean {
+  if (!revision) {
+    return false;
+  }
+  // Repository delivery composes a separate policy that requires a deployment.
+  if (
+    revision.credentialDeployment &&
+    (!driver?.networkPolicy?.live ||
+      revision.sandboxDriverId !== driver.id ||
+      revision.sandboxPolicy?.implementation !== driver.implementation ||
+      revision.sandboxPolicy.repositoryNetworkPolicy !== undefined ||
+      revision.credentialDeployment.bindings.some(({ consumer }) => consumer.kind === "repository"))
+  ) {
     return false;
   }
   try {
@@ -104,6 +120,44 @@ export function revisionAllowsPolicyEdits(revision: Readonly<AgentRevision> | un
     return true;
   } catch {
     return false;
+  }
+}
+
+// A live edit runs alongside the revision's requests, not the next deployment's
+// Sources. Exact all-process routes already replace the matching ordinary port.
+// A wildcard cannot be narrowed that way without losing unrelated destinations.
+export function assertRevisionNetworkAdditions(
+  revision: Readonly<AgentRevision>,
+  additions: readonly SandboxNetworkGrant[],
+): void {
+  const deployment = revision.credentialDeployment;
+  if (!deployment) {
+    return;
+  }
+  const routes = deployment.networkAccessPolicy.allowed.filter((route) => route.requestPolicy);
+  for (const [index, grant] of additions.entries()) {
+    const conflicts = routes.some((route) => {
+      if (
+        route.binary === ANY_EXECUTABLE &&
+        grant.host === route.host &&
+        !grant.host.includes("*")
+      ) {
+        return false;
+      }
+      return (
+        hostPatternsMayOverlap(grant.host, route.host) &&
+        route.ports.some((port) =>
+          grant.ports.some(({ from, to }) => from <= port.to && port.from <= to),
+        )
+      );
+    });
+    if (conflicts) {
+      const message =
+        "The network rule overlaps a restricted request on the running Agent. Narrow the host or ports.";
+      throw new ResourceStateConflictError(message, [
+        { path: `/additions/${index}`, code: "INVALID_VALUE", message },
+      ]);
+    }
   }
 }
 
@@ -376,7 +430,7 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
       policy.repositoryNetworkPolicy === undefined &&
       revision?.sandboxPolicy?.repositoryNetworkPolicy === undefined &&
       agent.desiredRuntimeState === "running" &&
-      revisionAllowsPolicyEdits(revision) &&
+      revisionAllowsPolicyEdits(revision, driver) &&
       revision?.sandboxPolicy !== undefined &&
       revision.sandboxDriverId === driver.id;
     const href = `/namespaces/${encodeURIComponent(agent.namespaceId)}/agents/${encodeURIComponent(agent.id)}/sandbox-policy/${facet}`;
@@ -436,15 +490,7 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
               repositoryCredentials: (agent.repositoryAccess?.repositories.length ?? 0) > 0,
             },
           );
-          if (snapshot.additions.length > 0) {
-            const active =
-              agent.activeRevisionId === undefined
-                ? undefined
-                : await state.revisions.findRevision(namespaceId, agentId, agent.activeRevisionId);
-            if (active !== undefined && !revisionAllowsPolicyEdits(active)) {
-              throw new ProtectedExecutionNetworkPolicyError();
-            }
-          }
+          await checkRunningPolicy(state, agent, previous, snapshot.additions);
           return { success: true, data: { additions: snapshot.additions } };
         } catch (error) {
           if (error instanceof ResourceStateConflictError && error.details?.length) {
@@ -464,6 +510,29 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
 
   const unreadableRevisionReason =
     "This controller cannot read the active revision. Use a compatible controller and Worker to inspect or stop it.";
+
+  async function checkRunningPolicy(
+    state: PlatformReadView,
+    agent: Readonly<Agent>,
+    policy: Readonly<SandboxPolicy>,
+    additions: readonly SandboxNetworkGrant[],
+  ) {
+    if (!additions.length || agent.activeRevisionId === undefined) {
+      return;
+    }
+    const active = await activePolicyRevision(
+      state,
+      agent,
+      policy.repositoryNetworkPolicy !== undefined,
+    );
+    if (!active) {
+      throw new ResourceStateConflictError(unreadableRevisionReason);
+    }
+    if (!revisionAllowsPolicyEdits(active, sandboxDriver())) {
+      throw new ProtectedExecutionNetworkPolicyError();
+    }
+    assertRevisionNetworkAdditions(active, additions);
+  }
 
   async function activePolicyRevision(
     state: PlatformReadView,
@@ -526,7 +595,9 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
         ),
         editingEnabled: agent.sandboxPolicyEditing === true,
         protectedExecution:
-          revision === null ? null : revision !== undefined && !revisionAllowsPolicyEdits(revision),
+          revision === null
+            ? null
+            : revision !== undefined && !revisionAllowsPolicyEdits(revision, driver),
         capability: revision === null ? null : (driver?.networkPolicy ?? null),
         ...(unavailableReason === undefined ? {} : { unavailableReason }),
         ceiling: (await requireInstallationCeiling(state)).rules,
@@ -688,19 +759,6 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
           await state.sandboxPolicies.find(namespaceId, agentId),
           expectedVersion,
         );
-        if (additions.length > 0) {
-          const active = await activePolicyRevision(
-            state,
-            agent,
-            previous.repositoryNetworkPolicy !== undefined,
-          );
-          if (active === null) {
-            throw new ResourceStateConflictError(unreadableRevisionReason);
-          }
-          if (active !== undefined && !revisionAllowsPolicyEdits(active)) {
-            throw new ProtectedExecutionNetworkPolicyError();
-          }
-        }
         const admitted = admitAgentNetworkPolicy(
           (await requireInstallationCeiling(state)).rules,
           additions,
@@ -708,6 +766,7 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
           undefined,
           { repositoryCredentials: (agent.repositoryAccess?.repositories.length ?? 0) > 0 },
         );
+        await checkRunningPolicy(state, agent, previous, admitted.additions);
         const updated = await state.sandboxPolicies.save(
           {
             id: previous.id,
@@ -781,7 +840,7 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
         }
         if (
           driver === undefined ||
-          !revisionAllowsPolicyEdits(revision) ||
+          !revisionAllowsPolicyEdits(revision, driver) ||
           revision?.sandboxPolicy === undefined ||
           revision.sandboxDriverId !== driver.id ||
           driver.networkPolicy?.live !== true ||
@@ -810,6 +869,7 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
           revision.sandboxPolicy.defaults,
           { repositoryCredentials: revision.repositoryCredentials !== undefined },
         );
+        assertRevisionNetworkAdditions(revision, snapshot.additions);
         const id = crypto.randomUUID();
         const updated = await state.sandboxPolicies.save(
           {

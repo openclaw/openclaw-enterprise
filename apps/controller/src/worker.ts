@@ -46,6 +46,7 @@ import {
 } from "@openclaw-enterprise/occ";
 import {
   reconcileSandboxPolicy,
+  runningPolicyRevision,
   failAbandonedSandboxPolicies,
   type SandboxPolicyCompletion,
 } from "./worker/sandbox-policy.ts";
@@ -3633,6 +3634,7 @@ export class ControllerWorker {
           queueOptions: this.queueOptions,
           driver: this.sandbox,
           compute: this.compute,
+          credentialDeliveryRef: this.credentialDeliveryRegistration?.ref,
           iam: this.iam,
           installationId: this.installation!.id,
           configurations: this.configurations,
@@ -5656,6 +5658,9 @@ export class ControllerWorker {
                 claim.agentId!,
                 agent.activeRevisionId,
               );
+        if (revision && agent?.activeRevisionId === revision.id) {
+          revision = await runningPolicyRevision(view, revision);
+        }
         return { namespace, agent, revision, previous };
       });
       if (resources === "retired") {

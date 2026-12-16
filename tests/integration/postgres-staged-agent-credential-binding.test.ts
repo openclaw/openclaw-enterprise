@@ -8,6 +8,7 @@ import { isDeepStrictEqual } from "node:util";
 
 import { KubernetesObjectApi } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 
+import { runningPolicyRevision } from "../../apps/controller/src/worker/sandbox-policy.ts";
 import { createPostgresAuthAccountProvisioner } from "../../apps/controller/src/auth/index.ts";
 import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { openShellProviderName } from "../../apps/controller/src/backends/openshell/backend.ts";
@@ -212,6 +213,8 @@ async function controlledRetirementTransport(
         policy,
         version: entry.policyVersion,
         workspace,
+        policy_source: 1,
+        policy_validation_failure_mode: "fail_closed",
         configuration_admitted: true,
       };
     },
@@ -2826,6 +2829,82 @@ test(
       );
       assert.deepEqual([...core.secrets], custodyBeforeStop);
 
+      // The active Codex model uses api.openai.com. Its credential must not block a
+      // disjoint addition, but a delegated wildcard must not bypass the model's HTTP rules.
+      const networking = `${base}/agents/${siblingId}/sandbox-policy/networking`;
+      const readPolicy = () => request("GET", networking, undefined, 200);
+      const view = await readPolicy();
+      assert.equal(view.protectedExecution, false);
+      assert.equal(view.configuration.actions.apply.available, true);
+      const edit = {
+        expectedVersion: view.policy.version,
+        additions: [customCodexGrant, customCodexV2Grant],
+      };
+      assert.equal((await request("POST", `${networking}/validate`, edit, 200)).success, true);
+      await request(
+        "POST",
+        `${networking}/apply`,
+        { ...edit, revisionId: siblingRevision.id, additions: [wildcardGrant] },
+        409,
+      );
+      assert.deepEqual((await readPolicy()).policy, view.policy);
+
+      const loadedEndpoints = async () => {
+        const { policy } = await nativeTransport.client.getPolicyStatus(
+          { workspace: kubernetesNamespace, sandbox: siblingSandboxName },
+          t.signal,
+        );
+        return Object.values(policy.network_policies as Record<string, Wire>).flatMap(
+          ({ endpoints }) => endpoints as Wire[],
+        );
+      };
+      const initial = await loadedEndpoints();
+      const model = initial.find(({ host }) => host === grant.host);
+      assert.equal((model?.credential_binding as Wire).provider, nativeProvider);
+      const saved = await request("PUT", networking, edit, 200);
+      assert.deepEqual(await loadedEndpoints(), initial);
+      const apply = async (additions?: (typeof customCodexGrant)[]) => {
+        const queued = await request(
+          "POST",
+          `${networking}/apply`,
+          { expectedVersion: saved.version, revisionId: siblingRevision.id, additions },
+          202,
+        );
+        const applied = await waitFor("the staged Agent network policy", async () => {
+          const { policy } = await readPolicy();
+          return policy.application.state === "pending" ? undefined : policy;
+        });
+        assert.equal(applied.application.state, "applied", applied.application.reason);
+        assert.equal(applied.applied.policyVersion, queued.version);
+        assert.equal("snapshot" in applied.applied, false);
+        return applied.version;
+      };
+      assert.equal(await apply(), saved.version);
+      assert.ok((await loadedEndpoints()).some(({ host }) => host === customCodexV2Grant.host));
+
+      // The Console can also save and apply in one operation. Remove just the second site.
+      const liveVersion = await apply([customCodexGrant]);
+      assert.equal(liveVersion, saved.version + 1);
+      const live = await loadedEndpoints();
+      assert.equal(
+        live.some(({ host }) => host === customCodexV2Grant.host),
+        false,
+      );
+      assert.deepEqual(
+        live.filter(({ host }) => host === grant.host),
+        [model],
+      );
+      const addition = live.find(({ host }) => host === customCodexGrant.host);
+      assert.ok(addition);
+      assert.deepEqual(addition.ports, [8443]);
+      assert.equal(addition.credential_binding, undefined);
+
+      // Neither recovery nor withdrawal can substitute the newer draft for the live policy.
+      await setNetworkingAdditions(siblingId, [customCodexV2Grant], liveVersion);
+      const recovered = await state.read((unit) => runningPolicyRevision(unit, siblingRevision));
+      assert.deepEqual(recovered.sandboxPolicy?.additions, [customCodexGrant]);
+      assert.equal(recovered.sandboxPolicy?.version, liveVersion);
+
       // The final binding retires the Proxy-owned delivery copy while canonical Source custody remains.
       await request("POST", `${withdrawalPath(siblingId)}/withdraw`, undefined, 202);
       await waitFor("the final Agent credential withdrawal", async () => {
@@ -2837,6 +2916,15 @@ test(
         );
         return status.state === "revoked" ? true : undefined;
       });
+      const remaining = await loadedEndpoints();
+      assert.deepEqual(
+        remaining.find(({ host }) => host === customCodexGrant.host),
+        addition,
+      );
+      assert.equal(
+        remaining.some(({ host }) => host === grant.host || host === customCodexV2Grant.host),
+        false,
+      );
       assert.equal(
         await nativeTransport.client.getProvider(kubernetesNamespace, nativeProvider, t.signal),
         undefined,

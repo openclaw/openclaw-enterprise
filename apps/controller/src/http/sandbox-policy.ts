@@ -20,7 +20,16 @@ function policyBody(policy: Readonly<SandboxPolicy>, includeRepositoryNetworkPol
     ...(includeRepositoryNetworkPolicy && policy.repositoryNetworkPolicy !== undefined
       ? { repositoryNetworkPolicy: policy.repositoryNetworkPolicy }
       : {}),
-    ...(policy.applied === undefined ? {} : { applied: policy.applied }),
+    ...(policy.applied === undefined
+      ? {}
+      : {
+          applied: {
+            revisionId: policy.applied.revisionId,
+            policyVersion: policy.applied.policyVersion,
+            providerVersion: policy.applied.providerVersion,
+            appliedAt: policy.applied.appliedAt,
+          },
+        }),
     ...(application === undefined
       ? {}
       : {

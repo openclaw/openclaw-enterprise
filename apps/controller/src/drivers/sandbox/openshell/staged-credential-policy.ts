@@ -24,6 +24,7 @@ import {
   AGENT_POLICY_PREFIX,
   OPEN_SHELL_STAGED_HTTP_RULE_PREFIX,
   openShellAgentNetworkRules,
+  isAgentNetworkRule,
   openShellNetworkRouteMayOverlap,
   sameOpenShellPolicy,
 } from "./policy.ts";
@@ -112,32 +113,30 @@ export function stagedCredentialPolicies(
       desiredDefaults[name] = desired;
     }
   }
-  const extraPrefix = "oce-staged-extra-";
   const trusted = Object.fromEntries(
     Object.entries(networks).filter(
       ([name]) =>
         !name.startsWith(AGENT_POLICY_PREFIX) &&
-        !name.startsWith(extraPrefix) &&
         !name.startsWith(OPEN_SHELL_STAGED_HTTP_RULE_PREFIX) &&
         !name.startsWith(OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX) &&
         !Object.hasOwn(defaults, name),
     ),
   );
   const additions = openShellAgentNetworkRules(snapshot.additions) as Record<string, unknown>;
-  const original = { ...additions };
+  // Edits can replace or remove an addition without changing a binding.
+  // Keep ordinary ports under the Agent name and give each HTTP route its own name.
   for (const [name, rule] of Object.entries(additions)) {
     const desired = withoutHttpRoutes(rule);
-    if (sameOpenShellPolicy(rule, desired)) {
-      continue;
+    if (desired === undefined) {
+      delete additions[name];
+    } else {
+      additions[name] = desired;
     }
-    delete additions[name];
-    if (desired !== undefined) {
-      const extraName = `${extraPrefix}${sha256Hex(name, 12)}`;
-      if (Object.hasOwn(defaults, extraName) || Object.hasOwn(additions, extraName)) {
-        credentialPolicyFailure();
-      }
-      additions[extraName] = { ...asRecord(desired), name: extraName };
-    }
+  }
+  if (httpDestinations.some((route) => openShellNetworkRouteMayOverlap(additions, route))) {
+    throw new SandboxNetworkPolicyConflictError(
+      "An Agent network addition overlaps a restricted request.",
+    );
   }
   const idleNetworks = { ...trusted, ...desiredDefaults, ...additions };
   assertPublicGitReads(defaults, idleNetworks);
@@ -280,31 +279,7 @@ export function stagedCredentialPolicies(
       group.entries.push({ route, index });
       continue;
     }
-    const matching = snapshot.additions.filter(
-      (grant) =>
-        grant.binary === route.binary &&
-        grant.host.toLowerCase() === route.host.toLowerCase() &&
-        grant.ports.some(({ from, to }) => from <= route.port && route.port <= to),
-    );
-    const originalName =
-      matching.length === 1 ? `${AGENT_POLICY_PREFIX}${matching[0]!.id}` : undefined;
-    const matchingRoutes =
-      originalName === undefined
-        ? []
-        : compiled.filter(
-            (candidate) =>
-              candidate.binary === route.binary &&
-              candidate.host.toLowerCase() === route.host.toLowerCase() &&
-              matching[0]!.ports.some(
-                ({ from, to }) => from <= candidate.port && candidate.port <= to,
-              ),
-          );
-    const name =
-      originalName !== undefined &&
-      matchingRoutes.length === 1 &&
-      Object.hasOwn(original, originalName)
-        ? originalName
-        : `${OPEN_SHELL_STAGED_HTTP_RULE_PREFIX}${sha256Hex(JSON.stringify([route.binary, route.host.toLowerCase(), route.port, route.path, "provider" in route ? route.provider : "public", index]), 16)}`;
+    const name = `${OPEN_SHELL_STAGED_HTTP_RULE_PREFIX}${sha256Hex(JSON.stringify([route.binary, route.host.toLowerCase(), route.port, route.path, "provider" in route ? route.provider : "public", index]), 16)}`;
     if (Object.hasOwn(admitted, name)) {
       credentialPolicyFailure();
     }
@@ -338,31 +313,7 @@ export function stagedCredentialPolicies(
     let name: string;
     if (group.entries.length === 1) {
       const { route, index } = group.entries[0]!;
-      const matching = snapshot.additions.filter(
-        (grant) =>
-          grant.binary === route.binary &&
-          grant.host.toLowerCase() === route.host.toLowerCase() &&
-          grant.ports.some(({ from, to }) => from <= route.port && route.port <= to),
-      );
-      const originalName =
-        matching.length === 1 ? `${AGENT_POLICY_PREFIX}${matching[0]!.id}` : undefined;
-      const matchingRoutes =
-        originalName === undefined
-          ? []
-          : compiled.filter(
-              (candidate) =>
-                candidate.binary === route.binary &&
-                candidate.host.toLowerCase() === route.host.toLowerCase() &&
-                matching[0]!.ports.some(
-                  ({ from, to }) => from <= candidate.port && candidate.port <= to,
-                ),
-            );
-      name =
-        originalName !== undefined &&
-        matchingRoutes.length === 1 &&
-        Object.hasOwn(original, originalName)
-          ? originalName
-          : `${OPEN_SHELL_STAGED_HTTP_RULE_PREFIX}${sha256Hex(JSON.stringify([route.binary, route.host.toLowerCase(), route.port, route.path, "public", index]), 16)}`;
+      name = `${OPEN_SHELL_STAGED_HTTP_RULE_PREFIX}${sha256Hex(JSON.stringify([route.binary, route.host.toLowerCase(), route.port, route.path, "public", index]), 16)}`;
     } else {
       name = `${OPEN_SHELL_STAGED_HTTP_RULE_PREFIX}${sha256Hex(
         JSON.stringify([
@@ -404,7 +355,29 @@ export function stagedCredentialPolicies(
     admitted: { ...policy, network_policies: admitted },
     repositoryPublicRuleNames,
     deploymentRuleBindings,
+    activeRoutes: activeBindingRefs
+      ? routes.filter(({ binding }) => activeBindingRefs.has(binding.bindingRef))
+      : routes,
   };
+}
+
+// A Worker can lose its lease after OpenShell accepts a write. Withdrawal must
+// remove the credential even then, without restoring or granting any Agent rule.
+export function withLoadedAgentRules(
+  admitted: Readonly<Record<string, unknown>>,
+  current: Readonly<Record<string, unknown>>,
+) {
+  const networks = Object.fromEntries(
+    Object.entries(asRecord(admitted.network_policies) ?? {}).filter(
+      ([name]) => !name.startsWith(AGENT_POLICY_PREFIX),
+    ),
+  );
+  for (const [name, rule] of Object.entries(asRecord(current.network_policies) ?? {})) {
+    if (isAgentNetworkRule(name, rule)) {
+      networks[name] = rule;
+    }
+  }
+  return { ...admitted, network_policies: networks };
 }
 
 /** Withdraw only the selected binding. Never restore a route already removed by another withdrawal. */

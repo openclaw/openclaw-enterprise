@@ -281,6 +281,8 @@ export interface SandboxPolicy {
     readonly policyVersion: number;
     readonly providerVersion: string;
     readonly appliedAt: string;
+    /** The running credential deployment needs this policy even after a later edit or failed apply. */
+    readonly snapshot?: SandboxPolicySnapshot;
   };
 }
 

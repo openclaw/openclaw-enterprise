@@ -52,11 +52,14 @@ editing. When the Installation selects no Sandbox Driver,
 validate, save and apply return the same 409 right after authorization. Policy GET
 then returns `capability: null` and the cause in `unavailableReason`.
 
-Live application requires a valid revision without staged credential delivery.
-If the active revision has `credentialDeployment`, GET reports
-`protectedExecution: true`. OCC refuses
-new network additions and live application. An authorized editor can clear
-saved additions.
+OpenShell supports live changes on Agents that use Credential Proxy for models,
+Plugins or direct API access. OCC checks additions against the Installation ceiling
+and the running revision's request restrictions. An ordinary rule cannot bypass
+a credential restriction. Live changes cannot add, restore or change credential routes.
+
+When the revision cannot accept additions, GET reports `protectedExecution: true`.
+An authorized editor can still clear saved additions. Repository credential delivery
+requires a new deployment.
 
 If the controller cannot read the active revision of an Agent with saved
 repository grants, GET returns the saved policy with `protectedExecution`,
@@ -154,7 +157,7 @@ each pass; failure after sending can leave rules enforced. It does not resend.
 | `AUTHORIZATION_DENIED`                 | The requester lost Agent `manage_policy` or SandboxPolicy `update`. Ask an Installation administrator. |
 | `SANDBOX_POLICY_CEILING_CHANGED`       | The delegation ceiling no longer covers every rule. Remove those rules and save.                       |
 | `SANDBOX_POLICY_UNSUPPORTED`           | The version's Sandbox Driver cannot apply or refused the rules. Deploy instead.                        |
-| `SANDBOX_POLICY_PROTECTED_EXECUTION`   | The revision cannot accept live rules. Clear the saved additions.                                      |
+| `SANDBOX_POLICY_PROTECTED_EXECUTION`   | Check for a pending credential withdrawal or a revision that requires deployment.                      |
 | `SANDBOX_POLICY_VALIDATION_FAILED`     | The Driver settings refused the rules. Review, correct and save them.                                  |
 | `SANDBOX_POLICY_PLACEMENT_UNAVAILABLE` | The Compute Driver changed since the version deployed. Deploy a new version.                           |
 | `SANDBOX_POLICY_PROVIDER_FAILED`       | The provider reported failure or changed version. Refresh and apply again.                             |
@@ -169,8 +172,10 @@ After `SANDBOX_POLICY_REVISION_CHANGED`, retry only for a ready Namespace,
 an active, running Agent and a revision needing the rules. Deploy a stopped
 Agent only to start it.
 
-Changing additions preserves the last confirmed live version. Revision snapshots
-and attributable audit records preserve original admission. The Console separates
+Saving another change does not change the running policy. For a credential-backed
+revision, OCC keeps the last confirmed policy for recovery. Credential withdrawal
+removes the selected routes from the loaded policy, even if OCC lost the confirmation.
+The deployment record and audit records preserve original admission. The Console separates
 read-only revision or Driver defaults from the ceiling and additions.
 
 OpenShell changes network rules through `UpdateConfig`, using a fixed nonzero CAS

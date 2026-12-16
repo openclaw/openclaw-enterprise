@@ -1,7 +1,7 @@
 ---
 created: 2026-10-15
-updated: "2026-12-14"
-last_updated_session: "authoring-run/f647b437-7471-4106-b2f0-5e33b8823187"
+updated: "2026-12-16"
+last_updated_session: "authoring-run/eb4ca6f4-5c7c-40ed-b778-19ac7a91da08"
 ---
 
 # Agent sandbox policy flow
@@ -108,10 +108,9 @@ store separate network and injection policies. [Source status](../reference/cred
 
 `packages/occ/src/sandbox-policy.ts:updateAgentSandboxPolicy` requires Agent
 `manage_policy` and SandboxPolicy `update`, takes the shared ceiling lock, then locks Namespace and Agent.
-When a managed credential revision is active, the controller refuses saves
-with nonempty additions and allows authorized callers to clear additions. It
-also refuses live application to that revision. Unreadable scoped revisions
-report `protectedExecution: null`.
+For staged delivery, `assertRevisionNetworkAdditions` checks the running revision's
+restricted requests during validation, save and apply. Repository delivery still
+requires deployment. Unreadable scoped revisions report `protectedExecution: null`.
 
 Deployment admits saved additions against the Installation ceiling and the
 Sandbox Driver's policy. `composeInstallationConfiguration` passes
@@ -222,33 +221,30 @@ returns `409 RESOURCE_CONFLICT` with recovery
 instructions. Credential check failures use the Channel credential response.
 Authorization denials still return `403 FORBIDDEN`.
 
-`applyAgentSandboxPolicy` checks Agent `manage_policy` and SandboxPolicy
-`update` and `read` before disclosing saved additions. It requires the exact
-active revision and a supporting Driver. One transaction saves supplied
-changes, records the pending application and queues work. Omitting additions
-keeps the saved policy version. Provider readback confirms enforcement.
-CLI `--file` sends checked JSON.
+`applyAgentSandboxPolicy` requires Agent `manage_policy`, SandboxPolicy `update` and
+`read`, the current revision ID and Driver support. One transaction saves any edits
+and queues the application. Without edits, the version stays unchanged.
 
 ### 3. Reconcile provider effects
 
 `apps/controller/src/worker/sandbox-policy.ts:reconcileSandboxPolicy` locks the
-same lifecycle owners and rechecks current authority, ceiling, Driver identity,
-and Compute placement. Shared definition and provider admission are rerun before
-provider effects. One pass records the provider CAS version; a later pass
+same lifecycle owners and rechecks authority, ceiling, Driver identity and placement.
+For staged delivery it verifies the credential registration and refuses pending withdrawals.
+One pass records the provider CAS version; a later pass
 can mutate with that fixed version and operation ID. Provider reads and effects
 are bounded by the claim lease. A database transaction failure rolls back the pass.
 
 `apps/controller/src/drivers/sandbox/openshell/driver.ts` verifies exact provider
-ownership, preserves the Sandbox's static policy and generated access, and uses
-native status/UpdateConfig RPCs. A full candidate match plus loaded active version
-is required for `applied`. If the current resource version already differs from the
-pinned version and the policy does not match, the worker fails before it sends a write.
-After a refused write, the worker reads the provider again and confirms its lease.
-A matching policy still loading is deferred within the deadline, `applied` is recorded
-only for a loaded active match, and a changed resource version with a nonmatch fails as
-`SANDBOX_POLICY_PROVIDER_FAILED` (the pinned version cannot succeed). Worker shutdown during
-that read rolls back so the next worker recovers the claim; other outcomes retry within limits;
-exhausted abandoned claims become unconfirmed failures. The worker calls
+ownership and updates only Agent rules. OpenShell loads the complete policy.
+For live edits with credentials, OCC also checks the effective routes and injection
+markers. The Worker retains the confirmed snapshot for `runningPolicyRevision`
+during recovery. Withdrawal preserves loaded Agent rules, never a newer draft.
+
+A different provider version with a nonmatching policy fails before write
+(`SANDBOX_POLICY_PROVIDER_FAILED`). After a refused write, the Worker rechecks
+the provider and lease. A matching policy must finish loading before the deadline.
+Shutdown during readback rolls back the pass for recovery. Other failures retry
+within limits. The worker calls
 `failAbandonedSandboxPolicies` inside the same `transactWithQueue` that recovers
 exhausted work, so the queue and application failures commit together or
 remain recoverable after interruption. [Audit delivery](audit-ledger.md) follows commit. A failed live request does
@@ -350,6 +346,8 @@ credentialed hosts, ports and paths before persistence.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-16 17:39: Trace live network edits, credential withdrawal and recovery. (authoring-run/eb4ca6f4-5c7c-40ed-b778-19ac7a91da08 - 296f1f205e)
 
 - 2026-12-14 14:48: Trace read-only repository lists and Git selection in the Agent draft. (authoring-run/f647b437-7471-4106-b2f0-5e33b8823187 - e924021564)
 - Removed manual withdrawal and reset of separately saved repository policies. (NOT_IN_SPEC)

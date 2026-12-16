@@ -3,6 +3,7 @@ export {
   connectionCallbackPath,
   matchesPluginTemplate,
 } from "./oauth-template.ts";
+export { assertRevisionNetworkAdditions } from "./sandbox-policy.ts";
 export { OpenClawController } from "./controller.ts";
 export { decodePluginArchive } from "./plugin-releases.ts";
 export type { ClientCleanupWarning } from "./credential-client-cleanup.ts";

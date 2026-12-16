@@ -84,22 +84,40 @@ export function openShellAgentNetworkRules(additions: readonly SandboxNetworkGra
         throw new Error("OpenShell grants support at most 1024 ports.");
       }
       const name = `${AGENT_POLICY_PREFIX}${grant.id}`;
-      return [
-        name,
-        {
-          name,
-          binaries: [{ path: grant.binary }],
-          endpoints: [
-            {
-              host: grant.host,
-              ports,
-              tls: "NETWORK_TLS_MODE_SKIP",
-              enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
-            },
-          ],
-        },
-      ];
+      return [name, agentNetworkRule(name, grant.binary, grant.host, ports)];
     }),
+  );
+}
+
+function agentNetworkRule(name: string, binary: string, host: string, ports: number[]) {
+  return {
+    name,
+    binaries: [{ path: binary }],
+    endpoints: [
+      {
+        host,
+        ports,
+        tls: "NETWORK_TLS_MODE_SKIP",
+        enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
+      },
+    ],
+  };
+}
+
+/** Only ordinary executable/host/port rules can change outside a deployment. */
+export function isAgentNetworkRule(name: string, value: unknown): boolean {
+  if (!name.startsWith(AGENT_POLICY_PREFIX)) {
+    return false;
+  }
+  const rule = asRecord(value);
+  const binary = Array.isArray(rule?.binaries) && asRecord(rule.binaries[0])?.path;
+  const endpoint = Array.isArray(rule?.endpoints) ? asRecord(rule.endpoints[0]) : undefined;
+  return (
+    typeof binary === "string" &&
+    typeof endpoint?.host === "string" &&
+    Array.isArray(endpoint.ports) &&
+    endpoint.ports.length > 0 &&
+    sameOpenShellPolicy(value, agentNetworkRule(name, binary, endpoint.host, endpoint.ports))
   );
 }
 

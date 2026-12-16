@@ -41,6 +41,7 @@ import {
   verifyActiveWorkspace,
   workspaceLabels,
 } from "../../../backends/openshell/workspace.ts";
+import { stagedCredentialPolicies } from "./staged-credential-policy.ts";
 import type { openShellManagedMcpPolicies } from "./managed-mcp-policy.ts";
 import {
   MANAGED_POLICY_BASELINE,
@@ -695,16 +696,19 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     // the generated prefix. For withdrawal, the reducer checks the full contents
     // of each attachment separately, including reads from earlier revisions.
     if (staged && !stagedRepository && revision.sandboxPolicy) {
-      const attached = this.stagedPolicyForAttachments(
-        revision,
-        sandbox,
+      // Provider detach can precede observation of the reduced policy. Identify
+      // generated rules from the revision, then check attachments separately.
+      const compiled = stagedCredentialPolicies(
         policy,
+        revision,
         revision.sandboxPolicy,
-      )!;
+        undefined,
+        this.nativeSourceOwner,
+      );
       const fixed = { ...asRecord(policy.network_policies) };
-      for (const [name, rule] of Object.entries(attached.admitted.network_policies)) {
+      for (const [name, rule] of Object.entries(compiled.admitted.network_policies)) {
         if (
-          !Object.hasOwn(attached.idle.network_policies, name) &&
+          !Object.hasOwn(compiled.idle.network_policies, name) &&
           (operation === "withdraw" || sameOpenShellPolicy(fixed[name], rule))
         ) {
           delete fixed[name];

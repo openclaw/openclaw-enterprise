@@ -94,10 +94,11 @@ refresh and review the current additions. After a timeout or unconfirmed
 application, refresh and inspect the recorded state before submitting another
 request.
 
-Live application is unavailable while the active revision uses the Credential
-Proxy. Clearing additions updates the saved policy. To remove the running
-revision's access, stop the Agent and wait for Stop to complete. You can then
-edit the saved rules and deploy a new version.
+You can apply compatible rules to a running OpenShell Agent that uses
+Credential Proxy. For example, a model credential does not prevent adding a
+documentation site within the Installation ceiling. If a wildcard overlaps a
+restricted request, use a specific host or narrow the ports. For an Agent with
+Repository credentials, deploy a new version instead.
 
 Deployment checks the rules against the Installation ceiling and the Sandbox
 Driver's policy. For native Git, the Credential Proxy also rejects any rule

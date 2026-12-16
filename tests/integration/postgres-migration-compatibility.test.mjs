@@ -1916,6 +1916,7 @@ test(
       [148, "preModelProviders"],
       [149, "preModelProviderBasePaths"],
       [150, "preCredentialDeploymentBindings"],
+      [151, "preAppliedSandboxPolicy"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -1928,7 +1929,7 @@ test(
         const namespace = `ns_${randomUUID()}`;
         const { agent, revision } = await seedCanonicalAgent(db, namespace, {
           computeAdmission: true,
-          executionAdmission: true,
+          executionAdmission: prefix < 151,
           harnessSettings: true,
         });
         const applicationId = randomUUID();
@@ -3466,6 +3467,7 @@ test(
       [148, "preModelProviders"],
       [149, "preModelProviderBasePaths"],
       [150, "preCredentialDeploymentBindings"],
+      [151, "preAppliedSandboxPolicy"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -3810,8 +3812,8 @@ test(
         const namespaceId = await seedCanonicalData(db, {
           preset: prefix >= 25,
           computeAdmission: prefix >= 55,
-          // 0060 requires an execution admission on every revision written after it.
-          executionAdmission: prefix >= 62,
+          // Migration 0153 retires the execution label required by earlier schemas.
+          executionAdmission: prefix >= 62 && prefix < 151,
           // 0072 requires settings on new rows; earlier prefixes retain their historical shape.
           harnessSettings: prefix >= 72,
         });
@@ -3866,7 +3868,10 @@ test(
           }
           await assertCompletedHistory(db, receipts, prefix === 94 ? 1 : 0, policyVersion);
           await assertUpgradedRevisionReadable(db);
-          assert.deepEqual(await canonicalData(db), upgradedCanonicalData(before));
+          assert.deepEqual(
+            await canonicalData(db),
+            prefix < 151 ? upgradedCanonicalData(before) : before,
+          );
           if (history === "preRuntimeAudit") {
             // Verify that the application can also deny access to the saved message.
             const result = await db.app.query(
@@ -6291,6 +6296,7 @@ test(
       [148, "preModelProviders"],
       [149, "preModelProviderBasePaths"],
       [150, "preCredentialDeploymentBindings"],
+      [151, "preAppliedSandboxPolicy"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6536,6 +6542,7 @@ test(
       [148, "preModelProviders"],
       [149, "preModelProviderBasePaths"],
       [150, "preCredentialDeploymentBindings"],
+      [151, "preAppliedSandboxPolicy"],
     ]) {
       assert.ok(Object.hasOwn(catalogs, history), `Missing catalog for ${history}`);
       histories.set(prefix, history);
@@ -7383,6 +7390,7 @@ test(
       [148, "preModelProviders"],
       [149, "preModelProviderBasePaths"],
       [150, "preCredentialDeploymentBindings"],
+      [151, "preAppliedSandboxPolicy"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -7425,7 +7433,7 @@ test(
           await seedCanonicalData(db, {
             preset: prefix >= 25,
             computeAdmission: prefix >= 55,
-            executionAdmission: prefix >= 62,
+            executionAdmission: prefix >= 62 && prefix < 151,
             harnessSettings: prefix >= 72,
           });
         }
@@ -7579,7 +7587,8 @@ test(
         } else if (
           history === "preAgentRevisionDevelopment" ||
           history === "preAdminSelectedMcpRecipients" ||
-          history === "preModelProviderBasePaths"
+          history === "preModelProviderBasePaths" ||
+          history === "preAppliedSandboxPolicy"
         ) {
           // Fail after the only ALTER to verify rollback of the new column or replaced constraint.
           rollbackEvent = "ddl_command_end";
