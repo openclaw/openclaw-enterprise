@@ -1492,7 +1492,7 @@ export type Identity = Principal | ServicePrincipal;
  * `read_logs` delegates reading an Agent's runtime log text without `administer`.
  * No action implies another.
  */
-export const PERMISSION_ACTIONS = Object.freeze([
+const enabledPermissionActions = Object.freeze([
   "create",
   "read",
   "update",
@@ -1508,7 +1508,21 @@ export const PERMISSION_ACTIONS = Object.freeze([
   "delete_audit",
 ] as const);
 
-export type PermissionAction = (typeof PERMISSION_ACTIONS)[number];
+export type PermissionAction = (typeof enabledPermissionActions)[number] | "interact";
+export const PERMISSION_ACTIONS: readonly PermissionAction[] = enabledPermissionActions;
+
+/**
+ * Read the next release's converted policy without enabling its action for
+ * authorization, startup configuration, or Role creation in this release.
+ */
+export function isStoredPermissionAction(
+  action: string,
+  resourceKind: string,
+): action is PermissionAction {
+  return action === "interact"
+    ? resourceKind === "agent"
+    : PERMISSION_ACTIONS.some((candidate) => candidate === action);
+}
 
 /**
  * The actions some platform operation checks for each resource kind (the per-kind table in

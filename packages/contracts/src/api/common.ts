@@ -603,7 +603,7 @@ export const DiscoverSavedAgentPluginDetailsBody = Type.Union([
   ),
 ]);
 
-export const PermissionActionSchema = Type.Union([
+const EnabledPermissionActionSchema = Type.Union([
   Type.Literal("create"),
   Type.Literal("read"),
   Type.Literal("update"),
@@ -617,6 +617,11 @@ export const PermissionActionSchema = Type.Union([
   Type.Literal("publish_plugins"),
   Type.Literal("read_audit_content"),
   Type.Literal("delete_audit"),
+]);
+
+export const PermissionActionSchema = Type.Union([
+  EnabledPermissionActionSchema,
+  Type.Literal("interact"),
 ]);
 
 export const ResourceKindSchema = Type.Union([
@@ -643,7 +648,7 @@ export const NamespacePolicyResourceKindSchema = Type.Union([
 ]);
 
 export const IAMPermissionBody = Type.Object(
-  { action: PermissionActionSchema, resourceKind: NamespacePolicyResourceKindSchema },
+  { action: EnabledPermissionActionSchema, resourceKind: NamespacePolicyResourceKindSchema },
   { additionalProperties: false },
 );
 

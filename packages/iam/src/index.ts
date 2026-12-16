@@ -8,6 +8,7 @@ import {
   namespaceRoleMayGrant,
   RESOURCE_KINDS,
   isConfiguredRoleId,
+  isStoredPermissionAction,
   isSupportedPermission,
   type AccessBinding,
   type AuthorizationDecision,
@@ -660,7 +661,10 @@ function validateAndIndexNativeIAMState(state: NativeIAMState): NativeIAMPolicy 
 
     const permissionKeys = new Set<string>();
     for (const permission of role.permissions) {
-      assertCondition(ACTIONS.includes(permission.action), `Role ${role.id} has an invalid action`);
+      assertCondition(
+        isStoredPermissionAction(permission.action, permission.resourceKind),
+        `Role ${role.id} has an invalid action`,
+      );
       assertCondition(
         RESOURCE_KINDS.includes(permission.resourceKind),
         `Role ${role.id} has an invalid resource kind`,
@@ -736,7 +740,7 @@ function validateAndIndexNativeIAMState(state: NativeIAMState): NativeIAMPolicy 
   for (const restriction of state.restrictions) {
     assertScope(restriction, "restrictions");
     assertCondition(
-      ACTIONS.includes(restriction.action),
+      isStoredPermissionAction(restriction.action, restriction.resourceKind),
       `Restriction ${restriction.id} has an invalid action`,
     );
     assertCondition(
@@ -1508,6 +1512,11 @@ export class NativeIAMDriver implements IAMDriver {
     }
 
     const current = await repository.listConfiguredPolicy();
+    // A restart with the previous startup file must not remove converted Owner grants.
+    assertCondition(
+      !current.roles.some((role) => role.permissions.some(({ action }) => action === "interact")),
+      "This release cannot reconcile converted Agent chat permissions",
+    );
     const inScope = (binding: AccessBinding): boolean =>
       input.namespaceId === undefined || binding.namespaceId === input.namespaceId;
     const created: { roles: Role[]; groups: string[]; bindings: AccessBinding[] } = {

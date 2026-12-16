@@ -118,6 +118,38 @@ export async function originalUnitPolicy(context: TestContext) {
     resource: { kind: "configuration", id: unbound.id, namespaceId: namespace.id },
   };
   assert.equal((await iam.authorize(request)).allowed, false);
+  // A migrated Role must remain readable without disrupting unrelated authorization.
+  const convertedId = identifier("role");
+  const chat = { action: "interact", resourceKind: "agent" } as const;
+  await state.transact(async (unit) => {
+    await state.queryInTransaction(
+      unit,
+      `INSERT INTO occ.iam_roles (id, namespace_id, name, permissions)
+       VALUES ($1, $2, 'Converted chat', $3::jsonb)`,
+      [convertedId, namespace.id, JSON.stringify([chat])],
+    );
+  });
+  assert.deepEqual(
+    (
+      await state.read((unit) =>
+        iam.getNamespaceRole({ policy: unit.iamPolicy }, namespace.id, convertedId),
+      )
+    )?.permissions,
+    [chat],
+  );
+  await assert.rejects(
+    state.transact((unit) =>
+      iam.createNamespaceRole(
+        { policy: unit.iamPolicy },
+        {
+          id: identifier("role"),
+          namespaceId: namespace.id,
+          permissions: [chat],
+        },
+      ),
+    ),
+    /permission action is invalid/,
+  );
   const roleId = identifier("role");
   await assert.rejects(
     state.transact(async (unit) => {

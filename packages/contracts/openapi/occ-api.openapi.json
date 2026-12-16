@@ -33591,19 +33591,30 @@
                                           "properties": {
                                             "action": {
                                               "anyOf": [
-                                                { "const": "create", "type": "string" },
-                                                { "const": "read", "type": "string" },
-                                                { "const": "update", "type": "string" },
-                                                { "const": "delete", "type": "string" },
-                                                { "const": "deploy", "type": "string" },
-                                                { "const": "operate", "type": "string" },
-                                                { "const": "administer", "type": "string" },
-                                                { "const": "read_logs", "type": "string" },
-                                                { "const": "manage_policy", "type": "string" },
-                                                { "const": "read_audit", "type": "string" },
-                                                { "const": "publish_plugins", "type": "string" },
-                                                { "const": "read_audit_content", "type": "string" },
-                                                { "const": "delete_audit", "type": "string" }
+                                                {
+                                                  "anyOf": [
+                                                    { "const": "create", "type": "string" },
+                                                    { "const": "read", "type": "string" },
+                                                    { "const": "update", "type": "string" },
+                                                    { "const": "delete", "type": "string" },
+                                                    { "const": "deploy", "type": "string" },
+                                                    { "const": "operate", "type": "string" },
+                                                    { "const": "administer", "type": "string" },
+                                                    { "const": "read_logs", "type": "string" },
+                                                    { "const": "manage_policy", "type": "string" },
+                                                    { "const": "read_audit", "type": "string" },
+                                                    {
+                                                      "const": "publish_plugins",
+                                                      "type": "string"
+                                                    },
+                                                    {
+                                                      "const": "read_audit_content",
+                                                      "type": "string"
+                                                    },
+                                                    { "const": "delete_audit", "type": "string" }
+                                                  ]
+                                                },
+                                                { "const": "interact", "type": "string" }
                                               ]
                                             },
                                             "effect": { "const": "deny", "type": "string" },
@@ -56277,19 +56288,24 @@
                               "properties": {
                                 "action": {
                                   "anyOf": [
-                                    { "const": "create", "type": "string" },
-                                    { "const": "read", "type": "string" },
-                                    { "const": "update", "type": "string" },
-                                    { "const": "delete", "type": "string" },
-                                    { "const": "deploy", "type": "string" },
-                                    { "const": "operate", "type": "string" },
-                                    { "const": "administer", "type": "string" },
-                                    { "const": "read_logs", "type": "string" },
-                                    { "const": "manage_policy", "type": "string" },
-                                    { "const": "read_audit", "type": "string" },
-                                    { "const": "publish_plugins", "type": "string" },
-                                    { "const": "read_audit_content", "type": "string" },
-                                    { "const": "delete_audit", "type": "string" }
+                                    {
+                                      "anyOf": [
+                                        { "const": "create", "type": "string" },
+                                        { "const": "read", "type": "string" },
+                                        { "const": "update", "type": "string" },
+                                        { "const": "delete", "type": "string" },
+                                        { "const": "deploy", "type": "string" },
+                                        { "const": "operate", "type": "string" },
+                                        { "const": "administer", "type": "string" },
+                                        { "const": "read_logs", "type": "string" },
+                                        { "const": "manage_policy", "type": "string" },
+                                        { "const": "read_audit", "type": "string" },
+                                        { "const": "publish_plugins", "type": "string" },
+                                        { "const": "read_audit_content", "type": "string" },
+                                        { "const": "delete_audit", "type": "string" }
+                                      ]
+                                    },
+                                    { "const": "interact", "type": "string" }
                                   ]
                                 },
                                 "resourceKind": {
@@ -56535,19 +56551,24 @@
                             "properties": {
                               "action": {
                                 "anyOf": [
-                                  { "const": "create", "type": "string" },
-                                  { "const": "read", "type": "string" },
-                                  { "const": "update", "type": "string" },
-                                  { "const": "delete", "type": "string" },
-                                  { "const": "deploy", "type": "string" },
-                                  { "const": "operate", "type": "string" },
-                                  { "const": "administer", "type": "string" },
-                                  { "const": "read_logs", "type": "string" },
-                                  { "const": "manage_policy", "type": "string" },
-                                  { "const": "read_audit", "type": "string" },
-                                  { "const": "publish_plugins", "type": "string" },
-                                  { "const": "read_audit_content", "type": "string" },
-                                  { "const": "delete_audit", "type": "string" }
+                                  {
+                                    "anyOf": [
+                                      { "const": "create", "type": "string" },
+                                      { "const": "read", "type": "string" },
+                                      { "const": "update", "type": "string" },
+                                      { "const": "delete", "type": "string" },
+                                      { "const": "deploy", "type": "string" },
+                                      { "const": "operate", "type": "string" },
+                                      { "const": "administer", "type": "string" },
+                                      { "const": "read_logs", "type": "string" },
+                                      { "const": "manage_policy", "type": "string" },
+                                      { "const": "read_audit", "type": "string" },
+                                      { "const": "publish_plugins", "type": "string" },
+                                      { "const": "read_audit_content", "type": "string" },
+                                      { "const": "delete_audit", "type": "string" }
+                                    ]
+                                  },
+                                  { "const": "interact", "type": "string" }
                                 ]
                               },
                               "resourceKind": {
@@ -56871,19 +56892,24 @@
                             "properties": {
                               "action": {
                                 "anyOf": [
-                                  { "const": "create", "type": "string" },
-                                  { "const": "read", "type": "string" },
-                                  { "const": "update", "type": "string" },
-                                  { "const": "delete", "type": "string" },
-                                  { "const": "deploy", "type": "string" },
-                                  { "const": "operate", "type": "string" },
-                                  { "const": "administer", "type": "string" },
-                                  { "const": "read_logs", "type": "string" },
-                                  { "const": "manage_policy", "type": "string" },
-                                  { "const": "read_audit", "type": "string" },
-                                  { "const": "publish_plugins", "type": "string" },
-                                  { "const": "read_audit_content", "type": "string" },
-                                  { "const": "delete_audit", "type": "string" }
+                                  {
+                                    "anyOf": [
+                                      { "const": "create", "type": "string" },
+                                      { "const": "read", "type": "string" },
+                                      { "const": "update", "type": "string" },
+                                      { "const": "delete", "type": "string" },
+                                      { "const": "deploy", "type": "string" },
+                                      { "const": "operate", "type": "string" },
+                                      { "const": "administer", "type": "string" },
+                                      { "const": "read_logs", "type": "string" },
+                                      { "const": "manage_policy", "type": "string" },
+                                      { "const": "read_audit", "type": "string" },
+                                      { "const": "publish_plugins", "type": "string" },
+                                      { "const": "read_audit_content", "type": "string" },
+                                      { "const": "delete_audit", "type": "string" }
+                                    ]
+                                  },
+                                  { "const": "interact", "type": "string" }
                                 ]
                               },
                               "resourceKind": {
