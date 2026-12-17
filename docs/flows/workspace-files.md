@@ -41,9 +41,7 @@ graph TD
   end
   A["GET or PUT Agent workspace file"] --> B["OCC authenticates and validates request"]
   B --> C["Authorize exact Agent and resolve selected version"]
-  C --> C2{"PUT: durable setup record?"}
-  C2 -->|no| C3["409 RESOURCE_CONFLICT before runtime access"]
-  C2 -->|yes, or GET| D["Compute derives private Agent URL"]
+  C --> D["Compute derives private Agent URL"]
   D --> E["OCC reads service key and opens WSS"]
   E --> F{"Envoy authenticates OCC?"}
   F -->|no| G["503 dependency unavailable"]
@@ -158,12 +156,10 @@ session or scoped service API key. Native Agent credentials are rejected.
 Both session requests undergo [browser checks](../reference/agents/workspace-files.md#live-file-access).
 OCC resolves the selected AgentRevision before Compute endpoint resolution. After that grant, an
 Agent with no running version (stopped, never deployed, or still activating)
-gets `409 RESOURCE_CONFLICT` naming the Agent and the next step.
+gets `409 RESOURCE_CONFLICT` naming the Agent.
 
-`packages/occ/src/agent-queries.ts:getAuthorizedActiveAgentRevision` also reports
-whether a `workspaceSetups` record exists. `apps/controller/src/http/workspace-files.ts`
-refuses a `PUT` for an Agent without one as `409 RESOURCE_CONFLICT` before the
-runtime call, without a file audit; `GET` is unchanged.
+`getAuthorizedActiveAgentRevision` reports whether `workspaceSetups` exists;
+`PUT` refuses an Agent without one.
 
 The [live file contract](../reference/agents.md#live-file-access) defines names, `PUT` bodies and size limits.
 The deadline and disconnect signal cover admission and native access.
@@ -366,7 +362,6 @@ replays it. Cleanup closes the native client.
 
 ## Changelog
 
-- 2026-12-17 16:00: Refuse writes without durable setup. (authoring-run/c5afca55-17e7-4954-94b6-33a81391e219 - 538d4a9f6f92bc58b72fba023956bc053fd5d61a)
 - 2026-12-09 22:00: Compare setup files byte for byte. (authoring-run/36e3bcd7-c778-42dc-8f70-15ffab503b4f - d7937fcee7e6b48fa4df56f792268e79c3415ed2)
 - 2026-12-09 18:06: Explain OpenShell Codex seeding. (authoring-run/5855801a-8664-435d-9b8a-8b840c39113f - ee2e6fc13743c1af77a0e8bcae3cd8546ac0e406)
 - 2026-12-07 15:44: Trace native workspace seeding before runtime startup. (authoring-run/e04df1ae-d3a5-4880-b255-807d084e26c2 - 91bb5771996ae71bedb4a115c9f8d10059a359dc)

@@ -6,12 +6,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { defaultAgentModel } from "../../../apps/controller/src/console/agents/starter-model.mts";
-import {
-  WORKSPACE_DEFAULTS,
-  WORKSPACE_DEFAULTS_ID,
-  type AgentAuditPage,
-  type AuditContentKind,
-} from "../../../packages/contracts/src/index.ts";
+import type { AgentAuditPage, AuditContentKind } from "../../../packages/contracts/src/index.ts";
 import { createHarnessConfiguration } from "../../../tests/helpers/harness-configuration.ts";
 import { mountsGatewayRevision } from "../../first-agent-model.ts";
 import { record } from "../records.ts";
@@ -2582,6 +2577,9 @@ export async function createCodexAgent(
   modelCredential: string,
 ): Promise<CodexAdmission> {
   const base = `/namespaces/${stack.namespaceId}`;
+  // Load lazily so the image-build entrypoint does not require the workspace package graph.
+  const { WORKSPACE_DEFAULTS, WORKSPACE_DEFAULTS_ID } =
+    await import("../../../packages/contracts/src/index.ts");
   const configurationValues: unknown = createHarnessConfiguration("codex", defaultAgentModel);
   const values = configurationValues as CodexValues;
   if (reader) {

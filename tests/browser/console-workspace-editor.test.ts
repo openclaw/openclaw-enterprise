@@ -1203,6 +1203,7 @@ async function unreachableWorkspace(t: TestContext, marker: string) {
     namespace.id,
     `Unreachable ${marker} Agent`,
     nativeValues(marker),
+    { workspaceFiles: true },
   );
   const active = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
   const filePath = (name: string) =>
