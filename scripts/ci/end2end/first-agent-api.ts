@@ -79,7 +79,7 @@ function fingerprint(id: string) {
 
 const progress: string[] = [];
 
-function stage(name: string, ...ids: string[]) {
+export function stage(name: string, ...ids: string[]) {
   // Retain only fixed stage names and ID fingerprints if setup or cleanup fails.
   assert.ok(ids.every((id) => /^[a-f0-9]{24}$/.test(id)));
   const line = [name, ...ids].join(" ");

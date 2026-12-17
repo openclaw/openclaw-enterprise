@@ -203,6 +203,10 @@ the preference after redeployment.
 
 Check the summary for the commit, attempt, cleanup and ID fingerprints.
 The Console result also identifies the saved views that the browser checked.
+If the browser loses a deployment response and shows **Outcome unknown**,
+the test checks for exactly one new version of the same Agent. It opens
+that version in the Console and verifies the deployment. It never submits
+the request again. An HTTP refusal or a missing version fails the test.
 The runner keeps account setup and service checks separate from browser actions.
 It does not upload page content, screenshots or chat history.
 If the runner stops the journey, the cleanup step checks for the cluster
