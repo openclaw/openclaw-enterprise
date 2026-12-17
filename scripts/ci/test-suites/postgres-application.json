@@ -487,7 +487,7 @@
           "deployment inventory allows a no-repository revision only while Compute owns its Namespace": "agent/deploy",
           "Agent deletion retries teardown, removes owned state, and preserves sibling resources": "agent/deploy",
           "repeating Agent deletion recovers exhausted teardown without resetting an active claim": "agent/deploy",
-          "another authorized actor takes over failed Agent deletion once the initiator loses permission": "agent/deploy",
+          "another authorized actor takes over a failed Agent deletion while the initiator still holds delete": "agent/deploy",
           "a failed Namespace logs the Compute refusal reason while status and audit keep only the failure": "observability/read-controller-logs",
           "Agent deletion fails closed when a credential-provisioning Driver cannot delete credentials": "agent/deploy",
           "a deployment admitted after stop supersedes stale stop work before Compute mutation": "agent/deploy",
