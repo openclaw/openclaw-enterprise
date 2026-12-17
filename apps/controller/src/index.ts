@@ -169,6 +169,7 @@ export interface ControllerAppOptions {
   readonly logger?: FastifyBaseLogger;
   /** Production proxies allowed to send forwarded headers; admission ignores those headers. */
   readonly trustedProxies?: Pick<ClientAddressConfiguration, "trusts">;
+  readonly workloadListener?: import("./admission/workload-listener.ts").WorkloadListener;
 }
 
 export interface ControllerApp {
@@ -367,14 +368,15 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
 
   // Shutdown (app.close) drains admitted requests, but Node and Fastify close only the
   // keep-alive sockets that are idle when it starts. A socket whose response finishes during
-  // the drain would stay open until the server's 72 s keep-alive timeout, past the API Pod's
+  // the drain would stay open until the listener's keep-alive timeout, past the API Pod's
   // 30 s termination grace. Mark those responses `Connection: close`, or close the socket
   // after a response whose headers were already sent, as Node does for `Connection: close`.
   const openResponses = new Set<ServerResponse>();
-  app.server.on("request", (_request: IncomingMessage, response: ServerResponse) => {
+  function trackResponse(_request: IncomingMessage, response: ServerResponse) {
     openResponses.add(response);
     response.once("close", () => openResponses.delete(response));
-  });
+  }
+  app.server.on("request", trackResponse);
   let controller = options.controller;
   const installationId =
     development.installationId ?? controller?.installation.id ?? `ins_${randomUUID()}`;
@@ -398,6 +400,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     browserOrigin,
     publicOrigin,
     trustedProxies: options.trustedProxies,
+    workloadListener: options.workloadListener,
     logger: options.logger,
     auth: options.auth,
     iamDriver: options.iamDriver,
@@ -893,6 +896,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     recordRequestError: requestAudit.recordRequestError,
   });
 
+  options.workloadListener?.register(app, trackResponse);
   return app;
 }
 

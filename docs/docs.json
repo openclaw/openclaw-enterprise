@@ -285,6 +285,10 @@
                       {
                         "page": "reference/authentication/service-api-keys",
                         "label": "Service API Keys"
+                      },
+                      {
+                        "page": "reference/authentication/agent-workloads",
+                        "label": "Agent Workloads"
                       }
                     ]
                   },
@@ -1417,6 +1421,7 @@
               "flows/secret-storage-and-delivery",
               "flows/service-account-driver-credential-delivery",
               "flows/service-api-keys",
+              "flows/agent-workload-identity",
               "flows/harness-execution-topology",
               "flows/strands-box-companion",
               "flows/harness-restart-recovery",

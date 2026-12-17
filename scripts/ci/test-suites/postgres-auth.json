@@ -24,6 +24,7 @@
     "tests/integration/postgres-password-default.test.ts",
     "tests/integration/postgres-oidc-admin-scope.test.ts",
     "tests/integration/postgres-agent-access-display-names.test.ts",
+    "tests/integration/postgres-agent-workload.test.ts",
     "tests/integration/postgres-oidc-cookie-commit.test.ts",
     "tests/integration/postgres-sign-in-result-processes.test.ts",
     "tests/integration/postgres-sign-in-unmatched-callbacks.test.ts",
@@ -188,6 +189,14 @@
       "ownership": { "scenario": "identity/sign-in" },
       "expectedTests": [
         "Installation administrators attach, detach and re-attach OIDC identities and disable accounts"
+      ]
+    },
+    {
+      "path": "tests/integration/postgres-agent-workload.test.ts",
+      "ownership": { "scenario": "drivers/iam/grant-access" },
+      "expectedTests": [
+        "OCC checks current Agent grants and Restrictions for direct and certificate-bound access tokens",
+        "OCC retires one Agent on a shared connection and preserves both grants across proxy handoff"
       ]
     },
     {

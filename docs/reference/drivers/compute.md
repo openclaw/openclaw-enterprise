@@ -10,6 +10,7 @@ kind: reference/driver
   - [`id`](#property-id)
   - [`implementation`](#property-implementation)
   - [`capability`](#property-capability)
+  - [`workloadIdentity`](#property-workload-identity)
   - [`activationOrder`](#property-activation-order)
   - [`agentProvisioning`](#property-agent-provisioning)
   - [`supportsPluginFiles`](#property-supports-plugin-files)
@@ -87,6 +88,7 @@ For exports, `ComputeRevisionContext.gatewayStartupCredentials` supplies Worker-
 | ----------------------------------------------------------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | <a id="property-id"></a>`id`, <a id="property-implementation"></a>`implementation`        | Required    | Identify the Driver; OCC records both on the revision for worker checks before dispatch.                                                                                        |
 | <a id="property-capability"></a>`capability`                                              | Required    | Must be `"compute"`.                                                                                                                                                            |
+| <a id="property-workload-identity"></a>`workloadIdentity`                                 | Optional    | Verify the instance and delegates for [Agent access tokens](../authentication/agent-workloads.md).                                                                              |
 | <a id="property-activation-order"></a>`activationOrder`                                   | Optional    | Defaults to `"afterCommit"`; controls traffic switching relative to saving the selected revision.                                                                               |
 | <a id="property-agent-provisioning"></a>`agentProvisioning`                               | Optional    | Lists supported execution modes; OCC rejects unlisted modes. Omission does not disable provisioning.                                                                            |
 | <a id="property-supports-plugin-files"></a>`supportsPluginFiles`                          | Optional    | Deliver pinned plugin files.                                                                                                                                                    |

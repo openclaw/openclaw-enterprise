@@ -41,7 +41,19 @@ export interface AdmittedSession {
   readonly expiresAt: string;
 }
 
+export interface AdmittedWorkload extends AdmittedCallerBase {
+  readonly method: "agent_workload";
+  readonly workload: {
+    readonly agentId: string;
+    readonly revisionId: string;
+    readonly spiffeId: string;
+    readonly assignmentId: string;
+    readonly callerSpiffeId?: string;
+  };
+}
+
 export type AdmittedCaller =
+  | AdmittedWorkload
   | (AdmittedCallerBase & {
       readonly method: "session";
       readonly session: AdmittedSession;

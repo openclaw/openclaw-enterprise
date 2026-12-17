@@ -1,3 +1,4 @@
+import type { AgentWorkloadIdentity } from "../workload-identity.ts";
 import type {
   NamespaceEnsureResult,
   NamespaceDeleteResult,
@@ -257,6 +258,7 @@ export interface CredentialAttachmentStatus {
 export type ResolvedModelProvider = Pick<ModelProviderSettings, "baseUrl" | "protocol" | "models">;
 
 export interface ComputeDriver extends Driver {
+  readonly workloadIdentity?: AgentWorkloadIdentity;
   /** Read existing owner evidence without adopting, refreshing, or verifying a live execution. */
   repositoryWorkerRestartDisposition?(
     revision: Readonly<AgentRevision>,

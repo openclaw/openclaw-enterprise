@@ -367,6 +367,13 @@ export function createRequestAudit(deps: RequestAuditDeps): RequestAudit {
     };
   });
 
+  function workloadAttribution(request: FastifyRequest, context?: RequestContext) {
+    const admitted = deps.getAdmission(request);
+    return context && admitted?.method === "agent_workload"
+      ? { actorWorkload: admitted.workload }
+      : undefined;
+  }
+
   function event(
     operation: RequestOperation,
     request: FastifyRequest,
@@ -406,14 +413,14 @@ export function createRequestAudit(deps: RequestAuditDeps): RequestAudit {
     // administrator can tell which of a ServicePrincipal's keys acted. `serviceKeyId` stays
     // the key a key-management event acts on.
     const admitted = deps.getAdmission(request);
-    const actorKeyDetails =
+    const actorDetails =
       admitted?.method === "api_key" && admitted.serviceKeyId !== undefined
         ? { actorServiceKeyId: admitted.serviceKeyId }
-        : undefined;
+        : workloadAttribution(request, context);
     const details =
-      result?.details === undefined && actorKeyDetails === undefined
+      result?.details === undefined && actorDetails === undefined
         ? evidenceDetails
-        : { ...evidenceDetails, ...result?.details, ...actorKeyDetails };
+        : { ...evidenceDetails, ...result?.details, ...actorDetails };
     return factory.create({
       ...(result?.id === undefined ? {} : { id: result.id }),
       installationId,
@@ -558,9 +565,15 @@ export function createRequestAudit(deps: RequestAuditDeps): RequestAudit {
     observation: ApiRequestAuditObservation,
   ): Promise<boolean> {
     const context = deps.getContext(request);
-    const resource: ResourceRef = ("readTarget" in observation
-      ? observation.readTarget
-      : undefined) ?? { kind: "installation", id: installationId };
+    const resource: ResourceRef =
+      ("readTarget" in observation ? observation.readTarget : undefined) ??
+      (context && deps.getAdmission(request)?.method === "agent_workload"
+        ? operationTarget(
+            context.operation,
+            installationId,
+            request.params as Record<string, unknown>,
+          )
+        : { kind: "installation", id: installationId });
     try {
       await sink.append(
         factory.create({
@@ -575,6 +588,7 @@ export function createRequestAudit(deps: RequestAuditDeps): RequestAudit {
           ...(context === undefined ? {} : { admissionDecisionId: context.admissionDecisionId }),
           ...("reasonCode" in observation ? { reasonCode: observation.reasonCode } : {}),
           details: {
+            ...workloadAttribution(request, context),
             operationId: operation.operationId,
             method: request.method === "HEAD" ? "HEAD" : operation.method,
             ...("statusCode" in observation ? { statusCode: observation.statusCode } : {}),

@@ -109,6 +109,7 @@ import {
   type StrandsBoxOptions,
 } from "../drivers/sandbox/strands-box/driver.ts";
 import { ManagedOpenShellSandbox } from "../drivers/sandbox/openshell/managed.ts";
+import { agentWorkloadSettings } from "./agent-workload.ts";
 import { refuseRewrittenIpv4Host, refuseWrittenUserinfo } from "../auth/configuration.ts";
 import {
   createExternalDriver,
@@ -358,6 +359,7 @@ export type ServiceAccountDriverFactory = (
 ) => void;
 
 export interface InstallationRuntimeDrivers {
+  readonly agentWorkload?: ReturnType<typeof agentWorkloadSettings>;
   readonly channelDrivers?: readonly ChannelProviderDriver[];
   readonly defaultPresets?: readonly PresetDraftDefinition[];
   /** Bundled defaults replaced by a same-named `presets.files` entry; startup warns once each. */
@@ -1994,8 +1996,21 @@ async function composeInstallationConfiguration(
       "Production Compute Drivers must implement activateRevision, deactivateRevision, and stopRevision.",
     );
   }
+  let agentWorkload: InstallationRuntimeDrivers["agentWorkload"];
+  if (environment.OCC_AGENT_WORKLOAD !== undefined) {
+    if (options.mode !== "production") {
+      throw new Error("Agent access tokens require an installed production runtime.");
+    }
+    agentWorkload = agentWorkloadSettings(
+      environment.OCC_AGENT_WORKLOAD,
+      options.processRole ?? "api",
+      computeDriver,
+      sandboxDriver,
+    );
+  }
   const { repositoryPolicy: _repositoryPolicy, ...repositoryServices } = repositoryRuntime ?? {};
   return Object.freeze({
+    ...(agentWorkload && { agentWorkload }),
     channelDrivers,
     defaultPresets: Object.freeze(defaultPresets),
     shadowedDefaultPresets: Object.freeze(shadowedDefaultPresets),

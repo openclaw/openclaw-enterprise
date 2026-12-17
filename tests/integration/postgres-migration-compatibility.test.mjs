@@ -1924,6 +1924,7 @@ test(
       [149, "preModelProviderBasePaths"],
       [150, "preCredentialDeploymentBindings"],
       [151, "preSharedSandboxNetworkPolicy"],
+      [152, "preAgentWorkloads"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3791,6 +3792,7 @@ test(
       [149, "preModelProviderBasePaths"],
       [150, "preCredentialDeploymentBindings"],
       [151, "preSharedSandboxNetworkPolicy"],
+      [152, "preAgentWorkloads"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -4191,7 +4193,14 @@ test(
             ]);
           }
           await assertCompletedHistory(db, receipts, prefix === 94 ? 1 : 0, policyVersion);
-          if (beforeNetwork) {
+          if (history === "preAgentWorkloads") {
+            // Installing token exchange must not enroll existing Agents or alter their grants.
+            assert.deepEqual(await canonicalData(db), before);
+            assert.equal(
+              (await db.app.query("SELECT 1 FROM occ.agent_workload_assignments LIMIT 1")).rowCount,
+              0,
+            );
+          } else if (beforeNetwork) {
             // 0154 leaves every inactive revision unchanged. Probe the new
             // runtime filter separately after restoring this multi-revision fixture.
             assert.deepEqual(await canonicalData(db), before);
@@ -6640,6 +6649,7 @@ test(
       [149, "preModelProviderBasePaths"],
       [150, "preCredentialDeploymentBindings"],
       [151, "preSharedSandboxNetworkPolicy"],
+      [152, "preAgentWorkloads"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6886,6 +6896,7 @@ test(
       [149, "preModelProviderBasePaths"],
       [150, "preCredentialDeploymentBindings"],
       [151, "preSharedSandboxNetworkPolicy"],
+      [152, "preAgentWorkloads"],
     ]) {
       assert.ok(Object.hasOwn(catalogs, history), `Missing catalog for ${history}`);
       histories.set(prefix, history);
@@ -7734,6 +7745,7 @@ test(
       [149, "preModelProviderBasePaths"],
       [150, "preCredentialDeploymentBindings"],
       [151, "preSharedSandboxNetworkPolicy"],
+      [152, "preAgentWorkloads"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -7813,6 +7825,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [152, "CREATE TRIGGER"],
                 [150, "ALTER TABLE"],
                 [148, "ALTER TABLE"],
                 [147, "GRANT"],
