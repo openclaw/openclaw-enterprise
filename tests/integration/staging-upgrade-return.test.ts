@@ -261,7 +261,12 @@ test("only the older closed manual destination contract permits omitting the tem
   const branches =
     contract.paths["/connection-templates"].post.requestBody.content["application/json"].schema
       .anyOf;
-  const manual = branches.find((branch) => branch.properties.mode.const === "manual");
+  const manual = branches.find(
+    (branch) =>
+      branch.properties.mode.const === "manual" &&
+      branch.required.includes("issuer") &&
+      branch.required.includes("authorizationUrl"),
+  );
   assert.ok(manual?.properties.destinations);
   const item = manual.properties.destinations.items;
   const methods = item.properties.methods;
