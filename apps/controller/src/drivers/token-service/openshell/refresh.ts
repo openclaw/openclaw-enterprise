@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 
 import type {
   CredentialRefreshStatus,
+  CredentialSource,
   OAuthConnectionRegistration,
 } from "@openclaw-enterprise/contracts";
 import { DependencyUnavailableError, ResourceStateConflictError } from "@openclaw-enterprise/occ";
@@ -14,6 +15,7 @@ import {
   type OpenShellProfileCredentialRefresh,
   type OpenShellProviderRefreshConfig,
   type OpenShellRefreshClient,
+  type OpenShellRefreshStrategy,
   type OpenShellRefreshStatus,
   type OpenShellStoredProviderProfile,
 } from "../../../backends/openshell/gateway-client.ts";
@@ -73,6 +75,7 @@ export function refreshDeclaration(
   return {
     strategy: refresh.strategy,
     tokenUrl: refresh.tokenUrl,
+    ...(refresh.scopes && { scopes: refresh.scopes }),
     material: [
       ...Object.keys(parameters).map((name) => ({ name, required: true, secret: false })),
       ...secretNames.map((name) => ({ name, required: true, secret: true })),
@@ -80,13 +83,20 @@ export function refreshDeclaration(
   };
 }
 
-function strategyFor(key: string) {
-  return key === "GITHUB_TOKEN" ? GITHUB_APP_INSTALLATION_STRATEGY : OAUTH2_REFRESH_TOKEN_STRATEGY;
+// Credential names identify outputs. Different grants can produce the same output.
+export const renewalStrategies = {
+  "github-app-installation": GITHUB_APP_INSTALLATION_STRATEGY,
+  "oauth2-refresh-token": OAUTH2_REFRESH_TOKEN_STRATEGY,
+} satisfies Record<Exclude<CredentialSource["type"], "static">, OpenShellRefreshStrategy>;
+
+export interface RenewalCredential {
+  readonly key: string;
+  readonly strategy: OpenShellRefreshStrategy;
 }
 
 export function checkRenewableProfile(
   stored: OpenShellStoredProviderProfile,
-  key: string,
+  { key, strategy }: RenewalCredential,
   expected?: OpenShellProviderRefreshConfig,
 ) {
   const definition = stored.definition;
@@ -107,8 +117,11 @@ export function checkRenewableProfile(
     credential.auth_style !== "bearer" ||
     credential.header_name !== "authorization" ||
     credential.stable_placeholder === true ||
-    refresh?.strategy !== strategyFor(key) ||
-    (expected && refresh.token_url !== expected.tokenUrl)
+    refresh?.strategy !== strategy ||
+    (expected &&
+      (expected.strategy !== strategy ||
+        refresh.token_url !== expected.tokenUrl ||
+        !isDeepStrictEqual(refresh.scopes ?? [], expected.scopes ?? [])))
   ) {
     throw new ResourceStateConflictError(
       "The OpenShell account profile no longer matches its Source.",
@@ -119,14 +132,14 @@ export function checkRenewableProfile(
 export function nativeRefreshStatus(
   status: OpenShellRefreshStatus | undefined,
   provider: { readonly id: string; readonly name: string },
-  credentialKey: string,
+  { key, strategy }: RenewalCredential,
 ): CredentialRefreshStatus {
   if (
     !status ||
     status.providerId !== provider.id ||
     status.provider !== provider.name ||
-    status.credentialKey !== credentialKey ||
-    status.strategy !== strategyFor(credentialKey)
+    status.credentialKey !== key ||
+    status.strategy !== strategy
   ) {
     throw new ResourceStateConflictError(
       "OpenShell returned no matching credential refresh state.",
