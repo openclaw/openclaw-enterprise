@@ -27,6 +27,11 @@ import {
   tenant,
 } from "../helpers/kubernetes-routed-scenarios.mjs";
 import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
+import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
+import { backendFor } from "../integration/sandbox-driver-openshell-fixture.ts";
+import { buildSandboxInstallation } from "../integration/sandbox-driver-startup-installation-fixture.ts";
+import { workspaceGatewayClient } from "../integration/sandbox-workspace-gateway-fixture.ts";
+import { storedSandbox } from "../integration/sandbox-driver-gateway-response-fixture.ts";
 
 type KubernetesSdk = Awaited<ReturnType<typeof createKubernetesClientConfiguration>>["sdk"];
 type AppsApi = InstanceType<KubernetesSdk["AppsV1Api"]>;
@@ -981,4 +986,131 @@ export async function checkProviderStopTermination() {
   failCleanup = true;
   await assert.rejects(driver.stopRevision(revision), (error) => error === cleanupFailure);
   assert.equal(cleanupComplete, false);
+}
+
+export async function checkManagedLabeledSandboxStopRefusal(): Promise<void> {
+  const gateway = workspaceGatewayClient();
+  const sandbox = new ManagedOpenShellSandbox(
+    buildSandboxInstallation().drivers.sandbox.configuration,
+    { id: "openshell-sandbox", backend: backendFor(gateway) },
+  );
+  const compute = new KubernetesComputeDriver(
+    options({
+      runtime: { transportSecretPrefix: "transport", gatewayStorageClassName: "local-path" },
+      servicePrincipalCredentials: { mode: "disabled" },
+    }),
+    { sandboxDriver: sandbox },
+  );
+  const agentId = "agent-labeled-retained";
+  const revision = routedRevision(compute, {
+    id: "revision-labeled-retained",
+    agentId,
+    sandboxDriverId: sandbox.id,
+  });
+  const namespace = kubernetesNamespaceName(tenant.id);
+  const namespaceReads = lifecycleNamespaceReads(compute, namespace, tenant.id);
+  const sandboxName = `oc-${createHash("sha256").update(agentId).digest("hex").slice(0, 16)}`;
+
+  // Seed the retained Sandbox exactly as a pre-change Worker stored it: serving this
+  // revision, with the two client Pod template labels the successor no longer sends.
+  const stored = storedSandbox(
+    {
+      name: sandboxName,
+      workspace: namespace,
+      labels: {
+        "app.kubernetes.io/managed-by": "openclaw-enterprise",
+        "openclaw.dev/namespace": tenant.id,
+        "openclaw.dev/agent": agentId,
+        "openclaw.dev/revision": revision.id,
+      },
+      annotations: {
+        "openclaw.dev/namespace-id": tenant.id,
+        "openclaw.dev/agent-id": agentId,
+        "openclaw.dev/revision-id": revision.id,
+      },
+      spec: {
+        log_level: "info",
+        environment: {},
+        template: {
+          image: "agent:local",
+          labels: {
+            "openclaw.dev/namespace": tenant.id,
+            "openclaw.dev/agent": agentId,
+          },
+          resources: { fields: {} },
+        },
+        policy: {
+          version: 1,
+          filesystem: { read_only: [], read_write: [] },
+          landlock: { compatibility: "hard_requirement" },
+          process: { run_as_user: "1000", run_as_group: "1000" },
+          network_policies: {},
+        },
+        command: ["/bin/true"],
+        restart_policy: "SANDBOX_RESTART_POLICY_ALWAYS",
+        providers: [],
+      },
+    },
+    { phase: "SANDBOX_PHASE_READY" },
+  );
+  gateway.sandboxes.set(sandboxName, stored);
+  gateway.workspaces.set(namespace, {
+    id: "workspace-labeled-retained",
+    name: namespace,
+    labels: {},
+    phase: "WORKSPACE_PHASE_ACTIVE",
+  });
+  const stops: { name: string; workspace: string }[] = [];
+  const stopped = { ...structuredClone(stored), phase: "SANDBOX_PHASE_STOPPED" };
+  gateway.stopSandbox = async (request) => {
+    stops.push(request);
+    gateway.sandboxes.set(sandboxName, stopped);
+    return structuredClone(stopped);
+  };
+  Object.assign(compute, {
+    apiClients: Promise.resolve({
+      core: {
+        ...absentStopResourceReads,
+        ...namespaceReads,
+        async listNamespacedPod() {
+          return { apiVersion: "v1", kind: "PodList", items: [] };
+        },
+        readNamespacedPersistentVolumeClaim: readAbsentStopResource,
+      },
+      apps: {
+        readNamespacedDeployment: readAbsentStopResource,
+        deleteNamespacedDeployment: async () => undefined,
+      },
+      networking: {
+        readNamespacedNetworkPolicy: readAbsentStopResource,
+      },
+      objects: {
+        read: readAbsentStopResource,
+        delete: async () => undefined,
+      },
+    }),
+  });
+
+  // The Worker stops the predecessor before preparing its candidate, so the refusal
+  // must fire here: the stop is never admitted and the serving workload keeps running.
+  await assert.rejects(compute.stopRevision(revision), (error: { code?: string }) => {
+    assert.equal(error.code, "SANDBOX_RECREATION_REQUIRED");
+    return true;
+  });
+  assert.equal(stops.length, 0, "the gateway must not receive the stop");
+  assert.equal(
+    gateway.sandboxes.get(sandboxName)?.phase,
+    "SANDBOX_PHASE_READY",
+    "the serving workload keeps running",
+  );
+
+  // Retirement still stops the labeled Sandbox, so Agent deletion and the documented
+  // recreate-from-preserved-files procedure stay available.
+  await compute.retireRevision(revision);
+  assert.equal(stops.length, 1, "retirement admits the stop");
+  assert.equal(
+    gateway.sandboxes.get(sandboxName)?.phase,
+    "SANDBOX_PHASE_STOPPED",
+    "retirement stops the Sandbox",
+  );
 }

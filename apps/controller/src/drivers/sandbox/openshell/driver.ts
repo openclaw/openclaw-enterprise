@@ -298,16 +298,6 @@ function optionalEnumValue(
 
 const OPENSHELL_NAMESPACE_LABEL = "openclaw.dev/namespace";
 const OPENSHELL_MANAGED_BY = "openclaw-enterprise";
-/**
- * The gateway's Kubernetes driver `allowed_pod_labels` must admit every key this Driver
- * forwards as `template.labels`: Compute's ownership and selector labels on the Harness Pod.
- * The development profile repeats this list in internal/occdev/openshell.go.
- */
-export const OPENSHELL_HARNESS_POD_LABEL_ALLOWLIST: readonly string[] = Object.freeze([
-  "openclaw.dev/*",
-  "app.kubernetes.io/name",
-  "app.kubernetes.io/managed-by",
-]);
 /** OpenShell's supervisor Pod labels (pinned `sandbox_runtime.rs` `control_labels`). */
 const OPENSHELL_RUNTIME_ROOT = "/sandbox/.openclaw-runtime";
 const OPENSHELL_HOME = `${OPENSHELL_RUNTIME_ROOT}/home`;
@@ -1419,7 +1409,6 @@ function assertNoRepositoryEnrollment(context: SandboxHarnessContext): void {
 
 interface OpenShellHarnessLayout {
   readonly harnessHome?: string;
-  readonly templateLabels?: Readonly<Record<string, string>>;
   readonly workspacePath: string;
   readonly workspaceMountPaths?: ReadonlyMap<string, string>;
   readonly environment?: Readonly<Record<string, string>>;
@@ -1477,7 +1466,9 @@ function sandboxLaunchSpec(
     },
     template: {
       image: requirements.image,
-      labels: { ...(layout.templateLabels ?? requirements.labels) },
+      // No client-set Pod labels: nothing in OCE selects a sandbox Pod by label, and the
+      // gateway's `allowed_pod_labels` gate refuses them unless its operator opts in.
+      // Ownership lives on the Sandbox object; the gateway stamps its own Pod identity.
       resources: { fields: toProtobufStruct(layout.resources) },
       ...(options.kubernetes.userNamespaces === undefined
         ? {}

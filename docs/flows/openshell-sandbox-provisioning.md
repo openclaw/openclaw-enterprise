@@ -133,7 +133,12 @@ network rules. Before starting the Sandbox, it rereads the policy and
 verifies the new addresses and unchanged ownership.
 
 The managed request includes the Workspace, stable Agent Sandbox name,
-Agent ownership labels and revision annotations. It sends sizing in
+Agent ownership labels and revision annotations on the Sandbox object. The
+request carries no Pod template labels: nothing in OCE selects a sandbox Pod by
+label, and the gateway's `allowed_pod_labels` gate refuses client-set keys with
+`SANDBOX_POD_LABELS_NOT_PERMITTED` unless its operator admits them. The
+gateway stamps its own `openshell.ai` boundary labels on the workload Pod. It
+sends sizing in
 `template.resources` without caller `driver_config`. The Driver checks the
 existing Sandbox's ownership before adoption or update. The previous workload
 must stop before the Driver changes runtime material. See

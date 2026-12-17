@@ -3957,7 +3957,11 @@ cases.revisionTest(
       baseline.endpoints[0]!.host = baselineHost;
       return installation;
     };
-    const gatewayTransport: Partial<OpenShellGatewayClient> = {};
+    // No Sandbox is stored for this scenario's revisions: cleanup itself is stubbed below.
+    // stopRevision's replaceability check reads the Sandbox and must see it absent.
+    const gatewayTransport: Partial<OpenShellGatewayClient> = {
+      getSandbox: async () => undefined,
+    };
     const runtimeA = await loadInstallationFile(context, buildConfig("baseline-a.example.test"), {
       createOpenShellBackend: (definition) =>
         createOpenShellBackend(definition, {

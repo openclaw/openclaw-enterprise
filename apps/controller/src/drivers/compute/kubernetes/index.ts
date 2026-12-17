@@ -9660,6 +9660,20 @@ export class KubernetesComputeDriver implements ComputeDriver {
         );
       }
     }
+    if (this.selectedHarness instanceof ManagedOpenShellHarnessRuntime) {
+      // A retained Sandbox that still carries client Pod template labels can never adopt a
+      // successor workload: UpdateSandbox cannot change template labels, so the replacement
+      // would strand the Agent after this stop retires the serving revision. Refuse before
+      // any stop work runs; retirement and Agent deletion bypass this and remove the Sandbox.
+      await this.selectedHarness.assertWorkloadReplaceable({
+        namespace: this.sandboxNamespaceForRevision(revision, {
+          name: kubernetesNamespaceName(revision.namespaceId),
+          plane: "execution",
+        }),
+        revision,
+        signal: this.operationSignal(),
+      });
+    }
     const { name: namespace, external } = await this.resolveNamespace(revision.namespaceId);
     const gatewayNamespace = this.gatewayNamespace(revision, namespace);
     if (gatewayNamespace !== namespace) {

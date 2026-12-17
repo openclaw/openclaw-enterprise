@@ -2319,9 +2319,16 @@ async function stopOpenShellTestAgent(topology, { path, agent }) {
         return undefined;
       }
       const pods = await resources("pods", topology.harnessNamespace);
+      const sandboxName = `oc-${hash(agent.id, 16)}`;
       return (
-        !pods.some(({ metadata }) => metadata.labels?.["openclaw.dev/agent"] === agent.id) ||
-        undefined
+        !pods.some(({ metadata }) =>
+          metadata.ownerReferences?.some(
+            (owner) =>
+              owner?.controller === true &&
+              owner?.kind === "Sandbox" &&
+              owner?.name === sandboxName,
+          ),
+        ) || undefined
       );
     },
     180_000,
@@ -2536,8 +2543,15 @@ async function assertAgentVisibleMaterialExcludesCredentials(topology, additiona
     id: revisionId,
     agentId,
   });
-  const agentPods = (await listed("pods")).filter(
-    ({ metadata }) => metadata.labels?.["openclaw.dev/agent"] === agentId,
+  // The workload Pod carries only gateway boundary labels, so the Agent's Pods are
+  // those owned by its deterministic Sandbox. The scan must still include the
+  // running Harness Pod and inspect every Pod the Agent can reach.
+  const sandboxName = `oc-${hash(agentId, 16)}`;
+  const agentPods = (await listed("pods")).filter(({ metadata }) =>
+    metadata.ownerReferences?.some(
+      (owner) =>
+        owner?.controller === true && owner?.kind === "Sandbox" && owner?.name === sandboxName,
+    ),
   );
   assert.ok(
     agentPods.some(({ metadata }) => metadata.uid === harnessPod.metadata.uid),

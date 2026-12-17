@@ -663,7 +663,6 @@
           "Compute refuses an uppercase image repository path": "delivery/start-images",
           "projected ServicePrincipal tokens require an audience and bounded expiration": "drivers/iam/grant-access",
           "provider-owned Harness requirements preserve the exact projected ServicePrincipal identity": "drivers/iam/grant-access",
-          "the OpenShell gateway allowlist admits every label Compute puts on a Harness Pod": "network/enforce-egress",
           "provider Harness readiness requires exactly one live matching Pod": "drivers/compute/reconnect",
           "provider Harness readiness rejects malformed or incomplete Pod observations": "drivers/compute/reconnect",
           "provider Harness activation fails before routing on absent, ambiguous, or malformed Pods": "drivers/compute/reconnect",
@@ -764,7 +763,9 @@
           "managed Strands Box requires canonical skills.allowBundled in immutable Gateway ConfigMaps": "drivers/plugin/use-tool",
           "delayed Gateway writes cannot replace a successor or disable its Service": "agent/deploy",
           "Gateway admission and creation enforce the 1 MiB rendered ConfigMap limit": "agent/deploy",
-          "Strands Box admission rejects malformed skills even without repository bindings": "agent/deploy"
+          "Strands Box admission rejects malformed skills even without repository bindings": "agent/deploy",
+          "the OpenShell Sandbox Driver renders no client Pod template labels": "drivers/sandbox/openshell/provision",
+          "stopping a managed revision whose retained Sandbox still carries client Pod labels refuses before the stop": "drivers/sandbox/openshell/provision"
         }
       }
     },

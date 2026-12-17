@@ -4,6 +4,7 @@ import { bindingUsesHeader } from "@openclaw-enterprise/contracts";
 import type {
   AgentRevision,
   ComputeAgentBinding,
+  Namespace,
   SandboxHarnessContext,
   SandboxHarnessWithdrawalContext,
   SandboxHarnessObservation,
@@ -66,6 +67,16 @@ function requireManagedTemplate(sandbox: OpenShellSandboxResponse): void {
     throw new SandboxRevisionUnsupportedError(
       "SANDBOX_RECREATION_REQUIRED",
       "Managed Sandbox still uses caller driver config for sizing. Preserve its files and recreate the Agent.",
+    );
+  }
+  // UpdateSandbox cannot change Pod template labels, so a retained Sandbox created
+  // before the Driver stopped sending client labels can never converge to the
+  // rendered workload. Refuse before the stop-before-replace flow retires the
+  // serving revision, so the operator recreates the Agent from preserved files.
+  if (asRecord(template?.labels) !== undefined) {
+    throw new SandboxRevisionUnsupportedError(
+      "SANDBOX_RECREATION_REQUIRED",
+      "Managed Sandbox still carries client Pod template labels. Preserve its files and recreate the Agent.",
     );
   }
 }
@@ -207,10 +218,6 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
       {
         workspacePath: `${DATA}/workspace`,
         harnessHome: this.harnessHome,
-        templateLabels: {
-          "openclaw.dev/namespace": context.namespace.id,
-          "openclaw.dev/agent": context.revision.agentId,
-        },
         environment,
         command,
         resources,
@@ -784,6 +791,36 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     if (!removed) {
       throw new SandboxNamespacePendingError();
     }
+  }
+
+  /**
+   * Refuse a replacement that can never converge: UpdateSandbox cannot change Pod
+   * template labels, so a retained Sandbox created before this Driver stopped sending
+   * them cannot adopt a successor workload. Compute calls this from stopRevision before it
+   * admits the serving workload's stop, so the predecessor keeps serving and the operator
+   * recreates the Agent from preserved files. Retirement and Agent deletion skip the check:
+   * they remove the Sandbox instead of replacing it.
+   */
+  async assertWorkloadReplaceable(context: {
+    readonly namespace: Readonly<Namespace>;
+    readonly signal: AbortSignal;
+    readonly revision: Readonly<AgentRevision>;
+  }): Promise<void> {
+    const client = this.gatewayClientForNamespace(context.namespace.name);
+    const selector = {
+      workspace: workspaceName(context.namespace),
+      name: this.agentSandboxName(context.revision.agentId),
+    };
+    const current = await client.getSandbox(selector, context.signal);
+    if (
+      current === undefined ||
+      current.annotations[REVISION] !== context.revision.id ||
+      stopped(current)
+    ) {
+      return;
+    }
+    this.verifyOwner(current, context.namespace.id, context.revision.agentId);
+    requireManagedTemplate(current);
   }
 
   override async cleanup(
