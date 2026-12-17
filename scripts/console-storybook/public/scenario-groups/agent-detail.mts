@@ -1333,7 +1333,7 @@ export function createAgentDetailScenarios({
               delete: true,
               agents: { create: true },
               secrets: { create: true },
-              installation: { administer: false },
+              installation: { administer: false, createNamespace: false },
             },
           },
         ],

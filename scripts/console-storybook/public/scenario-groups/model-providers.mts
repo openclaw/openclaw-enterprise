@@ -23,7 +23,7 @@ const creator = {
         publishPlugins: false,
         delete: false,
         agents: { create: false },
-        installation: { administer: false },
+        installation: { administer: false, createNamespace: false },
       },
     },
     { path: `/namespaces/${research}/model-providers`, ...forbidden },

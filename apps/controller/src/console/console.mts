@@ -2782,8 +2782,19 @@ async function loadPage({
       !scopedNamespaceUnavailable && permissionsPath !== null && namespaceScoped && !current.agentId
         ? readNamespacePermissions(permissionsPath).catch(() => null)
         : null;
+    // The Namespaces page is not Namespace-scoped, but it still uses the answer: it shows
+    // Namespace creation as unavailable before a failed write. The read audits nothing. Lazy
+    // so a return that revalidates the retained view and rebuilds nothing sends nothing;
+    // whoever asks first (the access probe, or the render) shares the one read.
+    let namespaceCreateOnce: Promise<NamespacePermissions | null> | null = null;
+    const namespaceCreateRead =
+      current.feature === "namespaces" && !scopedNamespaceUnavailable
+        ? () => (namespaceCreateOnce ??= readableNamespacePermissions())
+        : null;
     const accessRead =
-      owner && observabilityOwner === owner ? null : installationAccess(owner, permissionsRead);
+      owner && observabilityOwner === owner
+        ? null
+        : installationAccess(owner, namespaceCreateRead?.() ?? permissionsRead);
     // Awaited after the first reads; a first read that fails first leaves it unawaited.
     accessRead?.catch(() => {});
     let firstPermissions: NamespacePermissions | null = null;
@@ -3611,11 +3622,21 @@ async function loadPage({
       restoreRefocus = () =>
         refocused?.restore(rebuiltView, { rebuilt: true, revealRowTarget: revealRefocusTarget });
     } else if (current.feature === "namespaces") {
+      // The advisory answer cannot stop a creation the API would allow, so only a known "no"
+      // disables the action; an unknown one keeps the offer (finding 2059).
+      const namespaceCreate =
+        namespaceCreateRead === null
+          ? null
+          : ((await namespaceCreateRead())?.installation?.createNamespace ?? null);
+      if (!lifetime.isCurrent(active)) {
+        return;
+      }
       renderNamespaces(
         {
           ...agentContext,
           reload: () => loadPage(),
           fromRefresh,
+          namespaceCreate,
           // Only a successful read for the retained view's session can reuse its query.
           searchQuery:
             (retained && reuseView

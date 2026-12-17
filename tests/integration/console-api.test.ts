@@ -460,7 +460,7 @@ test("the Namespace Installation administer answer matches what Installation-wid
   const session = await fixture.signIn(member.credentials);
   const memberAnswer = await answer(session);
   assert.deepEqual(memberAnswer.agents, { create: true });
-  assert.deepEqual(memberAnswer.installation, { administer: false });
+  assert.deepEqual(memberAnswer.installation, { administer: false, createNamespace: false });
   // A false answer is not an attempted operation: only the real read is audited as denied.
   assert.deepEqual(denials(), []);
   assertApiError(await backends(session), 403, "FORBIDDEN");
@@ -475,12 +475,12 @@ test("the Namespace Installation administer answer matches what Installation-wid
   restrict(fixture.policy, "create", "agent", { namespaceId: namespace.id });
   const restricted = await answer();
   assert.deepEqual(restricted.agents, { create: false });
-  assert.deepEqual(restricted.installation, { administer: true });
+  assert.deepEqual(restricted.installation, { administer: true, createNamespace: true });
   assert.equal((await backends()).status, 200);
 
   // A Restriction on Installation administer changes the answer as it changes the read.
   restrict(fixture.policy, "administer", "installation", { resourceId: installation.id });
-  assert.deepEqual((await answer()).installation, { administer: false });
+  assert.deepEqual((await answer()).installation, { administer: false, createNamespace: true });
   assertApiError(await backends(), 403, "FORBIDDEN");
 });
 
@@ -597,7 +597,7 @@ test("caller permission summaries report primary IAM decisions without authorizi
   assert.deepEqual(adminNamespace.data, {
     delete: true,
     agents: { create: true },
-    installation: { administer: true },
+    installation: { administer: true, createNamespace: true },
     publishPlugins: true,
   });
 
@@ -686,7 +686,7 @@ test("caller permission summaries report primary IAM decisions without authorizi
   assert.deepEqual(namespaceSummary.data, {
     delete: false,
     agents: { create: false },
-    installation: { administer: false },
+    installation: { administer: false, createNamespace: false },
     publishPlugins: false,
   });
   // A false flag is an answer, not an attempted operation, so nothing is audited as denied.

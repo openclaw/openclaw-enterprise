@@ -1162,6 +1162,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
               !scenario.readOnlyPermissionSummary &&
               !scenario.observabilityDenied &&
               !scenario.namespaceDeleteDenied,
+            createNamespace: !scenario.readOnlyPermissionSummary && !scenario.observabilityDenied,
           },
         });
       }

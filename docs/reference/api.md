@@ -7611,6 +7611,7 @@ Report advisory primary IAM permissions on a readable Namespace, not authorizati
 | `data.delete` | `boolean` | Yes | Whether the selected IAM Driver allows deletion of this exact Namespace now. Advisory only: remaining resources, required Preset deletion permissions, or a later authorization decision can still prevent deletion. |
 | `data.installation` | `object` | Yes | — |
 | `data.installation.administer` | `boolean` | Yes | Whether the selected IAM Driver allows Installation administer now, which Installation-wide operations such as listing Backends need. The check targets the Installation, not this Namespace. Advisory only: a later authorization decision can still prevent the operation. |
+| `data.installation.createNamespace` | `boolean` | Yes | Whether the selected IAM Driver allows creation of Namespaces in this Installation now. The check targets the Installation, not this Namespace. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent creation. |
 | `data.publishPlugins` | `boolean` | Yes | Whether the caller may publish plugin releases in this Namespace. |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
@@ -7624,7 +7625,8 @@ Example response
     },
     "delete": true,
     "installation": {
-      "administer": true
+      "administer": true,
+      "createNamespace": true
     },
     "publishPlugins": true
   },

@@ -550,7 +550,7 @@ test("a permitted Namespace member can still create a Credential Source and dele
     assert.equal(permissions.status, 200);
     assert.deepEqual(permissions.data, {
       agents: { create: false },
-      installation: { administer: false },
+      installation: { administer: false, createNamespace: false },
       delete: canDeleteNamespace,
       publishPlugins: false,
     });

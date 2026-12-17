@@ -1136,7 +1136,7 @@ export const responseExamples = {
     publishPlugins: true,
     delete: true,
     agents: { create: true },
-    installation: { administer: true },
+    installation: { administer: true, createNamespace: true },
   },
   startAgentDeviceAuthorization: device,
   startSavedAgentDeviceAuthorization: device,

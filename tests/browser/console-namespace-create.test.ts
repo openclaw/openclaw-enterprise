@@ -827,9 +827,9 @@ async function submitCreate(page: Page, name: string) {
   return dialog;
 }
 
-// After a refusal, an administrator's grant was never seen: in-app navigation and Refresh kept
-// Create Namespace disabled, and only a browser reload asked again (finding 2083). Navigation
-// still keeps the refusal; Refresh offers creation again.
+// The permission answer's known "no" keeps Create Namespace unavailable before any failed
+// write, and Refresh asks again: after an administrator grants create, Refresh offers it.
+// Navigation keeps the unavailable state; only Refresh (or a reload) re-asks.
 test("a Refresh after an administrator grants Namespace create offers creation again", async (t) => {
   const fixture = await createConsoleAppFixture(t);
   await fixture.bootstrap();
@@ -844,14 +844,15 @@ test("a Refresh after an administrator grants Namespace create offers creation a
     }),
   );
   const { page } = await newPage(t, fixture, { browser });
+  const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, "/console/namespaces", member.credentials);
   const opener = page.getByRole("button", { name: "Create Namespace", exact: true });
-  const dialog = await submitCreate(page, "Granted team");
-  await dialog.getByRole("alert").filter({ hasText: CONSOLE_NAMESPACE_CREATE_DENIED }).waitFor();
-  await dialog.getByRole("button", { name: "Cancel" }).click();
-  await page.getByRole("status").filter({ hasText: REFUSED }).waitFor();
+  // The answer is a known "no": the page does not invite the attempt, and sends none.
+  await expectReachableReason(page, opener, REFUSED);
+  assert.equal(await isPrimary(opener), false);
   assert.equal(await opener.isDisabled(), true);
-  // Another page and back keeps the refusal.
+  assert.equal(creates(requests).length, 0);
+  // Another page and back keeps the unavailable state.
   await page.getByRole("link", { name: "Agents", exact: true }).click();
   await page.locator(settledView).getByRole("heading", { name: "No Agents to show" }).waitFor();
   await page.getByRole("link", { name: "Namespaces", exact: true }).click();
@@ -905,9 +906,8 @@ test("an unknown administrator answer keeps Create Namespace the primary action"
   );
 });
 
-// A refused administrator loses the primary action on the next render too, and the refusal
-// belongs to the account the API refused: another account signed in later in the same tab is
-// offered creation (finding 2087).
+// A known "no" from the permission answer belongs to that account on every render until
+// Refresh asks again; another account in the same tab is asked for its own answer.
 test("a refused administrator's refusal stays with that account", async (t) => {
   const fixture = await createConsoleAppFixture(t);
   await fixture.bootstrap();
@@ -916,23 +916,19 @@ test("a refused administrator's refusal stays with that account", async (t) => {
   restrict(fixture.policy, "create", "namespace");
   await login(page, fixture, "/console/namespaces");
   const opener = page.getByRole("button", { name: "Create Namespace", exact: true });
-  assert.equal(await isPrimary(opener), true);
-  const dialog = await submitCreate(page, "Refused team");
-  const alert = dialog.getByRole("alert").filter({ hasText: ADMIN_NAMESPACE_CREATE_DENIED });
-  await alert.waitFor();
-  assert.doesNotMatch((await alert.textContent()) ?? "", /ask an Installation administrator/i);
-  assert.ok(authorizationDenials(fixture.auditSink, "openclaw.namespaces.create").length > 0);
+  // The IAM Driver's own answer is a known "no": the page says why and sends nothing,
+  // before any failed write.
   const adminRefused = `${ADMIN_NAMESPACE_CREATE_DENIED} Then select Refresh.`;
-  await dialog.getByRole("button", { name: "Cancel" }).click();
-  await page.getByRole("status").filter({ hasText: adminRefused }).waitFor();
-  await page.getByRole("link", { name: "Agents", exact: true }).click();
-  await page.locator(settledView).getByRole("button", { name: "Create Agent" }).waitFor();
-  await page.getByRole("link", { name: "Namespaces", exact: true }).click();
-  await page.locator(settledView).getByText(adminRefused).waitFor();
-  assert.equal(await opener.isDisabled(), true);
+  await expectReachableReason(page, opener, adminRefused);
   assert.equal(await isPrimary(opener), false);
+  assert.equal(await opener.isDisabled(), true);
+  assert.doesNotMatch(
+    (await page.locator("#namespace-create-refused").textContent()) ?? "",
+    /ask an Installation administrator/i,
+  );
 
-  // Sign out and in as another account without reloading the tab.
+  // Sign out and in as another account without reloading the tab: with no readable Namespace
+  // there is no answer to ask, so the member is offered creation; the API refuses the write.
   await page.locator(".account-toggle").click();
   await page.getByRole("menuitem", { name: "Sign out" }).click();
   await page.getByLabel("Email", { exact: true }).fill(member.credentials.email);
@@ -942,9 +938,14 @@ test("a refused administrator's refusal stays with that account", async (t) => {
   await page.getByRole("heading", { name: NO_READABLE_NAMESPACES, exact: true }).waitFor();
   await waitForEnabled(opener);
   assert.equal(await page.getByText(REFUSED).count(), 0);
+  const dialog = await submitCreate(page, "Refused team");
+  await dialog.getByRole("alert").filter({ hasText: CONSOLE_NAMESPACE_CREATE_DENIED }).waitFor();
+  assert.ok(authorizationDenials(fixture.auditSink, "openclaw.namespaces.create").length > 0);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("status").filter({ hasText: REFUSED }).waitFor();
 
-  // The refused administrator signs in again: a page built afresh still shows the refusal, and
-  // not as the primary action.
+  // The restricted administrator signs in again: a fresh page still says why, without a click,
+  // and not as the primary action.
   await page.locator(".account-toggle").click();
   await page.getByRole("menuitem", { name: "Sign out" }).click();
   await page.getByLabel("Email", { exact: true }).fill(fixture.credentials.email);
