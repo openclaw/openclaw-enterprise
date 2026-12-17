@@ -34,8 +34,9 @@ const credentialBindingUpgradeRefusal = {
     "Migration 0153 cannot safely match a saved credential policy to its binding or saved Harness credentials to their Source. Preserve the Agent revisions and reconcile their credential settings before retrying.",
 };
 const legacyCredentialBindings = `(admitted_spec->'credential_deployment') ? 'injectionPolicies'`;
+// Earlier migrations handle Credential Gateway snapshots, which also carry sourceType.
 const legacyHarnessSource = `admitted_spec #>> '{harness_auth,method}' = 'credential_source'
-  AND (admitted_spec->'harness_auth') ?| ARRAY['sourceType', 'tokenServiceInstanceId']`;
+  AND (admitted_spec->'harness_auth') ? 'tokenServiceInstanceId'`;
 const credentialBindingUpgradeGuard = `
 DO $$
 BEGIN

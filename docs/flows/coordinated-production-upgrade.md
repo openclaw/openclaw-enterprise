@@ -178,9 +178,8 @@ After cleanup, rechecked migrator and CA Secret identities are recorded.
 
 `migrateWithHistory` checks [readiness](production-startup.md) and reports
 [credential cleanup](../guides/deploy/production-upgrade-credentials.md).
-Migration 0153 checks binding and Source matches again under lock. In one
-transaction it moves policies to their bindings and removes duplicate Harness
-Source fields. It preserves startup settings, Source snapshots and receipts.
+Migration 0153 rechecks binding and TokenService Source identities under lock.
+It converts saved revisions in one transaction and preserves startup settings.
 
 Rehearsal and initial apply invoke `apps/controller/src/auth/index.ts:humanLoginConfiguration`
 with Kubernetes-resolved `process.env` Secret references; import or parse failure
