@@ -546,7 +546,7 @@ const templateDestination = { host: "api.rehearsal.test", port: 443, path: "/pro
 const getOnlyDestination = { ...templateDestination, methods: ["GET"] };
 
 // Select the write before sending it. A rejected request must never trigger
-// a weaker retry, and the static-key and discovery branches do not apply.
+// a weaker retry. Both browser and JWT grants can use manual Templates.
 function candidateSupportsTemplateMethods(contract: unknown, body: object) {
   const invalid = "unrecognized candidate manual connection template POST contract";
   function field(value: unknown, ...keys: string[]): unknown {
@@ -558,9 +558,15 @@ function candidateSupportsTemplateMethods(contract: unknown, body: object) {
     field(post, "operationId") === "createConnectionTemplate" && Array.isArray(branches),
     invalid,
   );
-  const manual = branches.filter(
-    (branch) => field(branch, "properties", "mode", "const") === "manual",
-  );
+  const manual = branches.filter((branch) => {
+    const required = field(branch, "required");
+    return (
+      field(branch, "properties", "mode", "const") === "manual" &&
+      Array.isArray(required) &&
+      required.includes("issuer") &&
+      required.includes("authorizationUrl")
+    );
+  });
   assert.ok(manual.length === 1, invalid);
   const item = field(manual[0], "properties", "destinations", "items");
   const fields = asRecord(field(item, "properties"));

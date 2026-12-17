@@ -77,21 +77,27 @@ separate approval. Public records contain no secrets.
 
 ### Driver contracts
 
-[OCC TokenService](../../../packages/contracts/src/drivers/token-service/index.ts)
-advertises signing Client support by scope. Unsupported owners reject keys before storage.
+Both [TokenService Drivers](../../../packages/contracts/src/drivers/token-service/index.ts)
+use the same Template and signing Client. Each advertises its supported Client
+scopes and rejects settings it cannot honor before storing a key.
 
-- For enrollment, renewal and rotation, use the [exact Client-approved token URL](../20261201-oauth-client-token-urls.md).
-  Apply manual OAuth address checks, pin resolution per request, verify TLS and reject redirects.
-- Sign with RS256 and set issue and expiry times. POST the [JWT Bearer grant](https://www.rfc-editor.org/rfc/rfc7523#section-2.1)
-  as `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer` and `assertion`.
-  The issuer must accept it without separate client authentication.
-- Before saving or delivering **any** token, require a bearer token with a future expiry
-  within approved scopes. Omitted scopes mean the requested set. On failure,
-  keep the previous token only until expiry. Verify a replacement key for the
-  same identity before switching.
-- Renew before expiry. Retry transient failures and [delivery](token-service-instance-and-updates.md)
-  of the saved version. Require Proxy expiry enforcement. Block deletion of referenced
-  Clients. The [recorded owner](client-custody-receipts.md) retires the key.
+- **OCC** signs and exchanges the grant with its existing OAuth transport.
+- **OpenShell** uses a Namespace Workspace Secret and the Gateway's
+  [`google_service_account_jwt` strategy](https://github.com/ai-openshell/openshell/blob/2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2/crates/openshell-credential-issuer/src/refresh/minter.rs#L418-L469).
+  Select it by settings, not by issuer: the audience equals the token URL,
+  the JWT carries at least one scope and the Client specifies no key ID.
+  Map `iss` to `client_email` and pass `sub` only when configured.
+
+For enrollment, renewal and rotation, send the RS256 [JWT Bearer grant](https://www.rfc-editor.org/rfc/rfc7523#section-2.1)
+only to the [Client-approved HTTPS token URL](../20261201-oauth-client-token-urls.md), without redirects
+or separate client authentication. The Gateway resolves the host itself and trusts
+the issuer to return a bearer token within the approved scopes. If the issuer
+omits the expiry, the Gateway uses its configured lifetime.
+
+Verify a replacement key for the same identity before switching. Renew before
+expiry and retry transient failures and [delivery](token-service-instance-and-updates.md).
+The Proxy stops using expired tokens. Block deletion of referenced Clients.
+The [recorded owner](client-custody-receipts.md) retires the key.
 
 ## Simplifications
 
@@ -100,10 +106,10 @@ token API and repository permission checks.
 
 ## Acceptance Criteria
 
-- Use a controlled issuer for both scope placements and the Google preset.
-  Reject unapproved addresses, redirects, wrong keys, audiences, unauthorized
-  enrollment and issuers requiring separate authentication.
-- A broader renewal never reaches the Proxy. Exercise expiry, rotation, lost replies,
-  withdrawal and cleanup across restarts.
+- Exercise the Google preset and a non-Google token URL on both Drivers.
+  Test form scopes and a distinct audience on OCC. OpenShell must reject
+  settings it cannot reproduce rather than change the grant.
+- Reject unapproved URLs, redirects, wrong keys and unauthorized enrollment.
+  Exercise expiry, rotation, lost replies, withdrawal and cleanup across restarts.
 - Before and after renewal, run a Dedicated Harness tool call. Only the approved
   POST receives the token. Keep keys and assertions out of the Harness, Proxy and logs.
