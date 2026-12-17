@@ -213,7 +213,9 @@ export function pluginCredentialRequests(
           ? template.mode === "static" &&
             destination.method === "POST" &&
             pathCovered(path, destination.path)
-          : template.mode === "mcp_discovery" && destination.path === path),
+          : template.grantType === "authorization_code" &&
+            !!template.mcp &&
+            destination.path === path),
     );
     if (!approved) {
       throw new ResourceStateConflictError(

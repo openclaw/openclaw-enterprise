@@ -27,31 +27,27 @@ function compatibleTemplate(
   template: ConnectionTemplate,
 ): template is OAuthTemplate {
   const version = template.current;
-  if (version.grantType === "jwt_bearer") {
+  if (version.grantType !== "authorization_code") {
     return false;
   }
   if (slot.recipient?.mode === "manual") {
     // OCC matches the current Template against the slot’s credentialed requests.
-    return version.mode === "manual";
+    return !version.mcp;
   }
   if (slot.serverUrl) {
     return (
-      version.mode === "mcp_discovery" &&
       templateServers(version).some((server) => server.serverUrl === slot.serverUrl) &&
       (!slot.issuers?.length || slot.issuers.includes(version.issuer))
     );
   }
-  if (version.mode === "static" || !slot.issuers?.includes(version.issuer)) {
+  if (!slot.issuers?.includes(version.issuer)) {
     return false;
   }
   const recipient = slot.recipient;
   if (recipient?.mode === "mcp_discovery") {
-    return (
-      version.mode === "mcp_discovery" &&
-      templateServers(version).some(
-        (server) =>
-          server.serverUrl === recipient.serverUrl && server.resource === recipient.resource,
-      )
+    return templateServers(version).some(
+      (server) =>
+        server.serverUrl === recipient.serverUrl && server.resource === recipient.resource,
     );
   }
   return true;

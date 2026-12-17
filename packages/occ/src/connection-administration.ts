@@ -89,7 +89,7 @@ async function effectiveConnectionTemplate(
   if (input.mode === "static") {
     return { mode: input.mode, destinations: normalizeStaticKeyDestinations(input.destinations) };
   }
-  if ("grantType" in input && input.grantType === "jwt_bearer") {
+  if (input.grantType === "jwt_bearer") {
     validateOAuthUrl("tokenUrl", input.tokenUrl);
     return {
       type: "oauth2",
@@ -363,12 +363,7 @@ export function createConnectionAdministration({
   ) {
     // Resolve the exact authorized target and immutable authentication method before discovery.
     const template = await getConnectionTemplate(principalId, id);
-    if (
-      "mode" in input &&
-      ((template.current.mode === "static") !== (input.mode === "static") ||
-        (template.current.grantType === "jwt_bearer") !==
-          ("grantType" in input && input.grantType === "jwt_bearer"))
-    ) {
+    if ("mode" in input && template.current.grantType !== input.grantType) {
       throw new ResourceStateConflictError(
         "Create a new connection template to change its authentication method.",
       );

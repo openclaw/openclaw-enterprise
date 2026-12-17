@@ -302,6 +302,7 @@ export async function mcpTokenUrls(t: TestContext) {
     token_endpoint_auth_methods_supported: ["client_secret_basic", "none"],
     response_types_supported: ["code"],
     authorization_response_iss_parameter_supported: true as boolean | string,
+    grant_types_supported: ["authorization_code"],
     code_challenge_methods_supported: ["S256"],
   };
   let offline = false;
@@ -361,6 +362,17 @@ export async function mcpTokenUrls(t: TestContext) {
   await refuseSave();
   offline = false;
   // The resource adds a root slash. The authorization server owns the issuer spelling.
+  // Discovery can identify the issuer even when it cannot start browser consent.
+  metadata.grant_types_supported = ["client_credentials"];
+  const machine = await f.inject("POST", "/connection-templates/discover", { serverUrl });
+  assert.equal(machine.statusCode, 200, machine.body);
+  assert.equal(machine.json().data.tokenUrl, tokenUrl);
+  assert.equal(machine.json().data.authorizationUrl, undefined);
+  assert.equal(
+    (await f.inject("POST", "/connection-templates", { ...config, scopes: [] })).statusCode,
+    400,
+  );
+  metadata.grant_types_supported = ["authorization_code"];
   const preview = await f.inject("POST", "/connection-templates/discover", { serverUrl });
   assert.equal(preview.statusCode, 200, preview.body);
   const observed = preview.json().data;

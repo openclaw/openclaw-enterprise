@@ -65,7 +65,7 @@ function versionFromRow(row: Row): OAuthConnectionTemplateVersion {
     invalid();
   }
   const version: OAuthConnectionTemplateVersion = {
-    grantType: "authorization_code",
+    grantType: row.grant_type === "authorization_code" ? row.grant_type : invalid(),
     templateId: text(row, "template_id"),
     version: integer(row, "version"),
     mode: row.mode === "manual" || row.mode === "mcp_discovery" ? row.mode : invalid(),
@@ -175,8 +175,8 @@ async function insertVersion(
   await client.query(
     `INSERT INTO occ.oauth_connection_template_versions
      (template_id, version, issuer, mode, authorization_url, token_url, revocation_url, scopes,
-      authorization_parameters, destinations, observed_metadata, callback_path, created_at)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+      authorization_parameters, destinations, observed_metadata, callback_path, created_at, grant_type)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
     [
       version.templateId,
       version.version,
@@ -193,6 +193,7 @@ async function insertVersion(
         : (version.observed ?? null),
       version.configured ? connectionCallbackPath(version) : null,
       version.createdAt,
+      version.grantType,
     ],
   );
 }

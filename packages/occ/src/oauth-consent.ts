@@ -91,7 +91,7 @@ function connectionConsentScopes(
   version: Readonly<OAuthConnectionTemplateVersion>,
   selection?: readonly string[],
 ): readonly string[] {
-  if (version.mode === "manual" && version.scopes.length) {
+  if (!version.mcp && version.scopes.length) {
     if (selection !== undefined) {
       throw new ConnectionTemplateValidationError(
         "selectedScopes",
@@ -196,7 +196,8 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
       // TODO: Offer signing Templates here when Source enrollment accepts a signing Client.
       const visible = templates.filter(
         (template) =>
-          template.current.grantType !== "jwt_bearer" &&
+          (template.current.mode === "static" ||
+            template.current.grantType === "authorization_code") &&
           (template.namespaceId === undefined || template.namespaceId === namespaceId),
       );
       if (!slot) {
@@ -228,7 +229,7 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
       ) {
         throw new ScopeViolationError("The connection template does not exist.");
       }
-      if (template.current.mode === "static" || template.current.grantType === "jwt_bearer") {
+      if (template.current.grantType !== "authorization_code") {
         throw new ResourceStateConflictError(
           "Choose an authorization code Template to connect an account.",
         );
@@ -267,7 +268,7 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
         throw new ScopeViolationError("The connection template does not exist.");
       }
       const version = template.current;
-      if (version.mode === "static" || version.grantType === "jwt_bearer") {
+      if (version.grantType !== "authorization_code") {
         throw new ResourceStateConflictError(
           "Only authorization code Templates can start OAuth consent.",
         );
@@ -402,7 +403,7 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
       const tokenServiceInstanceId = deps.currentTokenServiceInstanceId();
       const signal = AbortSignal.timeout(CONNECTION_OPERATION_TIMEOUT_MS);
       const issuer = requireIssuer();
-      if (version.mode === "mcp_discovery") {
+      if (version.mcp) {
         await issuer.revalidate(
           { ...version, tokenEndpointAuthMethod: client.tokenEndpointAuthMethod },
           signal,

@@ -757,7 +757,11 @@ export function managedMcpSlotAcceptsSource(
       )
     );
   }
-  if (template.mode !== "mcp_discovery" || source.consent.kind !== "connection_template") {
+  if (
+    template.grantType !== "authorization_code" ||
+    !template.mcp ||
+    source.consent.kind !== "connection_template"
+  ) {
     return false;
   }
   const { requestedScopes, grantedScopes } = source.consent;

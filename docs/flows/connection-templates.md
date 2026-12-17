@@ -8,12 +8,12 @@ last_updated_session: "authoring-run/df3cac5a-25b8-44d3-9cea-a76c5f7dc454"
 
 ## Overview
 
-OCC saves Static and OAuth Templates and handles browser consent. TokenService stores and renews OAuth grants. This flow excludes static credential delivery.
+OCC handles Template setup and browser consent. TokenService stores and renews grants. This flow excludes static delivery.
 
 ## Entry Points
 
 - Installation administrators manage templates under **Credentials → Connection templates** or through the API. `apps/controller/src/console/connection-templates.mts:renderConnectionTemplates` and `apps/controller/src/http/connection-templates.ts:connectionTemplateHandlers`
-- A signed-in user with `credential_source:create` in the Namespace starts consent with an available OAuth template. The provider redirects to the saved callback. `packages/occ/src/oauth-consent.ts:startNamespaceConnection`
+- A signed-in user with `credential_source:create` in the Namespace starts consent with an available authorization code Template. The provider redirects to the saved callback. `packages/occ/src/oauth-consent.ts:startNamespaceConnection`
 
 ## Flow
 
@@ -64,24 +64,28 @@ the bundled plugin, not imported JSON. For [Google Workspace](../../apps/control
 it builds the API link from selected servers and lists distinct scopes for Data Access.
 OCC checks Installation administration and Namespace access on save.
 
-OCC validates and canonicalizes each Static Template rule (method, host, port and path). Credential policies share `packages/contracts/src/request-path.ts:validRequestPath`. PostgreSQL enforces the same path grammar. Static Templates need no discovery or OAuth client.
+OCC canonicalizes Static Template rules (method, host, port and path).
+Credential policies and PostgreSQL use the path grammar in
+`packages/contracts/src/request-path.ts:validRequestPath`. Static Templates
+need neither discovery nor OAuth Clients.
 
-Templates start at version 1. Settings changes create an immutable current version. Renaming preserves it. [Audit delivery](audit-ledger.md) follows commit.
+Settings changes increment the immutable version from 1. Renames preserve it.
+[Audit delivery](audit-ledger.md) follows commit.
 
 Manual OAuth uses administrator-supplied HTTPS endpoints.
 **Use shared callback URL** defaults off and requires the exact `iss` on every response, including errors.
 The editor omits `methods` for unchecked destinations and recommends
 GitHub App Repository Access for `github.com` and `api.github.com`.
 
-MCP discovery pins HTTPS requests to public addresses. `issuerDiscoveryUrl`
-ignores a trailing slash on the root URL. OCC verifies the exact issuer on save.
-A shared callback requires verified `authorization_response_iss_parameter_supported: true`.
+MCP discovery pins HTTPS requests to public addresses. OCC returns an
+authorization URL for issuers that support code exchange with S256 PKCE.
+`issuerDiscoveryUrl` ignores a root trailing slash. Save requires the exact
+issuer. Shared callbacks require verified `authorization_response_iss_parameter_supported: true`.
 
-Administrators approve the servers that can receive one token.
-`packages/occ/src/connection-administration.ts:sharedMcpTemplate` discovers
-each server, checks its advertised scopes and requires matching OAuth settings.
-OCC records each URL, resource, allowed and required scopes, then combines
-the allowed scopes without duplicates.
+`packages/occ/src/connection-administration.ts:sharedMcpTemplate` verifies
+each approved server’s scopes and requires matching OAuth settings.
+OCC saves each URL, resource and scope list and deduplicates allowed scopes.
+Admission checks recipients and scopes against the original consent, not the setup mode.
 
 `packages/occ/src/oauth-template.ts:connectionCallbackPath` uses
 `/oauth/callback` when the version's effective `useSharedCallback` is true.
@@ -89,7 +93,7 @@ Otherwise it hashes the exact issuer, authorization URL and token URL into a
 distinct path. OCC rejects collisions between different endpoint combinations.
 
 `apps/controller/src/http/connection-templates.ts:withConnectionCallback`
-returns `current.redirectUri` for configured OAuth versions with a public
+returns `current.redirectUri` for configured `authorization_code` versions with a public
 origin. For **Setup required**, review and save the Template. For
 **Public origin required**, configure the origin. Check uncertain saves in the catalog.
 

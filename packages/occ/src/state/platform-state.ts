@@ -1776,16 +1776,14 @@ function repositories(
   ) => {
     validateConnectionTemplateDestinations(version);
     if (
-      version.mode !== "static" &&
-      version.grantType !== "jwt_bearer" &&
+      version.grantType === "authorization_code" &&
       version.configured &&
       !version.useSharedCallback
     ) {
       const path = connectionCallbackPath(version);
       for (const existing of snapshot.connectionTemplateVersions.values()) {
         if (
-          existing.mode !== "static" &&
-          existing.grantType !== "jwt_bearer" &&
+          existing.grantType === "authorization_code" &&
           existing.configured &&
           connectionCallbackPath(existing) === path &&
           (existing.issuer !== version.issuer ||
@@ -1798,10 +1796,7 @@ function repositories(
         }
       }
     }
-    if (
-      version.templateId !== template.id ||
-      (version.mode === "static") !== (template.current.mode === "static")
-    ) {
+    if (version.templateId !== template.id || version.grantType !== template.current.grantType) {
       throw new ResourceStateConflictError(
         "The version must match the template identity and authentication method.",
       );
@@ -2180,9 +2175,7 @@ function repositories(
     },
     findOAuthConnectionTemplateVersion: async (templateId, version) => {
       const found = snapshot.connectionTemplateVersions.get(versionKey(templateId, version));
-      return found === undefined || found.mode === "static" || found.grantType === "jwt_bearer"
-        ? undefined
-        : immutableCopy(found);
+      return found?.grantType === "authorization_code" ? immutableCopy(found) : undefined;
     },
     lockConnectionTemplate: findConnectionTemplate,
     createConnectionTemplate: async (template) => {
@@ -2262,9 +2255,7 @@ function repositories(
     if (
       !template ||
       (template.namespaceId !== undefined && template.namespaceId !== record.namespaceId) ||
-      !version ||
-      version.mode === "static" ||
-      version.grantType === "jwt_bearer" ||
+      version?.grantType !== "authorization_code" ||
       !client ||
       client.cleanupAfter !== undefined ||
       client.kind !== "oauth2" ||
@@ -2965,9 +2956,7 @@ function repositories(
           );
           const client = snapshot.clientRegistrations.get(source.credentialClientId);
           if (
-            !version ||
-            version.mode === "static" ||
-            version.grantType === "jwt_bearer" ||
+            version?.grantType !== "authorization_code" ||
             !client ||
             client.kind !== "oauth2" ||
             client.cleanupAfter !== undefined ||

@@ -720,7 +720,7 @@ export class OAuthAccountTokens {
         if (!version?.configured) {
           return "reauthorize" as const;
         }
-        if (version.mode === "mcp_discovery") {
+        if (version.mcp) {
           mcpScopes = source.consent.grantedScopes;
         }
       }

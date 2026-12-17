@@ -192,10 +192,9 @@ export function openCredentialClientRegistration(
     "data-trim": "",
   });
   const clientId = element("input", { required: true, autocomplete: "off", maxLength: 256 });
-  const allowedMethods =
-    version?.mode === "mcp_discovery"
-      ? (version.observed?.tokenEndpointAuthMethods ?? ["client_secret_basic"])
-      : undefined;
+  const allowedMethods = version?.mcp
+    ? (version.observed?.tokenEndpointAuthMethods ?? ["client_secret_basic"])
+    : undefined;
   const availableMethods = methods.filter(
     (value) => !allowedMethods || allowedMethods.includes(value),
   );

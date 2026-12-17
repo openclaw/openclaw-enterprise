@@ -61,7 +61,10 @@ interface DirectDestination {
   readonly path: string;
 }
 
-type SourceTemplateVersion = Exclude<ConnectionTemplateVersion, { grantType: "jwt_bearer" }>;
+type SourceTemplateVersion = Extract<
+  ConnectionTemplateVersion,
+  { mode: "static" } | { grantType: "authorization_code" }
+>;
 
 export interface DirectTemplateCredentialBinding {
   readonly environment: string;
@@ -72,20 +75,20 @@ export interface DirectTemplateCredentialBinding {
 
 /** Validate once when binding the Source and retain the exact HTTP tuples for admission. */
 function directTemplateDestinations(template: SourceTemplateVersion): readonly DirectDestination[] {
-  if (template.mode !== "static" && template.mode !== "manual") {
+  if (template.grantType === "authorization_code" && template.mcp) {
     throw new ResourceStateConflictError(
-      "Direct Credential Source attachment does not support MCP discovery Connection Templates.",
+      "Direct Credential Source attachment cannot use a grant bound to an MCP resource.",
     );
   }
-  if (template.mode === "manual" && !template.configured) {
+  if (template.grantType === "authorization_code" && !template.configured) {
     throw new ResourceStateConflictError(
-      "Direct OAuth Credential Sources require a configured manual Connection Template.",
+      "Direct OAuth Credential Sources require a configured Connection Template.",
     );
   }
   const invalidDestination =
     template.mode === "static"
       ? "Direct Static Templates require DNS hostnames on port 443 with canonical HTTP paths and standard HTTP methods."
-      : "Direct manual OAuth Connection Templates require DNS hostnames on port 443 with canonical HTTP paths and explicit standard HTTP methods.";
+      : "Direct OAuth Connection Templates require DNS hostnames on port 443 with canonical HTTP paths and explicit standard HTTP methods.";
   const destinations = new Map<string, DirectDestination>();
   function add({ host, port, path }: ConnectionEndpoint, methods: readonly string[] | undefined) {
     // The Sandbox matches decoded request paths, so a rule with a percent-escape never matches.
@@ -477,8 +480,7 @@ export function createAgentCredentialAccess({
       return { current };
     }
     if (
-      current.mode === "static" ||
-      current.grantType === "jwt_bearer" ||
+      current.grantType !== "authorization_code" ||
       source.type !== "oauth2-refresh-token" ||
       source.consent.kind !== "connection_template" ||
       source.consent.revocationRequestedBy !== undefined ||
@@ -506,12 +508,12 @@ export function createAgentCredentialAccess({
       );
     }
     if (
-      current.mode !== consent.mode ||
+      Boolean(current.mcp) !== Boolean(consent.mcp) ||
       current.issuer !== consent.issuer ||
       current.tokenUrl !== consent.tokenUrl
     ) {
       throw new ResourceStateConflictError(
-        `Reconnect the ${label} Source after its Connection Template mode, issuer, or token endpoint changes.`,
+        `Reconnect the ${label} Source after its MCP binding, issuer, or token endpoint changes.`,
       );
     }
     return { current, consent };
@@ -557,12 +559,11 @@ export function createAgentCredentialAccess({
       source,
       "Plugin",
     );
-    if (current.mode !== "mcp_discovery") {
+    if (current.mode === "static" || !current.mcp) {
       return current;
     }
     if (
       !consent?.mcp ||
-      !current.mcp ||
       source.type !== "oauth2-refresh-token" ||
       source.consent.kind !== "connection_template"
     ) {

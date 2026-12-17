@@ -70,7 +70,6 @@ export function validateJwtBearerSettings(client: JwtBearerClientSecretInstance)
   if (
     template.type !== "oauth2" ||
     template.grantType !== "jwt_bearer" ||
-    template.mode !== "manual" ||
     client.connectionTemplateId !== template.templateId ||
     client.connectionTemplateVersion !== template.version ||
     !isNonEmptyString(client.issuer) ||

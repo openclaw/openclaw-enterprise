@@ -560,6 +560,8 @@ export function createConnectionTemplateFixture(
           (template) =>
             (!template.namespaceId || template.namespaceId === namespaceId) &&
             isRecord(template.current) &&
+            (template.current.mode === "static" ||
+              template.current.grantType === "authorization_code") &&
             (!pluginId ||
               (query?.get("slotId") === "account" &&
                 accountPlugins.get(String(template.id)) === pluginId)),
@@ -578,11 +580,12 @@ export function createConnectionTemplateFixture(
           (client) =>
             client.kind === "oauth2" &&
             (!client.namespaceId || client.namespaceId === namespaceId) &&
-            version?.configured === true &&
+            version?.grantType === "authorization_code" &&
+            version.configured === true &&
             client.issuer === version.issuer &&
             Array.isArray(client.allowedTokenUrls) &&
             client.allowedTokenUrls.includes(version.tokenUrl) &&
-            (version.mode === "manual" ||
+            (!version.mcp ||
               (Array.isArray(methods) && methods.includes(client.tokenEndpointAuthMethod))),
         ),
       );

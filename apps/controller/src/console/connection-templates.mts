@@ -916,9 +916,10 @@ export function openConnectionTemplateEditor(
         ["Token URL", observed.tokenUrl],
         [
           "Callback",
-          observed.authorizationUrl && (observed.authorizationResponseIssParameterSupported
-            ? "Shared. Every authorization response must return the exact issuer in iss."
-            : "Specific to these OAuth endpoints. The provider does not advertise iss support."),
+          observed.authorizationUrl &&
+            (observed.authorizationResponseIssParameterSupported
+              ? "Shared. Every authorization response must return the exact issuer in iss."
+              : "Specific to these OAuth endpoints. The provider does not advertise iss support."),
         ],
         ["Revocation URL", observed.revocationUrl],
         ["Registration URL", observed.registrationUrl],
@@ -942,13 +943,12 @@ export function openConnectionTemplateEditor(
     staticFields.hidden = staticFields.disabled = !isStatic;
     const isJwt = !isStatic && grant.value === "jwt_bearer";
     grantField.hidden = isStatic;
-    if (!mcpFields) {
-      if (isJwt) {
-        oauthFields.replaceWith(jwt.fields);
-      } else {
-        jwt.fields.replaceWith(oauthFields);
-      }
+    discoveryEpoch++;
+    if (isJwt) {
+      oauthFields.replaceWith(jwt.fields);
+      return;
     }
+    jwt.fields.replaceWith(oauthFields);
     oauthFields.hidden = oauthFields.disabled = isStatic;
     const isManual = mode.value === "manual";
     manual.hidden = manual.disabled = !isManual;
@@ -958,7 +958,6 @@ export function openConnectionTemplateEditor(
     templateScopes.textContent = isManual ? "Use fixed scopes" : "Limit to allowed scopes";
     scopes.labels[0]!.textContent = isManual ? "Requested scopes" : "Allowed OAuth scopes";
     showScopes();
-    discoveryEpoch++;
     discover.disabled = false;
     renderDiscovery();
   }
@@ -984,7 +983,8 @@ export function openConnectionTemplateEditor(
       observed = result;
       renderDiscovery();
       if (result.issuer && !result.authorizationUrl) {
-        status.textContent = "This issuer does not support authorization code sign-in with PKCE (S256).";
+        status.textContent =
+          "This issuer does not support authorization code sign-in with PKCE (S256).";
         return;
       }
       status.textContent = result.issuer
@@ -1236,9 +1236,13 @@ export function openConnectionTemplateEditor(
         });
         return;
       }
-      const service = draft && "grantType" in draft && draft.grantType === "jwt_bearer" ? draft : undefined;
+      const service =
+        draft && "grantType" in draft && draft.grantType === "jwt_bearer" ? draft : undefined;
       jwt.reset(service);
-      const oauth = draft && "grantType" in draft && draft.grantType === "authorization_code" ? draft : undefined;
+      const oauth =
+        draft && "grantType" in draft && draft.grantType === "authorization_code"
+          ? draft
+          : undefined;
       const provider = oauth?.mode === "manual" ? oauth : undefined;
       name.value = draft?.displayName ?? "";
       authentication.value = draft?.mode === "static" ? "static" : "oauth";

@@ -45,8 +45,8 @@ export function matchesPluginTemplate(
   template: ConnectionTemplateVersion,
 ): boolean {
   return (
-    template.mode === "manual" &&
-    template.grantType !== "jwt_bearer" &&
+    template.grantType === "authorization_code" &&
+    !template.mcp &&
     requests.some(
       (request) => intersectCredentialRequests([request], template.destinations).length > 0,
     )
@@ -64,7 +64,7 @@ export function matchesOAuthTemplate(
   ) {
     return false;
   }
-  if (version.mode === "manual") {
+  if (!version.mcp) {
     return true;
   }
   // RFC 8414 defaults an omitted token endpoint authentication method list to Basic.

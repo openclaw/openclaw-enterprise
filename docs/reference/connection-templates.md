@@ -6,18 +6,19 @@ or Namespace under **Credentials → Connection templates**.
 For [model discovery](drivers/kubernetes-compute/model-provider.md#saved-model-providers),
 approve the Agent’s inference request, not OCC’s `GET /models`.
 
-For browser sign-in, [save the Template](#create-a-template), [register the callback](#register-the-callback)
-and register a compatible Client in OCC. Choose an Installation or Namespace Client at sign-in.
+OAuth `mode` selects endpoint setup. `grantType` selects authentication.
+Changing grants requires a new Template.
 
-[OAuth JWT Bearer](credential-sources.md#jwt-bearer-templates) needs no callback. Source enrollment remains unavailable. Changing the OAuth grant type requires a new Template.
+- **Authorization code:** [Save the Template](#create-a-template), [register the callback](#register-the-callback)
+  and register a compatible Client. Choose an Installation or Namespace Client at sign-in.
+- **[JWT Bearer](credential-sources.md#jwt-bearer-templates):** No callback. OCC cannot yet enroll JWT Bearer Sources.
 
 ## Register a client
 
 **Register client** copies the saved issuer and token URL, even for **Setup
 required**. Complete setup and register the callback before sign-in.
 
-Registration leaves the template unchanged. Other compatible templates can
-use the same client.
+Registration leaves Templates unchanged. Compatible Templates can share a Client.
 
 To enter the settings yourself, open **Credentials → Credential clients →
 Register client** and select **OAuth 2.0**.
@@ -73,7 +74,7 @@ removes the original store. Register again only after the reservation clears.
 ## Create a template
 
 Open **Credentials → Connection templates → Create connection template**.
-The editor opens blank. Enter settings or [import JSON](../guides/console/secrets.md#start-from-an-example-or-json).
+Enter settings or [import JSON](../guides/console/secrets.md#start-from-an-example-or-json).
 Plugin examples are available only from
 [plugin details or **Connect account**](../guides/topics/openclaw-plugins.md#select-a-plugin-and-account).
 
@@ -90,7 +91,7 @@ rename the Template or change destinations. Static Templates need no Client.
 For browser sign-in to Google Workspace, [copy the example scopes](../guides/console/secrets.md#share-one-sign-in-across-google-mcp-servers).
 New Installations have no Google Template.
 
-For manual OAuth, select methods under **API destinations**. Leaving a row
+For manual browser OAuth, select methods under **API destinations**. Leaving a row
 unchecked allows every method the plugin declares for that path, including
 writes. Direct attachment requires methods on every row. The catalog shows
 the selected methods, **Plugin-only** when all rows omit methods, or
@@ -117,11 +118,10 @@ Create with `POST /connection-templates`. For browser OAuth, set `grantType: aut
 - With `mode: static`, supply 1 to 128 allowed HTTP destinations. Each row needs
   an exact DNS host or private IPv4 address, port, absolute path and uppercase
   method, such as `{"host":"service.example.test","port":443,"path":"/reports/**","method":"GET"}`.
-  A path cannot contain a query; each destination allows its method and path with
-  any query string, so approve a path only if every query on it is acceptable.
-  OCC rejects dot segments and wildcards other than a terminal `/**`. API callers must
-  use `static`; OCC rejects `static_bearer`.
-- With `mode: manual`, enter the **Issuer URL**, **Authorization URL**, **Token URL**
+  Omit queries from paths. Approval covers every query for that method and path.
+  OCC rejects dot segments, wildcards except terminal `/**`, and the obsolete
+  mode `static_bearer`.
+- For browser sign-in with `mode: manual`, enter the **Issuer URL**, **Authorization URL**, **Token URL**
   and optional **Revocation URL** from the provider. Verify each URL before
   saving. OCC uses the URLs you supply, which can include private HTTPS endpoints.
   Supply scopes and a nonempty `destinations` array. Each entry needs a host, port and path,
@@ -134,8 +134,8 @@ Create with `POST /connection-templates`. For browser OAuth, set `grantType: aut
   Only manual settings accept `useSharedCallback`. It defaults to `false`.
   Check [the provider requirements](#register-the-callback) before enabling it.
 - With `mode: mcp_discovery`, send the server URL to `POST /connection-templates/discover`.
-  For multiple issuers, select one and repeat discovery. Review the resource,
-  capabilities and scopes. Discovery treats `https://id.example.org` and
+  For multiple issuers, select one and repeat discovery. Browser sign-in
+  requires `authorizationUrl`. Review the resource, capabilities and scopes. Discovery treats `https://id.example.org` and
   `https://id.example.org/` alike. Tenant paths must match exactly.
   The issuer cannot contain a query. OCC preserves queries on the MCP server URL,
   OAuth resource identifier and provider endpoints. Keep credentials out of URLs.
@@ -144,7 +144,7 @@ Create with `POST /connection-templates`. For browser OAuth, set `grantType: aut
   discovery and checks the exact issuer and endpoints. Register the Client
   separately even if discovery returns a registration endpoint.
 
-To share a grant, send `mode: mcp_discovery`, `issuer` and `mcpServers`.
+To share a grant, send `grantType: authorization_code`, `mode: mcp_discovery`, `issuer` and `mcpServers`.
 Supply 2–16 `{ serverUrl, scopes }` entries with distinct host, port and path
 combinations. Select at least one scope per server. Each scope must appear in
 that server's challenge or resource metadata. The Installation administrator approves the recipients.

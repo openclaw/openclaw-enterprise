@@ -6169,7 +6169,7 @@ test(
         );
         assert.equal(
           movedIssuerRefused.error.message,
-          "Reconnect the direct Source after its Connection Template mode, issuer, or token endpoint changes.",
+          "Reconnect the direct Source after its MCP binding, issuer, or token endpoint changes.",
         );
 
         // A direct Source that stops being ready after the draft was saved is refused at deploy.

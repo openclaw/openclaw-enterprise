@@ -34,7 +34,10 @@ type Context = NamespacePageContext &
   };
 
 type UsableTemplate = ConnectionTemplate & {
-  current: Extract<ConnectionTemplate["current"], { mode: "static" | "manual" | "mcp_discovery" }>;
+  current: Extract<
+    ConnectionTemplate["current"],
+    { mode: "static" } | { grantType: "authorization_code" }
+  >;
 };
 type InventorySource =
   | CredentialSourceSummary
@@ -131,7 +134,7 @@ function usableTemplates(value: unknown, namespaceId: string): UsableTemplate[] 
   return value.flatMap((entry) => {
     const template = responseFields(entry);
     const current = responseFields(template.current);
-    if (!["static", "manual", "mcp_discovery"].includes(String(current.mode))) {
+    if (current.mode !== "static" && current.grantType !== "authorization_code") {
       return [];
     }
     if (
