@@ -476,16 +476,18 @@ function probeInstallationAccess(owner: string | null): Promise<InstallationAcce
 // Backends refusal, asks again at no audited cost, so a grant reaches the console (finding
 // 2622). An administrator is probed for the destination URL, which the API allows. Gating
 // only: the API still authorizes every request. With no readable Namespace, or no answer, the
-// console probes.
+// console probes. The caller may supply the fallback read (`adviceRead`) so two consumers of
+// the same answer share it: the selected read wins only when it matches the readable fallback.
 function installationAccess(
   owner: string | null,
   selectedRead: Promise<NamespacePermissions | null> | null,
+  adviceRead?: () => Promise<NamespacePermissions | null>,
 ) {
   const readableId = readableNamespaceId();
   const permissions =
     selectedRead && readableId !== null && readableId === namespaceId
       ? selectedRead
-      : readableNamespacePermissions();
+      : (adviceRead?.() ?? readableNamespacePermissions());
   return permissions.then((answer) =>
     answer?.installation?.administer === false
       ? { url: null, admin: false, settled: true }
@@ -2794,7 +2796,11 @@ async function loadPage({
     const accessRead =
       owner && observabilityOwner === owner
         ? null
-        : installationAccess(owner, namespaceCreateRead?.() ?? permissionsRead);
+        : installationAccess(
+            owner,
+            namespaceCreateRead?.() ?? permissionsRead,
+            namespaceCreateRead ?? undefined,
+          );
     // Awaited after the first reads; a first read that fails first leaves it unawaited.
     accessRead?.catch(() => {});
     let firstPermissions: NamespacePermissions | null = null;
@@ -2927,6 +2933,19 @@ async function loadPage({
               : refusedRead(refusal)) === value
           );
         });
+    }
+    // A rebuild needs the creation advice before the shell is replaced: the loading status
+    // stays visible while it settles, instead of a header with an empty content area. The
+    // unchanged retained view keeps what it already shows and asks for nothing.
+    if (
+      current.feature === "namespaces" &&
+      namespaceCreateRead !== null &&
+      !(unchanged && retainedView && retainedState)
+    ) {
+      await namespaceCreateRead();
+      if (!lifetime.isCurrent(active)) {
+        return;
+      }
     }
     // Resolve the old control in the admitted view, even if its reads were unfinished and we
     // must rebuild it. Capture focus before replacing the shell, not after it falls back to body

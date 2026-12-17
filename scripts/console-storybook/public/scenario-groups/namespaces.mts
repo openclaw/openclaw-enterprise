@@ -53,6 +53,7 @@ type NamespaceScenario = {
   namespaceStatus?: NamespaceStatus;
   namespaceDeleteDenied?: true;
   namespaceDeleteRestricted?: true;
+  namespaceCreateRestricted?: true;
   namespaceDeleteRetryStatusFailure?: "unavailable" | "invalid";
   namespaceDeleteOutcome?: "complete" | "blocked" | "forbidden" | "pending" | "unknown" | "stalled";
   actions?: readonly StoryAction[];
@@ -301,6 +302,18 @@ export const namespacesScenarios = {
       "A name-only dialog uses the shared field and modal patterns. No credentials or infrastructure configuration are required in this form.",
     steps: [
       "Enter a unique name and create. Inspect the provisioning explanation, then select Done to see the new Namespace or Open Agents to use it.",
+    ],
+  },
+  namespaceCreateUnavailable: {
+    group: "Pages/Namespaces",
+    name: "Create unavailable before submission",
+    path: "/console/namespaces",
+    namespaceCreateRestricted: true,
+    description:
+      "A readable Namespace with no Namespace create grant: the permission answer disables Create Namespace before submission, described by the reason it cannot proceed. Activation opens nothing and sends no request.",
+    steps: [
+      "Tab to Create Namespace. It takes focus and looks unavailable, described by the reason below it; Enter, Space or a click opens nothing.",
+      "Select Refresh. The answer is asked again; a grant offered to the account enables the action without a reload.",
     ],
   },
   namespaceCreateMobile: {

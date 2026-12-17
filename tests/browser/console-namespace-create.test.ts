@@ -29,6 +29,11 @@ import {
   settledView,
   waitForEnabled,
 } from "./console-agents-browser-helpers.ts";
+import {
+  settledFetches,
+  trackSettledFetches,
+  waitForIdleFetches,
+} from "./console-fetch-accounting.ts";
 
 const CONSOLE_NAMESPACE_CREATE_DENIED =
   "Creating a Namespace requires Namespace create in this Installation. Ask an Installation administrator to check your access.";
@@ -826,6 +831,78 @@ async function submitCreate(page: Page, name: string) {
   await dialog.getByRole("button", { name: "Create Namespace", exact: true }).click();
   return dialog;
 }
+
+// An old Namespaces URL can still select a Namespace the caller lost access to while another
+// Namespace remains readable. The advice targets the readable fallback either way; the probe
+// and the render must share that one answer, not ask twice (review: reuse-fallback-advice-read).
+test("a load whose selected Namespace is unreadable shares one advice read", async (t) => {
+  const fixture = await createConsoleAppFixture(t);
+  await fixture.bootstrap();
+  const alpha: unknown = await fixture.createNamespace("Alpha team", { ready: true });
+  assert.ok(Check(NamespaceSchema, alpha), "expected the fixture's Alpha team Namespace");
+  const hidden: unknown = await fixture.createNamespace("Hidden team", { ready: true });
+  assert.ok(Check(NamespaceSchema, hidden), "expected the fixture's Hidden team Namespace");
+  const member = await fixture.createAccountWithPolicy("selected-hidden", (principal) =>
+    grantRole(fixture.policy, principal.id, {
+      id: "role-read-alpha-only",
+      namespaceId: alpha.id,
+      resource: undefined,
+      permissions: { namespace: ["read"] },
+    }),
+  );
+  const { page } = await newPage(t, fixture, { browser });
+  await trackSettledFetches(page);
+  await login(page, fixture, `/console/namespaces?namespace=${hidden.id}`, member.credentials);
+  await page
+    .locator(settledView)
+    .getByRole("link", { name: /Alpha team/ })
+    .waitFor();
+  await waitForIdleFetches(page);
+  const advicePath = `/namespaces/${alpha.id}/permissions`;
+  // One read feeds the access probe and the creation advice; the row's delete check is the other.
+  assert.equal(await settledFetches(page, advicePath), 2);
+});
+
+// With Installation access already settled, a rebuild asks for the advice before it replaces
+// the loading or retained view, so the loading status stays visible; if the answer fails, the
+// list still renders (review: keep-namespace-loading-status).
+test("a delayed advice answer keeps the loading status; a failed answer still renders the list", async (t) => {
+  const fixture = await createConsoleAppFixture(t);
+  await fixture.bootstrap();
+  const team: unknown = await fixture.createNamespace("Alpha team", { ready: true });
+  assert.ok(Check(NamespaceSchema, team), "expected the fixture's Alpha team Namespace");
+  const member = await fixture.createAccountWithPolicy("advice-late", (principal) =>
+    grantRole(fixture.policy, principal.id, {
+      id: "role-advice-late",
+      namespaceId: team.id,
+      resource: undefined,
+      permissions: { namespace: ["read"] },
+    }),
+  );
+  const { page } = await newPage(t, fixture, { browser });
+  await trackSettledFetches(page);
+  // Settle Installation access for this tab: load the page once, then navigate away.
+  await login(page, fixture, "/console/namespaces", member.credentials);
+  await page.locator(settledView).getByRole("list", { name: "Namespaces", exact: true }).waitFor();
+  await waitForIdleFetches(page);
+  await page.getByRole("link", { name: "Agents", exact: true }).click();
+  await page.locator(settledView).getByRole("heading", { name: "No Agents to show" }).waitFor();
+  await waitForIdleFetches(page);
+  // Hold every permissions read of the rebuild (the console retries a failed read), so the
+  // advice read keeps failing after any retry the client makes.
+  const alphaPermissions = `/namespaces/${team.id}/permissions`;
+  const held = await holdRequests(t, page, fixture.origin + alphaPermissions, {
+    method: "GET",
+    fulfill: apiErrorResponse(503, "DEPENDENCY_UNAVAILABLE", "Try again."),
+  });
+  await page.getByRole("link", { name: "Namespaces", exact: true }).click();
+  await held.requested;
+  await page.getByText("Still checking…", { exact: true }).waitFor({ timeout: 5_000 });
+  held.release();
+  // A failed advice read leaves creation offered; the list renders regardless.
+  await page.locator(settledView).getByRole("list", { name: "Namespaces", exact: true }).waitFor();
+  await waitForEnabled(page.getByRole("button", { name: "Create Namespace", exact: true }));
+});
 
 // The permission answer's known "no" keeps Create Namespace unavailable before any failed
 // write, and Refresh asks again: after an administrator grants create, Refresh offers it.
