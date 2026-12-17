@@ -81,7 +81,9 @@ export async function checkQaSlackAccess(slack) {
   return { gatewayIdentity, senderIdentity };
 }
 
-export async function bindQaSlackChannel(
+// Prepare the token Sources without saving the Configuration. The Console
+// must select the same Sources in its own channel editor.
+export async function prepareQaSlackChannel(
   f,
   agent,
   slack,
@@ -134,11 +136,17 @@ export async function bindQaSlackChannel(
       },
     },
   };
+  return { base, configuration, bindings, values };
+}
+
+export async function bindQaSlackChannel(f, agent, slack, senderIdentity, options = {}) {
+  const prepared = await prepareQaSlackChannel(f, agent, slack, senderIdentity, options);
+  const { base, configuration, bindings, values } = prepared;
   await f.api("PATCH", `${base}/configurations/${configuration.id}`, {
     values,
     secretBindings: bindings,
   });
-  return { base, configuration, bindings, values };
+  return prepared;
 }
 
 export async function verifyQaSlack(f, agent) {

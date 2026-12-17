@@ -92,8 +92,8 @@ workflows have their own triggers.
   records the original scenario assignments.
 - [Observability Demo](ci/observability-demo.md) runs for relevant PR and `main`
   changes, merge groups and manual dispatches.
-- End2End runs [one bootstrap](#run-a-bootstrap-check) or [First Agent by API](#run-first-agent-by-api)
-  on an approved manual request. Only First Agent by API accepts a reviewed PR label.
+- End2End runs [one bootstrap](#run-a-bootstrap-check) or [one First Agent journey](#run-first-agent)
+  on an approved manual request. Only the First Agent journeys accept reviewed PR labels.
 - [Local k3d Quickstart](ci/k3d-quickstart.md) runs manually on protected `main`
   or on a designated development-branch push that matches the reviewed commit.
 
@@ -126,15 +126,24 @@ Missing proof or failed cleanup fails this check. It cannot block a merge
 or qualify a release. Both [direct calls](../../scripts/ci/direct-test-callers.json)
 have empty run tags. The existing quickstart still checks onboarding, Linear and recall.
 
-### Run First Agent by API
+<a id="run-first-agent-by-api" class="anchor-alias"></a>
+
+### Run First Agent
+
+Choose one path. Each path uses the same service checks and cleanup.
+
+| Scenario              | PR label                  | Actions under test                                                                                                                           |
+| --------------------- | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `first-agent/api`     | `e2e-first-agent-api`     | Create, configure and deploy the Agent with OCC HTTP requests. Use Gateway chat.                                                             |
+| `first-agent/console` | `e2e-first-agent-console` | Create the Agent in Console. Save Slack, GitHub and Linear settings, reopen each view and deploy. Use **Open Agent UI** for chat and recall. |
 
 Choose one way to run [End2End](../../.github/workflows/end2end.yml).
 
-- **Protected main** — Select `first-agent/api` and `local-k3d`. [Approve your dispatch](ci/configuration.md#environments).
-- **Pull request** — A member of `@openclaw/maintainers-oce` can request this
-  one scenario on a ready PR from this repository. [Verify both parents](ci/configuration.md#verify-pr-source-before-labeling).
+- **Protected main** — Select the scenario and `local-k3d`. [Approve your dispatch](ci/configuration.md#environments).
+- **Pull request** — A member of `@openclaw/maintainers-oce` can request one
+  scenario on a ready PR from this repository. [Verify both parents](ci/configuration.md#verify-pr-source-before-labeling).
   Review the workflow and all code that will run with the test accounts.
-  Apply `e2e-first-agent-api`. Check the head and merge commits in the run summary.
+  Apply the matching label. Check the scenario, head and merge commits in the run summary.
   The same member must approve `integration-end2end-pr` in **Review deployments**.
   Reject an unexpected workflow, commit or requester. The merge commit supplies
   the workflow, setup and test code. GitHub enforces the team review.
@@ -193,6 +202,13 @@ label. Both need matching tool evidence. The original chat must recall
 the preference after redeployment.
 
 Check the summary for the commit, attempt, cleanup and ID fingerprints.
+The Console result also identifies the saved views that the browser checked.
+If the browser loses a deployment response and shows **Outcome unknown**,
+the test checks for exactly one new version of the same Agent. It opens
+that version in the Console and verifies the deployment. It never submits
+the request again. An HTTP refusal or a missing version fails the test.
+The runner keeps account setup and service checks separate from browser actions.
+It does not upload page content, screenshots or chat history.
 If the runner stops the journey, the cleanup step checks for the cluster
 and removes messages that match the recorded sender, bot and test marker.
 On failure, check the last stage. Use the reported source line or OCC
