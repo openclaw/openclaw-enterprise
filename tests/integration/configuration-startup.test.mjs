@@ -9,8 +9,8 @@ import {
   registerChatGPTStartupRefusals,
   registerStartupDriverResolutionCases,
   registerStartupProcessResolutionCases,
-  startupDiagnostic,
 } from "./configuration-startup-resolution-cases.ts";
+import { startupDiagnostic } from "../helpers/startup-diagnostic.ts";
 import {
   registerStartupDiagnosticsCases,
   registerStartupPresetCases,
@@ -675,7 +675,6 @@ test("production embedded replacements preserve their active Service across fail
     configurationKind: "agent",
     configurationGeneration: 1,
     gatewayManagedMode: true,
-    executionAdmission: { version: 2, mode: "unprotected" },
     configuration: admitLoggingConfiguration(
       createHarnessConfiguration(harness.id, "gpt-4.1"),
       "info",
@@ -683,9 +682,14 @@ test("production embedded replacements preserve their active Service across fail
     harnessAuth: {
       method: "credential_source",
       sourceId: "cs_00000000-0000-4000-8000-000000000001",
-      sourceType: "static",
-      tokenServiceInstanceId: "00000000-0000-4000-8000-000000000002",
     },
+    credentialSources: [
+      {
+        sourceId: "cs_00000000-0000-4000-8000-000000000001",
+        sourceType: "static",
+        tokenServiceInstanceId: "00000000-0000-4000-8000-000000000002",
+      },
+    ],
     harness,
     compute: { id: computeDriver.id, implementation: computeDriver.implementation },
     servicePrincipalId,
@@ -867,7 +871,7 @@ test("production embedded replacements preserve their active Service across fail
       workspaceSetup: computeDriver.options.images.gateway,
     },
     serviceAccountName: `agent-${shortHash(agentId, 12)}`,
-    role: "gateway",
+    program: { kind: "gateway" },
     environment: {},
     loggingLevel: "info",
     configuration: computeDriver.gatewayConfiguration(candidate),

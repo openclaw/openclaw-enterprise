@@ -38,7 +38,9 @@ channelEgress:
 Replace the example exclusions with the installation's actual Pod, Service and
 node ranges, including public node addresses. Operators own this inventory;
 Compute does not receive cluster-wide node discovery permission. An enabled
-configuration requires a nonempty list. A provider rule cannot override these
+configuration requires 1–128 unique, canonical CIDRs. Where Compute also sets
+`network.excludedCidrs`, both lists must contain the same ranges, in any order.
+A provider rule cannot override these
 exclusions or the built-in nonpublic IPv4 exclusions.
 
 Set Helm `channelEgress.enabled: true` and its matching fields. Helm uses the

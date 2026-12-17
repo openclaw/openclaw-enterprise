@@ -10,7 +10,11 @@
       "expectedTests": [
         "OpenShell Agent downloads GitHub Actions logs and artifacts",
         "Strands Box Agent downloads GitHub Actions logs and artifacts"
-      ]
+      ],
+      "ownership": {
+        "scenario": "repository/compare-downloads",
+        "targetWorkflow": "end2end"
+      }
     }
   ]
 }

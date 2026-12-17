@@ -96,9 +96,13 @@ export function driverHasCapabilityContract(driver: Driver): boolean {
   }
   if (driver.capability === "credential_proxy") {
     return (
-      ["deployProxy", "configureDeployment", "getDeploymentStatus", "removeDeployment"].every(
-        (operation) => typeof candidate[operation] === "function",
-      ) &&
+      [
+        "deployProxy",
+        "configureDeployment",
+        "getDeploymentStatus",
+        "removeDeployment",
+        "retireSource",
+      ].every((operation) => typeof candidate[operation] === "function") &&
       (candidate.requiresRuntimeRetirementForStaticUpdate === undefined ||
         candidate.requiresRuntimeRetirementForStaticUpdate === true) &&
       (candidate.notifyCredentialUpdated === undefined ||
@@ -234,7 +238,9 @@ function sandboxPolicyContract(candidate: Record<string, unknown>): boolean {
   }
   const support = policy as Record<string, unknown>;
   return (
-    ["wildcards", "portRanges", "live"].every((key) => typeof support[key] === "boolean") &&
+    ["wildcards", "portRanges", "live", "distinguishesExecutable"].every(
+      (key) => typeof support[key] === "boolean",
+    ) &&
     typeof candidate.admitNetworkPolicy === "function" &&
     (support.live !== true ||
       (typeof candidate.observeNetworkPolicy === "function" &&

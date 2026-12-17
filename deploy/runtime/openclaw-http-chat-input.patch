@@ -1,8 +1,8 @@
 diff --git a/src/agents/command/session-helpers.ts b/src/agents/command/session-helpers.ts
-index 270bf9da4..ecc225e06 100644
+index e0d8287..74a2d39 100644
 --- a/src/agents/command/session-helpers.ts
 +++ b/src/agents/command/session-helpers.ts
-@@ -78,6 +78,7 @@ export function prepareCommandUserTurnTranscript(
+@@ -76,6 +76,7 @@ export function prepareCommandUserTurnTranscript(
        ...(!suppressUserTurnPersistence && (recorderTranscriptText || hasTranscriptMedia)
          ? {
              input: {
@@ -11,19 +11,19 @@ index 270bf9da4..ecc225e06 100644
                ...(hasTranscriptMedia ? { media: transcriptMedia } : {}),
                senderIsOwner: params.opts.senderIsOwner,
 diff --git a/src/agents/command/types.ts b/src/agents/command/types.ts
-index 8ba87455a..81fb942cc 100644
+index bd6f470..30cbeb4 100644
 --- a/src/agents/command/types.ts
 +++ b/src/agents/command/types.ts
-@@ -61,6 +61,8 @@ export type AgentCommandOpts = {
+@@ -57,6 +57,8 @@ export type AgentRunContext = {
+ export type AgentCommandOpts = {
    message: string;
-   /** User-visible transcript body; defaults to message and excludes runtime-only context. */
    transcriptMessage?: string;
 +  /** Gateway-assigned identity for a single submitted user message. */
 +  transcriptSource?: Pick<UserTurnInput, "idempotencyKey" | "transport">;
-   /** Durable media metadata for the user-visible transcript turn. */
    transcriptMedia?: UserTurnInput["media"];
    images?: ImageContent[];
-@@ -289,6 +291,7 @@ export const AGENT_COMMAND_PUBLIC_INGRESS_DEFAULTS = {
+   imageOrder?: PromptImageOrderEntry[];
+@@ -203,6 +205,7 @@ export const AGENT_COMMAND_PUBLIC_INGRESS_DEFAULTS = {
    operatorAuthority: undefined,
    requesterOrigin: undefined,
    runtimePolicySessionKey: undefined,
@@ -32,7 +32,7 @@ index 8ba87455a..81fb942cc 100644
    extraSystemPromptTurnContext: undefined,
    replyExpectation: undefined,
 diff --git a/src/gateway/openai-compatible-agent-run.ts b/src/gateway/openai-compatible-agent-run.ts
-index d87ec391c..3c2e7deac 100644
+index 595be7c..51a7f91 100644
 --- a/src/gateway/openai-compatible-agent-run.ts
 +++ b/src/gateway/openai-compatible-agent-run.ts
 @@ -1,7 +1,7 @@
@@ -44,7 +44,7 @@ index d87ec391c..3c2e7deac 100644
  import { isClientToolNameConflictError } from "../agents/embedded-agent-runner/tool-name-allowlist.js";
  import { isFailoverError, isSignalTimeoutReason } from "../agents/failover/error.js";
  import { ToolAuthorizationError } from "../agents/tool-input-error.js";
-@@ -107,6 +107,7 @@ export function readOpenAiHttpRunTerminal(result: unknown): {
+@@ -104,6 +104,7 @@ export function readOpenAiHttpRunTerminal(result: unknown): {
  
  export async function runOpenAiCompatibleAgentCommand(params: {
    message: string;
@@ -52,7 +52,7 @@ index d87ec391c..3c2e7deac 100644
    images?: ImageContent[];
    clientTools?: ClientToolDefinition[];
    extraSystemPrompt?: string;
-@@ -177,6 +178,7 @@ export async function runOpenAiCompatibleAgentCommand(params: {
+@@ -173,6 +174,7 @@ export async function runOpenAiCompatibleAgentCommand(params: {
      const result = await agentCommandFromGatewayIngress(
        {
          message: params.message,
@@ -61,7 +61,7 @@ index d87ec391c..3c2e7deac 100644
          clientTools: params.clientTools?.length ? params.clientTools : undefined,
          extraSystemPrompt: params.extraSystemPrompt || undefined,
 diff --git a/src/gateway/openai-http.ts b/src/gateway/openai-http.ts
-index 8894df0eb..2e56e0dfc 100644
+index 6f6afb4..7e29337 100644
 --- a/src/gateway/openai-http.ts
 +++ b/src/gateway/openai-http.ts
 @@ -16,6 +16,7 @@ import { getRuntimeConfig } from "../config/io.js";
@@ -72,7 +72,7 @@ index 8894df0eb..2e56e0dfc 100644
  import {
    buildAgentMessageFromConversationEntries,
    type ConversationEntry,
-@@ -273,6 +274,7 @@ function buildAgentPrompt(
+@@ -272,6 +273,7 @@ function buildAgentPrompt(
    activeTurnContext: Pick<ActiveTurnContext, "activeUserMessageIndex" | "imageUrls">,
  ): {
    message: string;
@@ -80,7 +80,7 @@ index 8894df0eb..2e56e0dfc 100644
    extraSystemPrompt?: string;
  } {
    const hasActiveTurnImage =
-@@ -357,6 +359,7 @@ function buildAgentPrompt(
+@@ -353,6 +355,7 @@ function buildAgentPrompt(
  
    return {
      message,
@@ -88,7 +88,7 @@ index 8894df0eb..2e56e0dfc 100644
      extraSystemPrompt: systemParts.length > 0 ? systemParts.join("\n\n") : undefined,
    };
  }
-@@ -533,6 +536,12 @@ export async function handleOpenAiHttpRequest(
+@@ -528,6 +531,12 @@ export async function handleOpenAiHttpRequest(
    const runAgentCommand = () =>
      runOpenAiCompatibleAgentCommand({
        message: prompt.message,
@@ -102,7 +102,7 @@ index 8894df0eb..2e56e0dfc 100644
        images,
        clientTools: toolChoice.tools,
 diff --git a/src/gateway/server.chat-recovered-output.test.ts b/src/gateway/server.chat-recovered-output.test.ts
-index 161ea90e4..b68863b59 100644
+index ffc2eb3..45c7460 100644
 --- a/src/gateway/server.chat-recovered-output.test.ts
 +++ b/src/gateway/server.chat-recovered-output.test.ts
 @@ -29,6 +29,7 @@ import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.
@@ -148,16 +148,16 @@ index 161ea90e4..b68863b59 100644
      agents: {
        ownership: "explicit",
        defaults: { workspace: home.workspaceDir, skipBootstrap: true, utilityModel: "" },
-@@ -200,7 +202,7 @@ beforeAll(async () => {
+@@ -199,7 +201,7 @@ beforeAll(async () => {
+     },
    });
-   // Settle catalog persistence before chat retains the initially absent session store.
    const cfg = loadConfig();
 -  for (const agentId of scenarios) {
 +  for (const agentId of agents) {
      const owner = await loadPreparedModelRuntimeSnapshot({
        config: cfg,
        agentId,
-@@ -228,6 +230,50 @@ afterAll(async () => {
+@@ -227,6 +229,50 @@ afterAll(async () => {
    }
  });
  

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
@@ -233,7 +234,7 @@ func (p *developmentNetworkProbe) podIP(ctx context.Context, namespace, name str
 // The allowed peer must reach the protected target before and after denials.
 const developmentProbeRequest = `
 const http = require("node:http");
-const [mode, target, control] = process.argv.slice(1);
+const [mode, target, control, receipt] = process.argv.slice(1);
 function request(host) {
   return new Promise((resolve, reject) => {
     const q = http.get({host, port: 8080, timeout: 1500,
@@ -262,12 +263,20 @@ function request(host) {
   }
   const after = await request(control);
   if (after.status !== 200 || after.body !== "occ-network-probe") throw new Error("control failed after denial");
-})().catch(() => process.exit(1));
+})().then(() => process.stdout.write(receipt + "\n")).catch(() => process.exit(1));
 `
 
-func (p *developmentNetworkProbe) check(ctx context.Context, namespace, pod, mode, target, control string) bool {
-	_, err := p.runner.output(ctx, "kubectl", "-n", namespace, "exec", pod, "--", "node", "-e", developmentProbeRequest, mode, target, control)
-	return err == nil
+func (p *developmentNetworkProbe) check(ctx context.Context, namespace, pod, mode, target, control string) error {
+	// kubectl can exit zero when the exec stream closes without a remote status.
+	receipt := "OCC_NETCHECK_" + rand.Text()
+	output, err := p.runner.output(ctx, "kubectl", "-n", namespace, "exec", pod, "--", "node", "-e", developmentProbeRequest, mode, target, control, receipt)
+	if err != nil {
+		return fmt.Errorf("kubectl exec failed for the %s probe in Pod %s/%s", mode, namespace, pod)
+	}
+	if string(output) != receipt {
+		return fmt.Errorf("missing or invalid completion receipt for the %s probe in Pod %s/%s", mode, namespace, pod)
+	}
+	return nil
 }
 
 // verifyDevelopmentNetworkPolicy checks actual packet delivery, not merely the
@@ -382,20 +391,31 @@ func (r *runner) verifyDevelopmentNetworkPolicy(ctx context.Context, state *deve
 			return err
 		}
 	}
+	checks := []struct{ namespace, pod, mode string }{
+		{envoyNamespace, allowed, "allow"},
+		{otherNamespace, wrongNamespace, "deny"},
+		{envoyNamespace, wrongLabel, "deny"},
+		{envoyNamespace, allowed, "allow"},
+	}
 	consecutive := 0
+	var lastProbeError error
 	err = poll(ctx, timeout, func(ctx context.Context) (bool, error) {
-		ok := p.check(ctx, envoyNamespace, allowed, "allow", targetIP, controlIP) &&
-			p.check(ctx, otherNamespace, wrongNamespace, "deny", targetIP, controlIP) &&
-			p.check(ctx, envoyNamespace, wrongLabel, "deny", targetIP, controlIP) &&
-			p.check(ctx, envoyNamespace, allowed, "allow", targetIP, controlIP)
-		if !ok {
-			consecutive = 0
-			return false, nil
+		for _, check := range checks {
+			if err := p.check(ctx, check.namespace, check.pod, check.mode, targetIP, controlIP); err != nil {
+				if ctx.Err() == nil {
+					lastProbeError = err
+				}
+				consecutive = 0
+				return false, nil
+			}
 		}
 		consecutive++
 		return consecutive >= 3, nil
 	})
 	if err != nil {
+		if lastProbeError != nil {
+			err = errors.Join(lastProbeError, err)
+		}
 		return fmt.Errorf("Kubernetes NetworkPolicy enforcement could not be verified: %w", err)
 	}
 	return nil

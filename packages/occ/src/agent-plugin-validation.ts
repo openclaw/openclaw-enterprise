@@ -6,7 +6,7 @@ import {
   type ComputeDriver,
   pluginRuntimeHarnessRequirement,
   type ConnectionTemplateVersion,
-  type StoredCredentialSource,
+  type CredentialSource,
   type HarnessAuthBinding,
   type PluginReleaseMap,
   type OpenClawConfigurationDocument,
@@ -105,7 +105,7 @@ export function validatePluginSettings(
 export async function validatePluginCredentialSources(
   driver: PluginDriver | undefined,
   plugins: PluginDesiredState | undefined,
-  sources: readonly StoredCredentialSource[],
+  sources: readonly CredentialSource[],
   harnessAuth?: HarnessAuthBinding | null,
   templates?: ReadonlyMap<string, ConnectionTemplateVersion>,
   releases?: PluginReleaseMap,

@@ -52,7 +52,7 @@ See [Slack setup](../integrations/slack.md) for credentials and policy details.
 
 If creation cannot be confirmed, check **Credentials** before trying again. You can also create Sources there and refresh the list. Former Secret-backed settings require newly created Sources. Selection stays staged until the channel changes are saved.
 
-For native Slack settings, Create Agent and the Configuration JSON editor show Source selectors for references in unsaved settings. Select the Source before saving the reference. The Agent **Credentials** tab can replace a Source for each saved app token, bot token, signing secret, user token, or relay authentication token, including named accounts. Directory search and approver lookup use the selected bot Source and require exact Source `operate` plus permission to edit the target. The Console never retrieves stored credential values. Deploy the saved draft before expecting the running Agent to use it.
+For native Slack settings, Create Agent and the Configuration JSON editor show Source selectors for references in unsaved settings. Select the Source before saving the reference. The Agent **Credentials** tab can replace a Source for each saved app token, bot token, signing secret, user token, or relay authentication token, including named accounts. Directory search and approver lookup use the selected bot Source and require exact Source `operate` plus permission to edit the target. The Console never retrieves stored credential values. After you change Slack Sources, check the save message. If deployment cannot grant access, ask an Installation administrator to grant the Agent access to those Sources. Deploy the draft to apply the change.
 
 Microsoft Teams has no console editor. Existing Teams settings remain visible
 in native Configuration JSON, but a Teams-enabled draft cannot deploy through
@@ -79,7 +79,7 @@ For direct Codex and Embedded OpenClaw, select [Development mode](../../referenc
 
 Source `read` permits discovery. Saving an existing binding requires Agent `update`, Configuration `read`, exact Source `operate`, and any other existing bound-resource authority checked by the API. A known Source reference does not require metadata discovery. **Save authentication source** saves the canonical Source binding for a future deployment and preserves unrelated Source bindings. Source updates require a redeployment.
 
-Deployment admission checks exact caller Source authority and delegates Agent access where native transactional IAM supports it. The Console retains explicit Source grant and **Retry credential access** for managed profiles that require it. After an uncertain save, use **Reload authentication source** before retrying. Saving a Source or grant does not establish provider acceptance or runtime readiness. See [Harness authentication](../../reference/harness-execution.md#harness-authentication).
+You need `operate` on each selected Source. If the Console says deployment grants access, **Deploy new version** can give the Agent missing access. Otherwise, ask an Installation administrator to grant access first. A missing Agent grant alone leaves Deploy available. If the authentication save succeeded but the grant failed, select **Retry credential access** or **Reload authentication source** to refresh the saved settings before deployment. After an uncertain save, use **Reload authentication source** before retrying. Saving a Source or grant does not establish provider acceptance or runtime readiness. See [Harness authentication](../../reference/harness-execution.md#harness-authentication).
 
 <a id="channel-secrets" class="anchor-alias"></a>
 
@@ -93,7 +93,7 @@ On an active deployed revision (and under **Active deployment direct API credent
 
 Limits:
 
-- Direct bindings need a Sandbox. On OpenShell and Strands Box every process in the Sandbox can use the binding on its Template's routes. You do not need a network rule for the host. On OpenShell, a saved wildcard network rule that covers a Template host on port 443 blocks deployment; make it exact or remove it.
+- On OpenShell or managed stock Box, every Sandbox process can use an approved direct binding. The Template authorizes the routes without an ordinary network rule. Remove a wildcard addition that covers the host on port 443 or replace it with an exact name. Review the [Credential Proxy limits](../../reference/drivers/credential-proxy.md#limits).
 - [Withdrawal](../../reference/credential-sources/withdrawal.md#withdraw-a-source-from-an-agent) covers the active version. It also covers earlier versions that may still run with the Source and later versions already admitted with it. Check for **Revoked** to confirm withdrawal. To keep the Source out of future deployments, remove it from the draft and save.
 - The status does not update by itself; select **Refresh status**. If the Agent no longer serves that revision, the row shows **Not deployed**.
 - A request already sent cannot be recalled. To stop a leaked credential, also revoke it at the provider. See [withdrawal](../../reference/credential-sources/withdrawal.md).

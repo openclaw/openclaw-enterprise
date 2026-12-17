@@ -1,6 +1,23 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+
+import suites from "./test-suites.json" with { type: "json" };
 import { projectFullIntegrationOpenShell } from "./openshell-full-integration.ts";
+
+export const baselineLanes = new Set([
+  "checks-baseline-1",
+  "checks-baseline-2",
+  "checks-browser",
+  "checks-browser-2",
+]);
+
+// An alternative manifest can group unrelated lanes under "ci". Only the
+// repository's ordinary lanes and these two installed callers use this format.
+export const installedLanes = new Set([
+  ...suites.groups.ci.filter((lane) => !baselineLanes.has(lane)),
+  "k3d-observability-demo",
+  "postgres-azure-workload-identity",
+]);
 
 export function loadTestSuites(path: string, view = "default"): unknown {
   if (view !== "default" && view !== "full-integration") {

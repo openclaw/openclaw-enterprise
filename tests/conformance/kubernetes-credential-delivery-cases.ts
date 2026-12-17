@@ -12,6 +12,7 @@ import { CredentialSourceRevisionError } from "../../packages/occ/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { withNativeAdminGateway } from "../helpers/harness-configuration.ts";
 import {
+  startupSource,
   admitRevisionHarness,
   apiKeyAuth,
   patAuth,
@@ -51,6 +52,7 @@ export function checkExactAccountTokenEgress() {
     agentId: "agent-account-token",
     servicePrincipalId: "service-principal-account-token",
     harnessAuth: apiKeyAuth,
+    credentialSources: [startupSource],
   };
   const namespace = kubernetesNamespaceName(tenant.id);
   const digest = (value: string, length: number) =>
@@ -255,7 +257,7 @@ export async function checkDedicatedModelCredentialPreparation(method: ModelCred
   } as const;
   const preparedRevision: AgentRevision = {
     ...revision,
-    gatewayTokenServiceInstanceId: harnessAuth.tokenServiceInstanceId,
+    gatewayTokenServiceInstanceId: startupSource.tokenServiceInstanceId,
     secretBindings: { SLACK_BOT_TOKEN: { source } },
   };
   const preparedContext: ComputeRevisionContext = {

@@ -134,7 +134,7 @@ export type StagedRepositoryCredentialAdmission = (input: {
 }) =>
   | {
       readonly credentialRequests: readonly CredentialInjectionRule[];
-      readonly publicNetworkRequests: readonly DeploymentRequestMatch[];
+      readonly publicRepositoryMetadataRequests: readonly DeploymentRequestMatch[];
       readonly deploymentNetworkGrants?: readonly SandboxDeploymentNetworkGrant[];
     }
   | undefined;

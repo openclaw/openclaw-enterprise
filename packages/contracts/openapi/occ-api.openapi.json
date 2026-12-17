@@ -1739,7 +1739,6 @@
                 "type": "string"
               },
               "serverUrl": { "maxLength": 2048, "pattern": "^https://[^\\s/]", "type": "string" },
-              "sharedGrantGroup": { "type": "string" },
               "supportedScopes": {
                 "items": {
                   "maxLength": 512,
@@ -1894,7 +1893,7 @@
         "additionalProperties": false,
         "properties": {
           "baseUrl": {
-            "description": "Exact HTTPS inference URL with a DNS hostname or private IPv4 address and a path ending in /v1.",
+            "description": "HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation.",
             "maxLength": 2048,
             "pattern": "^https://",
             "type": "string"
@@ -2082,6 +2081,7 @@
           "approvers": { "$ref": "#/components/schemas/def-2" },
           "driverPolicy": { "additionalProperties": {}, "type": "object" },
           "enabled": { "type": "boolean" },
+          "releaseSha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
           "toolDefaults": { "$ref": "#/components/schemas/def-4" },
           "tools": {
             "additionalProperties": { "$ref": "#/components/schemas/def-3" },
@@ -2135,11 +2135,6 @@
                   {
                     "const": "CREDENTIAL_TOKEN_UNSETTLED",
                     "description": "A provider token issued for the source may still be valid after a lost issue or revocation outcome; retry the deletion after the time in the message.",
-                    "type": "string"
-                  },
-                  {
-                    "const": "SANDBOX_POLICY_PROTECTED_EXECUTION",
-                    "description": "Protected execution keeps only its Credential Proxy egress policy: Agent network policy additions are refused at save and deploy while the running or next revision is protected, and live application to a protected revision is refused.",
                     "type": "string"
                   },
                   {
@@ -15633,7 +15628,7 @@
                         "type": "string"
                       },
                       "mcpServers": {
-                        "description": "Approved MCP servers that share one OAuth grant. Selecting a scope includes every listed server that allows it. OCC requests the scope once.",
+                        "description": "The Installation administrator approves these MCP servers to share an OAuth grant. A selected scope includes every server that lists it. Each selected server can receive the token with all granted scopes.",
                         "items": {
                           "additionalProperties": false,
                           "properties": {
@@ -15943,7 +15938,6 @@
                           "pattern": "^https://[^\\s/]",
                           "type": "string"
                         },
-                        "sharedGrantGroup": { "type": "string" },
                         "supportedScopes": {
                           "items": {
                             "maxLength": 512,
@@ -16534,7 +16528,7 @@
                         "type": "string"
                       },
                       "mcpServers": {
-                        "description": "Approved MCP servers that share one OAuth grant. Selecting a scope includes every listed server that allows it. OCC requests the scope once.",
+                        "description": "The Installation administrator approves these MCP servers to share an OAuth grant. A selected scope includes every server that lists it. Each selected server can receive the token with all granted scopes.",
                         "items": {
                           "additionalProperties": false,
                           "properties": {
@@ -21999,15 +21993,15 @@
                             "additionalProperties": false,
                             "properties": {
                               "binary": {
-                                "description": "Absolute path of the executable receiving access.",
+                                "description": "Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox.",
                                 "maxLength": 512,
                                 "minLength": 2,
-                                "pattern": "^/[^\\s\\x00-\\x1f]+$",
+                                "pattern": "^/[^\\s\\x00-\\x1f\\x7f]+$",
                                 "title": "Executable path",
                                 "type": "string"
                               },
                               "host": {
-                                "description": "DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied.",
+                                "description": "Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver.",
                                 "maxLength": 253,
                                 "minLength": 1,
                                 "pattern": "^[a-z0-9*.-]+$",
@@ -22154,7 +22148,7 @@
                     "expectedVersion": 1,
                     "rules": [
                       {
-                        "binary": "/usr/bin/python3.11",
+                        "binary": "/**",
                         "host": "service.example.com",
                         "id": "approved-service",
                         "ports": [{ "from": 443, "to": 443 }]
@@ -22172,15 +22166,15 @@
                       "additionalProperties": false,
                       "properties": {
                         "binary": {
-                          "description": "Absolute path of the executable receiving access.",
+                          "description": "Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox.",
                           "maxLength": 512,
                           "minLength": 2,
-                          "pattern": "^/[^\\s\\x00-\\x1f]+$",
+                          "pattern": "^/[^\\s\\x00-\\x1f\\x7f]+$",
                           "title": "Executable path",
                           "type": "string"
                         },
                         "host": {
-                          "description": "DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied.",
+                          "description": "Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver.",
                           "maxLength": 253,
                           "minLength": 1,
                           "pattern": "^[a-z0-9*.-]+$",
@@ -22245,7 +22239,7 @@
                         "installationId": "ins_123e4567-e89b-42d3-a456-426614174000",
                         "rules": [
                           {
-                            "binary": "/usr/bin/python3.11",
+                            "binary": "/**",
                             "host": "service.example.com",
                             "id": "approved-service",
                             "ports": [{ "from": 443, "to": 443 }]
@@ -22271,15 +22265,15 @@
                             "additionalProperties": false,
                             "properties": {
                               "binary": {
-                                "description": "Absolute path of the executable receiving access.",
+                                "description": "Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox.",
                                 "maxLength": 512,
                                 "minLength": 2,
-                                "pattern": "^/[^\\s\\x00-\\x1f]+$",
+                                "pattern": "^/[^\\s\\x00-\\x1f\\x7f]+$",
                                 "title": "Executable path",
                                 "type": "string"
                               },
                               "host": {
-                                "description": "DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied.",
+                                "description": "Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver.",
                                 "maxLength": 253,
                                 "minLength": 1,
                                 "pattern": "^[a-z0-9*.-]+$",
@@ -22457,7 +22451,7 @@
                     "expectedVersion": 1,
                     "rules": [
                       {
-                        "binary": "/usr/bin/python3.11",
+                        "binary": "/**",
                         "host": "service.example.com",
                         "id": "approved-service",
                         "ports": [{ "from": 443, "to": 443 }]
@@ -22491,7 +22485,7 @@
                         "data": {
                           "rules": [
                             {
-                              "binary": "/usr/bin/python3.11",
+                              "binary": "/**",
                               "host": "service.example.com",
                               "id": "approved-service",
                               "ports": [{ "from": 443, "to": 443 }]
@@ -22822,7 +22816,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "baseUrl": {
-                    "description": "Exact HTTPS inference URL with a DNS hostname or private IPv4 address and a path ending in /v1.",
+                    "description": "HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation.",
                     "maxLength": 2048,
                     "pattern": "^https://",
                     "type": "string"
@@ -23175,7 +23169,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "baseUrl": {
-                    "description": "Exact HTTPS inference URL with a DNS hostname or private IPv4 address and a path ending in /v1.",
+                    "description": "HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation.",
                     "maxLength": 2048,
                     "pattern": "^https://",
                     "type": "string"
@@ -24102,8 +24096,26 @@
                       "properties": {
                         "capabilities": {
                           "additionalProperties": false,
-                          "description": "The Installation capabilities that apply to Agent creation in this Namespace, as GET /installation reports them. It includes browser-access availability and omits agentProvisioning, which needs Installation administration.",
+                          "description": "The Installation capabilities that apply to Agent creation in this Namespace, as GET /installation reports them, including browser-access availability and guided provisioning.",
                           "properties": {
+                            "agentProvisioning": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "executionModes": {
+                                  "items": {
+                                    "anyOf": [
+                                      { "const": "embedded", "type": "string" },
+                                      { "const": "dedicated", "type": "string" }
+                                    ]
+                                  },
+                                  "maxItems": 2,
+                                  "minItems": 1,
+                                  "type": "array"
+                                }
+                              },
+                              "required": ["executionModes"],
+                              "type": "object"
+                            },
                             "dedicatedModelDelivery": {
                               "anyOf": [
                                 { "const": "direct", "type": "string" },
@@ -25198,30 +25210,6 @@
                     "required": ["defaultProfile", "repositories"],
                     "type": "object"
                   },
-                  "repositoryNetworkPolicy": {
-                    "description": "Save the initial GitHub grants on this draft atomically. Requires permission to enable editing, save and read the Agent networking policy. Omit for ordinary profile access.",
-                    "items": {
-                      "additionalProperties": false,
-                      "properties": {
-                        "access": {
-                          "anyOf": [
-                            { "const": "read", "type": "string" },
-                            { "const": "write", "type": "string" }
-                          ]
-                        },
-                        "repository": {
-                          "description": "Canonical lowercase GitHub owner/name without a .git suffix.",
-                          "not": { "pattern": "\\.git$|\\s", "type": "string" },
-                          "pattern": "^[a-z0-9][a-z0-9-]{0,38}\\/[a-z0-9][a-z0-9._-]{0,99}$",
-                          "type": "string"
-                        }
-                      },
-                      "required": ["repository", "access"],
-                      "type": "object"
-                    },
-                    "maxItems": 32,
-                    "type": "array"
-                  },
                   "workspaceDefaultsId": { "pattern": "^[a-f0-9]{64}$", "type": "string" }
                 },
                 "required": ["name", "configurationId"],
@@ -25655,6 +25643,204 @@
             "resourceKind": "credential_source",
             "scope": "requested"
           }
+        ]
+      }
+    },
+    "/namespaces/{namespaceId}/agents/configuration-schema": {
+      "get": {
+        "description": "Requires read permission on the requested Namespace.",
+        "operationId": "getAgentConfigurationSchema",
+        "parameters": [
+          {
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "ns_123e4567-e89b-42d3-a456-426614174000"
+              }
+            },
+            "in": "path",
+            "name": "namespaceId",
+            "required": true,
+            "schema": {
+              "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": {
+                    "summary": "Example response",
+                    "value": {
+                      "data": {
+                        "runtime": { "commit": "67f29364a94a82f93ca37e28f7e2d980ae05205a" },
+                        "schema": {
+                          "$schema": "http://json-schema.org/draft-07/schema#",
+                          "additionalProperties": false,
+                          "properties": {
+                            "gateway": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "port": {
+                                  "exclusiveMinimum": 0,
+                                  "maximum": 65535,
+                                  "type": "integer"
+                                }
+                              },
+                              "type": "object"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        "uiHints": {
+                          "gateway": {
+                            "advanced": true,
+                            "docsUrl": "https://docs.openclaw.ai/gateway/configuration",
+                            "label": "Gateway",
+                            "order": 30
+                          },
+                          "gateway.port": {
+                            "advanced": false,
+                            "help": "TCP port used by the gateway listener for API, web app, and channel-facing ingress paths.",
+                            "label": "Gateway Port"
+                          }
+                        }
+                      },
+                      "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
+                    }
+                  }
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "data": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "runtime": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "commit": {
+                              "description": "The OpenClaw source commit the schema and hints describe.",
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": ["commit"],
+                          "type": "object"
+                        },
+                        "schema": {
+                          "additionalProperties": {},
+                          "description": "The JSON Schema (draft-07) that `openclaw config schema` prints at that commit. It describes the native configuration document an Agent Configuration holds in `values`.",
+                          "type": "object"
+                        },
+                        "uiHints": {
+                          "additionalProperties": {
+                            "additionalProperties": true,
+                            "properties": {
+                              "advanced": { "type": "boolean" },
+                              "docsUrl": { "type": "string" },
+                              "group": { "type": "string" },
+                              "help": { "type": "string" },
+                              "inheritedDefault": { "type": "boolean" },
+                              "label": { "type": "string" },
+                              "order": { "type": "number" },
+                              "placeholder": { "type": "string" },
+                              "presentation": { "type": "string" },
+                              "sensitive": { "type": "boolean" },
+                              "tags": { "items": { "type": "string" }, "type": "array" }
+                            },
+                            "type": "object"
+                          },
+                          "description": "The display hints of the OpenClaw Control UI at that commit, keyed by dotted setting path. `*` stands for any map key and `[]` for any list entry, as in `agents.entries.*.model`.",
+                          "type": "object"
+                        }
+                      },
+                      "required": ["runtime", "schema", "uiHints"],
+                      "type": "object"
+                    },
+                    "meta": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "requestId": {
+                          "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
+                        }
+                      },
+                      "required": ["requestId"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["data", "meta"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INVALID_REQUEST" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The request does not match the operation contract."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/UNAUTHENTICATED" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The caller did not provide valid credentials."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/FORBIDDEN" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The caller is not allowed to perform this operation."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/NOT_FOUND" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The requested platform resource was not found."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INTERNAL_ERROR" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The platform request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/DEPENDENCY_UNAVAILABLE" }
+                },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "A required dependency is unavailable."
+          }
+        },
+        "summary": "Get the configuration JSON Schema and display hints of the pinned OpenClaw runtime, which describe Agent Configuration values",
+        "tags": ["Agents"],
+        "x-openclaw-permissions": [
+          { "action": "read", "resourceKind": "namespace", "scope": "requested" }
         ]
       }
     },
@@ -26734,6 +26920,7 @@
                               "name": { "type": "string" },
                               "policyScope": { "const": "enablement_only", "type": "string" },
                               "privacyPolicyUrl": { "type": "string" },
+                              "releaseSha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
                               "remoteId": { "type": "string" },
                               "selectableWithoutTools": { "type": "boolean" },
                               "sourceLabel": { "type": "string" },
@@ -27100,6 +27287,7 @@
                         "name": { "type": "string" },
                         "policyScope": { "const": "enablement_only", "type": "string" },
                         "privacyPolicyUrl": { "type": "string" },
+                        "releaseSha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
                         "remoteId": { "type": "string" },
                         "selectableWithoutTools": { "type": "boolean" },
                         "sourceLabel": { "type": "string" },
@@ -27282,7 +27470,7 @@
     },
     "/namespaces/{namespaceId}/agents/provision": {
       "post": {
-        "description": "Requires create permission for Agent resources in the requested Namespace. Requires create permission for Configuration resources in the requested Namespace. Requires administer permission on the requested Installation. Requires operate permission on each Credential Source in the Configuration, Harness and network proxy bindings.",
+        "description": "Requires create permission for Agent resources in the requested Namespace. Requires create permission for Configuration resources in the requested Namespace. Requires administer permission on the Installation when gatewayManagedMode is set to false. Requires operate permission on each Credential Source in the Configuration, Harness and network proxy bindings.",
         "operationId": "provisionAgent",
         "parameters": [
           {
@@ -27879,7 +28067,12 @@
         "x-openclaw-permissions": [
           { "action": "create", "resourceKind": "agent", "scope": "namespace" },
           { "action": "create", "resourceKind": "configuration", "scope": "namespace" },
-          { "action": "administer", "resourceKind": "installation", "scope": "requested" },
+          {
+            "action": "administer",
+            "condition": "gateway_managed_mode_disabled",
+            "resourceKind": "installation",
+            "scope": "installation"
+          },
           {
             "action": "operate",
             "condition": "bound_credential_source",
@@ -27891,7 +28084,7 @@
     },
     "/namespaces/{namespaceId}/agents/provision/{workId}": {
       "get": {
-        "description": "Requires create permission for Agent and Configuration resources in the requested Namespace and administer permission on the Installation. These are checked from the request path before any lookup, so a caller without them gets 403 whether or not the Namespace or work item exists. Only the principal that started the work can read it. Once the work creates the Agent and Configuration, the caller needs read, operate and deploy on the Agent and read and update on the Configuration. The caller needs operate on each Credential Source in the saved Configuration, Harness and network proxy bindings. If saved work names a ServiceAccount, the caller also needs read on that account. OCC re-checks these grants against the initiator while the work runs.",
+        "description": "Requires create permission for Agent and Configuration resources in the requested Namespace. These are checked from the request path before any lookup, so a caller without them gets 403 whether or not the Namespace or work item exists. Only the principal that started the work can read it. After loading the work, OCC requires Installation administer if the saved plan sets gatewayManagedMode to false. Once the work creates the Agent and Configuration, the caller needs read, operate and deploy on the Agent and read and update on the Configuration. The caller needs operate on each Credential Source in the saved Configuration, Harness and network proxy bindings. If saved work names a ServiceAccount, the caller also needs read on that account. OCC re-checks these grants against the initiator while the work runs.",
         "operationId": "getAgentProvisioning",
         "parameters": [
           {
@@ -28131,7 +28324,12 @@
         "x-openclaw-permissions": [
           { "action": "create", "resourceKind": "agent", "scope": "namespace" },
           { "action": "create", "resourceKind": "configuration", "scope": "namespace" },
-          { "action": "administer", "resourceKind": "installation", "scope": "requested" },
+          {
+            "action": "administer",
+            "condition": "gateway_managed_mode_disabled",
+            "resourceKind": "installation",
+            "scope": "installation"
+          },
           {
             "action": "read",
             "condition": "provisioning_work",
@@ -28179,7 +28377,7 @@
     },
     "/namespaces/{namespaceId}/agents/provision/{workId}/retry": {
       "post": {
-        "description": "Requires create permission for Agent and Configuration resources in the requested Namespace and administer permission on the Installation. These are checked from the request path before any lookup, so a caller without them gets 403 whether or not the Namespace or work item exists. Only the principal that started the work can retry it. Once the work creates the Agent and Configuration, the caller needs read, operate and deploy on the Agent and read and update on the Configuration. The caller needs operate on each Credential Source in the saved Configuration, Harness and network proxy bindings. If saved work names a ServiceAccount, the caller also needs read on that account. OCC re-checks these grants against the initiator while the work runs.",
+        "description": "Requires create permission for Agent and Configuration resources in the requested Namespace. These are checked from the request path before any lookup, so a caller without them gets 403 whether or not the Namespace or work item exists. Only the principal that started the work can retry it. After loading the work, OCC requires Installation administer if the saved plan sets gatewayManagedMode to false. Once the work creates the Agent and Configuration, the caller needs read, operate and deploy on the Agent and read and update on the Configuration. The caller needs operate on each Credential Source in the saved Configuration, Harness and network proxy bindings. If saved work names a ServiceAccount, the caller also needs read on that account. OCC re-checks these grants against the initiator while the work runs.",
         "operationId": "retryAgentProvisioning",
         "parameters": [
           {
@@ -28419,7 +28617,12 @@
         "x-openclaw-permissions": [
           { "action": "create", "resourceKind": "agent", "scope": "namespace" },
           { "action": "create", "resourceKind": "configuration", "scope": "namespace" },
-          { "action": "administer", "resourceKind": "installation", "scope": "requested" },
+          {
+            "action": "administer",
+            "condition": "gateway_managed_mode_disabled",
+            "resourceKind": "installation",
+            "scope": "installation"
+          },
           {
             "action": "read",
             "condition": "provisioning_work",
@@ -42132,6 +42335,7 @@
                         "configurationUpdate": true,
                         "delete": true,
                         "deploy": true,
+                        "deployGrantsSources": true,
                         "operate": true,
                         "readLogs": true,
                         "sandboxPolicyRead": true,
@@ -42179,6 +42383,10 @@
                         },
                         "deploy": {
                           "description": "Whether the selected IAM Driver allows Agent deploy now. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation.",
+                          "type": "boolean"
+                        },
+                        "deployGrantsSources": {
+                          "description": "True when deployment can grant the Agent operate on referenced Credential Sources that the deployer can operate. Otherwise the Agent needs access before deployment. See deploy for the caller’s permission.",
                           "type": "boolean"
                         },
                         "modelDelivery": {
@@ -42260,6 +42468,7 @@
                         "configurationSecretsOperate",
                         "configurationSecretsOperateDeniedBindings",
                         "agentSourcesOperate",
+                        "deployGrantsSources",
                         "sandboxPolicyRead",
                         "readLogs"
                       ],
@@ -42543,6 +42752,7 @@
                               "name": { "type": "string" },
                               "policyScope": { "const": "enablement_only", "type": "string" },
                               "privacyPolicyUrl": { "type": "string" },
+                              "releaseSha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
                               "remoteId": { "type": "string" },
                               "selectableWithoutTools": { "type": "boolean" },
                               "sourceLabel": { "type": "string" },
@@ -43246,6 +43456,7 @@
                         "name": { "type": "string" },
                         "policyScope": { "const": "enablement_only", "type": "string" },
                         "privacyPolicyUrl": { "type": "string" },
+                        "releaseSha256": { "pattern": "^[a-f0-9]{64}$", "type": "string" },
                         "remoteId": { "type": "string" },
                         "selectableWithoutTools": { "type": "boolean" },
                         "sourceLabel": { "type": "string" },
@@ -45311,15 +45522,15 @@
                                 "additionalProperties": false,
                                 "properties": {
                                   "binary": {
-                                    "description": "Absolute path of the executable receiving access.",
+                                    "description": "Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox.",
                                     "maxLength": 512,
                                     "minLength": 2,
-                                    "pattern": "^/[^\\s\\x00-\\x1f]+$",
+                                    "pattern": "^/[^\\s\\x00-\\x1f\\x7f]+$",
                                     "title": "Executable path",
                                     "type": "string"
                                   },
                                   "host": {
-                                    "description": "DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied.",
+                                    "description": "Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver.",
                                     "maxLength": 253,
                                     "minLength": 1,
                                     "pattern": "^[a-z0-9*.-]+$",
@@ -46049,9 +46260,21 @@
                     "summary": "Example response",
                     "value": {
                       "data": {
-                        "capability": null,
-                        "ceiling": [],
-                        "defaults": null,
+                        "capability": {
+                          "distinguishesExecutable": true,
+                          "live": true,
+                          "portRanges": true,
+                          "wildcards": true
+                        },
+                        "ceiling": [
+                          {
+                            "binary": "/**",
+                            "host": "service.example.com",
+                            "id": "approved-service",
+                            "ports": [{ "from": 443, "to": 443 }]
+                          }
+                        ],
+                        "defaults": {},
                         "editingEnabled": true,
                         "policy": {
                           "additions": [],
@@ -46061,8 +46284,7 @@
                           "version": 1
                         },
                         "protectedExecution": false,
-                        "repositoryNetworkPolicyCeiling": [],
-                        "repositoryNetworkPolicySaveSupported": false
+                        "repositoryNetworkPolicyCeiling": []
                       },
                       "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
                     }
@@ -46080,11 +46302,20 @@
                             {
                               "additionalProperties": false,
                               "properties": {
+                                "distinguishesExecutable": {
+                                  "description": "When false, the Sandbox supports only whole-Agent additions (/**).",
+                                  "type": "boolean"
+                                },
                                 "live": { "type": "boolean" },
                                 "portRanges": { "type": "boolean" },
                                 "wildcards": { "type": "boolean" }
                               },
-                              "required": ["wildcards", "portRanges", "live"],
+                              "required": [
+                                "distinguishesExecutable",
+                                "wildcards",
+                                "portRanges",
+                                "live"
+                              ],
                               "type": "object"
                             }
                           ]
@@ -46094,15 +46325,15 @@
                             "additionalProperties": false,
                             "properties": {
                               "binary": {
-                                "description": "Absolute path of the executable receiving access.",
+                                "description": "Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox.",
                                 "maxLength": 512,
                                 "minLength": 2,
-                                "pattern": "^/[^\\s\\x00-\\x1f]+$",
+                                "pattern": "^/[^\\s\\x00-\\x1f\\x7f]+$",
                                 "title": "Executable path",
                                 "type": "string"
                               },
                               "host": {
-                                "description": "DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied.",
+                                "description": "Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver.",
                                 "maxLength": 253,
                                 "minLength": 1,
                                 "pattern": "^[a-z0-9*.-]+$",
@@ -46295,15 +46526,15 @@
                                 "additionalProperties": false,
                                 "properties": {
                                   "binary": {
-                                    "description": "Absolute path of the executable receiving access.",
+                                    "description": "Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox.",
                                     "maxLength": 512,
                                     "minLength": 2,
-                                    "pattern": "^/[^\\s\\x00-\\x1f]+$",
+                                    "pattern": "^/[^\\s\\x00-\\x1f\\x7f]+$",
                                     "title": "Executable path",
                                     "type": "string"
                                   },
                                   "host": {
-                                    "description": "DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied.",
+                                    "description": "Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver.",
                                     "maxLength": 253,
                                     "minLength": 1,
                                     "pattern": "^[a-z0-9*.-]+$",
@@ -46416,7 +46647,7 @@
                               "type": "string"
                             },
                             "repositoryNetworkPolicy": {
-                              "description": "Saved legacy repository grants. An empty array means none are saved. To end access from earlier grants on a running Agent, stop the Agent and wait for Stop to succeed. The Sandbox network policy may separately allow public Git reads.",
+                              "description": "Read-only legacy repository grants. An empty list denies all repository grants. To end access from earlier grants on a running Agent, stop the Agent and wait for Stop to succeed. The Sandbox network policy may separately allow public Git reads.",
                               "items": {
                                 "additionalProperties": false,
                                 "properties": {
@@ -46428,7 +46659,7 @@
                                   },
                                   "apiLimits": {
                                     "additionalProperties": false,
-                                    "description": "Limit eligible native API routes for this Agent. Write permits read and creation. Unspecified resources inherit unless default is none. Redeploy to apply.",
+                                    "description": "Saved limits for native API routes. Write permits read and creation. Unspecified resources inherit unless default is none.",
                                     "minProperties": 1,
                                     "properties": {
                                       "default": { "const": "none", "type": "string" },
@@ -46469,48 +46700,10 @@
                         },
                         "protectedExecution": {
                           "anyOf": [{ "type": "boolean" }, { "type": "null" }],
-                          "description": "Null when the controller cannot read the active revision for a saved repository policy. See unavailableReason. True when the active revision or the next deploy uses protected or standalone credential execution. The selected Drivers must admit the proposed repository grants and network additions."
-                        },
-                        "repositoryApiMaxima": {
-                          "description": "Selected repositories eligible for API limits and the maximum Git and API levels permitted by the current bindings and ceilings before applying the Agent's grants. Save and deployment validate the complete policy.",
-                          "items": {
-                            "additionalProperties": false,
-                            "properties": {
-                              "access": {
-                                "anyOf": [
-                                  { "const": "read", "type": "string" },
-                                  { "const": "write", "type": "string" }
-                                ]
-                              },
-                              "issues": {
-                                "anyOf": [
-                                  { "const": "none", "type": "string" },
-                                  { "const": "read", "type": "string" },
-                                  { "const": "write", "type": "string" }
-                                ]
-                              },
-                              "pull_requests": {
-                                "anyOf": [
-                                  { "const": "none", "type": "string" },
-                                  { "const": "read", "type": "string" },
-                                  { "const": "write", "type": "string" }
-                                ]
-                              },
-                              "repository": {
-                                "description": "Canonical lowercase GitHub owner/name without a .git suffix.",
-                                "not": { "pattern": "\\.git$|\\s", "type": "string" },
-                                "pattern": "^[a-z0-9][a-z0-9-]{0,38}\\/[a-z0-9][a-z0-9._-]{0,99}$",
-                                "type": "string"
-                              }
-                            },
-                            "required": ["repository", "access", "issues", "pull_requests"],
-                            "type": "object"
-                          },
-                          "maxItems": 32,
-                          "type": "array"
+                          "description": "Null when the controller cannot read the active revision for a saved repository policy. See unavailableReason. True when the active revision uses staged credential delivery."
                         },
                         "repositoryNetworkPolicyCeiling": {
-                          "description": "Repository access levels the current policy owner approved for this Namespace when the view was generated. PUT checks each exact requested access level independently.",
+                          "description": "Repository access levels the current policy owner approved for this Namespace when the view was generated.",
                           "items": {
                             "additionalProperties": false,
                             "properties": {
@@ -46533,12 +46726,8 @@
                           "maxItems": 32,
                           "type": "array"
                         },
-                        "repositoryNetworkPolicySaveSupported": {
-                          "description": "Whether an authorized editor can withdraw or reset a saved legacy Repository network policy.",
-                          "type": "boolean"
-                        },
                         "unavailableReason": {
-                          "description": "Why per-Agent network policy is unavailable when capability is null. An authorized administrator can still enable editing to withdraw an existing repository list.",
+                          "description": "Why per-Agent network policy is unavailable when capability is null.",
                           "type": "string"
                         }
                       },
@@ -46548,7 +46737,6 @@
                         "protectedExecution",
                         "ceiling",
                         "repositoryNetworkPolicyCeiling",
-                        "repositoryNetworkPolicySaveSupported",
                         "defaults",
                         "capability"
                       ],
@@ -46705,7 +46893,16 @@
               "examples": {
                 "example": {
                   "summary": "Example request",
-                  "value": { "additions": [], "expectedVersion": 1 }
+                  "value": {
+                    "additions": [
+                      {
+                        "host": "service.example.com",
+                        "id": "approved-service",
+                        "ports": [{ "from": 443, "to": 443 }]
+                      }
+                    ],
+                    "expectedVersion": 1
+                  }
                 }
               },
               "schema": {
@@ -46716,15 +46913,15 @@
                       "additionalProperties": false,
                       "properties": {
                         "binary": {
-                          "description": "Absolute path of the executable receiving access.",
+                          "description": "Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox.",
                           "maxLength": 512,
                           "minLength": 2,
-                          "pattern": "^/[^\\s\\x00-\\x1f]+$",
+                          "pattern": "^/[^\\s\\x00-\\x1f\\x7f]+$",
                           "title": "Executable path",
                           "type": "string"
                         },
                         "host": {
-                          "description": "DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied.",
+                          "description": "Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver.",
                           "maxLength": 253,
                           "minLength": 1,
                           "pattern": "^[a-z0-9*.-]+$",
@@ -46762,66 +46959,14 @@
                           "type": "array"
                         }
                       },
-                      "required": ["id", "binary", "host", "ports"],
+                      "required": ["id", "host", "ports"],
                       "type": "object"
                     },
                     "maxItems": 16384,
                     "title": "Network rules",
                     "type": "array"
                   },
-                  "expectedVersion": { "maximum": 2147483647, "minimum": 1, "type": "integer" },
-                  "repositoryNetworkPolicy": {
-                    "description": "Omit this field to keep the saved legacy grants. To withdraw them, send empty arrays for additions and repositoryNetworkPolicy. Withdrawal requires SandboxPolicy read permission and saves an empty list.",
-                    "items": {
-                      "additionalProperties": false,
-                      "properties": {
-                        "access": {
-                          "anyOf": [
-                            { "const": "read", "type": "string" },
-                            { "const": "write", "type": "string" }
-                          ]
-                        },
-                        "apiLimits": {
-                          "additionalProperties": false,
-                          "description": "Limit eligible native API routes for this Agent. Write permits read and creation. Unspecified resources inherit unless default is none. Redeploy to apply.",
-                          "minProperties": 1,
-                          "properties": {
-                            "default": { "const": "none", "type": "string" },
-                            "issues": {
-                              "anyOf": [
-                                { "const": "none", "type": "string" },
-                                { "const": "read", "type": "string" },
-                                { "const": "write", "type": "string" }
-                              ]
-                            },
-                            "pull_requests": {
-                              "anyOf": [
-                                { "const": "none", "type": "string" },
-                                { "const": "read", "type": "string" },
-                                { "const": "write", "type": "string" }
-                              ]
-                            }
-                          },
-                          "type": "object"
-                        },
-                        "repository": {
-                          "description": "Canonical lowercase GitHub owner/name without a .git suffix.",
-                          "not": { "pattern": "\\.git$|\\s", "type": "string" },
-                          "pattern": "^[a-z0-9][a-z0-9-]{0,38}\\/[a-z0-9][a-z0-9._-]{0,99}$",
-                          "type": "string"
-                        }
-                      },
-                      "required": ["repository", "access"],
-                      "type": "object"
-                    },
-                    "maxItems": 32,
-                    "type": "array"
-                  },
-                  "resetLegacyRepositoryPolicy": {
-                    "const": true,
-                    "description": "Remove the saved empty legacy list. Send an empty repositoryNetworkPolicy and keep additions unchanged. Reset requires SandboxPolicy read permission. The Agent must be stopped with no selected revision, unfinished deployment, pending Stop or saved repository selections. If a Stop was requested, the latest one must have succeeded.",
-                    "type": "boolean"
-                  }
+                  "expectedVersion": { "maximum": 2147483647, "minimum": 1, "type": "integer" }
                 },
                 "required": ["expectedVersion", "additions"],
                 "type": "object"
@@ -46839,7 +46984,14 @@
                     "summary": "Example response",
                     "value": {
                       "data": {
-                        "additions": [],
+                        "additions": [
+                          {
+                            "binary": "/**",
+                            "host": "service.example.com",
+                            "id": "approved-service",
+                            "ports": [{ "from": 443, "to": 443 }]
+                          }
+                        ],
                         "agentId": "agt_123e4567-e89b-42d3-a456-426614174000",
                         "id": "sbp_123e4567-e89b-42d3-a456-426614174000",
                         "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
@@ -46860,15 +47012,15 @@
                             "additionalProperties": false,
                             "properties": {
                               "binary": {
-                                "description": "Absolute path of the executable receiving access.",
+                                "description": "Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox.",
                                 "maxLength": 512,
                                 "minLength": 2,
-                                "pattern": "^/[^\\s\\x00-\\x1f]+$",
+                                "pattern": "^/[^\\s\\x00-\\x1f\\x7f]+$",
                                 "title": "Executable path",
                                 "type": "string"
                               },
                               "host": {
-                                "description": "DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied.",
+                                "description": "Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver.",
                                 "maxLength": 253,
                                 "minLength": 1,
                                 "pattern": "^[a-z0-9*.-]+$",
@@ -46981,7 +47133,7 @@
                           "type": "string"
                         },
                         "repositoryNetworkPolicy": {
-                          "description": "Saved legacy repository grants. An empty array means none are saved. To end access from earlier grants on a running Agent, stop the Agent and wait for Stop to succeed. The Sandbox network policy may separately allow public Git reads.",
+                          "description": "Read-only legacy repository grants. An empty list denies all repository grants. To end access from earlier grants on a running Agent, stop the Agent and wait for Stop to succeed. The Sandbox network policy may separately allow public Git reads.",
                           "items": {
                             "additionalProperties": false,
                             "properties": {
@@ -46993,7 +47145,7 @@
                               },
                               "apiLimits": {
                                 "additionalProperties": false,
-                                "description": "Limit eligible native API routes for this Agent. Write permits read and creation. Unspecified resources inherit unless default is none. Redeploy to apply.",
+                                "description": "Saved limits for native API routes. Write permits read and creation. Unspecified resources inherit unless default is none.",
                                 "minProperties": 1,
                                 "properties": {
                                   "default": { "const": "none", "type": "string" },
@@ -47137,7 +47289,7 @@
             "description": "A required dependency is unavailable."
           }
         },
-        "summary": "Replace one Agent network policy additions",
+        "summary": "Replace an Agent's network policy additions",
         "tags": ["Agents"],
         "x-openclaw-permissions": [
           { "action": "manage_policy", "resourceKind": "agent", "scope": "requested" },
@@ -47220,15 +47372,15 @@
                       "additionalProperties": false,
                       "properties": {
                         "binary": {
-                          "description": "Absolute path of the executable receiving access.",
+                          "description": "Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox.",
                           "maxLength": 512,
                           "minLength": 2,
-                          "pattern": "^/[^\\s\\x00-\\x1f]+$",
+                          "pattern": "^/[^\\s\\x00-\\x1f\\x7f]+$",
                           "title": "Executable path",
                           "type": "string"
                         },
                         "host": {
-                          "description": "DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied.",
+                          "description": "Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver.",
                           "maxLength": 253,
                           "minLength": 1,
                           "pattern": "^[a-z0-9*.-]+$",
@@ -47266,7 +47418,7 @@
                           "type": "array"
                         }
                       },
-                      "required": ["id", "binary", "host", "ports"],
+                      "required": ["id", "host", "ports"],
                       "type": "object"
                     },
                     "maxItems": 16384,
@@ -47325,15 +47477,15 @@
                             "additionalProperties": false,
                             "properties": {
                               "binary": {
-                                "description": "Absolute path of the executable receiving access.",
+                                "description": "Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox.",
                                 "maxLength": 512,
                                 "minLength": 2,
-                                "pattern": "^/[^\\s\\x00-\\x1f]+$",
+                                "pattern": "^/[^\\s\\x00-\\x1f\\x7f]+$",
                                 "title": "Executable path",
                                 "type": "string"
                               },
                               "host": {
-                                "description": "DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied.",
+                                "description": "Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver.",
                                 "maxLength": 253,
                                 "minLength": 1,
                                 "pattern": "^[a-z0-9*.-]+$",
@@ -47446,7 +47598,7 @@
                           "type": "string"
                         },
                         "repositoryNetworkPolicy": {
-                          "description": "Saved legacy repository grants. An empty array means none are saved. To end access from earlier grants on a running Agent, stop the Agent and wait for Stop to succeed. The Sandbox network policy may separately allow public Git reads.",
+                          "description": "Read-only legacy repository grants. An empty list denies all repository grants. To end access from earlier grants on a running Agent, stop the Agent and wait for Stop to succeed. The Sandbox network policy may separately allow public Git reads.",
                           "items": {
                             "additionalProperties": false,
                             "properties": {
@@ -47458,7 +47610,7 @@
                               },
                               "apiLimits": {
                                 "additionalProperties": false,
-                                "description": "Limit eligible native API routes for this Agent. Write permits read and creation. Unspecified resources inherit unless default is none. Redeploy to apply.",
+                                "description": "Saved limits for native API routes. Write permits read and creation. Unspecified resources inherit unless default is none.",
                                 "minProperties": 1,
                                 "properties": {
                                   "default": { "const": "none", "type": "string" },
@@ -48143,7 +48295,16 @@
               "examples": {
                 "example": {
                   "summary": "Example request",
-                  "value": { "additions": [], "expectedVersion": 1 }
+                  "value": {
+                    "additions": [
+                      {
+                        "host": "service.example.com",
+                        "id": "approved-service",
+                        "ports": [{ "from": 443, "to": 443 }]
+                      }
+                    ],
+                    "expectedVersion": 1
+                  }
                 }
               },
               "schema": {
@@ -48167,7 +48328,20 @@
                   "example": {
                     "summary": "Example response",
                     "value": {
-                      "data": { "data": { "additions": [] }, "success": true },
+                      "data": {
+                        "data": {
+                          "additions": [
+                            {
+                              "binary": "/**",
+                              "host": "service.example.com",
+                              "id": "approved-service",
+                              "ports": [{ "from": 443, "to": 443 }]
+                            }
+                          ],
+                          "restrictions": []
+                        },
+                        "success": true
+                      },
                       "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
                     }
                   }
@@ -48180,7 +48354,96 @@
                         {
                           "additionalProperties": false,
                           "properties": {
-                            "data": {},
+                            "data": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "additions": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "binary": {
+                                        "description": "Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox.",
+                                        "maxLength": 512,
+                                        "minLength": 2,
+                                        "pattern": "^/[^\\s\\x00-\\x1f\\x7f]+$",
+                                        "title": "Executable path",
+                                        "type": "string"
+                                      },
+                                      "host": {
+                                        "description": "Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver.",
+                                        "maxLength": 253,
+                                        "minLength": 1,
+                                        "pattern": "^[a-z0-9*.-]+$",
+                                        "title": "Destination hostname",
+                                        "type": "string"
+                                      },
+                                      "id": {
+                                        "pattern": "^[a-z][a-z0-9-]{0,47}$",
+                                        "title": "Rule ID",
+                                        "type": "string"
+                                      },
+                                      "ports": {
+                                        "items": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "from": {
+                                              "maximum": 65535,
+                                              "minimum": 1,
+                                              "title": "Start port",
+                                              "type": "integer"
+                                            },
+                                            "to": {
+                                              "maximum": 65535,
+                                              "minimum": 1,
+                                              "title": "End port",
+                                              "type": "integer"
+                                            }
+                                          },
+                                          "required": ["from", "to"],
+                                          "type": "object"
+                                        },
+                                        "maxItems": 16,
+                                        "minItems": 1,
+                                        "title": "Port ranges",
+                                        "type": "array"
+                                      }
+                                    },
+                                    "required": ["id", "binary", "host", "ports"],
+                                    "type": "object"
+                                  },
+                                  "maxItems": 16384,
+                                  "title": "Network rules",
+                                  "type": "array"
+                                },
+                                "restrictions": {
+                                  "description": "Model and direct API bindings restrict these ports without changing saved additions. The requests list is empty when you cannot read the binding details.",
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "host": { "type": "string" },
+                                      "port": { "maximum": 65535, "minimum": 1, "type": "integer" },
+                                      "requests": {
+                                        "items": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "method": { "type": "string" },
+                                            "path": { "type": "string" }
+                                          },
+                                          "required": ["method", "path"],
+                                          "type": "object"
+                                        },
+                                        "type": "array"
+                                      }
+                                    },
+                                    "required": ["host", "port", "requests"],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                }
+                              },
+                              "required": ["additions", "restrictions"],
+                              "type": "object"
+                            },
                             "success": { "const": true, "type": "boolean" }
                           },
                           "required": ["success", "data"],
@@ -54001,6 +54264,42 @@
             "examples": {
               "example": {
                 "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "credential_source"
+              }
+            },
+            "in": "query",
+            "name": "resourceKind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                { "const": "namespace", "type": "string" },
+                { "const": "agent", "type": "string" },
+                { "const": "agent_revision", "type": "string" },
+                { "const": "configuration", "type": "string" },
+                { "const": "credential_source", "type": "string" },
+                { "const": "sandbox_policy", "type": "string" },
+                { "const": "preset", "type": "string" },
+                { "const": "service_account", "type": "string" }
+              ]
+            }
+          },
+          {
+            "description": "Exact target ID. Supply both resourceKind and resourceId or neither.",
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "cs_123e4567-e89b-42d3-a456-426614174000"
+              }
+            },
+            "in": "query",
+            "name": "resourceId",
+            "required": false,
+            "schema": { "maxLength": 200, "pattern": "^[^\\s\\u0000]+$", "type": "string" }
+          },
+          {
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
                 "value": "ns_123e4567-e89b-42d3-a456-426614174000"
               }
             },
@@ -54191,7 +54490,7 @@
             "description": "A required dependency is unavailable."
           }
         },
-        "summary": "List exact Namespace IAM AccessBindings",
+        "summary": "List Namespace IAM AccessBindings, optionally filtered by resource kind and ID",
         "tags": ["IAM"],
         "x-openclaw-permissions": [
           { "action": "administer", "resourceKind": "installation", "scope": "requested" },
@@ -54825,6 +55124,23 @@
         "operationId": "listIAMRoles",
         "parameters": [
           {
+            "description": "Comma-separated Role IDs, each up to 200 characters. Missing IDs are omitted.",
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "role-source-operator"
+              }
+            },
+            "in": "query",
+            "name": "ids",
+            "required": false,
+            "schema": {
+              "maxLength": 4000,
+              "pattern": "^[^,\\s\\u0000]{1,200}(,[^,\\s\\u0000]{1,200})*$",
+              "type": "string"
+            }
+          },
+          {
             "examples": {
               "example": {
                 "summary": "Example parameter; replace resource IDs with values from your Installation.",
@@ -55011,7 +55327,7 @@
             "description": "A required dependency is unavailable."
           }
         },
-        "summary": "List exact Namespace IAM Roles",
+        "summary": "List Namespace IAM Roles, optionally filtered by ID",
         "tags": ["IAM"],
         "x-openclaw-permissions": [
           { "action": "administer", "resourceKind": "installation", "scope": "requested" },

@@ -1,5 +1,5 @@
 ---
-tags: [human_verified]
+tags: [human_verified, nolimit]
 # Backfilled from the verification tag recorded in 17ff921c5.
 last_verified: "2026-11-04"
 ---
@@ -60,8 +60,10 @@ The Kubernetes/Codex advisory matrix includes [Vault-backed Gateway credentials]
 | PR limited to eligible tests and related edits                                             | The lanes that own those tests and, for TypeScript, the type-checking lane |
 | Other PRs, other pushes to `main` (including test-only pushes), merge groups and manual CI | All ordinary CI lanes and First Agent Smoke                                |
 
-Ordinary CI includes PostgreSQL, container and Kubernetes integration tests.
-If CI cannot verify a narrower selection, it runs all ordinary lanes.
+In `full` mode, CI selects the 21 lanes tagged
+[`require-on-every-merge`](scenario-taxonomy.md#read-the-selection-tags).
+This includes PostgreSQL, container and Kubernetes tests. Broad QA stays opt-in.
+Unverified changes require full CI.
 Manual CI also runs native image checks. See the [selection rules](ci/required-checks.md#trigger)
 and [lane coverage](ci/required-checks.md#scenarios).
 
@@ -85,9 +87,13 @@ workflows have their own triggers.
 - [QA Matrix Advisory](ci/qa-advisory.md#trigger) runs every six hours on `main`,
   manually on `main`, or on eligible labeled PRs. Pushes to `main` run QA only
   when `QA_ADVISORY_ON_PUSH=true`.
-  Coverage includes native rootful Podman.
+  You can [select a topic or scenario](#select-qa-advisory-by-feature) on `main`.
+  The [Advisory test map](../../specs/rfcs/20261130-integration-test-strategy/advisory.md)
+  records the original scenario assignments.
 - [Observability Demo](ci/observability-demo.md) runs for relevant PR and `main`
   changes, merge groups and manual dispatches.
+- End2End runs [one bootstrap](#run-a-bootstrap-check) or [First Agent by API](#run-first-agent-by-api)
+  on an approved manual request. Only First Agent by API accepts a reviewed PR label.
 - [Local k3d Quickstart](ci/k3d-quickstart.md) runs manually on protected `main`
   or on a designated development-branch push that matches the reviewed commit.
 
@@ -96,6 +102,108 @@ For account-creation races, see the
 
 Published-image qualification is a [release operation](../release/README.md#release-guides).
 It does not establish CI test coverage or staging installation readiness.
+
+### Run a bootstrap check
+
+Open [End2End](../../.github/workflows/end2end.yml) on protected `main`. Choose one
+pair below. The dispatcher must [approve the run](ci/configuration.md#environments)
+as a member of the required team. Start a fresh dispatch to retry.
+An unsupported pair fails before image preparation.
+
+| Scenario        | Target           | What must pass                                                                                                                                                                                                                                            |
+| --------------- | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bootstrap/k3d` | `local-k3d`      | Follow [local setup](../guides/deploy/local-setup.md). Read the ready default Namespace through the API. Sign in to the Console and open the empty Agents page. Remove the local cluster and its state. Leave the default kubeconfig unchanged.           |
+| `bootstrap/k8s` | `standalone-k3s` | Install on a fresh K3s server outside k3d. Check PostgreSQL with TLS, migrations, the installed controller, operator access, tenant permissions and allowed and denied API traffic. Remove the installation and verify that the same host still responds. |
+
+Both paths use images from the same commit, run and attempt. Each uses
+one disposable hosted runner for installation and cleanup. The Kubernetes
+path starts a privileged K3s container there. The runner discards the host
+after the check. Neither path takes an external kubeconfig or model credential.
+
+Read the job summary for the selected path, target, commit, run, attempt,
+step results and verified namespace UIDs. Private logs stay on the runner.
+Missing proof or failed cleanup fails this check. It cannot block a merge
+or qualify a release. Both [direct calls](../../scripts/ci/direct-test-callers.json)
+have empty run tags. The existing quickstart still checks onboarding, Linear and recall.
+
+### Run First Agent by API
+
+Choose one way to run [End2End](../../.github/workflows/end2end.yml).
+
+- **Protected main** — Select `first-agent/api` and `local-k3d`. [Approve your dispatch](ci/configuration.md#environments).
+- **Pull request** — A member of `@openclaw/maintainers-oce` can request this
+  one scenario on a ready PR from this repository. [Verify both parents](ci/configuration.md#verify-pr-source-before-labeling).
+  Review the workflow and all code that will run with the test accounts.
+  Apply `e2e-first-agent-api`. Check the head and merge commits in the run summary.
+  The same member must approve `integration-end2end-pr` in **Review deployments**.
+  Reject an unexpected workflow, commit or requester. The merge commit supplies
+  the workflow, setup and test code. GitHub enforces the team review.
+  Keep the label until the run ends, then remove it. For a new commit or retry,
+  repeat the review and apply the label again. A push does not renew approval.
+
+The job shares the Slack Live queue. It uses one fresh k3d installation,
+one Namespace and one dedicated Codex Agent with OpenShell. It has no
+merge or release tag. It does not replace First Agent Smoke or the quickstart.
+
+Prepare the following test accounts in `integration-main` for dispatches.
+For a PR, configure [the separate PR environment](ci/configuration.md#environments).
+Replace each `OCE_` or `OCC_TEST_` prefix with `OCE_PR_` and add `OCE_PR_` to
+the three Slack secrets. For example, use `OCE_PR_QUICKSTART_CODEX_PAT`,
+`OCE_PR_QA_CODEX_MODEL` and `OCE_PR_SLACK_SENDER_TOKEN`. An absent PR
+input fails the run. Keep release credentials out of PRs.
+On `main`, store tokens and keys as secrets and other settings as variables.
+For PRs, store only the model and the two account confirmations as variables.
+Store all other PR inputs as secrets to keep test identities out of job logs.
+
+- **Codex and Linear** — Use `OCE_QUICKSTART_CODEX_PAT` for a test account with
+  a connected Linear test team. Set `OCC_TEST_QA_CODEX_MODEL` and
+  `OCC_TEST_LINEAR_TEAM_ID` for the approved model and the team with key `OCE`.
+  Set `OCC_TEST_QA_CUSTOM_PERMISSION_PROFILES=1` and
+  `OCC_TEST_FIRST_AGENT_LINEAR_CONNECTED=1` only after you verify the account
+  allows the required profile and has access to that team. These settings
+  confirm prerequisites. The run still requires a successful model turn and
+  a matching Linear tool result.
+- **Slack** — Reserve the [Socket Mode app and separate sender](slack.md#slack).
+  Set `SLACK_APP_TOKEN`, `SLACK_BOT_TOKEN`, `SLACK_SENDER_TOKEN` and
+  `OCC_TEST_QA_SLACK_CHANNEL_ID`. Both bots must be able to read the thread
+  and delete their own test messages. The run posts two real mentions.
+  Keep other consumers offline until cleanup finishes.
+- **GitHub** — For `main`, use an App with read access to contents and metadata
+  only. For a PR, use the approved shared test App. Its key permits writes
+  to contents, issues and pull requests, and reads of metadata, checks and
+  statuses. The runner and OCC handle that key. Approve only code trusted
+  with those permissions. The observer requests only metadata and contents
+  reads. The Agent can read the first repository, including the associated
+  API data on a PR. A write grant fails the check.
+  Use one installation with exactly two private test repositories in the
+  same account. Set `OCE_FIRST_AGENT_GITHUB_APP_KEY`,
+  `OCE_FIRST_AGENT_GITHUB_APP_ID`, `OCE_FIRST_AGENT_GITHUB_INSTALLATION_ID`,
+  `OCE_FIRST_AGENT_GITHUB_REPOSITORY` and `OCE_FIRST_AGENT_GITHUB_DENIED_REPOSITORY`.
+  The first repository needs `oce-api.txt` and `oce-slack.txt` on its default
+  branch. Give each file a different synthetic value consisting of
+  `oce-fixture-`, 32 lowercase hexadecimal digits and a line feed. Use no
+  private data in either repository. The observer checks both. The Agent
+  receives read access to the first only.
+
+The job saves a preference and checks a reply in Slack. It disables
+streaming for this Agent so each thread gets one final reply. It then verifies
+a Git read, denial for the second repository and a Linear team lookup.
+A new Slack thread must return a fresh Git digest and a synthetic Linear
+label. Both need matching tool evidence. The original chat must recall
+the preference after redeployment.
+
+Check the summary for the commit, attempt, cleanup and ID fingerprints.
+If the runner stops the journey, the cleanup step checks for the cluster
+and removes messages that match the recorded sender, bot and test marker.
+On failure, check the last stage. Use the reported source line or OCC
+failure code if available. If the Codex model check fails, look for the
+error class and the OpenShell decisions for account, catalog and
+inference requests. An allowed request does
+not prove that the model replied. The job omits provider responses and
+unknown values. Confirm the test threads, grants and
+installation are gone before requesting another run. An interrupted
+cleanup or missing evidence fails the job. Never copy private runner
+files into an issue.
 
 ## Setup and execution
 
@@ -124,6 +232,9 @@ It does not establish CI test coverage or staging installation readiness.
 
 - [Manual tests](manual-tests.md): select lanes without GitHub workflows and
   complete their setup requirements.
+- [Verify sandbox egress](sandbox-network-policy.md) on OpenShell and Strands Box.
+- Run [`openshift-restricted-v2`](openshift-restricted-v2.md) on a prepared,
+  disposable OpenShift Installation. QA Advisory does not select this scenario.
 - Run [`scim-staging`](../guides/deploy/scim-users.md#test-a-disposable-staging-installation)
   only on a disposable Installation. This QA scenario verifies User and Group
   provisioning and checks that deleting a User clears membership.
@@ -137,6 +248,240 @@ It does not establish CI test coverage or staging installation readiness.
 - [Document a CI check](../contributing/ci-check-template.md): use the shared
   template when changing coverage documentation.
 
+### Register a test under a scenario
+
+Find the caller's expected result in the [scenario taxonomy](scenario-taxonomy.md).
+Use the same path across Presets and installations. If the result needs a
+[new scenario](scenario-taxonomy.md#add-or-change-a-scenario), update the taxonomy
+and [`qa-scenarios.json`](../../scripts/ci/qa-scenarios.json) together.
+
+In the [owning lane](../../scripts/ci/test-suites.json), add the test title
+to the file's `ownership.cases`. For example, both checks below use one flow.
+
+```json
+{
+  "ownership": {
+    "cases": {
+      "resume a private conversation": "agent/chat",
+      "deny another user's request for the conversation": "agent/chat"
+    }
+  }
+}
+```
+
+- For Advisory files, keep `expectedTests` and case names together. Use
+  `supportingChecks` for checks under the same fixture. For the [QA matrix](../../scripts/ci/test-suites/qa-matrix.json),
+  register selectors in `ownership.selectors`. Keep each selector in the
+  [existing installation](../../scripts/ci/qa-advisory.mjs) for its configuration.
+- For baseline and browser lanes, use `ownership.scenario` for a file with
+  one flow. For a mixed file, assign each title in `ownership.cases`, including
+  imported registrations and required `expectedTests`. If a generator has no
+  fixed list of titles, use the family key that the check reports, such as
+  `generated: tests/browser/history.mts :: row.name`. All rows under that key
+  must support one outcome. Split a generator that tests independent outcomes.
+  Keep case owners while the file still contains tests for different flows.
+- For [installed tests](#read-installed-test-results), use one file owner or
+  enter each actual test title in `ownership.cases`. Include imported tests,
+  each generated row and each required title in `expectedTests`. Use the title
+  from the result JSON. A helper that the file never calls adds no test.
+- For [Go and interface sketches](../../scripts/ci/baseline-direct.json),
+  use the source path as the key and put `scenario` or `cases` directly under
+  it. Use Go function names for mixed files. Subtests inherit their parent's
+  owner. Omit files that only provide helpers or `TestMain`. Assign imported
+  sketch cases to the file that runs them. CI follows relative imports inside
+  `scripts/interface-sketches/`.
+- For other lanes, use `ownership.scenario` only if the whole file belongs
+  to one flow. Use `targetWorkflow` set to `end2end` inside `ownership` for
+  a cataloged journey. This does not change when it runs.
+- Extend a shared fixture first. A new lane, an extra OpenShell or local k3d
+  job, a self-provisioned file, or an added call to `createQaInstallation`
+  or `prepareQaPluginCatalogs` needs an
+  `ownership.isolationReason` that explains the incompatibility.
+  [Register cleanup on acquisition](fixtures-and-scenarios.md). Check that
+  shared teardown runs once after all users stop, including after failure.
+
+Run both checks from the repository root against the target branch.
+
+```sh
+node scripts/ci/run-tests.ts audit
+node scripts/ci/check-test-ownership.ts "$(git merge-base HEAD origin/main)"
+```
+
+`CI Required` includes both checks. The first checks file registration.
+The second checks owners, [run tags](scenario-taxonomy.md#read-the-selection-tags), matrix
+configurations, new registrations and fixture sharing. For a new lane, set
+`runTags` to match its callers, including an explicit `[]` if neither group
+applies. The `openshell` caller also selects `openshell-private-model`.
+Register mandatory runners in [CI](../../.github/workflows/ci.yml).
+For a [direct call](../../scripts/ci/direct-test-callers.json), record the
+source, command (`entry`), configuration and tags. Identify the scenario,
+owner file or selected files. Check generated rows and cleanup in the run.
+These checks cannot discover every command embedded in a script.
+
+### When baseline tests run
+
+[Ordinary CI](ci/required-checks.md#scenarios) selects the existing baseline
+and browser lanes. Node.js integration, conformance and docs tests share those
+lanes. The [lane action](../../.github/actions/run-ci-lane/action.yml) runs
+[Go tests](../../scripts/ci/go-test.ts) in the first baseline lane. A skipped
+required test fails the lane. The OpenShell chart test still requires the
+`openshell_chart_integration` build tag.
+
+The [Interface sketches workflow](../../.github/workflows/interface-sketches.yml)
+runs its own tests on pull requests and pushes to `main` that change the
+sketches, Credential Proxy assets, controller or package sources, or that
+workflow. Its Linux job fails on a skip or TODO. A local run on another
+platform skips the Linux pipe test. Scenario assignment does not add an
+Advisory job or change the merge gate.
+
+### Read installed test results
+
+CI, Advisory and the demo share the [lane action](../../.github/actions/run-ci-lane/action.yml).
+Advisory verifies job position, configuration and shared image before setup and at result verification.
+
+Open the selected [ordinary CI lane](ci/required-checks.md#scenarios) and
+download its `ci-results-<lane>` artifact. Read `files[].tests[].scenario`
+beside the title and status. The same path can appear in several lanes.
+Compare each lane and configuration separately, including its source SHA,
+required cases and cleanup. A passing variant cannot qualify another.
+
+- PostgreSQL, image, Kubernetes, logging, repository credential and Keycloak
+  tests keep their existing jobs. A subtest uses its own assignment if present.
+  Otherwise, it inherits its parent's owner. A suite cannot assign one owner
+  to its children. A result without an owner fails the file.
+  The [Azure database check](manual-tests.md) still needs a prepared identity.
+- [First Agent Smoke](ci/first-agent-smoke.md#scenarios) reports three flows in
+  one job summary. The job uses one installation and controlled services.
+- The [observability demo](ci/observability-demo.md#results-and-limits) needs the
+  installed Grafana check and three dashboard images. Its chart and guide tests
+  alone cannot complete `observability/dashboard`.
+
+These paths describe results. They do not add jobs to QA Advisory or grant
+access to credentials.
+
+### Select QA Advisory by feature
+
+Preview the jobs for a topic such as `agent` or a scenario such as `agent/chat`.
+Use `all` to list every hosted Advisory scenario, its cases and its configurations.
+The preview reads the [suite manifests](../../scripts/ci/test-suites.json) in
+your checkout. It starts no jobs and needs no credentials.
+
+```sh
+node scripts/ci/qa-advisory.mjs --paths agent,agent/chat
+```
+
+Use `agent/chat` for chat or `agent` for all Agent scenarios. Either selection
+runs [HTTP chat](agent-http-chat.md) once per Preset (Codex and OpenClaw) on
+each installation (Compose and Kubernetes). Selecting both adds no jobs.
+The preview also lists the shared browser, routing and OpenShell checks.
+
+To run the selection on protected `main`, use the [Advisory workflow](ci/qa-advisory.md#trigger).
+The workflow reads the manifests at the selected commit. The job environments,
+permissions and approval rules still apply.
+
+```sh
+gh workflow run qa-advisory.yml --repo openclaw/openclaw-enterprise --ref main \
+  -f paths=credentials/manage-source,installation/remove-namespace
+```
+
+Use whole path segments. A topic includes its descendants. Separate paths with
+commas and leave `test_file` blank. Empty list entries, unknown paths and
+selections available only on prepared installations fail before setup.
+Keep using [file and case filters](ci/run-lanes.md) for diagnosis and
+[matrix selectors](ci/qa-advisory.md#select-scenarios) for local installations.
+
+The example selects both results of `console-secrets`. The test runs once on
+Compose with Codex and once on Kubernetes with Codex. Related checks share
+each installation and its cleanup. Standard and Vault startup credentials
+require separate installations. Each OpenShell file keeps its own VM.
+If multiple routing files match, one job runs the whole routing lane on one
+cluster. The preview shows an empty `file` for a whole lane.
+
+Job names show the selected scenario paths and the setup. For example,
+`QA matrix (agent/chat · compose / OpenClaw)` runs chat on one installation.
+Paths with direct results come before paths with only supporting checks.
+To keep names near 100 characters, the workflow shows at least one complete
+path and counts any remaining paths as `+N`. A path can appear in several jobs.
+
+Check **Selected QA Advisory evidence** in each job summary for the full list
+of paths, cases and supporting checks. Match the commit,
+run, attempt and configuration. A failed sibling or missing cleanup fails the job.
+Only requested checks count. A passing job cannot establish an entire scenario
+across other jobs. The [existing merge and release checks](#checks) still apply.
+
+In each cell's [`matrix.json`](ci/qa-advisory.md#results-and-limits), match the
+`agentIds` on each feature check to the deployment and cleanup. A shared
+deployment or cleanup has no feature path. The job summary omits Agent IDs.
+
+| Caller                            | Required evidence                                                                                                                                                                                |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `http-chat`                       | The first ID identifies the deployed Agent. The second identifies the peer that tests isolation. Each has one cleanup.                                                                           |
+| `console-secrets`                 | `credentials/manage-source` checks Source use and deletion. `installation/remove-namespace` checks the blocking Agent on the same installation.                                                  |
+| `model-ui`                        | `agent/chat` verifies the live reply. `agent/switch-model` requires a turn with the configured provider. Podman uses a dedicated Harness. The focused Kubernetes label uses an embedded Harness. |
+| `agent-audit`                     | `observability/trace-audit` links authorized reads to the deployment.                                                                                                                            |
+| Gateway startup with either store | `credentials/start-gateway` checks authorization, delivery and Secret removal before the stage ends.                                                                                             |
+
+For [OIDC](ci/qa-advisory.md#results-and-limits), check the `gateway-routing`
+result. The access test owns withdrawal and regrant. Its five child tests cover
+enrollment, linked sign-in, a paused automation, chat and recovery. They share
+users and a live Agent. Select `automation/manage-schedule` to credit the
+automation alone. All five children must still finish. For diagnosis, use
+`--file tests/integration/oidc-agent-chat-k3d-real.test.ts`.
+
+### Measure QA Advisory time
+
+For a full selection, check **Select advisory QA**, **Build ordinary CI runtime**
+and 21 test jobs. The producer and 15 independent jobs can start together.
+The browser and five OpenShell jobs import the verified runtime. Fewer than two
+eligible jobs use their own builds. Installers, Podman and source-build checks
+keep their existing setup. Each test job has its own VM and cleanup journal.
+The six QA Matrix jobs still use six installations for ten selector and
+configuration pairs.
+
+The producer receives no model credentials. The browser and shared OpenShell
+jobs use `actions: read` to download the archive by ID. Check the run, tested
+commit and producer attempt. A retry can use an earlier attempt of that run.
+If the one-day archive expires, rerun the producer and consumers together.
+An import failure stops that job. See [image verification](../flows/github-actions-testing/preparation.md).
+
+Check **QA phase timing** and the final job result. The timing file covers
+setup, execution, cleanup and result handling inside the lane action. Checkout,
+credential setup and later uploads or credential removal can fall outside it.
+Missing timing, required checks or cleanup results fail the Advisory job.
+Inspect the timing file even after a failure.
+
+For a completed full PR run, use the tested checkout and a new directory.
+Set `RUN` and `ATTEMPT` to the numeric run ID and attempt. Copy `MERGE_SHA`
+from the selection summary after you verify the PR parents.
+
+```sh
+repo=openclaw/openclaw-enterprise
+dir=$(mktemp -d)
+api="repos/$repo/actions/runs/$RUN/attempts/$ATTEMPT"
+gh api "$api" > "$dir/run.json"
+gh api "$api/jobs?per_page=100" > "$dir/jobs.json"
+gh run download "$RUN" -R "$repo" -p "qa-timing-*-attempt-$ATTEMPT" -D "$dir"
+printf '%s\n' "$MERGE_SHA" > "$dir/merge-sha.txt"
+node scripts/ci/qa-advisory-budget.mjs observe "$dir"
+```
+
+`observe` reports pickup, the longest test job, cleanup, runner-minutes and
+peak jobs by runner pool. It never qualifies a merge. Elapsed time starts at
+workflow creation and ends at the final run update. Retries keep the original
+start time. Runner-minutes cover the selected attempt only.
+
+Use the same files for complete `main` runs. Omit `merge-sha.txt`. For a manual
+run, save the selection summary JSON as `selection.json`. Use the same test
+plan for all runs. Check each run against its selected cases and configurations.
+
+- For `cold DIR`, confirm an empty cache independently. Add `cold.json` with
+  string fields `runId`, `attempt`, `sha` and `evidence` (a link to the cache
+  evidence), plus `"cold": true`. The tool checks the record. It cannot inspect
+  the cache.
+- For `burst DIR1 … DIR7`, supply seven distinct full pushes to `main` within
+  20 minutes. Each must finish in less than 1,200 seconds. Current push runs
+  omit local k3d, so they cannot qualify. The tool starts no jobs.
+
 ### Native Podman advisory
 
 The `dev-up-podman` lane uses native rootful Podman and the pinned
@@ -146,7 +491,7 @@ from the fixture's pinned Compose addresses. The accompanying QA matrix job
 runs OpenClaw `model-ui` on Compose with OpenShell. It checks a real model turn,
 Console sign-in and the native Agent UI over trusted TLS.
 
-Both jobs follow the trusted full-advisory selection on main and on eligible
-same-repository PRs with `full-qa`. The required checks omit this lane, and a fork
+Full Advisory runs both jobs. A manual path selection can run either job.
+The required checks omit this lane, and a fork
 PR cannot select it. For local prerequisites, see the [rootful Podman setup](../guides/deploy/local-kubernetes-development.md#start-the-openshell-fail-closed-profile)
 and the [lane manifest](../../scripts/ci/test-suites/dev-up-podman.json).

@@ -1,6 +1,7 @@
 import type { OpenClawConfigurationDocument } from "@openclaw-enterprise/contracts";
 import { asRecord, splitModelRef } from "@openclaw-enterprise/utils";
 
+import { GatewayProjectionError } from "./configuration-failure.ts";
 import { rewriteModelSelections } from "./kubernetes/configuration-rules.ts";
 import type { CodexModelEndpoint } from "./plugin-runtime.ts";
 
@@ -22,7 +23,7 @@ export function codexGatewayModelConfiguration(
     .find((value) => typeof value === "string");
   const selected = typeof primary === "string" ? primary : entryPrimary;
   if (typeof selected !== "string") {
-    throw new Error("Dedicated Codex model selection is missing.");
+    throw new GatewayProjectionError("Dedicated Codex model selection is missing.");
   }
   const sourceProvider = splitModelRef(selected).provider;
   const references = new Map<string, string>();
@@ -33,7 +34,9 @@ export function codexGatewayModelConfiguration(
       return reference;
     }
     if (id === undefined) {
-      throw new Error("Dedicated Codex model reference must include its provider.");
+      throw new GatewayProjectionError(
+        "Dedicated Codex model reference must include its provider.",
+      );
     }
     references.set(reference, id);
     return `codex/${endpoint.modelProvider}/${id}`;
@@ -58,12 +61,31 @@ export function codexGatewayModelConfiguration(
   const models = asRecord(document.models) ?? {};
   const providers = asRecord(models.providers) ?? {};
   const source = asRecord(providers[sourceProvider]) ?? {};
-  const catalog = Array.isArray(source.models) ? source.models.map(asRecord) : [];
+  // Index each catalog model ID once on first occurrence so API admission does not
+  // scan the full catalog per reference when modelPolicy.allow and models.providers are large.
+  const catalogIndex = new Map<string, { index: number; row: Record<string, unknown> }>();
+  if (Array.isArray(source.models)) {
+    for (let index = 0; index < source.models.length; index += 1) {
+      const entry = asRecord(source.models[index]);
+      if (typeof entry?.id === "string" && !catalogIndex.has(entry.id)) {
+        catalogIndex.set(entry.id, { index, row: entry });
+      }
+    }
+  }
   // Match each declared ref, not a prefix heuristic: a native ID may itself
   // start with "codex/", while a catalog may also contain full OCE refs.
+  // When both the qualified and bare IDs exist, keep whichever appears earlier.
   const projected = new Map<string, Record<string, unknown>>();
   for (const [reference, id] of references) {
-    const row = catalog.find((entry) => entry?.id === reference || entry?.id === id);
+    const qualifiedMatch = catalogIndex.get(reference);
+    const bareMatch = catalogIndex.get(id);
+    const matched =
+      qualifiedMatch !== undefined && bareMatch !== undefined
+        ? qualifiedMatch.index <= bareMatch.index
+          ? qualifiedMatch
+          : bareMatch
+        : (qualifiedMatch ?? bareMatch);
+    const row = matched?.row;
     // Policy selectors can name wildcards or discovery hints, not catalog rows.
     if (row === undefined && !selections.has(reference)) {
       continue;

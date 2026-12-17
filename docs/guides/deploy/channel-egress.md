@@ -52,6 +52,7 @@ Use the [channel configuration](../../reference/drivers/kubernetes-compute/chann
 to enable channels in `values.json` and match the names, ports and exclusions in
 `installation.json`. Set Compute's `gatewayNamespace` to the value of
 `$PLATFORM_NS`. Include every Pod, Service and node range from your inventory.
+If Compute sets `network.excludedCidrs`, both channel lists must match it.
 If you use
 [upstream proxies](../../reference/drivers/kubernetes-compute/channel-egress.md#upstream-proxy-configuration),
 match `upstreamProxies` and any `proxyTrust` in both files.
@@ -72,9 +73,9 @@ Continue the quickstart only after the two inputs agree and the check passes.
 **Original disabled settings.** Use the staging block below.
 Make sure no other person or process edits either file until both copies finish.
 
-Set `CHANNEL_EXCLUDED_CIDRS` to a JSON array from your operator's network
-inventory: include every Pod range, Service range, and node address (as `/32`),
-including public node addresses. Do not copy example ranges. In the same
+Reuse the quickstart's `CHANNEL_EXCLUDED_CIDRS`. Check the JSON array against
+your operator's network inventory. Include every Pod and Service range and
+every node address (as `/32`), including public ones. Do not copy example ranges. In the same
 protected Bash session, run this from the matching release checkout:
 
 ```bash
@@ -96,12 +97,18 @@ jq -es '
 }
 jq --slurpfile defaults "$channel_stage/defaults.json" \
   --argjson cidrs "$CHANNEL_EXCLUDED_CIDRS" '
-  if ($cidrs | type == "array" and length > 0 and all(.[]; type == "string"))
+  if ($cidrs | type == "array" and length > 0 and length <= 128 and
+      all(.[]; type == "string") and length == (unique | length))
   then .channelEgress = ($defaults[0] * (.channelEgress // {}) *
     {enabled:true, gatewayClassName:"eg", excludedCidrs:$cidrs})
-  else error("Supply the complete CIDR array") end
+  else error("Supply 1 to 128 unique CIDRs") end
 ' "$RUN_DIR/values.json" > "$channel_stage/values.json"
 jq --slurpfile values "$channel_stage/values.json" --arg namespace "$PLATFORM_NS" '
+  .drivers.compute.configuration.network as $network |
+  if ($network | has("excludedCidrs")) and
+     (($network.excludedCidrs | sort) != ($values[0].channelEgress.excludedCidrs | sort))
+  then error("Reconcile the channel and Compute network exclusions with the cluster inventory.")
+  else . end |
   .drivers.compute.configuration.runtime.channelEgress =
     ($values[0].channelEgress | {
       gatewayName, envoyNamespace, serviceName, listenerPortStart,

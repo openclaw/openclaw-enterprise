@@ -235,7 +235,9 @@ the candidate in the new attempt directory.
 Create candidates outside the checkout. For disabled channels, omit every
 `--excluded-cidr` option below. For enabled channels, replace the examples
 with every Pod and Service CIDR and all node addresses, including public ones.
-Built-in private-address denials remain in force.
+Match Compute's `network.excludedCidrs` if present. With channels disabled,
+bundled OpenShell requires that field. If missing, hold the upgrade.
+This helper cannot add it. Built-in private-address denials remain in force.
 
 ```bash
 umask 077

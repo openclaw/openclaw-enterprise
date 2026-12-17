@@ -4,6 +4,16 @@ export const CreateNetworkProxy = { ...story("createNetworkProxy"), name: "Gatew
 
 export default { title: "Pages/Create Agent" };
 
+export const AddModelProviderOnCreate = story("addModelProviderOnCreate");
+export const AddModelProviderTemplatesUnavailable = story("addModelProviderTemplatesUnavailable");
+export const CreateSavedProvider = story("createSavedProvider");
+export const CreateMultipleModels = story("createMultipleModels");
+export const CreateBuiltInModels = story("createBuiltInModels");
+export const CreateSavedProviderMissingKey = story("createSavedProviderMissingKey");
+export const CreateSavedProvidersLoading = story("createSavedProvidersLoading");
+export const CreateSavedProvidersUnavailable = story("createSavedProvidersUnavailable");
+export const CreateSavedProviderEnrollmentDenied = story("createSavedProviderEnrollmentDenied");
+
 export const CreateStart = { ...story("createStart"), name: "New form" };
 export const NamespaceProvisioning = {
   ...story("createNamespaceProvisioning"),
@@ -31,6 +41,11 @@ export const CreateRepositoryNotConfigured = {
 export const CreateInvalidConfiguration = {
   ...story("createInvalidConfiguration"),
   name: "Invalid Configuration JSON",
+};
+export const CreateConfigurationSettings = story("createConfigurationSettings");
+export const CreateConfigurationSettingsMobile = {
+  ...story("createConfigurationSettings", { frameWidth: "390px" }),
+  name: "Configuration in the Settings view at 390px",
 };
 export const CreateInvalidPluginSelections = {
   ...story("createInvalidPluginSelections", { frameHeight: "480px" }),
@@ -213,6 +228,8 @@ export const RepositoryHiddenCharacters = story("createRepositoriesHiddenCharact
 export const RepositoryLocaleSearch = story("createRepositoriesLocaleSearch");
 export const RepositoryNoMatches = story("createRepositoriesNoMatches");
 export const AssignedGitHubRepositories = story("createAssignedGitHub");
+export const AssignedGitHubReadOnly = story("createAssignedGitHubReadOnly");
+export const AssignedGitHubRefresh = story("createAssignedGitHubRefresh");
 export const AssignedGitHubRecovery = {
   ...story("createAssignedGitHubRecovery"),
   name: "Retry after removing the last GitHub repository",
@@ -306,6 +323,10 @@ export const CreatePermissionRetryDenied = {
 export const CreateMember = {
   ...story("createMember"),
   name: "Member with Agent create",
+};
+export const CreateMemberProvisioning = {
+  ...story("createMemberProvisioning"),
+  name: "Member provisions a Dedicated Agent",
 };
 export const CreateMemberGrantRefused = {
   ...story("createMemberGrantRefused"),

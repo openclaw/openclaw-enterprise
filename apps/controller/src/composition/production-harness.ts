@@ -1,5 +1,7 @@
 import type { HarnessDescriptor, HarnessExecutionMode } from "@openclaw-enterprise/contracts";
 import type { HarnessResolver } from "@openclaw-enterprise/occ";
+import { match } from "ts-pattern";
+import { openClawProgram } from "../drivers/compute/openclaw-program.ts";
 
 export const DEVELOPMENT_HARNESS_DESCRIPTOR: HarnessDescriptor = Object.freeze({
   id: "openclaw",
@@ -16,15 +18,12 @@ export function resolveApprovedHarness(
   harnessId: string,
   executionMode: HarnessExecutionMode,
 ): HarnessDescriptor | undefined {
-  if (executionMode === "dedicated" && harnessId === PRODUCTION_HARNESS_DESCRIPTOR.id) {
-    return PRODUCTION_HARNESS_DESCRIPTOR;
-  }
-  if (harnessId === DEVELOPMENT_HARNESS_DESCRIPTOR.id) {
-    return DEVELOPMENT_HARNESS_DESCRIPTOR;
-  }
-  return undefined;
+  return match(openClawProgram({ id: harnessId, mode: executionMode }))
+    .with("gateway", "native-worker", () => DEVELOPMENT_HARNESS_DESCRIPTOR)
+    .with("codex-app-server", () => PRODUCTION_HARNESS_DESCRIPTOR)
+    .with(undefined, () => undefined)
+    .exhaustive();
 }
 
 /** Production admits only approved, version-pinned Harness and placement combinations. */
-export const resolveApprovedProductionHarness: HarnessResolver = (harnessId, executionMode) =>
-  resolveApprovedHarness(harnessId, executionMode);
+export const resolveApprovedProductionHarness: HarnessResolver = resolveApprovedHarness;

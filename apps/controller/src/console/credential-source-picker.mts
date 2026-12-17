@@ -372,6 +372,7 @@ export function createStaticCredentialSourcePicker<Criteria = never>(
       listFailure(cause: unknown): string;
     };
     enrollmentPreset?(): "openai" | "codex-pat" | undefined;
+    connectionTemplateId?: string;
     enrollmentAllowed?(): boolean;
     onChange(source: CredentialSourceReference | null): void;
     onPending(pending: boolean): void;
@@ -427,6 +428,7 @@ export function createStaticCredentialSourcePicker<Criteria = never>(
     openStaticCredentialSourceDialog(context, {
       anchor: picker.control,
       preset,
+      connectionTemplateId: options.connectionTemplateId,
       deliveryHint: options.deliveryHint,
       onBusy(pending) {
         options.onPending(pending);

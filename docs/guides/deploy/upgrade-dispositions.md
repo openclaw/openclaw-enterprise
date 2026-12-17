@@ -26,6 +26,13 @@ is paused, no work is pending, and nobody else is changing the goal. Type
 goal. If you already clicked **Resume**, check the outcome in the chat
 without sending the command.
 
+A restored chat can show a worker's reply even if a new Codex parent thread
+can no longer assign that worker a task. Check the last task and any writes
+before assigning more work. With Codex 0.164.0, a worker resumed after
+shutdown can use the parent's model even if the worker ID stays the same.
+If the next task requires a specific model and you can't verify the selection,
+select the model explicitly when starting a new worker for that distinct task.
+
 On OpenShell, a controller that predates credential routes for every process in
 the Sandbox cannot configure or withdraw a revision that names `/**`. Sandbox
 policies already applied stay as they are. A Source update fails for every
@@ -63,6 +70,30 @@ its missing Secrets before redeploying. Verify model access separately.
 | PostgreSQL, workspace, gateway, and repository volumes | Preserve                                            | These survive only while their external database, PVCs, k3d volumes, or Compose volumes remain. Images do not recreate them.                                                                                                                                                                                                   | Keep the existing resources and reclaim policies. Do not delete these to force an upgrade through.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | Native-admin pod-local edits and broker sessions       | Recreate or discard                                 | Pod-local changes and in-memory sessions disappear when the owning Pod restarts. Managed Configurations and PVC data persist.                                                                                                                                                                                                  | Move intended configuration into a managed resource before rollout. Worker maintenance replaces a broker session that the service recorded as disposed, which recreates the dedicated Codex Pod; inspect other lost sessions and retained cleanup obligations.                                                                                                                                                                                                                                                                                                                                               |
 | Long-lived local profile state                         | Preserve and reconcile manually                     | Compose files, bind mounts, kubeconfig, cluster name, image tags, private state files, and named volumes sit outside the release image.                                                                                                                                                                                        | Update every image consumer, retain PostgreSQL and k3d volumes, add new mounted files explicitly, and verify rendered Compose and Helm configuration before recreating only affected services. A custom retained topology needs its own procedure.                                                                                                                                                                                                                                                                                                                                                           |
+
+## Check a fresh Strands Box workspace
+
+Before scheduling downtime, rehearse the target controller with the exact
+Gateway and companion images you plan to keep. In an isolated installation,
+create a new Agent with [initial workspace files](../../reference/agents/workspace-files.md#initial-contents-at-creation).
+Put a distinctive line in `USER.md`. Confirm the first deployment succeeds,
+then reload the file and check the line. Restarting an existing Agent can
+skip the OpenClaw version and template checks when its workspace already
+has a matching setup marker.
+
+If setup fails, keep the working controller and image pair together.
+On [stock EKS](../integrations/build-strands-box-companion.md#plan-eks-maintenance),
+stop if either image needs replacing.
+
+Before changing controller versions, [retire managed stock Box revisions
+with the original API and Worker](../integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair).
+Confirm managed credential cleanup even for Agents without Git access.
+After the change, deploy new revisions from reviewed drafts.
+
+For managed Agents with Git access, also check the
+[repository restart assessment](../../reference/repository-credentials/worker-replacement.md).
+Even with unchanged image digests, Kubernetes Compute can reject a saved
+revision if the controller changes the startup or workspace setup code.
 
 ## Compare Gateway schema versions
 
@@ -106,7 +137,7 @@ credential policy when you withdraw access. Check the policy before switching
 back. Use an isolated [restore made after the last acknowledged write](upgrade-baseline.md#restore-the-retained-candidate-database).
 First require the return image's migration history check to pass.
 
-This check covers one active, standalone v8 OpenShell revision with a direct
+This check covers one active OpenShell revision with staged delivery of a direct
 credential binding. Set the four IDs from the frozen inventory. Pin
 `CONTROLLER_IMAGE` by digest to the exact return image. Export
 `OCC_DATABASE_URL` privately for the restored database's application role, using

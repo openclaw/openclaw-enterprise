@@ -6,6 +6,8 @@ author: stevenlee-oai
 
 # RFC-0034 · Reusable model providers
 
+[Implementation plan](../../plans/0034-reusable-model-providers.md)
+
 An admin should be able to set up an inference endpoint once and give several teams an **Internal vLLM** option in **Create Agent**. Today an Installation has one [default model provider](../0028-shared-model-provider.md), and each deployment can supply an [inline override](../0030-agent-harness-overrides.md). We propose replacing the per-Agent URL override with a saved Model Provider. The admin configures the endpoint and API format once. Agent creators select the provider by name.
 
 ## An admin sets up Internal vLLM

@@ -4,12 +4,14 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { InstallationId } from "../packages/contracts/src/index.ts";
 import {
+  legacyProxyRetirement,
   preflight,
   readManifest,
-  receiptsMatchEntries,
   refuse,
+  reportProtectedCleanup,
   requireMigrationReady,
   requireReceiptsMatchEntries,
+  sandboxPolicyRetirement,
 } from "./migration-history-preflight.ts";
 
 const directory = fileURLToPath(new URL("../migrations", import.meta.url));
@@ -38,24 +40,13 @@ export class UnsupportedPostgresVersionError extends Error {
  * @returns {import("./migration-history-preflight.ts").MigrationHistory}
  */
 function classifyReceipts(receipts, manifest) {
-  const expected = manifest.entries;
-  const providerCompleted = manifest.compatibleLineages?.providerCompleted;
-  const providerCount = providerCompleted?.entries.length ?? 0;
-  const providerLineage =
-    providerCompleted !== undefined &&
-    providerCount > 0 &&
-    receipts.length >= providerCount &&
-    receiptsMatchEntries(receipts, [
-      ...providerCompleted.entries,
-      ...expected.slice(providerCount),
-    ]);
-  if (!providerLineage) {
-    requireReceiptsMatchEntries(receipts, expected);
-  } else if (receipts.length === providerCount) {
+  const provider = manifest.compatibleLineages?.providerCompleted?.entries;
+  const lineage = requireReceiptsMatchEntries(receipts, manifest.entries, provider);
+  if (lineage === "provider" && receipts.length === provider?.length) {
     return "providerCompleted";
   }
   // The Provider and canonical lineages share every subsequent migration and catalog.
-  return catalogAtMigrationCount(receipts.length, expected.length);
+  return catalogAtMigrationCount(receipts.length, manifest.entries.length);
 }
 
 /**
@@ -309,6 +300,30 @@ function catalogAtMigrationCount(count, completedCount) {
   }
   if (count === 143 && completedCount > 143) {
     return "preNamespaceNoKeyUpdateLocks";
+  }
+  if (count === 144 && completedCount > 144) {
+    return "preRetireProtectedRevisionSettings";
+  }
+  if (count === 145 && completedCount > 145) {
+    return "preAdminSelectedMcpRecipients";
+  }
+  if (count === 146 && completedCount > 146) {
+    return "preScimMembershipRemoval";
+  }
+  if (count === 147 && completedCount > 147) {
+    return "preOidcGroupMappingIat";
+  }
+  if (count === 148 && completedCount > 148) {
+    return "preModelProviders";
+  }
+  if (count === 149 && completedCount > 149) {
+    return "preModelProviderBasePaths";
+  }
+  if (count === 150 && completedCount > 150) {
+    return "preCredentialDeploymentBindings";
+  }
+  if (count === 151 && completedCount > 151) {
+    return "preSharedSandboxNetworkPolicy";
   }
   if (count === completedCount) {
     return "completed";
@@ -716,11 +731,17 @@ async function checkMigration0120(client, installedCount, targetCount) {
 
 /**
  * @param {Pick<import("pg").Pool, "connect">} pool
- * @param {{ checkOnly?: boolean; expectEmpty?: boolean; requireCurrent?: boolean; installationId?: string | undefined }} [options]
+ * @param {{ checkOnly?: boolean; expectEmpty?: boolean; requireCurrent?: boolean; installationId?: string | undefined; reportCleanup?: (line: string) => void }} [options]
  */
 export async function migrateWithHistory(
   pool,
-  { checkOnly = false, expectEmpty = false, requireCurrent = false, installationId } = {},
+  {
+    checkOnly = false,
+    expectEmpty = false,
+    requireCurrent = false,
+    installationId,
+    reportCleanup,
+  } = {},
 ) {
   if (installationId !== undefined && !installationIdPattern?.test(installationId)) {
     refuse("an expected Installation ID is invalid");
@@ -790,24 +811,44 @@ export async function migrateWithHistory(
     if (checkOnly) {
       await checkMigration0095(client, installedCount, migrations.length);
       await checkMigration0097(client, installedCount, migrations.length);
+      // 0060 introduced the Proxy. The first supported history with it is 0062,
+      // which already has both the enrollment and prepared Git tables.
+      const settings = manifest.entries.findIndex(({ tag }) =>
+        tag.endsWith("_retire_protected_revision_settings"),
+      );
+      if (installedCount >= 62 && installedCount <= settings) {
+        // Skip the migration lock. Run the guard that reports each affected Agent
+        // before an earlier migration can refuse the same work without details.
+        const guard = migrations[settings]?.sql[1];
+        if (!guard) {
+          refuse("the pending protected revision cleanup has no readiness guard");
+        }
+        if (reportCleanup) {
+          await reportProtectedCleanup(client, reportCleanup);
+        }
+        await requireMigrationReady(client, guard, legacyProxyRetirement);
+      }
       const retirement = manifest.entries.findIndex(({ tag }) =>
         tag.endsWith("_retire_legacy_proxy_sources"),
       );
-      // 0060 introduced the Proxy. The first supported history with it is 0062,
-      // which already has both the enrollment and prepared Git tables.
       if (installedCount >= 62 && installedCount <= retirement) {
         const guard = migrations[retirement]?.sql[0];
         if (!guard) {
           refuse("the pending legacy Proxy retirement has no readiness guard");
         }
-        await requireMigrationReady(client, guard, {
-          code: "MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING",
-          message:
-            "Legacy Proxy retirement requires settlement. " +
-            "Stop affected Agents and settle their pending legacy Proxy work on the installed controller before retrying the upgrade. " +
-            "If protected Git tokens remain after Stop, ask the credential owner to retire them with the original Driver registration and issuer. " +
-            "If either is unavailable, preserve the database and defer the upgrade.",
-        });
+        await requireMigrationReady(client, guard, legacyProxyRetirement);
+      }
+      // 0084 added the retirement marker used by the guard. Agent selectors
+      // first became valid in 0101. Use the same guard again under lock on apply.
+      const network = manifest.entries.findIndex(({ tag }) =>
+        tag.endsWith("_shared_sandbox_network_policy"),
+      );
+      if (installedCount >= 84 && installedCount <= network) {
+        const guard = migrations[network]?.sql[1];
+        if (!guard) {
+          refuse("the pending sandbox network policy migration has no readiness guard");
+        }
+        await requireMigrationReady(client, guard, sandboxPolicyRetirement);
       }
       await checkMigration0120(client, installedCount, migrations.length);
       const bindings = manifest.entries.findIndex(({ tag }) =>

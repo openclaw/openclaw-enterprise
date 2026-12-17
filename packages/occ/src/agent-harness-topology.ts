@@ -1,6 +1,8 @@
 import {
   admitLoggingConfiguration,
   type ComputeDriver,
+  type CredentialSource,
+  type ModelProvider,
   type Configuration,
   type HarnessAuthBinding,
   type PlannedModelAuth,
@@ -14,11 +16,14 @@ import {
   type RevisionHarnessDescriptor,
   type SandboxDriver,
 } from "@openclaw-enterprise/contracts";
+import type { PlatformReadView } from "./ports/platform-read-view.ts";
 import { asRecord } from "@openclaw-enterprise/utils";
 import {
   codexRunsPrimaryModel,
   requireFallbackProviders,
-  resolveConfiguredHarnessId,
+  resolveConfiguredHarness,
+  resolveModelProvider,
+  type ConfiguredHarness,
   type ModelPolicyAgent,
 } from "./configured-harness.ts";
 import {
@@ -33,6 +38,7 @@ import {
   ResourceStateConflictError,
   SandboxRepositoryRecipientUnverifiedError,
 } from "./errors.ts";
+import { withAgentIdentityName } from "./openclaw-roster.ts";
 import { admitGatewaySecurityDefaults } from "./gateway-security-defaults.ts";
 import {
   freezeConfigurationValues,
@@ -320,13 +326,18 @@ export function createModelPolicyAgent(
   };
 }
 
+// Validate the effective settings before adding the default display name
+// so refusals refer to the roster the Configuration owner supplied.
 export function agentRuntimeConfiguration(
   values: Readonly<OpenClawConfigurationDocument>,
   harness: RevisionHarnessDescriptor,
   compute: ComputeDriver,
   sandbox: SandboxDriver | undefined,
   loggingLevel: LoggingLevel,
-): OpenClawConfigurationDocument {
+): {
+  readonly values: Readonly<OpenClawConfigurationDocument>;
+  forRevision(name: string): Readonly<OpenClawConfigurationDocument>;
+} {
   if (harness.id === "openclaw") {
     requireSandboxOpenClawMode(sandbox, harness.mode);
   }
@@ -336,13 +347,63 @@ export function agentRuntimeConfiguration(
           sandbox.configureAgent(freezeConfigurationValues(values), harness),
         )
       : values;
-  // Every Compute Driver renders the Gateway's document from this snapshot.
   const securedConfiguration = admitGatewaySecurityDefaults(sandboxConfiguration);
-  return freezeConfigurationValues(
+  const effective = freezeConfigurationValues(
     compute.runtimeLogging === "driver"
       ? securedConfiguration
       : admitLoggingConfiguration(securedConfiguration, loggingLevel),
   );
+  return {
+    values: effective,
+    forRevision: (name) => freezeConfigurationValues(withAgentIdentityName(effective, name)),
+  };
+}
+
+/** Match the approved credential by template identity, even when two templates allow the same host. */
+export async function selectedModelProvider(
+  state: Pick<PlatformReadView, "modelProviders">,
+  id: string | undefined,
+  source: Readonly<CredentialSource> | undefined,
+  plannedApiKey = false,
+) {
+  if (id === undefined) {
+    return undefined;
+  }
+  const provider = await state.modelProviders.findModelProvider(id);
+  if (!provider) {
+    throw new ResourceStateConflictError("The selected Model Provider is unavailable.");
+  }
+  if (
+    !plannedApiKey &&
+    (source?.type !== "static" || source.connectionTemplateId !== provider.connectionTemplateId)
+  ) {
+    throw new ResourceStateConflictError(
+      "Choose a static Credential Source created from the selected Model Provider's Connection Template.",
+    );
+  }
+  return provider;
+}
+
+export function renderNamedModelProvider(
+  compute: ComputeDriver,
+  provider: Readonly<ModelProvider> | undefined,
+  harness: RevisionHarnessDescriptor,
+  { modelIds, values }: ConfiguredHarness,
+) {
+  if (!provider) {
+    return undefined;
+  }
+  if (Object.keys(harness.overrides ?? {}).length) {
+    throw new ResourceStateConflictError(
+      "A named Model Provider cannot be combined with a Harness override.",
+    );
+  }
+  if (!compute.renderModelProvider) {
+    throw new ResourceStateConflictError(
+      "The selected Compute Driver does not support named Model Providers.",
+    );
+  }
+  return compute.renderModelProvider(resolveModelProvider(provider, modelIds), harness, values);
 }
 
 export function createSavedAgentTopologyValidator(dependencies: AgentHarnessTopologyDependencies) {
@@ -351,6 +412,7 @@ export function createSavedAgentTopologyValidator(dependencies: AgentHarnessTopo
     agent: {
       readonly executionMode: HarnessExecutionMode;
       readonly harnessAuth: HarnessAuthBinding | PlannedModelAuth | null | undefined;
+      readonly modelProvider?: Readonly<ModelProvider> | undefined;
       readonly development?: boolean | undefined;
       readonly repositoryAccess: RepositoryAccess | undefined;
       readonly workspaceSetup: boolean;
@@ -392,20 +454,25 @@ export function createSavedAgentTopologyValidator(dependencies: AgentHarnessTopo
     const configuration = await readConfiguration();
     // Apply deployment's rules when a draft uses a stored Configuration.
     refuseStoredConfigurationSettings(configuration.values);
-    let configuredHarnessId: string;
+    // Credential enrollment precedes model selection when the provider has no default.
+    // The draft has already checked the template. Save and deploy resolve the selected model.
+    if (agent.modelProvider && auth?.method === "planned" && !selectsModel(configuration.values)) {
+      return;
+    }
+    let configured: ConfiguredHarness;
     try {
-      configuredHarnessId = resolveConfiguredHarnessId(configuration.values);
+      configured = resolveConfiguredHarness(configuration.values);
     } catch (error) {
       // Deployment reports an unsupported Harness. Save still rejects fallbacks
       // on another provider by name.
-      if (error instanceof ConfigurationHarnessError) {
+      if (error instanceof ConfigurationHarnessError && !agent.modelProvider) {
         requireFallbackProviders(configuration.values);
         return;
       }
       throw error;
     }
-    const approved = resolveAgentHarness(resolveHarness, configuredHarnessId, agent.executionMode);
-    if (approved?.id !== configuredHarnessId) {
+    const approved = resolveAgentHarness(resolveHarness, configured.harnessId, agent.executionMode);
+    if (approved?.id !== configured.harnessId) {
       return;
     }
     const harness = Object.freeze({ ...approved, mode: agent.executionMode });
@@ -417,8 +484,9 @@ export function createSavedAgentTopologyValidator(dependencies: AgentHarnessTopo
         agent.stagedPluginIds,
       );
     }
-    const values = agentRuntimeConfiguration(
-      configuration.values,
+    const resolved = renderNamedModelProvider(compute, agent.modelProvider, harness, configured);
+    const { values } = agentRuntimeConfiguration(
+      resolved?.values ?? configuration.values,
       harness,
       compute,
       sandbox,
@@ -427,7 +495,7 @@ export function createSavedAgentTopologyValidator(dependencies: AgentHarnessTopo
     // A draft can omit the model or its managed routes. Deployment checks the
     // exact managed Source and routes together. Direct logins can check placement now.
     const check =
-      auth?.method === "credential_source" && delivery !== "proxy"
+      auth?.method === "credential_source" && (delivery !== "proxy" || resolved !== undefined)
         ? { method: "planned" as const }
         : auth;
     if (
