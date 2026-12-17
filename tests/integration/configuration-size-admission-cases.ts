@@ -251,24 +251,27 @@ export function registerConfigurationSizeAdmissionCases({
     assert.ok(entries, "saved Configuration must include the Agent roster");
     assert.equal(Object.keys(entries).length, 60_000);
     assert.equal(checks.length, 2);
-    // The bound is relative to a structured clone of the same document, so a slow or busy runner
-    // does not fail it. The two are timed in turn, each at its best of five. At two CPUs the
-    // save's two rules take about 2.5 clones; they took about 13 before.
+    // Both rules and the clone run synchronously. Measure CPU time on this thread to exclude
+    // time waiting for a CPU while other tests run. The per-setting scans took about 13 clones.
+    const threadCpuMs = () => {
+      const { user, system } = process.threadCpuUsage();
+      return (user + system) / 1_000;
+    };
     const timings = { checking: Infinity, cloning: Infinity };
     for (let round = 0; round < 5; round += 1) {
-      const checkingStarted = performance.now();
+      const checkingStarted = threadCpuMs();
       const results = checks.map((check) => check());
-      timings.checking = Math.min(timings.checking, performance.now() - checkingStarted);
+      timings.checking = Math.min(timings.checking, threadCpuMs() - checkingStarted);
       // Current validation does its work before returning. Also surface any rejected validation.
       await Promise.all(results);
-      const cloningStarted = performance.now();
+      const cloningStarted = threadCpuMs();
       structuredClone(values);
-      timings.cloning = Math.min(timings.cloning, performance.now() - cloningStarted);
+      timings.cloning = Math.min(timings.cloning, threadCpuMs() - cloningStarted);
     }
     const { checking, cloning } = timings;
     assert.ok(
       checking < 6 * cloning,
-      `the rules took ${checking.toFixed(0)} ms, a clone ${cloning.toFixed(0)} ms`,
+      `the rules used ${checking.toFixed(0)} ms of thread CPU time, a clone ${cloning.toFixed(0)} ms`,
     );
     // A setting an entry does hold is still checked, and named.
     values.agents.entries.a59999 = { sandbox: { ssh: { identityData: "synthetic-literal-key" } } };

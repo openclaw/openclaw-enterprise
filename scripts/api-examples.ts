@@ -702,6 +702,14 @@ export const requestExamples = {
   confirmNamedOidcSignIn: { attemptId: "example".padEnd(43, "0") },
 };
 
+const serviceKey = {
+  id: "key-docs-automation",
+  name: "Documentation automation",
+  namespaceId,
+  servicePrincipalId: principal.id,
+  expiresAt: "2026-10-02T12:00:00.000Z",
+};
+
 const idleCleanup = {
   state: "idle",
   lastSuccessAt: time,
@@ -1104,6 +1112,34 @@ export const responseExamples = {
       openclaw: { executionModes: ["dedicated"] },
     },
   },
+  getAgentConfigurationSchema: {
+    runtime: { commit: "67f29364a94a82f93ca37e28f7e2d980ae05205a" },
+    schema: {
+      $schema: "http://json-schema.org/draft-07/schema#",
+      type: "object",
+      properties: {
+        gateway: {
+          type: "object",
+          properties: { port: { type: "integer", exclusiveMinimum: 0, maximum: 65535 } },
+          additionalProperties: false,
+        },
+      },
+      additionalProperties: false,
+    },
+    uiHints: {
+      gateway: {
+        advanced: true,
+        label: "Gateway",
+        order: 30,
+        docsUrl: "https://docs.openclaw.ai/gateway/configuration",
+      },
+      "gateway.port": {
+        advanced: false,
+        label: "Gateway Port",
+        help: "TCP port used by the gateway listener for API, web app, and channel-facing ingress paths.",
+      },
+    },
+  },
   getNamespaceCallerPermissions: {
     publishPlugins: true,
     delete: true,
@@ -1305,14 +1341,8 @@ export const responseExamples = {
     methodId: "method-recovery-password",
     principalId: "principal-recovery-administrator",
   },
-  createServiceKey: {
-    id: "key-docs-automation",
-    name: "Documentation automation",
-    key: "example-key-not-valid-for-authentication",
-    namespaceId,
-    servicePrincipalId: principal.id,
-    expiresAt: "2026-10-02T12:00:00.000Z",
-  },
+  listServiceKeys: { available: true, keys: [serviceKey] },
+  createServiceKey: { ...serviceKey, key: "example-key-not-valid-for-authentication" },
   revokeServiceKey: { id: "key-docs-automation", revoked: true },
   startGoogleSignIn: {
     attemptId: "example".padEnd(43, "0"),

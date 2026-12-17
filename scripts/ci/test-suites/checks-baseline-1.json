@@ -763,6 +763,7 @@
           "channel callbacks use only the active revision and withdraw when the domain disappears": "drivers/channel/deliver",
           "managed Strands Box requires canonical skills.allowBundled in immutable Gateway ConfigMaps": "drivers/plugin/use-tool",
           "delayed Gateway writes cannot replace a successor or disable its Service": "agent/deploy",
+          "channel Gateways route only provider traffic through the process-wide channel proxy": "drivers/channel/change-proxy",
           "Gateway admission and creation enforce the 1 MiB rendered ConfigMap limit": "agent/deploy",
           "Strands Box admission rejects malformed skills even without repository bindings": "agent/deploy"
         }
@@ -933,6 +934,7 @@
         "cases": {
           "the retried Gateway must converge to one Ready Pod on the expected binding": "drivers/channel/change-proxy",
           "all serving Gateway endpoints must target the observed Pod": "drivers/channel/change-proxy",
+          "a Ready endpoint rechecks a Gateway listed before IP assignment": "network/enforce-egress",
           "a deleting Ready Pod still counts against the retried Gateway limit": "drivers/channel/change-proxy",
           "missing and ambiguous Gateway evidence stays separate from confirmed observations": "drivers/channel/change-proxy",
           "a Gateway CONNECT probe reports fixed progress and requires a successful exec": "drivers/channel/change-proxy",
@@ -2053,7 +2055,8 @@
           "deploy refuses empty and nonempty saved repository policies without native delivery": "drivers/repo/git-access",
           "public Agent revisions return the selected binding without private credential resolution metadata": "credentials/manage-source",
           "native browser access accepts operate while administer answers remain exact": "agent/open-native-admin",
-          "an IAM failure on any caller permission decision fails the whole answer instead of reading as a denial": "drivers/iam/grant-access"
+          "an IAM failure on any caller permission decision fails the whole answer instead of reading as a denial": "drivers/iam/grant-access",
+          "the Agent configuration schema describes the pinned OpenClaw runtime and needs Namespace read": "drivers/configuration/apply"
         }
       }
     },
@@ -2409,7 +2412,6 @@
           "Codex service-account discovery returns visible models when the catalog omits priority": "agent/switch-model",
           "Service account token discovery rejects invalid identity without falling through to the API-key endpoint": "agent/switch-model",
           "Agent model discovery requires namespace Agent-create permission before provider I/O": "agent/switch-model",
-          "Agent model discovery reports unsupported Compute Drivers without contacting a provider": "agent/switch-model",
           "Agent model discovery bounds and redacts provider failures": "agent/switch-model"
         }
       }

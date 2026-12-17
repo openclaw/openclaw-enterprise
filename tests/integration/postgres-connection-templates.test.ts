@@ -368,19 +368,24 @@ test(
     for (const change of [
       { models: [{ id: "chat" }, { id: "chat" }] },
       { defaultModelId: "unknown" },
+      { discovery: "specific", defaultModelId: "unknown" },
+      { discovery: "specific", models: [], defaultModelId: undefined },
+      { models: [], defaultModelId: undefined },
     ]) {
       const invalid = await inject("POST", "/model-providers", { ...provider, ...change });
       assert.equal(invalid.statusCode, 400, invalid.body);
     }
+    // "all" can suggest a default without publishing any model overrides.
+    const discovering = { ...provider, discovery: "all", models: [] };
     const saved = await inject("POST", "/model-providers", {
-      ...provider,
+      ...discovering,
       baseUrl: provider.baseUrl + "/",
     });
     assert.equal(saved.statusCode, 201, saved.body);
     const { id, settingsFingerprint } = saved.json().data;
     const path = `/model-providers/${id}`;
     assert.deepEqual((await inject("GET", path)).json().data, {
-      ...provider,
+      ...discovering,
       id,
       settingsFingerprint,
     });
@@ -389,10 +394,15 @@ test(
 
     // Replacement can clear the default. An older editor must reload instead of overwriting it.
     const { defaultModelId: _default, ...withoutDefault } = provider;
-    const update = { ...withoutDefault, expectedSettingsFingerprint: settingsFingerprint };
+    const update = {
+      ...withoutDefault,
+      discovery: "specific",
+      expectedSettingsFingerprint: settingsFingerprint,
+    };
     const replaced = await inject("PUT", path, update);
     assert.equal(replaced.statusCode, 200, replaced.body);
     assert.equal("defaultModelId" in replaced.json().data, false);
+    assert.equal(replaced.json().data.discovery, "specific");
     assert.equal((await inject("PUT", path, update)).statusCode, 409);
     const changes = await pool.query(
       "SELECT action FROM occ.audit_events WHERE details->>'modelProviderId'=$1 AND outcome='success' ORDER BY action",

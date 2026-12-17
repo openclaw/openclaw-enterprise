@@ -40,6 +40,8 @@ Operators can replace the displayed product name, logo, browser icons, and seman
 colors with a mounted [theme bundle](console/theming.md). See
 [Apply a console theme](../guides/deploy/console-theme.md) for deployment steps.
 
+Installation administrators can [manage service API keys in Settings](authentication/service-api-keys.md#manage-keys-in-the-console).
+
 ## Identify the control-plane build
 
 With **Debug mode** enabled in Settings, the sidebar wordmark shows the first eight characters of the

@@ -481,6 +481,7 @@ export function createRequestAdmission(deps: RequestAdmissionDeps): RequestAdmis
       Object.keys(request.query as Record<string, unknown>).length > 0 &&
       operation.operationId !== "listIAMRoles" &&
       operation.operationId !== "listIAMAccessBindings" &&
+      operation.operationId !== "listServiceKeys" &&
       operation.operationId !== "getPluginReleaseDetails" &&
       operation.operationId !== "getInstallationPluginReleaseDetails" &&
       operation.operationId !== "listRepositoryOptions" &&

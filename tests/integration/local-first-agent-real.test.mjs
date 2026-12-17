@@ -815,6 +815,12 @@ test(
           AbortSignal.any([nativeContext.signal, signal ?? AbortSignal.timeout(20_000)]),
         );
       const configuration = createHarnessConfiguration("openclaw", expectedModel);
+      const initialWorkspaceFiles = { ...WORKSPACE_DEFAULTS };
+      if (auditAdministratorPassword !== undefined) {
+        // A stock profile leaves BOOTSTRAP.md pending. Give the audit Agent a
+        // name so setup finishes before the worker must return only the nonce.
+        initialWorkspaceFiles["IDENTITY.md"] = "# Identity\n- **Name:** Audit Agent\n";
+      }
       const installation = await request("GET", "/installation");
       assert.equal(installation.capabilities?.nativeWorkers?.support, "pinned-runtime");
       assert.ok(installation.capabilities?.modelCredentialSourcePresets?.includes("openai"));
@@ -845,7 +851,7 @@ test(
             configurationId: nativeConfiguration.id,
             harnessAuth: { method: "credential_source", sourceId: nativeSource.id },
             credentialSources: [{ sourceId: nativeSource.id }],
-            initialWorkspaceFiles: { ...WORKSPACE_DEFAULTS },
+            initialWorkspaceFiles,
             workspaceDefaultsId: WORKSPACE_DEFAULTS_ID,
           });
           const agentPath = `${base}/agents/${agent.id}`;
@@ -902,8 +908,8 @@ test(
       // the workspace rather than silently restoring the initial templates.
       const retainedMarker = `NATIVE_RETAINED_WORKSPACE_${randomUUID()}`;
       const retainedFiles = {
-        ...WORKSPACE_DEFAULTS,
-        "USER.md": `${WORKSPACE_DEFAULTS["USER.md"]}\n<!-- ${retainedMarker} -->\n`,
+        ...initialWorkspaceFiles,
+        "USER.md": `${initialWorkspaceFiles["USER.md"]}\n<!-- ${retainedMarker} -->\n`,
       };
       const workspaceRoot = revision.configuration.agents.defaults.workspace;
       assert.ok(workspaceRoot?.startsWith("/"));
@@ -1221,7 +1227,7 @@ test(
       async function checkInitialFilesAndExec() {
         // Reading through the real Console workspace route proves private setup
         // bytes are usable by the enrolled worker, not merely accepted at admission.
-        for (const [filename, content] of Object.entries(WORKSPACE_DEFAULTS)) {
+        for (const [filename, content] of Object.entries(initialWorkspaceFiles)) {
           const file = await request("GET", `${nativePath}/workspace/files/${filename}`);
           assert.equal(file.name, filename);
           assert.equal(file.content, content);

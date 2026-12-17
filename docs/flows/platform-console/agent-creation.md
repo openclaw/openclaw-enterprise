@@ -1,18 +1,15 @@
 ---
 created: 2026-10-20
-updated: 2026-12-15
-last_updated_session: authoring-run/f1c0b9e3-4b04-4f71-8a2e-4640aa8f010f
+updated: 2026-12-17
+last_updated_session: authoring-run/75931e4d-87bc-4be2-a0f7-f0fe3d50ea07
 ---
 
 # Console Agent creation
 
 ## Overview
 
-Trace how the Console saves an Agent draft or queues guided provisioning after
-checking the selected model, Plugins, and repositories. The
-[parent flow](../platform-console.md) authorizes the page. The
-[creation reference](../../reference/console/create-and-deploy.md) owns the
-operator procedure.
+The [Console](../platform-console.md) checks model, Plugins and repositories
+before [saving or provisioning](../../reference/console/create-and-deploy.md) an Agent.
 
 ## Entry Points
 
@@ -28,6 +25,8 @@ operator procedure.
 graph TD
   Form["<b>Create Agent</b><br/>Model, Plugins, Git"] --> Gate{"<b>Check selections</b>"}
   Gate -->|Required Git missing| Refused["<b>Explain missing access</b>"]
+  Form --> Provider["<b>Add model provider</b><br/>Save endpoint, format and models"]
+  Provider -->|Reload Namespace catalog| Form
   Form --> Source["<b>Add new credential</b><br/>TokenService saves the Source"]
   Gate -->|Save draft| Config["<b>Save Configuration</b>"]
   Gate -->|Eligible guided setup| Queue["<b>Queue provisioning</b><br/>Inline Configuration"]
@@ -74,20 +73,29 @@ Check Namespace Agent `create` or hosted Credential Source `operate`. Submission
 
 ### 2. Choose a model and starter Configuration
 
-`create.mts:updateModelConfiguration` preserves authored `plugins.allow` and
-`plugins.deny` while changing Codex runtime wiring. Missing or empty allowlists
-remain unrestricted. An explicit `plugins.entries.codex.enabled` set to `false`
-survives a round trip. Dedicated Codex enables the plugin at startup after admission.
-Returning to OpenClaw through the Harness selector or model JSON restores the
-disabled entry if its Dedicated projection is unchanged. Operator edits and
-deletions persist. Server preflight and provisioning
-admission still apply. A refusal leaves the editable Configuration unchanged.
-See [runtime admission](../../reference/harness-execution.md#native-runtime-selection).
+On Dedicated proxy installations, `create.mts:addModelProvider` opens the
+provider editor for Installation administrators. After a confirmed save,
+`agents/named-provider-choices.mts:namedProviderChoices` reloads the Namespace
+catalog and selects the provider if it supports an available Harness.
 
-Saved providers show a checklist. Built-ins offer **Choose multiple models**.
-`applyModelChoices` updates the catalog and model policies. The radio button
-sets `agents.defaults.model` without changing fallbacks. Saved Configurations
-and pending requests lock the picker.
+`create.mts:updateModelConfiguration` preserves `plugins.allow` and
+`plugins.deny`. Missing or empty allowlists remain unrestricted. Dedicated
+Codex enables its plugin at startup after admission. Switching back through
+Harness or JSON restores explicit `plugins.entries.codex.enabled: false`
+unless edited or deleted. Server preflight and provisioning refusals leave
+Configuration unchanged. See [runtime admission](../../reference/harness-execution.md#native-runtime-selection).
+
+[Changing keys](../../../apps/controller/src/console/agents/named-provider-choices.mts) cancels pending lookups.
+[`SetupDiscovery.discoverAgentModels`](../../../packages/occ/src/setup-discovery.ts)
+checks access and destination before and after TokenService resolves the key.
+OCC [lists models](../../../apps/controller/src/connections/model-discovery.ts)
+and filters them by [provider mode](../../reference/drivers/kubernetes-compute/model-provider.md#saved-model-providers).
+If `applyDiscoveredModels` cannot update the draft, the form keeps the JSON
+and its Undo history. Correct the draft and select **Retry model discovery**.
+
+Saved providers show checklists; built-ins offer **Choose multiple models**.
+`applyModelChoices` updates catalog and policies. Default selection sets
+`agents.defaults.model`, preserving fallbacks. Saved Configurations and pending requests lock choices.
 
 When `setModelFieldValue` replaces edited Model ID or Configuration JSON, it
 clears that field’s Undo and Redo history, including unrelated edits. This
@@ -146,28 +154,22 @@ in the draft before deployment to request access. Agent creation accepts
 Guided provisioning requires Dedicated support and a ready Namespace. It accepts
 a selected or fixed Preset model Source and Configuration bindings. Binding a Plugin
 account, setting other `agent.credentialSources` directly or adding scoped Git saves a draft.
-Guided creation sends the unchecked-by-default **Development mode** choice to
-`/agents/provision`.
-Saving a stopped draft omits the choice. A Preset cannot set it.
-**Retry provisioning request** calls `/retry` for a known job or resends the request.
-Recovery reuses the request ID and the original development choice. Retrying a failed job after `409` uses a new ID.
+Guided creation sends **Development mode** to `/agents/provision`. It starts
+unchecked and applies to that deployment. **Retry provisioning request** calls
+`/retry` or resends the request with the original ID and development choice.
+Retrying after a failed job returns `409` uses a new ID.
 
-`agents/named-provider-choices.mts:namedProviderChoices` loads usable providers.
-Preflight and save send `modelProviderId`. [OCC](../harness-execution-topology.md#1-freeze-gateway-and-harness-settings)
-resolves models and endpoint at admission.
+Preflight and save send `modelProviderId`. [OCC resolves the models and endpoint at admission](../harness-execution-topology.md#1-freeze-gateway-and-harness-settings).
 
-**Model credential** lists readable, ready Namespace Sources.
+**Model credential** lists readable, ready Namespace Sources. Saved providers
+require a static Source with the same Template ID. Other Sources follow the
+[delivery profile's selection rules](../../reference/credential-sources/managed-static.md#console).
 
-- Dedicated filters by delivery profile and authentication method. Saved providers require a static Source matching their Template ID. Built-ins use managed presets or supported Codex device login. Interceptor keys use plain static Sources. Direct Codex accepts static keys or imported `codex-pat` Sources.
-- With `openclaw.embeddedModelSources`, Embedded accepts static Sources, including
-  Connection Template Sources. This testing mode gives the Gateway the key directly.
-  Redeploy after rotation.
-
-**Add new credential…** calls `create.mts:openModelCredentialDialog`. The Console
-checks placement before it sends the value to the [Source dialog’s create route](credential-sources.md#3-register-a-static-source).
-Cancel keeps the previous selection. After a confirmed save, the picker selects
-the new Source. The Agent request records its ID in `harnessAuth.sourceId` and
-`credentialSources`. Known bindings need exact Source `operate` without discovery `read`.
+`create.mts:openModelCredentialDialog` checks placement before
+[creating a Source](credential-sources.md#3-register-a-static-source). Cancel
+keeps the selection. A confirmed save selects the new Source. The Agent request
+records its ID in `harnessAuth.sourceId` and `credentialSources`. Known bindings
+require exact Source `operate` and can be used without discovery `read`.
 
 For a Preset's fixed `runtime`, `checkRuntimeBinding` checks Compute support. A
 `harnessAuth.method` refusal disables **Create Agent** and explains the remedy.
@@ -258,6 +260,9 @@ Switching methods hides that feedback without changing the lookup or saved choic
 
 ## Changelog
 
+- 2026-12-17 19:31: Trace model lookup in OCC. (authoring-run/75931e4d-87bc-4be2-a0f7-f0fe3d50ea07 - 211ac0b8321dea31c0534ef95c3d87302aad26fb)
+- 2026-12-16 11:23: Trace adding a provider before choosing its models and default. (authoring-run/2d546e68-2ce6-4639-91fc-91997c9781c5 - 296f1f205e)
+- 2026-12-16 00:59: Trace model discovery after Source selection. (authoring-run/46423dec-5bd5-493a-afd7-0d630b9364d5 - 623c10cd610c076886fc5076b44753ed5d72a080)
 - 2026-12-15 21:12: Trace the model checklist and the default for new sessions. (authoring-run/f1c0b9e3-4b04-4f71-8a2e-4640aa8f010f - 45711434f13cbd676c99b4026f9410bd8fc03915)
 - 2026-12-15 03:39: Preserve shared Git access on refresh. (authoring-run/b7028b67-e384-43d0-adc7-a716ecfe3588 - 340b293db24f370cce5732247fb51db954f1971c)
 - 2026-12-14 19:00: Trace saved provider selection and Source matching. (authoring-run/998545ab-3c6e-40d5-99e7-2a7fac0b2de5 - 882dc0f3c3739aa85b0fe4a8c5d93caa84bc5c13)
