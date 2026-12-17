@@ -25,7 +25,7 @@ async function classifierGateway(
   t: TestContext,
   app: Fixture["app"],
   state: PostgresPlatformState,
-  revision: Pick<AgentRevision, "id" | "namespaceId" | "agentId">,
+  revision: Pick<AgentRevision, "namespaceId" | "agentId" | "id">,
 ) {
   const { post, endpoint, ca } = await startListener(t, app);
   const { token, grant } = credential(revision, "codex");
@@ -98,15 +98,17 @@ export async function checkHistoricalClassifierReads(
   upgrade: () => Promise<void>,
 ) {
   const state = new PostgresPlatformState(pool);
-  // Read only identity columns present at this historical prefix. The current
-  // revision decoder also needs fields introduced after audit retention.
-  const historical = await pool.query<Pick<AgentRevision, "id" | "namespaceId" | "agentId">>(
-    'SELECT id, namespace_id AS "namespaceId", agent_id AS "agentId" FROM occ.agent_revisions WHERE namespace_id=$1',
+  const agent = await pool.query<{ id: string }>(
+    "SELECT id FROM occ.agents WHERE namespace_id=$1",
     [namespaceId],
   );
-  assert.equal(historical.rowCount, 1);
-  const revision = historical.rows[0]!;
-  const { agentId } = revision;
+  assert.equal(agent.rowCount, 1);
+  const agentId = agent.rows[0]!.id;
+  // The historical schema predates current execution checks. Runtime audit grants need only the recorded revision identity.
+  const [revision] = await state.read((view) =>
+    view.revisions.listRevisionMetadata(namespaceId, agentId),
+  );
+  assert.ok(revision);
   const app = Fastify();
   registerGatewayRuntimeAudit(app, state);
   t.after(() => app.close());

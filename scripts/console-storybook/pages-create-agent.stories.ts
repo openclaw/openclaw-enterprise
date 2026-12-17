@@ -4,6 +4,8 @@ export const CreateNetworkProxy = { ...story("createNetworkProxy"), name: "Gatew
 
 export default { title: "Pages/Create Agent" };
 
+export const AddModelProviderOnCreate = story("addModelProviderOnCreate");
+export const AddModelProviderTemplatesUnavailable = story("addModelProviderTemplatesUnavailable");
 export const CreateSavedProvider = story("createSavedProvider");
 export const CreateMultipleModels = story("createMultipleModels");
 export const CreateBuiltInModels = story("createBuiltInModels");
@@ -39,6 +41,11 @@ export const CreateRepositoryNotConfigured = {
 export const CreateInvalidConfiguration = {
   ...story("createInvalidConfiguration"),
   name: "Invalid Configuration JSON",
+};
+export const CreateConfigurationSettings = story("createConfigurationSettings");
+export const CreateConfigurationSettingsMobile = {
+  ...story("createConfigurationSettings", { frameWidth: "390px" }),
+  name: "Configuration in the Settings view at 390px",
 };
 export const CreateInvalidPluginSelections = {
   ...story("createInvalidPluginSelections", { frameHeight: "480px" }),

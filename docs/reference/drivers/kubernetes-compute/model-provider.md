@@ -15,6 +15,11 @@ name the endpoint and enter the server’s HTTPS base URL. Use the host root
 Include `/v1` only if the server uses it. Omit the operation path. The Console
 appends it to the base URL when you choose the API format.
 
+On **Create Agent → Basics**, Installation administrators can also select
+**Add model provider**. The same editor publishes to the Installation catalog.
+The form selects the provider if it is available to the Namespace and supports
+a Harness. You can then select a Namespace Credential Source that uses its Template.
+
 | Request at the host root                 | API format                                                                            | Dedicated Harness on OpenShell |
 | ---------------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------ |
 | `POST /responses` with `input`           | [OpenAI Responses](https://platform.openai.com/docs/api-reference/responses/create)   | Codex or OpenClaw              |
@@ -229,7 +234,9 @@ before deploying the replacement.
 URLs reject credentials, `@`, wildcards, whitespace, controls, queries, fragments,
 port zero, and ambiguous IPv4 spellings. For a private OpenShell endpoint
 such as `https://10.42.0.12:8443/v1`, approve `10.42.0.12` on port `8443`
-in the Static Template. If deployment fails, [check the route from the
+in the Static Template. The address must be outside the
+[protected cluster ranges](configuration.md#network).
+If deployment fails, [check the route from the
 OpenShell supervisor](../../../guides/operate/model-verification.md#check-a-private-endpoint-on-openshell).
 
 The removed `runtime.codexModelBaseUrl` and

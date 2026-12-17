@@ -12,6 +12,7 @@
     "tests/browser/console-strands-model.test.ts",
     "tests/browser/console-shell.test.ts",
     "tests/browser/console-json-error-feedback.test.ts",
+    "tests/browser/console-configuration-settings.test.ts",
     "tests/browser/console-agent-detail-2.test.ts",
     "tests/browser/console-workspace-editor.test.ts",
     "tests/browser/console-agent-detail.test.ts",
@@ -374,6 +375,11 @@
       }
     },
     {
+      "path": "tests/browser/console-configuration-settings.test.ts",
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": { "scenario": "drivers/configuration/apply" }
+    },
+    {
       "path": "tests/browser/console-agent-plugin-approvers.test.ts",
       "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
       "ownership": {
@@ -660,13 +666,15 @@
       "path": "tests/browser/console-strands-model.test.ts",
       "expectedTests": [
         "Managed Box submits the admin's Codex model to guided provisioning",
-        "Managed Box saves a Namespace member's draft at 390px without deploying"
+        "Managed Box saves a Namespace member's draft at 390px without deploying",
+        "Managed Box refuses public Git conflicts and saves whole-Agent rules for deployment"
       ],
       "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
       "ownership": {
         "cases": {
           "Managed Box submits the admin's Codex model to guided provisioning": "agent/first-start",
-          "Managed Box saves a Namespace member's draft at 390px without deploying": "agent/edit-draft"
+          "Managed Box saves a Namespace member's draft at 390px without deploying": "agent/edit-draft",
+          "Managed Box refuses public Git conflicts and saves whole-Agent rules for deployment": "network/enforce-egress"
         }
       }
     },

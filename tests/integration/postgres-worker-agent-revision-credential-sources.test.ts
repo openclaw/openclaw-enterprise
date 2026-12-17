@@ -67,7 +67,10 @@ import { createTestConfigurationDriver } from "../helpers/configuration-driver.t
 import { waitFor } from "../helpers/wait-for.ts";
 import { waitForAuditRows } from "../helpers/wait-for-audit.ts";
 import { auditEvent } from "./postgres-namespace-iam-fixture.ts";
-import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
+import {
+  buildSandboxInstallation,
+  loadSelectedOpenShellAgentInstallation,
+} from "./sandbox-driver-installation-fixture.ts";
 import { createRuntimeComputeDriver } from "./postgres-agent-provisioning-transport-fixture.ts";
 import {
   createCredentialSourceRevisionCases,
@@ -1823,29 +1826,27 @@ async function stagedCredentialScenario(
     ports: [{ from: 443, to: 443 }],
   };
   const installation = buildSandboxInstallation();
-  Object.assign(installation.drivers, {
-    credential_proxy: {
-      id: proxyId ?? installation.drivers.sandbox.id,
-      implementation: "openshell",
-    },
-    token_service: { id: "occ", configuration: {} },
-  });
-  installation.drivers.compute.id = fixture.compute.id;
+  const { core, driver: secretDriver } = useInstallationSecretDriver(fixture.controller);
+  const placedName = core.addNamespace(fixture.namespace.id);
   const baseline = installation.drivers.sandbox.configuration.policy.networkPolicies[0]!;
   baseline.name = "baseline";
   baseline.endpoints[0]!.host = "baseline.example.test";
   const gatewayTransport: Partial<OpenShellGatewayClient> = {};
-  const runtime = await loadInstallationFile(context, installation, {
-    createOpenShellBackend: (definition) =>
-      createOpenShellBackend(definition, {
-        gatewayClient: completeOpenShellGatewayClient(gatewayTransport),
-      }),
+  const runtime = await loadSelectedOpenShellAgentInstallation(context, {
+    installation,
+    computeId: fixture.compute.id,
+    tokenServiceId: "occ",
+    ...(proxyId && { proxyId }),
+    core,
+    gatewayClient: completeOpenShellGatewayClient(gatewayTransport),
   });
-  assert.ok(runtime?.credentialDeliveryRegistration && runtime.sandboxDriver);
+  const apiCompute = runtime.computeDriver;
+  assert.ok(apiCompute instanceof KubernetesComputeDriver);
+  assert.ok(runtime.credentialDeliveryRegistration && runtime.sandboxDriver);
   const registration = runtime.credentialDeliveryRegistration;
   const sandbox = runtime.sandboxDriver;
-  // Control Compute and deployment configuration only. The API and Worker share the exact
-  // selected native Proxy; its Source notification and Gateway receipt handling remain real.
+  // The API and Worker share the installed Proxy. Only its initial deployment
+  // is controlled here. Source notification and Gateway receipt handling stay real.
   const deliveries: {
     namespace: Readonly<Namespace>;
     targetRef: Parameters<CredentialProxyDriver["configureDeployment"]>[1]["targetRef"];
@@ -1880,17 +1881,25 @@ async function stagedCredentialScenario(
       ],
     };
   };
-  const placedName = `placed-${randomUUID().slice(0, 8)}`;
+  // Let Kubernetes Compute freeze and recheck its cluster exclusions on the
+  // same API instance that owns delivery. Control only the transport and Worker effects.
+  const transport = createRuntimeComputeDriver();
+  context.mock.method(
+    apiCompute,
+    "getAgentRuntimeCredentialStatus",
+    transport.getAgentRuntimeCredentialStatus,
+  );
+  context.mock.method(
+    apiCompute,
+    "provisionAgentRuntimeCredentials",
+    transport.provisionAgentRuntimeCredentials,
+  );
   const compute = extendCompute({
     ...fixture.compute,
-    resolveHarnessConfiguration: () =>
-      credential === "builtin_codex"
-        ? {}
-        : { modelProvider: { protocol: "openai-responses", baseUrl: "https://api.openai.com/v1" } },
-    validateExecutionAdmission() {},
-    async resolveSandboxNamespace(namespace) {
-      return { ...namespace, name: placedName };
-    },
+    implementation: apiCompute.implementation,
+    resolveHarnessConfiguration: apiCompute.resolveHarnessConfiguration.bind(apiCompute),
+    validateExecutionAdmission: apiCompute.validateExecutionAdmission.bind(apiCompute),
+    resolveSandboxNamespace: apiCompute.resolveSandboxNamespace.bind(apiCompute),
     async prepareRevision(revision) {
       return {
         ...(await fixture.compute.prepareRevision(revision)),
@@ -1909,15 +1918,14 @@ async function stagedCredentialScenario(
     backends: runtime.installation.backend,
     recordOperations: true,
   });
-  for (const capability of ["iam", "configuration"] as const) {
+  for (const capability of ["iam", "configuration", "secret"] as const) {
     const selected = fixture.controller.selectedDriver(capability);
     controller.registerDriver(selected);
     controller.selectDriver(capability, selected.id);
   }
-  controller.registerDriver(compute);
-  controller.selectDriver("compute", compute.id);
+  controller.registerDriver(apiCompute);
+  controller.selectDriver("compute", apiCompute.id);
   installSelectedSandboxDrivers(controller, runtime);
-  const { core, driver: secretDriver } = useInstallationSecretDriver(controller);
   await installTokenServiceDriver(controller, { ...runtime, secretDriver }, fixture.state);
   const namespaceId = fixture.namespace.id;
   const actorId = fixture.actor.id;
@@ -1979,9 +1987,15 @@ async function stagedCredentialScenario(
     "networking",
     true,
   );
-  await controller.updateAgentSandboxPolicy(actorId, namespaceId, owner.id, "networking", 1, [
-    grant,
-  ]);
+  await controller.updateAgentSandboxPolicy(
+    actorId,
+    namespaceId,
+    owner.id,
+    "networking",
+    1,
+    [grant],
+    resolveApprovedHarness,
+  );
 
   const workerOptions = {
     transformDrivers: (drivers) => ({
@@ -2809,6 +2823,7 @@ cases.revisionTest(
           ports: [{ from: 443, to: 443 }],
         },
       ],
+      resolveApprovedHarness,
     );
     // Move only the already-registered private grant's clock state; the API scheduler is
     // absent, so the queued Worker must refuse rather than claim or renew it.
@@ -3271,15 +3286,15 @@ cases.revisionTest(
       const failedDelivery = await push([source.id]);
       expectResult(failedDelivery, "delivery_failed");
       assert.equal(gateway.updates.length, 2);
-      // An editable draft may differ from the deployed revision. Retry still uses the
-      // committed active binding and must not rewrite the already committed Source secret.
+      // Clear the draft's model selection. Retry must use the deployed binding
+      // without rewriting the already committed Source secret.
       await controller.updateAgent(
         actorId,
         {
           namespaceId,
           agentId: owner.id,
           configurationId: owner.configurationId,
-          harnessAuth: { method: "runtime" },
+          harnessAuth: null,
           credentialSources: [],
         },
         resolveApprovedHarness,
@@ -3585,14 +3600,14 @@ cases.revisionTest(
       [{ state: "ready", config: { provider_preset: "openai" } }],
     );
 
-    // An active staged revision cannot be replaced, including by a non-staged draft.
+    // Clearing the draft’s model must not permit replacing an active staged revision.
     await controller.updateAgent(
       actorId,
       {
         namespaceId,
         agentId: owner.id,
         configurationId: owner.configurationId,
-        harnessAuth: { method: "runtime" },
+        harnessAuth: null,
         credentialSources: [],
       },
       resolveApprovedHarness,
@@ -4154,9 +4169,15 @@ cases.revisionTest(
       "networking",
       true,
     );
-    await controllerA.updateAgentSandboxPolicy(actorId, namespaceId, owner.id, "networking", 1, [
-      grant,
-    ]);
+    await controllerA.updateAgentSandboxPolicy(
+      actorId,
+      namespaceId,
+      owner.id,
+      "networking",
+      1,
+      [grant],
+      resolveApprovedHarness,
+    );
 
     const workerOptionsFor = (runtime: typeof runtimeA) =>
       ({

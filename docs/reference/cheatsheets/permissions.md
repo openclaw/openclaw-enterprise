@@ -42,9 +42,11 @@ service principal. Grant `read_logs`, `read_audit`, `read_audit_content` and `de
 | [`sandbox_policy`](../sandbox-policies.md)      | `read`, `update`                                                                                                                                          | Exact Agent-owned policy, or an exact binding on its Agent. See the SandboxPolicy permission conditions below.                                                                                                                                                                                            |
 | [`agent_revision`](../api.md#agent-revisions)   | `read`                                                                                                                                                    | Exact AgentRevision, or an exact binding on its Agent; deployment-status reads use this permission too.                                                                                                                                                                                                   |
 
-SandboxPolicy reads and discovery require Agent `read`. Preview, save, and live
-application require Agent `manage_policy` and enabled editing. Live application also
-requires SandboxPolicy `read`. Ordinary deployment and fresh first deployment
+SandboxPolicy reads and discovery require Agent and SandboxPolicy `read`.
+Preview, save and live application require Agent `manage_policy`, SandboxPolicy
+`update` and enabled editing. Viewing [restricted requests](../sandbox-policies.md#discovery-and-preview)
+also needs read access to the Agent, its Configuration and each draft Source.
+Live application also requires SandboxPolicy `read`. Ordinary deployment and fresh first deployment
 require SandboxPolicy `read` for saved network policy additions or an explicit
 [repository network policy list](../sandbox-policies.md#repository-network-policy), even an empty list. Deploying an explicit list
 also requires Agent `manage_policy` and SandboxPolicy `update` on the exact
@@ -151,6 +153,8 @@ operation was not authorized.`
 - [Checking an Agent create](../api.md#post-namespacesnamespaceidagentsvalidate) before saving
   requires `agent:create` in the exact Namespace and `credential_source:operate` on
   each Source submitted for the Harness, a Plugin connection or the Channel proxy. The check creates no resources or grants.
+- [Reading the Agent configuration schema](../api.md#get-namespacesnamespaceidagentsconfigurationschema)
+  requires `namespace:read` on the exact Namespace and no other permission.
 - [Create](../api.md#post-namespacesnamespaceidagents), [update](../api.md#patch-namespacesnamespaceidagentsagentid), and
   [deploy an Agent](../api.md#post-namespacesnamespaceidagentsagentiddeploy) also
   require `configuration:read` and `credential_source:operate` on each Source in the

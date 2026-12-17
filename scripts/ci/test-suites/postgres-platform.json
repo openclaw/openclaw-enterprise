@@ -62,6 +62,7 @@
     "tests/integration/postgres-controller-work-targets.test.ts",
     "tests/integration/postgres-transaction-commit.test.ts",
     "tests/integration/postgres-agent-sandbox-policy.test.mjs",
+    "tests/integration/postgres-agent-sandbox-policy-draft.test.ts",
     "tests/integration/postgres-prepared-repository-git-broker.test.ts",
     "tests/integration/postgres-prepared-receipt-restart.test.ts",
     "tests/integration/postgres-prepared-standing-expiry.test.ts",
@@ -373,10 +374,13 @@
     {
       "path": "tests/integration/postgres-staged-strands-credential-binding.test.ts",
       "expectedTests": [
+        "Box deployment refuses excessive public-only ranges after the ceiling changes",
+        "managed Box refuses projected service credentials before creating a revision",
         "Strands Box admitted credentials preserve exact Agent and Source authority",
         "managed Box deploys a guided Agent with its model grant and retires delivery on Stop",
         "the ARM64 receiver delivers the selected model only with development enabled",
         "the stock interceptor receives the selected model with development off",
+        "stock Box refreshes private HTTPS destinations alongside the public model on port 443",
         "two Agents share a protected Source and retain independent deployment and withdrawal"
       ],
       "ownership": {
@@ -385,7 +389,10 @@
           "managed Box deploys a guided Agent with its model grant and retires delivery on Stop": "drivers/sandbox/strands-box/serve-model",
           "the ARM64 receiver delivers the selected model only with development enabled": "drivers/sandbox/strands-box/serve-model",
           "the stock interceptor receives the selected model with development off": "drivers/sandbox/strands-box/serve-model",
-          "two Agents share a protected Source and retain independent deployment and withdrawal": "drivers/sandbox/strands-box/enforce-policy"
+          "stock Box refreshes private HTTPS destinations alongside the public model on port 443": "drivers/sandbox/strands-box/enforce-policy",
+          "two Agents share a protected Source and retain independent deployment and withdrawal": "drivers/sandbox/strands-box/enforce-policy",
+          "Box deployment refuses excessive public-only ranges after the ceiling changes": "network/enforce-egress",
+          "managed Box refuses projected service credentials before creating a revision": "drivers/sandbox/strands-box/enforce-policy"
         }
       }
     },
@@ -395,9 +402,9 @@
         "Agent deployment enrolls one shared GitHub App Source and freezes each Agent's Repository grants",
         "GitHub Actions deployment grants: OpenShell admission and saved-policy recovery",
         "GitHub Actions deployment grants: Strands Box default admission and saved-policy recovery",
-        "GitHub Actions deployment grants: Strands Box cluster CIDR exclusions",
+        "GitHub Actions deployment grants: OpenShell without public Git",
         "GitHub Actions deployment grants: Strands Box admission opt-out",
-        "GitHub Actions deployment grants: Strands Box pinned endpoints",
+        "GitHub Actions deployment grants: Strands Box without public Git",
         "GitHub Actions deployment grants: OpenShell exact-grant recovery after wildcard upgrade",
         "GitHub Actions deployment grants: Strands Box exact-grant recovery after wildcard upgrade"
       ],
@@ -406,14 +413,14 @@
           "Agent deployment enrolls one shared GitHub App Source and freezes each Agent's Repository grants": "drivers/repo/git-access",
           "GitHub Actions deployment grants: OpenShell admission and saved-policy recovery": "drivers/sandbox/openshell/enforce-policy",
           "GitHub Actions deployment grants: Strands Box default admission and saved-policy recovery": "drivers/sandbox/strands-box/enforce-policy",
-          "GitHub Actions deployment grants: Strands Box cluster CIDR exclusions": "drivers/sandbox/strands-box/enforce-policy",
           "GitHub Actions deployment grants: Strands Box admission opt-out": "drivers/sandbox/strands-box/enforce-policy",
-          "GitHub Actions deployment grants: Strands Box pinned endpoints": "drivers/sandbox/strands-box/enforce-policy",
           "GitHub Actions deployment grants: OpenShell exact-grant recovery after wildcard upgrade": "drivers/sandbox/openshell/enforce-policy",
           "GitHub Actions deployment grants: Strands Box exact-grant recovery after wildcard upgrade": "drivers/sandbox/strands-box/enforce-policy",
           "Live GitHub policy keeps a two-repository reader and detaches its OpenShell Provider on removal": "drivers/sandbox/openshell/git-access",
           "refuses and revokes out-of-ceiling GitHub App Sources without persisting ready custody": "credentials/manage-source",
-          "renews migration-narrowed GitHub App Sources and refuses ConfigMap-withheld pull_requests scopes until replacement": "drivers/token-service/renew"
+          "renews migration-narrowed GitHub App Sources and refuses ConfigMap-withheld pull_requests scopes until replacement": "drivers/token-service/renew",
+          "GitHub Actions deployment grants: OpenShell without public Git": "drivers/sandbox/openshell/git-access",
+          "GitHub Actions deployment grants: Strands Box without public Git": "drivers/repo/git-access"
         }
       }
     },
@@ -469,7 +476,9 @@
           "Strands Box with Repository access retires a revision whose activation a pending withdrawal stopped": "drivers/sandbox/strands-box/enforce-policy",
           "Strands Box with Repository access retires an activation-blocked revision after a second lost lease": "drivers/sandbox/strands-box/enforce-policy",
           "Strands Box with Repository access retires an activation-blocked revision on exhausted queued recovery": "drivers/sandbox/strands-box/enforce-policy",
-          "Strands Box stale-lease recovery sees a withdrawal committed during its Namespace and Agent lock wait": "drivers/sandbox/strands-box/enforce-policy"
+          "Strands Box stale-lease recovery sees a withdrawal committed during its Namespace and Agent lock wait": "drivers/sandbox/strands-box/enforce-policy",
+          "Box grants selected repositories Git and API access with public Git disabled": "drivers/repo/git-access",
+          "Strands Box renews managed Git while Namespace API limits withhold publication": "drivers/token-service/renew"
         }
       }
     },
@@ -1061,6 +1070,15 @@
       "ownership": {
         "scenario": "drivers/repo/git-access"
       }
+    },
+    {
+      "path": "tests/integration/postgres-agent-sandbox-policy-draft.test.ts",
+      "ownership": {
+        "scenario": "network/enforce-egress"
+      },
+      "expectedTests": [
+        "Agent network edits check draft Sources during withdrawal without changing the selected revision"
+      ]
     },
     {
       "path": "tests/integration/postgres-agent-sandbox-policy.test.mjs",

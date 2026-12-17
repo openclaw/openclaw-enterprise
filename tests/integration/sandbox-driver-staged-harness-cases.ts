@@ -63,7 +63,7 @@ import { selfSigned } from "../helpers/certificates.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { waitFor } from "../helpers/qa-wait.ts";
 import { storedSandbox } from "./sandbox-driver-gateway-response-fixture.ts";
-import { backendFor } from "./sandbox-driver-openshell-fixture.ts";
+import { backendFor, openShellDriver } from "./sandbox-driver-openshell-fixture.ts";
 import { openShellWorkspaceHarnessConfiguration } from "./sandbox-driver-installation-fixture.ts";
 import { completeSandboxRevision } from "./sandbox-driver-revision-fixture.ts";
 import {
@@ -243,11 +243,7 @@ async function stagedModelFixture({
         configurationId: "a".repeat(64),
       },
       proxyDriverId: driver.id,
-      networkAccessPolicy: {
-        allowed: agentGrant
-          ? [{ binary: grant.binary, host: grant.host, ports: grant.ports }]
-          : [request],
-      },
+      networkAccessPolicy: { allowed: [request] },
       bindings: [
         {
           ...binding,
@@ -606,6 +602,10 @@ export async function verifyStagedModelPolicyObservation(
   const gatewayImage = `docker.io/example/gateway@${gatewayDigest}`;
   const agentImage = `docker.io/example/agent@${agentDigest}`;
   const workspaceUrl = `wss://gateway.example.test${workspaceNodePathFor(revision.namespaceId, revision.agentId)}`;
+  const chatRequest = {
+    ...request,
+    requestPolicy: { type: "http" as const, method: "POST", path: "/v1/chat/completions" },
+  };
   const repositoryRevision: AgentRevision = {
     ...revision,
     id: "rev_00000000-0000-4000-8000-000000000002",
@@ -673,12 +673,10 @@ export async function verifyStagedModelPolicyObservation(
       networkAccessPolicy: {
         allowed: [
           ...revision.credentialDeployment!.networkAccessPolicy.allowed,
+          chatRequest,
           ...repositoryRequests,
-          // Also exercise an Installation ceiling that admits the optional public
-          // metadata GET. Its generated HTTP rule belongs to the idle policy.
-          ...(nativeSourceOwner
-            ? [githubRepositoryMetadataRequest(repositoryGrants[0].repository)]
-            : []),
+          // The repository grant includes a credential-free metadata GET even while idle.
+          githubRepositoryMetadataRequest(repositoryGrants[0].repository),
         ],
       },
     },
@@ -1403,6 +1401,62 @@ async function verifyWorkerGitActivation(
   }
 }
 
+function conflictingMcpHeaders(deployment: DeploymentPolicy): DeploymentPolicy {
+  return {
+    ...deployment,
+    bindings: deployment.bindings.map((binding, index) =>
+      index === 0
+        ? binding
+        : {
+            ...binding,
+            injectionPolicy: {
+              allowedRequests: binding.injectionPolicy.allowedRequests.map((rule) => ({
+                ...rule,
+                presentation: { header: "x-api-key" },
+              })),
+            },
+          },
+    ),
+  };
+}
+
+export async function verifyWorkspaceMcpRoutes(): Promise<void> {
+  // Compile the selected tools independently of the installed transport's qualification.
+  const gateway = workspaceGatewayClient();
+  const driver = openShellDriver(gateway, openShellWorkspaceHarnessConfiguration());
+  const { staged } = await stagedWorkspaceRelease(driver);
+  const duplicateSource = staged.revision.credentialDeployment!;
+  const { credentialRoutes } = compileOpenShellCredentialPolicy(duplicateSource);
+  const googleRoutes = credentialRoutes.filter((route) => route.protocol === "mcp");
+  assert.equal(googleRoutes.length, 3);
+  assert.equal(new Set(googleRoutes.map(({ provider }) => provider)).size, 3);
+  assert.deepEqual(
+    Object.fromEntries(
+      googleRoutes.map(({ host, rules }) => [
+        host,
+        rules.flatMap(({ allow }) => (allow.params ? [allow.params.name.glob] : [])),
+      ]),
+    ),
+    {
+      "gmailmcp.googleapis.com": ["get_message", "send_message"],
+      "drivemcp.googleapis.com": ["search_files"],
+      "calendarmcp.googleapis.com": ["list_events"],
+    },
+  );
+  // A native Provider has just one placeholder and cannot isolate the three bindings.
+  assert.throws(
+    () => compileOpenShellCredentialPolicy(duplicateSource, undefined, true),
+    /same native credential Source cannot be bound twice/,
+  );
+  const conflictingHeaders = conflictingMcpHeaders(duplicateSource);
+  assert.throws(() => compileOpenShellCredentialPolicy(conflictingHeaders), /unsupported/);
+  assert.throws(
+    () => compileOpenShellCredentialPolicy(conflictingHeaders, undefined, true),
+    /same native credential Source cannot be bound twice/,
+  );
+  assert.equal(gateway.sandboxes.size, 0);
+}
+
 export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
   const gateway = workspaceGatewayClient();
   const configuration = openShellWorkspaceHarnessConfiguration();
@@ -1497,7 +1551,7 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
       configurationId: "a".repeat(64),
     },
     proxyDriverId: driver.id,
-    networkAccessPolicy: { allowed: [{ binary, host, ports }, ...requests] },
+    networkAccessPolicy: { allowed: [modelRequest, ...requests] },
     bindings: [model, pluginBinding],
   };
   const revision: AgentRevision = {
@@ -1525,13 +1579,18 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
     backend: occBackend,
     sandbox: driver,
   });
+  let refusal: string | undefined;
   assert.equal(
     supportsOpenShellCredentialDeployment({
       sandbox: driver,
       proxy,
       policy: credentialDeployment,
+      explain: (reason) => {
+        refusal = reason;
+      },
     }),
     true,
+    refusal,
   );
   const nativeBackend = {
     ...occBackend,
@@ -1561,22 +1620,6 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
   // has a single placeholder per Source and cannot safely share it across bindings.
   const { staged } = await stagedWorkspaceRelease(driver);
   const duplicateSource = staged.revision.credentialDeployment!;
-  const { credentialRoutes } = compileOpenShellCredentialPolicy(duplicateSource);
-  const googleRoutes = credentialRoutes.filter((route) => route.protocol === "mcp");
-  assert.equal(new Set(googleRoutes.map(({ provider }) => provider)).size, 3);
-  assert.deepEqual(
-    Object.fromEntries(
-      googleRoutes.map(({ host, rules }) => [
-        host,
-        rules.flatMap(({ allow }) => (allow.params ? [allow.params.name.glob] : [])),
-      ]),
-    ),
-    {
-      "gmailmcp.googleapis.com": ["get_message", "send_message"],
-      "drivemcp.googleapis.com": ["search_files"],
-      "calendarmcp.googleapis.com": ["list_events"],
-    },
-  );
   assert.equal(gateway.sandboxes.size, 0);
   assert.equal(
     supportsOpenShellCredentialDeployment({
@@ -1594,22 +1637,7 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
     }),
     true,
   );
-  const conflictingHeaders = {
-    ...duplicateSource,
-    bindings: duplicateSource.bindings.map((policy, index) =>
-      index === 0
-        ? policy
-        : {
-            ...policy,
-            injectionPolicy: {
-              allowedRequests: policy.injectionPolicy.allowedRequests.map((rule) => ({
-                ...rule,
-                presentation: { header: "x-api-key" },
-              })),
-            },
-          },
-    ),
-  };
+  const conflictingHeaders = conflictingMcpHeaders(duplicateSource);
   assert.equal(
     supportsOpenShellCredentialDeployment({
       sandbox: nativeDriver,
@@ -1628,7 +1656,7 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
   const movedRequests = requests.map((request) => ({ ...request, host: "mcp.example.test" }));
   const movedPolicy = {
     ...credentialDeployment,
-    networkAccessPolicy: { allowed: [{ binary, host, ports }, ...movedRequests] },
+    networkAccessPolicy: { allowed: [modelRequest, ...movedRequests] },
     bindings: [
       credentialDeployment.bindings[0]!,
       {
@@ -1837,7 +1865,10 @@ ${NATIVE_WORKER_ENTRYPOINT}
         },
         proxyDriverId: driver.id,
         networkAccessPolicy: {
-          allowed: [{ binary: grant.binary, host: grant.host, ports: grant.ports }],
+          allowed: [
+            { binary: grant.binary, host: grant.host, ports: [{ from: 8443, to: 8443 }] },
+            request,
+          ],
         },
         bindings: [
           {
@@ -2025,12 +2056,18 @@ ${NATIVE_WORKER_ENTRYPOINT}
   };
   const installedDefaultPluginRequest = { ...googleRequest, host: "docs.example.test" };
   const duplicateModelGrant = { ...grant, id: "model-duplicate" };
-  const agentRequest = {
-    subject: "agent" as const,
-    host: request.host,
-    ports: request.ports,
-    requestPolicy: request.requestPolicy,
-  };
+  // Simulate an old stored policy. Neither a retired selector nor a missing one
+  // may be interpreted as permission for every process during recovery.
+  const retiredSelector = structuredClone(revision);
+  for (const route of credentialRoutes(retiredSelector.credentialDeployment!, request.host)) {
+    Reflect.deleteProperty(route, "binary");
+    Object.assign(route, { subject: "agent" });
+  }
+  const missingSelector = structuredClone(revision);
+  Reflect.deleteProperty(
+    missingSelector.credentialDeployment!.networkAccessPolicy.allowed[0]!,
+    "binary",
+  );
   const mixedSubject = structuredClone(revision);
   Object.assign(
     mixedSubject.credentialDeployment!.bindings[0]!.injectionPolicy.allowedRequests[0]!,
@@ -2051,25 +2088,8 @@ ${NATIVE_WORKER_ENTRYPOINT}
   const unsafeRevisions: readonly { readonly reason: string; readonly revision: AgentRevision }[] =
     [
       {
-        reason:
-          "OpenShell refuses a model policy with matching Agent-wide network and injection grants",
-        revision: {
-          ...base,
-          credentialSources: [revision.credentialSources![0]!],
-          sandboxPolicy: driver.admitNetworkPolicy([], 1),
-          credentialDeployment: {
-            ...revision.credentialDeployment!,
-            bindings: [
-              {
-                ...binding,
-                injectionPolicy: {
-                  allowedRequests: [{ ...agentRequest, presentation: { header: "authorization" } }],
-                },
-              },
-            ],
-            networkAccessPolicy: { allowed: [agentRequest] },
-          },
-        },
+        reason: "OpenShell refuses a retired selector in network and injection grants",
+        revision: retiredSelector,
       },
       {
         reason: "An executable-restricted Google account cannot be shared with every process",
@@ -2084,19 +2104,8 @@ ${NATIVE_WORKER_ENTRYPOINT}
         revision: mixedSubject,
       },
       {
-        reason: "OpenShell cannot enforce an Agent-wide grant even without a request selector",
-        revision: {
-          ...revision,
-          credentialDeployment: {
-            ...revision.credentialDeployment!,
-            networkAccessPolicy: {
-              allowed: [
-                ...revision.credentialDeployment!.networkAccessPolicy.allowed,
-                { subject: "agent", host: "other.example.test", ports: grant.ports },
-              ],
-            },
-          },
-        },
+        reason: "a missing stored binary cannot authorize whole-Agent access",
+        revision: missingSelector,
       },
       {
         reason: "two consumers cannot share one credential environment",
@@ -2203,8 +2212,7 @@ ${NATIVE_WORKER_ENTRYPOINT}
         },
       },
       {
-        reason:
-          "only the canonical broad model grant may cover the model executable and destination",
+        reason: "no unrestricted grant may cover the model executable and protected port",
         revision: {
           ...revision,
           sandboxPolicy: driver.admitNetworkPolicy([grant, duplicateModelGrant], 1),
