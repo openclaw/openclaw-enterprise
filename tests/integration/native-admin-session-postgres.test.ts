@@ -96,7 +96,9 @@ async function openNativeAdminSocketScenario(
   let principal = administrator;
   let operator: SessionOperator | undefined;
   if (options.mode === "chat") {
-    operator = await createAgentPermissionSession(apiA, namespace.id, agent.id, label, ["operate"]);
+    operator = await createAgentPermissionSession(apiA, namespace.id, agent.id, label, [
+      "interact",
+    ]);
     session = operator.session;
     principal = operator.principal;
     parentSession = await parentSessionRow(apiA, operator.credentials.email);

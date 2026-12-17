@@ -1451,6 +1451,7 @@ function repositories(
     holdAuthenticationSession: async () => false,
     // One in-process State applies each unit of work alone; there is nothing to serialize with.
     holdIAMConfiguration: async () => undefined,
+    consumeAgentInteractCheck: async () => false,
     holdCredentialProxyAdmission: async () => undefined,
   };
 

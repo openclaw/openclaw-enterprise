@@ -1,7 +1,8 @@
 # Submit work to an Agent over HTTP
 
-Use a deployed Kubernetes Compute Agent and a human session or service API key
-with exact-Agent `operate`. Obtain the OCE Agent ID from its API response.
+Use a deployed Kubernetes Compute Agent and a human session or non-Agent
+service API key with [exact-Agent `interact`](topics/iam.md#grant-chat-on-one-agent).
+Obtain the OCE Agent ID from its API response.
 [Create and deploy an Agent](http-api-agent.md) if needed. Browser chat does not
 need to be enabled. Configure an external API proxy to accept 20 MiB bodies,
 allow at least 660 seconds per request, and relay SSE without response buffering.
