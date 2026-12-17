@@ -41,8 +41,12 @@ Under **Models offered by this provider**, choose how to build the checklist:
 Review the separate `GET <baseUrl>/models` request before saving. OCC sends it
 when an Agent creator [selects a Namespace key](../../console/create-and-deploy.md#create-an-agent),
 not when you publish the provider. The provider stores neither the key nor its results.
-An optional default applies only if the model is available. You can set names,
-token limits and prices. Dedicated OpenClaw uses its defaults for omitted metadata.
+An optional default applies only if the model is available. You can override
+display names, token limits and prices.
+
+OCC lists models from the API Pod, independently of Compute. The provider must
+be reachable from that Pod for discovery to work. OCC rejects redirects and
+limits the lookup to 10 seconds, 4 MiB per response, 10 pages and 10,000 IDs.
 
 Agent create and provisioning accept `modelProviderId`. On update, omit it to
 keep the selection or send `null` to clear it. The Source must use the selected
@@ -100,8 +104,10 @@ For OpenClaw, Compute replaces the default OpenAI URL in model metadata with
 the selected endpoint. Custom URLs and API adapters must match the selected
 provider, even with an override. Compute checks every Embedded model row and
 every row it renders for Dedicated OpenClaw. For a custom endpoint, Dedicated
-OpenClaw needs a Credential Source. Without a saved provider, also supply
-the context window, maximum output tokens and all four cost values.
+OpenClaw needs a Credential Source. Whether you select a saved provider or
+write the Configuration yourself, you can omit the context window, maximum
+output tokens and pricing. OpenClaw uses its catalog and defaults. If you
+supply prices, include input, output, cache read and cache write.
 
 New deployments save requested overrides in `harness.overrides` and resolved
 settings in `harness.configuration`. Compute fingerprints the saved provider.

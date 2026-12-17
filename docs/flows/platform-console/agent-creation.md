@@ -1,7 +1,7 @@
 ---
 created: 2026-10-20
-updated: 2026-12-16
-last_updated_session: authoring-run/2d546e68-2ce6-4639-91fc-91997c9781c5
+updated: 2026-12-17
+last_updated_session: authoring-run/75931e4d-87bc-4be2-a0f7-f0fe3d50ea07
 ---
 
 # Console Agent creation
@@ -87,9 +87,9 @@ Configuration unchanged. See [runtime admission](../../reference/harness-executi
 
 [Changing keys](../../../apps/controller/src/console/agents/named-provider-choices.mts) cancels pending lookups.
 [`SetupDiscovery.discoverAgentModels`](../../../packages/occ/src/setup-discovery.ts)
-checks grants and recipient around TokenService resolution, then filters
-[Compute results](../../../apps/controller/src/drivers/compute/model-discovery.ts)
-by [provider mode](../../reference/drivers/kubernetes-compute/model-provider.md#saved-model-providers).
+checks access and destination before and after TokenService resolves the key.
+OCC [lists models](../../../apps/controller/src/connections/model-discovery.ts)
+and filters them by [provider mode](../../reference/drivers/kubernetes-compute/model-provider.md#saved-model-providers).
 If `applyDiscoveredModels` cannot update the draft, the form keeps the JSON
 and its Undo history. Correct the draft and select **Retry model discovery**.
 
@@ -260,6 +260,7 @@ Switching methods hides that feedback without changing the lookup or saved choic
 
 ## Changelog
 
+- 2026-12-17 19:31: Trace model lookup in OCC. (authoring-run/75931e4d-87bc-4be2-a0f7-f0fe3d50ea07 - 211ac0b8321dea31c0534ef95c3d87302aad26fb)
 - 2026-12-16 11:23: Trace adding a provider before choosing its models and default. (authoring-run/2d546e68-2ce6-4639-91fc-91997c9781c5 - 296f1f205e)
 - 2026-12-16 00:59: Trace model discovery after Source selection. (authoring-run/46423dec-5bd5-493a-afd7-0d630b9364d5 - 623c10cd610c076886fc5076b44753ed5d72a080)
 - 2026-12-15 21:12: Trace the model checklist and the default for new sessions. (authoring-run/f1c0b9e3-4b04-4f71-8a2e-4640aa8f010f - 45711434f13cbd676c99b4026f9410bd8fc03915)

@@ -1939,7 +1939,6 @@ export const occApiRoutes = [
       response: {
         200: AgentModelListResponse,
         429: ErrorResponseRef,
-        501: ErrorResponseRef,
         ...createErrors,
       },
     },

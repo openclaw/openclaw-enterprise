@@ -13,6 +13,7 @@ import { PluginPackageInspectionError } from "@openclaw-enterprise/contracts";
 import { ResourceStateConflictError, type OpenClawController } from "@openclaw-enterprise/occ";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { listMcpToolNames } from "../connections/mcp-tool-discovery.ts";
+import { listProviderModels } from "../connections/model-discovery.ts";
 import type { createPluginMarketplace } from "../plugin-marketplace.ts";
 import { jsonPointer } from "./error-details.ts";
 import { cappedPath, failure } from "./errors.ts";
@@ -260,6 +261,7 @@ export function createDiscoveryHandlers(deps: DiscoveryHandlersDeps) {
         context.actorId,
         namespaceId,
         request.body as DiscoverAgentModelsBody,
+        listProviderModels,
       );
       reply.header("cache-control", "no-store");
       reply.send({ data: models, meta: { requestId: request.id } });

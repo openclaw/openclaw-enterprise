@@ -37,6 +37,13 @@ import { providerTemplateApproved } from "./model-provider-operations.ts";
 import { credentialSourceRef } from "./credential-source-metadata.ts";
 import { CHANNEL_SOURCE_RESOLUTION_TIMEOUT_MS } from "./channel-secret-bindings.ts";
 
+/** The controller's HTTP client receives the key only after OCC authorizes the request. */
+export type ModelCatalogReader = (
+  input:
+    | Extract<DiscoverAgentModelsBody, { apiKey: string }>
+    | { readonly baseUrl: string; readonly apiKey: string },
+) => Promise<readonly { readonly id: string; readonly name: string }[]>;
+
 export interface LookupChannelDirectoryInput {
   readonly sourceId: string;
   /** The channel provider whose installed Channel Driver serves this lookup. */
@@ -62,7 +69,6 @@ interface SetupDiscoveryDependencies {
     agentId: string,
     facet: SandboxFacet,
   ) => Promise<{ readonly configuration: DriverConfigurationDescriptor | undefined }>;
-  readonly selectCompute: () => ComputeDriver;
   readonly ownedTokenServiceDriver: (instanceId: string) => TokenServiceDriver;
   readonly channelDriver: (provider: string) => ChannelDriver | undefined;
   readonly requireGatewaySourceDelivery: (instanceId: string) => {
@@ -198,8 +204,9 @@ export class SetupDiscovery {
     principalId: string,
     namespaceId: string,
     input: DiscoverAgentModelsBody,
+    readModels: ModelCatalogReader,
   ) {
-    const { authority, transactions, selectCompute, ownedTokenServiceDriver } = this.dependencies;
+    const { authority, transactions, ownedTokenServiceDriver } = this.dependencies;
     const authorize = async () => {
       await authority.authorize(principalId, "create", {
         kind: "agent",
@@ -215,29 +222,11 @@ export class SetupDiscovery {
       }
     };
     await authorize();
-    const driver = selectCompute();
-    if (!driver.discoverHarnessModels) {
-      throw new NotImplementedError(
-        "agent_models.discovery",
-        "Model discovery is unavailable. Enter a model ID manually.",
-      );
-    }
-    // Never forward a caller-supplied URL, even to a Driver that supports saved providers.
-    const discover = async (
-      request: Parameters<NonNullable<ComputeDriver["discoverHarnessModels"]>>[0],
-    ) => {
-      try {
-        return await driver.discoverHarnessModels!(request);
-      } catch (error) {
-        throw new ModelDiscoveryError(
-          error instanceof ModelDiscoveryError ? error.reason : "unavailable",
-        );
-      }
-    };
     if ("apiKey" in input) {
       await transactions.read((state) => exactNamespace(state, namespaceId));
+      // Built-in requests cannot supply a destination. Only the saved provider sets one.
       const { provider, authMethod, apiKey } = input;
-      return discover({ provider, authMethod, apiKey });
+      return readModels({ provider, authMethod, apiKey });
     }
 
     // The admin opts this provider into discovery. Its inference route must still be
@@ -291,7 +280,7 @@ export class SetupDiscovery {
     ) {
       throw new ResourceStateConflictError("The discovery target changed. Refresh and retry.");
     }
-    const rows = await discover({ baseUrl: provider.baseUrl, apiKey: credential });
+    const rows = await readModels({ baseUrl: provider.baseUrl, apiKey: credential });
     const catalog = new Map(provider.models.map((model) => [model.id, model]));
     const choices = [];
     for (const { id, name } of rows) {

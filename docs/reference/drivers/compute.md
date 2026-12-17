@@ -65,7 +65,6 @@ kind: reference/driver
   - [`observeRevision`](#method-observe-revision)
   - [`observeCredentialDeployment`](#method-observe-credential-deployment)
   - [`getRuntimeImages`](#method-get-runtime-images)
-  - [`discoverHarnessModels`](#method-discover-harness-models)
   - [`diagnoseAgentDeployment`](#method-diagnose-agent-deployment)
   - [`describeAgentRuntime`](#method-describe-agent-runtime)
   - [`readAgentRuntimeLogs`](#method-read-agent-runtime-logs)
@@ -148,17 +147,9 @@ For exports, `ComputeRevisionContext.gatewayStartupCredentials` supplies Worker-
 | <a id="method-observe-revision"></a>`observeRevision`                                                                | Optional    | Read Harness state for an unverified repository execution. Failure yields `unknown`. This cannot establish Git execution identity.                                                                                                                                                                                                                        |
 | <a id="method-observe-credential-deployment"></a>`observeCredentialDeployment`                                       | Optional    | Read only the paired Credential Proxy status of a retained deployment, or `undefined` without its Namespace. Behind a pending non-model withdrawal, the worker enforces a 5-second wait limit and fails maintenance on `failed`.                                                                                                                          |
 | <a id="method-get-runtime-images"></a>`getRuntimeImages`                                                             | Optional    | Report revision-owned containers, excluding separate Sandbox Driver workloads. Return full lowercase 40-character Git SHAs for known commits and `null` for unknown image IDs or commits; never infer commits from tags. OCC returns entries without validation. Without a selected revision it reports `undeployed`; without this method, `unsupported`. |
-| <a id="method-discover-harness-models"></a>`discoverHarnessModels`                                                   | Optional    | List IDs and names with `provider` and `authMethod` or OCC-resolved `baseUrl`. Never persist `apiKey`.                                                                                                                                                                                                                                                    |
 | <a id="method-diagnose-agent-deployment"></a>`diagnoseAgentDeployment`                                               | Optional    | Return current checks for one revision. Without support, OCC reports dependency unavailable.                                                                                                                                                                                                                                                              |
 | <a id="method-describe-agent-runtime"></a>`describeAgentRuntime`                                                     | Optional    | Describe the revision's workloads and log sources. Without this method, the runtime description and log routes return `501`.                                                                                                                                                                                                                              |
 | <a id="method-read-agent-runtime-logs"></a>`readAgentRuntimeLogs`                                                    | Optional    | Return raw lines from a listed, revision-owned container within the request limits. Without it, Compute container logs are unavailable. Sandbox logs use the paired Sandbox Driver.                                                                                                                                                                       |
-
-### Model discovery
-
-Require Namespace `agent:create` and [saved Source](kubernetes-compute/model-provider.md#saved-model-providers) `operate`.
-[Docker and Kubernetes](../../../apps/controller/src/drivers/compute/model-discovery.ts)
-reject redirects. [Limits](../console/create-and-deploy.md#create-an-agent): 10 seconds,
-4 MiB per response, 10 pages, 10,000 IDs.
 
 <a id="optional-gateway-endpoint-resolution"></a>
 

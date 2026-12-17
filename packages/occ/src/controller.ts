@@ -146,7 +146,7 @@ import {
   type ValidateAgentCreateInput,
 } from "./agent-drafts.ts";
 import { type DriverFor } from "./driver-registry.ts";
-import { type LookupChannelDirectoryInput } from "./setup-discovery.ts";
+import type { LookupChannelDirectoryInput, ModelCatalogReader } from "./setup-discovery.ts";
 import { type AgentCredentialSourceInput } from "./agent-credential-withdrawal.ts";
 import { type HarnessResolver } from "./agent-harness-topology.ts";
 import type { SandboxPolicyPreview } from "./sandbox-policy.ts";
@@ -1681,8 +1681,14 @@ export class OpenClawController {
     principalId: string,
     namespaceId: string,
     input: DiscoverAgentModelsBody,
+    readModels: ModelCatalogReader,
   ) {
-    return this.composition.setupDiscovery.discoverAgentModels(principalId, namespaceId, input);
+    return this.composition.setupDiscovery.discoverAgentModels(
+      principalId,
+      namespaceId,
+      input,
+      readModels,
+    );
   }
 
   async discoverAgentPlugins(

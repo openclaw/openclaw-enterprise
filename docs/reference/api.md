@@ -8991,7 +8991,6 @@ Example request
 | `415` | The request content type is not supported. |
 | `429` | Too many requests. Wait for Retry-After and try again. |
 | `500` | The platform request could not be completed. |
-| `501` | The selected Driver does not support this operation. |
 | `503` | A required dependency is unavailable. |
 
 **`200` response body:** `application/json`

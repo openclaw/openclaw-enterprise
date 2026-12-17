@@ -51,7 +51,7 @@ import {
 
 import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
-import { InMemoryPlatformState, ModelDiscoveryError } from "../../packages/occ/src/index.ts";
+import { InMemoryPlatformState } from "../../packages/occ/src/index.ts";
 import { apiErrorResponse, proxyErrorResponse } from "../helpers/api-error-response.ts";
 import { createProxyModelFixture } from "./console-proxy-model-fixture.ts";
 import {
@@ -2308,14 +2308,14 @@ test("Agent creation blocks an incompatible fallback after changing provider unt
 test("Create Agent binds a saved provider to a matching Namespace credential", async (t) => {
   const { fixture, namespace } = await createProxyModelFixture(t, "Reusable provider", {
     defaultPresets: [defaultCodexPreset],
-    // Only the remote inventory is scripted. The Console uses OCC and the saved Source.
-    async discoverHarnessModels({ apiKey }) {
-      const ids =
-        apiKey === "test-inference-key"
-          ? ["qwen3-8b", "qwen3-32b", "qwen3-coder"]
-          : ["qwen3-8b", "test-only"];
-      return ids.map((id) => ({ id, name: id }));
-    },
+  });
+  // Only the inference server is scripted. OCC resolves the selected key and lists its models.
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    const ids =
+      new Headers(init.headers).get("authorization") === "Bearer test-inference-key"
+        ? ["qwen3-8b", "qwen3-32b", "qwen3-coder"]
+        : ["qwen3-8b", "test-only"];
+    return Response.json({ data: ids.map((id) => ({ id })) });
   });
   const host = "inference.example.com";
   const template = await fixture.request("POST", "/connection-templates", {
@@ -2507,13 +2507,12 @@ test("Create Agent registers a Chat Completions provider with a custom base path
   let inventory: string[] | undefined;
   const { fixture, namespace } = await createProxyModelFixture(t, "Private inference", {
     defaultPresets: [defaultCodexPreset],
-    async discoverHarnessModels() {
-      if (!inventory) {
-        throw new ModelDiscoveryError("unavailable");
-      }
-      return inventory.map((id) => ({ id, name: id }));
-    },
   });
+  t.mock.method(globalThis, "fetch", async () =>
+    inventory
+      ? Response.json({ data: inventory.map((id) => ({ id })) })
+      : new Response(null, { status: 503 }),
+  );
   const host = "model.tenant.svc.cluster.local";
   const template = await fixture.request("POST", "/connection-templates", {
     body: {

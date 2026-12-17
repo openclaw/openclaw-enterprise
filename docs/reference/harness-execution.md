@@ -203,8 +203,8 @@ can match several IDs but does not identify which rows to deploy.
 
 Session choices share the primary's provider. Selecting an alternative does
 not configure automatic fallback. Dedicated OpenClaw checks each endpoint.
-With a [saved provider](drivers/kubernetes-compute/model-provider.md#saved-model-providers)
-it can use OpenClaw defaults for missing limits and prices.
+[Token limits and pricing](drivers/kubernetes-compute/model-provider.md#harness-behavior)
+are optional for both saved providers and hand-authored Configurations.
 
 On Kubernetes, a dedicated Codex Gateway with a workspace-node ID or binding
 path keeps `reasoning`, `thinkingLevelMap`, and

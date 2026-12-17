@@ -316,7 +316,6 @@ import {
   modelProviderConfiguration,
   type ModelProviderConfiguration,
 } from "../model-provider.ts";
-import { discoverHarnessModels } from "../model-discovery.ts";
 import {
   DELIBERATE_RESTART_EXIT_STATUS,
   DELIBERATE_RESTART_MESSAGE,
@@ -3174,23 +3173,20 @@ function harnessPrimaryModel(
 // The startup model probe gets only the selected provider's settings, the primary model's entry
 // and the binding's credential, so a reference there (other than the binding's apiKey) cannot
 // resolve. Another Compute may resolve it, so Configuration save accepts it; Kubernetes admission
-// names the setting, never its value (finding 2828). On Dedicated OpenClaw the probe gets the
-// primary model's entry as nativeRuntimeConfiguration renders it for the
+// names the setting, never its value (finding 2828). On Dedicated OpenClaw (`nativeAuthMethod`
+// set) the probe gets the primary model's entry as nativeRuntimeConfiguration renders it for the
 // native worker: no other entry can supply its endpoint (findings 2882, 2883), and the probe
 // resolves the same model ID and checked endpoint as the worker (finding 2903). The checked
 // endpoint is the provider default, not a row setting (finding 2904). No other authored provider
 // setting reaches that probe, as none reaches the worker (finding 2905).
 function harnessProbeConfiguration(
   configuration: OpenClawConfigurationDocument,
-  harness: RevisionHarnessDescriptor,
-  authMethod: HarnessAuthSnapshot["method"],
-  settingError: (setting: string, requirement: string) => Error,
+  embedded = false,
+  settingError: (setting: string, requirement: string) => Error = preparationSettingError,
+  nativeAuthMethod?: HarnessAuthSnapshot["method"],
 ): object {
   const model = harnessPrimaryModel(configuration);
-  const { providerId, environmentName } = harnessModelAuthentication(
-    configuration,
-    harness.mode === "embedded",
-  );
+  const { providerId, environmentName } = harnessModelAuthentication(configuration, embedded);
   const provider = asRecord(asRecord(asRecord(configuration.models)?.providers)?.[providerId]);
   let fragment: Record<string, unknown> | undefined =
     provider === undefined ? undefined : { ...provider };
@@ -3210,12 +3206,12 @@ function harnessProbeConfiguration(
   if (fragment !== undefined && environmentName === CUSTOM_MODEL_API_KEY) {
     fragment.apiKey = { source: "env", provider: "default", id: CUSTOM_MODEL_API_KEY };
   }
-  if (harness.mode === "dedicated") {
+  if (nativeAuthMethod !== undefined) {
     // An authored row may carry the provider prefix (openai/<id>); OpenClaw's probe then cannot
     // route a known model whose row endpoint differs from the provider's, while the worker gets
     // the split ID. The rendered row also makes its checked endpoint the provider default, so an
     // unchecked provider baseUrl never reaches the probe.
-    const rendered = nativeRuntimeConfiguration(configuration, harness, authMethod, settingError);
+    const rendered = nativeRuntimeConfiguration(configuration, settingError, nativeAuthMethod);
     const { id } = splitModelRef(model);
     // The rendering holds one row for each selected model, the primary included.
     const primary = rendered.models.providers.openai.models.find((row) => row.id === id)!;
@@ -3574,15 +3570,12 @@ function requireComputeNativeHookRelay(
   }
 }
 
-// The dedicated OpenClaw model catalog: every selected model is openai/<id> with exactly one
-// entry under models.providers.openai.models. Saved providers may omit token limits and
-// pricing: OpenClaw applies its catalog and defaults. Hand-authored configurations still
-// supply that metadata. Refusals name the setting, not the model reference.
+// Dedicated OpenClaw needs one explicit route per selected model. Leave omitted
+// token limits and pricing to OpenClaw's catalog and defaults in both the worker and probe.
 function nativeRuntimeConfiguration(
   configuration: OpenClawConfigurationDocument,
-  harness: RevisionHarnessDescriptor,
-  authMethod: HarnessAuthSnapshot["method"],
   createError: (setting: string, requirement: string) => Error,
+  authMethod: HarnessAuthSnapshot["method"],
 ) {
   const defaults = asRecord(asRecord(configuration.agents)?.defaults);
   if (asRecord(defaults?.embeddedAgent)?.runtimeServer !== undefined) {
@@ -3607,9 +3600,6 @@ function nativeRuntimeConfiguration(
   if (openai.headers !== undefined) {
     throw createError("models.providers.openai.headers", "must be unset on Dedicated OpenClaw");
   }
-  const savedProvider = harness.modelProviderId !== undefined;
-  const validLimit = (value: unknown) =>
-    isPositiveSafeInteger(value) || (savedProvider && value === undefined);
   const runtimeModels = selections.map(({ provider, id, matches }) => {
     if (provider !== "openai" || !id) {
       throw createError(
@@ -3630,32 +3620,38 @@ function nativeRuntimeConfiguration(
     }
     const api = entry.api ?? openai.api;
     const baseUrl = entry.baseUrl ?? openai.baseUrl;
-    const contextWindow = entry.contextWindow ?? openai.contextWindow;
-    const maxTokens = entry.maxTokens ?? openai.maxTokens;
-    const pricing = entry.cost ?? openai.cost;
-    const cost = asRecord(pricing);
-    const validCost =
-      cost === undefined
-        ? savedProvider && pricing === undefined
-        : ["input", "output", "cacheRead", "cacheWrite"].every(
-            (key) => typeof cost[key] === "number" && Number.isFinite(cost[key]) && cost[key] >= 0,
-          );
+    if (!isNonEmptyString(api) || !isNonEmptyString(baseUrl)) {
+      throw createError(setting, "must set api and baseUrl here or on models.providers.openai");
+    }
+    const {
+      contextWindow = openai.contextWindow,
+      maxTokens = openai.maxTokens,
+      cost: pricing = openai.cost,
+    } = entry;
     if (
-      !isNonEmptyString(api) ||
-      !isNonEmptyString(baseUrl) ||
-      !validLimit(contextWindow) ||
-      !validLimit(maxTokens) ||
-      !validCost
+      (contextWindow !== undefined && !isPositiveSafeInteger(contextWindow)) ||
+      (maxTokens !== undefined && !isPositiveSafeInteger(maxTokens))
     ) {
       throw createError(
         setting,
-        savedProvider
-          ? "requires api and baseUrl; supplied token limits must be positive integers and costs must be non-negative"
-          : "must set api, baseUrl, positive integer contextWindow and maxTokens, and non-negative cost input, output, cacheRead and cacheWrite (here or on models.providers.openai) on Dedicated OpenClaw",
+        "must use positive integers for supplied contextWindow and maxTokens",
       );
     }
-    const endpoint = normalizeOpenAiBaseUrl(baseUrl as string);
-    if (endpoint === undefined || baseUrlRewritesIpv4(baseUrl as string)) {
+    const cost = asRecord(pricing);
+    if (
+      pricing !== undefined &&
+      (cost === undefined ||
+        ["input", "output", "cacheRead", "cacheWrite"].some(
+          (key) => typeof cost[key] !== "number" || !Number.isFinite(cost[key]) || cost[key] < 0,
+        ))
+    ) {
+      throw createError(
+        `${setting}.cost`,
+        "must supply non-negative input, output, cacheRead and cacheWrite prices",
+      );
+    }
+    const endpoint = normalizeOpenAiBaseUrl(baseUrl);
+    if (endpoint === undefined || baseUrlRewritesIpv4(baseUrl)) {
       throw createError(
         `${setting}.baseUrl`,
         "(or models.providers.openai.baseUrl) must be an HTTPS endpoint without credentials, query, fragment, or wildcard on Dedicated OpenClaw",
@@ -3921,8 +3917,6 @@ function gatewayDocumentBeforeLanBind(
 }
 
 export class KubernetesComputeDriver implements ComputeDriver {
-  readonly discoverHarnessModels = discoverHarnessModels;
-
   requiresStoppedPredecessors(revision: AgentRevision): boolean {
     return revision.harness.mode === "dedicated";
   }
@@ -5592,7 +5586,12 @@ export class KubernetesComputeDriver implements ComputeDriver {
     }
     // On Dedicated OpenClaw this renders the native catalog too (nativeRuntimeConfiguration).
     if (openclaw) {
-      harnessProbeConfiguration(configuration, harness, method, callerSettingError);
+      harnessProbeConfiguration(
+        configuration,
+        embedded,
+        callerSettingError,
+        native ? method : undefined,
+      );
     }
     if (codex) {
       requireCodexGatewayConfigurationShape(configuration);
@@ -16931,9 +16930,8 @@ export class KubernetesComputeDriver implements ComputeDriver {
     if (kind === "native-worker") {
       const configuration = nativeRuntimeConfiguration(
         revision.configuration,
-        revision.harness,
-        revision.harnessAuth.method,
         preparationSettingError,
+        revision.harnessAuth.method,
       );
       return { kind, configuration: JSON.stringify(configuration) };
     }
@@ -18513,9 +18511,9 @@ export class KubernetesComputeDriver implements ComputeDriver {
                 value: JSON.stringify(
                   harnessProbeConfiguration(
                     revision.configuration,
-                    revision.harness,
-                    revision.harnessAuth.method,
+                    embedded,
                     preparationSettingError,
+                    revision.harness.mode === "dedicated" ? revision.harnessAuth.method : undefined,
                   ),
                 ),
               },

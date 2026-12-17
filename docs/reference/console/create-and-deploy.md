@@ -128,9 +128,9 @@ with API-key authentication and clears the model unless JSON specifies it.
 API-key Harness switches preserve both. Starter models do not guarantee compatibility.
 
 Discovery requires Namespace Agent `create` and, for saved keys, Source `operate`.
-Built-ins send the supplied credential without saving it, list Codex models
-for `codex_pat` and allow manual entry on failure. Verify API Pod DNS and HTTPS
-access. Discovery uses unrestricted control-plane egress, not the Harness Sandbox.
+For built-ins, the [API](../api.md#post-namespacesnamespaceidagentsmodels)
+uses the supplied credential without saving it and lists Codex models for
+`codex_pat`. Check DNS and HTTPS access from the API Pod, not the Harness Sandbox.
 
 Errors distinguish rejection, throttling, connectivity and invalid responses.
 They include request IDs, never upstream bodies.

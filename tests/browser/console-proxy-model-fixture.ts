@@ -21,7 +21,6 @@ type LoadedOptions = Parameters<typeof loadSelectedOpenShellAgentInstallation>[1
 type Options = NonNullable<Parameters<typeof createConsoleAppFixture>[1]> & {
   installTokenService?: boolean;
   computeDriver?: ComputeDriver;
-  discoverHarnessModels?: ComputeDriver["discoverHarnessModels"];
   sandboxInstallation?: LoadedOptions["installation"];
   gatewayClient?: LoadedOptions["gatewayClient"];
 };
@@ -38,7 +37,6 @@ export async function createProxyModelFixture(
     sandboxInstallation = buildSandboxInstallation(),
     gatewayClient = workspaceGatewayClient(),
     computeDriver,
-    discoverHarnessModels,
     ...appOptions
   } = options;
   const core = new FakeSecretCoreV1Api();
@@ -69,9 +67,6 @@ export async function createProxyModelFixture(
   Object.assign(core.namespaces.get(placed)!, { apiVersion: "v1", kind: "Namespace" });
   assert.ok(state);
   if (computeDriver === undefined) {
-    if (discoverHarnessModels) {
-      runtime.computeDriver.discoverHarnessModels = discoverHarnessModels;
-    }
     fixture.controller.registerDriver(runtime.computeDriver);
     fixture.controller.selectDriver("compute", runtime.computeDriver.id);
   }

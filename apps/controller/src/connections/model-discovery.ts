@@ -1,5 +1,4 @@
-import type { ComputeDriver } from "@openclaw-enterprise/contracts";
-import { ModelDiscoveryError } from "@openclaw-enterprise/occ";
+import { ModelDiscoveryError, type ModelCatalogReader } from "@openclaw-enterprise/occ";
 import { asRecord, isNonEmptyString, readCappedBody } from "@openclaw-enterprise/utils";
 
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
@@ -35,13 +34,8 @@ async function readDiscoveryResponse(response: Response): Promise<Record<string,
   return page;
 }
 
-/** Only OCC can supply a saved provider URL. Both API formats list models at the same path. */
-export const discoverHarnessModels: NonNullable<ComputeDriver["discoverHarnessModels"]> = async (
-  input,
-) => {
-  if ("provider" in input && input.provider !== "openai" && input.provider !== "anthropic") {
-    throw new ModelDiscoveryError("unavailable");
-  }
+/** OCC supplies either a built-in credential or the approved route and key for a saved provider. */
+export const listProviderModels: ModelCatalogReader = async (input) => {
   const pat = "authMethod" in input && input.authMethod === "codex_pat";
   if (pat && (input.provider !== "openai" || !input.apiKey.startsWith("at-"))) {
     // Native --with-access-token treats tokens without the at- prefix as identity JWTs.

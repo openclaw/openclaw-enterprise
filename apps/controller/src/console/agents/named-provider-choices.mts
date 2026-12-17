@@ -144,7 +144,7 @@ export function namedProviderChoices(
         return;
       }
       retry.hidden = false;
-      if (code === "MODEL_DISCOVERY_UNAVAILABLE" || code === "NOT_IMPLEMENTED") {
+      if (code === "MODEL_DISCOVERY_UNAVAILABLE") {
         manual = provider.discovery === "all";
         catalog = manual ? [] : provider.models;
         message.textContent = manual
