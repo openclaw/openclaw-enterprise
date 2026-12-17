@@ -187,7 +187,9 @@ validated index for an immutable PostgreSQL State snapshot within one unit of
 work. Later units see committed changes, including revocations, without a restart.
 
 For grant coverage only, Agent `administer` covers `read_logs` at the same or
-a narrower target scope. The reverse does not apply.
+a narrower target scope where the administrator can use that fallback.
+Where a Restriction denies `administer`, the issuer needs direct `read_logs`
+coverage unless both identities are denied `read_logs`. The reverse does not apply.
 
 Lookup returns `undefined` for invalid scope or policy and for absent or ambiguous
 matches. Authorization denies invalid requests or policy, unknown identities,

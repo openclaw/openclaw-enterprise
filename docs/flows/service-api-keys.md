@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
-updated: "2026-12-07"
-last_updated_session: "authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667"
+updated: "2026-12-09"
+last_updated_session: "authoring-run/d71c4dc9-d584-4576-b039-7f069bc8a559"
 ---
 
 # Service API Keys Flow
@@ -108,7 +108,10 @@ The handler asks the selected IAM Driver for the requested ServicePrincipal and
 checks that its ID and optional Namespace match exactly. Unknown identities,
 human Principals, Agent-owned ServicePrincipals, and mismatched scope return
 `400`. Successful lookup grants no new permission and passes the existing
-principal to Better Auth.
+principal to Better Auth after checking grant coverage. Native IAM counts
+Agent `administer` toward `read_logs` only where it grants equivalent access.
+Where a Restriction blocks that fallback, the issuer needs direct coverage
+unless the Restriction policy also blocks the recipient’s log grant.
 
 ### 2. Persist the key and freeze its scope
 
@@ -255,6 +258,8 @@ These commands describe the proof hooks, not a new runtime execution record.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-09: Account for scoped Restrictions when comparing log access. (authoring-run/d71c4dc9-d584-4576-b039-7f069bc8a559 - 0ad36e9a6c56a3fd874283dfef29e71aa2f1e75b)
 
 - 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
 
