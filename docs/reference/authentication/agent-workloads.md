@@ -123,7 +123,9 @@ or bound certificate expires. The JWT-SVID itself cannot authorize a read.
 
 ### Certificate binding
 
-Binding is on by default. The API caller uses its own SPIRE X.509-SVID and
+Binding is on by default. OCC then requires a trusted client certificate
+during the TLS handshake. Without one, the connection fails before OCC can
+return an HTTP status. The API caller uses its own SPIRE X.509-SVID and
 private key for mutual TLS. OCC signs the caller certificate's
 [SHA-256 thumbprint](https://www.rfc-editor.org/rfc/rfc8705.html#section-3.1)
 in `cnf["x5t#S256"]`. Each read must present the same leaf certificate on
@@ -139,7 +141,9 @@ a GET cannot satisfy a binding.
 
 With `requireBinding: false`, OCC issues bearer tokens. A proxy or broker
 still authenticates over mTLS at exchange. Anyone who obtains a bearer token
-can present it over HTTPS until it expires or OCC retires the assignment.
+can present it over HTTPS without a client certificate until it expires or
+OCC retires the assignment. If the caller presents an invalid certificate,
+OCC closes the connection.
 
 ## Retire before changing proxies
 

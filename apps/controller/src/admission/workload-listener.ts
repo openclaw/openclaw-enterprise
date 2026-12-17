@@ -70,9 +70,7 @@ export async function createWorkloadListener(
   const server = createServer({
     ...trust.context,
     requestCert: true,
-    // HTTPS bearer callers need no certificate. A presented but invalid one never
-    // admits a delegate, satisfies a binding or falls back to bearer authentication.
-    rejectUnauthorized: false,
+    rejectUnauthorized: profile.requireBinding,
     handshakeTimeout: 5_000,
     headersTimeout: 5_000,
     requestTimeout: 5_000,
@@ -81,8 +79,16 @@ export async function createWorkloadListener(
   server.on("secureConnection", (socket) => {
     try {
       const peer = workloadCertificate(socket, profile.trustDomain);
-      if (peer) {
+      if (peer && trustedPeer(trust, peer)) {
         peers.set(socket, peer);
+      } else if (
+        profile.requireBinding ||
+        socket.isSessionReused() ||
+        socket.getPeerCertificate().raw
+      ) {
+        // Only bearer mode accepts a full handshake without a client certificate.
+        // Never treat an untrusted certificate as an anonymous connection.
+        socket.destroy();
       }
     } catch {
       socket.destroy();

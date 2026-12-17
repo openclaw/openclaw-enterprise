@@ -225,9 +225,9 @@ async function fixture(t: TestContext, owner: "compute" | "sandbox") {
     );
   }
 
-  async function client(id?: string) {
+  async function client(id?: string, issuer = ca) {
     const leaf = id
-      ? await signedLeaf(directory, ca, {
+      ? await signedLeaf(directory, issuer, {
           name: randomUUID(),
           commonName: "peer",
           subjectAltName: "URI:" + id,
@@ -441,10 +441,17 @@ test(
     ]) {
       await caller.exchange(bad, 400);
     }
-    await anonymous.exchange(jwt, 400, caller.forwarded);
-    await anonymous.read(a.path, token, 401, api.port, caller.forwarded);
+    await assert.rejects(anonymous.read(a.path, token, 200, api.port, caller.forwarded), {
+      code: "ERR_SSL_TLSV13_ALERT_CERTIFICATE_REQUIRED",
+    });
+    await anonymous.exchange(jwt, 400, caller.forwarded, bearer.port);
     const unbound = await anonymous.exchange(jwt, 200, {}, bearer.port);
     await anonymous.read(a.path, unbound, 200, bearer.port);
+    const otherCA = await certificateAuthority(await temporaryDirectory(t, "occ-untrusted-"), {
+      caName: "untrusted issuer",
+    });
+    const untrusted = await client(a.evidence.workloadSpiffeId, otherCA);
+    await assert.rejects(untrusted.read(a.path, unbound, 200, bearer.port), { code: "ECONNRESET" });
     await caller.read(a.path, unbound, 401);
     await anonymous.read(a.path, token, 401, bearer.port);
 
