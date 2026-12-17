@@ -1034,7 +1034,12 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
           scope.workspace,
           context.signal,
           refused,
-          () => new OpenShellCredentialDeliveryRefusedError(),
+          // A Sandbox and its Providers live under their Workspace, so an absent Workspace
+          // cannot retain the binding or its staged delivery copy. Report it gone instead of
+          // failing the terminal Agent deletion that retries this same Workspace to exhaustion.
+          // A visible Workspace still repeats the target read, so a Sandbox that reappears
+          // or no longer matches its binding fails closed.
+          () => undefined,
           readSandbox,
         );
       const exactWithdrawal = input.bindingRefs !== undefined;

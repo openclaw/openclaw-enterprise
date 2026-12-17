@@ -210,7 +210,9 @@ verifies the target is stopped, then updates the stored policy to remove
 endpoints that reference the revision's credential Providers. It reads back the
 stored policy and confirms the Sandbox is still stopped before detaching those
 Providers. It checks the resulting Sandbox attachments. Compute deletes the
-saved target after Proxy cleanup succeeds.
+saved target after Proxy cleanup succeeds. A Workspace that OpenShell reports
+absent cannot retain its Sandbox or staged credential material, so Proxy cleanup
+also converges instead of failing the Agent deletion's exhausted retry.
 TokenService retains the Sources. See the
 [Credential Proxy lifecycle](../reference/drivers/credential-proxy.md#lifecycle).
 

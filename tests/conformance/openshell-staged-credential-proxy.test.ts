@@ -285,6 +285,7 @@ async function fixture(
     sandboxPresent: true,
     sandboxInventoryMode: "normal" as "normal" | "second-page" | "repeated-token",
     workspaceDenied: false,
+    workspaceAbsent: false,
     sandboxReadMode: "normal" as "normal" | "unavailable-after-detach",
     detachMode: "normal" as "normal" | "permission-denied",
     deleteMode: "normal" as "normal" | "unavailable" | "other-precondition",
@@ -401,6 +402,9 @@ async function fixture(
         throw Object.assign(new Error("Workspace role denied"), {
           code: grpc.status.PERMISSION_DENIED,
         });
+      }
+      if (state.workspaceAbsent) {
+        return undefined;
       }
       if (String(input.name) === "default") {
         return {
@@ -3406,6 +3410,23 @@ test("staged OpenShell Proxy removes the last target binding and its delivery co
   assert.equal(f.state.deletes.length, 1);
   assert.equal(f.state.profileDeletes.length, 1);
   assert.equal(f.state.updates.length, 0);
+});
+
+test("staged OpenShell Proxy converges withdrawal when its Workspace is absent", async (t) => {
+  const f = await fixture(t);
+  await f.configure();
+  // A Sandbox and its Providers are addressed under their Workspace, so a Workspace
+  // that no longer exists cannot retain this binding or its staged delivery copy.
+  // Credential withdrawal therefore converges instead of failing the terminal Agent
+  // deletion, whose worker would retry the same absent Workspace until it runs out
+  // of attempts. A visible Workspace still fails closed above, and so does a refused
+  // identity read.
+  f.state.sandboxPresent = false;
+  f.state.workspaceAbsent = true;
+  await f.proxy.removeDeployment(f.context, { targetRef: configuration.targetRef });
+  assert.equal(f.state.detaches.length, 0);
+  assert.equal(f.state.deletes.length, 0);
+  assert.equal(f.state.profileDeletes.length, 0);
 });
 
 function managedDelivery(f: Awaited<ReturnType<typeof fixture>>, proxyId: string) {

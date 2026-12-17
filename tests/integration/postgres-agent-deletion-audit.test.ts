@@ -14,6 +14,8 @@ import type {
 } from "../../packages/contracts/src/index.ts";
 import type { RemovedAccessBinding } from "../../packages/occ/src/index.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
+import { createAuthenticatedControllerRequest } from "../helpers/auth-session.ts";
+import { createPostgresControllerAuth } from "../helpers/password-hasher.ts";
 import { waitFor } from "../helpers/wait-for.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { BINDING_SUBJECT_INELIGIBLE } from "../helpers/refusal-text.mjs";
@@ -245,5 +247,150 @@ test(
     }
     assert.deepEqual(await finalizerTargets(), expected);
     assert.deepEqual(await finalizerRestrictions(), expectedRestrictions);
+  },
+);
+
+interface AgentDeletionWorkRow {
+  state: string;
+  actor_id: string;
+  attempt_count: number;
+}
+
+interface AgentDeletionRetryAuditRow {
+  actor_id: string;
+  details: {
+    takeover?: boolean;
+    previousActorId?: string;
+    workId?: string;
+  } | null;
+}
+
+/**
+ * Provisions a second password sign-in that holds delete on one exact Agent. The takeover
+ * rule is about holding that permission, not about being the initiator or an administrator,
+ * so the account joins through the public IAM Role and AccessBinding routes.
+ */
+async function exactAgentDeleteHolder(
+  fixture: Awaited<ReturnType<typeof createPostgresAgentApp>>,
+  label: string,
+  agent: Pick<AgentWire, "id">,
+  namespace: Pick<NamespaceWire, "id">,
+) {
+  const { pool, principal, state, controller, app, inject } = fixture;
+  const auth = await createPostgresControllerAuth({
+    mode: "development",
+    installationId: controller.installation.id,
+    baseURL: "https://console.oce.localhost",
+    agentDomain: "agents.oce.localhost",
+    secret: authSecret,
+    pool,
+  });
+  const credentials = {
+    email: `${label}-${randomUUID()}@example.com`,
+    password: `generated-password-${randomUUID()}`,
+  };
+  const account = await auth.createAccount({ ...credentials, name: label });
+  const seed = auth.principalSeed(account, { grant: "none" });
+  await state.appendNativeIAMPrincipal(seed);
+  const policyPath = `/namespaces/${namespace.id}/iam`;
+  const role = await inject("POST", `${policyPath}/roles`, {
+    permissions: [{ action: "delete", resourceKind: "agent" }],
+  });
+  assert.equal(role.statusCode, 201, role.body);
+  const binding = await inject("POST", `${policyPath}/access-bindings`, {
+    subjectKind: "identity",
+    subjectId: seed.principal.id,
+    roleId: role.json<IAMRoleResponse>().data.id,
+    resourceKind: "agent",
+    resourceId: agent.id,
+  });
+  assert.equal(binding.statusCode, 201, binding.body);
+  assert.equal(JSON.stringify(binding.body).includes(principal.id), false);
+  return {
+    principalId: seed.principal.id,
+    request: await createAuthenticatedControllerRequest(app, credentials),
+  };
+}
+
+test(
+  "another delete holder takes over a failed Agent deletion through the API",
+  requiresPostgres,
+  async (t) => {
+    const fixture = await createPostgresAgentApp(t, {
+      label: "agent-deletion-takeover",
+      authSecret,
+      // The deletion must enqueue its durable work so the takeover requeues a real row.
+      controllerOptions: { recordOperations: true },
+    });
+    const { pool, principal, inject, deployAgent } = fixture;
+    const {
+      namespace,
+      agent,
+    }: {
+      namespace: Pick<NamespaceWire, "id">;
+      agent: Pick<AgentWire, "id">;
+    } = await deployAgent("Agent deletion takeover");
+    const workKey = `agent:${agent.id}:reconcile:deleted`;
+
+    // A second account already holds delete on this exact Agent before the teardown. IAM
+    // refuses new bindings on a deleting Agent, and a real delete holder would have had the
+    // grant already.
+    const successor = await exactAgentDeleteHolder(
+      fixture,
+      "deletion-takeover-successor",
+      agent,
+      namespace,
+    );
+
+    // The initiating administrator requests deletion; its worker exhausts the teardown and
+    // leaves the durable deletion work terminal, as it does at its attempt limit.
+    const started = await inject("DELETE", `/namespaces/${namespace.id}/agents/${agent.id}`);
+    assert.equal(started.statusCode, 202, started.body);
+    await pool.query(
+      `UPDATE occ.controller_work
+       SET state = 'failed_permanent', attempt_count = 1, completed_at = clock_timestamp(),
+           reason_code = 'TEARDOWN_FAILED', claim_token = NULL, lease_expires_at = NULL
+       WHERE idempotency_key = $1`,
+      [workKey],
+    );
+
+    // The other delete holder takes over the terminal work through the real HTTP route,
+    // the real Controller, and the real requeue function.
+    const retried = await successor.request(
+      "DELETE",
+      `/namespaces/${namespace.id}/agents/${agent.id}`,
+    );
+    assert.equal(retried.status, 202, JSON.stringify(retried));
+
+    // Neither the initiating nor the successor Principal may leak through the response.
+    assert.equal(JSON.stringify(retried).includes(principal.id), false);
+    assert.equal(JSON.stringify(retried).includes(successor.principalId), false);
+
+    // The queue hands the exact durable work to the successor and resets its attempt count.
+    const { rows: works } = await pool.query<AgentDeletionWorkRow>(
+      `SELECT state, actor_id, attempt_count FROM occ.controller_work WHERE idempotency_key = $1`,
+      [workKey],
+    );
+    assert.deepEqual(works, [
+      {
+        state: "queued",
+        actor_id: successor.principalId,
+        attempt_count: 0,
+      },
+    ]);
+
+    // The retry audit records the takeover and the Principal it replaced.
+    const takeover = await waitFor("Agent deletion takeover audit", async () => {
+      const observed = await pool.query<AgentDeletionRetryAuditRow>(
+        `SELECT actor_id, details FROM occ.audit_events
+         WHERE action = 'openclaw.agents.delete.retry' AND resource_id = $1`,
+        [agent.id],
+      );
+      return observed.rows.length === 1 ? observed.rows[0] : undefined;
+    });
+    assert.equal(takeover.actor_id, successor.principalId);
+    assert.equal(takeover.details?.takeover, true);
+    assert.equal(takeover.details?.previousActorId, principal.id);
+    assert.equal(takeover.details?.workId, workKey);
   },
 );

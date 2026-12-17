@@ -18,7 +18,6 @@ import {
   type ControllerWorkState,
   type PlatformReadView,
   type PlatformStateStore,
-  type PlatformUnitOfWork,
 } from "../../packages/occ/src/index.ts";
 import { DEPLOYMENT_FAILED, MODEL_CREDENTIAL_REJECTED_RECORDED } from "../helpers/refusal-text.mjs";
 import {
@@ -126,45 +125,11 @@ function stateWithDeploymentWork(
     };
   }
   // The in-memory operation log never executes work, so it has no terminal record
-  // to requeue. When a terminal Agent deletion is overridden above, record the
-  // takeover here the way a durable queue would, after the same initiating-actor
-  // match. Only the transactional view offers the retry operation.
-  function withRetryableWork(view: PlatformUnitOfWork): PlatformUnitOfWork {
-    const wrapped = withWork(view);
-    return {
-      ...wrapped,
-      operations: {
-        ...wrapped.operations,
-        async retryFailedAgentDeletion(namespaceId, agentId, initiatingActorId, actorId) {
-          const key = `agent:${agentId}:reconcile:deleted`;
-          const work = deploymentWorks.get(key);
-          if (
-            work === undefined ||
-            work.state !== "failed_permanent" ||
-            work.actorId !== initiatingActorId
-          ) {
-            return wrapped.operations.retryFailedAgentDeletion(
-              namespaceId,
-              agentId,
-              initiatingActorId,
-              actorId,
-            );
-          }
-          const { completedAt: _completedAt, reasonCode: _reasonCode, ...requeued } = work;
-          deploymentWorks.set(key, {
-            ...requeued,
-            actorId,
-            state: "queued",
-            attemptCount: 0,
-          });
-          return true;
-        },
-      },
-    };
-  }
+  // to requeue. The takeover proof runs the real queue over PostgreSQL through the
+  // HTTP route in postgres-agent-deletion-audit.test.ts.
   return {
     read: (operation) => state.read((view) => operation(withWork(view))),
-    transact: (operation) => state.transact((view) => operation(withRetryableWork(view))),
+    transact: (operation) => state.transact((view) => operation(withWork(view))),
   };
 }
 
@@ -534,76 +499,6 @@ test("a refused deployment's status names its cause and remedy without naming pr
     assert.deepEqual(statusData.error, { code: reasonCode, message }, reasonCode);
     assert.equal(JSON.stringify(status.body).includes(fixture.principal.id), false, reasonCode);
   }
-});
-
-test("a deletion retry by another delete holder takes over the terminal work and audits it", async () => {
-  const deploymentWorks: DeploymentWorkOverrides = new Map();
-  const controller = await configuredController({ deploymentWorks, recordOperations: true });
-  const { fixture } = controller;
-  await bootstrap(controller);
-  const namespace = await createNamespace(controller, "deletion-takeover");
-  const agent = await createAgent(controller, namespace.id, "takeover-agent");
-  await fixture.markNamespaceReady(namespace.id);
-  const started = await controller.request(
-    "DELETE",
-    `/namespaces/${namespace.id}/agents/${agent.id}`,
-  );
-  assert.equal(started.status, 202, JSON.stringify(started.body));
-  // The administrator's teardown failed permanently; it still holds delete.
-  const workKey = `agent:${agent.id}:reconcile:deleted`;
-  deploymentWorks.set(workKey, {
-    kind: "lifecycle",
-    idempotencyKey: workKey,
-    namespaceId: namespace.id,
-    agentId: agent.id,
-    actorId: fixture.principal.id,
-    state: "failed_permanent",
-    availableAt: new Date(0),
-    attemptCount: 1,
-    completedAt: new Date(1),
-    reasonCode: "AUTHORIZATION_DENIED",
-    createdAt: new Date(0),
-    updatedAt: new Date(1),
-  });
-
-  const { principal: other } = await fixture.createAuthPrincipal("deletion-takeover-other");
-  fixture.state.identities.push(other);
-  fixture.state.roles.push({
-    id: "role-deletion-takeover",
-    namespaceId: namespace.id,
-    permissions: [{ action: "delete", resourceKind: "agent" }],
-  });
-  fixture.state.bindings.push({
-    id: "binding-deletion-takeover",
-    namespaceId: namespace.id,
-    subjectKind: "identity",
-    subjectId: other.id,
-    roleId: "role-deletion-takeover",
-    resourceKind: "agent",
-    resourceId: agent.id,
-  });
-  const retried = await injectedRequest(
-    fixture.createApp(other),
-    "DELETE",
-    `/namespaces/${namespace.id}/agents/${agent.id}`,
-  );
-  assert.equal(retried.status, 202, JSON.stringify(retried.body));
-  assert.equal(JSON.stringify(retried.body).includes(fixture.principal.id), false);
-  assert.equal(JSON.stringify(retried.body).includes(other.id), false);
-  // OCC hands the terminal teardown to the caller that holds delete.
-  const requeued = deploymentWorks.get(workKey);
-  assert.ok(requeued, "the takeover must requeue the terminal work");
-  assert.equal(requeued.actorId, other.id);
-  assert.equal(requeued.state, "queued");
-
-  assert(fixture.auditSink instanceof InMemoryAuditSink);
-  const takeover = fixture.auditSink.events.findLast(
-    (event) => event.action === "openclaw.agents.delete.retry" && event.actorId === other.id,
-  );
-  assert.ok(takeover, "the takeover must be audited");
-  assert.equal(takeover.details?.takeover, true);
-  assert.equal(takeover.details?.previousActorId, fixture.principal.id);
-  assert.equal(takeover.details?.workId, workKey);
 });
 
 test("Installation deployment inventory fails closed on incomplete authorization and reports in-flight work", async () => {

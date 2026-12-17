@@ -735,7 +735,8 @@
     {
       "path": "tests/integration/postgres-agent-deletion-audit.test.ts",
       "expectedTests": [
-        "Agent deletion request does not predict finalizer removals or wait for audit enrichment"
+        "Agent deletion request does not predict finalizer removals or wait for audit enrichment",
+        "another delete holder takes over a failed Agent deletion through the API"
       ],
       "ownership": {
         "scenario": "observability/trace-audit"
