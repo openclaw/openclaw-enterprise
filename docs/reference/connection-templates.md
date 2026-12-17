@@ -70,13 +70,12 @@ removes the original store. Register again only after the reservation clears.
 
 Open **Credentials → Connection templates → Create connection template**.
 The editor opens blank. Enter settings or [import JSON](../guides/console/secrets.md#start-from-an-example-or-json).
-The Console offers plugin examples only when you open the editor from
+Plugin examples are available only from
 [plugin details or **Connect account**](../guides/topics/openclaw-plugins.md#select-a-plugin-and-account).
 
-Review the settings before saving. **Template availability** starts with
-the current readable Namespace. If there is none, choose availability.
-Choose **Installation-wide** to share across Namespaces. The authentication
-method (**Static Template** or **OAuth**) and availability are fixed after creation.
+**Template availability** defaults to the current readable Namespace, if any.
+Choose **Installation-wide** to share across Namespaces. You cannot change availability
+or authentication method (**Static Template** or **OAuth**) after creation.
 
 Select **Static Template** for a credential an operator supplies and replaces.
 Enter the **Template name** and add each allowed **Method**, **Host**, **Port**
@@ -84,9 +83,9 @@ and **Path** under **API destinations**. A terminal `/**` includes the path
 subtree. Choose **Create template**. Use **Edit** and **Save changes** to
 rename the Template or change destinations. Static Templates need no Client.
 
-New Installations start without a Google Template. To create one, use the
-[Google Workspace example](../guides/console/secrets.md#register-a-google-oauth-client).
-Existing Templates and connections keep their settings.
+New Installations have no Google Template. The
+[Google Workspace example](../guides/console/secrets.md#share-one-sign-in-across-google-mcp-servers)
+provides setup links and a copyable scope list without changing existing Templates or connections.
 
 For manual OAuth, select methods under **API destinations**. Leaving a row
 unchecked allows every method the plugin declares for that path, including
@@ -103,7 +102,7 @@ For manual OAuth, **Scope selection** controls each new connection.
   **Additional scopes**. A blank field omits `scope` and uses provider defaults.
 
 For one MCP server, **OAuth scope limit** can restrict choices to **Allowed
-OAuth scopes**. For a [shared Template](../guides/console/secrets.md#share-one-sign-in-across-google-mcp-servers),
+OAuth scopes**. For a [shared Template](../guides/console/secrets.md#share-one-sign-in-across-mcp-servers),
 select scopes per URL under **MCP servers and scopes**. Include required scopes
 even with **No template limit**.
 
@@ -142,10 +141,13 @@ Create a Template with `POST /connection-templates`. Choose a setup method.
   discovery and checks the exact issuer and endpoints. Register the Client
   separately even if discovery returns a registration endpoint.
 
-To share a grant, send `mode: mcp_discovery`, `issuer` and `mcpServers`. Supply
-one `{ serverUrl, scopes }` per server with at least one advertised scope.
-Only the bundled Gmail, Drive and Calendar endpoints can share a grant.
-OCC verifies each resource and requires matching OAuth settings.
+To share a grant, send `mode: mcp_discovery`, `issuer` and `mcpServers`.
+Supply 2–16 `{ serverUrl, scopes }` entries with distinct host, port and path
+combinations. Select at least one scope per server. Each scope must appear in
+that server's challenge or resource metadata. The Installation administrator approves the recipients.
+OCC verifies each resource and requires matching issuer, OAuth endpoints,
+client authentication methods and callback behavior. Each recipient can use
+the token with all granted scopes.
 
 OpenShell normally includes HEAD in a GET rule. For a GET-only Plugin credential
 route, OCC adds an explicit HEAD denial and checks the effective policy. You can

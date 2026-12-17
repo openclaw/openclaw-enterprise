@@ -1009,6 +1009,62 @@
       "when": 1787000000146,
       "tag": "0146_namespace_no_key_update_locks",
       "breakpoints": true
+    },
+    {
+      "idx": 147,
+      "version": "7",
+      "when": 1787000000147,
+      "tag": "0147_retire_protected_revision_settings",
+      "breakpoints": true
+    },
+    {
+      "idx": 148,
+      "version": "7",
+      "when": 1787000000148,
+      "tag": "0148_admin_selected_mcp_recipients",
+      "breakpoints": true
+    },
+    {
+      "idx": 149,
+      "version": "7",
+      "when": 1787000000149,
+      "tag": "0149_scim_membership_removal",
+      "breakpoints": true
+    },
+    {
+      "idx": 150,
+      "version": "7",
+      "when": 1787000000150,
+      "tag": "0150_oidc_group_mapping_iat",
+      "breakpoints": true
+    },
+    {
+      "idx": 151,
+      "version": "7",
+      "when": 1787000000151,
+      "tag": "0151_model_providers",
+      "breakpoints": true
+    },
+    {
+      "idx": 152,
+      "version": "7",
+      "when": 1787000000152,
+      "tag": "0152_model_provider_base_paths",
+      "breakpoints": true
+    },
+    {
+      "idx": 153,
+      "version": "7",
+      "when": 1787000000153,
+      "tag": "0153_credential_deployment_bindings",
+      "breakpoints": true
+    },
+    {
+      "idx": 154,
+      "version": "7",
+      "when": 1787000000154,
+      "tag": "0154_shared_sandbox_network_policy",
+      "breakpoints": true
     }
   ]
 }

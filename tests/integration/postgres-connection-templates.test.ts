@@ -14,7 +14,6 @@ import {
 } from "../fixtures/repository-credentials/github/protocol.ts";
 import { loadedProxyInstallation } from "../helpers/loaded-proxy-installation.ts";
 import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
-import googleExample from "../../apps/controller/plugins/oce-google-workspace/ai.openclaw.oce/connection-templates/google.json" with { type: "json" };
 import {
   DependencyUnavailableError,
   PostgresCommitOutcomeUnknownError,
@@ -323,28 +322,165 @@ test(
 );
 
 test(
-  "an administrator creates a Google OAuth template from the bundled example and preserves saved destination versions",
+  "Agent creators see shared model providers only while the current static template approves the route",
+  requiresPostgres,
+  async (t) => {
+    const { app, controller, inject, pool, principal, state } = await createPostgresAgentApp(
+      t,
+      options,
+    );
+    const created = await inject("POST", "/namespaces", { name: `Inference ${randomUUID()}` });
+    assert.equal(created.statusCode, 201, created.body);
+    const namespaceId: string = created.json().data.id;
+    await controller.handleNamespaceLifecycle(principal.id, namespaceId, "ready");
+
+    const settings = {
+      mode: "static",
+      displayName: "Team inference",
+      destinations: [
+        { method: "POST", host: "models.example.test", port: 443, path: "/api/v1/responses" },
+      ],
+    };
+    const shared = await inject("POST", "/connection-templates", settings);
+    assert.equal(shared.statusCode, 201, shared.body);
+    const scoped = await inject("POST", "/connection-templates", { ...settings, namespaceId });
+    assert.equal(scoped.statusCode, 201, scoped.body);
+    const provider = {
+      displayName: "Team provider",
+      baseUrl: "https://models.example.test/api/v1",
+      protocol: "openai-responses",
+      models: [
+        { id: "chat", name: "Chat" },
+        { id: "code", maxTokens: 1024 },
+      ],
+      defaultModelId: "chat",
+      connectionTemplateId: shared.json().data.id,
+    };
+    // A matching Namespace template cannot authorize an Installation-wide provider.
+    for (const change of [
+      { connectionTemplateId: scoped.json().data.id },
+      { baseUrl: "https://models.example.test/api" },
+      { protocol: "openai-completions" },
+    ]) {
+      const denied = await inject("POST", "/model-providers", { ...provider, ...change });
+      assert.equal(denied.statusCode, 409, denied.body);
+    }
+    for (const change of [
+      { models: [{ id: "chat" }, { id: "chat" }] },
+      { defaultModelId: "unknown" },
+    ]) {
+      const invalid = await inject("POST", "/model-providers", { ...provider, ...change });
+      assert.equal(invalid.statusCode, 400, invalid.body);
+    }
+    const saved = await inject("POST", "/model-providers", {
+      ...provider,
+      baseUrl: provider.baseUrl + "/",
+    });
+    assert.equal(saved.statusCode, 201, saved.body);
+    const { id, settingsFingerprint } = saved.json().data;
+    const path = `/model-providers/${id}`;
+    assert.deepEqual((await inject("GET", path)).json().data, {
+      ...provider,
+      id,
+      settingsFingerprint,
+    });
+    const templatePath = `/connection-templates/${provider.connectionTemplateId}`;
+    assert.equal((await inject("DELETE", templatePath)).statusCode, 409);
+
+    // Replacement can clear the default. An older editor must reload instead of overwriting it.
+    const { defaultModelId: _default, ...withoutDefault } = provider;
+    const update = { ...withoutDefault, expectedSettingsFingerprint: settingsFingerprint };
+    const replaced = await inject("PUT", path, update);
+    assert.equal(replaced.statusCode, 200, replaced.body);
+    assert.equal("defaultModelId" in replaced.json().data, false);
+    assert.equal((await inject("PUT", path, update)).statusCode, 409);
+    const changes = await pool.query(
+      "SELECT action FROM occ.audit_events WHERE details->>'modelProviderId'=$1 AND outcome='success' ORDER BY action",
+      [id],
+    );
+    assert.deepEqual(changes.rows, [
+      { action: "openclaw.model_providers.create" },
+      { action: "openclaw.model_providers.update" },
+    ]);
+
+    // A creator can discover providers from the Namespace without gaining catalog administration.
+    const account = { email: `creator-${randomUUID()}@example.test`, password: randomUUID() };
+    const auth = await createPostgresControllerAuth({
+      mode: "development",
+      installationId: controller.installation.id,
+      baseURL: options.appOptions.publicOrigin,
+      agentDomain: "agents.oce.localhost",
+      secret: options.authSecret,
+      pool,
+    });
+    const creator = await auth.createAccount({ ...account, name: "Agent creator" });
+    const seed = auth.principalSeed(creator, { grant: "none" });
+    await state.appendNativeIAMPrincipal(seed);
+    const headers = await signedInHeaders(app, options.appOptions.publicOrigin, account);
+    const list = () =>
+      app.inject({ method: "GET", url: `/namespaces/${namespaceId}/model-providers`, headers });
+    assert.equal((await list()).statusCode, 403);
+    // Collection permissions come from Installation policy. Namespace Roles bind exact resources.
+    const roleId = `role-${randomUUID()}`;
+    await pool.query("INSERT INTO occ.iam_roles (id,name,permissions) VALUES ($1,$2,$3::jsonb)", [
+      roleId,
+      "Create Agents",
+      JSON.stringify([{ action: "create", resourceKind: "agent" }]),
+    ]);
+    await pool.query(
+      "INSERT INTO occ.iam_access_bindings (id,namespace_id,identity_subject_id,role_id) VALUES ($1,$2,$3,$4)",
+      [`binding-${randomUUID()}`, namespaceId, seed.principal.id, roleId],
+    );
+    const eligible = await list();
+    assert.equal(eligible.statusCode, 200, eligible.body);
+    const byId = (entry: { id: string }) => entry.id === id;
+    assert.deepEqual(eligible.json().data.find(byId), replaced.json().data);
+    assert.equal(
+      (await app.inject({ method: "PUT", url: path, headers, payload: update })).statusCode,
+      403,
+    );
+
+    const revoked = await inject("PATCH", templatePath, {
+      ...settings,
+      destinations: [{ ...settings.destinations[0], path: "/api/v1/chat/completions" }],
+    });
+    assert.equal(revoked.statusCode, 200, revoked.body);
+    assert.equal((await list()).json().data.some(byId), false);
+    assert.deepEqual(
+      (await inject("GET", "/model-providers")).json().data.find(byId),
+      replaced.json().data,
+    );
+  },
+);
+
+test(
+  "an administrator creates a manual OAuth template and preserves saved destination versions",
   requiresPostgres,
   async (t) => {
     const { inject, controller, principal, state, pool } = await createPostgresAgentApp(t, options);
-    const { destinations: defaults, ...google } = googleExample;
-    const ns = await inject("POST", "/namespaces", { name: "Google API test " + randomUUID() });
+    const settings = {
+      ...manual,
+      authorizationParameters: { access_type: "offline", prompt: "consent" },
+    };
+    const defaults = [{ host: "mail.example.test", port: 443, path: "/v1/**" }];
+    const ns = await inject("POST", "/namespaces", { name: "Mail API test " + randomUUID() });
     assert.equal(ns.statusCode, 201, ns.body);
     const namespaceId = ns.json().data.id;
     await controller.handleNamespaceLifecycle(principal.id, namespaceId, "ready");
     await installClientOwner(controller, state);
     const matching = await inject("POST", "/credential-clients", {
       kind: "oauth2",
-      issuer: google.issuer,
+      issuer,
       clientId: randomUUID(),
-      displayName: "Google client",
-      allowedTokenUrls: [google.tokenUrl],
+      displayName: "Mail client",
+      allowedTokenUrls: [tokenUrl],
       tokenEndpointAuthMethod: "none",
     });
     assert.equal(matching.statusCode, 201, matching.body);
     const connections = "/namespaces/" + namespaceId + "/connections";
     const created = await inject("POST", "/connection-templates", {
-      ...googleExample,
+      ...settings,
+      destinations: defaults,
       namespaceId,
     });
     assert.equal(created.statusCode, 201, created.body);
@@ -381,14 +517,14 @@ test(
       { host: "files.example.test", port: 8443, path: "/v2/**" },
     ];
     const edited = await inject("PATCH", url, {
-      ...google,
+      ...settings,
       destinations: [expected[2], { host: "API.example.test" }, expected[1], expected[0]],
     });
     assert.equal(edited.statusCode, 200, edited.body);
     assert.equal(edited.json().data.current.version, 2);
     assert.deepEqual(edited.json().data.current.destinations, expected);
     const reordered = await inject("PATCH", url, {
-      ...google,
+      ...settings,
       destinations: [...expected].reverse(),
     });
     assert.equal(reordered.statusCode, 200, reordered.body);
@@ -402,7 +538,10 @@ test(
       [{ host: "*.example.test" }],
       [{ host: "api.example.test", path: "/v1?token" }],
     ]) {
-      assert.equal((await inject("PATCH", url, { ...google, destinations: bad })).statusCode, 400);
+      assert.equal(
+        (await inject("PATCH", url, { ...settings, destinations: bad })).statusCode,
+        400,
+      );
     }
     // A caller bypassing normal HTTP writes still cannot insert duplicate routes in a version.
     await assert.rejects(
@@ -486,7 +625,6 @@ function reserveOAuthAccount(
         type,
         connectionTemplateId,
         credentialClientId: input.credentialClientId,
-        ownerCapability: "token_service",
         tokenServiceInstanceId: instanceId,
         state: "registering",
         createdAt: new Date().toISOString(),
@@ -497,7 +635,7 @@ function reserveOAuthAccount(
         },
       }),
     );
-    assert.ok(pending.ownerCapability === "token_service");
+    assert.ok(pending.tokenServiceInstanceId);
     if (retire) {
       await state.transact(({ credentialSources }) =>
         credentialSources.markCredentialSourceDeleting(namespaceId, id),
@@ -1296,6 +1434,7 @@ test(
   requiresPostgres,
   async (t) => {
     const serverUrl = "https://mcp.example.test/mcp?client=desktop";
+    const mobileUrl = "https://mcp.example.test/mcp?client=mobile";
     const resource = "https://mcp.example.test";
     const second = "https://second.example.test/tenant";
     const metadataUrl = resource + "/metadata";
@@ -1304,20 +1443,27 @@ test(
       authorization_endpoint: issuer + "/authorize",
       token_endpoint: issuer + "/token?tenant=acme",
     };
-    let advertised = endpoints;
+    const archiveUrl = "https://archive.example.test/mcp";
+    let archiveResource = archiveUrl;
+    let nextMetadata = endpoints;
     const fetched: string[] = [];
     const transport = {
       resolveHost: async () => [{ address: "1.1.1.1", family: 4 }],
       async fetchMetadata(value: string | URL) {
         const url = String(value);
         fetched.push(url);
-        if (url === serverUrl) {
+        if (url === serverUrl || url === mobileUrl || url === archiveUrl) {
+          const metadata = url === archiveUrl ? archiveUrl + "/metadata" : metadataUrl;
           return new Response(null, {
             status: 401,
             headers: {
-              "WWW-Authenticate": `Bearer resource_metadata="${metadataUrl}", scope="messages.read"`,
+              "WWW-Authenticate": `Bearer resource_metadata="${metadata}", scope="messages.read"`,
             },
           });
+        }
+        if (url === archiveUrl + "/metadata") {
+          // The archive advertises its scope only in the challenge.
+          return Response.json({ resource: archiveResource, authorization_servers: [issuer] });
         }
         if (url === metadataUrl) {
           return Response.json({
@@ -1327,8 +1473,10 @@ test(
           });
         }
         assert.equal(url, issuer + "/.well-known/oauth-authorization-server");
+        const metadata = nextMetadata;
+        nextMetadata = endpoints;
         return Response.json({
-          ...advertised,
+          ...metadata,
           response_types_supported: ["code"],
           scopes_supported: ["messages.read", "messages.write"],
           token_endpoint_auth_methods_supported: ["none"],
@@ -1370,13 +1518,12 @@ test(
       [{ authorization_endpoint: issuer + "?prompt=untrusted" }, "/authorizationUrl"],
       [{ authorization_endpoint: issuer + "/authorize?state=untrusted" }, "/authorizationUrl"],
     ] as const) {
-      advertised = { ...endpoints, ...override };
+      nextMetadata = { ...endpoints, ...override };
       const invalid = await inject("POST", "/connection-templates/discover", { serverUrl, issuer });
       assert.equal(invalid.statusCode, 400);
       assert.deepEqual(invalid.json().error.details, [{ path, code: "INVALID_VALUE" }]);
       assert.doesNotMatch(invalid.body, /untrusted/);
     }
-    advertised = endpoints;
 
     const config = {
       mode: "mcp_discovery",
@@ -1424,6 +1571,55 @@ test(
     assert.deepEqual(current.destinations, [{ host: "mcp.example.test", port: 443, path: "/mcp" }]);
     assert.deepEqual(current.mcp, { serverUrl, resource });
     assert.equal(current.tokenUrl, issuer + "/token?tenant=acme");
+
+    // Two independently configured servers can share a scope. The first
+    // resource protects a subtree, not just its exact server URL.
+    const inbox = { serverUrl, scopes: ["messages.read"] };
+    const archive = { serverUrl: archiveUrl, scopes: ["messages.read"] };
+    const saveShared = (peer = archive) =>
+      inject("POST", "/connection-templates", {
+        mode: config.mode,
+        displayName: "Team messaging and archive",
+        issuer: endpoints.issuer,
+        mcpServers: [inbox, peer],
+      });
+
+    // Query parameters do not distinguish credential delivery destinations.
+    const duplicate = await saveShared({ ...inbox, serverUrl: mobileUrl });
+    assert.equal(duplicate.statusCode, 400, duplicate.body);
+    assert.deepEqual(duplicate.json().error.details, [
+      { path: "/mcpServers", code: "INVALID_VALUE" },
+    ]);
+
+    // Neither a resource from the wrong origin nor conflicting token endpoints
+    // during an issuer rollout can authorize the pair.
+    nextMetadata = { ...endpoints, token_endpoint: issuer + "/new-token" };
+    const changedEndpoint = await saveShared();
+    assert.equal(changedEndpoint.statusCode, 400, changedEndpoint.body);
+    assert.deepEqual(changedEndpoint.json().error.details, [
+      { path: "/mcpServers", code: "INVALID_VALUE" },
+    ]);
+    archiveResource = resource;
+    const wrongResource = await saveShared();
+    assert.equal(wrongResource.statusCode, 400, wrongResource.body);
+    assert.deepEqual(wrongResource.json().error.details, [
+      { path: "/serverUrl", code: "INVALID_VALUE" },
+    ]);
+    archiveResource = archiveUrl;
+
+    // The issuer supports writes, but the archive challenge only asks for reads.
+    const write = await saveShared({ ...archive, scopes: ["messages.read", "messages.write"] });
+    assert.equal(write.statusCode, 400, write.body);
+    assert.deepEqual(write.json().error.details, [{ path: "/scopes", code: "INVALID_VALUE" }]);
+
+    const shared = await saveShared();
+    assert.equal(shared.statusCode, 201, shared.body);
+    const saved = await inject("GET", "/connection-templates/" + shared.json().data.id);
+    assert.equal(saved.statusCode, 200, saved.body);
+    assert.deepEqual(saved.json().data.current.mcpServers, [
+      { ...inbox, resource, requestedScopes: ["messages.read"] },
+      { ...archive, resource: archiveUrl, requestedScopes: ["messages.read"] },
+    ]);
   },
 );
 

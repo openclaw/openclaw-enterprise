@@ -8,13 +8,13 @@ import {
   limitRepositoryApi,
   repositoryGitRestOperations,
   restrictRepositoryPullRequestCreation,
-  type RepositoryGitDeliveryResolver,
   type RepositoryGitRestAuthority,
 } from "../../access/delivery.ts";
 import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
 import type {
   AdmittedRepositoryBinding,
+  ANY_EXECUTABLE as anyExecutable,
   CredentialInjectionRule,
   DeploymentRequestMatch,
   GitHubAppInstallationCredentialSource,
@@ -43,6 +43,7 @@ import {
 export const GITHUB_REPOSITORY_REGISTRY_MAX_BYTES = 256 * 1024;
 // Keep the credential service's runtime boundary closed while checking the shared profile contract.
 export const githubInstallationProfile: typeof installationProfile = "github-installation";
+const ANY_EXECUTABLE: typeof anyExecutable = "/**";
 const maxRepositories: typeof maxGitHubPolicyRepositories = 1000;
 
 export interface GitHubRepositoryRegistration {
@@ -562,27 +563,8 @@ export function githubCredentialRule(request: DeploymentRequestMatch): Credentia
   return { ...request, presentation: { header: "authorization" } };
 }
 
-export type GitHubRequestSubject =
-  | { readonly binary: string; readonly subject?: never }
-  | { readonly subject: "agent"; readonly binary?: never };
-
-/** A rule for every executable in the workload, or for the Agent subject. */
-export type GitHubWholeWorkloadCaller =
-  | { readonly binary: "/**"; readonly subject?: never }
-  | { readonly subject: "agent"; readonly binary?: never };
-
-/** Request subjects and route availability supplied by the selected Sandbox. */
-export interface GitHubRepositoryRequestScope {
-  readonly git: GitHubRequestSubject;
-  readonly api:
-    | {
-        readonly publication: GitHubRequestSubject;
-        readonly read: GitHubWholeWorkloadCaller;
-        readonly metadata: GitHubRequestSubject;
-      }
-    | undefined;
-  readonly downloads: "binary" | "agent" | undefined;
-}
+export const GITHUB_CLI = "/usr/local/bin/gh";
+export type GitHubActionsBinary = typeof GITHUB_CLI | typeof ANY_EXECUTABLE;
 
 export function githubGitOperations(repository: string, access: RepositoryNetworkGrant["access"]) {
   const root = `/${repository}.git`;
@@ -598,11 +580,10 @@ export function githubGitOperations(repository: string, access: RepositoryNetwor
 
 export function githubRepositoryGitRequests(
   grants: readonly RepositoryNetworkGrant[],
-  caller: GitHubRequestSubject,
 ): readonly DeploymentRequestMatch[] {
   return grants.flatMap(({ repository, access }) =>
     githubGitOperations(repository, access).map((operation) => ({
-      ...caller,
+      binary: ANY_EXECUTABLE,
       host: "github.com",
       ports: [{ from: 443, to: 443 }],
       requestPolicy: { type: "http", ...operation },
@@ -610,23 +591,19 @@ export function githubRepositoryGitRequests(
   );
 }
 
-/** Public metadata retains its own subject and survives credential withdrawal. */
-export function githubRepositoryMetadataRequest(
-  repository: string,
-  caller: GitHubRequestSubject = { binary: "/usr/bin/curl" },
-) {
+/** Public metadata is independent of the Git credential and survives its withdrawal. */
+export function githubRepositoryMetadataRequest(repository: string) {
   return {
-    ...caller,
+    binary: ANY_EXECUTABLE,
     host: "api.github.com",
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http", method: "GET", path: `/repos/${repository}` },
   } satisfies DeploymentRequestMatch;
 }
 
-/** The Sandbox selects the caller for publication in an authorized repository. */
-export function githubPullRequestCreationRequest(repository: string, caller: GitHubRequestSubject) {
+export function githubPullRequestCreationRequest(repository: string) {
   return {
-    ...caller,
+    binary: ANY_EXECUTABLE,
     host: "api.github.com",
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http", method: "POST", path: `/repos/${repository}/pulls` },
@@ -652,7 +629,7 @@ export function githubRepositoryReadRequests(
   return (["issues", "pulls"] as const).map(
     (resource) =>
       ({
-        binary: "/**",
+        binary: ANY_EXECUTABLE,
         host: "api.github.com",
         ports: [{ from: 443, to: 443 }],
         requestPolicy: {
@@ -667,11 +644,11 @@ export function githubRepositoryReadRequests(
 /** Read the run/job/artifact families needed to discover and download Actions output. */
 export function githubActionsReadRequests(
   repository: string,
-  subject: "binary" | "agent",
+  binary: GitHubActionsBinary,
 ): readonly DeploymentRequestMatch[] {
   const slug = canonicalRepositorySlug(repository);
   return ["runs", "jobs", "artifacts"].map((resource) => ({
-    ...(subject === "agent" ? { subject: "agent" as const } : { binary: "/usr/local/bin/gh" }),
+    binary,
     host: "api.github.com",
     ports: [{ from: 443, to: 443 }],
     requestPolicy: {
@@ -694,8 +671,9 @@ export function isGitHubActionsReadRequest(request: DeploymentRequestMatch): boo
     repository !== undefined &&
     canonicalRepositoryPattern.test(repository) &&
     !repository.endsWith(".git") &&
-    githubActionsReadRequests(repository, request.subject === "agent" ? "agent" : "binary").some(
-      (expected) => isDeepStrictEqual(request, expected),
+    (request.binary === GITHUB_CLI || request.binary === ANY_EXECUTABLE) &&
+    githubActionsReadRequests(repository, request.binary).some((expected) =>
+      isDeepStrictEqual(request, expected),
     )
   );
 }
@@ -710,7 +688,6 @@ export type GitHubCheckStatusReadScope = {
 export function githubCheckStatusReadRequests(
   kind: "repos" | "repositories",
   target: string,
-  caller: GitHubWholeWorkloadCaller,
   scope: GitHubCheckStatusReadScope,
 ): readonly DeploymentRequestMatch[] {
   if (!scope.checks && !scope.statuses) {
@@ -721,7 +698,7 @@ export function githubCheckStatusReadRequests(
     ? (["commits", "check-runs", "check-suites"] as const)
     : (["commits"] as const);
   return resources.map((resource) => ({
-    ...caller,
+    binary: ANY_EXECUTABLE,
     host: "api.github.com",
     ports: [{ from: 443, to: 443 }],
     requestPolicy: {
@@ -751,9 +728,7 @@ export function isGitHubCheckStatusReadRequest(request: DeploymentRequestMatch):
   ) {
     return false;
   }
-  const caller =
-    request.subject === "agent" ? ({ subject: "agent" } as const) : ({ binary: "/**" } as const);
-  return githubCheckStatusReadRequests(kind, target, caller, {
+  return githubCheckStatusReadRequests(kind, target, {
     checks: true,
     statuses: true,
   }).some((expected) => isDeepStrictEqual(request, expected));
@@ -766,19 +741,6 @@ export function isGitHubApiReadRequest(request: DeploymentRequestMatch): boolean
     isGitHubCheckStatusReadRequest(request) ||
     isGitHubActionsReadRequest(request)
   );
-}
-
-/** Only whole-workload reads can be projected onto an Agent subject. */
-export function githubRepositoryReadForAgent({
-  binary,
-  host,
-  ports,
-  requestPolicy,
-}: DeploymentRequestMatch): DeploymentRequestMatch {
-  if (binary !== "/**" || requestPolicy?.type !== "http" || requestPolicy.method !== "GET") {
-    throw new Error("An Agent repository read requires a whole-workload GET.");
-  }
-  return { subject: "agent", host, ports, requestPolicy };
 }
 
 export function isGitHubRepositoryReadRequest(request: DeploymentRequestMatch): boolean {
@@ -801,18 +763,14 @@ export function isGitHubRepositoryReadRequest(request: DeploymentRequestMatch): 
     return false;
   }
   return githubRepositoryReadRequests(kind, target).some((expected) =>
-    isDeepStrictEqual(
-      request,
-      request.subject === "agent" ? githubRepositoryReadForAgent(expected) : expected,
-    ),
+    isDeepStrictEqual(request, expected),
   );
 }
 
-/** Bind the verified repository slug on both runtimes. Only their Agent subject differs. */
-export function githubIssueCreationRequest(repository: string, caller: GitHubWholeWorkloadCaller) {
+export function githubIssueCreationRequest(repository: string) {
   const normalized = canonicalRepositorySlug(repository);
   return {
-    ...caller,
+    binary: ANY_EXECUTABLE,
     host: "api.github.com",
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http", method: "POST", path: `/repos/${normalized}/issues` },
@@ -830,13 +788,7 @@ export function isGitHubIssueCreationRequest(request: DeploymentRequestMatch): b
   return (
     repository !== undefined &&
     !repository.endsWith(".git") &&
-    isDeepStrictEqual(
-      request,
-      githubIssueCreationRequest(
-        repository,
-        request.subject === "agent" ? { subject: "agent" } : { binary: "/**" },
-      ),
-    )
+    isDeepStrictEqual(request, githubIssueCreationRequest(repository))
   );
 }
 
@@ -846,11 +798,10 @@ const GITHUB_WRITE_METHODS = ["POST", "PATCH", "PUT", "DELETE"] as const;
 export function githubRepositoryWriteRequests(
   repository: string,
   family: "issues" | "pulls",
-  caller: GitHubWholeWorkloadCaller,
 ): readonly DeploymentRequestMatch[] {
   const slug = canonicalRepositorySlug(repository);
   return GITHUB_WRITE_METHODS.map((method) => ({
-    ...caller,
+    binary: ANY_EXECUTABLE,
     host: "api.github.com",
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http", method, path: `/repos/${slug}/${family}/**` },
@@ -863,14 +814,12 @@ export function isGitHubRepositoryWriteRequest(request: DeploymentRequestMatch):
       ? /^\/repos\/([^/]+\/[^/]+)\/(issues|pulls)\/\*\*$/u.exec(request.requestPolicy.path)
       : null;
   const [, repository, family] = match ?? [];
-  const caller: GitHubWholeWorkloadCaller =
-    request.subject === "agent" ? { subject: "agent" } : { binary: "/**" };
   return (
     repository !== undefined &&
     canonicalRepositoryPattern.test(repository) &&
     !repository.endsWith(".git") &&
-    githubRepositoryWriteRequests(repository, family as "issues" | "pulls", caller).some(
-      (expected) => isDeepStrictEqual(request, expected),
+    githubRepositoryWriteRequests(repository, family as "issues" | "pulls").some((expected) =>
+      isDeepStrictEqual(request, expected),
     )
   );
 }
@@ -1078,107 +1027,6 @@ function standingApprovalScope(
     installationPolicyAllowsStanding: true,
     namespacePolicyAllowsStanding: true,
   });
-}
-
-/** Repo owns the policy ceiling; OCC still owns approval validity and withdrawal. */
-export function createGitHubRepositoryDeliveryResolver(
-  registry: GitHubRepositoryRegistry,
-): RepositoryGitDeliveryResolver {
-  return (revision) => {
-    const state = revision.repositoryCredentials;
-    const binding = state?.bindings[0];
-    if (
-      state?.standingApprovalId !== undefined &&
-      (state.bindings.length !== 1 ||
-        !binding ||
-        !resolveGitHubStandingApprovalScope(registry, {
-          namespaceId: revision.namespaceId,
-          binding,
-        }))
-    ) {
-      throw new Error("Standing repository policy is unavailable.");
-    }
-    const savedPolicy = revision.sandboxPolicy?.repositoryNetworkPolicy;
-    const agentLimited = savedPolicy?.grants.some((grant) => grant.apiLimits !== undefined);
-    if (state?.bindings.length && state.bindings.every((b) => b.profile === "github-repository")) {
-      const scope = resolveSelectedRepositoryScope(registry, revision.namespaceId, state.bindings);
-      const repositories = requireRepositoryIds(scope.repositories);
-      if (savedPolicy !== undefined && scope.mixedNativeGit) {
-        throw new Error("selected-repository-native-git-differs");
-      }
-      const nativeGit = savedPolicy !== undefined && scope.nativeGit === "v1";
-      if (
-        (scope.requiresNetworkPolicy || agentLimited) &&
-        (!nativeGit || revision.egressPlan?.repositoryGitAuthorization !== "network-policy")
-      ) {
-        throw new Error("API limits require a native repository network policy.");
-      }
-      if (nativeGit && (state.standingApprovalId !== undefined || !savedPolicy.grants.length)) {
-        throw new Error(
-          "Native Git requires finite repository access with a nonempty network policy.",
-        );
-      }
-      const scopedRest =
-        nativeGit && scope.scopedRest.length > 0
-          ? restrictRepositoryPullRequestCreation(
-              scope.scopedRest,
-              repositories,
-              savedPolicy.grants,
-            )
-          : undefined;
-      const permissions = nativeGit
-        ? narrowNativeGitPermissions(scope.permissions, savedPolicy.grants, scopedRest)
-        : scope.permissions;
-      return Object.freeze({
-        binding: state.bindings[0]!,
-        delivery: Object.freeze({
-          scope: "github-repository" as const,
-          installationId: registry.githubInstallationId,
-          repositories,
-          permissions,
-          ...(nativeGit && { nativeGit: "v1" as const }),
-          ...(scopedRest !== undefined && { scopedRest }),
-        }),
-      });
-    }
-    if (agentLimited) {
-      throw new Error("API limits require a native repository network policy.");
-    }
-    if (!state || state.bindings.length !== 1 || !binding) {
-      throw new Error("Repository Git delivery requires one admitted binding.");
-    }
-    const resolved = resolveCurrentGitHubRepositoryBinding(registry, revision.namespaceId, binding);
-    if (!resolved) {
-      throw new Error("Repository Git delivery requires the current exact registry grant.");
-    }
-    if (binding.profile === githubInstallationProfile) {
-      return Object.freeze({
-        binding: resolved,
-        delivery: Object.freeze({ installationId: registry.githubInstallationId }),
-      });
-    }
-    const repository = registry.repositories.find((r) => r.repositoryRef === binding.repositoryRef);
-    const policy = repository?.namespaces.find((p) => p.namespaceId === revision.namespaceId);
-    if (
-      binding.profile !== "git-write" ||
-      !repository ||
-      policy?.pushRefAllowlist?.length !== 1 ||
-      !["git-only", "git-and-draft-pr"].includes(policy.transport ?? "")
-    ) {
-      throw new Error("Repository Git delivery requires one explicit review ref and transport.");
-    }
-    return Object.freeze({
-      binding: resolved,
-      delivery: Object.freeze({ repository: repository.repository }),
-      repository: Object.freeze({
-        pushRef: policy.pushRefAllowlist[0]!,
-        draftPullRequest: policy.transport === "git-and-draft-pr",
-        ...(policy.pullRequestBase === undefined
-          ? {}
-          : { pullRequestBase: policy.pullRequestBase }),
-      }),
-    });
-  };
 }
 
 function capRepositoryPermission(

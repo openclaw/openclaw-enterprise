@@ -88,8 +88,6 @@ function profileFor(binding: DeploymentCredentialBinding): OpenShellProviderProf
       binding.consumer.kind !== "plugin" &&
       binding.consumer.kind !== "repository" &&
       binding.consumer.kind !== "credential_source") ||
-    (binding.consumer.kind === "credential_source" &&
-      binding.consumer.sourceId !== binding.sourceRef.id) ||
     !/^[A-Za-z_][A-Za-z0-9_]*$/.test(binding.projection.environment)
   ) {
     refuse();
@@ -676,11 +674,7 @@ export function assertOpenShellPushedBindingScope(
   context: CredentialDeploymentContext,
   binding: DeploymentCredentialBinding,
 ): void {
-  if (
-    context.revision.executionAdmission.version !== 8 ||
-    context.revision.executionAdmission.mode !== "standalone" ||
-    binding.sourceRef.namespaceId !== context.namespace.id
-  ) {
+  if (binding.sourceRef.namespaceId !== context.namespace.id) {
     refuse();
   }
 }

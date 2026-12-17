@@ -174,12 +174,12 @@ RUN echo 'c2e477ff0acacad2bacac966516d4b36d784caf4624df85a316465ff489bc30f  /tmp
     && git apply /tmp/openclaw-codex-read-only-paths.patch
 # TODO: Remove this bridge patch when OpenClaw selects the native full-access profile.
 COPY deploy/runtime/openclaw-codex-full-access-profile.patch /tmp/openclaw-codex-full-access-profile.patch
-RUN echo 'dd689c8b85a2ac6a86cb1cfb4673acc74a9cc47e5cad1364a82dcca0d2daaf96  /tmp/openclaw-codex-full-access-profile.patch' | sha256sum --check --strict \
+RUN echo 'ef0f4c95a58df3ad3c028ca803b067a017f61f993f79a0e00837a471fdc26fe2  /tmp/openclaw-codex-full-access-profile.patch' | sha256sum --check --strict \
     && git apply /tmp/openclaw-codex-full-access-profile.patch
 # Keep the reviewed Codex 0.164.0 (seccomp profile and artifact rules) until OCE moves to the
 # Codex the pinned OpenClaw bundles. Remove this pin with that upgrade.
 COPY deploy/runtime/stock-codex-0.164.0-dependency-pin.patch /tmp/stock-codex-0.164.0-dependency-pin.patch
-RUN echo '326b7539874c4c7e5e8cae58ad2b6a0fd2fd05c768246da45320f3bb653dfe40  /tmp/stock-codex-0.164.0-dependency-pin.patch' | sha256sum --check --strict \
+RUN echo 'ff9db6abfacba1b9b8547495bdba6b6fb7c8d3f8cf598ba548c5e97b88bbe041  /tmp/stock-codex-0.164.0-dependency-pin.patch' | sha256sum --check --strict \
     && git apply /tmp/stock-codex-0.164.0-dependency-pin.patch
 COPY scripts/build-runtime-assets.ts /tmp/build-runtime-assets.ts
 RUN node /tmp/build-runtime-assets.ts inputs /source /inputs \
@@ -240,17 +240,17 @@ COPY --from=openclaw-source /source/ ./
 
 # TODO: Remove this bridge after selecting native setup renewal with bounded saved-device fallback.
 COPY deploy/runtime/openclaw-node-setup-renewal.patch /tmp/openclaw-node-setup-renewal.patch
-RUN echo '662edc22137d8d67360de9c9e4bc28e16138269d45c07cd8d5c336572df738f3  /tmp/openclaw-node-setup-renewal.patch' | sha256sum --check --strict \
+RUN echo '20c24d89c7e4db86a5403d128fe2ee629653ce0d750c9c59169b9747c564d85d  /tmp/openclaw-node-setup-renewal.patch' | sha256sum --check --strict \
     && git apply /tmp/openclaw-node-setup-renewal.patch
 
 # Remove after the pinned core includes upstream #196972 and its final-write handoff prerequisite.
 COPY deploy/runtime/openclaw-planned-completion.patch /tmp/openclaw-planned-completion.patch
-RUN echo '4e68cce4e2953e148605ebaa31f9363a8329583ab7e2aea0810be4960420fcef  /tmp/openclaw-planned-completion.patch' | sha256sum --check --strict \
+RUN echo '03b782b17e25b741cec081dfe9aaa9f5271589d967b0935c5d1c217b0692971c  /tmp/openclaw-planned-completion.patch' | sha256sum --check --strict \
     && git apply /tmp/openclaw-planned-completion.patch
 
 # Link a single chat-completions input to its server-assigned completion ID.
 COPY deploy/runtime/openclaw-http-chat-input.patch /tmp/openclaw-http-chat-input.patch
-RUN echo '5157c8f6adcf3f4b7798ddfd0a9ff3e551610e9810c986f970a8a4ac5d51a154  /tmp/openclaw-http-chat-input.patch' | sha256sum --check --strict \
+RUN echo '4df7f017911f9761237e5af4b1a32a46200644b1fd2440e4f8624b821d2a496b  /tmp/openclaw-http-chat-input.patch' | sha256sum --check --strict \
     && git apply /tmp/openclaw-http-chat-input.patch
 
 # Broad source verification is an explicit target, separate from image assembly.
@@ -350,10 +350,9 @@ RUN --network=none cd ui && node ../scripts/run-node-package-bin.mts vitest run 
 FROM openclaw-patched-source AS openclaw-build
 # Follow the pinned upstream Docker assembly; plugin-local dependencies remain
 # separate when a plugin and core require different versions.
-RUN OPENCLAW_INTERNAL_DOCKER_BUILD_PLUGIN_IDS=codex,slack \
-    OPENCLAW_RUN_NODE_SKIP_DTS_BUILD=1 pnpm_config_verify_deps_before_run=false \
-    pnpm build:docker \
-    && pnpm_config_verify_deps_before_run=false pnpm ui:build
+RUN export OPENCLAW_INTERNAL_DOCKER_BUILD_PLUGIN_IDS=codex,slack pnpm_config_verify_deps_before_run=false; \
+    OPENCLAW_RUN_NODE_SKIP_DTS_BUILD=1 pnpm build:docker \
+    && pnpm ui:build
 
 FROM openclaw-dependency-inputs AS openclaw-production-deps
 # Build asset hooks need all plugin dependencies; the shipped runtime keeps only
@@ -484,19 +483,9 @@ RUN --mount=type=secret,id=build-ca,required=false \
     XDG_STATE_HOME="$gh_state" /usr/local/bin/gh --version | grep '^gh version 2.106.1 '; \
     rm -rf "$gh_state"
 
-COPY apps/controller/plugins/oce-google-workspace/skills/ /usr/local/lib/oce/plugins/google/skills/
-COPY apps/controller/plugins/oce-google-workspace/ai.openclaw.oce/release.json /usr/local/lib/oce/plugins/google/release.json
-
-RUN --mount=type=secret,id=build-ca,required=false \
-    --mount=type=bind,source=deploy/runtime/google/install-gog.mts,target=/tmp/install-gog.mts \
-    --mount=type=bind,source=scripts/ci/download-pinned.sh,target=/tmp/download-pinned.sh \
-    set -eu; \
-    if [ -f /run/secrets/build-ca ]; then export CURL_CA_BUNDLE=/run/secrets/build-ca; fi; \
-    mkdir -p /usr/local/lib/oce/plugins/google/bin; \
-    node /tmp/install-gog.mts /usr/local/lib/oce/plugins/google "linux-${TARGETARCH:-amd64}" /usr/local/lib/oce/plugins/google/bin /tmp/download-pinned.sh
-
 COPY apps/controller/plugins/ /usr/local/lib/oce/plugin-catalog/
 COPY deploy/runtime/managed-runtime-audit/ /app/oce-plugins/oce-runtime-audit/
+COPY apps/controller/src/drivers/compute/openclaw-mcp-tools.ts /app/oce-plugins/oce-runtime-audit/
 COPY packages/audit/src/runtime-reference.ts /app/oce-plugins/oce-runtime-audit/
 COPY packages/audit/src/runtime-replay.ts /app/oce-plugins/oce-runtime-audit/
 COPY packages/audit/src/runtime-tool-content.ts /app/oce-plugins/oce-runtime-audit/
@@ -509,10 +498,11 @@ COPY --chmod=0444 deploy/runtime/openshell-public-git.gitconfig /usr/local/lib/o
 COPY --chmod=0444 deploy/runtime/openshell-worker.gitconfig /usr/local/lib/oce/openshell-worker.gitconfig
 COPY --chmod=0555 deploy/runtime/openshell-git-credential.cjs /usr/local/lib/oce/openshell-git-credential.cjs
 COPY --chmod=0555 deploy/runtime/openshell-direct-credentials.cjs /usr/local/lib/oce/openshell-direct-credentials.cjs
-COPY --chmod=0555 deploy/runtime/managed-cli.cjs /usr/local/lib/oce/plugin-catalog/oce-google-workspace/commands/gog
 # OpenShell selects the workload UID. Its private child directory stays on the workload filesystem.
 # The nonroot Gateway must be able to load the policy even after a restrictive checkout umask.
+# The base image gives Yarn files to a numeric UID that OpenShell can select.
 RUN install -d -m 1777 -o root -g root /opt/oce/managed \
+    && chown -R 0:0 "/opt/yarn-v${YARN_VERSION:?}" \
     && chmod -R a=rX /usr/local/lib/oce/platform-plugins/oce-managed-mcp-policy
 COPY --from=openclaw-runtime-assets /source/ /app/node_modules/openclaw/
 # Keep the public launcher inside the package so workspace setup can find its templates.

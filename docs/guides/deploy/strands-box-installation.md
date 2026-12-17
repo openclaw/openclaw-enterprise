@@ -44,9 +44,8 @@ Match controller, chart, OCC and Gateway. Pin images by digest. Build the
 
 ## 2. Bootstrap with Pod Security Restricted
 
-As OCE operator, use Bash and locked dependencies in the matching checkout.
-Before creating resources, match exports and linked command literals to
-`controlPlane.releaseName` and `controlPlane.namespace`.
+Use Bash and locked dependencies in the matching checkout. Match exports
+and commands to `controlPlane.releaseName` and `controlPlane.namespace`.
 
 ```bash
 export RELEASE=oce CONTROL_NAMESPACE=openclaw-system
@@ -57,13 +56,14 @@ Use a fresh absolute `OCC_INPUT_DIRECTORY`. Own it and its parent (0700).
 Use one writer, no links, `umask 077` and pinned kubeconfig/context.
 Never trace or print protected files.
 
-In [site JSON](installation-profiles.md), add `stockBox`, replace `channels`,
-and omit unsupported `codex`, `repository`, `publicGithubRead`,
+In [site JSON](installation-profiles.md), set `channels.managedEgress` to
+`false`. Keep the [cluster exclusions](../../reference/drivers/kubernetes-compute/configuration.md#network)
+in `channels.excludedCidrs`. Omit `codex`, `repository`, `publicGithubRead`,
 `runtime.codexSeccompProfile` and `runtime.modelProvider` fields. Set
 `runtime.nodeSelector` to `kubernetes.io/os: "linux"`, `kubernetes.io/arch`
 (`arm64` or `amd64`) and a `node-restriction.kubernetes.io/` pool key outside
 the RuntimeClass selector (reusing a selector key can block the wrong-pool probe
-before policy evaluation). Keep Gateway placement separate.
+before policy evaluation). Place Gateways separately. Add `stockBox`.
 
 ```json
 {
@@ -72,13 +72,12 @@ before policy evaluation). Keep Gateway placement separate.
     "companionImage": "registry.example.org/oce/box@sha256:<digest>",
     "policyVersion": "v1.36",
     "bootstrapNamespace": "stock-box-unused-<unique-name>"
-  },
-  "channels": { "managedEgress": false }
+  }
 }
 ```
 
 Verify the bootstrap target is absent. Never create or register it.
-Require `ok: true` in the offline `preflight.json`.
+Require `ok: true`.
 
 ```bash
 set -euo pipefail

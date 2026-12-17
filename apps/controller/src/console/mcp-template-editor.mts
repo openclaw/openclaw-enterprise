@@ -1,13 +1,21 @@
 import examples from "./connection-template-examples.mjs";
+import type { SetupLink } from "./connection-template-examples.mjs";
 import type { SharedMcpDraft } from "./connection-template-draft.mjs";
 import { scopeLabel, type OAuthTemplate } from "./credential-consent.mjs";
 import { element, field, setFieldError } from "./dom.mjs";
+import { copyableOAuthField } from "./oauth-client-registration.mjs";
 
-export function pluginTemplateExamples(id: string) {
-  // Shared examples are imported from Credentials. A plugin slot still starts
-  // with its own manual setup or single-server discovery.
+export function pluginTemplateExamples(id: string, server?: string) {
   return examples
-    .filter(({ pluginId, draft }) => pluginId === id && !("mcpServers" in draft))
+    .filter(
+      ({ pluginId, draft }) =>
+        pluginId === id &&
+        (!server ||
+          (draft.mode === "mcp_discovery" &&
+            ("mcpServers" in draft
+              ? draft.mcpServers.some((item) => item.serverUrl === server)
+              : draft.serverUrl === server))),
+    )
     .map(({ draft }) => draft);
 }
 
@@ -29,7 +37,9 @@ export function templateServers(version: OAuthTemplate["current"]) {
 type Server = { serverUrl: string; scopes: readonly string[] };
 type Provider = OAuthTemplate["current"] | SharedMcpDraft;
 
-const sharedExamples = examples.flatMap(({ draft }) => ("mcpServers" in draft ? [draft] : []));
+const sharedExamples = examples.flatMap(({ draft, setupLinks }) =>
+  "mcpServers" in draft ? [{ ...draft, setupLinks }] : [],
+);
 
 // Examples suggest other servers and scopes. Saved choices can differ from those suggestions.
 export function sharedMcpExample(provider: Provider) {
@@ -41,11 +51,7 @@ export function sharedMcpExample(provider: Provider) {
     (example) =>
       example.issuer === provider.issuer &&
       rows.length > 0 &&
-      rows.every(
-        (row) =>
-          (!("resource" in row) || row.resource === row.serverUrl) &&
-          example.mcpServers.some(({ serverUrl }) => serverUrl === row.serverUrl),
-      ),
+      rows.every((row) => example.mcpServers.some(({ serverUrl }) => serverUrl === row.serverUrl)),
   );
 }
 
@@ -92,9 +98,10 @@ function serverRow(
       addChoice(scope, false);
     }
   }
+  const pending = () => extra.value.split(/\s+/).filter(Boolean);
   // An unchecked permission must never be reintroduced by a collapsed text field.
   function addScopes() {
-    const scopes = extra.value.split(/\s+/).filter(Boolean);
+    const scopes = pending();
     const duplicate = scopes.find((scope) => choices.has(scope));
     if (duplicate) {
       additional.open = true;
@@ -127,12 +134,50 @@ function serverRow(
   const first = choices.values().next().value ?? extra;
   row.addEventListener("input", () => setFieldError(first, null));
   function scopes() {
-    if (!addScopes()) {
-      return;
-    }
-    return [...choices.values()].filter((choice) => choice.checked).map((choice) => choice.value);
+    const checked = [...choices.values()]
+      .filter((choice) => choice.checked)
+      .map((choice) => choice.value);
+    // Include additions before the field closes, but never override a cleared checkbox.
+    return checked.concat(pending().filter((scope) => !choices.has(scope)));
   }
-  return { row, serverUrl, enabled, scopes, first };
+  return { row, serverUrl, enabled, scopes, addScopes, first };
+}
+
+function appendSetupSteps(
+  group: HTMLFieldSetElement,
+  links: readonly SetupLink[],
+  rows: ReturnType<typeof serverRow>[],
+) {
+  const list = element("ol", { className: "mcp-setup-steps" });
+  const steps = links.map(({ url, label, hint, serverParameter, copyScopes }) => {
+    const link = element("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, label);
+    const scopes = copyScopes
+      ? copyableOAuthField("Selected scopes", "Copy selected scopes", "")
+      : undefined;
+    list.append(element("li", {}, link, element("p", { className: "hint" }, hint), scopes?.row));
+    return { link, url, serverParameter, scopes };
+  });
+  function update() {
+    const selected = rows.filter(({ enabled }) => enabled.checked);
+    list.hidden = !selected.length;
+    for (const { link, url, serverParameter, scopes } of steps) {
+      if (serverParameter) {
+        const values = new Set(
+          selected.flatMap(({ serverUrl }) => serverParameter.valuesByServer[serverUrl] ?? []),
+        );
+        const target = new URL(url);
+        target.searchParams.set(serverParameter.name, [...values].join(","));
+        link.href = target.href;
+      }
+      if (scopes) {
+        const unique = new Set(selected.flatMap((server) => server.scopes()));
+        scopes.setValue([...unique].join("\n"));
+      }
+    }
+  }
+  group.append(list);
+  group.addEventListener("input", update);
+  update();
 }
 
 export function mcpServerFields(provider: Provider) {
@@ -151,7 +196,7 @@ export function mcpServerFields(provider: Provider) {
     element(
       "p",
       { className: "hint" },
-      "Select the scopes to allow for each server. Account owners can request fewer scopes at sign-in.",
+      "Only select servers you trust. Each selected MCP server can receive the same token with all granted scopes. Account owners can request fewer scopes at sign-in.",
     ),
     ...rows.map(({ row }) => row),
   );
@@ -165,14 +210,19 @@ export function mcpServerFields(provider: Provider) {
     settings.append(element("dt", {}, key), element("dd", {}, value));
   }
   group.append(element("details", {}, element("summary", {}, "OAuth settings"), settings));
-  const active = () => rows.filter(({ enabled }) => enabled.checked);
+  if (example?.setupLinks) {
+    appendSetupSteps(group, example.setupLinks, rows);
+  }
   function servers(): Server[] | undefined {
     const result: Server[] = [];
-    for (const { serverUrl, scopes, first } of active()) {
-      const allowed = scopes();
-      if (!allowed) {
+    for (const { serverUrl, enabled, scopes, addScopes, first } of rows) {
+      if (!enabled.checked) {
+        continue;
+      }
+      if (!addScopes()) {
         return;
       }
+      const allowed = scopes();
       if (!allowed.length) {
         setFieldError(first, "Select at least one scope for this server.");
         first.focus();
@@ -193,7 +243,6 @@ export function confirmedMcpServers(version: OAuthTemplate["current"], requested
       const server = saved[index]!;
       return (
         server.serverUrl === serverUrl &&
-        server.resource === serverUrl &&
         scopes.length === server.scopes.length &&
         scopes.every((scope) => server.scopes.includes(scope))
       );

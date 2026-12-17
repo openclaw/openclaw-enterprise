@@ -54,6 +54,9 @@ type StartupPreflightCases = {
   repository: string;
 };
 
+const proxyNamespace = "ns_11111111-1111-4111-8111-111111111111";
+const automaticCleanup = `Legacy Proxy cleanup: ${proxyNamespace} agt_33333333-3333-4333-8333-333333333333 Remove retired settings automatically`;
+
 const privateStatusAdvisory =
   /^Upgrade: .*network\.pluginStatusProxySourceCidrs.*docs\/guides\/operate\/network-isolation\.md#check-the-status-port\./m;
 
@@ -392,7 +395,10 @@ export function registerStartupPreflightCases({
     });
     const valid = checked("providerCompleted");
     for (const [scenario, log] of [
-      ["configuration change", "Starting migration check\n" + valid + telemetry + "\n"],
+      [
+        "configuration change",
+        `Starting migration check\n${automaticCleanup}\n${valid}${telemetry}\n`,
+      ],
       ["different CA key", null],
       ["empty history", checked("empty")],
       ["empty history with a trailing newline", checked("empty\n")],
@@ -469,7 +475,8 @@ export function registerStartupPreflightCases({
           const preflight = requireRecoveryPreflight(await assertStoppedBeforeWriters(f));
           assert.equal(evidenceArray(preflight.created, "preflight creations").length, 1);
         } else {
-          const { stdout } = await check;
+          const { stdout, stderr } = await check;
+          assert.ok(stderr.includes(automaticCleanup), stderr);
           assert.match(stdout, /Migration check passed \(history: providerCompleted\)/);
           assert.equal(await f.readEvidence("migration-check-passed"), "providerCompleted\n");
           const [attempt] = (await readdir(f.evidence)).filter((name) =>
@@ -675,6 +682,14 @@ exec "$0.fixture" "$@"
           /MIGRATION_LEGACY_PROXY_REFERENCES.*Clear.*drafts.*settle.*provisioning.*only if a retained revision/,
         ],
         [
+          "incompatible sandbox network policy",
+          {
+            phase: "Failed",
+            log: '{"event":"migration.failed","code":"MIGRATION_SANDBOX_NETWORK_POLICY_PENDING","message":"private detail"}\n',
+          },
+          /MIGRATION_SANDBOX_NETWORK_POLICY_PENDING.*No Agent or OCC writer was stopped.*original Worker.*new revisions from reviewed settings/,
+        ],
+        [
           "credential cutover blocked",
           { phase: "Failed", log: "diagnostic\n" + cutover },
           /MIGRATION_CREDENTIAL_CUTOVER_BLOCKED.*No OCC writer was stopped.*production-upgrade-credentials\.md/,
@@ -766,6 +781,7 @@ exec "$0.fixture" "$@"
             const blocksBothModes =
               scenario === "old Configuration binding" ||
               scenario === "old authenticated channel proxy" ||
+              scenario === "incompatible sandbox network policy" ||
               scenario === "credential cutover blocked" ||
               scenario === "pending device login" ||
               scenario === "confidential OAuth Client" ||
@@ -2177,10 +2193,7 @@ exec "$0.fixture" "$@"
           backend: { openshell: { operatorSecretName: "gateway-operator" } },
         }),
         installation: (installation) => {
-          const selected = evidenceObject(
-            createCredentialProxyInstallationConfiguration(),
-            "OpenShell Installation",
-          );
+          const selected = createCredentialProxyInstallationConfiguration();
           const backend = openShellBackend(selected);
           const configuration = evidenceObject(backend.configuration, "OpenShell configuration");
           evidenceObject(configuration.auth, "OpenShell bearer configuration").path = token;
@@ -2192,13 +2205,10 @@ exec "$0.fixture" "$@"
           const drivers = evidenceObject(selected.drivers, "OpenShell Drivers");
           installation.backend = selected.backend;
           installation.drivers.sandbox = drivers.sandbox;
-          const compute = evidenceObject(installation.drivers.compute, "Compute Driver");
-          evidenceObject(
-            compute.configuration,
-            "Compute configuration",
-          ).servicePrincipalCredentials = {
-            mode: "disabled",
-          };
+          const compute = installation.drivers.compute.configuration;
+          compute.network.excludedCidrs =
+            selected.drivers.compute.configuration.network.excludedCidrs;
+          compute.servicePrincipalCredentials = { mode: "disabled" };
           installation.drivers.credential_gateway = drivers.credential_gateway;
           return installation;
         },
@@ -2207,6 +2217,9 @@ exec "$0.fixture" "$@"
     await assert.rejects(f.run("--preflight-only"), (error) => {
       const stderr = commandStderr(error);
       assert.match(stderr, /OpenShell bearer token file must be readable in this Pod/);
+      assert.match(stderr, /Exact names can reach private DNS answers/);
+      assert.match(stderr, /anonymous GitHub clone and fetch/);
+      assert.match(stderr, /every sandbox process to GET that repository's public metadata/);
       return true;
     });
     for (const component of ["api", "worker"]) {
@@ -2787,14 +2800,25 @@ exec "$0.fixture" "$@"
   });
 
   test("kubectl log warnings do not reject a valid migration check", async (t) => {
-    const log = 'Starting migration check\n{"event":"migration.checked","history":"completed"}\n';
+    const log = [
+      "Starting migration check",
+      automaticCleanup,
+      "Legacy Proxy cleanup: - - Remove retired settings automatically",
+      "Legacy Proxy blocker: - - Stop Agent",
+      '{"event":"migration.checked","history":"preRetireProtectedRevisionSettings"}',
+      "",
+    ].join("\n");
     const warning = "Warning: API server warning accompanying successful logs\n";
     const f = await fixture(t, {
       preflightResults: { migration: { phase: "Succeeded", log, logWarning: warning } },
     });
     // Container output and successful kubectl diagnostics are independent streams.
     // The real helper must find the check record without accepting a wrong marker.
-    await f.run("--preflight-only");
+    const { stderr } = await f.run("--preflight-only");
+    assert.deepEqual(
+      stderr.split("\n").filter((line) => line.includes("Legacy Proxy")),
+      [automaticCleanup],
+    );
     assert.equal(await f.readEvidence("preflight-migration.log"), log);
     assert.equal(await f.readEvidence("preflight-migration-logs.err"), warning);
     const { stdout } = await execute(
@@ -3505,6 +3529,11 @@ exec "$0.fixture" "$@"
               ? "installation-startup-ready\n"
               : undefined;
         const legacyProxyUnsettled = scenario === "legacy-proxy-unsettled";
+        const proxyAgent = "agt_22222222-2222-4222-a222-222222222222";
+        const stopAgent = `Legacy Proxy blocker: ${proxyNamespace} ${proxyAgent} Stop Agent`;
+        const clearSelections = `Legacy Proxy blocker: ${proxyNamespace} ${proxyAgent} Clear saved repository selections`;
+        const retireTokens =
+          "Legacy Proxy blocker: - - Retire Git credentials with original issuer";
         const executionNamespace = {
           metadata: {
             name: executionName,
@@ -3602,7 +3631,19 @@ exec "$0.fixture" "$@"
             preflightResults: {
               migration: {
                 phase: "Failed",
-                log: '{"event":"migration.failed","code":"MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING"}\n',
+                // A candidate image's log can also contain arbitrary diagnostics or invalid IDs.
+                log: [
+                  "private-diagnostic",
+                  automaticCleanup,
+                  stopAgent,
+                  clearSelections,
+                  `${stopAgent} private-suffix`,
+                  `Legacy Proxy blocker: ${proxyNamespace} private-id Stop Agent`,
+                  `Legacy Proxy blocker: ${proxyNamespace} ${proxyAgent} private-action`,
+                  retireTokens,
+                  '{"event":"migration.failed","code":"MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING"}',
+                  "",
+                ].join("\n"),
               },
             },
           }),
@@ -3786,6 +3827,9 @@ exec "$0.fixture" "$@"
           },
         });
         const candidate = join(f.directory, "channel-candidate");
+        // The new channel fleet must exclude the same Pods, Services and nodes as Compute.
+        const { excludedCidrs } =
+          createCredentialProxyInstallationConfiguration().drivers.compute.configuration.network;
         await execute(
           "python3",
           [
@@ -3801,10 +3845,7 @@ exec "$0.fixture" "$@"
             "oce",
             "--out-dir",
             candidate,
-            "--excluded-cidr",
-            "10.42.0.0/16",
-            "--excluded-cidr",
-            "10.43.0.0/16",
+            ...excludedCidrs.flatMap((cidr) => ["--excluded-cidr", cidr]),
           ],
           { cwd: repository },
         );
@@ -3952,6 +3993,11 @@ exec "$0.fixture" "$@"
             /protected Git tokens.*after Stop.*original Driver registration and issuer.*defer the upgrade/,
           );
           assert.match(failure.stderr, /No Agent or OCC writer was stopped/);
+          assert.ok(failure.stderr.includes(automaticCleanup), failure.stderr);
+          assert.ok(failure.stderr.includes(stopAgent), failure.stderr);
+          assert.ok(failure.stderr.includes(clearSelections), failure.stderr);
+          assert.ok(failure.stderr.includes(retireTokens), failure.stderr);
+          assert.doesNotMatch(failure.stderr, /private-(diagnostic|suffix|id|action)/);
           assert.deepEqual(f.stopRequests, []);
           const state = await assertStoppedBeforeWriters(f);
           assert.equal(state.helmSubmissions ?? 0, 0);
@@ -4105,7 +4151,7 @@ exec "$0.fixture" "$@"
   });
 
   // Run the generated API program with the real resolver. Catalog rows may use full refs or
-  // remainders, but each must name a selected primary or fallback, including entry selections.
+  // remainders for primary and fallback models, including entry selections.
   test("the release checks saved model catalogs before stopping writers", async (t) => {
     if (skipWithoutHelm(t, realHelm)) {
       return;
@@ -4156,7 +4202,7 @@ exec "$0.fixture" "$@"
             const stderr = commandStderr(error);
             assert.match(
               stderr,
-              /Agent agt_test "Mail triage" in Namespace ns_test: Configuration setting models\.providers\.openai\.models may list only entries whose id names a primary or fallback model set in agents\.defaults\.model or agents\.entries\./,
+              /Agent agt_test "Mail triage" in Namespace ns_test: Configuration setting models\.providers\.openai\.models may list only a primary, fallback, or selectable model configured for this provider\./,
             );
             assert.match(stderr, /No OCC writer was stopped; the old release keeps serving\./);
             assert.doesNotMatch(commandStdout(error) + stderr, /synthetic-/);

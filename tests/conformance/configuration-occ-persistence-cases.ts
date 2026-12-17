@@ -13,6 +13,7 @@ import { resolveApprovedHarness as resolveApprovedDevelopmentHarness } from "../
 import {
   ConfigurationGenerationConflictError,
   DependencyUnavailableError,
+  PostgresCommitOutcomeUnknownError,
   ScopeViolationError,
   type CreateConfigurationInput,
   type InMemoryPlatformState,
@@ -62,6 +63,7 @@ function isDriverUnavailable(error: unknown): boolean {
 function isRollbackUnavailable(error: unknown): boolean {
   return (
     error instanceof DependencyUnavailableError &&
+    !(error instanceof PostgresCommitOutcomeUnknownError) &&
     error.message === "A Driver could not roll back a failed resource mutation."
   );
 }

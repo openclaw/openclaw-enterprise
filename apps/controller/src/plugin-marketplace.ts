@@ -10,7 +10,7 @@ import {
   ScopeViolationError,
   type OpenClawController,
 } from "@openclaw-enterprise/occ";
-import { bundledReleases, bundledById } from "./drivers/plugin/managed-catalog.ts";
+import { bundledReleases, bundledById, bundledImage } from "./drivers/plugin/managed-catalog.ts";
 import { fetchGithubMarketplace } from "./drivers/plugin/github-marketplace.ts";
 import {
   listPluginMarketplaceEntries,
@@ -71,9 +71,10 @@ export function createPluginMarketplace(
       if (!plugin) {
         throw new ScopeViolationError("The plugin is unavailable.");
       }
+      const image = bundledImage(pluginId);
       const skills =
-        "skill" in plugin
-          ? [{ name: plugin.skill, ...readSkillDocument(plugin.skillDocument) }]
+        image && "skill" in image
+          ? [{ name: image.skill, ...readSkillDocument(image.skillDocument) }]
           : (release?.skills.map(({ name, files }) => {
               const document = files.find(({ path }) => path === "SKILL.md")!;
               return {

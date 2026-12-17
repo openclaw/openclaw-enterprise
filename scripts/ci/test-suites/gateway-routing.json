@@ -82,13 +82,14 @@
       "path": "tests/integration/oidc-agent-chat-k3d-real.test.ts",
       "ownership": {
         "cases": {
-          "OIDC owner creates an Agent and a shared operator chats without administrative access": {
-            "oidc-enrollment": "identity/sign-in",
-            "shared-access": "drivers/iam/grant-access",
-            "interrupted-chat": "agent/chat",
-            "profile-recovery": "agent/recover",
-            "paused-schedule": "automation/manage-schedule"
-          }
+          "OIDC owner creates an Agent and a shared operator chats without administrative access": "drivers/iam/grant-access"
+        },
+        "outcomeChecks": {
+          "OIDC enrolls and recognizes returning Console users": "identity/sign-in",
+          "Linked password and OIDC sign-ins share one native profile": "identity/sign-in",
+          "A shared OIDC operator creates and removes a paused automation": "automation/manage-schedule",
+          "A shared OIDC operator stops and resumes native chat": "agent/chat",
+          "Gateway replacement preserves both OIDC profiles and message attribution": "agent/recover"
         }
       },
       "expectedTests": [

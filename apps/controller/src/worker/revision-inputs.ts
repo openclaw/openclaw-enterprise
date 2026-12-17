@@ -1,6 +1,8 @@
 import {
+  assertExecutionAdmission,
   assertExecutionReleaseAllowed,
   credentialSourceMatchesSnapshot,
+  revisionCredentialSourceSnapshot,
   startupModelSourceAuth,
   isNativeStagedRepositoryRevision,
   startupCodexLogin,
@@ -50,13 +52,11 @@ export function validateExecutionAdmission(
   revision: AgentRevision,
   credentialDeliveryRef?: NonNullable<AgentRevision["credentialDeployment"]>["driver"],
 ): void {
-  if (revision.executionAdmission.mode === "protected" || revision.egressPlan !== undefined) {
-    throw new DependencyUnavailableError("This revision uses retired protected egress.");
-  }
+  assertExecutionAdmission(revision);
   if (
-    revision.executionAdmission.mode === "standalone" &&
+    revision.credentialDeployment !== undefined &&
     (credentialDeliveryRef === undefined ||
-      !isDeepStrictEqual(revision.credentialDeployment?.driver, credentialDeliveryRef))
+      !isDeepStrictEqual(revision.credentialDeployment.driver, credentialDeliveryRef))
   ) {
     throw new DependencyUnavailableError("The staged credential Driver registration changed.");
   }
@@ -72,7 +72,7 @@ export function validateRepositoryNetworkPolicy(
   revision: AgentRevision,
 ): void {
   if (revision.sandboxPolicy?.repositoryNetworkPolicy !== undefined) {
-    if (revision.executionAdmission.mode === "standalone") {
+    if (revision.credentialDeployment !== undefined) {
       if (!isNativeStagedRepositoryRevision(revision) || !compute.validateRepositoryCredentials) {
         throw new DependencyUnavailableError(
           "The staged revision has no supported native Repository binding.",
@@ -136,23 +136,23 @@ export async function resolveRevisionHarnessAuth(
   | { readonly harnessAuth: ResolvedHarnessAuth }
   | { readonly result: ReturnType<typeof refuseRevisionInputs>["result"] }
 > {
-  let harnessAuth: ResolvedHarnessAuth;
-  if (revision.harnessAuth.method === "credential_source") {
-    const auth = revision.harnessAuth;
+  const auth = revision.harnessAuth;
+  if (auth.method === "credential_source") {
     const startupModel = startupModelSourceAuth(revision.harness, auth);
+    const snapshot = revisionCredentialSourceSnapshot(revision, auth.sourceId);
     if (
-      auth.tokenServiceInstanceId === undefined ||
+      !snapshot ||
       (startupModel
-        ? auth.sourceType !== "static" || revision.credentialDeployment !== undefined
+        ? snapshot.sourceType !== "static" || revision.credentialDeployment !== undefined
         : revision.credentialDeployment === undefined) ||
-      currentTokenServiceInstanceId() !== auth.tokenServiceInstanceId
+      currentTokenServiceInstanceId() !== snapshot.tokenServiceInstanceId
     ) {
       return refuseRevisionInputs("CREDENTIAL_SOURCE_UNAVAILABLE");
     }
     const { source, withdrawal } = await resolveRevisionCredentialSource(
       state,
       revision,
-      auth,
+      snapshot,
       view,
     );
     if (withdrawal !== undefined) {
@@ -160,18 +160,13 @@ export async function resolveRevisionHarnessAuth(
     }
     if (
       source === undefined ||
-      source.ownerCapability !== "token_service" ||
-      source.tokenServiceInstanceId !== auth.tokenServiceInstanceId ||
       (auth.startup !== undefined &&
         startupCodexLogin(source, auth.startup.delivery) !== auth.startup.loginMode)
     ) {
       return refuseRevisionInputs("HARNESS_AUTH_SOURCE_UNAVAILABLE");
     }
-    harnessAuth = auth;
-  } else {
-    harnessAuth = revision.harnessAuth;
   }
-  return { harnessAuth };
+  return { harnessAuth: auth };
 }
 
 export function createRevisionCredentialResolver(dependencies: RevisionCredentialDependencies) {
@@ -195,7 +190,7 @@ export function createRevisionCredentialResolver(dependencies: RevisionCredentia
         validateRepositoryNetworkPolicy(compute, revision);
       } catch {
         return refuseRevisionInputs(
-          revision.executionAdmission.mode === "unprotected"
+          revision.credentialDeployment === undefined
             ? UNSUPPORTED_REPOSITORY_POLICY_PLACEMENT
             : "EXECUTION_ADMISSION_UNAVAILABLE",
         );
@@ -223,7 +218,6 @@ export function createRevisionCredentialResolver(dependencies: RevisionCredentia
             binding.source.namespaceId !== revision.namespaceId ||
             source.state !== "ready" ||
             source.type !== "static" ||
-            source.ownerCapability !== "token_service" ||
             !revision.gatewayTokenServiceInstanceId ||
             source.tokenServiceInstanceId !== revision.gatewayTokenServiceInstanceId ||
             currentTokenServiceInstanceId() !== revision.gatewayTokenServiceInstanceId ||
@@ -248,48 +242,43 @@ export function createRevisionCredentialResolver(dependencies: RevisionCredentia
       if (snapshot.sourceId === revisionHarnessSourceId(revision)) {
         continue;
       }
-      if (snapshot.tokenServiceInstanceId !== undefined) {
-        if (
-          !revision.credentialDeployment ||
-          currentTokenServiceInstanceId() !== snapshot.tokenServiceInstanceId
-        ) {
-          return refuseRevisionInputs("CREDENTIAL_SOURCE_UNAVAILABLE");
-        }
-        const bindings = revision.credentialDeployment.bindings.filter(
-          ({ sourceRef }) => sourceRef.id === snapshot.sourceId,
-        );
-        if (
-          bindings.length === 0 ||
-          bindings.some(
-            ({ consumer }) =>
-              consumer.kind !== "plugin" &&
-              consumer.kind !== "repository" &&
-              consumer.kind !== "credential_source",
-          )
-        ) {
-          return refuseRevisionInputs("CREDENTIAL_SOURCE_UNAVAILABLE");
-        }
-        const { source, withdrawal } = await resolveRevisionCredentialSource(
-          state,
-          revision,
-          snapshot,
-        );
-        if (withdrawal?.state === "pending") {
-          return { result: { outcome: "pending", code: "CREDENTIAL_WITHDRAWAL_PENDING" } };
-        }
-        if (withdrawal?.state === "revoked") {
-          continue;
-        }
-        if (
-          source === undefined ||
-          source.ownerCapability !== "token_service" ||
-          source.tokenServiceInstanceId !== snapshot.tokenServiceInstanceId
-        ) {
-          return refuseRevisionInputs("CREDENTIAL_SOURCE_UNAVAILABLE");
-        }
+      if (
+        !revision.credentialDeployment ||
+        currentTokenServiceInstanceId() !== snapshot.tokenServiceInstanceId
+      ) {
+        return refuseRevisionInputs("CREDENTIAL_SOURCE_UNAVAILABLE");
+      }
+      const bindings = revision.credentialDeployment.bindings.filter(
+        ({ sourceRef }) => sourceRef.id === snapshot.sourceId,
+      );
+      if (
+        bindings.length === 0 ||
+        bindings.some(
+          ({ consumer }) =>
+            consumer.kind !== "plugin" &&
+            consumer.kind !== "repository" &&
+            consumer.kind !== "credential_source",
+        )
+      ) {
+        return refuseRevisionInputs("CREDENTIAL_SOURCE_UNAVAILABLE");
+      }
+      const { source, withdrawal } = await resolveRevisionCredentialSource(
+        state,
+        revision,
+        snapshot,
+      );
+      if (withdrawal?.state === "pending") {
+        return { result: { outcome: "pending", code: "CREDENTIAL_WITHDRAWAL_PENDING" } };
+      }
+      if (withdrawal?.state === "revoked") {
         continue;
       }
-      return refuseRevisionInputs("CREDENTIAL_SOURCE_UNAVAILABLE");
+      if (
+        source === undefined ||
+        source.tokenServiceInstanceId !== snapshot.tokenServiceInstanceId
+      ) {
+        return refuseRevisionInputs("CREDENTIAL_SOURCE_UNAVAILABLE");
+      }
     }
     const workspaceSetup = await state.read((view) =>
       view.workspaceSetups.find(revision.namespaceId, revision.agentId),

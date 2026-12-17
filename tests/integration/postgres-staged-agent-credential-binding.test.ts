@@ -25,9 +25,11 @@ import { openShellPolicyBaselineDigest } from "../../apps/controller/src/drivers
 import { stagedCredentialPolicies } from "../../apps/controller/src/drivers/sandbox/openshell/staged-credential-policy.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
-import { managedGoogleInstall as google } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
-import { managedMcpInstalls } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
+import {
+  bundledReleases,
+  managedMcpInstalls,
+} from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import { refreshCodexOAuthGrant } from "../../apps/controller/src/drivers/token-service/codex-device-authorization.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
@@ -69,7 +71,6 @@ import {
   buildSandboxInstallation,
   loadSelectedOpenShellAgentInstallation,
 } from "./sandbox-driver-installation-fixture.ts";
-import { STOCK_RESPONSES_MATCH } from "../../apps/controller/src/drivers/sandbox/strands-box/model.ts";
 import { oauthIssuerWithTransport } from "../helpers/oauth-issuer.ts";
 
 import {
@@ -467,8 +468,8 @@ async function controlledRetirementTransport(
       initialProviders?: string[],
     ) {
       assert.ok(revision.credentialDeployment && revision.sandboxPolicy);
-      const { bindings, injectionPolicies } = revision.credentialDeployment;
-      const request = injectionPolicies[0]!.allowedRequests[0]!;
+      const { bindings } = revision.credentialDeployment;
+      const request = bindings[0]!.injectionPolicy.allowedRequests[0]!;
       // The fixture starts after activation. Keep the create-time idle baseline so the
       // real Driver can verify the policy before it removes an attached Provider route.
       const { idle, admitted } = stagedCredentialPolicies(
@@ -564,6 +565,16 @@ test(
         "staged Agent audit delivery",
         () => state.auditDelivery.health().queuedEvents === 0,
       );
+    // The HTTP queue forwards each denial to State before its request result.
+    // State alone can be idle while the HTTP queue still holds those events.
+    const waitForRequestResult = (requestId: string) =>
+      waitUntil("staged Agent request result audit", async () => {
+        const result = await pool.query(
+          "SELECT 1 FROM occ.audit_events WHERE action='openclaw.api.request.result' AND details->'__occAuditMetadata'->>'requestId'=$1",
+          [requestId],
+        );
+        return result.rows.length > 0;
+      });
     const provision = createPostgresAuthAccountProvisioner({
       state,
       installationId: controller.installation.id,
@@ -888,13 +899,7 @@ test(
       assert.deepEqual(value.config, { provider_preset: "openai" });
       assert.equal(Object.hasOwn(value, "connectionTemplateId"), false);
       assert.equal(Object.hasOwn(value, "connectionTemplateVersion"), false);
-      for (const privateField of [
-        "secret",
-        "secrets",
-        "ownerCapability",
-        "driverId",
-        "tokenServiceInstanceId",
-      ]) {
+      for (const privateField of ["secret", "secrets", "driverId", "tokenServiceInstanceId"]) {
         assert.equal(Object.hasOwn(value, privateField), false, privateField);
       }
     };
@@ -910,7 +915,7 @@ test(
     const recorded = await state.read((view) =>
       view.credentialSources.findCredentialSource(namespaceId, sourceId),
     );
-    assert.ok(recorded?.ownerCapability === "token_service");
+    assert.ok(recorded);
     assert.equal(JSON.stringify(recorded).includes(enrollmentMaterial), false);
     const resolve = async () =>
       (
@@ -1016,7 +1021,7 @@ test(
     );
     const session = await signInToControllerApp(app, { email, password });
     const memberRequest = (
-      method: "GET" | "POST" | "PATCH" | "DELETE",
+      method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE",
       url: string,
       payload?: object,
       selectedApp = app,
@@ -1058,7 +1063,7 @@ test(
       }),
     );
     assert.equal(deniedEnrollment.statusCode, 403, deniedEnrollment.body);
-    await waitForAudit();
+    await waitForRequestResult(deniedEnrollment.json().meta.requestId);
     const enrollmentDenial = await pool.query(
       `SELECT kind,outcome FROM occ.audit_events
        WHERE action='openclaw.credential_sources.create' AND resource_id=$1 AND actor_id=$2`,
@@ -1554,7 +1559,7 @@ test(
           binding.resourceKind === "credential_source" && binding.resourceId === sourceId,
       ),
     );
-    // Once retirement removes the Source, a retry must report absence without selecting a legacy owner.
+    // Once retirement removes the Source, a retry must report absence.
     const retried = remember(await inject("DELETE", sourcePath));
     assert.equal(retried.statusCode, 404, retried.body);
     assert.equal(retried.json().error.code, "NOT_FOUND");
@@ -1576,10 +1581,13 @@ test(
       assert.ok(mutations.rows.some((row) => row.action === action && row.actor_id === actorId));
     }
     assert.ok(logs.length > 0, "the actual API logger must have emitted records");
-    const requestAudit = await pool.query(
-      "SELECT count(*)::int AS count FROM occ.audit_events WHERE namespace_id=$1 AND action='openclaw.api.request.result'",
-      [namespaceId],
-    );
+    const requestAudit = await waitFor("durable HTTP request audit record", async () => {
+      const result = await pool.query(
+        "SELECT count(*)::int AS count FROM occ.audit_events WHERE namespace_id=$1 AND action='openclaw.api.request.result'",
+        [namespaceId],
+      );
+      return result.rows[0].count > 0 ? result : undefined;
+    });
     assert.ok(requestAudit.rows[0].count > 0, "durable HTTP request audit must be enabled");
     // Production composition must admit the actual selected Sandbox and native delivery Proxy,
     // rather than relying on a test-supplied qualification callback.
@@ -1907,34 +1915,34 @@ test(
     }
     await request("PATCH", `${base}/agents/${dedicatedId}`, { configurationId }, 200);
 
-    // The Google release declares its account in Agent.plugins. Submit only that selection.
-    const googleTemplate = await request(
+    // A manual OAuth slot cannot accept a static Source, even for an approved destination.
+    const graph = bundledReleases.find(({ id }) => id === "occ-plugin:microsoft-graph@1.0.1");
+    assert.ok(graph);
+    const graphTemplate = await request(
       "POST",
       "/connection-templates",
       {
         namespaceId,
-        displayName: "Gmail Plugin access",
+        displayName: "Graph Plugin access",
         mode: "static",
         destinations: [
-          { method: "GET", host: "gmail.googleapis.com", port: 443, path: "/gmail/v1/users/**" },
+          { method: "GET", host: "graph.microsoft.com", port: 443, path: "/v1.0/me/events" },
         ],
       },
       201,
     );
-    const googleTemplateId: string = googleTemplate.id;
-    const googleSource = await createStaticSource("Gmail Source", {
-      connectionTemplateId: googleTemplateId,
+    const graphTemplateId: string = graphTemplate.id;
+    const graphSource = await createStaticSource("Graph Source", {
+      connectionTemplateId: graphTemplateId,
     });
     const pluginSelection = (sourceId: string) => ({
-      [google.id]: {
+      [graph.id]: {
         enabled: true,
-        driverPolicy: {
-          releaseSha256: google.digest,
-          credentials: { account: sourceId },
-        },
+        releaseSha256: graph.digest,
+        driverPolicy: { credentials: { account: sourceId } },
       },
     });
-    const googleSelection = pluginSelection(googleSource.id);
+    const graphSelection = pluginSelection(graphSource.id);
     const updateUrl = `${base}/agents/${dedicatedId}`;
     // The member may update the Agent and operate its model Source, but lacks access to the
     // separately selected Plugin Source. The audit must identify that exact Source.
@@ -1953,11 +1961,11 @@ test(
     const deniedSelection = await memberRequest(
       "PATCH",
       updateUrl,
-      { configurationId, plugins: googleSelection },
+      { configurationId, plugins: graphSelection },
       nativeApp,
     );
     assert.equal(deniedSelection.statusCode, 403, deniedSelection.body);
-    await waitForAudit();
+    await waitForRequestResult(deniedSelection.json().meta.requestId);
     const selectionDenial = await pool.query(
       `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
        FROM occ.audit_events WHERE namespace_id=$1 AND resource_id=$2 AND actor_id=$3
@@ -1970,13 +1978,13 @@ test(
         authorization: {
           principalId: authorId,
           action: "operate",
-          resource: { kind: "credential_source", namespaceId, id: googleSource.id },
+          resource: { kind: "credential_source", namespaceId, id: graphSource.id },
         },
       },
     ]);
     // The generic Source is valid for a draft Harness. A Plugin also requires a Template.
     const missingTemplate = pluginSelection(providerlessId);
-    const preflight = (plugins: typeof googleSelection) => ({
+    const preflight = (plugins: typeof graphSelection) => ({
       configuration: { kind: "agent", values: createHarnessConfiguration("openclaw", "gpt-4.1") },
       executionMode: "dedicated",
       harnessAuth: { method: "api_key" },
@@ -1985,7 +1993,7 @@ test(
     const deniedPreflight = await memberRequest(
       "POST",
       `${base}/agents/validate`,
-      preflight(googleSelection),
+      preflight(graphSelection),
       nativeApp,
     );
     assert.equal(deniedPreflight.statusCode, 403, deniedPreflight.body);
@@ -2006,11 +2014,11 @@ test(
     assert.equal(refusedAssociation.statusCode, 409, refusedAssociation.body);
     assert.match(refusedAssociation.json().error.message, /Connection Template/);
 
-    // A valid static Template cannot make its Source eligible for Google's OAuth slot.
+    // A valid static Template cannot make its Source eligible for Graph's OAuth slot.
     const refusedSlot = await inject(
       "PATCH",
       updateUrl,
-      { configurationId, plugins: googleSelection },
+      { configurationId, plugins: graphSelection },
       nativeApp,
     );
     assert.equal(refusedSlot.statusCode, 400, refusedSlot.body);
@@ -2019,7 +2027,7 @@ test(
     assert.equal(unchanged.statusCode, 200, unchanged.body);
     assert.equal(Object.hasOwn(unchanged.json().data, "plugins"), false);
     assert.deepEqual(unchanged.json().data.credentialSources, [{ sourceId: nativeSource.id }]);
-    for (const id of [googleSource.id, providerlessId]) {
+    for (const id of [graphSource.id, providerlessId]) {
       assert.deepEqual(await deploymentEffects(id, dedicatedAgent), noDeploymentEffects);
     }
 
@@ -2147,27 +2155,108 @@ test(
       },
     );
 
-    await setNetworkingAdditions(dedicatedId, [grant, wildcardGrant], 1, true);
+    const dedicatedNetwork = `${base}/agents/${dedicatedId}/sandbox-policy/networking`;
+    await request("PATCH", `${dedicatedNetwork}/editing`, { enabled: true }, 200);
+    // Exact and wildcard rules for one port conflict even on separate executables.
+    // OpenShell needs one address allowlist for that connection.
+    const mixedAddressScopes = await request(
+      "POST",
+      `${dedicatedNetwork}/validate`,
+      {
+        expectedVersion: 1,
+        additions: [grant, wildcardGrant],
+      },
+      200,
+    );
+    assert.equal(mixedAddressScopes.success, false);
+    assert.match(
+      mixedAddressScopes.error.details[0].message,
+      /cannot combine public-only and private access/,
+    );
+
+    // Isolate the credential conflict. This wildcard fits the ceiling, but it
+    // would bypass the bound model Source's request restriction.
+    const wildcardEdit = { expectedVersion: 1, additions: [wildcardGrant] };
+    const wildcardPreview = await request(
+      "POST",
+      `${dedicatedNetwork}/validate`,
+      wildcardEdit,
+      200,
+    );
+    assert.equal(wildcardPreview.success, false);
+    assert.match(
+      wildcardPreview.error.details[0].message,
+      /wildcard network rule covers the model credential host/,
+    );
+    const wildcardSave = await inject("PUT", dedicatedNetwork, wildcardEdit, nativeApp);
+    assert.equal(wildcardSave.statusCode, 409, wildcardSave.body);
+    assert.equal(
+      wildcardSave.json().error.message,
+      "A saved wildcard network rule covers the model credential host. Make the rule exact or remove it.",
+    );
+    const initialPolicy = (await request("GET", dedicatedNetwork, undefined, 200)).policy;
+    assert.deepEqual(initialPolicy.additions, []);
+    assert.deepEqual(await deploymentEffects(nativeSource.id, dedicatedAgent), noDeploymentEffects);
+    // Port 443 belongs to the model for every executable. The saved rules keep that port.
+    const modelEdit = { expectedVersion: 1, additions: [grant, ambiguousGrant] };
+    const modelPreview = await request("POST", `${dedicatedNetwork}/validate`, modelEdit, 200);
+    assert.equal(modelPreview.success, true, JSON.stringify(modelPreview.error));
+    const responsesOnly = [
+      { host: grant.host, port: 443, requests: [{ method: "POST", path: "/v1/responses" }] },
+    ];
+    assert.deepEqual(modelPreview.data, {
+      additions: modelEdit.additions,
+      restrictions: responsesOnly,
+    });
+    // Policy editors can still see which submitted port narrows when Source read is denied.
+    // The approved method and path remain private.
+    const editor = await request(
+      "POST",
+      `${base}/iam/roles`,
+      {
+        name: "Agent network editor",
+        permissions: [
+          { action: "read", resourceKind: "agent" },
+          { action: "manage_policy", resourceKind: "agent" },
+          { action: "update", resourceKind: "sandbox_policy" },
+        ],
+      },
+      201,
+    );
+    for (const [resourceKind, resourceId] of [
+      ["agent", dedicatedId],
+      ["sandbox_policy", initialPolicy.id],
+    ]) {
+      await request(
+        "POST",
+        `${base}/iam/access-bindings`,
+        {
+          subjectKind: "identity",
+          subjectId: authorId,
+          roleId: editor.id,
+          resourceKind,
+          resourceId,
+        },
+        201,
+      );
+    }
+    const hidden = await memberRequest(
+      "POST",
+      `${dedicatedNetwork}/validate`,
+      modelEdit,
+      nativeApp,
+    );
+    assert.equal(hidden.statusCode, 200, hidden.body);
+    assert.deepEqual(hidden.json().data.data.restrictions, [
+      { host: grant.host, port: 443, requests: [] },
+    ]);
+    const editorSave = await memberRequest("PUT", dedicatedNetwork, modelEdit, nativeApp);
+    assert.equal(editorSave.statusCode, 200, editorSave.body);
     const persistedPolicy = await pool.query(
       "SELECT document->'additions' AS additions FROM occ.sandbox_policies WHERE namespace_id=$1 AND agent_id=$2",
       [namespaceId, dedicatedId],
     );
-    assert.deepEqual(persistedPolicy.rows[0]?.additions, [grant, wildcardGrant]);
-    const refusedGrant = await inject(
-      "POST",
-      `${base}/agents/${dedicatedId}/deploy`,
-      {},
-      nativeApp,
-    );
-    assert.equal(refusedGrant.statusCode, 409, refusedGrant.body);
-    assert.equal(
-      refusedGrant.json().error.message,
-      "A saved wildcard network rule covers the model credential host. Make the rule exact or remove it.",
-      refusedGrant.body,
-    );
-    assert.deepEqual(await deploymentEffects(nativeSource.id, dedicatedAgent), noDeploymentEffects);
-    // Saved exact rules for other executables on the model host lose port 443 to the model route.
-    await setNetworkingAdditions(dedicatedId, [grant, ambiguousGrant], 2);
+    assert.deepEqual(persistedPolicy.rows[0]?.additions, modelEdit.additions);
     // The saved Agent still needs a Proxy. Only the paired controller may deploy it.
     const noProxy = await inject(
       "POST",
@@ -2196,29 +2285,30 @@ test(
       unit.revisions.findRevision(namespaceId, dedicatedId, admittedRevision.id),
     );
     assert.ok(revision);
-    assert.equal(revision.executionAdmission.version, 8);
     // Persist the distinct installed identities so Worker startup and cleanup resolve each owner.
     assert.equal(revision.sandboxDriverId, sandbox.id);
     assert.equal(revision.credentialDeployment?.proxyDriverId, proxy.id);
     assert.deepEqual(revision.credentialDeployment?.driver, credentialDeliveryRegistration.ref);
-    assert.deepEqual(revision?.credentialDeployment?.injectionPolicies, [
-      {
-        bindingRef: "model",
-        allowedRequests: [
-          {
-            presentation: { header: "authorization" },
-            binary: ANY_EXECUTABLE,
-            host: grant.host,
-            ports: grant.ports,
-            requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
-          },
-        ],
-      },
-    ]);
+    assert.deepEqual(
+      revision?.credentialDeployment?.bindings.map(({ injectionPolicy }) => injectionPolicy),
+      [
+        {
+          allowedRequests: [
+            {
+              presentation: { header: "authorization" },
+              binary: ANY_EXECUTABLE,
+              host: grant.host,
+              ports: grant.ports,
+              requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
+            },
+          ],
+        },
+      ],
+    );
 
     assert.deepEqual(
       revision?.credentialDeployment?.networkAccessPolicy.allowed,
-      revision?.credentialDeployment?.injectionPolicies[0]?.allowedRequests.map(
+      revision?.credentialDeployment?.bindings[0]?.injectionPolicy.allowedRequests.map(
         ({ presentation: _presentation, ...match }) => match,
       ),
     );
@@ -2230,52 +2320,66 @@ test(
     ).rows[0].admitted_spec;
     const mixedSpec = structuredClone(storedSpec);
     const pluginRequest = {
-      binary: google.binaryPath,
-      host: "gmail.googleapis.com",
+      binary: "/**",
+      host: "graph.microsoft.com",
       ports: [{ from: 443, to: 443 }],
-      requestPolicy: { type: "http", method: "GET", path: "/gmail/v1/users/**" },
+      requestPolicy: { type: "http", method: "GET", path: "/v1.0/me/events" },
     };
     const pluginBinding = {
       bindingRef: "plugin-structural-check",
-      sourceRef: { kind: "credential_source", namespaceId, id: googleSource.id },
+      injectionPolicy: {
+        allowedRequests: [{ ...pluginRequest, presentation: { header: "authorization" } }],
+      },
+      sourceRef: { kind: "credential_source", namespaceId, id: graphSource.id },
       consumer: {
         kind: "plugin",
-        pluginId: google.id,
+        pluginId: graph.id,
         requirement: "account",
         connection: "default",
       },
       projection: {
-        environment: "GOG_ACCESS_TOKEN",
+        environment: "MICROSOFT_GRAPH_TOKEN",
       },
     };
     mixedSpec.plugins = {
       driver: { id: pluginDriver.id, implementation: pluginDriver.implementation },
-      plugins: googleSelection,
+      plugins: graphSelection,
+      publicNetworkRequests: [],
     };
     mixedSpec.credential_sources.push({
-      sourceId: googleSource.id,
+      sourceId: graphSource.id,
       sourceType: "static",
       tokenServiceInstanceId: instanceId,
-      connectionTemplate: { id: googleTemplateId, version: 1 },
+      connectionTemplate: { id: graphTemplateId, version: 1 },
     });
     mixedSpec.credential_deployment.networkAccessPolicy.allowed.push(pluginRequest);
     mixedSpec.credential_deployment.bindings.push(pluginBinding);
-    mixedSpec.credential_deployment.injectionPolicies.push({
-      bindingRef: pluginBinding.bindingRef,
-      allowedRequests: [{ ...pluginRequest, presentation: { header: "authorization" } }],
-    });
     const structurallyValid = async (spec: unknown) =>
       (
-        await pool.query(
-          "SELECT occ.standalone_credential_deployment_is_valid($1::jsonb,$2) AS valid",
-          [JSON.stringify(spec), namespaceId],
-        )
+        await pool.query("SELECT occ.credential_deployment_is_valid($1::jsonb,$2) AS valid", [
+          JSON.stringify(spec),
+          namespaceId,
+        ])
       ).rows[0].valid;
     assert.equal(
       await structurallyValid(mixedSpec),
       true,
       "a mixed policy preserves the exact model/Harness linkage",
     );
+    for (const publicNetworkRequests of [
+      undefined,
+      [{ pluginId: "not-selected", request: pluginRequest }],
+      [{ pluginId: graph.id, request: { ...pluginRequest, host: "elsewhere.example.org" } }],
+    ]) {
+      assert.equal(
+        await structurallyValid({
+          ...mixedSpec,
+          plugins: { ...mixedSpec.plugins, publicNetworkRequests },
+        }),
+        false,
+        "new staged revisions require Plugin approvals tied to an enabled owner and an admitted rule",
+      );
+    }
     const missingReceipt = structuredClone(mixedSpec);
     delete missingReceipt.credential_sources[1].connectionTemplate;
     assert.equal(
@@ -2285,7 +2389,6 @@ test(
     );
     const missingModel = structuredClone(mixedSpec);
     missingModel.credential_deployment.bindings.shift();
-    missingModel.credential_deployment.injectionPolicies.shift();
     missingModel.credential_sources.shift();
     assert.equal(
       await structurallyValid(missingModel),
@@ -2293,16 +2396,11 @@ test(
       "managed Harness auth requires its model binding",
     );
     const numericRef = structuredClone(mixedSpec);
-    numericRef.credential_deployment.bindings[1].bindingRef = "1";
-    numericRef.credential_deployment.injectionPolicies[1].bindingRef = 1;
-    assert.equal(
-      await structurallyValid(numericRef),
-      false,
-      "an injection bindingRef must be a JSON string",
-    );
+    numericRef.credential_deployment.bindings[1].bindingRef = 1;
+    assert.equal(await structurallyValid(numericRef), false, "a bindingRef must be a JSON string");
     const missingSelector = structuredClone(mixedSpec);
     delete missingSelector.credential_deployment.networkAccessPolicy.allowed.at(-1).requestPolicy;
-    delete missingSelector.credential_deployment.injectionPolicies[1].allowedRequests[0]
+    delete missingSelector.credential_deployment.bindings[1].injectionPolicy.allowedRequests[0]
       .requestPolicy;
     // The network grant covers the whole destination, but injecting a Plugin credential
     // still requires a request selector.
@@ -2310,7 +2408,9 @@ test(
       "SELECT occ.deployment_request_matches_have_valid_shape($1::jsonb) AS network, occ.credential_injection_rules_are_valid($2::jsonb) AS injection",
       [
         JSON.stringify(missingSelector.credential_deployment.networkAccessPolicy.allowed),
-        JSON.stringify(missingSelector.credential_deployment.injectionPolicies[1].allowedRequests),
+        JSON.stringify(
+          missingSelector.credential_deployment.bindings[1].injectionPolicy.allowedRequests,
+        ),
       ],
     );
     assert.deepEqual(requestShape.rows[0], { network: true, injection: true });
@@ -2324,10 +2424,6 @@ test(
       ...pluginBinding,
       bindingRef: "duplicate",
       projection: { environment: "OTHER_TOKEN" },
-    });
-    duplicatePluginConsumer.credential_deployment.injectionPolicies.push({
-      bindingRef: "duplicate",
-      allowedRequests: [{ ...pluginRequest, presentation: { header: "authorization" } }],
     });
     assert.equal(
       await structurallyValid(duplicatePluginConsumer),
@@ -2344,11 +2440,30 @@ test(
       { kind: "agent", values: codexValues },
       201,
     );
-    const codexAgent = await createDedicatedAgent(`Native Codex ${randomUUID()}`, {
-      configurationId: codexConfiguration.id,
-    });
-    // A saved wildcard covering the model host is refused by name.
+    // The reverse edit order can leave an older wildcard in saved policy. Deployment
+    // must recheck the new model binding before it provisions any resources.
+    const codexAgent = await request(
+      "POST",
+      `${base}/agents`,
+      {
+        name: `Native Codex ${randomUUID()}`,
+        configurationId: codexConfiguration.id,
+        executionMode: "dedicated",
+        harnessAuth: null,
+      },
+      201,
+    );
     await setNetworkingAdditions(codexAgent.id, [wildcardGrant], 1, true);
+    await request(
+      "PATCH",
+      `${base}/agents/${codexAgent.id}`,
+      {
+        configurationId: codexConfiguration.id,
+        harnessAuth: { method: "credential_source", sourceId: nativeSource.id },
+        credentialSources: [{ sourceId: nativeSource.id }],
+      },
+      200,
+    );
     const codexDeploymentBeforeRefusal = await deploymentEffects(nativeSource.id, codexAgent);
     const wildcardDeployment = await inject(
       "POST",
@@ -2399,24 +2514,26 @@ test(
       kind: "model",
       providerId: "codex",
     });
-    assert.deepEqual(codexRevision?.credentialDeployment?.injectionPolicies, [
-      {
-        bindingRef: "model",
-        allowedRequests: [
-          {
-            presentation: { header: "authorization" },
-            binary: ANY_EXECUTABLE,
-            host: codexGrant.host,
-            ports: codexGrant.ports,
-            requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
-          },
-        ],
-      },
-    ]);
+    assert.deepEqual(
+      codexRevision?.credentialDeployment?.bindings.map(({ injectionPolicy }) => injectionPolicy),
+      [
+        {
+          allowedRequests: [
+            {
+              presentation: { header: "authorization" },
+              binary: ANY_EXECUTABLE,
+              host: codexGrant.host,
+              ports: codexGrant.ports,
+              requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
+            },
+          ],
+        },
+      ],
+    );
 
     assert.deepEqual(
       codexRevision?.credentialDeployment?.networkAccessPolicy.allowed,
-      codexRevision?.credentialDeployment?.injectionPolicies[0]?.allowedRequests.map(
+      codexRevision?.credentialDeployment?.bindings[0]?.injectionPolicy.allowedRequests.map(
         ({ presentation: _presentation, ...match }) => match,
       ),
     );
@@ -2494,23 +2611,27 @@ test(
       )?.supportsStandaloneWebSearch,
       true,
     );
-    assert.deepEqual(searchableRevision?.credentialDeployment?.injectionPolicies, [
-      {
-        bindingRef: "model",
-        allowedRequests: ["/v1/responses", "/v1/alpha/search"]
-          .map((path) => ({
-            binary: ANY_EXECUTABLE,
-            host: codexGrant.host,
-            ports: codexGrant.ports,
-            requestPolicy: { type: "http", method: "POST", path },
-          }))
-          .map((request) => ({ ...request, presentation: { header: "authorization" } })),
-      },
-    ]);
+    assert.deepEqual(
+      searchableRevision?.credentialDeployment?.bindings.map(
+        ({ injectionPolicy }) => injectionPolicy,
+      ),
+      [
+        {
+          allowedRequests: ["/v1/responses", "/v1/alpha/search"]
+            .map((path) => ({
+              binary: ANY_EXECUTABLE,
+              host: codexGrant.host,
+              ports: codexGrant.ports,
+              requestPolicy: { type: "http", method: "POST", path },
+            }))
+            .map((request) => ({ ...request, presentation: { header: "authorization" } })),
+        },
+      ],
+    );
 
     assert.deepEqual(
       searchableRevision?.credentialDeployment?.networkAccessPolicy.allowed,
-      searchableRevision?.credentialDeployment?.injectionPolicies[0]?.allowedRequests.map(
+      searchableRevision?.credentialDeployment?.bindings[0]?.injectionPolicy.allowedRequests.map(
         ({ presentation: _presentation, ...match }) => match,
       ),
     );
@@ -2536,19 +2657,20 @@ test(
     const slackSource = await createStaticSource("Slack withdrawal Source", {
       connectionTemplateId: slackTemplate.id,
     });
-    const twoSourceAgent = await createDedicatedAgent("Shared withdrawal claim", {
+    const withSlack = {
       plugins: {
         [slack.id]: {
           enabled: true,
+          releaseSha256: slack.digest,
           driverPolicy: {
-            releaseSha256: slack.digest,
             servers: {
-              [slack.slotId]: { sourceId: slackSource.id, toolNames: ["slack_search_public"] },
+              [slack.slotId]: { sourceId: slackSource.id, tools: { slack_search_public: {} } },
             },
           },
         },
       },
-    });
+    };
+    const twoSourceAgent = await createDedicatedAgent("Shared withdrawal claim", withSlack);
     const twoSourcePath = `${base}/agents/${twoSourceAgent.id}`;
     await setNetworkingAdditions(twoSourceAgent.id, [grant], 1, true);
     const twoSourceDeployment = await request("POST", `${twoSourcePath}/deploy`, {}, 202);
@@ -2557,9 +2679,19 @@ test(
     );
     assert.ok(twoSourceRevision?.credentialDeployment);
     assert.deepEqual(
+      twoSourceRevision.plugins?.publicNetworkRequests,
+      [],
+      "a credential-only Plugin records that it has no public network requests",
+    );
+    assert.deepEqual(
       twoSourceRevision.credentialDeployment.bindings.map(({ sourceRef }) => sourceRef.id),
       [nativeSource.id, slackSource.id],
     );
+    // Queue a separate Slack revision with no saved additions before switching
+    // the Kubernetes transport from admission to Worker operations.
+    const queuedPlugin = await createDedicatedAgent("Queued Slack policy", withSlack);
+    const queuedPath = `${base}/agents/${queuedPlugin.id}`;
+    const queuedRevision = await request("POST", `${queuedPath}/deploy`, {}, 202);
 
     // Simulate an admitted deployment that reached staged delivery. The retained ConfigMap and
     // native Provider are transport state, not substitutes for withdrawal or Proxy decisions.
@@ -2676,6 +2808,24 @@ test(
     for (const candidate of [revision, siblingRevision]) {
       await activateRevisionDirectly(candidate);
     }
+    // A protected policy edit is for the next deployment. The active revision and
+    // its frozen credential requests must remain unchanged through a stale write.
+    const future = { expectedVersion: 2, additions: [rangedGrant] };
+    const activePreview = await request("POST", `${dedicatedNetwork}/validate`, future, 200);
+    assert.deepEqual(activePreview.data.restrictions, responsesOnly);
+    await request("PUT", dedicatedNetwork, future, 200);
+    await request("PUT", dedicatedNetwork, { expectedVersion: 2, additions: [] }, 409);
+    const activeView = await request("GET", dedicatedNetwork, undefined, 200);
+    assert.deepEqual(activeView.policy.additions, future.additions);
+    assert.equal(activeView.configuration.actions.apply.available, false);
+    assert.deepEqual(
+      (
+        await state.read((view) =>
+          view.revisions.findRevision(namespaceId, dedicatedId, revision.id),
+        )
+      )?.sandboxPolicy,
+      revision.sandboxPolicy,
+    );
     // The original test selected this TokenService owner directly. Give worker composition the
     // same private-store identity that production startup reads before selecting that owner.
     await driver.create(
@@ -2685,6 +2835,41 @@ test(
       },
       storeIdentity,
     );
+    // A wildcard still covers the name but removes the Plugin's authority
+    // to reach private DNS answers. The queued revision must not start.
+    const approved = await nativeController.getInstallationSandboxNetworkPolicyCeiling(
+      principal.id,
+    );
+    const changed = await nativeController.updateInstallationSandboxNetworkPolicyCeiling(
+      principal.id,
+      approved.version,
+      approved.rules.map((rule) =>
+        rule.id === slackGrant.id ? { ...rule, host: "*.slack.com" } : rule,
+      ),
+    );
+    const preparePlugin = t.mock.method(runtime.computeDriver, "prepareRevision");
+    try {
+      const key = `agent_revision:${queuedRevision.id}:reconcile`;
+      const refused = await withWorker({ ...runtime, pluginDrivers: [pluginDriver] }, () =>
+        waitFor("the queued Plugin ceiling refusal", async () => {
+          const work = await state.read((view) => view.operations.findWork(key));
+          assert.equal(
+            preparePlugin.mock.calls.some(({ arguments: [r] }) => r.id === queuedRevision.id),
+            false,
+            "a revision outside the current Plugin ceiling reached Compute",
+          );
+          return work?.state === "failed_permanent" ? work : undefined;
+        }),
+      );
+      assert.equal(refused.reasonCode, "SANDBOX_POLICY_CEILING_CHANGED");
+    } finally {
+      preparePlugin.mock.restore();
+      await nativeController.updateInstallationSandboxNetworkPolicyCeiling(
+        principal.id,
+        changed.version,
+        approved.rules,
+      );
+    }
     const custodyBeforeStop = structuredClone([...core.secrets]);
     const withdrawalPath = (id: string, sourceId = nativeSource.id) =>
       `${base}/agents/${id}/credential-sources/${sourceId}`;
@@ -2894,7 +3079,29 @@ test(
         201,
       );
       const sourcePath = (id: string) => `${twoSourcePath}/credential-sources/${id}`;
-      // The authorized operator opens the claim. A second requester adds a model withdrawal
+      // OpenShell detaches the optional Provider, but its supervisor has not
+      // confirmed revocation. A new Worker must resume without reattaching it.
+      nativeTransport.receiptRevoked = false;
+      try {
+        await request("POST", `${sourcePath(slackSource.id)}/withdraw`, undefined, 202);
+        await withWorker(runtime, async () => {
+          await waitUntil("the pending Plugin revocation receipt", async () => {
+            const status = await request(
+              "GET",
+              `${sourcePath(slackSource.id)}/withdrawal`,
+              undefined,
+              200,
+            );
+            return status.state === "pending" && status.reason === "DEPENDENCY_UNAVAILABLE";
+          });
+        });
+        assert.deepEqual((nativeTransport.sandbox(sandboxName)!.spec as Wire).providers, [
+          modelProvider,
+        ]);
+      } finally {
+        nativeTransport.receiptRevoked = true;
+      }
+      // The authorized operator retries. A second requester adds a model withdrawal
       // to that claim, then loses the only grant that allowed them to operate this Agent.
       await request("POST", `${sourcePath(slackSource.id)}/withdraw`, undefined, 202);
       const chat = await nativeController.resolveAgentChat(
@@ -2955,12 +3162,16 @@ test(
         t.signal,
       );
       assert.equal(loaded.state, "POLICY_STATUS_LOADED");
+      const endpoints = Object.values(
+        (loaded.policy as Wire).network_policies as Record<string, Wire>,
+      ).flatMap(({ endpoints }) => endpoints as Wire[]);
+      const publicEndpoint = endpoints.find(({ host }) => host === "baseline.example.test");
+      assert.ok(publicEndpoint);
+      assert.equal(publicEndpoint.credential_binding, undefined);
       assert.deepEqual(
-        Object.values((loaded.policy as Wire).network_policies as Record<string, Wire>)
-          .flatMap(({ endpoints }) => endpoints as Wire[])
-          .flatMap(({ credential_binding }) =>
-            credential_binding ? [(credential_binding as Wire).provider] : [],
-          ),
+        endpoints.flatMap(({ credential_binding }) =>
+          credential_binding ? [(credential_binding as Wire).provider] : [],
+        ),
         [modelProvider],
       );
       assert.equal(
@@ -2974,7 +3185,15 @@ test(
          WHERE namespace_id=$1 AND resource_id=$2 AND action='openclaw.agents.lifecycle.credentials_withdraw'`,
         [namespaceId, twoSourceAgent.id],
       );
-      assert.equal(audit.length, 2);
+      assert.equal(audit.length, 3);
+      assert.deepEqual(
+        audit.find(({ outcome }) => outcome === "failure"),
+        {
+          outcome: "failure",
+          actor_id: principal.id,
+          sources: [slackSource.id],
+        },
+      );
       assert.deepEqual(
         audit.find(({ outcome }) => outcome === "success"),
         {
@@ -3712,7 +3931,14 @@ test(
         await request("POST", `${mixedWithdrawal}/withdraw`, undefined, 202);
         nativeTransport.effectivePolicyPermissive = true;
         try {
-          await withWorker(runtime, async () => {
+          const readConfirmation = async () => {
+            const { rows } = await pool.query(
+              "SELECT actor_id, details->>'revisionId' AS revision_id FROM occ.audit_events WHERE namespace_id=$1 AND resource_id=$2 AND action='openclaw.agents.lifecycle.credentials_withdraw' AND outcome='success'",
+              [namespaceId, mixedAgent.id],
+            );
+            return rows;
+          };
+          const checkWithdrawal = async () => {
             await waitFor("the mixed Proxy withdrawal to remain unconfirmed", async () => {
               const status = await request("GET", `${mixedWithdrawal}/withdrawal`, undefined, 200);
               return status.state === "pending" && status.reason === "DEPENDENCY_UNAVAILABLE"
@@ -3779,15 +4005,26 @@ test(
               ),
               "per-Agent revocation does not claim Source-owned Provider custody was erased",
             );
-            await waitForAudit();
-            const { rows: confirmation } = await pool.query(
-              "SELECT actor_id, details->>'revisionId' AS revision_id FROM occ.audit_events WHERE namespace_id=$1 AND resource_id=$2 AND action='openclaw.agents.lifecycle.credentials_withdraw' AND outcome='success'",
-              [namespaceId, mixedAgent.id],
+            await waitUntil(
+              "credential withdrawal confirmation audit",
+              async () => (await readConfirmation()).length > 0,
             );
-            assert.deepEqual(confirmation, [
-              { actor_id: principal.id, revision_id: mixedRevision.id },
-            ]);
+          };
+          // The Worker owns a separate audit queue. Its shutdown must finish delivery
+          // before the final read can rule out a second confirmation.
+          let auditShutdownTimedOut = false;
+          await withWorker(runtime, checkWithdrawal, undefined, (event) => {
+            if (
+              event.event === "audit.delivery_health" &&
+              event.reasonCode === "AUDIT_SHUTDOWN_TIMEOUT"
+            ) {
+              auditShutdownTimedOut = true;
+            }
           });
+          assert.equal(auditShutdownTimedOut, false, "Worker audit delivery timed out at shutdown");
+          assert.deepEqual(await readConfirmation(), [
+            { actor_id: principal.id, revision_id: mixedRevision.id },
+          ]);
         } finally {
           nativeTransport.effectivePolicyPermissive = false;
           nativeTransport.sandboxCleanupRefused = false;
@@ -3851,18 +4088,16 @@ test(
               requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
             },
           ];
-          assert.deepEqual(next.credentialDeployment.injectionPolicies, [
-            {
-              bindingRef: "model",
-              allowedRequests: requests.map((request) => ({
-                ...request,
-                presentation: { header: "authorization" },
-              })),
-            },
-          ]);
           assert.deepEqual(
-            next.credentialDeployment.injectionPolicies,
-            revision.credentialDeployment.injectionPolicies,
+            next.credentialDeployment.bindings.map(({ injectionPolicy }) => injectionPolicy),
+            [
+              {
+                allowedRequests: requests.map((request) => ({
+                  ...request,
+                  presentation: { header: "authorization" },
+                })),
+              },
+            ],
           );
           // The saved exact rule loses port 443 to the model route, so only the route remains.
           assert.deepEqual(next.credentialDeployment.networkAccessPolicy.allowed, requests);
@@ -3944,7 +4179,7 @@ test(
         const crmWildcardGrant = {
           id: "crm-wildcard",
           binary: "/usr/bin/curl",
-          host: "*.crm.example",
+          host: "a*i.crm.example",
           ports: [{ from: 443, to: 443 }],
         };
         const crmGlobGrant = {
@@ -4014,9 +4249,6 @@ test(
           readonly supportsCredentialDeployment?: NonNullable<
             ConstructorParameters<typeof OpenClawController>[1]
           >["supportsCredentialDeployment"];
-          readonly agentModelGrant?: NonNullable<
-            ConstructorParameters<typeof OpenClawController>[1]
-          >["agentModelGrant"];
         }) {
           const staged = new OpenClawController(controller.installation, {
             state,
@@ -4029,9 +4261,6 @@ test(
             ...(overrides.supportsCredentialDeployment === undefined
               ? {}
               : { supportsCredentialDeployment: overrides.supportsCredentialDeployment }),
-            ...(overrides.agentModelGrant === undefined
-              ? {}
-              : { agentModelGrant: overrides.agentModelGrant }),
           });
           for (const capability of ["iam", "configuration", "secret"] as const) {
             const selected = controller.selectedDriver(capability);
@@ -4075,31 +4304,12 @@ test(
         );
         const defaultOpenShellApp = createApp(defaultOpenShellController);
 
-        const admissionController = buildStagedController({
-          supportsCredentialDeployment: () => true,
-        });
-        assert.equal(
-          await admissionController.activateTokenServiceInstance(owner.id, storeIdentity),
-          instanceId,
-        );
-        const admissionApp = createApp(admissionController);
-
-        const wholeAgentController = buildStagedController({
-          agentModelGrant: () => STOCK_RESPONSES_MATCH,
-          supportsCredentialDeployment: () => true,
-        });
-        assert.equal(
-          await wholeAgentController.activateTokenServiceInstance(owner.id, storeIdentity),
-          instanceId,
-        );
-        const wholeAgentApp = createApp(wholeAgentController);
-
         const directRequest = async (
           method: string,
           path: string,
           body: object | undefined,
           expectedStatus: number,
-          targetApp = admissionApp,
+          targetApp = defaultOpenShellApp,
         ) => {
           const res = remember(await inject(method, path, body, targetApp));
           assert.equal(res.statusCode, expectedStatus, `${method} ${path}: ${res.body}`);
@@ -4482,11 +4692,11 @@ test(
           "INSERT INTO occ.iam_access_bindings (id,namespace_id,identity_subject_id,role_id) VALUES ($1,$2,$3,$4)",
           [`binding-${randomUUID()}`, directNamespaceId, memberAccount.principalId, directRoleId],
         );
-        const memberSession = await signInToControllerApp(admissionApp, {
+        const memberSession = await signInToControllerApp(defaultOpenShellApp, {
           email: memberEmail,
           password: memberPassword,
         });
-        const unauthorizedDraft = await admissionApp.inject({
+        const unauthorizedDraft = await defaultOpenShellApp.inject({
           method: "POST",
           url: `${directBase}/agents`,
           headers: {
@@ -4543,7 +4753,7 @@ test(
             ],
           ],
         ] as const) {
-          const orderedDenial = await admissionApp.inject({
+          const orderedDenial = await defaultOpenShellApp.inject({
             method: "POST",
             url: `${directBase}/agents`,
             headers: {
@@ -5040,9 +5250,9 @@ test(
           );
 
         const withoutRule = await deployOpenClaw();
-        const directRoutes = withoutRule.injectionPolicies
+        const directRoutes = withoutRule.bindings
           .filter(({ bindingRef }) => bindingRef.startsWith("credential_source:"))
-          .flatMap(({ allowedRequests }) => allowedRequests);
+          .flatMap(({ injectionPolicy }) => injectionPolicy.allowedRequests);
         assert.ok(directRoutes.length >= 2);
         for (const request of directRoutes) {
           assert.equal(request.binary, ANY_EXECUTABLE);
@@ -5088,17 +5298,12 @@ test(
           },
         ]);
 
-        await directRequest(
+        const wildcardDenied = await directRequest(
           "PUT",
           networkingPath,
           { expectedVersion: 2, additions: [crmWildcardGrant, billingGrant] },
-          200,
-        );
-        const wildcardDenied = await directRequest(
-          "POST",
-          `${directBase}/agents/${openclawAgent.id}/deploy`,
-          {},
           409,
+          defaultOpenShellApp,
         );
         assert.equal(
           wildcardDenied.error.message,
@@ -5108,7 +5313,7 @@ test(
         await directRequest(
           "PUT",
           networkingPath,
-          { expectedVersion: 3, additions: [crmGrant, billingGrant] },
+          { expectedVersion: 2, additions: [crmGrant, billingGrant] },
           200,
         );
 
@@ -5288,10 +5493,10 @@ test(
         const slackPlugins = {
           [slack.id]: {
             enabled: true,
+            releaseSha256: slack.digest,
             driverPolicy: {
-              releaseSha256: slack.digest,
               servers: {
-                [slack.slotId]: { sourceId: slackSource.id, toolNames: ["slack_search_public"] },
+                [slack.slotId]: { sourceId: slackSource.id, tools: { slack_search_public: {} } },
               },
             },
           },
@@ -5388,7 +5593,7 @@ test(
 
         // Pause after the model and CRM reads. Billing is last, and its Source lock
         // lets an independent session edit either earlier Template before the recheck.
-        const deploySession = await signInToControllerApp(admissionApp, adminAccount);
+        const deploySession = await signInToControllerApp(defaultOpenShellApp, adminAccount);
         const expectTemplateRace = async (
           target: { id: string; servicePrincipalId: string },
           modelId: string,
@@ -5401,6 +5606,7 @@ test(
                 deploymentEffects(id, target, directNamespaceId),
               ),
             );
+          await waitForAudit();
           const before = await effects();
           const blocker = await pool.connect();
           let deploying: Promise<Awaited<ReturnType<typeof inject>>> | undefined;
@@ -5413,7 +5619,7 @@ test(
               [billingSource.id],
             );
             deploying = Promise.resolve(
-              admissionApp.inject({
+              defaultOpenShellApp.inject({
                 method: "POST",
                 url: `${directBase}/agents/${target.id}/deploy`,
                 headers: {
@@ -5490,7 +5696,7 @@ test(
               "POST",
               `${directBase}/agents/${openclawAgent.id}/deploy`,
               {},
-              admissionApp,
+              defaultOpenShellApp,
             );
             await within(deploying, "deployment must not wait on the editing transaction");
             const conflict = remember(await deploying);
@@ -5513,9 +5719,6 @@ test(
           view.revisions.findRevision(directNamespaceId, openclawAgent.id, admittedOpenClaw.id),
         );
         assert.ok(storedOpenClaw?.credentialDeployment);
-        assert.equal(storedOpenClaw.executionAdmission.version, 8);
-        assert.equal(storedOpenClaw.executionAdmission.mode, "standalone");
-
         assert.deepEqual(
           storedOpenClaw.credentialSources?.find(({ sourceId }) => sourceId === crmSource.id),
           {
@@ -5536,9 +5739,9 @@ test(
         );
 
         assert.deepEqual(
-          storedOpenClaw.credentialDeployment.bindings.filter(
-            ({ consumer }) => consumer.kind === "credential_source",
-          ),
+          storedOpenClaw.credentialDeployment.bindings
+            .filter(({ consumer }) => consumer.kind === "credential_source")
+            .map(({ injectionPolicy: _rules, ...binding }) => binding),
           [
             {
               bindingRef: `credential_source:${crmSource.id}`,
@@ -5547,7 +5750,7 @@ test(
                 namespaceId: directNamespaceId,
                 id: crmSource.id,
               },
-              consumer: { kind: "credential_source", sourceId: crmSource.id },
+              consumer: { kind: "credential_source" },
               projection: { environment: "CRM_API_TOKEN" },
             },
             {
@@ -5557,7 +5760,7 @@ test(
                 namespaceId: directNamespaceId,
                 id: billingSource.id,
               },
-              consumer: { kind: "credential_source", sourceId: billingSource.id },
+              consumer: { kind: "credential_source" },
               projection: { environment: "BILLING_API_TOKEN" },
             },
           ],
@@ -5587,11 +5790,10 @@ test(
           ],
         );
         assert.deepEqual(
-          storedOpenClaw.credentialDeployment.injectionPolicies.find(
+          storedOpenClaw.credentialDeployment.bindings.find(
             ({ bindingRef }) => bindingRef === `credential_source:${crmSource.id}`,
-          ),
+          )?.injectionPolicy,
           {
-            bindingRef: `credential_source:${crmSource.id}`,
             allowedRequests: [
               {
                 binary: ANY_EXECUTABLE,
@@ -5611,11 +5813,10 @@ test(
           },
         );
         assert.deepEqual(
-          storedOpenClaw.credentialDeployment.injectionPolicies.find(
+          storedOpenClaw.credentialDeployment.bindings.find(
             ({ bindingRef }) => bindingRef === `credential_source:${billingSource.id}`,
-          ),
+          )?.injectionPolicy,
           {
-            bindingRef: `credential_source:${billingSource.id}`,
             allowedRequests: [
               {
                 binary: ANY_EXECUTABLE,
@@ -5667,70 +5868,6 @@ test(
           2,
         );
 
-        // 10. Strands Box whole-Agent admission (subject: "agent") into real PostgreSQL 18.6.
-        const boxAgent = (
-          await directRequest(
-            "POST",
-            `${directBase}/agents`,
-            {
-              name: `Direct Strands Box ${randomUUID()}`,
-              configurationId: codexConfigurationId,
-              executionMode: "dedicated",
-              harnessAuth: { method: "credential_source", sourceId: modelSource.id },
-              credentialSources: [
-                { sourceId: modelSource.id },
-                { sourceId: crmSource.id, environment: "CRM_API_TOKEN" },
-                { sourceId: billingSource.id, environment: "BILLING_API_TOKEN" },
-              ],
-            },
-            201,
-            wholeAgentApp,
-          )
-        ).data;
-        const admittedBox = (
-          await directRequest(
-            "POST",
-            `${directBase}/agents/${boxAgent.id}/deploy`,
-            {},
-            202,
-            wholeAgentApp,
-          )
-        ).data;
-        const storedBox = await state.read((view) =>
-          view.revisions.findRevision(directNamespaceId, boxAgent.id, admittedBox.id),
-        );
-        assert.ok(storedBox?.credentialDeployment);
-        assert.deepEqual(
-          storedBox.credentialDeployment.injectionPolicies.find(
-            ({ bindingRef }) => bindingRef === `credential_source:${crmSource.id}`,
-          ),
-          {
-            bindingRef: `credential_source:${crmSource.id}`,
-            allowedRequests: [
-              {
-                subject: "agent",
-                host: "api.crm.example",
-                ports: [{ from: 443, to: 443 }],
-                requestPolicy: { type: "http", method: "POST", path: "/v1/contacts" },
-                presentation: { header: "authorization" },
-              },
-              {
-                subject: "agent",
-                host: "api.crm.example",
-                ports: [{ from: 443, to: 443 }],
-                requestPolicy: { type: "http", method: "GET", path: "/v1/contacts/**" },
-                presentation: { header: "authorization" },
-              },
-            ],
-          },
-        );
-        assert.equal(
-          storedBox.credentialDeployment.networkAccessPolicy.allowed.every(
-            (rule) => rule.subject === "agent",
-          ),
-          true,
-        );
-
         // Agent Service Principal missing credential_source:operate is denied at deploy (403)
         // when the IAM Driver does not auto-grant missing bindings on deploy.
         const selectedIam = controller.selectedDriver("iam");
@@ -5747,7 +5884,6 @@ test(
           namespaceLifecycleBindings: directRuntime.namespaceLifecycleBindings,
           backends: directRuntime.installation.backend,
           recordOperations: true,
-          supportsCredentialDeployment: () => true,
         });
         manualGrantController.registerDriver(manualGrantIam);
         manualGrantController.selectDriver("iam", manualGrantIam.id);
@@ -5817,7 +5953,7 @@ test(
           403,
           manualGrantApp,
         );
-        await waitForAudit();
+        await waitForRequestResult(spDeniedDeploy.meta.requestId);
         const spDenialAudit = await pool.query(
           `SELECT details->>'servicePrincipalId' AS "servicePrincipalId",
                   details->>'action' AS action,
@@ -5937,9 +6073,9 @@ test(
         );
         const sharedGrantPolicy = storedSharedGrant?.credentialDeployment;
         assert.ok(sharedGrantPolicy);
-        const modelRequests = sharedGrantPolicy.injectionPolicies.find(
+        const modelRequests = sharedGrantPolicy.bindings.find(
           ({ bindingRef }) => bindingRef === "model",
-        )?.allowedRequests;
+        )?.injectionPolicy.allowedRequests;
         assert.ok(modelRequests && modelRequests.length > 0);
         assert.ok(modelRequests.every(({ binary }) => binary === ANY_EXECUTABLE));
         assert.equal(
@@ -6049,7 +6185,7 @@ test(
         );
         assert.equal(leavingRefused.error.code, "NOT_FOUND");
 
-        // 11. Embedded OpenClaw on OpenShell (400) & No-Sandbox Kubernetes (409) fail closed.
+        // Embedded OpenClaw on OpenShell and Kubernetes without a Sandbox must fail closed.
         const embeddedAgent = (
           await directRequest(
             "POST",
@@ -6073,7 +6209,7 @@ test(
           `${directBase}/agents/${embeddedAgent.id}/deploy`,
           {},
           400,
-          admissionApp,
+          defaultOpenShellApp,
         );
         assert.match(embeddedSandboxRefused.error.message, /only dedicated Harness execution/i);
         const unsupportedGateway = await directRequest(
@@ -6095,44 +6231,50 @@ test(
 
         // 12. AC-2 production OpenShell bindSourceRevisionResolver live IAM, consent, and withdrawal
         // checks against real PostgreSQL 18.6 for direct OAuth and static Credential Sources.
-        const openShellController = new OpenClawController(controller.installation, {
-          state,
-          ...installationControllerOptions(directRuntime),
-          oauthIssuer,
-          credentialSourceDelivery: credentialSourceDeliveryBinding(directRuntime),
-          namespaceLifecycleBindings: directRuntime.namespaceLifecycleBindings,
-          backends: directRuntime.installation.backend,
-          recordOperations: true,
-        });
-        for (const capability of ["iam", "configuration", "secret"] as const) {
-          const selected = controller.selectedDriver(capability);
-          openShellController.registerDriver(selected);
-          openShellController.selectDriver(capability, selected.id);
+        async function startDelivery(drivers: typeof directRuntime) {
+          const openShellController = new OpenClawController(controller.installation, {
+            state,
+            ...installationControllerOptions(drivers),
+            oauthIssuer,
+            credentialSourceDelivery: credentialSourceDeliveryBinding(drivers),
+            namespaceLifecycleBindings: drivers.namespaceLifecycleBindings,
+            backends: drivers.installation.backend,
+            recordOperations: true,
+          });
+          for (const capability of ["iam", "configuration", "secret"] as const) {
+            const selected = controller.selectedDriver(capability);
+            openShellController.registerDriver(selected);
+            openShellController.selectDriver(capability, selected.id);
+          }
+          openShellController.registerDriver(drivers.computeDriver);
+          openShellController.selectDriver("compute", drivers.computeDriver.id);
+          installSelectedSandboxDrivers(openShellController, drivers);
+          openShellController.installPluginDrivers([new OCCPluginDriver()]);
+          const deliveryLogs: unknown[] = [];
+          await installTokenServiceDriver(openShellController, withCustody(drivers), state, {
+            logger: createOccLogger({
+              component: "direct-source-delivery-test",
+              destination: jsonLineDestination(deliveryLogs),
+            }),
+          });
+          const openShellProxy = openShellController.selectedDriver("credential_proxy");
+          const sourceRevisionResolver = Reflect.get(
+            openShellProxy as object,
+            "sourceRevisionResolver",
+          ) as
+            | ((
+                sourceRef: { kind: "credential_source"; namespaceId: string; id: string },
+                agentId: string,
+                revisionId: string,
+                signal: AbortSignal,
+              ) => Promise<{ revision: AgentRevision; activeBindingRefs: ReadonlySet<string> }>)
+            | undefined;
+          assert.equal(typeof sourceRevisionResolver, "function");
+
+          return { openShellController, deliveryLogs, sourceRevisionResolver };
         }
-        openShellController.registerDriver(directRuntime.computeDriver);
-        openShellController.selectDriver("compute", directRuntime.computeDriver.id);
-        installSelectedSandboxDrivers(openShellController, directRuntime);
-        openShellController.installPluginDrivers([new OCCPluginDriver()]);
-        const deliveryLogs: unknown[] = [];
-        await installTokenServiceDriver(openShellController, withCustody(directRuntime), state, {
-          logger: createOccLogger({
-            component: "direct-source-delivery-test",
-            destination: jsonLineDestination(deliveryLogs),
-          }),
-        });
-        const openShellProxy = openShellController.selectedDriver("credential_proxy");
-        const sourceRevisionResolver = Reflect.get(
-          openShellProxy as object,
-          "sourceRevisionResolver",
-        ) as
-          | ((
-              sourceRef: { kind: "credential_source"; namespaceId: string; id: string },
-              agentId: string,
-              revisionId: string,
-              signal: AbortSignal,
-            ) => Promise<{ revision: AgentRevision; activeBindingRefs: ReadonlySet<string> }>)
-          | undefined;
-        assert.equal(typeof sourceRevisionResolver, "function");
+        const { openShellController, deliveryLogs, sourceRevisionResolver } =
+          await startDelivery(directRuntime);
 
         const target = {
           installationId: controller.installation.id,
@@ -6207,7 +6349,11 @@ test(
               ...snapshot,
               defaults: {
                 ...snapshot.defaults,
-                overlap: { name: "overlap", endpoints: [{ host: crmGrant.host, ports: [443] }] },
+                overlap: {
+                  name: "overlap",
+                  binaries: [{ path: ANY_EXECUTABLE }],
+                  endpoints: [{ host: crmGrant.host, ports: [443] }],
+                },
               },
             },
           });
@@ -6233,35 +6379,6 @@ test(
               target.agentId,
               overlapping.revisionId,
               target.revisionId,
-            ),
-          );
-        }
-
-        // The whole-Agent fixture above overrides admission on the OpenShell pair.
-        // Its saved row decodes, but the executable-scoped OpenShell compiler rejects it.
-        const unsupported = { ...target, agentId: storedBox.agentId, revisionId: storedBox.id };
-        const selected = await state.transact((unit) =>
-          unit.agents.compareAndSetActiveRevision(
-            directNamespaceId,
-            storedBox.agentId,
-            undefined,
-            storedBox.id,
-          ),
-        );
-        assert.equal(selected?.activeRevisionId, storedBox.id);
-        try {
-          assert.deepEqual(checkRender(unsupported, 1), {
-            check,
-            result: "rejected",
-            target: unsupported,
-            modes: { occ: "compile-rejected", openshell: "compile-rejected" },
-          });
-        } finally {
-          await state.transact((unit) =>
-            unit.agents.compareAndClearActiveRevision(
-              directNamespaceId,
-              storedBox.agentId,
-              storedBox.id,
             ),
           );
         }
@@ -6297,6 +6414,35 @@ test(
           resolvedStatic.activeBindingRefs.has(`credential_source:${crmSource.id}`),
           true,
         );
+
+        // Reload with unchanged bindings and an additional protected address.
+        // The original Sandbox still enforces its previous exclusions.
+        const changedInstallation = structuredClone(directInstallation);
+        changedInstallation.drivers.compute.configuration.network.excludedCidrs.push(
+          "192.168.57.200/32",
+        );
+        const changedRuntime = await loadSelectedOpenShellAgentInstallation(sub, {
+          installation: changedInstallation,
+          computeId: directRuntime.computeDriver.id,
+          tokenServiceId: "occ",
+          proxyId: proxy.id,
+          core,
+          gatewayClient: directTransport.client,
+        });
+        const changed = await startDelivery(changedRuntime);
+        await assert.rejects(
+          changed.sourceRevisionResolver!(
+            billingSourceRef,
+            openclawAgent.id,
+            admittedOpenClaw.id,
+            sub.signal,
+          ),
+          DependencyUnavailableError,
+        );
+        assert.partialDeepStrictEqual(changed.deliveryLogs.at(-1), {
+          reason: "sandbox_network_changed",
+          revisionId: admittedOpenClaw.id,
+        });
 
         // Revoking Agent servicePrincipalId credential_source:operate immediately refuses renewal.
         const openShellIam = openShellController.selectedDriver("iam");
@@ -6555,9 +6701,9 @@ test(
             const directRef = `credential_source:${crmSource.id}`;
             const billingRef = `credential_source:${billingSource.id}`;
             assert.deepEqual(
-              saved.credentialDeployment.bindings.filter(
-                ({ bindingRef }) => bindingRef !== billingRef,
-              ),
+              saved.credentialDeployment.bindings
+                .filter(({ bindingRef }) => bindingRef !== billingRef)
+                .map(({ injectionPolicy: _rules, ...binding }) => binding),
               [
                 {
                   bindingRef: "model",
@@ -6576,7 +6722,7 @@ test(
                     namespaceId: directNamespaceId,
                     id: crmSource.id,
                   },
-                  consumer: { kind: "credential_source", sourceId: crmSource.id },
+                  consumer: { kind: "credential_source" },
                   projection: { environment: "CRM_API_TOKEN" },
                 },
               ],
@@ -6594,9 +6740,9 @@ test(
               requestPolicy: { type: "http", method: "GET", path: "/v1/contacts/current" },
             };
             assert.deepEqual(
-              saved.credentialDeployment.injectionPolicies.filter(
-                ({ bindingRef }) => bindingRef !== billingRef,
-              ),
+              saved.credentialDeployment.bindings
+                .filter(({ bindingRef }) => bindingRef !== billingRef)
+                .map(({ bindingRef, injectionPolicy }) => ({ bindingRef, ...injectionPolicy })),
               [
                 {
                   bindingRef: "model",
@@ -6634,6 +6780,7 @@ test(
               [{ ...head, path: "/v1/contacts" }, contacts],
             ]) {
               await editCrm(destinations);
+              await waitForAudit();
               const before = await deploymentEffects(crmSource.id, codexAgent, directNamespaceId);
               const shadowed = await directRequest(
                 "POST",
@@ -6717,11 +6864,18 @@ test(
         sourceType: "static",
         connectionTemplate: { id: templateId, version },
       });
-      const modelBinding = (sourceId: string, providerId: string) => ({
+      const modelBinding = (
+        sourceId: string,
+        providerId: string,
+        route: ReturnType<typeof modelRequest>,
+      ) => ({
         bindingRef: "model",
         sourceRef: { kind: "credential_source", namespaceId, id: sourceId },
         consumer: { kind: "model", providerId },
         projection: { environment: "OPENAI_API_KEY" },
+        injectionPolicy: {
+          allowedRequests: [{ ...route, presentation: { header: "authorization" } }],
+        },
       });
       const modelRequest = (binary: string, host: string, port: number, path: string) => ({
         binary,
@@ -6729,6 +6883,254 @@ test(
         ports: [{ from: port, to: port }],
         requestPolicy: { type: "http", method: "POST", path },
       });
+
+      await t.test(
+        "named providers resolve a Namespace key into a frozen model route",
+        async () => {
+          const host = "inference.models.svc.cluster.local";
+          const nextHost = "192.168.57.12";
+          const chatPath = "/team/ai/chat/completions";
+          const destinations = [post(host, 443, "/**"), post(nextHost, 8443, chatPath)];
+          const template = await createTemplate("Inference", undefined, destinations);
+          const source = await createStaticSource("Inference key", {
+            connectionTemplateId: template.id,
+          });
+          const settings = {
+            displayName: "Internal inference",
+            baseUrl: `https://${host}`,
+            protocol: "openai-responses",
+            connectionTemplateId: template.id,
+            models: ["custom-chat", "vendor/fast", "unselected"].map((id) => ({
+              id,
+              name: `Internal ${id}`,
+              contextWindow: 32768,
+              maxTokens: id === "vendor/fast" ? 2048 : 4096,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            })),
+          };
+          const selectedModels = settings.models.slice(0, 2);
+          const provider = await request("POST", "/model-providers", settings, 201);
+          const selection = {
+            modelProviderId: provider.id,
+            executionMode: "dedicated",
+            harnessAuth: { method: "credential_source", sourceId: source.id },
+          };
+          // The draft need not copy the admin's endpoint or model limits.
+          const configuration = (harness: string, alternative = "vendor/fast") => {
+            const values = createHarnessConfiguration(harness, "custom-chat");
+            const key = harness === "codex" ? "codex" : "openai";
+            const ref = `${key}/${alternative}`;
+            return {
+              kind: "agent",
+              values: {
+                ...values,
+                // Neither a disabled utility model nor a policy selector is a catalog entry.
+                agents: {
+                  ...values.agents,
+                  defaults: {
+                    ...values.agents.defaults,
+                    utilityModel: "",
+                    models: {
+                      ...values.agents.defaults.models,
+                      [ref]: { agentRuntime: { id: harness } },
+                    },
+                    modelPolicy: { allow: [values.agents.defaults.model, ref, `${key}/*`] },
+                  },
+                },
+                models: {
+                  providers: {
+                    [key]: {
+                      models: ["custom-chat", alternative].map((id) => ({ id, name: id })),
+                    },
+                  },
+                },
+              },
+            };
+          };
+          await request(
+            "POST",
+            `${base}/agents/validate`,
+            {
+              ...selection,
+              configuration: configuration("codex"),
+              harnessAuth: { method: "api_key" },
+            },
+            204,
+          );
+          // Every selected row needs catalog metadata, including a non-default choice.
+          const unknown = await inject(
+            "POST",
+            `${base}/agents/validate`,
+            {
+              ...selection,
+              configuration: configuration("codex", "unknown"),
+              harnessAuth: { method: "api_key" },
+            },
+            nativeApp,
+          );
+          assert.equal(unknown.statusCode, 400, unknown.body);
+          assert.match(unknown.json().error.message, /offered by the named Model Provider/);
+          // Guided provisioning must remember the provider as part of the request identity.
+          // Retrying the same request without it would otherwise use the Installation default.
+          nativeController.selectDriver("configuration", guidedConfigurationDriver.id);
+          try {
+            const guided = {
+              ...selection,
+              requestId: `req_${randomUUID()}`,
+              name: `Guided provider ${randomUUID()}`,
+              configuration: configuration("codex"),
+            };
+            const job = await request("POST", `${base}/agents/provision`, guided, 202);
+            const replay = await request("POST", `${base}/agents/provision`, guided, 202);
+            assert.equal(job.provisioning.workId, replay.provisioning.workId);
+            await request(
+              "POST",
+              `${base}/agents/provision`,
+              { ...guided, modelProviderId: undefined },
+              409,
+            );
+          } finally {
+            nativeController.selectDriver("configuration", originalConfigurationDriver.id);
+          }
+          const codex = await request(
+            "POST",
+            `${base}/configurations`,
+            configuration("codex"),
+            201,
+          );
+          const input = {
+            ...selection,
+            name: `Named Codex ${randomUUID()}`,
+            configurationId: codex.id,
+            credentialSources: [{ sourceId: source.id }],
+          };
+          const first = await request("POST", `${base}/agents`, input, 201);
+          assert.equal(first.modelProviderId, provider.id);
+          const path = `${base}/agents/${first.id}`;
+          // The same URL on another template cannot authorize this provider.
+          const other = await createTemplate("Different authority", undefined, destinations);
+          const wrong = await createStaticSource("Other key", { connectionTemplateId: other.id });
+          await request(
+            "PATCH",
+            path,
+            {
+              configurationId: codex.id,
+              harnessAuth: { method: "credential_source", sourceId: wrong.id },
+              credentialSources: [{ sourceId: wrong.id }],
+            },
+            409,
+          );
+          await assertRefused(
+            first.id,
+            responses(settings.baseUrl),
+            "A named Model Provider cannot be combined with a Harness override.",
+          );
+          const original = await deploy(first.id);
+          assert.equal(original.harness.modelProviderId, provider.id);
+          assert.partialDeepStrictEqual(original.configuration, {
+            agents: { defaults: { model: "codex/custom-chat" } },
+            models: { providers: { codex: { models: selectedModels } } },
+          });
+          assert.deepEqual(original.credentialSources, [sourceSnapshot(source.id, template.id, 1)]);
+          const route = modelRequest(ANY_EXECUTABLE, host, 443, "/responses");
+          assert.deepEqual(original.credentialDeployment?.networkAccessPolicy.allowed, [route]);
+          assert.deepEqual(original.credentialDeployment?.bindings, [
+            modelBinding(source.id, "codex", route),
+          ]);
+
+          // An Agent saved before a catalog edit cannot deploy a model the admin has removed.
+          const changed = await request(
+            "PUT",
+            `/model-providers/${provider.id}`,
+            {
+              ...settings,
+              models: [{ id: "replacement" }],
+              expectedSettingsFingerprint: provider.settingsFingerprint,
+            },
+            200,
+          );
+          const refused = remember(await inject("POST", `${path}/deploy`, {}, nativeApp));
+          assert.equal(refused.statusCode, 400, refused.body);
+          assert.match(refused.json().error.message, /must be offered by the named Model Provider/);
+
+          // A later deployment gets the new route. Recovery of the old one keeps the original.
+          const replacement = {
+            ...settings,
+            baseUrl: `https://${nextHost}:8443/team/ai`,
+            protocol: "openai-completions",
+          };
+          await request(
+            "PUT",
+            `/model-providers/${provider.id}`,
+            {
+              ...replacement,
+              expectedSettingsFingerprint: changed.settingsFingerprint,
+            },
+            200,
+          );
+          const previous = await state.read((view) =>
+            view.revisions.findRevision(namespaceId, first.id, original.id),
+          );
+          assert.deepEqual(previous?.harness.configuration, {
+            modelProvider: {
+              protocol: settings.protocol,
+              baseUrl: settings.baseUrl,
+              supportsStandaloneWebSearch: false,
+            },
+          });
+          const native = await request(
+            "POST",
+            `${base}/configurations`,
+            configuration("openclaw"),
+            201,
+          );
+          const second = await request(
+            "POST",
+            `${base}/agents`,
+            {
+              ...input,
+              name: `Named OpenClaw ${randomUUID()}`,
+              configurationId: native.id,
+            },
+            201,
+          );
+          const revision = await deploy(second.id);
+          const nextRoute = modelRequest(ANY_EXECUTABLE, nextHost, 8443, chatPath);
+          assert.deepEqual(revision.credentialDeployment?.networkAccessPolicy.allowed, [nextRoute]);
+          assert.deepEqual(
+            revision.credentialDeployment?.bindings.map(({ injectionPolicy }) => injectionPolicy),
+            [
+              {
+                allowedRequests: [{ ...nextRoute, presentation: { header: "authorization" } }],
+              },
+            ],
+          );
+          assert.partialDeepStrictEqual(revision.configuration, {
+            agents: { defaults: { model: "openai/custom-chat" } },
+            models: {
+              providers: {
+                openai: {
+                  models: selectedModels,
+                  baseUrl: replacement.baseUrl,
+                  api: replacement.protocol,
+                },
+              },
+            },
+          });
+          await request(
+            "PATCH",
+            `/connection-templates/${template.id}`,
+            {
+              mode: "static",
+              destinations: [post(nextHost, 8443, "/v1/chat/completions")],
+            },
+            200,
+          );
+          await assertRefused(second.id, {});
+          const cleared = await request("PATCH", path, { modelProviderId: null }, 200);
+          assert.equal(cleared.modelProviderId, undefined);
+        },
+      );
 
       const codexRoute = responses("https://llm.example.test:8443/v1");
       const createTemplateCodex = async (name: string) => {
@@ -6831,15 +7233,9 @@ test(
             },
           });
           assert.deepEqual(revision.credentialSources, [sourceSnapshot(source.id, template.id, 1)]);
-          assert.deepEqual(revision.credentialDeployment?.bindings, [
-            modelBinding(source.id, "codex"),
-          ]);
           const route = modelRequest(ANY_EXECUTABLE, "llm.example.test", 8443, "/v1/responses");
-          assert.deepEqual(revision.credentialDeployment?.injectionPolicies, [
-            {
-              bindingRef: "model",
-              allowedRequests: [{ ...route, presentation: { header: "authorization" } }],
-            },
+          assert.deepEqual(revision.credentialDeployment?.bindings, [
+            modelBinding(source.id, "codex", route),
           ]);
           assert.deepEqual(revision.credentialDeployment?.networkAccessPolicy.allowed, [route]);
 
@@ -6864,10 +7260,12 @@ test(
             unceilingedRoute,
           ]);
 
-          // A private Template host (a cluster-local Service) is rendered for every process too.
+          // Exact private destinations remain usable outside the protected inventory.
           const privateHost = "model.tenant.svc.cluster.local";
           const privateTemplate = await createTemplate("Private Codex", namespaceId, [
             post(privateHost, 443, "/v1/responses"),
+            post("192.168.57.12", 8443, "/v1/responses"),
+            post("10.42.0.12", 8443, "/v1/responses"),
           ]);
           const privateSource = await createStaticSource("Private Codex key", {
             connectionTemplateId: privateTemplate.id,
@@ -6876,20 +7274,56 @@ test(
             configurationId: config.id,
             sourceId: privateSource.id,
           });
+          // Even an explicit Template approval cannot override a cluster exclusion.
+          const before = await deploymentEffects(privateSource.id, privateAgent);
+          const denied = remember(
+            await inject(
+              "POST",
+              `${base}/agents/${privateAgent.id}/deploy`,
+              responses("https://10.42.0.12:8443/v1"),
+              nativeApp,
+            ),
+          );
+          assert.equal(denied.statusCode, 409, denied.body);
+          assert.match(denied.json().error.message, /protected destination/);
+          assert.deepEqual(await deploymentEffects(privateSource.id, privateAgent), before);
+
           const privateRevision = await deploy(
             privateAgent.id,
             responses(`https://${privateHost}/v1`),
           );
           const privateRoute = modelRequest(ANY_EXECUTABLE, privateHost, 443, "/v1/responses");
-          assert.deepEqual(privateRevision.credentialDeployment?.injectionPolicies, [
-            {
-              bindingRef: "model",
-              allowedRequests: [{ ...privateRoute, presentation: { header: "authorization" } }],
-            },
-          ]);
+          assert.deepEqual(
+            privateRevision.credentialDeployment?.bindings.map(
+              ({ injectionPolicy }) => injectionPolicy,
+            ),
+            [
+              {
+                allowedRequests: [{ ...privateRoute, presentation: { header: "authorization" } }],
+              },
+            ],
+          );
           assert.deepEqual(privateRevision.credentialDeployment?.networkAccessPolicy.allowed, [
             privateRoute,
           ]);
+
+          // A numeric destination must match the Template as precisely as a Service name.
+          const ipRevision = await deploy(
+            privateAgent.id,
+            responses("https://192.168.57.12:8443/v1"),
+          );
+          const ipRoute = modelRequest(ANY_EXECUTABLE, "192.168.57.12", 8443, "/v1/responses");
+          assert.deepEqual(
+            ipRevision.credentialDeployment?.bindings.map(({ injectionPolicy }) => injectionPolicy),
+            [
+              {
+                allowedRequests: [{ ...ipRoute, presentation: { header: "authorization" } }],
+              },
+            ],
+          );
+          assert.deepEqual(ipRevision.credentialDeployment?.networkAccessPolicy.allowed, [ipRoute]);
+          await assertRefused(privateAgent.id, responses("https://192.168.57.13:8443/v1"));
+          await assertRefused(privateAgent.id, responses("https://192.168.57.12/v1"));
         },
       );
 
@@ -6978,17 +7412,19 @@ test(
           await assertRefused(agent.id, codexRoute);
           const next = await deploy(agent.id, responses("https://llm-v2.example.test:8443/v1"));
           assert.deepEqual(next.credentialSources, [sourceSnapshot(source.id, template.id, 2)]);
-          assert.deepEqual(next.credentialDeployment?.injectionPolicies, [
-            {
-              bindingRef: "model",
-              allowedRequests: [
-                {
-                  ...modelRequest(ANY_EXECUTABLE, "llm-v2.example.test", 8443, "/v1/responses"),
-                  presentation: { header: "authorization" },
-                },
-              ],
-            },
-          ]);
+          assert.deepEqual(
+            next.credentialDeployment?.bindings.map(({ injectionPolicy }) => injectionPolicy),
+            [
+              {
+                allowedRequests: [
+                  {
+                    ...modelRequest(ANY_EXECUTABLE, "llm-v2.example.test", 8443, "/v1/responses"),
+                    presentation: { header: "authorization" },
+                  },
+                ],
+              },
+            ],
+          );
         },
       );
 
@@ -6999,8 +7435,8 @@ test(
             "Shared custom OpenAI-compatible inference",
             undefined,
             [
-              post("llm.example.test", 443, "/v1/responses"),
-              post("llm.example.test", 443, "/v1/chat/completions"),
+              post("192.168.58.8", 9443, "/v1/responses"),
+              post("model.tenant.svc.cluster.local", 8443, "/v1/chat/completions"),
             ],
           );
           const source = await createStaticSource("Shared custom LLM key", {
@@ -7024,7 +7460,7 @@ test(
                   providers: {
                     openai: {
                       api: "openai-completions",
-                      baseUrl: "https://llm.example.test/v1",
+                      baseUrl: "https://model.tenant.svc.cluster.local:8443/v1",
                       models: [
                         {
                           id: "custom-chat",
@@ -7050,38 +7486,39 @@ test(
             sourceSnapshot(source.id, template.id, 1),
           ]);
           assert.deepEqual(completions.credentialDeployment?.bindings, [
-            modelBinding(source.id, "openai"),
-          ]);
-          assert.deepEqual(completions.credentialDeployment?.injectionPolicies, [
-            {
-              bindingRef: "model",
-              allowedRequests: [
-                {
-                  ...modelRequest(ANY_EXECUTABLE, "llm.example.test", 443, "/v1/chat/completions"),
-                  presentation: { header: "authorization" },
-                },
-              ],
-            },
+            modelBinding(
+              source.id,
+              "openai",
+              modelRequest(
+                ANY_EXECUTABLE,
+                "model.tenant.svc.cluster.local",
+                8443,
+                "/v1/chat/completions",
+              ),
+            ),
           ]);
 
           const agentPath = `${base}/agents/${agent.id}`;
           await request("PATCH", agentPath, { configurationId }, 200);
-          const override = responses("https://llm.example.test/v1");
+          const override = responses("https://192.168.58.8:9443/v1");
+          await assertRefused(agent.id, responses("https://192.168.58.8:8443/v1"));
           const overridden = await deploy(agent.id, override);
-          assert.deepEqual(overridden.credentialDeployment?.injectionPolicies, [
-            {
-              bindingRef: "model",
-              allowedRequests: [
-                {
-                  ...modelRequest(ANY_EXECUTABLE, "llm.example.test", 443, "/v1/responses"),
-                  presentation: { header: "authorization" },
-                },
-              ],
-            },
-          ]);
+          assert.deepEqual(
+            overridden.credentialDeployment?.bindings.map(({ injectionPolicy }) => injectionPolicy),
+            [
+              {
+                allowedRequests: [
+                  {
+                    ...modelRequest(ANY_EXECUTABLE, "192.168.58.8", 9443, "/v1/responses"),
+                    presentation: { header: "authorization" },
+                  },
+                ],
+              },
+            ],
+          );
 
           const completionsOnly = await createTemplate("Completions only", namespaceId, [
-            post("llm.example.test", 443, "/v1/chat/completions"),
+            post("192.168.58.8", 9443, "/v1/chat/completions"),
           ]);
           const restricted = await createStaticSource("Completions only key", {
             connectionTemplateId: completionsOnly.id,

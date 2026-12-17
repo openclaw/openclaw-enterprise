@@ -22,8 +22,9 @@ import { assertPublicGitReads, isPublicGitReadRule } from "./git-network-policy.
 import { githubRepositoryMetadataRequest } from "../../repo/github/access/registry.ts";
 import {
   AGENT_POLICY_PREFIX,
+  OPEN_SHELL_EXTRA_RULE_PREFIX,
   OPEN_SHELL_STAGED_HTTP_RULE_PREFIX,
-  openShellAgentNetworkRules,
+  openShellEffectiveAgentRules,
   openShellNetworkRouteMayOverlap,
   sameOpenShellPolicy,
 } from "./policy.ts";
@@ -112,32 +113,19 @@ export function stagedCredentialPolicies(
       desiredDefaults[name] = desired;
     }
   }
-  const extraPrefix = "oce-staged-extra-";
   const trusted = Object.fromEntries(
     Object.entries(networks).filter(
       ([name]) =>
         !name.startsWith(AGENT_POLICY_PREFIX) &&
-        !name.startsWith(extraPrefix) &&
+        !name.startsWith(OPEN_SHELL_EXTRA_RULE_PREFIX) &&
         !name.startsWith(OPEN_SHELL_STAGED_HTTP_RULE_PREFIX) &&
         !name.startsWith(OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX) &&
         !Object.hasOwn(defaults, name),
     ),
   );
-  const additions = openShellAgentNetworkRules(snapshot.additions) as Record<string, unknown>;
-  const original = { ...additions };
-  for (const [name, rule] of Object.entries(additions)) {
-    const desired = withoutHttpRoutes(rule);
-    if (sameOpenShellPolicy(rule, desired)) {
-      continue;
-    }
-    delete additions[name];
-    if (desired !== undefined) {
-      const extraName = `${extraPrefix}${sha256Hex(name, 12)}`;
-      if (Object.hasOwn(defaults, extraName) || Object.hasOwn(additions, extraName)) {
-        credentialPolicyFailure();
-      }
-      additions[extraName] = { ...asRecord(desired), name: extraName };
-    }
+  const { rules: additions, replaced } = openShellEffectiveAgentRules(snapshot, deployment);
+  if (Object.keys(additions).some((name) => Object.hasOwn(defaults, name))) {
+    credentialPolicyFailure();
   }
   const idleNetworks = { ...trusted, ...desiredDefaults, ...additions };
   assertPublicGitReads(defaults, idleNetworks);
@@ -149,22 +137,24 @@ export function stagedCredentialPolicies(
   );
   const metadataRoutes = new Set<OpenShellPublicRoute>();
   for (const metadata of repositoryMetadata) {
+    const route = publicRoutes.find(
+      (candidate) =>
+        candidate.host.toLowerCase() === metadata.host &&
+        candidate.port === metadata.ports[0]!.from &&
+        candidate.path === metadata.requestPolicy.path,
+    );
+    // Never add a missing grant on restart or widen a saved executable-specific GET.
     if (
+      !route &&
       !deployment.networkAccessPolicy.allowed.some((request) =>
         sameOpenShellPolicy(request, metadata),
       )
     ) {
       continue;
     }
-    const route = publicRoutes.find(
-      (candidate) =>
-        candidate.binary === metadata.binary &&
-        candidate.host.toLowerCase() === metadata.host &&
-        candidate.port === metadata.ports[0]!.from &&
-        candidate.path === metadata.requestPolicy.path,
-    );
     if (
       !route ||
+      route.binary !== metadata.binary ||
       route.rules.length !== 1 ||
       route.rules[0]?.allow.method !== metadata.requestPolicy.method ||
       route.rules[0].allow.path !== metadata.requestPolicy.path ||
@@ -184,10 +174,7 @@ export function stagedCredentialPolicies(
   const deploymentRoutes = new Map<OpenShellPublicRoute, string>();
   validateSandboxDeploymentNetworkGrants(snapshot.deploymentGrants ?? []);
   for (const grant of snapshot.deploymentGrants ?? []) {
-    if (
-      grant.subject !== undefined ||
-      !deployment.bindings.some(({ bindingRef }) => bindingRef === grant.bindingRef)
-    ) {
+    if (!deployment.bindings.some(({ bindingRef }) => bindingRef === grant.bindingRef)) {
       credentialPolicyFailure();
     }
     for (const range of grant.ports) {
@@ -224,6 +211,30 @@ export function stagedCredentialPolicies(
     ...routes,
     ...publicRoutes,
   ];
+  function stagedRuleName(route: (typeof compiled)[number], index: number) {
+    const matching = snapshot.additions.filter(
+      (grant) =>
+        grant.binary === route.binary &&
+        grant.host.toLowerCase() === route.host.toLowerCase() &&
+        grant.ports.some(({ from, to }) => from <= route.port && route.port <= to),
+    );
+    const originalName =
+      matching.length === 1 ? `${AGENT_POLICY_PREFIX}${matching[0]!.id}` : undefined;
+    const matchingRoutes =
+      originalName === undefined
+        ? []
+        : compiled.filter(
+            (candidate) =>
+              candidate.binary === route.binary &&
+              candidate.host.toLowerCase() === route.host.toLowerCase() &&
+              matching[0]!.ports.some(
+                ({ from, to }) => from <= candidate.port && candidate.port <= to,
+              ),
+          );
+    return originalName !== undefined && matchingRoutes.length === 1 && replaced.has(originalName)
+      ? originalName
+      : `${OPEN_SHELL_STAGED_HTTP_RULE_PREFIX}${sha256Hex(JSON.stringify([route.binary, route.host.toLowerCase(), route.port, route.path, "provider" in route ? route.provider : "public", index]), 16)}`;
+  }
   const groupedPublicRoutes = new Map<
     string,
     {
@@ -280,31 +291,7 @@ export function stagedCredentialPolicies(
       group.entries.push({ route, index });
       continue;
     }
-    const matching = snapshot.additions.filter(
-      (grant) =>
-        grant.binary === route.binary &&
-        grant.host.toLowerCase() === route.host.toLowerCase() &&
-        grant.ports.some(({ from, to }) => from <= route.port && route.port <= to),
-    );
-    const originalName =
-      matching.length === 1 ? `${AGENT_POLICY_PREFIX}${matching[0]!.id}` : undefined;
-    const matchingRoutes =
-      originalName === undefined
-        ? []
-        : compiled.filter(
-            (candidate) =>
-              candidate.binary === route.binary &&
-              candidate.host.toLowerCase() === route.host.toLowerCase() &&
-              matching[0]!.ports.some(
-                ({ from, to }) => from <= candidate.port && candidate.port <= to,
-              ),
-          );
-    const name =
-      originalName !== undefined &&
-      matchingRoutes.length === 1 &&
-      Object.hasOwn(original, originalName)
-        ? originalName
-        : `${OPEN_SHELL_STAGED_HTTP_RULE_PREFIX}${sha256Hex(JSON.stringify([route.binary, route.host.toLowerCase(), route.port, route.path, "provider" in route ? route.provider : "public", index]), 16)}`;
+    const name = stagedRuleName(route, index);
     if (Object.hasOwn(admitted, name)) {
       credentialPolicyFailure();
     }
@@ -338,31 +325,7 @@ export function stagedCredentialPolicies(
     let name: string;
     if (group.entries.length === 1) {
       const { route, index } = group.entries[0]!;
-      const matching = snapshot.additions.filter(
-        (grant) =>
-          grant.binary === route.binary &&
-          grant.host.toLowerCase() === route.host.toLowerCase() &&
-          grant.ports.some(({ from, to }) => from <= route.port && route.port <= to),
-      );
-      const originalName =
-        matching.length === 1 ? `${AGENT_POLICY_PREFIX}${matching[0]!.id}` : undefined;
-      const matchingRoutes =
-        originalName === undefined
-          ? []
-          : compiled.filter(
-              (candidate) =>
-                candidate.binary === route.binary &&
-                candidate.host.toLowerCase() === route.host.toLowerCase() &&
-                matching[0]!.ports.some(
-                  ({ from, to }) => from <= candidate.port && candidate.port <= to,
-                ),
-            );
-      name =
-        originalName !== undefined &&
-        matchingRoutes.length === 1 &&
-        Object.hasOwn(original, originalName)
-          ? originalName
-          : `${OPEN_SHELL_STAGED_HTTP_RULE_PREFIX}${sha256Hex(JSON.stringify([route.binary, route.host.toLowerCase(), route.port, route.path, "public", index]), 16)}`;
+      name = stagedRuleName(route, index);
     } else {
       name = `${OPEN_SHELL_STAGED_HTTP_RULE_PREFIX}${sha256Hex(
         JSON.stringify([
@@ -400,6 +363,8 @@ export function stagedCredentialPolicies(
     }
   }
   return {
+    ordinary: additions,
+    credentialRoutes: routes,
     idle: { ...policy, network_policies: idleNetworks },
     admitted: { ...policy, network_policies: admitted },
     repositoryPublicRuleNames,

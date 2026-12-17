@@ -310,6 +310,62 @@ for (const file of walk(docs)) {
   pages.set(source, page);
   pagesByRoute.set(route, page);
 }
+
+function checkScenarioTaxonomy() {
+  const source = "testing/scenario-taxonomy.md";
+  const catalog = "scripts/ci/qa-scenarios.json";
+  const page = pages.get(source);
+  if (!page && !fs.existsSync(catalog)) {
+    return;
+  }
+  if (!page) {
+    throw new Error(`Missing docs/${source} for ${catalog}`);
+  }
+  const { qa, end2end }: { qa: string[]; end2end: string[] } = JSON.parse(
+    fs.readFileSync(catalog, "utf8"),
+  );
+  const expected = new Map<string, string>();
+  for (const name of qa) {
+    expected.set(
+      name,
+      name.startsWith("drivers/") ? "QA Matrix / Drivers" : "QA Matrix / Product features",
+    );
+  }
+  for (const name of end2end) {
+    expected.set(name, "End2End");
+  }
+  if (expected.size !== qa.length + end2end.length) {
+    throw new Error(`Duplicate scenario in ${catalog}`);
+  }
+
+  // Count only the first cell of each table row. Examples can repeat paths in prose.
+  const { tokens } = page.parsed;
+  const headings: string[] = [];
+  for (const [index, token] of tokens.entries()) {
+    if (token.type === "heading_open") {
+      headings.length = Number(token.tag.slice(1)) - 1;
+      headings.push(githubHeadingVisibleText(tokens[index + 1]));
+    }
+    if (token.type !== "tr_open" || tokens[index + 1]?.type !== "td_open") {
+      continue;
+    }
+    const section = headings.slice(1).join(" / ");
+    const name = githubHeadingVisibleText(tokens[index + 2]);
+    if (expected.get(name) !== section) {
+      throw new Error(
+        `docs/${source}: ${name} in ${section} is unknown, repeated or in the wrong section. Check ${catalog}.`,
+      );
+    }
+    expected.delete(name);
+  }
+  if (expected.size) {
+    throw new Error(
+      `docs/${source}: missing scenarios from ${catalog}: ${[...expected.keys()].join(", ")}`,
+    );
+  }
+}
+checkScenarioTaxonomy();
+
 // Former published routes remain usable without retaining duplicate source pages.
 const redirects = config.redirects ?? [];
 if (!Array.isArray(redirects)) {

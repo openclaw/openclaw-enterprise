@@ -297,6 +297,38 @@ test("Slack proof retries reads, submits once on uncertainty, and refuses redire
   assert.deepEqual(await slackApi("chat.postMessage", token, message), sent);
   expectRequests(post);
 
+  // Socket Mode preflight must use the Authorization header and must not
+  // repeat a ticket request when Slack closes the connection before replying.
+  const ticket = {
+    ...post,
+    path: "/api/apps.connections.open",
+    contentType: "application/x-www-form-urlencoded;charset=UTF-8",
+    body: "",
+  };
+  replies.push({ drop: true });
+  await assert.rejects(slackApi("apps.connections.open", token), /fetch failed/);
+  expectRequests(ticket);
+  replies.push({ status: 200, body: { ok: true, url: "https://example.invalid" } });
+  await assert.rejects(slackApi("apps.connections.open", token), /malformed result/);
+  expectRequests(ticket);
+  replies.push({ status: 200, body: { ok: true, url: "wss://example.invalid" } });
+  await slackApi("apps.connections.open", token);
+  expectRequests(ticket);
+
+  // Cleanup must address the owned message exactly once. A successful HTTP
+  // status without a deletion receipt cannot prove that the message is gone.
+  const owned = { channel: sent.channel, ts: sent.ts };
+  const remove = { ...post, path: "/api/chat.delete", body: JSON.stringify(owned) };
+  replies.push({ drop: true });
+  await assert.rejects(slackApi("chat.delete", token, owned), /fetch failed/);
+  expectRequests(remove);
+  replies.push({ status: 200, body: { ok: true, channel: sent.channel } });
+  await assert.rejects(slackApi("chat.delete", token, owned), /malformed result/);
+  expectRequests(remove);
+  replies.push({ status: 200, body: { ok: true, ...owned } });
+  await slackApi("chat.delete", token, owned);
+  expectRequests(remove);
+
   // Native fetch can retry the original GET after refusing a redirect, but must never
   // dispatch the redirected request or forward the synthetic Authorization header.
   const redirect = { status: 302, headers: { location: "https://elsewhere.invalid/redirect" } };

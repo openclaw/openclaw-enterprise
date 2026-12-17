@@ -377,11 +377,7 @@ export class SetupDiscovery {
           "The Credential Source does not belong to the exact Namespace.",
         );
       }
-      if (
-        source.ownerCapability !== "token_service" ||
-        source.type !== "static" ||
-        source.state !== "ready"
-      ) {
+      if (source.type !== "static" || source.state !== "ready") {
         throw new ResourceStateConflictError(
           "Channel directory lookup requires a ready static TokenService Credential Source.",
         );

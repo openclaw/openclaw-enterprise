@@ -144,7 +144,6 @@ export async function seedPlatformState(
       admission: `driver-state:v1:${"a".repeat(64)}`,
       runtimeInputs: "fixture-runtime-inputs:v1",
     },
-    executionAdmission: { version: 2, mode: "unprotected" },
     servicePrincipalId: agent.servicePrincipalId,
     createdAt: new Date().toISOString(),
   } satisfies AgentRevision;
