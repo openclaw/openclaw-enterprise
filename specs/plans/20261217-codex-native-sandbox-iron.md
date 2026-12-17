@@ -44,18 +44,20 @@ Require a synthetic credential. Use `curl` in place of Codex.
 **Check:** A mismatch sends no credential. Rotate and withdraw one account’s
 credential. The other account on the same endpoint must keep working.
 
-## C. Deploy both through the Agent API
+## C. Integrate both Drivers in Kubernetes Compute
 
-**Blocked today:** [Kubernetes Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts)
-rejects standalone proxy routes. To enable this pair:
+1. Extend [Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts)
+   to stage credential delivery when it runs the Codex Pod itself.
+2. Start an isolated Iron instance for the Agent revision. Pass its endpoint,
+   destinations and public CA certificate to the Codex Native Sandbox.
+3. Use the existing [routing checks](../../packages/contracts/src/deployment-policy.ts)
+   to verify coverage for every allowed host and port. Start Codex only
+   after the Sandbox installs the CA, routes native MCP calls through Iron
+   without direct fallback and blocks command access to both endpoints.
 
-1. Have Compute start an isolated Iron instance for the Agent revision.
-2. Have the Sandbox verify the proxy route and certificate authority before
-   starting the Harness.
-3. Run the [RFC checks](../rfcs/20261217-codex-native-sandbox-iron.md#acceptance-criteria)
-   through the API and Worker on a [test cluster](../../docs/testing/kubernetes.md).
-
-**Check:** Only the native read succeeds. Sandboxed `curl` reaches neither
+**Check:** Run the [RFC checks](../rfcs/20261217-codex-native-sandbox-iron.md#acceptance-criteria)
+through the Agent API and Worker on a [test cluster](../../docs/testing/kubernetes.md).
+Only the native read succeeds. Sandboxed `curl` reaches neither
 Iron nor the MCP server. Restart Codex and repeat. Stop Iron and confirm
 the read fails without a direct request. Replace the Agent revision and
 verify that removing the old proxy does not interrupt the new one.
@@ -76,5 +78,6 @@ not been tested.**
 
 ## Changelog
 
+- 2026-12-17 20:41 UTC: Describe standalone proxy routing as Compute integration work (`2f4d525f06`).
 - 2026-12-17 20:21 UTC: Separate the two Driver checks from Agent deployment (`c727f75b33`).
 - 2026-12-17 20:05 UTC: Drafted the two implementation tracks and joint checks (`9a37eea1cc32`).
