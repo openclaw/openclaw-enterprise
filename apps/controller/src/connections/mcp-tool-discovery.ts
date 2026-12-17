@@ -14,6 +14,7 @@ import { publicMcpQuery } from "./mcp-endpoint.ts";
 interface DiscoveryTransport {
   readonly resolveHost?: (host: string) => Promise<LookupAddress[]>;
   readonly fetch?: FetchLike;
+  readonly allowedMethods?: readonly ("POST" | "GET" | "DELETE")[];
   readonly beforeRequest?: () => Promise<void>;
 }
 
@@ -25,6 +26,7 @@ export async function listMcpToolNames(
   {
     resolveHost = (host) => lookup(host, { all: true }),
     fetch,
+    allowedMethods = ["POST", "GET", "DELETE"],
     beforeRequest,
   }: DiscoveryTransport = {},
 ): Promise<ReadonlySet<string>> {
@@ -36,7 +38,8 @@ export async function listMcpToolNames(
     !publicMcpQuery(url) ||
     url.hash ||
     (accessToken !== null &&
-      (typeof accessToken !== "string" || !/^[\x21-\x7e]+$/u.test(accessToken)))
+      (typeof accessToken !== "string" || !/^[\x21-\x7e]+$/u.test(accessToken))) ||
+    !allowedMethods.includes("POST")
   ) {
     throw new PluginDiscoveryError("invalid_response");
   }
@@ -87,8 +90,7 @@ export async function listMcpToolNames(
           throw new PluginDiscoveryError("invalid_response");
         }
         const method = init?.method ?? "GET";
-        // OCC owns this session, including the event stream and session cleanup.
-        if (method !== "POST" && method !== "GET" && method !== "DELETE") {
+        if (!allowedMethods.some((allowed) => method === allowed)) {
           return new Response(null, { status: 405 });
         }
         const requestSignal = init?.signal ? AbortSignal.any([init.signal, deadline]) : deadline;

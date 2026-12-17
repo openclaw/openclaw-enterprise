@@ -3,27 +3,30 @@
 Installation administrators manage Static and OAuth Templates for an Installation
 or Namespace under **Credentials → Connection templates**.
 
-**API destinations** govern Agent credential use, not control-plane methods.
-Do not add `GET /models` for [model discovery](drivers/kubernetes-compute/model-provider.md#saved-model-providers)
-or `DELETE` for [MCP session cleanup](drivers/plugin.md#selection-and-catalogs).
-OCC still verifies access and the recipient. For static MCP keys, the Template
-identifies the server by host, port and path.
+For [model discovery](drivers/kubernetes-compute/model-provider.md#saved-model-providers),
+approve the Agent’s inference request, not OCC’s `GET /models`.
 
 For OAuth, [save the Template](#create-a-template), [register the callback](#register-the-callback)
-and register a compatible Installation or Namespace Client in OCC.
+with the provider and register a compatible Client in OCC. At sign-in, select
+an Installation Client or one in the current Namespace.
 
 ## Register a client
 
 **Register client** copies the saved issuer and token URL, even for **Setup
-required**. Complete setup and callback registration before sign-in.
-Compatible Templates can share a Client. Registration leaves Templates unchanged.
+required**. Complete setup and register the callback before sign-in.
 
-Alternatively, choose **Credentials → Credential clients → Register client → OAuth 2.0**.
-Enter availability, issuer, provider-issued client ID, authentication method
-and allowed HTTPS token URLs (`allowedTokenUrls`). Enter at least one URL.
-Match the provider’s exchange and renewal URLs exactly, including path and query.
-Use lowercase hosts without default ports or dot segments. Secret rotation keeps
-the list. To change URLs, retire dependent grants and replace the Client.
+Registration leaves the template unchanged. Other compatible templates can
+use the same client.
+
+To enter the settings yourself, open **Credentials → Credential clients →
+Register client** and select **OAuth 2.0**.
+Enter the availability, issuer, provider-issued client ID, authentication method
+and at least one allowed HTTPS token URL (`allowedTokenUrls` in the API). Check
+these URLs against the provider's instructions. OCC requires an exact match
+for exchange and renewal setup, including the path and query. Use the URL as the
+HTTP client sends it, with a lowercase host, no default port and no dot segments.
+Each entry permits one URL. To change the list, retire dependent grants, remove
+the Client and register it again. Secret rotation keeps the list.
 
 For an MCP Template, use a method the issuer advertises. If metadata omits
 that list, use `client_secret_basic`.
@@ -77,11 +80,11 @@ Plugin examples are available only from
 Choose **Installation-wide** to share across Namespaces. You cannot change availability
 or authentication method (**Static Template** or **OAuth**) after creation.
 
-For operator-supplied credentials, choose **Static Template**. Enter the
-**Template name** and each permitted **Method**, **Host**, **Port** and **Path**
-under **API destinations**. A terminal `/**` includes the subtree.
-Select **Create template**. To rename it or change destinations, use **Edit**
-and **Save changes**. Static Templates need no Client.
+Select **Static Template** for a credential an operator supplies and replaces.
+Enter the **Template name** and add each allowed **Method**, **Host**, **Port**
+and **Path** under **API destinations**. A terminal `/**` includes the path
+subtree. Choose **Create template**. Use **Edit** and **Save changes** to
+rename the Template or change destinations. Static Templates need no Client.
 
 New Installations have no Google Template. The
 [Google Workspace example](../guides/console/secrets.md#share-one-sign-in-across-google-mcp-servers)

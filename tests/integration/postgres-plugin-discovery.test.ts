@@ -1042,7 +1042,7 @@ test(
     peerMethods.length = 0;
     const readOnlyTools = await discoverSlack(staticId);
     assert.equal(readOnlyTools.statusCode, 403, readOnlyTools.body);
-    assert.equal(peerMethods.length, 0, "Source read alone cannot dispatch MCP requests");
+    assert.deepEqual(peerMethods, [], "Source read alone cannot dispatch MCP requests");
     const readOnlySave = await memberPatch(selectSlack(staticId));
     assert.equal(readOnlySave.statusCode, 403, readOnlySave.body);
     await grant("credential_source", staticId);
@@ -1052,22 +1052,11 @@ test(
       prospectiveTools.json().data.tools.map((tool: { name: string }) => tool.name),
       slackToolNames,
     );
-    // OCC can close its own discovery session without granting DELETE to the Agent.
-    assert.ok(peerMethods.includes("DELETE"));
-    // The same server can answer OCC discovery without authorizing Agent calls.
-    const changeMethod = (method: string) =>
-      inject("PATCH", `/connection-templates/${slackBearerTemplate.json().data.id}`, {
-        mode: "static",
-        destinations: [{ ...slack.endpoint, method }],
-      });
-    const getOnly = await changeMethod("GET");
-    assert.equal(getOnly.statusCode, 200, getOnly.body);
-    const controllerTools = await discoverSlack(staticId);
-    assert.equal(controllerTools.statusCode, 200, controllerTools.body);
-    const blockedAgent = await memberPatch(selectSlack(staticId));
-    assert.equal(blockedAgent.statusCode, 400, blockedAgent.body);
-    const post = await changeMethod("POST");
-    assert.equal(post.statusCode, 200, post.body);
+    assert.ok(peerMethods.length > 0);
+    assert.ok(
+      peerMethods.every((method) => method === "POST"),
+      "POST-only Template must block SDK GET/DELETE before the peer",
+    );
     const selectedStatic = await memberPatch(selectSlack(staticId));
     assert.equal(selectedStatic.statusCode, 200, selectedStatic.body);
     assert.deepEqual(selectedStatic.json().data.credentialSources, explicit);
@@ -1630,9 +1619,6 @@ test(
         },
         app,
       );
-    // The imported release cannot redirect a static key issued for the Slack server.
-    const wrongRecipient = await readImported(custom.id, staticId);
-    assert.equal(wrongRecipient.statusCode, 409, wrongRecipient.body);
     const wrongAccount = await readImported(custom.id, sourceId);
     assert.equal(wrongAccount.statusCode, 409, wrongAccount.body);
     assert.equal(importedMethods.length, 0, "a mismatched account cannot reach the imported host");

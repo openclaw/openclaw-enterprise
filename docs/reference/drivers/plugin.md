@@ -143,9 +143,6 @@ The optional `credentials` object has three required operations.
 Optional `mcpToolDiscovery` identifies the reviewed endpoint for a slot.
 OCC supplies a Source and Template for authenticated discovery or a null Source for
 anonymous discovery. Both paths check the release and use the same MCP client.
-For a static Source the Driver matches the server to an approved host, port and
-path. For OAuth it verifies the grant. OCC can start, read and close a session
-without applying the Agent’s HTTP method list. This does not authorize Agent calls.
 
 OCC checks [staged connections](../../../packages/occ/src/plugin-credential-bindings.ts)
 against the Source Template and checks consent for credential delivery.
