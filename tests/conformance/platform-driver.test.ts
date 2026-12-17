@@ -159,15 +159,15 @@ test("both configuration readers reject credentials in decoded nested values", a
       true,
     );
   const loadManifest = () => new KubernetesManifestPlatformDriver({ id: "reports", manifestPath });
-  const write = (value: string) => {
+  const write = (...args: string[]) => {
     writeFileSync(
       startupPath,
-      JSON.stringify({ drivers: { compute: { configuration: { labels: [value] } } } }),
+      JSON.stringify({ drivers: { compute: { configuration: { labels: args } } } }),
       { mode: 0o600 },
     );
     writeFileSync(
       manifestPath,
-      JSON.stringify({ version: 1, sidecars: [{ name: "reader", image, args: [value] }] }),
+      JSON.stringify({ version: 1, sidecars: [{ name: "reader", image, args }] }),
       { mode: 0o600 },
     );
   };
@@ -181,8 +181,10 @@ test("both configuration readers reject credentials in decoded nested values", a
       host: "broker.example.test",
     }),
     "--password=synthetic",
+    "--password synthetic",
+    ["--password", "synthetic"],
   ]) {
-    write(value);
+    write(...(typeof value === "string" ? [value] : value));
     await assert.rejects(loadStartup(), /must not contain a plaintext credential/);
     assert.throws(loadManifest, /Cannot load Platform manifest for reports/);
   }

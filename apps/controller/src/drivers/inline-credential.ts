@@ -4,7 +4,7 @@ const FORBIDDEN_SECRET_VALUE =
 // Match literal header, URL userinfo and argument values without treating
 // paths to a credential or a password file as credentials themselves.
 const LITERAL_CREDENTIAL =
-  /\bAuthorization\s*:\s*Basic\s+[A-Za-z0-9+/]+|:\/\/[^\s/?#@:]*:[^\s/?#@]+@|--password=\S/i;
+  /\bAuthorization\s*:\s*Basic\s+[A-Za-z0-9+/]+|:\/\/[^\s/?#@:]*:[^\s/?#@]+@|(?:^|\s)--password(?:=|\s|$)/i;
 
 /** Inspect decoded strings. JSON escaping can hide whitespace in an Authorization value. */
 export function containsInlineCredential(value: unknown): boolean {

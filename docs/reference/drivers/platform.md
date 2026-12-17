@@ -108,8 +108,9 @@ platformPolicy:
 ```
 
 Keep credentials out of manifests. OCC rejects literal Basic authorization
-headers, password arguments such as `--password=value` and URLs containing
-a password. Use file paths for approved inputs.
+headers, the `--password` option with a separate or attached value, and URLs
+containing a password. Use file paths for approved inputs, such as
+`--password-file=/run/identity/password`.
 
 Create the immutable ConfigMap in the Agent's Gateway namespace. Use this
 data-only manifest.
