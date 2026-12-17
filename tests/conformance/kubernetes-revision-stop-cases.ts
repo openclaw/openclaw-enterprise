@@ -1091,12 +1091,15 @@ export async function checkManagedLabeledSandboxStopRefusal(): Promise<void> {
     }),
   });
 
-  // The Worker stops the predecessor before preparing its candidate, so the refusal
-  // must fire here: the stop is never admitted and the serving workload keeps running.
-  await assert.rejects(compute.stopRevision(revision), (error: { code?: string }) => {
-    assert.equal(error.code, "SANDBOX_RECREATION_REQUIRED");
-    return true;
-  });
+  // Replacement admission refuses before any state change: the Worker calls this
+  // before stopPredecessors records phase stopping or closes credentials.
+  await assert.rejects(
+    compute.assertRevisionReplaceable?.(revision),
+    (error: { code?: string }) => {
+      assert.equal(error.code, "SANDBOX_RECREATION_REQUIRED");
+      return true;
+    },
+  );
   assert.equal(stops.length, 0, "the gateway must not receive the stop");
   assert.equal(
     gateway.sandboxes.get(sandboxName)?.phase,
@@ -1104,13 +1107,13 @@ export async function checkManagedLabeledSandboxStopRefusal(): Promise<void> {
     "the serving workload keeps running",
   );
 
-  // Retirement still stops the labeled Sandbox, so Agent deletion and the documented
-  // recreate-from-preserved-files procedure stay available.
-  await compute.retireRevision(revision);
-  assert.equal(stops.length, 1, "retirement admits the stop");
+  // Ordinary Stop is not replacement: it must succeed even for a labeled retained
+  // Sandbox, because an operator who wants to stop the Agent has that right.
+  await compute.stopRevision(revision);
+  assert.equal(stops.length, 1, "ordinary Stop sends StopSandbox");
   assert.equal(
     gateway.sandboxes.get(sandboxName)?.phase,
     "SANDBOX_PHASE_STOPPED",
-    "retirement stops the Sandbox",
+    "ordinary Stop stops the Sandbox",
   );
 }

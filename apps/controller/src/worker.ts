@@ -2906,6 +2906,10 @@ export class ControllerWorker {
       if (previous === undefined) {
         continue;
       }
+      // Refuse replacement before any state change: a predecessor whose retained
+      // Sandbox cannot adopt a successor fails the deployment here, with phase,
+      // credentials and serving state untouched. Ordinary Stop bypasses this check.
+      await this.compute.assertRevisionReplaceable?.(previous);
       const stopResult = await this.state.transactWithQueue(async (unit, queue) => {
         const agent = scopedCandidate
           ? await this.fenceScopedDeployment(unit, claim, scopedCandidate)

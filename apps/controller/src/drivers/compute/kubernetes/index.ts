@@ -9641,6 +9641,26 @@ export class KubernetesComputeDriver implements ComputeDriver {
     });
   }
 
+  async assertRevisionReplaceable(revision: Readonly<AgentRevision>): Promise<void> {
+    this.validateHarnessStorage(revision);
+    if (this.selectedHarness instanceof ManagedOpenShellHarnessRuntime) {
+      // A retained Sandbox that still carries client Pod template labels can never adopt a
+      // successor workload: UpdateSandbox cannot change template labels, so the replacement
+      // would strand the Agent after this stop retires the serving revision. The Worker
+      // calls this during replacement admission, before stopPredecessors records phase
+      // stopping or closes credentials. Ordinary Stop, retirement and Agent deletion
+      // bypass this and remove the Sandbox.
+      await this.selectedHarness.assertWorkloadReplaceable({
+        namespace: this.sandboxNamespaceForRevision(revision, {
+          name: kubernetesNamespaceName(revision.namespaceId),
+          plane: "execution",
+        }),
+        revision,
+        signal: this.operationSignal(),
+      });
+    }
+  }
+
   async stopRevision(revision: AgentRevision): Promise<void> {
     this.validateHarnessStorage(revision);
     this.lifecycleStarted = true;
@@ -9659,20 +9679,6 @@ export class KubernetesComputeDriver implements ComputeDriver {
           "Restore the managed channel egress configuration before retiring channel bindings.",
         );
       }
-    }
-    if (this.selectedHarness instanceof ManagedOpenShellHarnessRuntime) {
-      // A retained Sandbox that still carries client Pod template labels can never adopt a
-      // successor workload: UpdateSandbox cannot change template labels, so the replacement
-      // would strand the Agent after this stop retires the serving revision. Refuse before
-      // any stop work runs; retirement and Agent deletion bypass this and remove the Sandbox.
-      await this.selectedHarness.assertWorkloadReplaceable({
-        namespace: this.sandboxNamespaceForRevision(revision, {
-          name: kubernetesNamespaceName(revision.namespaceId),
-          plane: "execution",
-        }),
-        revision,
-        signal: this.operationSignal(),
-      });
     }
     const { name: namespace, external } = await this.resolveNamespace(revision.namespaceId);
     const gatewayNamespace = this.gatewayNamespace(revision, namespace);

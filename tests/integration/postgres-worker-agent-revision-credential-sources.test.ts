@@ -3958,7 +3958,7 @@ cases.revisionTest(
       return installation;
     };
     // No Sandbox is stored for this scenario's revisions: cleanup itself is stubbed below.
-    // stopRevision's replaceability check reads the Sandbox and must see it absent.
+    // The replacement-admission check reads the Sandbox and must see it absent.
     const gatewayTransport: Partial<OpenShellGatewayClient> = {
       getSandbox: async () => undefined,
     };

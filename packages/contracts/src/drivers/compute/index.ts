@@ -315,6 +315,13 @@ export interface ComputeDriver extends Driver {
    * Stop must wait for resource release; repeated calls must preserve durable data.
    */
   requiresStoppedPredecessors?(revision: AgentRevision): boolean;
+  /**
+   * Called before exclusive replacement stops a predecessor revision. Throw a permanent
+   * revision error when this revision's retained runtime cannot adopt a successor; ordinary
+   * Stop, retirement and deletion do not call this and must keep working. Side-effect-free:
+   * it may read the provider's state but must not mutate anything.
+   */
+  assertRevisionReplaceable?(revision: Readonly<AgentRevision>): Promise<void>;
   getRuntimeImages?(revision: AgentRevision): Promise<readonly RuntimeImage[]>;
   /** Read-only native model discovery; supplied credentials must never be persisted. */
   discoverHarnessModels?(input: {
