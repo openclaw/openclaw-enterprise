@@ -2219,7 +2219,7 @@
         "OCC Fastify rejects unsafe guarded Agent stop requests",
         "Agent deployment status polls the admitted revision work with exact read authorization",
         "a refused deployment's status names its cause and remedy without naming principals",
-        "a deletion retry by another delete holder names the initiator condition and audits it",
+        "a deletion retry by another delete holder takes over the terminal work and audits it",
         "Installation deployment inventory fails closed on incomplete authorization and reports in-flight work",
         "Installation deployment inventory refuses a revision owned by a different Namespace tuple"
       ],
