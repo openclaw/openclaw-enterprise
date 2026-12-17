@@ -16,7 +16,12 @@ import { isRecord } from "../records.ts";
 // Playwright runs these calls in the stock UI's page context.
 declare const openclawControlUi: {
   navigate(route: "sessions", location: { pathname: string; search: string }): void;
-  snapshot(): { basePath: string; routeReady: boolean; sessionKey: string };
+  snapshot(): {
+    basePath: string;
+    gatewayPhase: string | null;
+    routeReady: boolean;
+    sessionKey: string | null;
+  };
 };
 
 type BrowserHistory = {
@@ -368,6 +373,15 @@ export async function openAgent(
   await waitForStockUi(page);
   if (sessionKey !== undefined) {
     stage = "search signed-in session history";
+    await page.waitForFunction(
+      () => {
+        const state = openclawControlUi.snapshot();
+        return state.gatewayPhase === "connected" && state.routeReady;
+      },
+      undefined,
+      { timeout: 60_000 },
+    );
+    const key = await page.evaluate((value) => CSS.escape(value), sessionKey);
     await page.evaluate((sessionKey) => {
       const app = openclawControlUi;
       app.navigate("sessions", {
@@ -379,21 +393,19 @@ export async function openAgent(
       timeout: 60_000,
     });
 
-    // The displayed title may change. The Sessions table labels its selection
-    // control with the full key and links to that same row's private chat.
+    // The displayed title can change and selection controls only appear in
+    // selection mode. The session list keeps the full key on the parent row.
     stage = "open matching session history row";
-    const row = page.getByRole("row").filter({
-      has: page.getByRole("checkbox", { name: "Select session: " + sessionKey, exact: true }),
-    });
-    const chatLink = row.locator("a.session-link");
-    await chatLink.waitFor({ state: "visible", timeout: 60_000 });
-    await chatLink.click();
+    const row = page.getByRole("listitem").locator(`.session-row[data-session-key="${key}"]`);
+    await row.locator("a.session-row__main[href]").click({ timeout: 60_000 });
 
     stage = "verify original session selected";
     await page.waitForFunction(
       (sessionKey) => {
         const state = openclawControlUi.snapshot();
-        return state.routeReady === true && state.sessionKey === sessionKey;
+        return (
+          state.gatewayPhase === "connected" && state.routeReady && state.sessionKey === sessionKey
+        );
       },
       sessionKey,
       { timeout: 90_000 },

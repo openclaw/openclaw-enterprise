@@ -734,7 +734,7 @@ async function reportFailure(error: unknown) {
     const frame = error.stack
       ?.slice(error.toString().length)
       .match(
-        /^ +at [^\r\n]*\/(first-agent-(?:api|console(?:-create|-chat)?|slack|github|linear)|slack-(?:delivery|web-api|native-evidence))\.ts:(\d{1,5}):\d+\)?$/m,
+        /^ +at [^\r\n]*\/(first-agent-(?:api|console(?:-create|-chat)?|slack|github|linear)|slack-(?:delivery|web-api|native-evidence)|k3d-quickstart\/browser)\.ts:(\d{1,5}):\d+\)?$/m,
       );
     if (frame) {
       stage(`failed check ${frame[1]}.ts line ${frame[2]}`);
