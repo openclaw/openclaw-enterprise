@@ -63,7 +63,12 @@
       ],
       "ownership": {
         "scenario": "drivers/channel/deliver"
-      }
+      },
+      "optionalEnv": [
+        "OCC_TEST_TEAMS_APP_ID",
+        "OCC_TEST_TEAMS_TENANT_ID",
+        "OCC_TEST_TEAMS_APP_PASSWORD_FILE"
+      ]
     }
   ],
   "fileConcurrency": 1
