@@ -61,17 +61,17 @@ without changing OCC, Compute or the worker.
 The first implementation covers the three existing deployments. The last
 two rows illustrate how other Harnesses could use the same contract.
 
-| Harness and mode           | Host → engine        | Execution properties                        |
-| -------------------------- | -------------------- | ------------------------------------------- |
-| OpenClaw embedded          | Gateway → built-in   | Shared process and storage                  |
-| OpenClaw dedicated         | Gateway → OpenClaw   | A separate worker runs inference and tools  |
-| Codex dedicated            | Gateway → Codex      | Separate app-server and credential delivery |
-| Standalone Codex (example) | HTTP service → Codex | Native app-server threads                   |
-| Pi Durable (example)       | HTTP service → Pi    | Retained store with one writer              |
+| Harness and mode           | Host → engine       | Execution properties                        |
+| -------------------------- | ------------------- | ------------------------------------------- |
+| OpenClaw embedded          | Gateway → built-in  | Shared process and storage                  |
+| OpenClaw dedicated         | Gateway → OpenClaw  | A separate worker runs inference and tools  |
+| Codex dedicated            | Gateway → Codex     | Separate app-server and credential delivery |
+| Standalone Codex (example) | app-server → Codex  | Native threads over WebSocket               |
+| Pi Durable (example)       | Worker → Pi Durable | Retained store with one writer              |
 
-**Example.** An operator configures Pi Durable for chat alone. Its reader
-returns the HTTP host, Pi engine and `requestedCapabilities: ["chat"]`.
-OCC matches a program that requires a retained store with one writer.
+**Example.** An operator configures a Pi Durable Agent for chat alone.
+The reader returns `requestedCapabilities: ["chat"]`. OCC selects the
+Pi Durable worker, which requires a retained store with one writer.
 After checking policy, placement and the Agent's grant, OCC records the
 storage requirements and `capabilities: ["chat"]` on the revision.
 The program offers no scheduling, so an authorized request to list
@@ -285,11 +285,10 @@ serving requests, `canResume` checks the saved program, grant and launch
 inputs. A missing program, revoked grant or changed launch inputs prevent
 preparation and service. Only existing revisions can use a `resume-only` version.
 
-**Chat readiness.** When chat is enabled, OCC's relay probes the selected
-revision before activation. The probe must succeed with the route and
-authentication that live chat will use. Never send Gateway credentials
-to an independent service. OCC can retry the side-effect-free probe.
-It [forwards each chat request once](../../docs/flows/agent-http-chat.md)
+**Chat readiness.** When chat is enabled, activation requires a successful
+probe using the same route and authentication as live chat. OCC can retry
+the probe because it has no side effects and starts no turn. OCC
+[forwards each chat request once](../../docs/flows/agent-http-chat.md)
 and preserves audit records.
 
 **Storage and recovery.** OCC compares store identities and requirements at
@@ -359,13 +358,50 @@ Two methods change.
 
 - `requiresStoppedPredecessors` checks both the candidate and its live
   predecessors.
-- `getChatCompletionsEndpoint` returns the URL, model and an authentication
-  method bound to the route and revision.
+- `getChatCompletionsEndpoint` keeps its availability statuses. When chat
+  is available, it returns a `ChatTarget` bound to the approved revision.
 
 Within Kubernetes Compute, extend
 [`SandboxHarnessRuntime`](../../apps/controller/src/drivers/compute/kubernetes/harness/runtime.ts)
 to delegate preparation, staged activation, routing, readiness and cleanup.
 Only the selected provider provisions its workload and retained storage.
+
+### Chat across Harnesses
+
+Harnesses that support chat share one public HTTP API. OCC can forward
+requests to the existing Gateway endpoint or call the integration's
+handler. For example, a standalone Codex integration could connect
+directly to the app-server over WebSocket without an HTTP chat wrapper.
+
+```ts
+type ChatTarget =
+  AgentChatCompletionsEndpoint | { readonly model: string; readonly handler: HarnessChat };
+
+interface HarnessChat {
+  probe(signal: AbortSignal): Promise<void>;
+  send(turn: ChatTurn, signal: AbortSignal): AsyncIterable<ChatEvent>;
+}
+
+interface ChatTurn {
+  readonly conversation?: string;
+  readonly messages: readonly unknown[];
+  readonly options: Readonly<Record<string, unknown>>;
+}
+
+type ChatEvent = { readonly type: "text"; readonly delta: string } | { readonly type: "done" };
+```
+
+Compute binds either target to the revision's route and authentication.
+It must never send Gateway credentials to another host. OCC scopes the
+conversation key to the Agent and caller. The integration maps that key
+to its own state. For example, resuming a Codex thread requires its ID
+and stored history. A Pi Durable worker could look up the conversation
+in its retained store.
+
+The handler rejects unsupported messages and options before starting a
+turn. OCC encodes text as JSON or server-sent events. A stream that ends
+before `done` counts as interrupted. OCC signals cancellation if the caller
+disconnects or loses access. This cannot undo tool effects.
 
 ## Simplifications
 
@@ -382,6 +418,8 @@ Kubernetes and real processes.
 - **AC-1 — Add a Harness.** Register another Harness on a supported workload
   without editing OCC, Compute or the worker. Deploy it alongside an existing
   Harness and verify each program's settings, credential recipients and route.
+  Verify JSON and streaming chat when the workload exposes no HTTP chat
+  endpoint. Disconnect before `done` and verify OCC never reports success.
 - **AC-2 — Enable operations independently.** Deploy the same program for
   two Agents and enable files for one. Check Console actions and caller
   denial. Verify `501` for unsupported Automations. Take the file handler
