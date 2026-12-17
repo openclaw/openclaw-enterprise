@@ -69,6 +69,7 @@ import { containsModelCredential, observeFailedGatewayTurn } from "./openshell-m
 import { boundedTeardown } from "../helpers/bounded-teardown.ts";
 import {
   deleteNamespaceExplained,
+  discoverPodProxySourceCidrs,
   diagnosticDeadlineMs,
   diagnosticDeadlinePassed,
   diagnosticRequestTimeout,
@@ -238,25 +239,7 @@ export async function apiServerPodProxySourceCidrs() {
   if (configured.length > 0) {
     return configured;
   }
-  const nodes = JSON.parse(await kubectl("get", "nodes", "-o", "json")).items;
-  assert.equal(nodes.length, 1, "the OpenShell lane must run on one k3s server");
-  const [network] = String(nodes[0].spec?.podCIDR ?? "").split("/");
-  assert.ok(isIPv4(network), "the k3s server must have an IPv4 Pod CIDR");
-  // Any Pod address on the node routes through the bridge; skip the network and bridge
-  // addresses, which the kernel reports as local.
-  const octets = network.split(".").map(Number);
-  octets[3] += 2;
-  const { stdout } = await executeFile(process.env.OCC_DOCKER_BIN ?? "docker", [
-    "exec",
-    nodes[0].metadata.name,
-    "ip",
-    "route",
-    "get",
-    octets.join("."),
-  ]);
-  const source = /\bdev\s+cni0\b.*\bsrc\s+(\S+)/u.exec(stdout)?.[1];
-  assert.ok(isIPv4(source ?? ""), "the API server must reach local Pods over the cni0 bridge");
-  return [`${source}/32`];
+  return discoverPodProxySourceCidrs(kubectl);
 }
 
 export async function createScopedController(context, identifier, platformNamespace, kubeconfig) {

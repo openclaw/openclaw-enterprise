@@ -340,7 +340,10 @@ node --test tests/integration/qa-matrix-real.test.mjs
 Repeat with `OCC_TEST_QA_SCENARIOS=platform-driver-openshell` in the prepared
 [OpenShell lane](openshell.md). Use a separate database. Both cases must pass
 without skips and complete teardown. The [QA planner](#select-qa-advisory-by-feature)
-selects both with `--paths drivers/platform`.
+selects both with `--paths drivers/platform`. On a single k3s server,
+leave `OCC_TEST_KUBERNETES_PLUGIN_STATUS_PROXY_CIDRS` unset to discover
+the API server's Pod proxy source on `cni0`. The grant covers only that
+IPv4 address. An explicit setting takes precedence.
 
 #### Check the results
 

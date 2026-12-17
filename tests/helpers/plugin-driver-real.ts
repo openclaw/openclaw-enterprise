@@ -56,6 +56,7 @@ import { startWorkspaceGatewayHostRelay } from "./workspace-gateway-host-relay.t
 import {
   createKubernetesInstallationConfiguration,
   createRealKubernetesFixture,
+  discoverPodProxySourceCidrs,
   kubernetesHash as hash,
   productionGatewayMemoryLimit,
 } from "./kubernetes-real.ts";
@@ -340,6 +341,7 @@ function installationConfiguration({
   gatewayImage,
   codexImage,
   pluginDriverId,
+  pluginStatusProxySourceCidrs,
   platform,
   codexServiceAccountImport,
   workspaceGateway,
@@ -348,6 +350,7 @@ function installationConfiguration({
   "authentication" | "platformNamespace" | "gatewayImage" | "codexImage"
 > & {
   pluginDriverId: FixtureOptions["pluginDriverId"];
+  pluginStatusProxySourceCidrs: string[];
   platform: FixtureOptions["platform"];
   codexServiceAccountImport: CodexServiceAccountImport | undefined;
   workspaceGateway: WorkspaceGateway | undefined;
@@ -425,7 +428,7 @@ function installationConfiguration({
                   gatewayTrustedProxyCidrs:
                     workspaceGateway.nativeOptions.gatewayAuth.trustedProxies,
                 }),
-            pluginStatusProxySourceCidrs: pluginProofPluginStatusProxyCidrs(),
+            pluginStatusProxySourceCidrs,
           } satisfies KubernetesComputeDriverOptions["network"],
           resources,
           servicePrincipalCredentials: {
@@ -633,6 +636,12 @@ export async function createPluginDriverRealFixture(
   } = createRealKubernetesFixture(inputs);
 
   const kubeconfig = await validatePrerequisites();
+  // Gateway Routing runs one k3s server. Cross-node Plugin fixtures must
+  // still supply the explicit source measured by their preparation lane.
+  const pluginStatusProxySourceCidrs =
+    platform && process.env.OCC_TEST_KUBERNETES_PLUGIN_STATUS_PROXY_CIDRS === undefined
+      ? await discoverPodProxySourceCidrs(kubectl)
+      : pluginProofPluginStatusProxyCidrs();
   const cleanupState: {
     worker?: ControllerWorker;
     app?: ControllerApp;
@@ -801,6 +810,7 @@ export async function createPluginDriverRealFixture(
       apiConfigurationPath,
       JSON.stringify(
         installationConfiguration({
+          pluginStatusProxySourceCidrs,
           authentication: api.authentication,
           platformNamespace,
           gatewayImage,
@@ -817,6 +827,7 @@ export async function createPluginDriverRealFixture(
       workerConfigurationPath,
       JSON.stringify(
         installationConfiguration({
+          pluginStatusProxySourceCidrs,
           authentication: workerIdentity.authentication,
           platformNamespace,
           gatewayImage,

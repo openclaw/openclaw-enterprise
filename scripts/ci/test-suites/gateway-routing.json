@@ -106,6 +106,7 @@
     },
     {
       "path": "tests/integration/platform-driver-real.test.ts",
+      "optionalEnv": ["OCC_TEST_KUBERNETES_PLUGIN_STATUS_PROXY_CIDRS"],
       "expectedTests": [
         "The Agent Gateway uses approved Platform contributions with a native Harness"
       ],

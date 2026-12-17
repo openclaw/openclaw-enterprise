@@ -81,10 +81,7 @@ export function selectQaMatrix(env = process.env) {
               "OCC_TEST_OPENSHELL_HELM_CHART",
               "OCC_TEST_OPENSHELL_MODEL_BASE_URL",
             ]
-          : [
-              "OCC_TEST_KUBERNETES_PLUGIN_STATUS_PROXY_CIDRS",
-              "OCC_TEST_KUBERNETES_CODEX_SECCOMP_PROFILE",
-            ]),
+          : ["OCC_TEST_KUBERNETES_CODEX_SECCOMP_PROFILE"]),
       ],
     };
   }
