@@ -2257,10 +2257,19 @@
         "operator forwarder shutdown waits for normal closure and can repeat",
         "operator forwarder shutdown escalates a stubborn child before returning",
         "operator forwarder shutdown refuses an exited child with an open inherited pipe",
-        "forwarder launch failure remains available after confirmed cleanup"
+        "forwarder launch failure remains available after confirmed cleanup",
+        "forwarder readiness uses only a complete loopback announcement on stdout",
+        "OpenShell port-forward rejects incomplete output even when another listener accepts"
       ],
       "ownership": {
-        "scenario": "tooling/select-tests"
+        "cases": {
+          "operator forwarder shutdown waits for normal closure and can repeat": "tooling/select-tests",
+          "operator forwarder shutdown escalates a stubborn child before returning": "tooling/select-tests",
+          "operator forwarder shutdown refuses an exited child with an open inherited pipe": "tooling/select-tests",
+          "forwarder launch failure remains available after confirmed cleanup": "tooling/select-tests",
+          "forwarder readiness uses only a complete loopback announcement on stdout": "installation/initialize",
+          "OpenShell port-forward rejects incomplete output even when another listener accepts": "installation/initialize"
+        }
       }
     },
     {
