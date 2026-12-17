@@ -26,6 +26,7 @@ import { repositoryBoundary } from "../helpers/postgres-worker-revision-support.
 import {
   completedPasses,
   deferWork,
+  expireWorkLease,
   waitForWorkPass,
   waitForWorkStateDue,
 } from "../helpers/postgres-worker-revision-queue.ts";
@@ -72,6 +73,7 @@ type ReplacementFixture = Pick<
   | "waitForAudit"
   | "PostgresWorkQueue"
   | "productionHarness"
+  | "requestStop"
   | "revision"
   | "state"
   | "stop"
@@ -1715,9 +1717,19 @@ for (const phase of [
   "maintenance after Stop",
   "registration removed before startup",
   "unpublished candidate superseded",
+  "lease lost before stop",
+  "detach lease lost before stop",
+  "lost activation recovery",
+  "failed recovery completion",
+  "lost detach recovery",
+  "Stop before publication",
+  "superseded before preflight failure",
 ] as const) {
   test(`Platform replacement and cleanup: ${phase}`, requiresPostgres, async (t) => {
-    const fixture = await setup(t, { maxAttempts: 2 });
+    const failedCompletion = phase === "failed recovery completion";
+    const lostActivation =
+      failedCompletion || phase === "lost activation recovery" || phase === "lost detach recovery";
+    const fixture = await setup(t, { maxAttempts: lostActivation ? 1 : 2 });
     const owner = await fixture.agent("platform-detach", { executionMode: "dedicated" });
     const { controller, namespace, actor } = fixture;
     const target = { namespaceId: namespace.id, agentId: owner.id };
@@ -1747,7 +1759,9 @@ for (const phase of [
     const replacement = new KubernetesManifestPlatformDriver({ id: "reports-next", manifestPath });
     controller.installPlatformDrivers([registration, replacement]);
     const driver = countingExclusiveCompute(fixture, {
-      ready: (revision) => phase !== "unpublished candidate superseded" || revision.revision !== 2,
+      ready: (revision) =>
+        phase !== "Stop before publication" &&
+        (phase !== "unpublished candidate superseded" || revision.revision !== 2),
       onPrepare(revision) {
         if (phase === "failed before publication" && revision.revision === 2) {
           throw new SandboxRevisionUnsupportedError("SANDBOX_HARNESS_UNSUPPORTED", "test");
@@ -1755,6 +1769,10 @@ for (const phase of [
       },
     });
     let reachedPublication = false;
+    const recovery = new fixture.PostgresWorkQueue(fixture.observerPool, {
+      maxAttempts: 1,
+      random: () => 0,
+    });
     const compute: ComputeDriver = {
       ...driver.compute,
       id: "platform-replacement",
@@ -1767,6 +1785,22 @@ for (const phase of [
         }));
       },
       async activateRevision(revision, context) {
+        if (lostActivation && revision.revision === 2) {
+          if (failedCompletion && reachedPublication) {
+            await driver.compute.activateRevision?.(revision, context);
+            return;
+          }
+          reachedPublication = true;
+          // Expire the real deployment claim after publication, before activation.
+          // Repeat on the one extra attempt granted to a published deployment.
+          assert.equal(await activeRevisionId(fixture, owner), revision.id);
+          await expireWorkLease(fixture.observerPool, {
+            key: `agent_revision:${revision.id}:reconcile`,
+            state: "claimed",
+          });
+          await recovery.recoverStale();
+          return;
+        }
         if (revision.revision === 2 && !reachedPublication) {
           assert.equal(await activeRevisionId(fixture, owner), revision.id);
           reachedPublication = true;
@@ -1812,10 +1846,11 @@ for (const phase of [
         transformDrivers: (drivers) => ({ ...drivers, platformDrivers }),
       });
     const first = await deploy([registration.id]);
-    await start();
-    await fixture.work(first, "succeeded");
-    await fixture.stop();
-    const checkCleanup = async (revision = first, id = registration.id) => {
+    const checkCleanup = async (
+      revision = first,
+      id = registration.id,
+      expectedActor = actor.id,
+    ) => {
       const events = await waitForAuditRows(
         fixture.waitForAudit,
         "confirmed Platform stop",
@@ -1830,7 +1865,7 @@ for (const phase of [
       );
       assert.deepEqual(events, [
         {
-          actor_id: actor.id,
+          actor_id: expectedActor,
           namespace_id: namespace.id,
           resource_kind: "agent_revision",
           outcome: "success",
@@ -1838,6 +1873,112 @@ for (const phase of [
         },
       ]);
     };
+    await start();
+    if (phase === "Stop before publication") {
+      await waitFor("first Gateway waiting for readiness", async () =>
+        driver.running.has(first.id) ? true : undefined,
+      );
+      await fixture.stop();
+      assert.equal(await activeRevisionId(fixture, owner), null);
+      // Let a different operator's Stop drain the unready workload first.
+      // Neither the original claim nor a repeat Stop may reattribute it.
+      const operator = `operator-${randomUUID()}`;
+      await fixture.copyActorGrants(operator, { withoutActions: ["deploy"] });
+      await deferWork(fixture.observerPool, first.idempotencyKey);
+      await controller.stopAgent(operator, namespace.id, owner.id);
+      await start();
+      await waitFor(
+        "operator stopped candidate",
+        async () => !driver.running.has(first.id) || undefined,
+      );
+      await waitForWorkStateDue(fixture, first, "succeeded");
+      await fixture.work(await fixture.requestStop(owner), "succeeded");
+      await checkCleanup(first, registration.id, operator);
+      return;
+    }
+    await fixture.work(first, "succeeded");
+    await fixture.stop();
+    if (phase === "lease lost before stop" || phase === "detach lease lost before stop") {
+      // The last deployment claim expires with the exact pre-stop handoff
+      // intact. Releasing the candidate must allow the serving Agent to repair.
+      const detach = phase === "detach lease lost before stop";
+      const candidate = await deploy(detach ? [] : [replacement.id]);
+      const claim = required(await recovery.claim(), "unpublished replacement");
+      assert.equal(claim.idempotencyKey, candidate.idempotencyKey);
+      await fixture.expireClaim(claim, claim.claimToken);
+      assert.equal((await recovery.recoverStale()).failedPermanent, 1);
+      const before = driver.preparations(first);
+      await start();
+      if (!detach) {
+        await checkCleanup(candidate, replacement.id);
+      }
+      const repair = await enqueueMaintenance(fixture, owner, first);
+      await fixture.work(repair, "succeeded");
+      assert.ok(driver.preparations(first) > before);
+      assert.equal(driver.count(first), 0);
+      assert.equal(await activeRevisionId(fixture, owner), first.id);
+      return;
+    }
+    if (lostActivation) {
+      const detach = phase === "lost detach recovery";
+      const candidate = await deploy(detach ? [] : [replacement.id]);
+      if (failedCompletion) {
+        // Interrupt the completion write only for this deployment. The real
+        // transaction rolls back and the Worker exhausts the recovery attempt.
+        const queue = fixture.PostgresWorkQueue.prototype;
+        const complete = queue.complete;
+        t.after(() => {
+          queue.complete = complete;
+        });
+        queue.complete = function (claim, result) {
+          if (
+            claim.idempotencyKey === candidate.idempotencyKey &&
+            result?.code === "REVISION_ALREADY_ACTIVE"
+          ) {
+            return Promise.reject(new Error("Completion write unavailable."));
+          }
+          return complete.call(this, claim, result);
+        };
+      }
+      await start();
+      const failure = failedCompletion ? "DEPENDENCY_UNAVAILABLE" : "LEASE_EXPIRED";
+      await assertWorkEnds(fixture, candidate, "failed_permanent", failure, { due: true });
+      const progress = await fixture.observerPool.query(
+        "SELECT reason_code FROM occ.controller_work_progress WHERE work_id=$1 ORDER BY occurred_at",
+        [candidate.idempotencyKey],
+      );
+      assert.deepEqual(
+        progress.rows.slice(-2).map((r) => r.reason_code),
+        ["ACTIVE_REVISION_RECOVERY", failure],
+      );
+      await waitFor("failed published candidate to drain", async () =>
+        (await activeRevisionId(fixture, owner)) === null ? true : undefined,
+      );
+      assert.equal(driver.running.has(candidate.id), false);
+      assert.equal((await fixture.currentAgent(owner))?.desiredRuntimeState, "stopped");
+      await checkCleanup();
+      if (!detach) {
+        await checkCleanup(candidate, replacement.id);
+      }
+      return;
+    }
+    if (phase === "superseded before preflight failure") {
+      // Both requests arrived offline. B observes C before C gets a turn.
+      // C cannot launch without its registration, so A must remain repairable.
+      const middle = await deploy([registration.id]);
+      const latest = await deploy([replacement.id]);
+      await deferWork(fixture.observerPool, latest.idempotencyKey);
+      await start([registration]);
+      await assertWorkEnds(fixture, middle, "succeeded", "REVISION_SUPERSEDED");
+      assert.equal(driver.count(middle), 1);
+      await waitForWorkStateDue(fixture, latest, "failed_permanent");
+      const before = driver.preparations(first);
+      await fixture.work(await enqueueMaintenance(fixture, owner, first), "succeeded");
+      assert.ok(driver.preparations(first) > before);
+      assert.equal(driver.count(first), 0);
+      assert.equal(await activeRevisionId(fixture, owner), first.id);
+      return;
+    }
     if (phase === "registration removed before startup") {
       // Only the Worker loses the new registration. Admission succeeded and
       // the old registration still supports repair after retries run out.

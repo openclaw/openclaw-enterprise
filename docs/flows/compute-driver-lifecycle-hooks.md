@@ -202,17 +202,22 @@ after the remaining resources. The worker settles deletion only from the resulti
 Worker `recordPlatformWithdrawal` queues release on confirmed withdrawal or
 terminal candidate failure.
 
-`packages/occ/src/state/postgres-work-queue.ts:recoverStale` records release
-with an exhausted, unpublished deployment. `releasePlatform` closes credentials and stops
-the exact revision. Compute deletes its copies and NetworkPolicy.
+`packages/occ/src/state/postgres-work-queue.ts:recoverStale` saves the same
+pre-stop proof for a lost final claim, including a detach. A published
+deployment gets one recovery attempt. If that attempt fails, the original
+deployment transfers cleanup even if the pointer still names it.
+`releasePlatform` closes credentials and stops the exact revision.
+Compute deletes its copies and NetworkPolicy.
 Compute retries from frozen inputs even if the registration is gone.
 Worker `appendPlatformCleanup` records the revision and registration IDs
 when the owning transition commits. Exclusive replacement records the
 confirmed stop before the candidate starts. The `auditedStop` ID prevents a
 repeat if that candidate fails and the predecessor pointer remains.
 `completeSupersededRevision` confirms that an unpublished exclusive candidate
-has stopped. Its deployment claim records cleanup when it completes.
-Rechecking historical revisions adds no cleanup events.
+has stopped. The claim records cleanup and the stop evidence together.
+`runtimeSuccessor` can then resume repair if the newer replacement failed
+before handoff. `finalizeAgentStop` attributes cleanup of the pending
+candidate to the Stop operator. Rechecking history adds no cleanup events.
 See [Platform Driver verification](../testing/ci.md#platform-driver).
 
 ## Debugging and Verification
@@ -244,6 +249,8 @@ See [Platform Driver verification](../testing/ci.md#platform-driver).
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-16 16:13: Trace failed Platform activation recovery, repair and pending Stop. (01a2585b-a432-7670-aa3f-b280ae628f9e - c9adfec9a)
 
 - 2026-12-16 09:18: Trace preflight failures and superseded candidate cleanup. (01a2585b-a432-7670-aa3f-b280ae628f9e - 7d7b70834)
 

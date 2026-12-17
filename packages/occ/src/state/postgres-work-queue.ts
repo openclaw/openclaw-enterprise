@@ -503,7 +503,8 @@ function continuingMaintenanceSql(
       ORDER BY namespace.id
       FOR NO KEY UPDATE OF namespace
     ), continuing_agents AS MATERIALIZED (
-      SELECT agent.namespace_id, agent.id, agent.active_revision_id, agent.desired_runtime_state,agent.platform_state
+      SELECT agent.namespace_id, agent.id, agent.active_revision_id, agent.desired_runtime_state,
+             agent.platform_state, agent.predecessor_replacement
       FROM occ.agents AS agent
       WHERE (agent.namespace_id, agent.id) IN (
         SELECT namespace_id, agent_id FROM continuing_sources
@@ -534,7 +535,8 @@ function continuingMaintenanceSql(
 
 // The original deployment can exhaust its budget outside Worker finalization.
 // continuing_agents holds the exact owner lock. Record withdrawal and release
-// in the same statement as failure, never for the published revision.
+// in the same statement as failure. Publication alone does not prove activation.
+// Only failure of the original deployment can transfer Platform cleanup here.
 const RECOVER_PLATFORM_CANDIDATES_SQL = `
   failed_platform_candidates AS MATERIALIZED (
     SELECT work.namespace_id, work.agent_id, work.revision_id, work.actor_id
@@ -542,9 +544,10 @@ const RECOVER_PLATFORM_CANDIDATES_SQL = `
     JOIN continuing_agents owner ON owner.id=work.agent_id AND owner.namespace_id=work.namespace_id
     JOIN occ.agent_revisions rev ON rev.namespace_id=work.namespace_id
       AND rev.agent_id=work.agent_id AND rev.id=work.revision_id
-    WHERE work.state='failed_permanent' AND rev.platform <> '[]'::jsonb
+    WHERE work.state='failed_permanent'
       AND work.idempotency_key='agent_revision:' || rev.id || ':reconcile'
-      AND owner.active_revision_id IS DISTINCT FROM rev.id
+      AND (rev.platform <> '[]'::jsonb OR
+           (owner.active_revision_id = rev.id AND owner.platform_state->>'publishedDetach' = rev.id))
       AND NOT ((owner.platform_state->'withdrawn') ? rev.id)
   ), withdrawn_platform_agents AS (
     UPDATE occ.agents a SET platform_state=jsonb_set(a.platform_state,'{withdrawn}',
@@ -600,7 +603,8 @@ const WITHDRAWN_STAGED_ACTIVATION_SOURCE_SQL =
 // predecessors, or completed. Failing it would report a failed deployment for the active
 // revision. Recovery instead requeues it once with one more attempt, so a worker finishes it
 // through the already-active path; ACTIVE_REVISION_RECOVERY evidence bounds this to once per
-// deployment, after which an expired claim fails without retiring the active runtime.
+// deployment. Another loss fails the claim. A Platform activation or detach
+// that never completed also transfers its exact cleanup obligation.
 // Requires continuingMaintenanceSql; the evidence lookup matches audit_events_work_attempt_idx.
 const RECOVERING_ACTIVATIONS_SQL = `
     recovering_activations AS MATERIALIZED (
@@ -787,9 +791,29 @@ const FAIL_EXHAUSTED_NAMESPACES_SQL = `
     RETURNING namespace.id
   )`;
 
+// The claim can expire before an exclusive handoff, including a detach with
+// no resources of its own. Save proof from the same locked Agent as recovery.
+// A later deployment may retarget the handoff before maintenance observes it.
+const RECOVERED_BEFORE_PLATFORM_STOP = `EXISTS (
+    SELECT 1 FROM continuing_agents AS owner
+    JOIN occ.agent_revisions AS prior ON prior.namespace_id=owner.namespace_id
+      AND prior.agent_id=owner.id AND prior.id=owner.active_revision_id
+    JOIN occ.agent_revisions AS candidate ON candidate.namespace_id=owner.namespace_id
+      AND candidate.agent_id=owner.id AND candidate.id=transitioned.revision_id
+    WHERE transitioned.state='failed_permanent'
+      AND transitioned.idempotency_key='agent_revision:' || candidate.id || ':reconcile'
+      AND owner.namespace_id=transitioned.namespace_id AND owner.id=transitioned.agent_id
+      AND (prior.platform <> '[]'::jsonb OR candidate.platform <> '[]'::jsonb)
+      AND candidate.admitted_spec #>> '{harness,mode}' = 'dedicated'
+      AND owner.predecessor_replacement->>'phase' = 'pre-stop'
+      AND owner.predecessor_replacement->>'predecessorRevisionId' = prior.id
+      AND owner.predecessor_replacement->>'candidateRevisionId' = candidate.id
+  )`;
+
 /** Persist only the work progress that revision recovery requires. Audit delivery is separate. */
 const recordProgressCteSql = ({
   filter = "",
+  recovery = false,
   reasonCode = "$4::text",
   details = "'{}'::jsonb",
   action = "'reconcile'",
@@ -797,13 +821,18 @@ const recordProgressCteSql = ({
 } = {}) => `progress AS (
   INSERT INTO occ.controller_work_progress (id, work_id, occurred_at, reason_code, outcome, refusal, candidate_not_started, candidate_stopped, stop_yielded)
   SELECT 'prg_' || gen_random_uuid()::text, transitioned.idempotency_key, clock_timestamp(), ${reasonCode}, ${outcome},
-    (${details})->>'refusal', COALESCE((${details})->'candidateNotStarted' = 'true'::jsonb, false),
+    (${details})->>'refusal',
+    ${
+      recovery
+        ? RECOVERED_BEFORE_PLATFORM_STOP
+        : `COALESCE((${details})->'candidateNotStarted' = 'true'::jsonb, false)`
+    },
     COALESCE((${details})->'candidateStopped' = 'true'::jsonb, false),
     COALESCE((${details})->'stopYielded' = 'true'::jsonb, false)
   FROM transitioned WHERE transitioned.revision_id IS NOT NULL AND ${action} = 'reconcile' ${filter}
   RETURNING work_id, reason_code, outcome, refusal, candidate_not_started, candidate_stopped, stop_yielded
 )`;
-const RECORD_PROGRESS_SQL = `${recordProgressCteSql()} SELECT transitioned.* FROM transitioned`;
+const RECORD_PROGRESS_SQL = `${recordProgressCteSql({ details: "$7::jsonb" })} SELECT transitioned.* FROM transitioned`;
 const cleanupSuccessorsSql = `(SELECT COALESCE(jsonb_agg(to_jsonb(successor)), '[]'::jsonb) FROM cleanup_inserted AS successor)`;
 const maintenanceSuccessorsSql = `(SELECT COALESCE(jsonb_agg(to_jsonb(successor)), '[]'::jsonb) FROM continued_maintenance AS successor)`;
 const hasNewDeferralProgressSql = `($9::boolean AND ($11::boolean OR NOT EXISTS (
@@ -1463,7 +1492,10 @@ export class PostgresWorkQueue {
     return waits;
   }
 
-  async complete(claim: WorkClaim, result: WorkResult = {}): Promise<void> {
+  async complete(
+    claim: WorkClaim,
+    result: WorkResult & { readonly candidateStopped?: true } = {},
+  ): Promise<void> {
     validateClaim(claim);
     const reasonCode = safeFailureCode(result.code ?? "RECONCILE_SUCCEEDED");
     const resultData = validateSuccessResultData(result.resultData);
@@ -1490,6 +1522,7 @@ export class PostgresWorkQueue {
         reasonCode,
         reasonCode,
         resultData === undefined ? null : JSON.stringify(resultData),
+        result.candidateStopped ? JSON.stringify({ candidateStopped: true }) : null,
       ],
     );
     if (completed.rows.length === 0) {
@@ -2029,6 +2062,7 @@ export class PostgresWorkQueue {
                      )}
                      ${SETTLE_PROVISIONING_FAILURE_SQL}
                      ${recordProgressCteSql({
+                       recovery: true,
                        reasonCode: `CASE WHEN transitioned.idempotency_key IN (SELECT idempotency_key FROM recovering_activations)
                           THEN '${ACTIVE_REVISION_RECOVERY}'
                           WHEN transitioned.idempotency_key IN (SELECT idempotency_key FROM recovering_predecessor_stops)
@@ -2098,6 +2132,7 @@ export class PostgresWorkQueue {
                      )}
                      ${SETTLE_PROVISIONING_FAILURE_SQL}
                      ${recordProgressCteSql({
+                       recovery: true,
                        reasonCode: `CASE WHEN transitioned.state = 'queued' THEN '${PREDECESSOR_STOP_RECOVERY}'
                           WHEN transitioned.idempotency_key IN (SELECT idempotency_key FROM withdrawn_staged_activations)
                           THEN 'CREDENTIAL_WITHDRAWN' ELSE $4::text END`,
@@ -2211,6 +2246,7 @@ export class PostgresWorkQueue {
        ${transferRepositoryCleanupSql(CONTINUING_MAINTENANCE_SOURCE_SQL, "true")}
        ${SETTLE_PROVISIONING_FAILURE_SQL}
        ${recordProgressCteSql({
+         recovery: true,
          reasonCode: `CASE WHEN transitioned.idempotency_key IN (SELECT idempotency_key FROM recovering_activations)
             THEN '${ACTIVE_REVISION_RECOVERY}'
             WHEN transitioned.idempotency_key IN (SELECT idempotency_key FROM recovering_predecessor_stops)
@@ -2268,6 +2304,7 @@ export class PostgresWorkQueue {
        ${transferRepositoryCleanupSql(CONTINUING_MAINTENANCE_SOURCE_SQL, "true")}
        ${SETTLE_PROVISIONING_FAILURE_SQL}
        ${recordProgressCteSql({
+         recovery: true,
          reasonCode: `CASE WHEN transitioned.state = 'queued' THEN '${PREDECESSOR_STOP_RECOVERY}' ELSE $4::text END`,
        })}
        SELECT transitioned.*, progress.reason_code AS progress_reason, progress.refusal AS progress_refusal,
