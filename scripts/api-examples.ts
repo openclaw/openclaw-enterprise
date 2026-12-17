@@ -301,6 +301,7 @@ const modelProviderSettings = {
 const modelProvider = {
   ...modelProviderSettings,
   id: id("mpr"),
+  credentialType: "static",
   settingsFingerprint: "a".repeat(64),
 };
 const inferenceConfigurationId = "cfg_223e4567-e89b-42d3-a456-426614174000";

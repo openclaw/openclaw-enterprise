@@ -7,6 +7,8 @@ export default { title: "Pages/Create Agent" };
 export const AddModelProviderOnCreate = story("addModelProviderOnCreate");
 export const AddModelProviderTemplatesUnavailable = story("addModelProviderTemplatesUnavailable");
 export const CreateSavedProvider = story("createSavedProvider");
+export const CreateOAuthModelProvider = story("createOAuthModelProvider");
+export const CreateOAuthModelProviderDenied = story("createOAuthModelProviderDenied");
 export const CreateModelDiscoveryLoading = story("createModelDiscoveryLoading");
 export const CreateModelDiscoveryDenied = story("createModelDiscoveryDenied");
 export const CreateModelDiscoveryEmpty = story("createModelDiscoveryEmpty");

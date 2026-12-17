@@ -304,7 +304,7 @@ import {
 import { managedGatewayConfiguration, validateGatewayToolPolicy } from "../gateway-tool-policy.ts";
 import { openClawProgram, type OpenClawProgram } from "../openclaw-program.ts";
 import { nodeProgramArguments } from "../node-program.ts";
-import { stagedCodexLogin } from "../staged-codex-login.ts";
+import { stagedCodexLogin, stagedModelLogin } from "../staged-codex-login.ts";
 import { codexGatewayModelConfiguration } from "../codex-model-configuration.ts";
 import {
   modelProviderBaseUrl,
@@ -1396,25 +1396,16 @@ function prepareHarnessAuth(
     (harness.id === "codex" || harness.id === "openclaw")
   ) {
     const selected = harnessModelAuthentication(configuration);
-    const loginMode = stagedCodexLogin(revision) ?? "api_key";
-    const environmentName =
-      loginMode === "api_key" ? selected.environmentName : "CODEX_ACCESS_TOKEN";
+    const login = stagedModelLogin(revision);
     if (
-      (loginMode === "chatgptAuthTokens" && selected.providerId !== "codex") ||
-      !revision.credentialDeployment?.bindings.some(
-        (binding) =>
-          binding.consumer.kind === "model" &&
-          binding.consumer.providerId === selected.providerId &&
-          binding.sourceRef.namespaceId === revision.namespaceId &&
-          binding.sourceRef.id === resolvedAuth.sourceId &&
-          binding.projection.environment === environmentName &&
-          bindingUsesHeader(binding, "authorization"),
-      )
+      login?.providerId !== selected.providerId ||
+      (login.loginMode === "api_key" && login.environment !== selected.environmentName)
     ) {
       throw new DependencyUnavailableError(
         "The staged model binding does not match the configured Harness model operation.",
       );
     }
+    const { loginMode } = login;
     if (harness.id === "codex") {
       environment.push({ name: "CODEX_LOGIN_MODE", value: loginMode });
       if (loginMode === "codex_pat") {
@@ -7061,14 +7052,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       this.validateSandboxNetworkAdmission(revision);
     }
     if (revision.credentialDeployment !== undefined) {
-      const auth = revision.harnessAuth;
-      if (
-        auth.method === "credential_source" &&
-        revision.harness.id !== "codex" &&
-        revisionCredentialSourceSnapshot(revision, auth.sourceId)?.sourceType !== "static"
-      ) {
-        throw new DependencyUnavailableError("OAuth model credentials require Dedicated Codex.");
-      }
+      stagedModelLogin(revision);
       const proxy = this.credentialDeploymentProxyDriver;
       if (
         (source !== "stored" && source !== this.credentialDeliveryRegistration) ||

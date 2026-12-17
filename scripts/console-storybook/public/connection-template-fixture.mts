@@ -481,6 +481,7 @@ export function createConnectionTemplateFixture(
         id,
         displayName,
         connectionTemplateId,
+        credentialType: "static",
         baseUrl: `https://${host}:${port}/v1`,
         protocol: method === "responses" ? "openai-responses" : "openai-completions",
         discovery: method === "responses" ? "all" : "specific",
@@ -494,6 +495,47 @@ export function createConnectionTemplateFixture(
         settingsFingerprint: suffix.repeat(32),
       });
     }
+    const accountTemplate = "ctp_00000000-0000-4000-8000-000000000027";
+    const accountProvider = "mpr_00000000-0000-4000-8000-000000000027";
+    templates.push({
+      id: accountTemplate,
+      displayName: "Research sign-in",
+      createdAt,
+      current: {
+        mode: "manual",
+        templateId: accountTemplate,
+        version: 1,
+        ...callbackSettings(false, issuer),
+        issuer,
+        authorizationUrl: issuer + "/authorize",
+        tokenUrl: issuer + "/token",
+        scopes: ["models.read"],
+        authorizationParameters: {},
+        destinations: [
+          { methods: ["POST"], host: "inference.research.example", port, path: "/v1/responses" },
+        ],
+        createdAt,
+      },
+    });
+    oauthClients.push({
+      kind: "oauth2",
+      id: "ccr_00000000-0000-4000-8000-000000000027",
+      displayName: "Research client",
+      namespaceId,
+      issuer,
+      allowedTokenUrls: [issuer + "/token"],
+      clientId: "research-demo",
+      tokenEndpointAuthMethod: "none",
+      createdAt,
+    });
+    providers.set(accountProvider, {
+      ...providers.get("mpr_00000000-0000-4000-8000-000000000024"),
+      id: accountProvider,
+      displayName: "Research OAuth",
+      credentialType: "oauth2-refresh-token",
+      connectionTemplateId: accountTemplate,
+      settingsFingerprint: "27".repeat(32),
+    });
   }
   return (
     path: string,
@@ -537,9 +579,12 @@ export function createConnectionTemplateFixture(
       ) {
         return error(409);
       }
+      const current = templates.find((t) => t.id === settings.connectionTemplateId)?.current;
       const saved = {
         id,
         ...settings,
+        credentialType:
+          isRecord(current) && current.mode === "manual" ? "oauth2-refresh-token" : "static",
         settingsFingerprint: crypto.randomUUID().replaceAll("-", "").repeat(2),
       };
       providers.set(id, saved);

@@ -6,7 +6,6 @@ import {
   type SandboxNetworkEndpoint,
   type SandboxNetworkPolicyRule,
   assertExecutionAdmission,
-  revisionCredentialSourceSnapshot,
   isNativeStagedRepositoryRevision,
 } from "@openclaw-enterprise/contracts";
 import { destinationLimits } from "../../compute/kubernetes/sandbox-destinations.ts";
@@ -2169,21 +2168,16 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       new Set(projections.map(({ bindingRef }) => bindingRef)).size !== projections.length ||
       projections.some((projection) => {
         const binding = bindings.find(({ bindingRef }) => bindingRef === projection.bindingRef);
-        const auth = context.revision.harnessAuth;
         const accountRequired =
           binding?.consumer.kind === "model" &&
-          auth.method === "credential_source" &&
-          revisionCredentialSourceSnapshot(context.revision, auth.sourceId)?.sourceType ===
-            "oauth2-refresh-token" &&
-          binding.sourceRef.id === auth.sourceId;
+          stagedCodexLogin(context.revision) === "chatgptAuthTokens";
         const account = projection.account;
         return (
           binding === undefined ||
           binding.projection.environment !== projection.environment ||
           !/^[A-Z][A-Z0-9_]*$/.test(projection.environment) ||
           (accountRequired
-            ? projection.environment !== "CODEX_ACCESS_TOKEN" ||
-              account === undefined ||
+            ? account === undefined ||
               !isNonEmptyString(account.accountId) ||
               !isNonEmptyString(account.planType) ||
               typeof account.isFedramp !== "boolean"

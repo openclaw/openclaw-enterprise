@@ -1,4 +1,4 @@
-import type { ModelProvider } from "@openclaw-enterprise/contracts";
+import type { ModelProviderView } from "@openclaw-enterprise/contracts";
 import { requestFailure } from "../api-client.mjs";
 import { button, element, field, setFieldError, setUnavailable, validateFields } from "../dom.mjs";
 import { providerSupportsCodex } from "../model-provider-options.mjs";
@@ -10,7 +10,7 @@ export async function usableProviders(
 ) {
   return (await context.request(
     namespacePath(context.namespaceId) + "/model-providers",
-  )) as ModelProvider[];
+  )) as ModelProviderView[];
 }
 
 // Keep the saved provider identity separate from the Harness's codex/ or openai/ model reference.
@@ -20,7 +20,7 @@ export function namedProviderChoices(
   restoredId: string | undefined,
   refresh: () => void,
 ) {
-  const providers = new Map<string, ModelProvider>();
+  const providers = new Map<string, ModelProviderView>();
   let generation = 0;
   const status = element("p", { className: "hint", role: "status", hidden: true });
   const named = () => picker.value.startsWith("mpr_");
@@ -96,7 +96,7 @@ export function namedProviderChoices(
   const retry = button("Retry model discovery", refresh, { size: "sm" });
   const notice = element("div", { hidden: true }, message, retry);
   let request: AbortController | undefined;
-  let catalog: ModelProvider["models"] = [];
+  let catalog: ModelProviderView["models"] = [];
   let manual = false;
 
   function clear() {
@@ -128,7 +128,7 @@ export function namedProviderChoices(
       if (!current()) {
         return;
       }
-      catalog = models as ModelProvider["models"];
+      catalog = models as ModelProviderView["models"];
       notice.hidden = catalog.length > 0;
       retry.hidden = notice.hidden;
       message.textContent = notice.hidden
@@ -272,9 +272,9 @@ export function providerModelTable(
     button("Add model", addModel, { size: "sm" }),
   );
   fields.append(entry);
-  let catalog: ModelProvider["models"] = [];
+  let catalog: ModelProviderView["models"] = [];
   function render(
-    models: ModelProvider["models"],
+    models: ModelProviderView["models"],
     primary: string,
     selected: Set<string>,
     manual = false,

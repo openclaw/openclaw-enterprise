@@ -419,6 +419,33 @@ const providerWithKey = {
     { selector: "#agent-model-credential", value: researchCredential.id },
   ],
 } as const;
+const researchAccount = {
+  ...oauthSource(savedTemplateOAuthId, "Research account"),
+  connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000027",
+  directCapable: false,
+  consent: {
+    kind: "connection_template",
+    version: 1,
+    ownerPrincipalId: "storybook-operator",
+    oauthClientId: "ccr_00000000-0000-4000-8000-000000000027",
+    issuer: "https://identity.example.com",
+    tokenUrl: "https://identity.example.com/token",
+    clientId: "research-demo",
+    requestedScopes: ["models.read"],
+    grantedScopes: ["models.read"],
+    destinations: [
+      { methods: ["POST"], host: "inference.research.example", port: 8443, path: "/v1/responses" },
+    ],
+  },
+} satisfies CredentialSourceResponse["data"];
+const oauthProviderForm = {
+  ...providerForm,
+  actions: [
+    ...providerForm.actions,
+    { selector: "#model-provider", value: "mpr_00000000-0000-4000-8000-000000000027" },
+  ],
+  gap: "Simulated model discovery. Stop before sign-in. The preview cannot complete consent or deploy an Agent.",
+} as const;
 const modelLookup = { method: "POST", suffix: "/agents/models" } as const;
 
 export const createAgentFormScenarios = {
@@ -464,6 +491,26 @@ export const createAgentFormScenarios = {
       "Select that model, restore the Research inference key and check that the selection stays. Switch to OpenClaw and choose another default.",
       "Select Team gateway. The previous credential clears. Add a dummy key to see one of the two configured models.",
     ],
+  },
+  createOAuthModelProvider: {
+    ...oauthProviderForm,
+    name: "Saved provider with an OAuth account",
+    initialCredentialSources: [researchAccount, ...providerForm.initialCredentialSources],
+    description:
+      "Use an existing account or connect another account with the provider’s OAuth template.",
+    steps: [
+      "Choose Connect account… and select Research client. Check that the form requests no API key. Cancel.",
+      "Choose Research account. Check the discovered models and set the default.",
+      "Switch to Research inference. Check that the account clears and the picker offers API keys instead.",
+    ],
+  },
+  createOAuthModelProviderDenied: {
+    ...oauthProviderForm,
+    name: "Connect model account denied",
+    description:
+      "No compatible account is available and the operator cannot create a Credential Source.",
+    actions: [...oauthProviderForm.actions, { selector: "#agent-model-credential", value: "new" }],
+    rules: [{ suffix: "/connection-templates", status: 403, code: "FORBIDDEN" }],
   },
   createModelDiscoveryLoading: {
     ...providerWithKey,

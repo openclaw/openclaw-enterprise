@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomBytes, scryptSync } from "node:crypto";
+import { randomBytes, randomUUID, scryptSync } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { isIPv4 } from "node:net";
 import { isApprovedDestinationHost } from "../../packages/contracts/src/index.ts";
@@ -43,7 +43,11 @@ export async function startPrivateModel({
   assert.match(network, /^k3d-[a-z0-9-]+$/);
   assertDockerImageId(image, "OCC_DOCKER_RUNTIME_IMAGE");
   const salt = randomBytes(16);
-  const digest = scryptSync(credential, salt, 32).toString("hex");
+  const access = randomUUID();
+  const renewed = randomUUID();
+  const refresh = randomUUID();
+  const digest = (value: string) => scryptSync(value, salt, 32).toString("hex");
+  const hashes = { static: digest(credential), access: digest(access), renewed: digest(renewed) };
   const owner = `org.openclaw.test.private-model=${namespace}`;
   const launch = runDocker([
     "run",
@@ -65,7 +69,7 @@ export async function startPrivateModel({
     "--env",
     `PROBE_ENDPOINT_CREDENTIAL_SALT=${salt.toString("hex")}`,
     "--env",
-    `PROBE_ENDPOINT_CREDENTIAL_HASHES=${JSON.stringify({ "private-model": digest })}`,
+    `PROBE_ENDPOINT_CREDENTIAL_HASHES=${JSON.stringify(hashes)}`,
     "--entrypoint",
     "sh",
     image,
@@ -162,30 +166,58 @@ export async function startPrivateModel({
   );
   await waitForDockerLog(container, /"event":"listening"/);
 
-  async function checkedRequests() {
+  async function readEvents() {
     const { stdout } = await runDocker(["logs", container]);
-    const events = jsonLines(stdout, { strict: true }).map(requireLogRecord);
+    return jsonLines(stdout, { strict: true }).map(requireLogRecord);
+  }
+  async function checkedRequests() {
+    const events = await readEvents();
     for (const event of events) {
       if (event.event === "private-request") {
-        assert.ok(
-          event.host === ip + ":8443" || event.host === service + ":8443",
-          "No HTTP request should reach the alias missing from the certificate.",
+        const connected = event.caller !== "static";
+        assert.equal(event.host, (connected ? service : ip) + ":8443");
+        assert.equal(event.method, "POST");
+        assert.equal(
+          event.path,
+          connected && harnessId === "openclaw" ? "/v1/chat/completions" : "/v1/responses",
         );
-        assert.equal(event.approvedRoute, true, "Only POST /v1/responses should reach the model.");
         assert.equal(event.authenticated, true, "Expected the enrolled Bearer key at the model.");
       }
     }
     return events;
   }
   return {
+    access,
+    renewed,
     serviceUrl: `https://${service}:8443/v1`,
     ipUrl: `https://${ip}:8443/v1`,
     untrustedUrl: `https://${alias}:8443/v1`,
     unreachableUrl: `https://${service}:9443/v1`,
     prompt: "OCE_PRIVATE_TOOL",
-    async assertToolRoundTrip(baseUrl: string) {
+    async authenticatedRequests() {
+      return (await readEvents()).filter((event) => event.authenticated).length;
+    },
+    // The issuer signs in once and mints a distinct bearer token on renewal.
+    answerToken({ parameters }: { parameters: URLSearchParams }) {
+      const renewal = parameters.get("grant_type") === "refresh_token";
+      if (renewal) {
+        assert.ok(parameters.get("refresh_token") === refresh);
+      } else {
+        assert.equal(parameters.get("grant_type"), "authorization_code");
+      }
+      return Response.json({
+        token_type: "Bearer",
+        access_token: renewal ? renewed : access,
+        refresh_token: refresh,
+        expires_in: 3600,
+        scope: "inference",
+      });
+    },
+    async assertToolRoundTrip(baseUrl: string, caller: keyof typeof hashes) {
       const host = new URL(baseUrl).host;
-      const events = (await checkedRequests()).filter((event) => event.host === host);
+      const events = (await checkedRequests()).filter(
+        (event) => event.host === host && event.caller === caller,
+      );
       const call = events.findLast((event) => event.event === "private-call");
       assert.ok(call, `Model received no tool turn at ${host}.`);
       assert.ok(

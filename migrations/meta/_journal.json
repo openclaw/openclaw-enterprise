@@ -1072,6 +1072,13 @@
       "when": 1787000000155,
       "tag": "0155_model_provider_discovery",
       "breakpoints": true
+    },
+    {
+      "idx": 156,
+      "version": "7",
+      "when": 1787000000156,
+      "tag": "0156_oauth_model_providers",
+      "breakpoints": true
     }
   ]
 }

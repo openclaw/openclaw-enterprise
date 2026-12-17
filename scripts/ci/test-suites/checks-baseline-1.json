@@ -526,6 +526,7 @@
           "dedicated Gateway waits for its own audit grant and reuses the winning Secret on retry": "observability/trace-audit",
           "staged Codex account and PAT authentication use fixed routing while static OpenAI retains provider settings": "agent/switch-model",
           "generated: tests/conformance/kubernetes-compute.test.mjs :: `Compute selects native ${name} startup for an admitted Codex model`": "agent/switch-model",
+          "saved OAuth model providers use API-key startup on both dedicated Harnesses": "agent/switch-model",
           "staged Repository Compute freezes and revalidates dedicated Harness runtime inputs": "drivers/repo/git-access",
           "dedicated Gateway refuses a revision audit Secret owned by another revision": "observability/trace-audit",
           "dedicated Gateway suspends the audit grant on stop and retires the owned Secret": "observability/trace-audit",

@@ -1,7 +1,7 @@
 ---
 created: 2026-10-20
 updated: 2026-12-17
-last_updated_session: authoring-run/75931e4d-87bc-4be2-a0f7-f0fe3d50ea07
+last_updated_session: authoring-run/25cfba32-f5c4-4473-90c2-6b331e3bdb26
 ---
 
 # Console Agent creation
@@ -85,9 +85,9 @@ Harness or JSON restores explicit `plugins.entries.codex.enabled: false`
 unless edited or deleted. Server preflight and provisioning refusals leave
 Configuration unchanged. See [runtime admission](../../reference/harness-execution.md#native-runtime-selection).
 
-[Changing keys](../../../apps/controller/src/console/agents/named-provider-choices.mts) cancels pending lookups.
+[Changing Sources](../../../apps/controller/src/console/agents/named-provider-choices.mts) cancels pending lookups.
 [`SetupDiscovery.discoverAgentModels`](../../../packages/occ/src/setup-discovery.ts)
-checks access and destination before and after TokenService resolves the key.
+checks access and destination before and after TokenService resolves the credential.
 OCC [lists models](../../../apps/controller/src/connections/model-discovery.ts)
 and filters them by [provider mode](../../reference/drivers/kubernetes-compute/model-provider.md#saved-model-providers).
 If `applyDiscoveredModels` cannot update the draft, the form keeps the JSON
@@ -162,14 +162,16 @@ Retrying after a failed job returns `409` uses a new ID.
 Preflight and save send `modelProviderId`. [OCC resolves the models and endpoint at admission](../harness-execution-topology.md#1-freeze-gateway-and-harness-settings).
 
 **Model credential** lists readable, ready Namespace Sources. Saved providers
-require a static Source with the same Template ID. Other Sources follow the
-[delivery profile's selection rules](../../reference/credential-sources/managed-static.md#console).
+match Template ID and Source type. For manual OAuth,
+[`harness-auth.mts`](../../../apps/controller/src/console/agents/harness-auth.mts)
+offers browser consent and selects the returned Source. Other Sources follow
+[delivery profile rules](../../reference/credential-sources/managed-static.md#console).
 
 `create.mts:openModelCredentialDialog` checks placement before
-[creating a Source](credential-sources.md#3-register-a-static-source). Cancel
-keeps the selection. A confirmed save selects the new Source. The Agent request
-records its ID in `harnessAuth.sourceId` and `credentialSources`. Known bindings
-require exact Source `operate` and can be used without discovery `read`.
+[creating a static Source](credential-sources.md#3-register-a-static-source).
+Cancel retains the selection. Save selects the new Source. The Agent records
+its ID in `harnessAuth.sourceId` and `credentialSources`. Known bindings
+require Source `operate`, not discovery `read`.
 
 For a Preset's fixed `runtime`, `checkRuntimeBinding` checks Compute support. A
 `harnessAuth.method` refusal disables **Create Agent** and explains the remedy.
@@ -260,6 +262,7 @@ Switching methods hides that feedback without changing the lookup or saved choic
 
 ## Changelog
 
+- 2026-12-17 22:28: Trace account selection for a saved Model Provider. (authoring-run/25cfba32-f5c4-4473-90c2-6b331e3bdb26 - 0086c25c9a736f3f147373cc498689c2171b68d3)
 - 2026-12-17 19:31: Trace model lookup in OCC. (authoring-run/75931e4d-87bc-4be2-a0f7-f0fe3d50ea07 - 211ac0b8321dea31c0534ef95c3d87302aad26fb)
 - 2026-12-16 11:23: Trace adding a provider before choosing its models and default. (authoring-run/2d546e68-2ce6-4639-91fc-91997c9781c5 - 296f1f205e)
 - 2026-12-16 00:59: Trace model discovery after Source selection. (authoring-run/46423dec-5bd5-493a-afd7-0d630b9364d5 - 623c10cd610c076886fc5076b44753ed5d72a080)

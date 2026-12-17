@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: "2026-12-16"
-last_updated_session: "authoring-run/90742a0c-83ff-45c0-bf50-0488906ae75c"
+updated: 2026-12-17
+last_updated_session: authoring-run/25cfba32-f5c4-4473-90c2-6b331e3bdb26
 ---
 
 # Credential source lifecycle flow
@@ -108,13 +108,15 @@ GitHub App Sources follow the [issuance and renewal flow](#issue-and-renew-a-git
 
 `packages/occ/src/harness-auth.ts:authorizeModelSource`, `packages/occ/src/agent-credential-access.ts:authorizeAgentCredentialSources`, `packages/occ/src/agent-deployment-admission.ts:createAgentDeploymentAdmission`, `apps/controller/src/composition/model-credential-presets.ts:resolveModelCredentialPreset`
 
-OCC checks Source readiness, ownership, Namespace and caller and Agent permissions. It locks the model Source selected by `harnessAuth.sourceId` for authentication and routing, regardless of binding order.
+OCC locks `harnessAuth.sourceId` regardless of binding order. It checks readiness, owner, Namespace and caller and Agent permissions.
 
-For [custom endpoints](../reference/credential-sources/managed-static.md#custom-openai-compatible-endpoints),
-OCC checks the protocol’s POST URL against the Static Template.
+For [saved providers](../reference/drivers/kubernetes-compute/model-provider.md#saved-model-providers),
+`agent-credential-access.ts:selectedModelProvider` checks Template identity
+and inference POST approval. Active OAuth consent and current settings must
+agree on issuer and token URL and both approve the POST. OCC records the
+current version and exact request.
 [`compileOpenShellCredentialPolicy`](../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts)
-uses the approved DNS name or private IPv4 address and port. Cluster exclusions
-apply. OpenShell can inject keys on matching plaintext requests.
+uses the approved host and port subject to cluster exclusions. Matching plaintext requests can receive credentials.
 
 [Direct bindings](../reference/credential-sources.md#bind-a-source-to-an-agent) require a distinct Source, Sandbox, and Static or configured manual OAuth Template with explicit methods and DNS hosts on port 443. Each names its Source and environment variable. OCC rejects reserved or duplicate `credentialSources[].environment` names, collisions with Secret bindings or normalized Configuration variables, and direct requests matching public Plugin or repository requests; OAuth also requires active matching consent.
 
@@ -281,6 +283,7 @@ Retry audit and `credential.resolution_failed` or `credential.delivery_failed` l
 
 ## Changelog
 
+- 2026-12-17 22:28: Trace inference approval against original consent and current settings. (authoring-run/25cfba32-f5c4-4473-90c2-6b331e3bdb26 - 0086c25c9a736f3f147373cc498689c2171b68d3)
 - 2026-12-16 00:21: Trace active binding IDs and revision-owned rules. (authoring-run/90742a0c-83ff-45c0-bf50-0488906ae75c - 3115e35ba8476b7b49a147e0fe13b4b6a1fe61d9)
 
 - 2026-12-15 22:55: Trace native binding checks and Provider renewal on OpenShell and Box. (authoring-run/a075746a-72dd-488f-a764-4deb0b43e237 - 8e06d5ad9120e99ed47ac5a87894e5182d0ea842)

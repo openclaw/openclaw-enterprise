@@ -1281,6 +1281,62 @@ for (const { name, ...auth } of [
     verifyNativeCodexStartup(t, auth));
 }
 
+test("saved OAuth model providers use API-key startup on both dedicated Harnesses", async () => {
+  for (const harnessId of ["codex", "openclaw"]) {
+    let launch;
+    const sandbox = managedSandbox((requirements) => {
+      launch = requirements;
+    });
+    const staged = stagedManagedRelease(sandbox, { harnessId });
+    const { revision } = staged;
+    const fixture = dedicatedFirstDeployFixture({
+      ...staged,
+      sandboxDriver: sandbox,
+      revision: {
+        ...revision,
+        plugins: undefined,
+        sandboxDriverId: sandbox.id,
+        harness: {
+          id: harnessId,
+          version: "1.0.0",
+          mode: "dedicated",
+          modelProviderId: "mpr_00000000-0000-4000-8000-000000000001",
+        },
+        configuration: createHarnessConfiguration(harnessId, "gpt-5"),
+        credentialSources: [
+          {
+            ...revision.credentialSources[0],
+            sourceType: "oauth2-refresh-token",
+            connectionTemplate: { id: "ctp_00000000-0000-4000-8000-000000000002", version: 1 },
+          },
+        ],
+      },
+    });
+    await fixture.prepare();
+    fixture.markReady(fixture.gatewayName);
+    await fixture.prepare();
+    assert.equal(launch.loginMode, "api_key");
+
+    // A template-backed Source must not acquire the built-in account login.
+    const deployment = revision.credentialDeployment;
+    const [binding] = deployment.bindings;
+    assert.throws(
+      () =>
+        fixture.driver.validateExecutionAdmission(
+          {
+            ...fixture.revision,
+            credentialDeployment: {
+              ...deployment,
+              bindings: [{ ...binding, projection: { environment: "CODEX_ACCESS_TOKEN" } }],
+            },
+          },
+          staged.credentialDeliveryRegistration,
+        ),
+      /model credential/i,
+    );
+  }
+});
+
 test("staged Repository Compute freezes and revalidates dedicated Harness runtime inputs", async (t) => {
   // A revision deployed before pull request creation moved to every process keeps gh.
   for (const [harnessId, publicationAllowed, direct = false, retainedGh = false] of [
@@ -2394,7 +2450,7 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
     ),
     /Invalid staged credential deployment admission/,
   );
-  // OpenClaw cannot treat a saved OAuth model Source as an ordinary API key.
+  // The Plugin's Template is not a license to treat an unrelated OAuth account as a model key.
   await assert.rejects(
     fixture.driver.prepareRevision(
       {
@@ -2407,7 +2463,7 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
       },
       context,
     ),
-    /OAuth model credentials require Dedicated Codex/,
+    /model credential does not match the saved provider/,
   );
   assert.equal(target, undefined);
   // A staged Proxy admission cannot include the direct startup recipient.

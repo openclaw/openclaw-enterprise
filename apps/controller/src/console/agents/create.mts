@@ -51,6 +51,8 @@ import {
   STARTUP_MODEL_DESTINATION_HINT,
   EMBEDDED_SOURCE_HINT,
   configuredHarnessId,
+  connectModelAccount,
+  providerAuthLabel,
   credentialSourceOperateDenial,
   modelCredentialSourceSelection,
   modelCredentialPolicy,
@@ -3951,8 +3953,8 @@ function renderAgentForm(
     }
     nativeProvider.disabled ||= hasBoundModelCredential;
     authMethod.disabled ||= named;
-    apiKeyOption.textContent = named
-      ? "API key (Bearer)"
+    apiKeyOption.textContent = provider
+      ? providerAuthLabel(provider)
       : nativeProvider.value === "anthropic"
         ? "Anthropic API key"
         : "OpenAI API key";
@@ -3965,7 +3967,11 @@ function renderAgentForm(
     const refusal = modelDeliveryRefusal();
     const unconfirmed =
       usesModelSourcePicker() && !usesOAuth && context.drafts.get(enrollmentKey) === true;
-    modelSourcePicker.setAddNewLabel(usesOAuth ? "Sign in with OAuth" : "Add new credential…");
+    const newCredential =
+      provider?.credentialType === "oauth2-refresh-token"
+        ? "Connect account…"
+        : "Add new credential…";
+    modelSourcePicker.setAddNewLabel(usesOAuth ? "Sign in with OAuth" : newCredential);
     modelSourcePicker.setAddNewDisabled(
       Boolean(savedConfiguration || notReady || refusal) ||
         !policy.available ||
@@ -4224,6 +4230,11 @@ function renderAgentForm(
   }
 
   function openModelCredentialDialog() {
+    const provider = providers.selected();
+    if (provider?.credentialType === "oauth2-refresh-token") {
+      void connectModelAccount(context, provider, modelSourcePicker);
+      return;
+    }
     const policy = selectedModelPolicy();
     const agentName = name.value.trim();
     const method = authMethod.value;

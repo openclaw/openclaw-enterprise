@@ -875,6 +875,7 @@ export function createControllerComposition(
     return { owner, compute };
   }
   const setupDiscovery: SetupDiscovery = new SetupDiscovery({
+    selectedModelProvider: agentCredentialAccess.selectedModelProvider,
     installationId: admittedInstallation.id,
     transactions,
     authority,

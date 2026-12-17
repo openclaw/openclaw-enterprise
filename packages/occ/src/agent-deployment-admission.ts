@@ -40,6 +40,7 @@ import {
   type Configuration,
   type ConfigurationDriver,
   type ConnectionTemplateVersion,
+  type ConnectionTemplateSettings,
   type CredentialProxyDriver,
   type CredentialInjectionPolicy,
   type CredentialInjectionRule,
@@ -88,7 +89,6 @@ import {
   requireSandboxExecutionMode,
   resolveAgentHarness,
   renderNamedModelProvider,
-  selectedModelProvider,
   validateAgentHarnessAuth,
   validateWorkspaceSetupTopology,
   type HarnessResolver,
@@ -112,7 +112,6 @@ import {
   qualifyStaticModelTemplate,
   type AgentCredentialAccess,
   type DirectTemplateCredentialBinding,
-  type StaticTemplateVersion,
 } from "./agent-credential-access.ts";
 import {
   runtimeCredentialOperation,
@@ -158,10 +157,10 @@ export interface FirstDeploymentGuard {
     { readonly prepared: PreparedDeploymentChannels } | { readonly error: unknown };
 }
 
-/** Input for resolving a model credential profile from a built-in preset or Static Template. */
+/** Input for resolving a model credential profile from a built-in preset or Connection Template. */
 export type ModelCredentialPresetInput = (
   | { readonly presetId: string; readonly template?: undefined }
-  | { readonly template: StaticKeyTemplateValues; readonly presetId?: undefined }
+  | { readonly template: ConnectionTemplateSettings; readonly presetId?: undefined }
 ) & {
   readonly configuration: Readonly<Record<string, unknown>>;
   readonly harness: RevisionHarnessDescriptor;
@@ -195,8 +194,8 @@ export type AgentModelGrant = (input: {
 type ModelCredentialAuthority =
   | { readonly kind: "preset"; readonly presetId: SourceProviderPresetId | "builtin_codex" }
   | {
-      readonly kind: "static_template";
-      readonly template: StaticTemplateVersion;
+      readonly kind: "template";
+      readonly template: ConnectionTemplateVersion;
     };
 
 interface PreparedModelCredentialDeployment {
@@ -287,7 +286,10 @@ export interface DeploymentAdmissionDependencies {
   ) => ModelPolicyAgent;
   readonly credentialAccess: Pick<
     AgentCredentialAccess,
-    "grantDeployedAgentSources" | "admitCredentialSources" | "networkPolicySources"
+    | "grantDeployedAgentSources"
+    | "admitCredentialSources"
+    | "networkPolicySources"
+    | "selectedModelProvider"
   >;
   readonly authorizeNetworkProxySource: ReturnType<typeof createNetworkProxySourceAuthorization>;
   readonly validateComputeConfiguration: (values: Readonly<OpenClawConfigurationDocument>) => void;
@@ -658,9 +660,6 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     state: PlatformReadView,
     source: Readonly<CredentialSource>,
   ): Promise<ModelCredentialAuthority> {
-    if (source.type !== "static" && source.connectionTemplateId !== undefined) {
-      throw new ScopeViolationError("The Harness credential source is unavailable.");
-    }
     if (source.type === "static") {
       if (source.connectionTemplateId !== undefined) {
         const template = await qualifyStaticModelTemplate(
@@ -668,7 +667,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           source.namespaceId,
           source.connectionTemplateId,
         );
-        return { kind: "static_template", template };
+        return { kind: "template", template };
       }
       const presetId = source.config[SOURCE_PROVIDER_PRESET_CONFIG_KEY];
       if (isSourceProviderPresetId(presetId)) {
@@ -707,7 +706,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     }
     if (preset === undefined) {
       throw new ResourceStateConflictError(
-        authority.kind === "static_template"
+        authority.kind === "template"
           ? "The selected model route is not approved by the Harness credential source's Connection Template."
           : "The selected model has no matching approved source preset and explicit inference route.",
       );
@@ -721,17 +720,24 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
   }
 
   async function prepareHarnessDeployment(
-    state: Pick<PlatformReadView, "modelProviders">,
+    state: PlatformReadView,
     compute: ComputeDriver,
     harness: RevisionHarnessDescriptor,
     auth: HarnessAuthSnapshot,
     configured: ConfiguredHarness,
     sandbox: SandboxDriver | undefined,
     modelSource: CredentialSource | undefined,
-    authority: ModelCredentialAuthority | undefined,
     agent: ModelGrantAgent,
   ) {
-    const provider = await selectedModelProvider(state, agent.modelProviderId, modelSource);
+    const selection = await dependencies.credentialAccess.selectedModelProvider(
+      state,
+      agent.modelProviderId,
+      modelSource,
+    );
+    const provider = selection?.provider;
+    const authority: ModelCredentialAuthority | undefined = selection
+      ? { kind: "template", template: selection.template }
+      : modelSource && (await resolveModelCredentialAuthority(state, modelSource));
     const resolved = renderNamedModelProvider(compute, provider, harness, configured);
     const values = resolved?.values ?? configured.values;
     const presetId = authority?.kind === "preset" ? authority.presetId : undefined;
@@ -806,7 +812,6 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       configured,
       sandbox,
       source,
-      source && (await resolveModelCredentialAuthority(state, source)),
       agent,
     );
     validateAgentHarnessAuth(
@@ -1193,7 +1198,6 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           configured,
           sandbox,
           source,
-          await resolveModelCredentialAuthority(state, source),
           agent,
         );
         model = deployment.stagedModel;
@@ -1834,8 +1838,6 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       }
       requireStartupModelDelivery(startupModel, modelSource, compute, metadata.secretBindings);
       const stagedSource = startupModel ? undefined : modelSource;
-      const modelAuthority =
-        stagedSource && (await resolveModelCredentialAuthority(state, stagedSource));
       const {
         revisionHarness,
         stagedModel,
@@ -1848,7 +1850,6 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         configured,
         sandbox,
         stagedSource,
-        modelAuthority,
         lockedAgent,
       );
       if (!startupModel) {
@@ -1865,7 +1866,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         selectedPlugins,
         releases,
         modelSource,
-        modelAuthority?.kind === "static_template" ? modelAuthority.template : undefined,
+        stagedModel?.authority.kind === "template" ? stagedModel.authority.template : undefined,
       );
       const credentialSources = admittedSources.snapshots;
       const { secretBindings, gatewayTokenServiceInstanceId } = await admitConfigurationSecrets(

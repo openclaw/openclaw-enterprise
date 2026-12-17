@@ -8,7 +8,7 @@ import type {
   AgentRevisionRead,
   Configuration,
   HarnessAuthBinding,
-  ModelProvider,
+  ModelProviderView,
   OpenClawConfigurationDocument,
   SecretBindings,
   RepositoryNetworkGrant,
@@ -6527,7 +6527,7 @@ export async function renderAgentDetail(
           }
         }
       }
-      let provider: ModelProvider | null | undefined;
+      let provider: ModelProviderView | null | undefined;
       if (agent.modelProviderId && tab === "credentials" && data.draft) {
         provider = null;
         try {
@@ -6556,7 +6556,7 @@ export async function renderAgentDetail(
     data: Details,
     modelCapability?: ModelDeliveryCapabilities,
     grantDelivery?: ModelDeliveryCapabilities["dedicatedModelDelivery"],
-    modelProvider?: ModelProvider | null,
+    modelProvider?: ModelProviderView | null,
   ) {
     const { snapshot, values, draft, executionMode } = data;
     content.append(

@@ -164,7 +164,7 @@ function providerCatalog(add: HTMLButtonElement | null) {
   ]);
 }
 
-function providerRow(provider: ModelProviderSettings, actions: HTMLButtonElement[] = []) {
+function providerRow(provider: ModelProviderView, actions: HTMLButtonElement[] = []) {
   const models =
     provider.discovery === "all"
       ? [
@@ -189,7 +189,20 @@ function providerRow(provider: ModelProviderSettings, actions: HTMLButtonElement
   }
   return {
     name: provider.displayName,
-    details: [element("div", {}, ...models), formats[provider.protocol], provider.baseUrl],
+    details: [
+      element("div", {}, ...models),
+      formats[provider.protocol],
+      element(
+        "div",
+        {},
+        provider.baseUrl,
+        element(
+          "div",
+          { className: "hint" },
+          provider.credentialType === "oauth2-refresh-token" ? "OAuth account" : "API key",
+        ),
+      ),
+    ],
     actions,
   };
 }
@@ -237,9 +250,7 @@ export function renderAvailableProviders(
 }
 
 export async function providerTemplates(context: Context) {
-  return (await connectionTemplates(context)).filter(
-    (t) => !t.namespaceId && t.current.mode === "static",
-  );
+  return (await connectionTemplates(context)).filter((t) => !t.namespaceId);
 }
 
 export function renderModelProviders(context: Context) {
@@ -476,17 +487,24 @@ export function openModelProviderEditor(
   function showApprovals() {
     approvals.replaceChildren();
     const selected = templates.find((t) => t.id === template.value)?.current;
+    if (!selected) {
+      return;
+    }
+    const destinations = selected.destinations.map((d) => ({
+      ...d,
+      methods: "method" in d ? d.method : (d.methods?.join(", ") ?? "Any method"),
+    }));
     if (
-      selected?.mode === "static" &&
-      (selected.destinations.length > 1 || selected.destinations[0]?.path.endsWith("/**"))
+      destinations.length > 1 ||
+      destinations.some((d) => d.path.endsWith("/**") || d.methods !== "POST")
     ) {
       approvals.append(
         element(
           "details",
           {},
           element("summary", {}, "This template approves additional requests"),
-          ...selected.destinations.map((d) =>
-            element("p", { className: "hint" }, d.method + " " + d.host + ":" + d.port + d.path),
+          ...destinations.map((d) =>
+            element("p", { className: "hint" }, d.methods + " " + d.host + ":" + d.port + d.path),
           ),
         ),
       );
@@ -515,8 +533,13 @@ export function openModelProviderEditor(
       }
     }
     template.replaceChildren(
-      option("", matching.length ? "Choose a static template" : "No matching static template"),
-      ...matching.map((t) => option(t.id, t.displayName)),
+      option("", matching.length ? "Choose a template" : "No matching template"),
+      ...matching.map((t) =>
+        option(
+          t.id,
+          t.displayName + (t.current.mode === "manual" ? " · OAuth account" : " · API key"),
+        ),
+      ),
     );
     if (matching.some((t) => t.id === templateId)) {
       template.value = templateId;
@@ -618,7 +641,7 @@ export function openModelProviderEditor(
     element(
       "p",
       { className: "hint" },
-      "Saved providers are available across the Installation. Choose a static template that approves this request. Each Namespace supplies its own key.",
+      "Choose a template that allows this POST. Create a static template here or set up manual OAuth in Credentials.",
     ),
     approvals,
     compatibility,

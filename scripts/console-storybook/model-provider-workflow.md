@@ -44,7 +44,7 @@ through **Model providers** in the sidebar. In Engineering, check that
 The page has no **Add model provider** or **Edit** buttons. Switch to Research,
 where the member cannot create Agents. The provider list should disappear.
 Switch back to Engineering to restore it. In **Creator Unavailable**,
-retry the request and check that both providers appear.
+retry the request and check that the providers appear.
 
 Open **Pages/Model providers → Administrator**. Edit **Team gateway**. Check
 that the POST request uses `10.42.0.12:8443` and that the form lists Dedicated
@@ -57,6 +57,15 @@ choose the default and save the provider.
 Reopen the provider and change **API format** to **OpenAI Chat Completions**.
 Check that the path changes to `/team/ai/chat/completions` and that the previous
 Template no longer matches.
+
+Edit **Research OAuth**. The matching Connection Templates include **Research
+sign-in · OAuth account** and **Research inference API · API key**.
+Open **Pages/Create Agent → Saved provider with an OAuth account**. Choose
+**Connect account…** and select **Research client**. Check that the dialog
+has no API key field. Cancel before sign-in. Choose **Research account** and
+check the model list. The preview simulates a connected account and discovery.
+In **Connect model account denied**, check that the permission error prevents
+sign-in.
 
 Open **Pages/Create Agent → Add a model provider in Create Agent**. Register a
 Chat Completions endpoint with its matching template and **All discovered models**. Save the
