@@ -2579,7 +2579,7 @@ export async function createCodexAgent(
   const base = `/namespaces/${stack.namespaceId}`;
   // Load lazily so the image-build entrypoint does not require the workspace package graph.
   const { WORKSPACE_DEFAULTS, WORKSPACE_DEFAULTS_ID } =
-    await import("../../../packages/contracts/src/index.ts");
+    await import("../../../packages/contracts/src/workspace-defaults.ts");
   const configurationValues: unknown = createHarnessConfiguration("codex", defaultAgentModel);
   const values = configurationValues as CodexValues;
   if (reader) {
