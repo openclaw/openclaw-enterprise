@@ -5999,10 +5999,11 @@ List Installation model providers
 | `data` | `array<Model Provider>` | Yes | — |
 | `data[].baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation. |
 | `data[].connectionTemplateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`; Installation-wide static-key Connection Template that approves the inference request. |
-| `data[].defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Optional default from the models offered by this provider. |
+| `data[].defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Preferred model if available. List this ID unless discovery is set to 'all'. |
+| `data[].discovery` | `"all" or "specific"` | No | Show all discovered models or only those in the configured list. Omit to use the list without discovery. |
 | `data[].displayName` | `string` | Yes | min length: 1; max length: 200 |
 | `data[].id` | `string` | Yes | pattern: `^mpr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `data[].models` | `array<Model offered by this provider>` | Yes | min items: 1; max items: 256; Models offered by this provider. Each model ID must be unique. |
+| `data[].models` | `array<Model offered by this provider>` | Yes | max items: 256; List each model ID once. With discovery set to 'all', the list supplies metadata overrides and can be empty. Otherwise, list at least one model. |
 | `data[].models[].contextWindow` | `integer` | No | minimum: 1 |
 | `data[].models[].cost` | `object` | No | Cost in USD per million tokens. |
 | `data[].models[].cost.cacheRead` | `number` | Yes | minimum: 0 |
@@ -6076,9 +6077,10 @@ Create an Installation model provider
 | --- | --- | --- | --- |
 | `baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation. |
 | `connectionTemplateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`; Installation-wide static-key Connection Template that approves the inference request. |
-| `defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Optional default from the models offered by this provider. |
+| `defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Preferred model if available. List this ID unless discovery is set to 'all'. |
+| `discovery` | `"all" or "specific"` | No | Show all discovered models or only those in the configured list. Omit to use the list without discovery. |
 | `displayName` | `string` | Yes | min length: 1; max length: 200 |
-| `models` | `array<Model offered by this provider>` | Yes | min items: 1; max items: 256; Models offered by this provider. Each model ID must be unique. |
+| `models` | `array<Model offered by this provider>` | Yes | max items: 256; List each model ID once. With discovery set to 'all', the list supplies metadata overrides and can be empty. Otherwise, list at least one model. |
 | `models[].contextWindow` | `integer` | No | minimum: 1 |
 | `models[].cost` | `object` | No | Cost in USD per million tokens. |
 | `models[].cost.cacheRead` | `number` | Yes | minimum: 0 |
@@ -6128,10 +6130,11 @@ Example request
 | `data` | `Model Provider` | Yes | — |
 | `data.baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation. |
 | `data.connectionTemplateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`; Installation-wide static-key Connection Template that approves the inference request. |
-| `data.defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Optional default from the models offered by this provider. |
+| `data.defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Preferred model if available. List this ID unless discovery is set to 'all'. |
+| `data.discovery` | `"all" or "specific"` | No | Show all discovered models or only those in the configured list. Omit to use the list without discovery. |
 | `data.displayName` | `string` | Yes | min length: 1; max length: 200 |
 | `data.id` | `string` | Yes | pattern: `^mpr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `data.models` | `array<Model offered by this provider>` | Yes | min items: 1; max items: 256; Models offered by this provider. Each model ID must be unique. |
+| `data.models` | `array<Model offered by this provider>` | Yes | max items: 256; List each model ID once. With discovery set to 'all', the list supplies metadata overrides and can be empty. Otherwise, list at least one model. |
 | `data.models[].contextWindow` | `integer` | No | minimum: 1 |
 | `data.models[].cost` | `object` | No | Cost in USD per million tokens. |
 | `data.models[].cost.cacheRead` | `number` | Yes | minimum: 0 |
@@ -6208,10 +6211,11 @@ Read a model provider
 | `data` | `Model Provider` | Yes | — |
 | `data.baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation. |
 | `data.connectionTemplateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`; Installation-wide static-key Connection Template that approves the inference request. |
-| `data.defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Optional default from the models offered by this provider. |
+| `data.defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Preferred model if available. List this ID unless discovery is set to 'all'. |
+| `data.discovery` | `"all" or "specific"` | No | Show all discovered models or only those in the configured list. Omit to use the list without discovery. |
 | `data.displayName` | `string` | Yes | min length: 1; max length: 200 |
 | `data.id` | `string` | Yes | pattern: `^mpr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `data.models` | `array<Model offered by this provider>` | Yes | min items: 1; max items: 256; Models offered by this provider. Each model ID must be unique. |
+| `data.models` | `array<Model offered by this provider>` | Yes | max items: 256; List each model ID once. With discovery set to 'all', the list supplies metadata overrides and can be empty. Otherwise, list at least one model. |
 | `data.models[].contextWindow` | `integer` | No | minimum: 1 |
 | `data.models[].cost` | `object` | No | Cost in USD per million tokens. |
 | `data.models[].cost.cacheRead` | `number` | Yes | minimum: 0 |
@@ -6279,10 +6283,11 @@ Replace model provider settings if the saved fingerprint matches
 | --- | --- | --- | --- |
 | `baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation. |
 | `connectionTemplateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`; Installation-wide static-key Connection Template that approves the inference request. |
-| `defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Optional default from the models offered by this provider. |
+| `defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Preferred model if available. List this ID unless discovery is set to 'all'. |
+| `discovery` | `"all" or "specific"` | No | Show all discovered models or only those in the configured list. Omit to use the list without discovery. |
 | `displayName` | `string` | Yes | min length: 1; max length: 200 |
 | `expectedSettingsFingerprint` | `string` | Yes | pattern: `^[a-f0-9]{64}$`; Fingerprint of the saved settings, used for conditional updates. |
-| `models` | `array<Model offered by this provider>` | Yes | min items: 1; max items: 256; Models offered by this provider. Each model ID must be unique. |
+| `models` | `array<Model offered by this provider>` | Yes | max items: 256; List each model ID once. With discovery set to 'all', the list supplies metadata overrides and can be empty. Otherwise, list at least one model. |
 | `models[].contextWindow` | `integer` | No | minimum: 1 |
 | `models[].cost` | `object` | No | Cost in USD per million tokens. |
 | `models[].cost.cacheRead` | `number` | Yes | minimum: 0 |
@@ -6333,10 +6338,11 @@ Example request
 | `data` | `Model Provider` | Yes | — |
 | `data.baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation. |
 | `data.connectionTemplateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`; Installation-wide static-key Connection Template that approves the inference request. |
-| `data.defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Optional default from the models offered by this provider. |
+| `data.defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Preferred model if available. List this ID unless discovery is set to 'all'. |
+| `data.discovery` | `"all" or "specific"` | No | Show all discovered models or only those in the configured list. Omit to use the list without discovery. |
 | `data.displayName` | `string` | Yes | min length: 1; max length: 200 |
 | `data.id` | `string` | Yes | pattern: `^mpr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `data.models` | `array<Model offered by this provider>` | Yes | min items: 1; max items: 256; Models offered by this provider. Each model ID must be unique. |
+| `data.models` | `array<Model offered by this provider>` | Yes | max items: 256; List each model ID once. With discovery set to 'all', the list supplies metadata overrides and can be empty. Otherwise, list at least one model. |
 | `data.models[].contextWindow` | `integer` | No | minimum: 1 |
 | `data.models[].cost` | `object` | No | Cost in USD per million tokens. |
 | `data.models[].cost.cacheRead` | `number` | Yes | minimum: 0 |
@@ -6413,10 +6419,11 @@ List the model providers available when creating an Agent
 | `data` | `array<Model Provider>` | Yes | — |
 | `data[].baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation. |
 | `data[].connectionTemplateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`; Installation-wide static-key Connection Template that approves the inference request. |
-| `data[].defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Optional default from the models offered by this provider. |
+| `data[].defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Preferred model if available. List this ID unless discovery is set to 'all'. |
+| `data[].discovery` | `"all" or "specific"` | No | Show all discovered models or only those in the configured list. Omit to use the list without discovery. |
 | `data[].displayName` | `string` | Yes | min length: 1; max length: 200 |
 | `data[].id` | `string` | Yes | pattern: `^mpr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `data[].models` | `array<Model offered by this provider>` | Yes | min items: 1; max items: 256; Models offered by this provider. Each model ID must be unique. |
+| `data[].models` | `array<Model offered by this provider>` | Yes | max items: 256; List each model ID once. With discovery set to 'all', the list supplies metadata overrides and can be empty. Otherwise, list at least one model. |
 | `data[].models[].contextWindow` | `integer` | No | minimum: 1 |
 | `data[].models[].cost` | `object` | No | Cost in USD per million tokens. |
 | `data[].models[].cost.cacheRead` | `number` | Yes | minimum: 0 |
@@ -8194,7 +8201,7 @@ Unpublish a Namespace plugin release
 | [`POST /namespaces/{namespaceId}/agents/device-authorizations`](#post-namespacesnamespaceidagentsdeviceauthorizations) | Experimental: Start a private device login for Agent configuration |
 | [`DELETE /namespaces/{namespaceId}/agents/device-authorizations/{sessionId}`](#delete-namespacesnamespaceidagentsdeviceauthorizationssessionid) | Experimental: Discard a local device login without upstream revocation |
 | [`POST /namespaces/{namespaceId}/agents/device-authorizations/{sessionId}/poll`](#post-namespacesnamespaceidagentsdeviceauthorizationssessionidpoll) | Experimental: Complete device login without returning credential material |
-| [`POST /namespaces/{namespaceId}/agents/models`](#post-namespacesnamespaceidagentsmodels) | List provider models for Agent creation without storing the supplied credential |
+| [`POST /namespaces/{namespaceId}/agents/models`](#post-namespacesnamespaceidagentsmodels) | List models for Agent creation using a saved provider and Credential Source or a supplied credential |
 | [`POST /namespaces/{namespaceId}/agents/plugins`](#post-namespacesnamespaceidagentsplugins) | List or search available plugins for Agent creation using the selected Driver; credential choices include only readable Sources |
 | [`POST /namespaces/{namespaceId}/agents/plugins/details`](#post-namespacesnamespaceidagentspluginsdetails) | Read plugin details using the selected Driver; managed MCP discovery requires operate access to the selected Source |
 | [`POST /namespaces/{namespaceId}/agents/provision`](#post-namespacesnamespaceidagentsprovision) | Create a new Agent and queue first-time provisioning |
@@ -8924,7 +8931,7 @@ Example response
 
 <span id="post-namespacesnamespaceidagentsmodels"></span>
 
-List provider models for Agent creation without storing the supplied credential
+List models for Agent creation using a saved provider and Credential Source or a supplied credential
 
 **Operation ID:** `discoverAgentModels`
 
@@ -8945,6 +8952,15 @@ List provider models for Agent creation without storing the supplied credential
 **Required:** Yes
 
 **Content type:** `application/json`
+
+**Saved Model Provider and Namespace Credential Source (required fields: `modelProviderId`, `sourceId`)**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `modelProviderId` | `string` | Yes | pattern: `^mpr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `sourceId` | `string` | Yes | pattern: `^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+**Built-in provider and supplied credential (required fields: `provider`, `authMethod`, `apiKey`)**
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
@@ -8975,7 +8991,6 @@ Example request
 | `415` | The request content type is not supported. |
 | `429` | Too many requests. Wait for Retry-After and try again. |
 | `500` | The platform request could not be completed. |
-| `501` | The selected Driver does not support this operation. |
 | `503` | A required dependency is unavailable. |
 
 **`200` response body:** `application/json`

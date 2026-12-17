@@ -148,8 +148,10 @@ operation was not authorized.`
 - Listing or editing the Installation [Model Provider catalog](../drivers/kubernetes-compute/model-provider.md#saved-model-providers) requires
   `installation:administer`. Listing usable providers requires `agent:create`
   in the Namespace. Binding a key also requires `credential_source:operate`.
-- Model discovery for Agent creation requires `agent:create` in the exact
-  Namespace. The supplied API key or service account token is used transiently; no resource is created.
+- [Model discovery](../api.md#post-namespacesnamespaceidagentsmodels) requires
+  `agent:create` in the Namespace. For a saved provider, it also requires
+  `credential_source:operate` on the selected Source. Discovery does not save
+  a supplied API key or service account token.
 - [Checking an Agent create](../api.md#post-namespacesnamespaceidagentsvalidate) before saving
   requires `agent:create` in the exact Namespace and `credential_source:operate` on
   each Source submitted for the Harness, a Plugin connection or the Channel proxy. The check creates no resources or grants.

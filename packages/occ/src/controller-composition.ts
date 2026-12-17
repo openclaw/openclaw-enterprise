@@ -882,9 +882,9 @@ export function createControllerComposition(
     drivers,
     getAgentSandboxPolicy: (principalId, namespaceId, agentId, facet) =>
       publicController.getAgentSandboxPolicy(principalId, namespaceId, agentId, facet),
-    selectCompute: selectedCompute,
     channelDriver: (provider) => drivers.channelDriver(provider),
     requireGatewaySourceDelivery,
+    ownedTokenServiceDriver: managedCredentialSources.ownedTokenServiceDriver,
   });
   const runtimeCredentials: AgentRuntimeCredentials = new AgentRuntimeCredentials({
     transactions,

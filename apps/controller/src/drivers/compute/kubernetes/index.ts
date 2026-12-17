@@ -99,6 +99,7 @@ import {
   baseUrlRewritesIpv4,
   hasControlCharacter,
   isNonEmptyString,
+  isPositiveSafeInteger,
   numericErrorStatus,
   publicCaBundle,
   sha256Hex,
@@ -315,7 +316,6 @@ import {
   modelProviderConfiguration,
   type ModelProviderConfiguration,
 } from "../model-provider.ts";
-import { discoverHarnessModels } from "../model-discovery.ts";
 import {
   DELIBERATE_RESTART_EXIT_STATUS,
   DELIBERATE_RESTART_MESSAGE,
@@ -3570,11 +3570,8 @@ function requireComputeNativeHookRelay(
   }
 }
 
-// The dedicated OpenClaw model catalog: every selected model is openai/<id> with exactly one
-// entry under models.providers.openai.models that carries the transport, token and cost
-// metadata the native worker needs. The Compute Driver owns the runtime transport. The caller
-// owns these settings, so each refusal names the setting (`createError`); a model reference is
-// not echoed.
+// Dedicated OpenClaw needs one explicit route per selected model. Leave omitted
+// token limits and pricing to OpenClaw's catalog and defaults in both the worker and probe.
 function nativeRuntimeConfiguration(
   configuration: OpenClawConfigurationDocument,
   createError: (setting: string, requirement: string) => Error,
@@ -3623,28 +3620,38 @@ function nativeRuntimeConfiguration(
     }
     const api = entry.api ?? openai.api;
     const baseUrl = entry.baseUrl ?? openai.baseUrl;
-    const contextWindow = entry.contextWindow ?? openai.contextWindow;
-    const maxTokens = entry.maxTokens ?? openai.maxTokens;
-    const cost = asRecord(entry.cost ?? openai.cost);
+    if (!isNonEmptyString(api) || !isNonEmptyString(baseUrl)) {
+      throw createError(setting, "must set api and baseUrl here or on models.providers.openai");
+    }
+    const {
+      contextWindow = openai.contextWindow,
+      maxTokens = openai.maxTokens,
+      cost: pricing = openai.cost,
+    } = entry;
     if (
-      !isNonEmptyString(api) ||
-      !isNonEmptyString(baseUrl) ||
-      !Number.isSafeInteger(contextWindow) ||
-      (contextWindow as number) <= 0 ||
-      !Number.isSafeInteger(maxTokens) ||
-      (maxTokens as number) <= 0 ||
-      cost === undefined ||
-      ["input", "output", "cacheRead", "cacheWrite"].some(
-        (key) => typeof cost[key] !== "number" || !Number.isFinite(cost[key]) || cost[key] < 0,
-      )
+      (contextWindow !== undefined && !isPositiveSafeInteger(contextWindow)) ||
+      (maxTokens !== undefined && !isPositiveSafeInteger(maxTokens))
     ) {
       throw createError(
         setting,
-        "must set api, baseUrl, positive integer contextWindow and maxTokens, and non-negative cost input, output, cacheRead and cacheWrite (here or on models.providers.openai) on Dedicated OpenClaw",
+        "must use positive integers for supplied contextWindow and maxTokens",
       );
     }
-    const endpoint = normalizeOpenAiBaseUrl(baseUrl as string);
-    if (endpoint === undefined || baseUrlRewritesIpv4(baseUrl as string)) {
+    const cost = asRecord(pricing);
+    if (
+      pricing !== undefined &&
+      (cost === undefined ||
+        ["input", "output", "cacheRead", "cacheWrite"].some(
+          (key) => typeof cost[key] !== "number" || !Number.isFinite(cost[key]) || cost[key] < 0,
+        ))
+    ) {
+      throw createError(
+        `${setting}.cost`,
+        "must supply non-negative input, output, cacheRead and cacheWrite prices",
+      );
+    }
+    const endpoint = normalizeOpenAiBaseUrl(baseUrl);
+    if (endpoint === undefined || baseUrlRewritesIpv4(baseUrl)) {
       throw createError(
         `${setting}.baseUrl`,
         "(or models.providers.openai.baseUrl) must be an HTTPS endpoint without credentials, query, fragment, or wildcard on Dedicated OpenClaw",
@@ -3690,7 +3697,7 @@ function nativeRuntimeConfiguration(
       maxTokens,
       ...(entry.reasoning === undefined ? {} : { reasoning: entry.reasoning }),
       ...(thinkingLevelMap === undefined ? {} : { thinkingLevelMap }),
-      cost: {
+      cost: cost && {
         input: cost.input,
         output: cost.output,
         cacheRead: cost.cacheRead,
@@ -3910,8 +3917,6 @@ function gatewayDocumentBeforeLanBind(
 }
 
 export class KubernetesComputeDriver implements ComputeDriver {
-  readonly discoverHarnessModels = discoverHarnessModels;
-
   requiresStoppedPredecessors(revision: AgentRevision): boolean {
     return revision.harness.mode === "dedicated";
   }

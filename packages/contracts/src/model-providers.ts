@@ -22,6 +22,19 @@ export function isSourceProviderPresetId(value: unknown): value is SourceProvide
   return typeof value === "string" && sourceProviderPresetIds.some((id) => id === value);
 }
 
+export const MODEL_PROVIDER_MODEL_ID_PATTERN = "^[^\\s\\x00-\\x1f\\x7f]+$";
+export const MODEL_PROVIDER_MODEL_ID_MAX_LENGTH = 256;
+const modelProviderModelIdPattern = new RegExp(MODEL_PROVIDER_MODEL_ID_PATTERN, "u");
+
+/** Apply the same ID rules to discovered and manually selected models as to catalog rows. */
+export function isModelProviderModelId(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    modelProviderModelIdPattern.test(value) &&
+    Array.from(value).length <= MODEL_PROVIDER_MODEL_ID_MAX_LENGTH
+  );
+}
+
 export interface ModelProviderModel {
   readonly id: string;
   readonly name?: string;
@@ -39,6 +52,8 @@ export interface ModelProviderSettings {
   readonly displayName: string;
   readonly baseUrl: string;
   readonly protocol: InferenceProtocol;
+  /** With no discovery, the saved rows are the entire catalog. */
+  readonly discovery?: "all" | "specific";
   readonly models: readonly ModelProviderModel[];
   readonly defaultModelId?: string;
   readonly connectionTemplateId: string;

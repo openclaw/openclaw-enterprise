@@ -6886,17 +6886,20 @@ test(
 
       await t.test(
         "named providers resolve a Namespace key into a frozen model route",
-        async () => {
+        async (scenario) => {
           const host = "inference.models.svc.cluster.local";
           const nextHost = "192.168.57.12";
           const chatPath = "/team/ai/chat/completions";
           const destinations = [post(host, 443, "/**"), post(nextHost, 8443, chatPath)];
           const template = await createTemplate("Inference", undefined, destinations);
+          const key = randomUUID();
           const source = await createStaticSource("Inference key", {
+            secret: key,
             connectionTemplateId: template.id,
           });
           const settings = {
             displayName: "Internal inference",
+            discovery: "specific",
             baseUrl: `https://${host}`,
             protocol: "openai-responses",
             connectionTemplateId: template.id,
@@ -6910,6 +6913,41 @@ test(
           };
           const selectedModels = settings.models.slice(0, 2);
           const provider = await request("POST", "/model-providers", settings, 201);
+          // Only the inference POST is approved for the Agent. The controller uses
+          // the selected Source to fetch this team's catalog before an Agent exists.
+          const discoveryPath = `${base}/agents/models`;
+          const lookup = { modelProviderId: provider.id, sourceId: source.id };
+          let inventory = ["unpublished", "custom-chat"];
+          const requests: string[] = [];
+          scenario.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+            requests.push(url);
+            assert.equal(init.method ?? "GET", "GET");
+            assert.equal(init.redirect, "error");
+            assert.ok(new Headers(init.headers).get("authorization") === `Bearer ${key}`);
+            return Response.json({ data: inventory.map((id) => ({ id })) });
+          });
+          const denied = await memberRequest("POST", discoveryPath, lookup, nativeApp);
+          assert.equal(denied.statusCode, 403, denied.body);
+          await request(
+            "POST",
+            discoveryPath,
+            { ...lookup, baseUrl: "https://elsewhere.example.test" },
+            400,
+          );
+          const padded = await createStaticSource("Key with trailing newline", {
+            secret: key + "\n",
+            connectionTemplateId: template.id,
+          });
+          await request("POST", discoveryPath, { ...lookup, sourceId: padded.id }, 400);
+          assert.deepEqual(requests, []);
+          assert.deepEqual(await request("POST", discoveryPath, lookup, 200), [
+            { id: "custom-chat", name: "Internal custom-chat" },
+          ]);
+          assert.deepEqual(requests, [`https://${host}/models`]);
+          inventory = [key];
+          await request("POST", discoveryPath, lookup, 503);
+          inventory = [];
+          assert.deepEqual(await request("POST", discoveryPath, lookup, 200), []);
           const selection = {
             modelProviderId: provider.id,
             executionMode: "dedicated",
@@ -7010,6 +7048,8 @@ test(
           // The same URL on another template cannot authorize this provider.
           const other = await createTemplate("Different authority", undefined, destinations);
           const wrong = await createStaticSource("Other key", { connectionTemplateId: other.id });
+          await request("POST", discoveryPath, { ...lookup, sourceId: wrong.id }, 409);
+          assert.equal(requests.length, 3);
           await request(
             "PATCH",
             path,
@@ -7058,6 +7098,8 @@ test(
             ...settings,
             baseUrl: `https://${nextHost}:8443/team/ai`,
             protocol: "openai-completions",
+            discovery: "all",
+            models: [selectedModels[0]],
           };
           await request(
             "PUT",
@@ -7078,10 +7120,18 @@ test(
               supportsStandaloneWebSearch: false,
             },
           });
+          // No admin metadata is needed to discover or deploy the second model.
+          inventory = ["custom-chat", "vendor/fast"];
+          const choices = await request("POST", discoveryPath, lookup, 200);
+          assert.deepEqual(choices, [
+            { id: "custom-chat", name: "Internal custom-chat" },
+            { id: "vendor/fast", name: "vendor/fast" },
+          ]);
+          assert.equal(requests.at(-1), `${replacement.baseUrl}/models`);
           const native = await request(
             "POST",
             `${base}/configurations`,
-            configuration("openclaw"),
+            configuration("openclaw", choices[1]!.id),
             201,
           );
           const second = await request(
@@ -7110,7 +7160,7 @@ test(
             models: {
               providers: {
                 openai: {
-                  models: selectedModels,
+                  models: [selectedModels[0], choices[1]],
                   baseUrl: replacement.baseUrl,
                   api: replacement.protocol,
                 },
@@ -7127,6 +7177,12 @@ test(
             200,
           );
           await assertRefused(second.id, {});
+          await request("POST", discoveryPath, lookup, 409);
+          assert.equal(
+            requests.length,
+            4,
+            "deployment and a withdrawn route do not fetch the catalog",
+          );
           const cleared = await request("PATCH", path, { modelProviderId: null }, 200);
           assert.equal(cleared.modelProviderId, undefined);
         },

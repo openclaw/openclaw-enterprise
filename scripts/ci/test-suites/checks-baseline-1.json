@@ -2411,7 +2411,6 @@
           "Codex service-account discovery returns visible models when the catalog omits priority": "agent/switch-model",
           "Service account token discovery rejects invalid identity without falling through to the API-key endpoint": "agent/switch-model",
           "Agent model discovery requires namespace Agent-create permission before provider I/O": "agent/switch-model",
-          "Agent model discovery reports unsupported Compute Drivers without contacting a provider": "agent/switch-model",
           "Agent model discovery bounds and redacts provider failures": "agent/switch-model"
         }
       }

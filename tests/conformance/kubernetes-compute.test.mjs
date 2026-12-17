@@ -3625,7 +3625,9 @@ test("native OpenClaw preparation and activation use only outbound Sandbox enrol
   // get the split model ID (finding 2903).
   selectedEntry.id = "openai/team/model";
   // Model metadata may sit on the provider, with provider request options the worker never gets.
-  for (const setting of ["contextWindow", "maxTokens", "cost"]) {
+  const alternateCost = selectedEntry.cost;
+  delete selectedEntry.cost;
+  for (const setting of ["contextWindow", "maxTokens"]) {
     nativeConfiguration.models.providers.openai[setting] = selectedEntry[setting];
     delete selectedEntry[setting];
   }
@@ -3658,6 +3660,7 @@ test("native OpenClaw preparation and activation use only outbound Sandbox enrol
     ...fallbackEntry,
     id: "team/alternate",
     name: "Alternate",
+    cost: alternateCost,
   });
   nativeConfiguration.models.providers.openai.models.push({
     id: "unselected",
@@ -3782,6 +3785,9 @@ test("native OpenClaw preparation and activation use only outbound Sandbox enrol
     [128000, 8192],
     "the worker gets the provider's model metadata on the row",
   );
+  // The worker and probe leave missing prices to OpenClaw, but keep explicit overrides.
+  assert.equal(workerPrimary.cost, undefined);
+  assert.deepEqual(nativeConfig.models.providers.openai.models[2].cost, alternateCost);
   // No other authored provider setting reaches the probe: OpenClaw refuses provider-level model
   // metadata there (finding 2905), and any provider key besides baseUrl, api, models and request
   // turns off the runtime's upfront credential check (finding 2907). The provider API is the
@@ -7746,6 +7752,22 @@ function assertDedicatedOpenClawCatalog() {
     "OpenAI model baseUrl must match the resolved Harness modelProvider.baseUrl.";
 
   assert.doesNotThrow(() => validate(nativeConfiguration));
+  // A saved provider may know only a model's ID and a single metadata override.
+  const { settings, values } = production.renderModelProvider(
+    {
+      protocol: "openai-responses",
+      baseUrl: "https://api.openai.com/v1",
+      models: [{ id: "gpt-5", contextWindow: 32768 }],
+    },
+    harness,
+    nativeConfiguration,
+  );
+  const saved = {
+    ...harness,
+    configuration: settings,
+    modelProviderId: "mpr_00000000-0000-4000-8000-000000000001",
+  };
+  production.validateHarnessAuth(saved, native.revision.harnessAuth, values);
   // The same destination check applies to a model selected only for session switching.
   const switching = structuredClone(nativeConfiguration);
   switching.agents.defaults.models["openai/team/other"] = { agentRuntime: { id: "openclaw" } };
@@ -7758,19 +7780,9 @@ function assertDedicatedOpenClawCatalog() {
     name: "ConfigurationHarnessError",
     message: baseUrlMismatch,
   });
-  assert.throws(
-    () =>
-      validate(
-        withOpenAI({
-          ...nativeConfiguration.models.providers.openai,
-          models: [{ id: "gpt-5", contextWindow: 128000, maxTokens: 8192 }],
-        }),
-      ),
-    {
-      name: "ConfigurationHarnessError",
-      message:
-        "Configuration setting models.providers.openai.models.0 must set api, baseUrl, positive integer contextWindow and maxTokens, and non-negative cost input, output, cacheRead and cacheWrite (here or on models.providers.openai) on Dedicated OpenClaw.",
-    },
+  // A hand-authored row can also use the OpenClaw catalog defaults.
+  validate(
+    withOpenAI({ ...nativeConfiguration.models.providers.openai, models: [{ id: "gpt-5" }] }),
   );
   // Provider and model rows must match the explicit endpoint the Harness will use.
   assert.throws(
@@ -7832,6 +7844,16 @@ function assertDedicatedOpenClawCatalog() {
       "https://*.example.test/v1",
       "https://models.example.test/other",
     ].map((baseUrl) => [withEntry({ baseUrl }), "models.providers.openai.models.0.baseUrl"]),
+    [
+      withEntry({ maxTokens: 0 }),
+      "models.providers.openai.models.0",
+      "must use positive integers for supplied contextWindow and maxTokens",
+    ],
+    [
+      withEntry({ cost: { ...openaiRow.models[0].cost, input: -1 } }),
+      "models.providers.openai.models.0.cost",
+      "must supply non-negative input, output, cacheRead and cacheWrite prices",
+    ],
     [
       withEntry({ reasoning: "yes" }),
       "models.providers.openai.models.0.reasoning",
