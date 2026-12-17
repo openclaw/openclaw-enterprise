@@ -13,6 +13,7 @@ import {
   scimGroupInput,
   scimGroupPage,
   scimGroupPatch,
+  scimGroupPut,
   scimGroupRead,
   type ScimGroupProjection,
 } from "./scim-group-profile.ts";
@@ -201,17 +202,17 @@ export function scimGroupHandlers(service: ScimGroupRouteService) {
   ) => {
     const record = await service.authorized(request, (context) =>
       groups.change(context, request.params.id, (current) => {
+        const header = request.headers["x-occ-scim-external-id"];
         if (request.method === "DELETE") {
           return {
             next: null,
-            suppliedExternalId: scimGroupDeleteId(request.headers["x-occ-scim-external-id"]),
+            suppliedExternalId: scimGroupDeleteId(header),
+            removalWithoutId: header === undefined && request.body === undefined,
           };
         }
-        if (request.method === "PATCH") {
-          return scimGroupPatch(request.body, current, service.memberBaseUrls);
-        }
-        const next = scimGroupInput(request.body, service.memberBaseUrls, current);
-        return { next, suppliedExternalId: next.externalId };
+        const parse = request.method === "PATCH" ? scimGroupPatch : scimGroupPut;
+        const change = parse(request.body, current, service.memberBaseUrls);
+        return { ...change, removalWithoutId: header === undefined && change.removalWithoutId };
       }),
     );
     if (record === null) {

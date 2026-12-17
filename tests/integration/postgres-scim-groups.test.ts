@@ -1064,7 +1064,16 @@ test(
           scope: "installation",
         } as const;
         async function restart(
-          allowlist: (string | { displayName: string; externalId: string })[] | undefined,
+          allowlist:
+            | (
+                | string
+                | {
+                    displayName: string;
+                    externalId: string;
+                    allowRemovalsWithoutExternalId?: boolean;
+                  }
+              )[]
+            | undefined,
           roleBindings: (typeof authorsGrant | typeof editorsGrant)[] = [editorsGrant],
         ) {
           await app?.close();
@@ -1370,6 +1379,129 @@ test(
           assert.equal((await request(path)).status, 404);
           assert.equal(await readNamespace(), 403);
         });
+
+        await scenario.test(
+          "a trusted directory can only withdraw a pinned Group's grants without its source ID",
+          async () => {
+            const displayName = "On call";
+            const externalId = "on-call-source";
+            const pin = { displayName, externalId, allowRemovalsWithoutExternalId: true };
+            const backup = "Backup";
+            const grants = [displayName, backup].map((scim) => ({
+              ...authorsGrant,
+              group: { scim },
+            }));
+            await restart([pin, backup], grants);
+            assert.equal((await create(displayName)).status, 403);
+            const roster = groupInput(displayName, [first, peer], externalId);
+            const team = group(await request("/Groups", "POST", roster), 201);
+            const target = "/Groups/" + team.id;
+            group(await request("/Groups", "POST", groupInput(backup, [peer])), 201);
+            const peerSession = await signIn("users-remain-enabled-external", peer);
+            const access = async (expected: number) => {
+              assert.equal(await readNamespace(firstSession), expected);
+              assert.equal(
+                await readNamespace(await signIn("group-small-first-external", first)),
+                expected,
+              );
+              assert.equal(await readNamespace(peerSession), 200);
+            };
+            await access(200);
+            const remove = { op: "remove", path: 'members[value eq "' + first + '"]' };
+            const restore = async () => {
+              group(await request(target, "PUT", roster));
+              assert.equal(await readNamespace(), 200);
+            };
+
+            // Okta can send the unchanged profile separately from the removal.
+            const before = await readGroup(team.id);
+            const echo = patch([{ op: "replace", value: { id: team.id, displayName } }]);
+            assert.deepEqual(group(await request(target, "PATCH", echo)), before);
+            assert.equal(before.externalId, undefined);
+            await access(200);
+
+            // A retry must not reveal the ID for use in later grants.
+            for (let i = 0; i < 2; i++) {
+              const result = group(await request(target, "PATCH", patch([remove])));
+              assert.deepEqual(memberIds(result), [peer]);
+              assert.equal(result.externalId, undefined);
+            }
+            await access(403);
+            const add = { op: "add", path: "members", value: [{ value: first }] };
+            const wrong = { op: "replace", path: "externalId", value: "other" };
+            const confirm = { ...wrong, value: externalId };
+            for (const changes of [
+              [add],
+              [add, remove],
+              [{ op: "replace", path: "members", value: [{ value: first }] }, remove],
+              [
+                { op: "remove", path: "externalId" },
+                { op: "remove", path: "members" },
+              ],
+              [{ op: "replace", path: "members", value: null }],
+              [wrong, confirm, { op: "remove", path: "members" }],
+              [{ op: "replace", value: { displayName: backup, members: [] } }],
+              [{ op: "replace", value: { members: [{ value: first }] } }],
+            ]) {
+              assert.equal((await request(target, "PATCH", patch(changes))).status, 403);
+            }
+            for (const body of [
+              { displayName },
+              { ...groupInput(displayName), externalId: null },
+              groupInput(displayName, [], "other"),
+              groupInput(displayName, [first]),
+              { ...groupInput(displayName), [groupExtension]: { securityEnabled: true } },
+            ]) {
+              assert.equal((await request(target, "PUT", body)).status, 403);
+            }
+            assert.equal((await request(target, "PATCH", patch([remove]), "other")).status, 403);
+            assert.deepEqual(memberIds(await readGroup(team.id)), [peer]);
+            assert.equal(await readNamespace(), 403);
+
+            // Ping sends the full roster, sometimes as two PATCH operations.
+            await restore();
+            const members = [{ value: peer, type: "value" }];
+            const put = group(await request(target, "PUT", { displayName, id: team.id, members }));
+            assert.equal(put.externalId, undefined);
+            assert.deepEqual(memberIds(put), [peer]);
+            await access(403);
+            await restore();
+            const clear = patch([
+              { op: "replace", path: "displayName", value: displayName },
+              { op: "replace", path: "members", value: [] },
+            ]);
+            assert.deepEqual(memberIds(group(await request(target, "PATCH", clear))), []);
+            await access(403);
+            await restore();
+
+            await restart([{ ...pin, allowRemovalsWithoutExternalId: false }, backup], grants);
+            assert.equal((await request(target, "PATCH", echo)).status, 403);
+            assert.equal((await request(target, "PATCH", clear)).status, 403);
+            assert.equal((await request(target, "DELETE")).status, 403);
+            await restart([{ ...pin, externalId: "other" }, backup], grants);
+            assert.equal((await request(target, "DELETE")).status, 403);
+            assert.equal((await request(target, "PATCH", clear)).status, 403);
+            await restart([pin, backup], grants);
+            assert.equal((await request(target, "DELETE", { externalId: "other" })).status, 403);
+            assert.equal((await request(target, "DELETE", undefined, "other")).status, 403);
+            assert.equal((await request(target, "DELETE", undefined, "bad%")).status, 400);
+            assert.equal((await request(target, "DELETE")).status, 204);
+            assert.equal((await request(target)).status, 404);
+            await access(403);
+            assert.equal((await create(displayName, externalId)).status, 409);
+            const { rows } = await fixture.pool.query(
+              `SELECT details FROM occ.audit_events WHERE actor_id=$1 AND outcome='success'
+             AND details->>'groupId'=$2 AND details->>'externalIdOmitted'='true'`,
+              ["scim:" + sourceId, team.id],
+            );
+            assert.deepEqual(
+              rows.map(({ details }) => details.membersRemoved).sort(),
+              [1, 1, 2, 2],
+            );
+            assert.ok(rows.every(({ details }) => details.membersAdded === 0));
+            assert.equal(JSON.stringify(rows).includes(externalId), false);
+          },
+        );
       },
     );
   },

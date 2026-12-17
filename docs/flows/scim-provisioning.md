@@ -1,7 +1,7 @@
 ---
 created: "2026-11-20"
-updated: "2026-12-16 00:36"
-last_updated_session: "authoring-run/08eeee1c-2697-4f1b-b4bb-40c1ac0178d7"
+updated: "2026-12-16 23:13"
+last_updated_session: "authoring-run/15e71ebe-f0b0-4f70-88df-9c9cb359cd43"
 ---
 
 # SCIM provisioning flow
@@ -37,10 +37,12 @@ graph TD
   K -->|Group sync off| X["Return 404"]
   K -->|Group sync on| H{"Group change allowed?"}
   H -->|No| D1["Roll back and return 403"]
-  H -->|Yes| DEL{"Delete Group?"}
-  DEL -->|Yes| DET["Remove memberships, then detach the native group"]
+  H -->|Yes| DEL{"Group operation"}
+  DEL -->|Delete| DET["Remove memberships, then detach the native group"]
   DET --> M
-  DEL -->|No| W{"Group name available?"}
+  DEL -->|Approved withdrawal by target ID| Z["Remove missing members and keep the pin"]
+  Z --> M
+  DEL -->|Other updates or creation| W{"Group name available?"}
   W -->|No| D2["Roll back and return 409"]
   W -->|Yes or unchanged| G["Check members"]
   U --> M["Commit account or memberships with audit"]
@@ -184,12 +186,25 @@ Detached or unlisted Groups keep existing grants only.
 list before changing members or deleting the Group. With a list, the
 directory cannot change `externalId`. A rename also requires an entry for
 the new name with the existing, nonempty `externalId`. Changes to a
-pinned name require the exact ID in the current request.
+pinned name require the exact source ID by default.
 `apps/controller/src/auth/scim-group-profile.ts:scimGroupPatch` tracks
 explicit ID edits separately from inherited fields. Conflicting edits
 cannot confirm an ID. `scimGroupDeleteId` reads the percent-encoded
-`X-OCC-SCIM-External-Id` header. Missing confirmation on a pinned write
-returns `403` before changing either roster. The audit sink records
+`X-OCC-SCIM-External-Id` header. An unconfirmed write returns `403`
+unless the pin enables `allowRemovalsWithoutExternalId` and the request
+qualifies for withdrawal by target ID.
+
+`scimGroupPut` requires an explicit roster for this exception.
+`scimGroupPatch` rules out ID edits and member additions.
+`packages/occ/src/state/scim-groups.ts:onlyRemovesMembers` compares the profile,
+the final roster and intermediate replacements with the locked Group.
+An unchanged profile or roster returns without a write. Otherwise,
+`removeMembersExcept` only deletes membership rows. Both responses omit the pin.
+A bodyless DELETE without the header follows the normal retirement path.
+A successful change through either path records `details.externalIdOmitted`.
+OCE cannot distinguish two source Groups mapped to the same target in this mode.
+
+A refusal leaves both rosters unchanged. The audit sink records
 denials independently of transaction rollback. Denied updates and deletions
 identify the target SCIM Group in `details.groupId`.
 
@@ -247,6 +262,7 @@ updated policy on their next request.
 
 ## Changelog
 
+- 2026-12-16 23:13: Trace optional withdrawals by Group ID and the checks that preserve the directory pin. (authoring-run/15e71ebe-f0b0-4f70-88df-9c9cb359cd43 - daf86abc3841a5a43673d1681a954d5366ed3de4)
 - 2026-12-16 00:36: Trace explicit directory IDs on pinned Group writes and reads. (authoring-run/08eeee1c-2697-4f1b-b4bb-40c1ac0178d7 - 9f3acc0b5e229b3c222a07662ec0fd5266e0cc49)
 - 2026-12-15 10:22: Trace allowlist checks, pending grants and membership removal before group retirement. (authoring-run/4f3cb218-5c1d-4c42-805b-85d81b3f415b - dfbe49060e45028d003b3bb3c64d1045cbb5637f)
 - 2026-12-14 22:12: Note that OIDC group mapping removal also skips directory-managed Groups. (authoring-run/5770d02c-7033-4f24-8025-420e2e661671 - a11c7868583645006fdb0479cde3f31d4771136c)

@@ -155,51 +155,55 @@ again and confirm `active: false` before relying on the withdrawal.
 
 ## Limit group provisioning
 
-List the directory Group names that SCIM can manage in your Helm values.
-No OCE Group IDs or pre-created Groups are required.
+In Helm, set `auth.scim.groupAllowlist`. Without Helm, set
+`OCC_SCIM_GROUP_ALLOWLIST` to the same array in JSON.
+Omit it to allow all Groups. `[]` blocks Group writes only. Names and
+`displayName` filters match exactly after trimming.
 
 ```yaml
 auth:
   scim:
     groupAllowlist:
-      - Editors
       - Reviewers
+      - displayName: Editors
+        externalId: directory-editors
+        allowRemovalsWithoutExternalId: false
 ```
 
-Without Helm, set `OCC_SCIM_GROUP_ALLOWLIST` to the same array in JSON.
-Names and `displayName` filters are case-sensitive after trimming. Omit
-the list for unrestricted provisioning. An empty list (`[]`) blocks Group
-writes. Reads and User provisioning continue.
+First push creates an Installation Group. Reserved names and collisions,
+including case or whitespace variants, return `409`. Review existing links,
+members and grants before approval. PUT must preserve any stored source ID.
 
-First push creates a new Installation Group. Existing names, including
-case and whitespace variants and retained Groups, return `409`. Existing
-directory links survive. Review their members and grants before approval.
-Full replacements must retain any original `externalId`, even for name-only entries.
+`Reviewers` needs only a name match. `Editors` is pinned to `directory-editors`.
+**A pin requires the source ID on every write by default.**
 
-To pin a Group, use `{ displayName: Editors, externalId: directory-editors }`.
-Supply the exact directory ID on **every write**, including withdrawals.
-
-- POST and PUT include `externalId` in the Group.
-- PATCH includes an operation such as
+- POST and PUT include `externalId`. PATCH can include
   `{"op":"replace","path":"externalId","value":"directory-editors"}`.
-- DELETE includes the OCE-specific header `X-OCC-SCIM-External-Id`.
-  Send one ID encoded with `encodeURIComponent`. OCE checks this header even without a pin.
+- DELETE uses `X-OCC-SCIM-External-Id` with one ID encoded by
+  `encodeURIComponent`. Forward this header. OCE checks it even without a pin.
 
-Reads hide a pinned ID unless you filter by `externalId eq "directory-editors"`.
-OCE trusts the connector to supply the source ID. Never copy it from the
-target or configure a fixed header for multiple Groups.
+Reads hide the pin unless filtered by that ID. Never copy the target's ID
+as proof or share a fixed header across Groups.
 
-A missing or mismatched pin returns `403` and **existing access remains**.
-Denied updates and deletions log the SCIM Group ID. If withdrawal fails,
-remove the Role binding and verify denial. Test additions, removals and
-deletion before granting access. Use name-only approval only if every sync
-channel restricts each approved name to one reviewed immutable directory ID.
+If the connector omits the ID on withdrawal, `allowRemovalsWithoutExternalId: true`
+permits a removal-only PATCH, a PUT with an explicit subset of current members,
+or a bodyless DELETE. OCE checks the current directory link and stored pin, rejects a conflicting
+ID and logs `details.externalIdOmitted` for each change. Updates must leave
+the profile unchanged. A PATCH that just repeats the name and target ID
+succeeds without changing membership or revealing the pin. Creates and
+additions still need the source ID.
+
+**A mistaken mapping can then remove members or delete the wrong Group.**
+Use this option or name-only approval only when every channel sharing the
+credential restricts each name to one verified immutable directory ID.
+
+Test grants, removals and deletion. **A refused withdrawal leaves access intact.**
+On `403`, check the audited target ID, remove the affected binding and verify denial.
 
 ### Grant a Role to an approved Group
 
-Use the Group's exact name at first sync in the
-[Installation IAM configuration](../../reference/authorization/default-users.md#installation-iam-configuration).
-For example, let **Editors** read the `default` Namespace.
+Use the original name in [Installation IAM](../../reference/authorization/default-users.md#installation-iam-configuration)
+before or after first sync.
 
 ```yaml
 iam:
@@ -212,39 +216,22 @@ iam:
       scope: { namespace: default }
 ```
 
-You can add the binding before or after first sync. For a new grant, the
-Group's current name and any pinned `externalId` must still match the list.
-Verify access with a member account.
-Use `group: { scim: Editors }` only for a Group that SCIM creates under
-the allowlist. A string such as `group: editors` creates a local Group
-and reserves its name.
+This binding applies only to a Group that SCIM creates under the allowlist.
+New grants require a current name and pin match. String bindings such as
+`group: editors` reserve local Groups. Verify access as a member.
 
 ### Rename or remove an approved Group
 
-To keep a Group's permissions across a rename, leave the old name listed
-and add the new name with the same `externalId` already stored in OCE.
-For example, to rename Editors to Senior Editors, use this list during the change.
+List both names. Pin the destination to the original source ID and supply
+it on rename. Verify the target ID and members before unlisting the old name.
+For example, to rename Editors, add
+`{ displayName: Senior Editors, externalId: directory-editors }`.
+Keep `Editors` in the binding. The original name stays reserved.
+Without an original ID, create a new Group and review access separately.
 
-```yaml
-auth:
-  scim:
-    groupAllowlist:
-      - displayName: Editors
-        externalId: directory-editors
-      - displayName: Senior Editors
-        externalId: directory-editors
-```
-
-Include the source ID in the rename. Verify the SCIM ID and members,
-then remove the old name from the list. Keep `Editors` in the binding.
-The original name stays reserved. Without an ID from first sync, create
-a new Group and review access separately.
-
-**Removing a name preserves existing access.** To withdraw access, remove
-members or the Role binding and verify the result before removing the name.
-Before changing the list or bindings, pause the connector and select
-**Disable group provisioning** in OCE. Resume after all API replicas use
-the same configuration.
+**Removing a name preserves existing access.** Withdraw members or bindings and verify denial
+first. For configuration changes, pause the connector and select **Disable group
+provisioning**. Resume once all API replicas agree.
 
 ## Groups and memberships
 

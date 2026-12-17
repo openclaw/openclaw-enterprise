@@ -1,6 +1,6 @@
 import { startGatewayRuntimeAuditListener } from "./http/runtime-audit.ts";
 import type { ChatGPTBackendDefinition } from "@openclaw-enterprise/contracts";
-import { ScopeViolationError } from "@openclaw-enterprise/occ";
+import { ScopeViolationError, type ScimGroupAllowlist } from "@openclaw-enterprise/occ";
 import {
   DEVELOPMENT_BROWSER_ORIGIN_RULE,
   isDevelopmentBrowserOrigin,
@@ -67,7 +67,7 @@ type SharedApiSettings = HumanLoginConfiguration & {
   readonly authBaseURL: string;
   readonly scimSource?: string;
   readonly scimBaseURL?: string;
-  readonly scimGroupAllowlist?: ReadonlyMap<string, string | null>;
+  readonly scimGroupAllowlist?: ScimGroupAllowlist;
   readonly nativeAdmin: NativeAdminAccessConfig;
   readonly agentRuntimeLogsEnabled: boolean;
   readonly controlPlaneAuditEnabled: boolean;

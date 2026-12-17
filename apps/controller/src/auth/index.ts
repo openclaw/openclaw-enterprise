@@ -34,6 +34,7 @@ import {
   type PostgresPlatformState,
   type PreparedPasswordAccount,
   type PlatformUnitOfWork,
+  type ScimGroupAllowlist,
 } from "@openclaw-enterprise/occ";
 import type { IAMDriver } from "@openclaw-enterprise/contracts";
 import {
@@ -322,7 +323,7 @@ export interface PostgresControllerAuthOptions extends Omit<
   readonly pool: SchemaAuthPoolV1;
   readonly scimSource?: string;
   readonly scimBaseURL?: string;
-  readonly scimGroupAllowlist?: ReadonlyMap<string, string | null>;
+  readonly scimGroupAllowlist?: ScimGroupAllowlist;
   readonly bindScimGroup?: (unit: PlatformUnitOfWork, groupId: string) => Promise<void>;
   readonly state?: PostgresPlatformState;
   readonly iamDriver?: IAMDriver;

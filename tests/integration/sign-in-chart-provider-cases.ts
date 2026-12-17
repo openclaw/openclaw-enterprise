@@ -79,7 +79,11 @@ export function registerProviderCases() {
       const closed = signInSettings(deploymentEnv(await withGroups([]), "api"));
       assert.equal(closed.OCC_SCIM_GROUP_ALLOWLIST, "[]");
       // Kubernetes expands $(NAME) in environment values unless the dollar is escaped.
-      const pinned = { displayName: "Senior Editors", externalId: "directory-editors" };
+      const pinned = {
+        displayName: "Senior Editors",
+        externalId: "directory-editors",
+        allowRemovalsWithoutExternalId: true,
+      };
       const restricted = await withGroups(["Editors", "dir-$(OCC_SCIM_SOURCE)", pinned]);
       const api = resolveSecrets(signInSettings(deploymentEnv(restricted, "api")));
       assert.deepEqual(JSON.parse(api.OCC_SCIM_GROUP_ALLOWLIST!), [
@@ -105,6 +109,8 @@ export function registerProviderCases() {
         JSON.stringify([{ displayName: "Editors" }]),
         JSON.stringify([{ ...pinned, externalId: "" }]),
         JSON.stringify([{ ...pinned, unknown: "extra" }]),
+        JSON.stringify([{ ...pinned, allowRemovalsWithoutExternalId: "true" }]),
+        JSON.stringify([{ displayName: "Editors", allowRemovalsWithoutExternalId: true }]),
         JSON.stringify([pinned, " Senior Editors "]),
       ]) {
         assert.equal(
@@ -147,6 +153,11 @@ export function registerProviderCases() {
         { "auth.scim.anchor": "oid" },
         { "auth.scim.bearer": "forbidden" },
         { "auth.scim.groupAllowlist[0].externalId": "unpaired" },
+        {
+          "auth.scim.groupAllowlist[0].displayName": "Editors",
+          "auth.scim.groupAllowlist[0].externalId": "source",
+          "auth.scim.groupAllowlist[0].allowRemovalsWithoutExternalId": "yes",
+        },
       ]) {
         assert.match(await chartRefusal({ ...values, ...overrides }), /scim|auth\.recoveryUserId/i);
       }

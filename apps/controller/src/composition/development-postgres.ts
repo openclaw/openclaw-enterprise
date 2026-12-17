@@ -26,6 +26,7 @@ import {
   createPostgresPool,
   OpenClawController,
   PostgresPlatformState,
+  type ScimGroupAllowlist,
 } from "@openclaw-enterprise/occ";
 import {
   createPostgresAuthAccountProvisioner,
@@ -79,7 +80,7 @@ export interface PostgresDevelopmentConfig {
   readonly oidcProviders?: readonly ConfiguredOidcProvider<OidcSignInConfiguration>[];
   readonly scimSource?: string;
   readonly scimBaseURL?: string;
-  readonly scimGroupAllowlist?: ReadonlyMap<string, string | null>;
+  readonly scimGroupAllowlist?: ScimGroupAllowlist;
   /** OCC_AUTH_PASSWORD_SIGN_IN=recovery-only; requires GitHub, Google or OIDC sign-in. */
   readonly passwordSignIn?: "recovery-only";
   readonly poolMax?: number;

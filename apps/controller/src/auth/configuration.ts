@@ -1,3 +1,4 @@
+import type { ScimGroupAllowlist, ScimGroupPin } from "@openclaw-enterprise/occ";
 import { domainToASCII } from "node:url";
 import { parse as parseDomain } from "tldts";
 import {
@@ -78,7 +79,7 @@ export function isScimGroupName(value: unknown): value is string {
   return validDirectoryText(value) && [...value].length <= 200;
 }
 
-function parseGroupAllowlist(raw: string): ReadonlyMap<string, string | null> {
+function parseGroupAllowlist(raw: string): ScimGroupAllowlist {
   const invalid = new Error(
     "OCC_SCIM_GROUP_ALLOWLIST requires a JSON array of unique Group names or displayName and externalId pairs.",
   );
@@ -91,7 +92,7 @@ function parseGroupAllowlist(raw: string): ReadonlyMap<string, string | null> {
   if (!Array.isArray(entries)) {
     throw invalid;
   }
-  const allowed = new Map<string, string | null>();
+  const allowed = new Map<string, ScimGroupPin | null>();
   for (const entry of entries) {
     const pin = asRecord(entry);
     const name = pin ? pin.displayName : entry;
@@ -102,13 +103,20 @@ function parseGroupAllowlist(raw: string): ReadonlyMap<string, string | null> {
       allowed.set(name.trim(), null);
     } else {
       if (
-        Object.keys(pin).length !== 2 ||
+        Object.keys(pin).some(
+          (key) => !["displayName", "externalId", "allowRemovalsWithoutExternalId"].includes(key),
+        ) ||
+        (pin.allowRemovalsWithoutExternalId !== undefined &&
+          typeof pin.allowRemovalsWithoutExternalId !== "boolean") ||
         !validDirectoryText(pin.externalId) ||
         pin.externalId.length > 255
       ) {
         throw invalid;
       }
-      allowed.set(name.trim(), pin.externalId);
+      allowed.set(name.trim(), {
+        externalId: pin.externalId,
+        allowRemovalsWithoutExternalId: pin.allowRemovalsWithoutExternalId === true,
+      });
     }
   }
   return allowed;
