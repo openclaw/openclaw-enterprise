@@ -346,6 +346,7 @@ const oauthClient = {
   createdAt: time,
 };
 const connectionTemplateInput = {
+  grantType: "authorization_code",
   mode: "manual",
   issuer: oauthClient.issuer,
   authorizationUrl: "https://accounts.example.com/authorize",

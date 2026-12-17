@@ -1,5 +1,6 @@
 {
   "displayName": "Microsoft Graph — Personal and work or school",
+  "grantType": "authorization_code",
   "mode": "manual",
   "issuer": "https://login.microsoftonline.com/common/v2.0",
   "authorizationUrl": "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",

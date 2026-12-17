@@ -762,6 +762,7 @@ test(
     assert.equal(versionSelection.statusCode, 400, versionSelection.body);
     const oauthTemplate = await inject("POST", "/connection-templates", {
       displayName: "Installed OAuth access",
+      grantType: "authorization_code",
       mode: "manual",
       issuer: "https://identity.example.test",
       authorizationUrl: "https://identity.example.test/authorize",
@@ -4374,6 +4375,7 @@ test(
           )
         ).data;
         const billingSettings = (methods: string[]) => ({
+          grantType: "authorization_code",
           mode: "manual",
           issuer,
           authorizationUrl: `${issuer}/authorize`,
@@ -4501,6 +4503,7 @@ test(
             {
               namespaceId: directNamespaceId,
               displayName: "Plugin-Only Manual OAuth",
+              grantType: "authorization_code",
               mode: "manual",
               issuer,
               authorizationUrl: `${issuer}/authorize`,
@@ -4542,6 +4545,7 @@ test(
             {
               namespaceId: directNamespaceId,
               displayName: "Unverified Manual OAuth",
+              grantType: "authorization_code",
               mode: "manual",
               issuer,
               authorizationUrl: `${issuer}/authorize`,
@@ -4582,6 +4586,7 @@ test(
             version: {
               templateId: unverifiedOAuthTemplate.id,
               version: 2,
+              grantType: "authorization_code",
               mode: "manual",
               issuer,
               authorizationUrl: `${issuer}/authorize`,
@@ -4608,6 +4613,7 @@ test(
             current: {
               templateId: mcpTemplateId,
               version: 1,
+              grantType: "authorization_code",
               mode: "mcp_discovery",
               issuer,
               authorizationUrl: `${issuer}/authorize`,
@@ -6099,6 +6105,7 @@ test(
 
         // An OAuth Template whose issuer moved needs a new consent before a direct deploy.
         const ledgerSettings = (origin: string) => ({
+          grantType: "authorization_code",
           mode: "manual",
           issuer: origin,
           authorizationUrl: `${origin}/authorize`,

@@ -66,7 +66,9 @@ const Parameters = Type.Record(
   Type.String({ maxLength: 1024 }),
   { maxProperties: 32 },
 );
+const authorizationCode = Type.Literal("authorization_code");
 const fields = {
+  grantType: authorizationCode,
   scopes: Scopes,
   authorizationParameters: Type.Optional(Parameters),
 };
@@ -108,6 +110,7 @@ const serverScopes = {
   scopes: Type.Array(OAuthScope, { minItems: 1, uniqueItems: true }),
 };
 const sharedMcp = {
+  grantType: authorizationCode,
   mode: Type.Literal("mcp_discovery"),
   issuer: HttpsUrl,
   authorizationParameters: Type.Optional(Parameters),
@@ -185,6 +188,7 @@ export const OAuthConnectionTemplateVersionSchema = Type.Object(
     templateId: ConnectionTemplateId,
     version: Type.Integer({ minimum: 1 }),
     createdAt: Type.String(),
+    grantType: authorizationCode,
     mode: Type.Union([Type.Literal("manual"), Type.Literal("mcp_discovery")]),
     issuer: HttpsUrl,
     authorizationUrl: HttpsUrl,

@@ -195,6 +195,7 @@ test(
     const template = await first.inject("POST", "/connection-templates", {
       namespaceId,
       displayName: "Shared state OAuth",
+      grantType: "authorization_code",
       mode: "manual",
       issuer: consentIssuer,
       authorizationUrl: `${consentIssuer}/authorize`,

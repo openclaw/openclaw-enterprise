@@ -42,8 +42,9 @@ flowchart TB
 
 ## Configure the grant
 
-Choose **OAuth 2.0 → JWT Bearer** on a Connection Template. Authorization Code
-uses a browser callback. JWT Bearer uses a signing Client instead.
+An OAuth Template names its grant: `authorization_code` uses browser consent;
+`jwt_bearer` uses a signing Client. The setup mode (`manual` or `mcp_discovery`)
+does not select the grant.
 
 | Setting                | Choices                                    | [Google service account preset](https://developers.google.com/identity/protocols/oauth2/service-account) |
 | ---------------------- | ------------------------------------------ | -------------------------------------------------------------------------------------------------------- |

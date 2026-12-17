@@ -849,7 +849,6 @@ export function openConnectionTemplateEditor(
     availabilityField,
     mcpFields ? null : field({ label: "Authentication method", control: authentication }),
     mcpFields || options.lockAuthentication ? null : grantField,
-    mcpFields ? null : jwt.fields,
     mcpFields?.group,
     mcpFields && template
       ? element(
@@ -917,9 +916,9 @@ export function openConnectionTemplateEditor(
         ["Token URL", observed.tokenUrl],
         [
           "Callback",
-          observed.authorizationResponseIssParameterSupported
+          observed.authorizationUrl && (observed.authorizationResponseIssParameterSupported
             ? "Shared. Every authorization response must return the exact issuer in iss."
-            : "Specific to these OAuth endpoints. The provider does not advertise iss support.",
+            : "Specific to these OAuth endpoints. The provider does not advertise iss support."),
         ],
         ["Revocation URL", observed.revocationUrl],
         ["Registration URL", observed.registrationUrl],
@@ -943,8 +942,14 @@ export function openConnectionTemplateEditor(
     staticFields.hidden = staticFields.disabled = !isStatic;
     const isJwt = !isStatic && grant.value === "jwt_bearer";
     grantField.hidden = isStatic;
-    jwt.fields.hidden = jwt.fields.disabled = !isJwt;
-    oauthFields.hidden = oauthFields.disabled = isStatic || isJwt;
+    if (!mcpFields) {
+      if (isJwt) {
+        oauthFields.replaceWith(jwt.fields);
+      } else {
+        jwt.fields.replaceWith(oauthFields);
+      }
+    }
+    oauthFields.hidden = oauthFields.disabled = isStatic;
     const isManual = mode.value === "manual";
     manual.hidden = manual.disabled = !isManual;
     remote.hidden = remote.disabled = isManual;
@@ -978,6 +983,10 @@ export function openConnectionTemplateEditor(
       }
       observed = result;
       renderDiscovery();
+      if (result.issuer && !result.authorizationUrl) {
+        status.textContent = "This issuer does not support authorization code sign-in with PKCE (S256).";
+        return;
+      }
       status.textContent = result.issuer
         ? "Review the discovered settings and choose an OAuth scope limit."
         : "Choose an advertised authorization server to continue.";
@@ -1006,6 +1015,7 @@ export function openConnectionTemplateEditor(
   async function submit() {
     const isStatic = authentication.value === "static";
     const isJwt = !isStatic && grant.value === "jwt_bearer";
+    const isBrowser = !isStatic && grant.value === "authorization_code";
     if (
       busy ||
       uncertain ||
@@ -1045,7 +1055,7 @@ export function openConnectionTemplateEditor(
     // OCC discovers every selected server on save. The single-server form
     // obtains its issuer from the administrator's interactive preview.
     const mcpIssuer = mcpProvider?.issuer ?? observed?.issuer;
-    if (!isStatic && !isJwt && mode.value !== "manual" && !mcpIssuer) {
+    if (isBrowser && mode.value === "mcp_discovery" && !mcpIssuer) {
       status.textContent = "Discover the MCP server and select its authorization server first.";
       return;
     }
@@ -1053,7 +1063,7 @@ export function openConnectionTemplateEditor(
     if (mcpFields) {
       Object.assign(authorizationParameters, mcpProvider?.authorizationParameters);
     }
-    for (const line of isStatic || isJwt || mcpFields
+    for (const line of !isBrowser || mcpFields
       ? []
       : parameters.value.split("\n").filter((line) => line.trim())) {
       const split = line.indexOf("=");
@@ -1100,6 +1110,7 @@ export function openConnectionTemplateEditor(
           }
         : {
             ...common,
+            grantType: "authorization_code",
             ...(oauthVersion?.mode === "mcp_discovery" && {
               expectedVersion: oauthVersion.version,
             }),
@@ -1225,9 +1236,9 @@ export function openConnectionTemplateEditor(
         });
         return;
       }
-      const service = draft && "grantType" in draft ? draft : undefined;
+      const service = draft && "grantType" in draft && draft.grantType === "jwt_bearer" ? draft : undefined;
       jwt.reset(service);
-      const oauth = draft && draft.mode !== "static" && !("grantType" in draft) ? draft : undefined;
+      const oauth = draft && "grantType" in draft && draft.grantType === "authorization_code" ? draft : undefined;
       const provider = oauth?.mode === "manual" ? oauth : undefined;
       name.value = draft?.displayName ?? "";
       authentication.value = draft?.mode === "static" ? "static" : "oauth";

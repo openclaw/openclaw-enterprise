@@ -74,13 +74,19 @@ export function templateDraftProblem(value: unknown): string | undefined {
   if (mode !== "manual" && mode !== "mcp_discovery" && mode !== "static") {
     return "Set mode to manual, mcp_discovery or static.";
   }
+  const jwtBearer = mode === "manual" && value.grantType === "jwt_bearer";
+  const browser = mode !== "static" && value.grantType === "authorization_code";
+  if (mode !== "static" && !browser && !jwtBearer) {
+    return "Select authorization_code, or jwt_bearer for a manual service account.";
+  }
   if (mode === "mcp_discovery" && "mcpServers" in value) {
     const { mcpServers, ...common } = value;
     if (
       !Array.isArray(mcpServers) ||
       mcpServers.length < 2 ||
       Object.keys(common).some(
-        (key) => !["displayName", "mode", "issuer", "authorizationParameters"].includes(key),
+        (key) =>
+          !["displayName", "mode", "grantType", "issuer", "authorizationParameters"].includes(key),
       )
     ) {
       return "Use an MCP template with at least two servers and no extra fields.";
@@ -107,7 +113,6 @@ export function templateDraftProblem(value: unknown): string | undefined {
     return;
   }
   const fields = ["displayName", "mode"];
-  const jwtBearer = mode === "manual" && value.grantType === "jwt_bearer";
   if (jwtBearer) {
     fields.push(
       "scopes",
@@ -118,10 +123,10 @@ export function templateDraftProblem(value: unknown): string | undefined {
       "subjectMode",
       "audience",
     );
-  } else if (mode !== "static") {
-    fields.push("scopes", "issuer", "authorizationParameters");
+  } else if (browser) {
+    fields.push("grantType", "scopes", "issuer", "authorizationParameters");
   }
-  if (mode === "manual" && !jwtBearer) {
+  if (mode === "manual" && browser) {
     fields.push("authorizationUrl", "tokenUrl", "revocationUrl", "useSharedCallback");
   }
   fields.push(mode === "mcp_discovery" ? "serverUrl" : "destinations");

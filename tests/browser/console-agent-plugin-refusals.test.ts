@@ -439,6 +439,7 @@ test("Create Agent ignores account consent across a denied catalog refresh", asy
     namespaceId: namespace.id,
     displayName: "Slack consent",
     current: {
+      grantType: "authorization_code",
       mode: "mcp_discovery",
       issuer: text(slot.issuers[0]),
       configured: true,

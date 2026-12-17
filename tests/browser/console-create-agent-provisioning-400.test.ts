@@ -1581,6 +1581,7 @@ test("Credentials creates an OAuth Template Source only after eligible-client co
     body: {
       namespaceId: namespace.id,
       displayName: "Support API",
+      grantType: "authorization_code",
       mode: "manual",
       issuer: issuer.issuer,
       authorizationUrl: issuer.authorizationUrl,

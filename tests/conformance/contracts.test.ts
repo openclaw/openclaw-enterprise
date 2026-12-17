@@ -314,6 +314,7 @@ test("manual OAuth connection templates validate optional methods, canonical pat
     ConnectionTemplateValidationError,
   );
   const baseManual = {
+    grantType: "authorization_code" as const,
     mode: "manual" as const,
     issuer: "https://auth.example.org",
     authorizationUrl: "https://auth.example.org/authorize",
@@ -339,7 +340,7 @@ test("manual OAuth connection templates validate optional methods, canonical pat
       validateConnectionTemplateDestinations({
         ...baseManual,
         destinations: [
-          { host: "api.example.org", port: 443, path: "/v1/**", methods: ["POST", "GET"] },
+          { host: "api.example.org", port: 443, path: "/v1/**", methods: ["POST", "GET"] as const },
         ],
       }),
     ConnectionTemplateValidationError,
@@ -348,7 +349,7 @@ test("manual OAuth connection templates validate optional methods, canonical pat
     validateConnectionTemplateDestinations({
       ...baseManual,
       destinations: [
-        { host: "api.example.org", port: 443, path: "/v1/**", methods: ["GET", "POST"] },
+        { host: "api.example.org", port: 443, path: "/v1/**", methods: ["GET", "POST"] as const },
       ],
     }),
   );

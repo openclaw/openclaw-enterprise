@@ -112,7 +112,7 @@ even with **No template limit**.
 There is no scope-count limit. The Source records the actual grant. Shared
 Templates require an exact scope match at sign-in. Refresh cannot add scopes.
 
-Create a Template with `POST /connection-templates`. Choose a setup method.
+Create with `POST /connection-templates`. For browser OAuth, set `grantType: authorization_code`.
 
 - With `mode: static`, supply 1 to 128 allowed HTTP destinations. Each row needs
   an exact DNS host or private IPv4 address, port, absolute path and uppercase
@@ -247,8 +247,7 @@ Connect through the API in three steps.
    with Namespace `credential_source:create` permission. For manual OAuth plugin slots,
    supply `pluginId` and `slotId` to list manual Templates permitting at least one slot request.
    Unknown or ambiguous slots return no matches. A single parameter returns `400`.
-   Unfiltered results can include Static Templates. For OAuth, choose a configured
-   `manual` or `mcp_discovery` Template with `current.redirectUri`.
+   For sign-in, choose `current.grantType: authorization_code` with `current.redirectUri`.
 2. List compatible clients with `GET /namespaces/{namespaceId}/connections/oauth-clients`
    and the `connectionTemplateId` query parameter. Send the chosen template and
    `oauthClientId` to `POST /namespaces/{namespaceId}/connections`. Send `current.version` as

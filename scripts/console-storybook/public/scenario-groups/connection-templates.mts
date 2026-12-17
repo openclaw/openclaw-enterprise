@@ -62,6 +62,7 @@ export const connectionTemplateScenarios = {
         value: JSON.stringify(
           {
             displayName: "Team operations",
+            grantType: "authorization_code",
             mode: "mcp_discovery",
             issuer: "https://identity.example.com",
             mcpServers: [
@@ -112,6 +113,7 @@ export const connectionTemplateScenarios = {
         value: JSON.stringify(
           {
             displayName: "Reports",
+            grantType: "authorization_code",
             mode: "manual",
             issuer: "https://identity.example.com",
             authorizationUrl: "https://identity.example.com/authorize",

@@ -9,7 +9,7 @@ export type OAuthTemplate = ConnectionTemplate & {
 };
 
 export function isBrowserOAuthTemplate(template: ConnectionTemplate): template is OAuthTemplate {
-  return template.current.mode !== "static" && template.current.grantType !== "jwt_bearer";
+  return template.current.grantType === "authorization_code";
 }
 
 export function consentSetupProblem(template: OAuthTemplate) {
@@ -194,7 +194,7 @@ export function scopeChoices(
   const offered = unrestricted
     ? (version.observed?.supportedScopes ?? version.observed?.requestedScopes ?? [])
     : version.scopes;
-  const fixed = version.mode === "manual" && !unrestricted;
+  const fixed = !version.mcp && !unrestricted;
   // The first server's challenge does not apply to the other resources.
   const servers = version.mcpServers;
   const active = servers?.find((server) => server.serverUrl === requiredServer);

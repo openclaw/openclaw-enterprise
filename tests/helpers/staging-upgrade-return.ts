@@ -545,9 +545,9 @@ const templatePath = "/connection-templates";
 const templateDestination = { host: "api.rehearsal.test", port: 443, path: "/profile" };
 const getOnlyDestination = { ...templateDestination, methods: ["GET"] };
 
-// Select the write before sending it. A rejected request must never trigger
-// a weaker retry. Both browser and JWT grants can use manual Templates.
-function candidateSupportsTemplateMethods(contract: unknown, body: object) {
+// Select one supported request before writing. Older candidate images predate
+// grantType or HTTP methods. Never retry a rejected POST with weaker settings.
+function returnTemplateBody(contract: unknown, settings: object) {
   const invalid = "unrecognized candidate manual connection template POST contract";
   function field(value: unknown, ...keys: string[]): unknown {
     return keys.reduce<unknown>((parent, key) => asRecord(parent)?.[key], value);
@@ -558,31 +558,28 @@ function candidateSupportsTemplateMethods(contract: unknown, body: object) {
     field(post, "operationId") === "createConnectionTemplate" && Array.isArray(branches),
     invalid,
   );
-  const manual = branches.filter((branch) => {
-    const required = field(branch, "required");
-    return (
-      field(branch, "properties", "mode", "const") === "manual" &&
-      Array.isArray(required) &&
-      required.includes("issuer") &&
-      required.includes("authorizationUrl")
-    );
-  });
-  assert.ok(manual.length === 1, invalid);
-  const item = field(manual[0], "properties", "destinations", "items");
+  const body = { ...settings, grantType: "authorization_code" };
+  for (const request of [body, settings]) {
+    const matches: unknown[] = branches.filter((branch) => Check(branch, request));
+    assert.ok(matches.length <= 1, invalid);
+    if (matches.length) {
+      const item = field(matches[0], "properties", "destinations", "items");
+      assert.ok(
+        field(item, "additionalProperties") === false && field(item, "properties", "methods"),
+        invalid,
+      );
+      return request;
+    }
+  }
+  // Skip only a known older contract that accepts the same request without methods.
+  const prior = { ...settings, destinations: [templateDestination] };
+  const matches = branches.filter((branch) => Check(branch, prior));
+  assert.ok(matches.length === 1, invalid);
+  const item = field(matches[0], "properties", "destinations", "items");
   const fields = asRecord(field(item, "properties"));
   assert.ok(fields && field(item, "additionalProperties") === false, invalid);
-  if (Object.hasOwn(fields, "methods")) {
-    assert.ok(Check(manual[0], body), invalid);
-    return true;
-  }
-  // Older candidates declare only host, path and port and reject the same
-  // request with a methods field. Unknown or unusable contracts fail the run.
   assertProtectedEqual(Object.keys(fields).sort(), ["host", "path", "port"], invalid);
-  assert.ok(
-    Check(manual[0], { ...body, destinations: [templateDestination] }) && !Check(manual[0], body),
-    invalid,
-  );
-  return false;
+  return undefined;
 }
 
 // The shared API reports failed status assertions with the response body. Keep
@@ -639,7 +636,7 @@ export async function readReturnTemplate(api: Api, id: string, namespaceId: stri
 
 export async function createReturnTemplate(api: Api, namespaceId: string, contract: unknown) {
   const issuer = "https://issuer.rehearsal.test";
-  const body = {
+  const body = returnTemplateBody(contract, {
     namespaceId,
     displayName: "Controller return rehearsal",
     mode: "manual",
@@ -648,8 +645,8 @@ export async function createReturnTemplate(api: Api, namespaceId: string, contra
     tokenUrl: issuer + "/token",
     scopes: [],
     destinations: [getOnlyDestination],
-  };
-  if (!candidateSupportsTemplateMethods(contract, body)) {
+  });
+  if (!body) {
     return {
       status: "not-exercised",
       reason: "candidate manual POST excludes destination methods",

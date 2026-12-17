@@ -93,6 +93,7 @@ async function installClientOwner(
 }
 const manual = {
   displayName: "Engineering mail",
+  grantType: "authorization_code",
   mode: "manual",
   issuer,
   authorizationUrl: issuer + "/authorize",
@@ -359,6 +360,7 @@ test(
     assert.equal(wrongFamily.statusCode, 409, wrongFamily.body);
     // Reject an immutable authentication change before attempting outbound MCP discovery.
     const discoveredFamily = await inject("PATCH", path, {
+      grantType: "authorization_code",
       mode: "mcp_discovery",
       serverUrl: "https://127.0.0.1/metadata",
       issuer: "https://issuer.example.test",
@@ -538,6 +540,8 @@ test(
       ...manual,
       authorizationParameters: { access_type: "offline", prompt: "consent" },
     };
+    const { grantType: _grantType, ...withoutGrant } = settings;
+    assert.equal((await inject("POST", "/connection-templates", withoutGrant)).statusCode, 400);
     const defaults = [{ host: "mail.example.test", port: 443, path: "/v1/**" }];
     const ns = await inject("POST", "/namespaces", { name: "Mail API test " + randomUUID() });
     assert.equal(ns.statusCode, 201, ns.body);
@@ -562,6 +566,7 @@ test(
     assert.equal(created.statusCode, 201, created.body);
     const template = created.json().data;
     const url = "/connection-templates/" + template.id;
+    assert.equal(template.current.grantType, "authorization_code");
     assert.equal(template.current.configured, true);
     assert.ok(template.current.redirectUri);
     assert.deepEqual(template.current.authorizationParameters, {
@@ -1602,6 +1607,7 @@ test(
     }
 
     const config = {
+      grantType: "authorization_code",
       mode: "mcp_discovery",
       displayName: "Team messaging",
       serverUrl,
@@ -1624,6 +1630,7 @@ test(
       scopes: ["messages.read"],
     });
     assert.equal(result.statusCode, 201, result.body);
+    assert.equal(result.json().data.current.grantType, "authorization_code");
     assert.equal(
       fetched
         .slice(beforeSave)
@@ -1654,6 +1661,7 @@ test(
     const archive = { serverUrl: archiveUrl, scopes: ["messages.read"] };
     const saveShared = (peer = archive) =>
       inject("POST", "/connection-templates", {
+        grantType: config.grantType,
         mode: config.mode,
         displayName: "Team messaging and archive",
         issuer: endpoints.issuer,

@@ -306,6 +306,7 @@ test(
 
 async function createTemplate({ inject, issuer }: Fixture, namespaceId?: string) {
   const template = await inject("POST", "/connection-templates", {
+    grantType: "authorization_code",
     mode: "manual",
     namespaceId,
     displayName: "Controlled OAuth issuer",

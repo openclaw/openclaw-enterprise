@@ -17,6 +17,7 @@ function tokenResponse(refreshToken = randomUUID()) {
 
 function manualSettings(issuer: Awaited<ReturnType<typeof controlledOAuthIssuer>>) {
   return {
+    grantType: "authorization_code",
     mode: "manual",
     issuer: issuer.issuer,
     authorizationUrl: issuer.authorizationUrl,
@@ -340,7 +341,13 @@ export async function mcpTokenUrls(t: TestContext) {
     },
   };
   const f = await consentFixture(t, oauthIssuerWithTransport(transport), { transport });
-  const config = { mode: "mcp_discovery", displayName: "Discovered", issuer, serverUrl };
+  const config = {
+    grantType: "authorization_code",
+    mode: "mcp_discovery",
+    displayName: "Discovered",
+    issuer,
+    serverUrl,
+  };
   const confidential = await f.register(issuer, [tokenUrl], randomUUID());
   const publicClient = await f.register(issuer, [tokenUrl]);
   const refuseSave = async () => {
@@ -412,6 +419,7 @@ export async function mcpTokenUrls(t: TestContext) {
   const other = "https://other.example.org";
   await f.register(other, [other + "/token"]);
   await f.save({
+    grantType: "authorization_code",
     mode: "manual",
     displayName: "Other issuer",
     issuer: other,

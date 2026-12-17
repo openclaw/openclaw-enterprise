@@ -3372,6 +3372,7 @@ async function createBoxRenewalAuthorizerFixture(
       current: {
         templateId,
         version: 1,
+        grantType: "authorization_code",
         mode: "manual",
         issuer: "https://auth.linear.example",
         authorizationUrl: "https://auth.linear.example/authorize",

@@ -342,6 +342,7 @@ test(
     const template = await inject("POST", "/connection-templates", {
       namespaceId,
       displayName: "Slack for this Namespace",
+      grantType: "authorization_code",
       mode: "mcp_discovery",
       serverUrl: slack.url,
       issuer: slot.issuer,
@@ -511,6 +512,7 @@ test(
     ];
     const graphSettings = {
       displayName: "Calendar",
+      grantType: "authorization_code",
       mode: "manual",
       issuer: graphIssuer,
       authorizationUrl: authority + "/oauth2/v2.0/authorize",
@@ -1063,6 +1065,7 @@ test(
     const slackGrant = await grant("credential_source", sourceId);
     const updateSlackTemplate = () =>
       inject("PATCH", `/connection-templates/${connectionTemplateId}`, {
+        grantType: "authorization_code",
         mode: "mcp_discovery",
         serverUrl: slack.url,
         issuer: slot.issuer,
@@ -2084,6 +2087,7 @@ test(
       namespaceId,
       displayName: "Shared account",
       issuer,
+      grantType: "authorization_code",
       mode: "mcp_discovery",
       authorizationParameters: googleExample.authorizationParameters,
     };

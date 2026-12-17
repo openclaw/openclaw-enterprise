@@ -114,6 +114,7 @@ export async function discoversTokenServiceAccountApps(t: TestContext) {
       body: {
         namespaceId: fixture.namespace.id,
         displayName: "External account",
+        grantType: "authorization_code",
         mode: "manual",
         issuer,
         authorizationUrl: `${issuer}/authorize`,
