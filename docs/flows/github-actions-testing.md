@@ -1,7 +1,7 @@
 ---
 created: 2026-09-04
-updated: "2026-12-15 14:57"
-last_updated_session: "authoring-run/a1d1f25e-898c-4359-80cc-65d0e0ad02e6"
+updated: "2026-12-16 11:31"
+last_updated_session: "authoring-run/4509a78e-430c-4594-aa03-afdc41af63ec"
 ---
 
 # GitHub Actions testing flow
@@ -20,27 +20,27 @@ last_updated_session: "authoring-run/a1d1f25e-898c-4359-80cc-65d0e0ad02e6"
 
 ```mermaid
 graph TD
-  A["PR or other CI event"] --> S["Select impact mode"]
+  A["CI event"] --> S["Select impact mode"]
   A --> AQ["Select advisory scope"]
-  AQ -->|eligible; focused source verified| AJ["Selected advisory jobs: setup, tests, cleanup, results"]
-  A --> N["Suite Audit and Static Checks: every mode"]
+  AQ -->|eligible; focused source verified| AJ["Run selected Advisory jobs"]
+  A --> N["Audit and static checks"]
   S --> O["Check test scenarios and shared setup"]
-  O -->|valid full PR| Q["Report affected packages (advisory)"]
-  O -->|valid full or tests| B["All ordinary or selected CI lanes"]
+  O -->|valid full PR| Q["Report affected packages"]
+  O -->|valid full or tests| B["Selected CI lanes"]
   O -->|invalid| G
   B --> F["Prepare owned resources"]
   F -->|prepared| H["Run tests and validate cases"]
   F -->|preparation fails| J["Owned-resource cleanup"]
   H --> J
   H --> K["Sanitized lane results"]
-  J --> G["CI Required: verify mode and job states"]
+  J --> G["CI Required"]
   S --> G
   N --> G
   K --> G
   G -->|full or tests| L["Aggregate same-source lane results"]
   G -->|docs| M["Documentation coverage result"]
-  L --> R["CI coverage for selected lanes"]
-  C["Scheduled tick or approved manual dispatch"] --> P["Source and environment preflight"]
+  L --> R["CI coverage"]
+  C["Scheduled or manual"] --> P["Preflight"]
   P -->|scheduled tick skips admission| D["Finish without suite jobs"]
   P -->|eligible| V["Acquire execution lock and revalidate"]
   V -->|scheduled recheck skips admission| D
@@ -49,25 +49,34 @@ graph TD
   U --> T
   P -->|missing protection| X["Failed check"]
   V -->|missing protection| X
-  E --> T["Owned preparation, tests, cleanup and aggregation"]
-  AA["Manual bootstrap"] --> AB["Check target and approval"]
-  AB -->|approved| AC["Verify images and install once"]
-  AC --> AD["Check access and cleanup"]
+  E --> T["Run, clean up and aggregate"]
+  AA["End2End dispatch"] --> AB["Check target, approval and images"]
+  AB -->|Bootstrap| AC["Install and check access"]
+  AB -->|First Agent API| AE["Reserve Slack and check accounts"]
+  AG["First Agent PR label"] -->|Team approval| AE
+  AE --> AF["Deploy one Agent and verify service results"]
+  AC --> AD["Verify teardown and evidence"]
+  AF --> AD
 ```
 
 ## Execution Trace
 
-`.github/workflows/end2end.yml:jobs` checks [bootstrap approval](../testing/ci.md#run-a-bootstrap-check) and image attempt. `scripts/ci/end2end/k3d.sh`
-stops the quickstart after sign-in. `k8s.sh:prepare_host` starts K3s for
-`k8s.ts:install`. Both run teardown after failure. `result.sh` requires
-matching proof and cleanup, including registry removal.
+`.github/workflows/end2end.yml:jobs` checks image provenance.
+`.github/actions/setup-end2end/action.yml` prepares both jobs.
+[Bootstrap](../testing/ci.md#run-a-bootstrap-check) uses `scripts/ci/end2end/k3d.sh`
+or `k8s.ts:install`. `result.sh` checks cleanup.
+[First Agent](../testing/ci.md#run-first-agent-by-api) shares the Slack queue.
+For PRs, `scripts/ci/end2end/pr-request.ts:verifyPrRequest` checks team approval,
+the label and both commits before account setup.
+`first-agent-api.ts:journey` checks accounts, installs and redeploys one Agent.
+`first-agent-result.ts:report` requires matching evidence and cleanup.
 
 <a id="1-select-one-source-revision-and-coverage-group" class="anchor-alias"></a>
 
 ### 1. Select one source commit and coverage group
 
 `scripts/ci/test-suites.ts:loadTestSuites` reads ordered manifests.
-[Complete attempts](../testing/ci/run-lanes.md#run-a-complete-local-attempt) require canonical, unfocused runs.
+[Complete attempts](../testing/ci/run-lanes.md#run-a-complete-local-attempt) require unfocused runs.
 `parseArgs` rejects unknown flags and repeated `--test-name`.
 `selectLane` checks paths and names. `runFile` anchors and escapes names.
 
@@ -97,7 +106,7 @@ PRs can edit workflows. `affected-packages` reports dependents on verified full 
 `qa-advisory.yml:eligibility` preserves file and label scope. Focused PRs verify SHA
 and parents. `scripts/ci/qa-advisory.mjs:planAdvisory` groups [paths](../testing/ci.md#select-qa-advisory-by-feature)
 before credential setup. `scripts/ci/qa-matrix-jobs.mjs:advisoryJobs` groups jobs by setup and image.
-`selectedAdvisoryJob` checks each Advisory position before setup and at completion.
+`selectedAdvisoryJob` checks positions before and after execution.
 
 `.github/workflows/full-integration-execution.yml:jobs`,
 `scripts/ci/full-integration-preflight.ts:validateFullIntegrationPreflight`
@@ -117,9 +126,8 @@ scheduled admission and verifies a running lane step or completed work in
 cooldown. Job timestamps cannot exceed run completion. Only skipped jobs can reverse them. Partial history never proves
 eligibility.
 “Scheduled preflight diagnostic” shows stage and allowlisted HTTP codes.
-Reruns require [fresh approved dispatch](../testing/ci/configuration.md#environments)
-(dispatcher, team, environment). Slack Live permits one concurrent job across the repository; Local Kubernetes
-Installation and Skipper Git each permit one per branch.
+Retries require [fresh approval](../testing/ci/configuration.md#environments).
+Slack Live permits one job per repository. Local Kubernetes Installation and Skipper Git each allow one per branch.
 
 Full Integration runs independently. After preflight, installation QA and
 Slack Live can overlap on `main`. With `source_sha`, both queue on Slack Live.
@@ -298,6 +306,9 @@ awaits an approved resource ledger.
 
 ## Changelog
 
+- 2026-12-16 11:31: Check PR approval. (authoring-run/4509a78e-430c-4594-aa03-afdc41af63ec - 499e50cf21021ad2def437538d4241b7ef80fc9e)
+
+- 2026-12-15 16:13: Trace First Agent by API. (authoring-run/4f9edb6a-5591-41d5-98b7-b335da157637 - cb136a806b07efea0ac5fb5120b84a1497a4863d)
 - 2026-12-15 14:57: Trace manual bootstrap and cleanup. (authoring-run/a1d1f25e-898c-4359-80cc-65d0e0ad02e6 - b87565f55b4e09c120ba773fb20bdb1d96f630d1)
 - 2026-12-15 09:12: Select mandatory lanes by tag and verify QA jobs. (authoring-run/3883135d-e441-4ef7-bb07-e5fae5d04a03 - 6547b71295ec5ada25341f494236206b762d5323)
 - 2026-12-15 09:04: Check run tags in CI Impact. (authoring-run/a08a3f19-6faf-42d9-8345-e23f7c8e1662 - a77d337da19b37a2ea7c5db7f7a4b352c84587a6)

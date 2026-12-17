@@ -65,6 +65,13 @@
     "tags": [],
     "scenario": "bootstrap/k8s"
   },
+  "end2end-first-agent-api": {
+    "source": ".github/workflows/end2end.yml",
+    "entry": "node scripts/ci/end2end/first-agent-api.ts",
+    "selection": "Approved main dispatch or team-approved e2e-first-agent-api label on a same-repository PR on local-k3d with dedicated Codex and OpenShell, one Agent through Slack, GitHub, Linear and recall",
+    "tags": [],
+    "scenario": "first-agent/api"
+  },
   "docker-compute-local": {
     "source": "package.json",
     "entry": "\"docker:test\"",

@@ -5,7 +5,7 @@ rfc: ../rfcs/20261130-integration-test-strategy/index.md
 # Move OCE tests to QA Matrix and End2End
 
 - **ID** RFC-20261130-integration-test-strategy
-- **Delivery status** PRs 1–10 and three follow-ups merged. PR 11 adds manual bootstrap checks. PRs 12–14 are planned. See the [delivery record](#delivery-record).
+- **Delivery status** PRs 1–10 and three follow-ups merged. PRs 11 and 12 add manual End2End checks. PRs 13 and 14 are planned. See the [delivery record](#delivery-record).
 - **Owners** CI maintainers own selection. Feature and release maintainers verify results.
 - **Authority** [Proposed test strategy](../rfcs/20261130-integration-test-strategy/index.md)
 - **Original inventory** [main at d5575b5efeec7568d6e58985eb1410d4711bd882](https://github.com/openclaw/openclaw-enterprise/commit/d5575b5efeec7568d6e58985eb1410d4711bd882)
@@ -137,7 +137,7 @@ No request means no extra tests. Keep this action disabled during migration.
 
 ### 5. Deliver End2End and switch release qualification
 
-- [ ] **PR 11 — In progress.** [Manual bootstrap checks](../../docs/testing/ci.md#run-a-bootstrap-check).
+- [ ] **[PR 11](https://github.com/openclaw/openclaw-enterprise/pull/8833) — Merged. Live verification pending.** [Manual bootstrap checks](../../docs/testing/ci.md#run-a-bootstrap-check).
   - [x] Add a protected caller for [both paths](../rfcs/20261130-integration-test-strategy/end2end.md#bootstrap).
     Reject unsupported targets before setup. Keep both untagged.
   - [x] Reuse local setup through operator sign-in and the production Helm
@@ -146,9 +146,20 @@ No request means no extra tests. Keep this action disabled during migration.
   - [ ] Run each path on protected `main`. Check API and Console access on k3d,
     tenant permissions and traffic denial on Kubernetes. Verify cleanup on
     success and after partial installation. Confirm the host cluster survives.
-- [ ] **PR 12 — Planned. First Agent by API.** Prove live Slack delivery,
-  scoped GitHub access, plugin installation and a real tool result on one Agent.
-  Verify the [combined result](../rfcs/20261130-integration-test-strategy/end2end.md#first-agent) and cleanup.
+- [ ] **[PR 12](https://github.com/openclaw/openclaw-enterprise/pull/8858) — In progress.** [First Agent by API](../../docs/testing/ci.md#run-first-agent-by-api).
+  - [x] Add an approved manual request for one dedicated Codex Agent on
+    k3d with OpenShell. Reuse installation, deployment, Slack and cleanup
+    helpers. Keep existing selections and both run tags unchanged.
+  - [x] Allow one exception to the [PR label rule](../rfcs/20261130-integration-test-strategy/merge.md#which-result-counts).
+    The OCE team can request `first-agent/api` on a reviewed PR merge with
+    `e2e-first-agent-api`. Require the same member to approve the separate
+    test environment. Use the existing test App for PRs. Verify the read-only
+    Agent grant and observer token separately from the App's write permissions.
+    Keep release credentials and bootstrap on protected `main`.
+  - [ ] Verify the PR journey and its cleanup in CI. Keep this result separate from release evidence.
+  - [ ] On protected `main`, verify [Slack, GitHub and Linear](../rfcs/20261130-integration-test-strategy/end2end.md#first-agent)
+    on the same Agent. Check denial, the combined reply, recall and cleanup
+    after success and partial failure.
 - [ ] **PR 13 — Planned. First Agent by Console.** Repeat through the UI.
   Preserve onboarding and recall. Verify a supported
   [environment swap](../rfcs/20261130-integration-test-strategy/end2end.md#swap-an-environment).
@@ -269,6 +280,7 @@ Stages 4 and 5 remain open until the applicable verification passes.
 
 ## Changelog
 
+- 2026-12-15 16:13 PST — Added the API journey and its live verification requirements. (authoring-run/4f9edb6a-5591-41d5-98b7-b335da157637 - cb136a806b07efea0ac5fb5120b84a1497a4863d)
 - 2026-12-15 13:42 PST — Recorded the merges through `56577e2d5` and the PR 10 exception.
 - 2026-12-15 11:37 PST — Recorded the provider comparison and the explicit OpenShift selection.
 - 2026-12-15 11:09 PST — Recorded the second PR 10 run and the new provider cases.

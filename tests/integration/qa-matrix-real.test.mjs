@@ -37,27 +37,6 @@ function agentChat(f) {
   ];
 }
 
-async function managedOpenClawPod(f, agent) {
-  const { managedHarnessPodSelector, assertManagedHarnessBinding } =
-    await import("../helpers/openshell-kubernetes-real.mjs");
-  // The managed workload keeps its identity across revisions. OCC identifies
-  // the active revision and the Sandbox identifies the worker that serves it.
-  const selector = managedHarnessPodSelector(agent.namespaceId, agent.id);
-  const pods = JSON.parse(await f.kubectl("get", "pods", "-A", "-l", selector, "-o", "json"));
-  const ready = pods.items.filter(
-    (pod) =>
-      !pod.metadata.deletionTimestamp &&
-      pod.status.conditions?.some(({ type, status }) => type === "Ready" && status === "True"),
-  );
-  assert.equal(ready.length, 1, "expected one Ready OpenShell worker");
-  const [pod] = ready;
-  const owner = pod.metadata.ownerReferences.find(({ kind }) => kind === "Sandbox");
-  assert.ok(owner?.name, "OpenShell must own the worker");
-  const sandbox = await f.resource("sandboxes.agents.x-k8s.io", owner.name, pod.metadata.namespace);
-  assertManagedHarnessBinding(pod.metadata.namespace, agent.revision, sandbox, pod);
-  return pod;
-}
-
 function configureModelProvider(values, dedicated) {
   // Dedicated OpenClaw accepts only openai/<model>. Use an explicit provider
   // reference for the same staged Source. Embedded execution can also rename it.
@@ -446,8 +425,13 @@ test(
       );
       return;
     }
-    const { createQaInstallation, prepareQaPluginCatalogs, createQaAgent, cleanupQaScenario } =
-      await import("../helpers/qa-installation.mjs");
+    const {
+      createQaInstallation,
+      prepareQaPluginCatalogs,
+      createQaAgent,
+      cleanupQaScenario,
+      managedQaHarnessPod,
+    } = await import("../helpers/qa-installation.mjs");
     const { protectedText } = await import("../helpers/qa-secrets.ts");
     const { createQaBrowser } = await import("../helpers/qa-browser.mjs");
     const { prepareQaRepository, verifyQaRepository, stopQaAgent } =
@@ -870,7 +854,7 @@ test(
                               dedicated ? "dedicated" : "embedded",
                             );
                             const native = dedicated
-                              ? await managedOpenClawPod(f, agent)
+                              ? await managedQaHarnessPod(f, agent)
                               : gateway.pod;
                             if (dedicated) {
                               assert.notEqual(native.metadata.uid, gateway.pod.metadata.uid);

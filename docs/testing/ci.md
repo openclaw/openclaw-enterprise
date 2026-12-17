@@ -92,7 +92,8 @@ workflows have their own triggers.
   records the original scenario assignments.
 - [Observability Demo](ci/observability-demo.md) runs for relevant PR and `main`
   changes, merge groups and manual dispatches.
-- [End2End](#run-a-bootstrap-check) runs one bootstrap check on an approved manual request.
+- End2End runs [one bootstrap](#run-a-bootstrap-check) or [First Agent by API](#run-first-agent-by-api)
+  on an approved manual request. Only First Agent by API accepts a reviewed PR label.
 - [Local k3d Quickstart](ci/k3d-quickstart.md) runs manually on protected `main`
   or on a designated development-branch push that matches the reviewed commit.
 
@@ -124,6 +125,85 @@ step results and verified namespace UIDs. Private logs stay on the runner.
 Missing proof or failed cleanup fails this check. It cannot block a merge
 or qualify a release. Both [direct calls](../../scripts/ci/direct-test-callers.json)
 have empty run tags. The existing quickstart still checks onboarding, Linear and recall.
+
+### Run First Agent by API
+
+Choose one way to run [End2End](../../.github/workflows/end2end.yml).
+
+- **Protected main** — Select `first-agent/api` and `local-k3d`. [Approve your dispatch](ci/configuration.md#environments).
+- **Pull request** — A member of `@openclaw/maintainers-oce` can request this
+  one scenario on a ready PR from this repository. [Verify both parents](ci/configuration.md#verify-pr-source-before-labeling).
+  Review the workflow and all code that will run with the test accounts.
+  Apply `e2e-first-agent-api`. Check the head and merge commits in the run summary.
+  The same member must approve `integration-end2end-pr` in **Review deployments**.
+  Reject an unexpected workflow, commit or requester. The merge commit supplies
+  the workflow, setup and test code. GitHub enforces the team review.
+  Keep the label until the run ends, then remove it. For a new commit or retry,
+  repeat the review and apply the label again. A push does not renew approval.
+
+The job shares the Slack Live queue. It uses one fresh k3d installation,
+one Namespace and one dedicated Codex Agent with OpenShell. It has no
+merge or release tag. It does not replace First Agent Smoke or the quickstart.
+
+Prepare the following test accounts in `integration-main` for dispatches.
+For a PR, configure [the separate PR environment](ci/configuration.md#environments).
+Replace each `OCE_` or `OCC_TEST_` prefix with `OCE_PR_` and add `OCE_PR_` to
+the three Slack secrets. For example, use `OCE_PR_QUICKSTART_CODEX_PAT`,
+`OCE_PR_QA_CODEX_MODEL` and `OCE_PR_SLACK_SENDER_TOKEN`. An absent PR
+input fails the run. Keep release credentials out of PRs.
+On `main`, store tokens and keys as secrets and other settings as variables.
+For PRs, store only the model and the two account confirmations as variables.
+Store all other PR inputs as secrets to keep test identities out of job logs.
+
+- **Codex and Linear** — Use `OCE_QUICKSTART_CODEX_PAT` for a test account with
+  a connected Linear test team. Set `OCC_TEST_QA_CODEX_MODEL` and
+  `OCC_TEST_LINEAR_TEAM_ID` for the approved model and the team with key `OCE`.
+  Set `OCC_TEST_QA_CUSTOM_PERMISSION_PROFILES=1` and
+  `OCC_TEST_FIRST_AGENT_LINEAR_CONNECTED=1` only after you verify the account
+  allows the required profile and has access to that team. These settings
+  confirm prerequisites. The run still requires a successful model turn and
+  a matching Linear tool result.
+- **Slack** — Reserve the [Socket Mode app and separate sender](slack.md#slack).
+  Set `SLACK_APP_TOKEN`, `SLACK_BOT_TOKEN`, `SLACK_SENDER_TOKEN` and
+  `OCC_TEST_QA_SLACK_CHANNEL_ID`. Both bots must be able to read the thread
+  and delete their own test messages. The run posts two real mentions.
+  Keep other consumers offline until cleanup finishes.
+- **GitHub** — For `main`, use an App with read access to contents and metadata
+  only. For a PR, use the approved shared test App. Its key permits writes
+  to contents, issues and pull requests, and reads of metadata, checks and
+  statuses. The runner and OCC handle that key. Approve only code trusted
+  with those permissions. The observer requests only metadata and contents
+  reads. The Agent can read the first repository, including the associated
+  API data on a PR. A write grant fails the check.
+  Use one installation with exactly two private test repositories in the
+  same account. Set `OCE_FIRST_AGENT_GITHUB_APP_KEY`,
+  `OCE_FIRST_AGENT_GITHUB_APP_ID`, `OCE_FIRST_AGENT_GITHUB_INSTALLATION_ID`,
+  `OCE_FIRST_AGENT_GITHUB_REPOSITORY` and `OCE_FIRST_AGENT_GITHUB_DENIED_REPOSITORY`.
+  The first repository needs `oce-api.txt` and `oce-slack.txt` on its default
+  branch. Give each file a different synthetic value consisting of
+  `oce-fixture-`, 32 lowercase hexadecimal digits and a line feed. Use no
+  private data in either repository. The observer checks both. The Agent
+  receives read access to the first only.
+
+The job saves a preference and checks a reply in Slack. It disables
+streaming for this Agent so each thread gets one final reply. It then verifies
+a Git read, denial for the second repository and a Linear team lookup.
+A new Slack thread must return a fresh Git digest and a synthetic Linear
+label. Both need matching tool evidence. The original chat must recall
+the preference after redeployment.
+
+Check the summary for the commit, attempt, cleanup and ID fingerprints.
+If the runner stops the journey, the cleanup step checks for the cluster
+and removes messages that match the recorded sender, bot and test marker.
+On failure, check the last stage. Use the reported source line or OCC
+failure code if available. If the Codex model check fails, look for the
+error class and the OpenShell decisions for account, catalog and
+inference requests. An allowed request does
+not prove that the model replied. The job omits provider responses and
+unknown values. Confirm the test threads, grants and
+installation are gone before requesting another run. An interrupted
+cleanup or missing evidence fails the job. Never copy private runner
+files into an issue.
 
 ## Setup and execution
 
