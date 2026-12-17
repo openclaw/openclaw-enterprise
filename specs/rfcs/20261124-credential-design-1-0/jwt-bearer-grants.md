@@ -38,75 +38,70 @@ flowchart TB
   linkStyle default stroke:#8B949E,stroke-width:1px
 ```
 
-TokenService posts this form to the approved HTTPS token endpoint without following
-redirects. The assertion [is the grant](https://www.rfc-editor.org/rfc/rfc7523#section-2.1),
-not a `client_assertion` for
-[client credentials](https://github.com/openclaw/openclaw-enterprise/pull/8592).
+## Configure the grant
 
-```text
-grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer
-assertion=<signed JWT>
-```
+Choose **OAuth 2.0 → JWT Bearer** on a Connection Template. Authorization Code
+uses a browser callback. JWT Bearer uses a signing Client instead.
 
-TokenService sets issue and expiry times. The issuer profile fixes the algorithm and claims:
+| Setting                | Choices                                    | [Google service account preset](https://developers.google.com/identity/protocols/oauth2/service-account) |
+| ---------------------- | ------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
+| Token URL and audience | Exact HTTPS endpoint and intended audience | Both `https://oauth2.googleapis.com/token`                                                               |
+| `subjectMode`          | `client` or `omit`                         | Omit to avoid user impersonation                                                                         |
+| `scopePlacement`       | `form` or `jwt` (signed claim)             | Signed claim                                                                                             |
 
-- [Standard](https://www.rfc-editor.org/rfc/rfc7523#section-3): registered issuer, subject
-  and audience. Send scopes in the form.
-- [Google service account](https://developers.google.com/identity/protocols/oauth2/service-account):
-  RS256, account email as `iss`, space-separated `scope`, and
-  `https://oauth2.googleapis.com/token` as endpoint and audience. Omit `sub` to avoid
-  impersonation. Import only the identity and key, never the endpoint.
+The admin selects scopes and API destinations. Save the settings, not a provider name.
+Never take the token URL from an imported key.
 
 ## Interface changes
 
 ### APIs
 
-Register a signing Client (`POST /credential-clients`, write-only key) and a JWT Bearer
-Connection Template without a browser callback. Pass both IDs to
-`POST /namespaces/{namespaceId}/credential-sources`. The Agent creator
-[selects the Source](https://github.com/openclaw/openclaw-enterprise/pull/8899), never a key
-or claims.
+Save the Template with `type: oauth2` and `grantType: jwt_bearer`. Register the
+signing identity (`iss`, optional `sub` and key ID) and write-only RSA key at
+`POST /credential-clients`. For Google, use the account email as `iss`.
+Pass both IDs to `POST /namespaces/{namespaceId}/credential-sources`.
+The Agent creator [selects the Source](https://github.com/openclaw/openclaw-enterprise/pull/8899).
 
 ### IAM
 
-Only an Installation admin with Source creation permission in the Namespace can enroll an
-account. Existing Source grants allow use, not signing.
+Enrollment requires Installation administration and Namespace Source creation.
+Source use grants no authority to sign arbitrary claims.
 
 ### Database entities
 
-Enforce matching Client kind and Namespace. Bind the Client to the approved identity,
-profile, token URL, audience, scopes, Template and inference POST. Template edits cannot
-expand approval. Model discovery needs separate authorization. Public records contain no
-secrets.
+Pin the Client, Namespace, identity and approved Template version, including
+claims, scopes and destinations. Edits cannot expand access. Discovery needs
+separate approval. Public records contain no secrets.
 
 ### Driver contracts
 
-Add a signing Client purpose and JWT Bearer Source to
-[TokenService](../../../packages/contracts/src/drivers/token-service/index.ts), starting with
-OCC. Advertise support through Client scopes. Unsupported owners reject enrollment before
-storing keys.
+[OCC TokenService](../../../packages/contracts/src/drivers/token-service/index.ts)
+advertises signing Client support by scope. Unsupported owners reject keys before storage.
 
-- Require a valid, expiring bearer token within approved scopes before marking the Source
-  ready. Retry transient errors and report issuer refusals.
-- Renew before expiry. Retry [delivery](token-service-instance-and-updates.md) with the saved
-  version. Reject proxies that cannot stop use at expiry.
-- Verify a replacement key with the issuer for the same identity before switching. Block
-  deletion of referenced Clients. The [recorded owner](client-custody-receipts.md) retires
-  the key.
+- For enrollment, renewal and rotation, use the [exact Client-approved token URL](../20261201-oauth-client-token-urls.md).
+  Apply manual OAuth address checks, pin resolution per request, verify TLS and reject redirects.
+- Sign with RS256 and set issue and expiry times. POST the [JWT Bearer grant](https://www.rfc-editor.org/rfc/rfc7523#section-2.1)
+  as `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer` and `assertion`.
+  The issuer must accept it without separate client authentication.
+- Before saving or delivering **any** token, require a bearer token with a future expiry
+  within approved scopes. Omitted scopes mean the requested set. On failure,
+  keep the previous token only until expiry. Verify a replacement key for the
+  same identity before switching.
+- Renew before expiry. Retry transient failures and [delivery](token-service-instance-and-updates.md)
+  of the saved version. Require Proxy expiry enforcement. Block deletion of referenced
+  Clients. The [recorded owner](client-custody-receipts.md) retires the key.
 
 ## Simplifications
 
-Reuse TokenService scheduling and Credential Proxy delivery. No Vertex-specific provider,
-static startup key or change to GitHub App exchange.
+No issuer registry or arbitrary claim editor. GitHub App keeps its installation
+token API and repository permission checks.
 
 ## Acceptance Criteria
 
-Proposed, not verified against Vertex. Use synthetic identities before live qualification.
-
-- Verify both profiles with a controlled issuer. Reject wrong keys, audiences, redirects and
-  unauthorized enrollment.
-- Run a Dedicated Harness tool call through the Proxy before and after renewal. Only the
-  approved model request receives the access token. Neither the Harness nor the Proxy
-  receives the key or assertion. Logs and audit contain no secrets.
-- Exercise lost replies, delivery failure, rotation and cleanup. Enforce expiry and
-  withdrawal across restarts without disrupting other bindings.
+- Use a controlled issuer for both scope placements and the Google preset.
+  Reject unapproved addresses, redirects, wrong keys, audiences, unauthorized
+  enrollment and issuers requiring separate authentication.
+- A broader renewal never reaches the Proxy. Exercise expiry, rotation, lost replies,
+  withdrawal and cleanup across restarts.
+- Before and after renewal, run a Dedicated Harness tool call. Only the approved
+  POST receives the token. Keep keys and assertions out of the Harness, Proxy and logs.
