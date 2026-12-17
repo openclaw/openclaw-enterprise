@@ -10,16 +10,23 @@ which models the endpoint lets you use.
 
 Installation administrators see the full catalog, including providers that
 need a Template update. To publish a provider, choose **Add model provider**,
-name the endpoint and enter its HTTPS base URL
-ending in `/v1`. Choose the API format the server accepts.
+name the endpoint and enter the server’s HTTPS base URL. Use the host root
+(for example, `https://models.example.com`) or include the server’s base path.
+Include `/v1` only if the server uses it. Omit the operation path. The Console
+appends it to the base URL when you choose the API format.
 
-| Server request                              | API format                                                                            | Dedicated Harness on OpenShell |
-| ------------------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------ |
-| `POST /v1/responses` with `input`           | [OpenAI Responses](https://platform.openai.com/docs/api-reference/responses/create)   | Codex or OpenClaw              |
-| `POST /v1/chat/completions` with `messages` | [OpenAI Chat Completions](https://platform.openai.com/docs/api-reference/chat/create) | OpenClaw                       |
+On **Create Agent → Basics**, Installation administrators can also select
+**Add model provider**. The same editor publishes to the Installation catalog.
+The form selects the provider if it is available to the Namespace and supports
+a Harness. You can then select a Namespace Credential Source that uses its Template.
+
+| Request at the host root                 | API format                                                                            | Dedicated Harness on OpenShell |
+| ---------------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------ |
+| `POST /responses` with `input`           | [OpenAI Responses](https://platform.openai.com/docs/api-reference/responses/create)   | Codex or OpenClaw              |
+| `POST /chat/completions` with `messages` | [OpenAI Chat Completions](https://platform.openai.com/docs/api-reference/chat/create) | OpenClaw                       |
 
 Use a DNS name or a [private IPv4 address](../../credential-sources/managed-static.md#custom-openai-compatible-endpoints).
-OCC retains the HTTPS port and any path prefix before `/v1`. Check the request
+OCC retains the HTTPS port and base path. Check the request
 preview and select or create an Installation-wide Static Template that approves it.
 
 Enter each offered model ID and optionally select a default for new Agents.
@@ -60,11 +67,11 @@ Compute translates the selected provider into each Harness's native configuratio
 Without a saved provider, model IDs and metadata remain in the Agent’s Configuration.
 Other providers and ChatGPT account authentication keep their existing paths.
 
-| Field                         | Requirement                         | Behavior                                                                  |
-| ----------------------------- | ----------------------------------- | ------------------------------------------------------------------------- |
-| `protocol`                    | Required when the object is present | `openai-responses` or `openai-completions`. Codex requires Responses.     |
-| `baseUrl`                     | Required when the object is present | HTTPS endpoint ending in `/v1`, optionally after a prefix such as `/api`. |
-| `supportsStandaloneWebSearch` | Optional boolean                    | Declares support for Codex standalone web search. Defaults to `false`.    |
+| Field                         | Requirement                         | Behavior                                                               |
+| ----------------------------- | ----------------------------------- | ---------------------------------------------------------------------- |
+| `protocol`                    | Required when the object is present | `openai-responses` or `openai-completions`. Codex requires Responses.  |
+| `baseUrl`                     | Required when the object is present | HTTPS base URL with an optional path. Omit the operation path.         |
+| `supportsStandaloneWebSearch` | Optional boolean                    | Declares support for Codex standalone web search. Defaults to `false`. |
 
 For a Dedicated Harness with a managed key, also check
 [credential destination authorization](#credential-destination-authorization).
@@ -128,17 +135,13 @@ receipt recovery, supply the same normalized values. See
 ## Use a team inference gateway on OpenShell
 
 Choose the Harness from the API the gateway exposes for the selected model.
-For a base URL of `https://models.example.com/team/v1`, the Static Template
+For a base URL of `https://models.example.com/team/ai`, the Static Template
 must allow the corresponding request on `models.example.com:443`.
 
 | Gateway protocol     | Dedicated Harness | Request                          |
 | -------------------- | ----------------- | -------------------------------- |
-| `openai-responses`   | Codex or OpenClaw | `POST /team/v1/responses`        |
-| `openai-completions` | OpenClaw          | `POST /team/v1/chat/completions` |
-
-Use the provider's documented base URL. Omit the operation suffix. If the
-gateway exposes only a path without a final `/v1`, ask its administrator for
-a compatible route. Appending `/v1` cannot create one.
+| `openai-responses`   | Codex or OpenClaw | `POST /team/ai/responses`        |
+| `openai-completions` | OpenClaw          | `POST /team/ai/chat/completions` |
 
 ### Keep team credentials separate
 
@@ -178,7 +181,7 @@ deploy_with_provider() {
   revision=$(request POST "$base/agents/$agent/deploy" --data '{
     "harnessOverrides": {
       "modelProvider": {
-        "baseUrl": "https://models.example.com/team/v1",
+        "baseUrl": "https://models.example.com/team/ai",
         "protocol": "openai-responses"
       }
     }
@@ -231,7 +234,9 @@ before deploying the replacement.
 URLs reject credentials, `@`, wildcards, whitespace, controls, queries, fragments,
 port zero, and ambiguous IPv4 spellings. For a private OpenShell endpoint
 such as `https://10.42.0.12:8443/v1`, approve `10.42.0.12` on port `8443`
-in the Static Template. If deployment fails, [check the route from the
+in the Static Template. The address must be outside the
+[protected cluster ranges](configuration.md#network).
+If deployment fails, [check the route from the
 OpenShell supervisor](../../../guides/operate/model-verification.md#check-a-private-endpoint-on-openshell).
 
 The removed `runtime.codexModelBaseUrl` and

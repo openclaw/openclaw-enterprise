@@ -44,7 +44,7 @@ deploying the draft. To correct pending files, delete and recreate the Agent.
 The optional `workspaceDefaultsId` is a SHA-256 defaults identity. Console sends
 the contents of all four files, including any edits, and the identity of the
 defaults it loaded. The controller rejects a stale identity with
-`409 RESOURCE_CONFLICT`. A runtime mismatch blocks initial setup.
+`409 RESOURCE_CONFLICT`. If an Agent still has pending setup tied to the old defaults, finish its first deployment before switching to an image with different defaults. The new image refuses that pending setup. Agents with a matching completion marker keep their files.
 See the [workspace guide](../../guides/topics/workspace-files.md) and
 [setup flow](../../flows/workspace-files.md) for recovery and runtime requirements.
 

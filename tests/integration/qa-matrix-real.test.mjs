@@ -412,6 +412,19 @@ test(
       );
       return;
     }
+    if (selection.sandboxNetworkPolicy) {
+      const { verifySandboxNetworkPolicy } =
+        await import("../helpers/qa-sandbox-network-policy.ts");
+      const driver = process.env.OCC_TEST_QA_SANDBOX_DRIVER;
+      await stage(
+        context,
+        driver === "openshell" ? "kubernetes/Codex/OpenShell" : "kubernetes/Codex/StrandsBox",
+        "only admitted Agent traffic reaches a private test destination after redeployment",
+        () => verifySandboxNetworkPolicy(driver),
+        "sandbox-network-policy",
+      );
+      return;
+    }
     const {
       createQaInstallation,
       prepareQaPluginCatalogs,

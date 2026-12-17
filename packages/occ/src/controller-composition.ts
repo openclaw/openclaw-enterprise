@@ -478,7 +478,7 @@ function createCredentialServices({
       const source = await transactions.read((state) =>
         state.credentialSources.findCredentialSource(namespaceId, sourceId),
       );
-      if (source?.ownerCapability !== "token_service" || source.type !== "oauth2-refresh-token") {
+      if (source === undefined || source.type !== "oauth2-refresh-token") {
         throw new ScopeViolationError("The OAuth Source is unavailable.");
       }
       return driverOperation(
@@ -679,6 +679,7 @@ export function createControllerComposition(
     { record: workRecorder.record, requestAuditId: currentRequestAuditId },
   );
   const sandboxPolicyOperations = createSandboxPolicyOperations({
+    reviewCredentialNetwork: (...args) => deploymentRequests.reviewCredentialNetwork(...args),
     repositoryCeiling: (namespaceId) =>
       repositoryPolicy.namespaceRepositoryNetworkPolicyCeiling(namespaceId),
     installationId: admittedInstallation.id,

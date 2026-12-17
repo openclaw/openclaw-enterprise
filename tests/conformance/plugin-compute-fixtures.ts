@@ -1,5 +1,10 @@
 import { nativeModelAdmission } from "./kubernetes-managed-release-cases.ts";
-import { apiKeyAuth, embeddedAuth, authContext } from "../helpers/kubernetes-routed-scenarios.mjs";
+import {
+  startupSource,
+  apiKeyAuth,
+  embeddedAuth,
+  authContext,
+} from "../helpers/kubernetes-routed-scenarios.mjs";
 import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
 import { createRequire } from "node:module";
@@ -106,7 +111,6 @@ export function revision({
   const configuration = { ...admitLoggingConfiguration({ ...native, gateway }, "info") };
   return {
     id: "revision-plugin-compute-1",
-    executionAdmission: { version: 2, mode: "unprotected" },
     namespaceId: tenant.id,
     agentId: agent.id,
     development: true,
@@ -118,6 +122,7 @@ export function revision({
     gatewayManagedMode: true,
     configuration,
     harnessAuth: harness?.mode === "embedded" ? embeddedAuth : apiKeyAuth,
+    credentialSources: [startupSource],
     ...(harness?.id === "openclaw" &&
       harness.mode === "dedicated" && {
         sandboxDriverId: nativeModel.sandboxDriver.id,

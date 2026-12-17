@@ -72,6 +72,7 @@ import {
   diagnosticDeadlineMs,
   diagnosticDeadlinePassed,
   diagnosticRequestTimeout,
+  realClusterExclusions,
   retryKubectlRead,
   withinDiagnosticDeadline,
 } from "../helpers/kubernetes-real.ts";
@@ -83,6 +84,9 @@ import {
   workerFailureDetail,
   rethrowOpenShellFailure,
 } from "../helpers/k3d-failure-diagnostics.ts";
+import { assertDockerImageId } from "../../scripts/ci/k3d-image-admission.ts";
+import { runDocker, waitForDockerLog } from "./runtime-image-docker.ts";
+import { startWorkspaceGatewayRelayContainer } from "./workspace-gateway-relay-container.ts";
 import { startWorkspaceGatewayHostRelay } from "./workspace-gateway-host-relay.ts";
 import { issueServingCertificate } from "./keycloak-issuer-material.ts";
 import { defaultKeycloakImage, startKeycloak } from "./keycloak-real.ts";
@@ -553,7 +557,14 @@ function throwOpenShellAbortReason(signal) {
 function createIntegrationSandboxDriverFactory(
   GrpcOpenShellGatewayClient,
   OpenShellGateway,
-  { gatewayTrustPem, observeScratchEffect, onGatewayInstall, upstreamProxy, workspaceCaPem },
+  {
+    gatewayTrustPem,
+    observeScratchEffect,
+    onGatewayInstall,
+    sandboxAddresses,
+    upstreamProxy,
+    workspaceCaPem,
+  },
 ) {
   const gatewayState = new Map();
   const endpointClients = new Map();
@@ -565,7 +576,7 @@ function createIntegrationSandboxDriverFactory(
     }
     // OCC reports gateway failures only as DEPENDENCY_UNAVAILABLE. Record which call failed and
     // its gRPC status, never request contents, so a registration regression is actionable.
-    const client = new GrpcOpenShellGatewayClient({ endpoint });
+    const client = new GrpcOpenShellGatewayClient({ endpoint, sandboxAddresses });
     const created = new Proxy(client, {
       get(target, property) {
         const value = Reflect.get(target, property, target);
@@ -751,7 +762,7 @@ function createIntegrationSandboxDriverFactory(
     const state = gatewayState.get(namespaceName);
     assert.ok(state, `OpenShell gateway for namespace ${namespaceName} was not initialized.`);
     if (auth !== undefined) {
-      return new GrpcOpenShellGatewayClient({ endpoint: state.endpoint, auth });
+      return new GrpcOpenShellGatewayClient({ endpoint: state.endpoint, auth, sandboxAddresses });
     }
     return clientForEndpoint(state.endpoint);
   };
@@ -949,6 +960,7 @@ async function prepareProductionInstallation(
   }
   const credential = withPrivateModel ? randomUUID() : modelCredential;
   const kubeconfig = await validateOpenShellPrerequisites(credential);
+  const excludedCidrs = await realClusterExclusions(kubectl);
   const identifier = randomUUID();
   const platformNamespace = `oce-openshell-${hash(identifier)}`;
   await kubectl("create", "namespace", platformNamespace);
@@ -1009,6 +1021,7 @@ async function prepareProductionInstallation(
     { composeProduction },
     { createControllerWorker },
     { kubernetesNamespaceName },
+    { openShellEndpointAddresses },
     { GrpcOpenShellGatewayClient },
     { OpenShellGateway },
     { AuthorizationV1Api, KubeConfig },
@@ -1019,6 +1032,7 @@ async function prepareProductionInstallation(
     import("../../apps/controller/src/composition/production.ts"),
     import("../../apps/controller/src/worker.ts"),
     import("../../apps/controller/src/drivers/compute/kubernetes/index.ts"),
+    import("../../apps/controller/src/drivers/sandbox/openshell/endpoint-addresses.ts"),
     import("../../apps/controller/src/backends/openshell/gateway-client.ts"),
     import("../../apps/controller/src/backends/openshell/backend.ts"),
     import(controllerRequire.resolve("@kubernetes/client-node")),
@@ -1034,6 +1048,7 @@ async function prepareProductionInstallation(
     : createOpenShellInstallationConfiguration;
   const configuration = buildInstallation({
     authentication: controller.authentication,
+    excludedCidrs,
     platformNamespace,
     gatewayImage,
     codexImage,
@@ -1154,6 +1169,8 @@ async function prepareProductionInstallation(
     GrpcOpenShellGatewayClient,
     OpenShellGateway,
     {
+      // The loopback transport must use the same destination checks as the installed Backend.
+      sandboxAddresses: openShellEndpointAddresses(excludedCidrs),
       observeScratchEffect,
       async onGatewayInstall(workspace) {
         context.after(
@@ -2090,6 +2107,72 @@ async function prepareProductionInstallation(
   };
 }
 
+// OpenShell excludes Pod, Service and node addresses even for the exact model host.
+// Give each DNS override its own peer on the private k3d network. It forwards raw
+// TCP to one fixture Pod only, without publishing a host port or terminating TLS.
+async function exposeModelUpstream(context, namespace, pod, targetPort) {
+  const image = process.env.OCC_DOCKER_RUNTIME_IMAGE;
+  assertDockerImageId(image, "OCC_DOCKER_RUNTIME_IMAGE");
+  assert.match(kubernetesContext, /^k3d-[a-z0-9-]+$/u);
+  await kubectl(
+    "expose",
+    `pod/${pod}`,
+    "--namespace",
+    namespace,
+    "--type=NodePort",
+    `--port=${modelPort}`,
+    `--target-port=${targetPort}`,
+  );
+  await kubectl(
+    "wait",
+    "--namespace",
+    namespace,
+    "--for=condition=Ready",
+    `pod/${pod}`,
+    "--timeout=180s",
+  );
+  const service = await resource("service", pod, namespace);
+  const { nodePort } = service.spec.ports[0];
+  assert.ok(Number.isInteger(nodePort) && nodePort > 0);
+  const relayName = `oce-${pod}-${randomUUID()}`;
+  const program = `
+    const net = require("node:net");
+    net.createServer((client) => {
+      const upstream = net.connect(${nodePort}, "${kubernetesContext}-server-0");
+      client.on("error", () => upstream.destroy());
+      upstream.on("error", () => client.destroy());
+      client.pipe(upstream).pipe(client);
+    }).listen(${modelPort}, "0.0.0.0", () => console.log("listening"));
+  `;
+  await startWorkspaceGatewayRelayContainer(context, {
+    containerEngine: process.env.OCC_DOCKER_BIN ?? "docker",
+    relayName,
+    runArguments: [
+      "--pull=never",
+      "--network",
+      kubernetesContext,
+      "--read-only",
+      "--cap-drop=ALL",
+      "--security-opt=no-new-privileges",
+      "--entrypoint",
+      "node",
+      image,
+      "-e",
+      program,
+    ],
+  });
+  await waitForDockerLog(relayName, /^listening$/mu);
+  const { stdout } = await runDocker([
+    "inspect",
+    "--format",
+    "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
+    relayName,
+  ]);
+  const address = stdout.trim();
+  assert.ok(isIPv4(address), "The model upstream needs a private k3d address.");
+  return address;
+}
+
 const untrustedCaName = "OCE untrusted upstream CA";
 
 /**
@@ -2157,28 +2240,9 @@ async function startUntrustedTlsObserver(context) {
     "-e",
     program,
   );
-  await kubectl(
-    "create",
-    "service",
-    "clusterip",
-    "untrusted-tls",
-    "--namespace",
-    namespace,
-    "--tcp=443:8443",
-    ...(modelPort === 443 ? [] : [`--tcp=${modelPort}:8443`]),
-  );
-  await kubectl(
-    "wait",
-    "--namespace",
-    namespace,
-    "--for=condition=Ready",
-    "pod/untrusted-tls",
-    "--timeout=180s",
-  );
-  const service = await resource("service", "untrusted-tls", namespace);
   return {
     namespace,
-    address: service.spec.clusterIP,
+    address: await exposeModelUpstream(context, namespace, "untrusted-tls", 8443),
     events: async () =>
       (await kubectl("logs", "pod/untrusted-tls", "--namespace", namespace))
         .split("\n")
@@ -3746,9 +3810,8 @@ function modelEndpointSupportsDnsProofs() {
 }
 
 /**
- * Serves the model host from an upstream signed by a CA nothing trusts. The model profile allows
- * the provider's exact host even at a cluster address, so OpenShell connects, and must refuse
- * the certificate before Codex's request, and the key OpenShell would insert, leaves the proxy.
+ * OpenShell must reach the model host and reject its untrusted certificate before
+ * sending the request or inserting the model key into an upstream request.
  * It runs on a freshly replaced Harness, which holds no connection to the real provider.
  */
 async function assertModelRouteRefusesUntrustedUpstream(topology, replacementId) {
@@ -3968,7 +4031,7 @@ async function replacementActivationDiagnostic(topology, revision, worker) {
 // A direct dial to an empty Service can hang past the turn deadline. Close the
 // incoming TLS connection as soon as the fixed upstream dial fails. The relay
 // never terminates TLS and records only the outcome, never the client bytes.
-async function startModelOutageRelay(namespace, address) {
+async function startModelOutageRelay(context, namespace, address) {
   const program = `
     const net = require("node:net");
     net.createServer((client) => {
@@ -4003,26 +4066,8 @@ async function startModelOutageRelay(namespace, address) {
     "-e",
     program,
   );
-  await kubectl(
-    "expose",
-    "pod/model-relay",
-    "--namespace",
-    namespace,
-    `--port=${modelPort}`,
-    "--target-port=8444",
-  );
-  await kubectl(
-    "wait",
-    "--namespace",
-    namespace,
-    "--for=condition=Ready",
-    "pod/model-relay",
-    "--timeout=180s",
-  );
-  const service = await resource("service", "model-relay", namespace);
-  assert.ok(isIP(service.spec.clusterIP));
   return {
-    address: service.spec.clusterIP,
+    address: await exposeModelUpstream(context, namespace, "model-relay", 8444),
     outcomes: async () =>
       (await kubectl("logs", "pod/model-relay", "--namespace", namespace))
         .split("\n")
@@ -4030,7 +4075,7 @@ async function startModelOutageRelay(namespace, address) {
   };
 }
 
-async function assertModelProviderOutageFailsClosed(topology, replacementId) {
+async function assertModelProviderOutageFailsClosed(context, topology, replacementId) {
   if (!modelEndpointSupportsDnsProofs()) {
     process.stderr.write(
       "OpenShell integration: model provider outage not tested; the model endpoint is an address.\n",
@@ -4076,7 +4121,7 @@ async function assertModelProviderOutageFailsClosed(topology, replacementId) {
     const address = outage.spec.clusterIP;
     assert.ok(isIP(address), "model outage requires a Service address");
     stage = "outage relay";
-    const relay = await startModelOutageRelay(untrustedTls.namespace, address);
+    const relay = await startModelOutageRelay(context, untrustedTls.namespace, address);
     restoreDns = true;
     stage = "DNS override";
     await setModelProviderDns(topology, relay.address);
@@ -5878,7 +5923,7 @@ export function registerProviderLifecycleTest(workflow) {
             "OpenShell integration: tool upstream outage verified; testing a model provider outage.\n",
           );
           await measureOpenShellStage(testContext, "model-outage", () =>
-            assertModelProviderOutageFailsClosed(topology, replacementId),
+            assertModelProviderOutageFailsClosed(context, topology, replacementId),
           );
         }
         if (workflow === "withdrawal") {

@@ -129,10 +129,10 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
         executionMode: "dedicated",
       });
       const { options } = await saveRepositoryPolicy(fixture, owner, []);
-      // Older Workers could apply a repository policy to this unprotected revision.
+      // Older Workers could apply a repository policy to this revision without staged credentials.
       // It must never be treated as ordinary execution after the policy path is retired.
       const candidate = await fixture.revision(owner, 1, options);
-      assert.equal(candidate.executionAdmission.mode, "unprotected");
+      assert.equal(candidate.credentialDeployment, undefined);
       const { owner: control, candidate: ordinary } = await fixture.admitInitialRevision(
         "no-explicit-repository-policy",
       );
@@ -183,13 +183,14 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
         });
       });
 
-      const validated: string[] = [];
+      let validated = 0;
       const prepared: string[] = [];
       await fixture.start({
         ...fixture.compute,
         requiresStoppedPredecessors: () => true,
         validateExecutionAdmission(revision) {
-          validated.push(revision.executionAdmission.mode);
+          assert.equal(revision.credentialDeployment, undefined);
+          validated++;
         },
         async prepareRevision(revision, context) {
           prepared.push(revision.id);
@@ -203,8 +204,7 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
       const status = await fixture.deploymentStatus(owner, { id });
       assert.equal(status.status, "failed");
       assert.equal(status.error?.code, result.reasonCode);
-      assert.ok(validated.length > 0);
-      assert.ok(validated.every((mode) => mode === "unprotected"));
+      assert.ok(validated > 0);
       assert.deepEqual(prepared, [ordinary.id]);
       assert.equal((await fixture.currentAgent(owner))?.activeRevisionId, ordinary.id);
 

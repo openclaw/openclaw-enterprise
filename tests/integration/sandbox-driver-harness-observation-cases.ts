@@ -127,12 +127,12 @@ export async function verifySandboxDriverHarnessObservation({
   };
   const patRevision: typeof revision = {
     ...revision,
-    executionAdmission: { version: 8, mode: "standalone" },
+    credentialSources: [
+      { sourceId: "cs_pat", sourceType: "static", tokenServiceInstanceId: "tokens" },
+    ],
     harnessAuth: {
       method: "credential_source",
       sourceId: "cs_pat",
-      sourceType: "static",
-      tokenServiceInstanceId: "tokens",
     },
     credentialDeployment: {
       proxyDriverId: driver.id,
@@ -148,12 +148,9 @@ export async function verifySandboxDriverHarnessObservation({
           consumer: { kind: "model", providerId: "codex" },
           sourceRef: { kind: "credential_source", id: "cs_pat", namespaceId: revision.namespaceId },
           projection: { environment: "CODEX_ACCESS_TOKEN" },
-        },
-      ],
-      injectionPolicies: [
-        {
-          bindingRef: "model",
-          allowedRequests: [{ ...accountRequest, presentation: { header: "authorization" } }],
+          injectionPolicy: {
+            allowedRequests: [{ ...accountRequest, presentation: { header: "authorization" } }],
+          },
         },
       ],
     },

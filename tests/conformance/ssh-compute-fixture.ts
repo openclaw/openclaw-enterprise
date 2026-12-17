@@ -86,7 +86,6 @@ export function revision(
     configurationId: `configuration-${agentId}`,
     configurationKind: "agent",
     configurationGeneration: number,
-    executionAdmission: { version: 2, mode: "unprotected" },
     configuration: admitLoggingConfiguration(
       {
         gateway: { mode: "local" },

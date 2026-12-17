@@ -368,6 +368,7 @@ Template edits to running Agents. This design keeps each revision’s approved r
   [endpoint authority](../20261125-oauth-endpoint-authority.md),
   [allowed token URLs](../20261201-oauth-client-token-urls.md).
 - **Deployment.** [Worker preparation and activation](worker-credential-configuration.md),
+  [proposed Credential Proxy contract changes](credential-proxy-contract.md),
   [optional Plugin Source withdrawal](worker-credential-configuration.md#amendment-continue-without-a-withdrawn-optional-plugin-source),
   [Gateway startup credentials](../20261125-gateway-startup-credentials.md),
   [credential headers for approved requests](generic-credential-presentations.md).

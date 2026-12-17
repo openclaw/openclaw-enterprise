@@ -163,8 +163,8 @@ export function pluginRuntimeSpecForRevision(
   publicGithubRead?: CodexPublicGithubRead,
 ): PluginRuntimeSpec | undefined {
   assertExecutionAdmission(revision);
-  if (publicGithubRead !== undefined && revision.executionAdmission.mode !== "unprotected") {
-    throw new Error("The public GitHub reader requires unprotected execution.");
+  if (publicGithubRead !== undefined && revision.credentialDeployment !== undefined) {
+    throw new Error("The public GitHub reader cannot use staged credential delivery.");
   }
   const state = revision.plugins;
   if (!validPluginRevisionState(state)) {

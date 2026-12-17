@@ -137,7 +137,7 @@ No request means no extra tests. Keep this action disabled during migration.
 
 ### 5. Deliver End2End and switch release qualification
 
-- [ ] **[PR 11](https://github.com/openclaw/openclaw-enterprise/pull/8833) — In progress.** [Manual bootstrap checks](../../docs/testing/ci.md#run-a-bootstrap-check).
+- [ ] **[PR 11](https://github.com/openclaw/openclaw-enterprise/pull/8833) — Merged. Live verification pending.** [Manual bootstrap checks](../../docs/testing/ci.md#run-a-bootstrap-check).
   - [x] Add a protected caller for [both paths](../rfcs/20261130-integration-test-strategy/end2end.md#bootstrap).
     Reject unsupported targets before setup. Keep both untagged.
   - [x] Reuse local setup through operator sign-in and the production Helm
