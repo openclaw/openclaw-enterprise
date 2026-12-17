@@ -175,9 +175,14 @@ interface ProgramDefinition {
 }
 ```
 
-One Harness ID and mode can support several engines. An embedded `openclaw`
-Gateway could start local Codex if the Installation explicitly approves it
-and the Drivers support it.
+A Harness can support multiple execution engines in the same mode. For
+example, OpenClaw can already run turns through a local Codex app-server.
+OCE currently requires dedicated execution for Codex.
+
+Selecting the engine separately from the Harness ID and execution mode
+would let OCC approve local Codex for an embedded OpenClaw Gateway when
+Installation policy permits it and the selected Drivers can enforce the
+engine's execution, isolation and credential requirements.
 
 OCC uses `AgentRuntimes` to check the choice. `AgentRevision.harness`
 keeps the ID, mode and descriptor version. `AgentRevision.harnessSelection`
