@@ -127,6 +127,10 @@ async function ownedNamespace(name: string, namespaceId?: string) {
   return uid;
 }
 
+function markStage(stage: "helm" | "doctor" | "network" | "operator" | "evidence") {
+  return writeFile(join(root, "stage"), stage, { mode: 0o600 });
+}
+
 async function install(controller: string, runtime: string) {
   await checkEmpty();
   await mkdir(directory, { mode: 0o700 });
@@ -162,6 +166,7 @@ async function install(controller: string, runtime: string) {
     codexImage: runtime,
   });
   Object.assign(configuration.drivers, { token_service: { id: "occ", configuration: {} } });
+  await markStage("helm");
   const { serviceKey } = await installProductionHelmControlPlane({
     selection,
     namespace: system,
@@ -183,6 +188,7 @@ async function install(controller: string, runtime: string) {
       process.stdout.write(message + "\n");
     },
   });
+  await markStage("doctor");
   assert.ok(await ownedNamespace(retained));
   // Check the original migration and bootstrap Job against the CLI receipt.
   await run(join(directory, "occ"), [
@@ -413,8 +419,11 @@ if (args[0] === "teardown") {
   assert.ok(runtime && /^127\.0\.0\.1:\d+\/oce-runtime@sha256:[0-9a-f]{64}$/.test(runtime));
   assert.equal(controller.split("/")[0], runtime.split("/")[0]);
   const { serviceKey, systemUid } = await install(controller, runtime);
+  await markStage("network");
   await verifyNetwork(controller);
+  await markStage("operator");
   const evidence = await verifyOperator(serviceKey);
+  await markStage("evidence");
   await writeFile(
     join(root, "evidence.json"),
     JSON.stringify({ clusterUid, systemUid, ...evidence }),

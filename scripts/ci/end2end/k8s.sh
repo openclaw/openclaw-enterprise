@@ -75,13 +75,30 @@ prepare_host() {
   printf '%s\n' "$OCC_BOOTSTRAP_CLUSTER_UID" > "$root/uid"
 }
 
+# The private log can contain credentials. Report only fixed messages, even
+# when the installer times out or the stage file is missing or incomplete.
+report_install_failure() {
+  local stage=
+  if [[ -f $root/stage ]]; then
+    stage=$(<"$root/stage")
+  fi
+  case "$stage" in
+    helm) echo "::error::Helm installation failed. Check the chart, database and image settings." ;;
+    doctor) echo "::error::Installation verification failed. Compare the bootstrap Job with the installation receipt." ;;
+    network) echo "::error::Traffic verification failed. Check Pod readiness and NetworkPolicy enforcement." ;;
+    operator) echo "::error::Operator verification failed. Check API access and tenant role bindings." ;;
+    evidence) echo "::error::Evidence verification failed. Check the cluster and namespace UIDs." ;;
+    *) echo "::error::Kubernetes setup failed. Check the host, image references and database TLS setup." ;;
+  esac
+}
+
 case "$*" in
   "")
     mkdir -m 700 "$root"
     printf '%s\n' "$owner" > "$root/owner"
     trap 'echo "::error::Could not prepare the disposable Kubernetes host."' ERR
     prepare_host > "$root/host.log" 2>&1
-    trap 'echo "::error::Kubernetes installation or verification failed. Output is private."' ERR
+    trap report_install_failure ERR
     timeout --kill-after=15s 50m node scripts/ci/end2end/k8s.ts > "$root/install.log" 2>&1
     jq -er --arg uid "$OCC_BOOTSTRAP_CLUSTER_UID" \
       'select(.clusterUid == $uid) | [.clusterUid,.systemUid,.tenantUid] | select(all(.[]; type == "string" and test("^[0-9a-f-]{36}$"))) | .[]' \
