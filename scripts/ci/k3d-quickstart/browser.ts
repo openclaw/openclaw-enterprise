@@ -8,7 +8,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright";
-import type { Browser, Page } from "playwright";
+import type { Browser, Page, WebSocket } from "playwright";
 import { textFromFrame, waitForStockUi } from "../../../tests/helpers/native-ui-chat.ts";
 import { launchTrustingBrowser } from "../../../tests/helpers/trusted-chromium.ts";
 import { isRecord } from "../records.ts";
@@ -308,7 +308,41 @@ export function formatTerminalAssistantTimeoutError(counters: AssistantFrameCoun
 let stage = "initialize";
 let browser: Browser | undefined;
 
-async function openAgent(consolePage: Page, origin: string, sessionKey?: string) {
+export async function nativeAgentOrigin(
+  owner: Page,
+  namespace: string,
+  agent: string,
+  revision: string,
+  nativeAdminDomain: string,
+) {
+  const access = await owner.evaluate(async (path) => {
+    const response = await fetch(path, { mode: "same-origin", redirect: "error" });
+    if (!response.ok) {
+      throw new Error("Native Agent access failed");
+    }
+    const envelope: unknown = await response.json();
+    if (typeof envelope !== "object" || envelope === null || !("data" in envelope)) {
+      throw new Error("Native Agent access response is missing data");
+    }
+    return envelope.data;
+  }, `/namespaces/${namespace}/agents/${agent}/native-admin`);
+  assert.ok(isRecord(access));
+  assert.equal(access.activeRevisionId, revision);
+  assert.equal(access.status, "available");
+  assert.ok(typeof access.origin === "string");
+  const nativeOrigin = new URL(access.origin);
+  assert.equal(nativeOrigin.protocol, "https:");
+  assert.ok(nativeOrigin.hostname.endsWith("." + nativeAdminDomain));
+  assert.equal(nativeOrigin.port, new URL(owner.url()).port);
+  return nativeOrigin;
+}
+
+export async function openAgent(
+  consolePage: Page,
+  origin: string,
+  sessionKey?: string,
+  observeSocket?: (socket: WebSocket) => void,
+) {
   const [page] = await Promise.all([
     consolePage.waitForEvent("popup", { timeout: 60_000 }),
     consolePage.getByRole("link", { name: "Open Agent UI", exact: true }).click(),
@@ -319,6 +353,7 @@ async function openAgent(consolePage: Page, origin: string, sessionKey?: string)
     if (new URL(ws.url()).origin !== origin.replace("https:", "wss:")) {
       return;
     }
+    observeSocket?.(ws);
     ws.on("framereceived", (frame) => {
       frames.push(classifyAssistantFrame(textFromFrame(frame)));
     });
@@ -471,25 +506,14 @@ async function main() {
     const detail = new URL(`/console/agents/${agent}`, origin);
     detail.search = new URLSearchParams({ namespace, revision, tab: "workspace" }).toString();
     await owner.goto(detail.href);
-    const access = await owner.evaluate(async (path) => {
-      const response = await fetch(path, { mode: "same-origin", redirect: "error" });
-      if (!response.ok) {
-        throw new Error("Native Agent access failed");
-      }
-      const envelope: unknown = await response.json();
-      if (typeof envelope !== "object" || envelope === null || !("data" in envelope)) {
-        throw new Error("Native Agent access response is missing data");
-      }
-      return envelope.data;
-    }, `/namespaces/${namespace}/agents/${agent}/native-admin`);
-    assert.ok(isRecord(access));
-    assert.equal(access.activeRevisionId, revision);
-    assert.equal(access.status, "available");
-    assert.ok(typeof access.origin === "string");
-    const nativeOrigin = new URL(access.origin);
-    assert.equal(nativeOrigin.protocol, "https:");
-    assert.ok(nativeOrigin.hostname.endsWith("." + nativeAdminDomain));
-    assert.equal(nativeOrigin.port, origin.port);
+    assert.equal(new URL(owner.url()).origin, origin.origin);
+    const nativeOrigin = await nativeAgentOrigin(
+      owner,
+      namespace,
+      agent,
+      revision,
+      nativeAdminDomain,
+    );
     allowed.add(nativeOrigin.origin);
 
     let history: BrowserHistory;

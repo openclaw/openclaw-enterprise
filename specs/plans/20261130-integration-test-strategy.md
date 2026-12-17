@@ -5,7 +5,7 @@ rfc: ../rfcs/20261130-integration-test-strategy/index.md
 # Move OCE tests to QA Matrix and End2End
 
 - **ID** RFC-20261130-integration-test-strategy
-- **Delivery status** PRs 1–10 and three follow-ups merged. PRs 11 and 12 add manual End2End checks. PRs 13 and 14 are planned. See the [delivery record](#delivery-record).
+- **Delivery status** PRs 1–12 and three follow-ups merged. PR 13 adds First Agent by Console. PR 14 is planned. See the [delivery record](#delivery-record).
 - **Owners** CI maintainers own selection. Feature and release maintainers verify results.
 - **Authority** [Proposed test strategy](../rfcs/20261130-integration-test-strategy/index.md)
 - **Original inventory** [main at d5575b5efeec7568d6e58985eb1410d4711bd882](https://github.com/openclaw/openclaw-enterprise/commit/d5575b5efeec7568d6e58985eb1410d4711bd882)
@@ -146,7 +146,7 @@ No request means no extra tests. Keep this action disabled during migration.
   - [ ] Run each path on protected `main`. Check API and Console access on k3d,
     tenant permissions and traffic denial on Kubernetes. Verify cleanup on
     success and after partial installation. Confirm the host cluster survives.
-- [ ] **[PR 12](https://github.com/openclaw/openclaw-enterprise/pull/8858) — In progress.** [First Agent by API](../../docs/testing/ci.md#run-first-agent-by-api).
+- [ ] **[PR 12](https://github.com/openclaw/openclaw-enterprise/pull/8858) — Merged. Main verification pending.** [First Agent by API](../../docs/testing/ci.md#run-first-agent).
   - [x] Add an approved manual request for one dedicated Codex Agent on
     k3d with OpenShell. Reuse installation, deployment, Slack and cleanup
     helpers. Keep existing selections and both run tags unchanged.
@@ -156,14 +156,19 @@ No request means no extra tests. Keep this action disabled during migration.
     test environment. Use the existing test App for PRs. Verify the read-only
     Agent grant and observer token separately from the App's write permissions.
     Keep release credentials and bootstrap on protected `main`.
-  - [ ] Verify the PR journey and its cleanup in CI. Keep this result separate from release evidence.
+  - [x] The [protected PR run](https://github.com/openclaw/openclaw-enterprise/actions/runs/49944985209/job/153942748131) verified both services in Slack, recall and cleanup with the [catalog fix](https://github.com/openclaw/openclaw-enterprise/pull/8879). This run cannot qualify a release.
   - [ ] On protected `main`, verify [Slack, GitHub and Linear](../rfcs/20261130-integration-test-strategy/end2end.md#first-agent)
     on the same Agent. Check denial, the combined reply, recall and cleanup
     after success and partial failure.
-- [ ] **PR 13 — Planned. First Agent by Console.** Repeat through the UI.
-  Preserve onboarding and recall. Verify a supported
-  [environment swap](../rfcs/20261130-integration-test-strategy/end2end.md#swap-an-environment).
-  Preserve existing quickstart callers when replacing their test steps.
+- [ ] **PR 13 — In progress. [First Agent by Console](../../docs/testing/ci.md#run-first-agent).**
+  - [x] Reuse the installation, Slack queue, service checks and cleanup.
+    Keep quickstart callers and existing selections. Require the same OCE team
+    approval for `e2e-first-agent-console` as for the API label.
+  - [ ] Verify creation, each saved view, deployments, onboarding, both Slack
+    replies, GitHub, Linear, recall and cleanup in a live browser run.
+  - [ ] Verify the [environment swap](../rfcs/20261130-integration-test-strategy/end2end.md#swap-an-environment)
+    on a prepared Kubernetes target. Standalone bootstrap lacks OpenShell,
+    browser routing and channel egress. Reject it for First Agent.
 - [ ] **PR 14 — Planned. Switch Full Integration and release callers.**
   Combine `full-integ` selections from both workflows in the approved run.
   Match today's scheduled, focused, manual and release selections. Keep

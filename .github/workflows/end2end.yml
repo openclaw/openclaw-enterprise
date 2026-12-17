@@ -9,9 +9,9 @@ on:
         description: End2End scenario
         required: true
         type: choice
-        options: [bootstrap/k3d, bootstrap/k8s, first-agent/api]
+        options: [bootstrap/k3d, bootstrap/k8s, first-agent/api, first-agent/console]
       target:
-        description: "Choose local-k3d for k3d or first-agent/api, standalone-k3s for k8s"
+        description: "Choose local-k3d for k3d or First Agent, standalone-k3s for k8s"
         required: true
         type: choice
         options: [local-k3d, standalone-k3s]
@@ -24,13 +24,16 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' && github.event.action == 'labeled' &&
-       github.event.label.name == 'e2e-first-agent-api' && github.run_attempt == '1' &&
+       (github.event.label.name == 'e2e-first-agent-api' || github.event.label.name == 'e2e-first-agent-console') &&
+       github.run_attempt == '1' &&
        github.repository == 'openclaw/openclaw-enterprise' &&
        github.event.pull_request.head.repo.full_name == github.repository &&
        github.event.pull_request.state == 'open' && !github.event.pull_request.draft &&
        github.event.pull_request.user.type == 'User' && github.event.sender.type == 'User')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    outputs:
+      scenario: ${{ github.event_name == 'workflow_dispatch' && inputs.scenario || steps.review.outputs.scenario }}
     steps:
       - name: Require one supported pair on protected main
         if: github.event_name == 'workflow_dispatch'
@@ -47,19 +50,27 @@ jobs:
             exit 1
           }
           case "$SCENARIO:$TARGET" in
-            bootstrap/k3d:local-k3d|bootstrap/k8s:standalone-k3s|first-agent/api:local-k3d) ;;
+            bootstrap/k3d:local-k3d|bootstrap/k8s:standalone-k3s|first-agent/api:local-k3d|first-agent/console:local-k3d) ;;
             *) echo "::error::Unsupported End2End scenario or target."; exit 1 ;;
           esac
       - name: Identify the pull request for team review
+        id: review
         if: github.event_name == 'pull_request'
         env:
+          LABEL: ${{ github.event.label.name }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           [[ "$GITHUB_REF" == "refs/pull/$PR_NUMBER/merge" && "$GITHUB_WORKFLOW_SHA" == "$GITHUB_SHA" ]]
-          printf 'Review first-agent/api for #%s at head %s and merge %s.\n' \
-            "$PR_NUMBER" "$HEAD_SHA" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          case "$LABEL" in
+            e2e-first-agent-api) scenario=first-agent/api ;;
+            e2e-first-agent-console) scenario=first-agent/console ;;
+            *) exit 1 ;;
+          esac
+          printf 'scenario=%s\n' "$scenario" >> "$GITHUB_OUTPUT"
+          printf 'Review %s for #%s at head %s and merge %s.\n' \
+            "$scenario" "$PR_NUMBER" "$HEAD_SHA" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
 
   approve:
     if: github.event_name == 'workflow_dispatch'
@@ -182,13 +193,15 @@ jobs:
           REGISTRY: ${{ steps.registry.outcome }}
         run: bash scripts/ci/end2end/result.sh
 
-  first-agent-api:
-    name: End2End (first-agent/api on local-k3d, dedicated Codex, OpenShell)
-    needs: runtime-artifact
+  first-agent:
+    name: End2End (${{ needs.select.outputs.scenario }} on local-k3d, dedicated Codex, OpenShell)
+    needs: [select, runtime-artifact]
     if: >-
-      !cancelled() && needs.runtime-artifact.result == 'success' && github.run_attempt == '1' &&
+      !cancelled() && github.run_attempt == '1' && needs.select.result == 'success' &&
+      needs.runtime-artifact.result == 'success' &&
+      (needs.select.outputs.scenario == 'first-agent/api' || needs.select.outputs.scenario == 'first-agent/console') &&
       (github.event_name == 'pull_request' ||
-       (github.event_name == 'workflow_dispatch' && inputs.scenario == 'first-agent/api' && inputs.target == 'local-k3d'))
+       (github.event_name == 'workflow_dispatch' && inputs.scenario == needs.select.outputs.scenario && inputs.target == 'local-k3d'))
     environment: ${{ github.event_name == 'pull_request' && 'integration-end2end-pr' || 'integration-main' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 260
@@ -203,6 +216,7 @@ jobs:
       queue: max
     env:
       CI: "1"
+      OCC_TEST_FIRST_AGENT_SCENARIO: ${{ needs.select.outputs.scenario }}
       OCC_TEST_BROWSER_EXECUTABLE: /opt/google/chrome/chrome
       OCC_CI_RUNTIME_ARTIFACT_SHA256: ${{ needs.runtime-artifact.outputs.archive-sha256 }}
       OCC_CI_RUNTIME_ARTIFACT_SOURCE_SHA: ${{ needs.runtime-artifact.outputs.source-sha }}
@@ -263,7 +277,13 @@ jobs:
           OCE_FIRST_AGENT_GITHUB_INSTALLATION_ID: ${{ github.event_name == 'workflow_dispatch' && vars.OCE_FIRST_AGENT_GITHUB_INSTALLATION_ID || github.event_name == 'pull_request' && secrets.OCE_PR_FIRST_AGENT_GITHUB_INSTALLATION_ID || '' }}
           OCE_FIRST_AGENT_GITHUB_REPOSITORY: ${{ github.event_name == 'workflow_dispatch' && vars.OCE_FIRST_AGENT_GITHUB_REPOSITORY || github.event_name == 'pull_request' && secrets.OCE_PR_FIRST_AGENT_GITHUB_REPOSITORY || '' }}
           OCE_FIRST_AGENT_GITHUB_DENIED_REPOSITORY: ${{ github.event_name == 'workflow_dispatch' && vars.OCE_FIRST_AGENT_GITHUB_DENIED_REPOSITORY || github.event_name == 'pull_request' && secrets.OCE_PR_FIRST_AGENT_GITHUB_DENIED_REPOSITORY || '' }}
-        run: node scripts/ci/end2end/first-agent-api.ts
+        run: |
+          set -euo pipefail
+          case "$OCC_TEST_FIRST_AGENT_SCENARIO" in
+            first-agent/api) node scripts/ci/end2end/first-agent-api.ts ;;
+            first-agent/console) node scripts/ci/end2end/first-agent-console.ts ;;
+            *) echo "::error::Unsupported First Agent scenario."; exit 1 ;;
+          esac
       - name: Check cluster removal, recover Slack threads and clear private inputs
         id: cleanup
         if: always() && steps.accounts.outcome != 'skipped' && steps.accounts.outcome != ''
