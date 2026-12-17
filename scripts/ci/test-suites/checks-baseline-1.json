@@ -933,6 +933,7 @@
         "cases": {
           "the retried Gateway must converge to one Ready Pod on the expected binding": "drivers/channel/change-proxy",
           "all serving Gateway endpoints must target the observed Pod": "drivers/channel/change-proxy",
+          "a Ready endpoint rechecks a Gateway listed before IP assignment": "network/enforce-egress",
           "a deleting Ready Pod still counts against the retried Gateway limit": "drivers/channel/change-proxy",
           "missing and ambiguous Gateway evidence stays separate from confirmed observations": "drivers/channel/change-proxy",
           "a Gateway CONNECT probe reports fixed progress and requires a successful exec": "drivers/channel/change-proxy",
