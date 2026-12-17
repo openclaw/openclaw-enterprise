@@ -22,7 +22,11 @@ import { join } from "node:path";
 import { after } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
-import { renderPresetTemplate } from "../../packages/contracts/src/index.ts";
+import {
+  renderPresetTemplate,
+  WORKSPACE_DEFAULTS,
+  WORKSPACE_DEFAULTS_ID,
+} from "../../packages/contracts/src/index.ts";
 import { normalizeOpenAiBaseUrl } from "../../apps/controller/src/drivers/openai-endpoint.ts";
 import {
   authenticatedHeaders,
@@ -1243,6 +1247,13 @@ function registerProductionTopologyCleanups(context, operations) {
  */
 async function arrangeProductionTopology(testContext, mode, slack, options = {}) {
   assert.ok(slack === undefined || mode === "dedicated", "Slack requires a dedicated Gateway.");
+  const workspaceFiles =
+    options.workspaceFiles === true
+      ? {
+          initialWorkspaceFiles: { ...WORKSPACE_DEFAULTS },
+          workspaceDefaultsId: WORKSPACE_DEFAULTS_ID,
+        }
+      : {};
   // node:test would run these cleanups oldest-first and stop at the first failure (finding 1711).
   const context = withBoundedTeardown(testContext, { label: "production topology teardown" });
   const loggingObservationStartedAt = Date.now();
@@ -2093,6 +2104,7 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
       requestId: `req_${randomUUID()}`,
       nativeAdmin: true,
       configuration: { kind: "agent", ...launch.configuration },
+      ...workspaceFiles,
     });
     assert.equal(admitted.status, 202, JSON.stringify(admitted.error));
     const provisioned = await waitFor("native admin provisioning handoff", async () => {
@@ -2143,6 +2155,7 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
     agent = await request("POST", `/namespaces/${namespaceId}/agents`, {
       ...launch.agent,
       configurationId: configuration.data.id,
+      ...workspaceFiles,
     });
     assert.equal(agent.status, 201, JSON.stringify(agent.error));
     assert.deepEqual(agent.data.harnessAuth, launch.agent.harnessAuth);

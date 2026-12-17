@@ -6,7 +6,12 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { defaultAgentModel } from "../../../apps/controller/src/console/agents/starter-model.mts";
-import type { AgentAuditPage, AuditContentKind } from "../../../packages/contracts/src/index.ts";
+import {
+  WORKSPACE_DEFAULTS,
+  WORKSPACE_DEFAULTS_ID,
+  type AgentAuditPage,
+  type AuditContentKind,
+} from "../../../packages/contracts/src/index.ts";
 import { createHarnessConfiguration } from "../../../tests/helpers/harness-configuration.ts";
 import { mountsGatewayRevision } from "../../first-agent-model.ts";
 import { record } from "../records.ts";
@@ -2611,6 +2616,10 @@ export async function createCodexAgent(
     executionMode: "dedicated",
     harnessAuth: { method: "credential_source", sourceId },
     credentialSources: [{ sourceId }],
+    // The smoke writes and re-reads this workspace across stop and start, which needs a
+    // durable workspace setup record; the Console create path submits the same stock files.
+    initialWorkspaceFiles: { ...WORKSPACE_DEFAULTS },
+    workspaceDefaultsId: WORKSPACE_DEFAULTS_ID,
   });
   const agentId = wireField(created, "id") as string;
   await Promise.all([

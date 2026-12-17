@@ -35,7 +35,13 @@ defines API omission, empty values, and the pinned defaults contract.
 ## Edit a file
 
 You need `read` on the Agent to load files and `operate` to save them. The Agent
-must have a selected version and a reachable gateway. Platform workspace access
+must have a selected version and a reachable gateway. Saving also requires a
+durable workspace setup record, which creating the Agent with workspace files
+supplies. An Agent created without initial workspace files has none, so its
+workspace is re-initialized with the stock files when its runtime is recreated;
+OCE refuses the save instead of losing the edit. Recreate such an Agent with
+workspace files if you need to edit them.
+Platform workspace access
 is documented for [Kubernetes](../deploy/workspace-routing.md#agent-workspace-files);
 it is not available with the bundled [SSH Driver](../../reference/drivers/ssh-compute.md#credentials-and-supported-boundaries).
 
@@ -69,6 +75,10 @@ not put credentials in these files. Use a
   edit before you select **Reload** for the affected file. Compare the result
   with your copy before deciding whether to save again. A failure for one file
   does not establish what happened to the others.
+- **A save is refused as a conflict:** the Agent may be stopping, have no
+  running version, or have no durable workspace setup record. The last case
+  needs an Agent created with workspace files; retrying the save cannot make it
+  durable.
 - **The request is rejected:** check that the file has one of the four supported
   names. For a load, check Agent `read` permission. For a save, check Agent
   `operate` permission and the text size.

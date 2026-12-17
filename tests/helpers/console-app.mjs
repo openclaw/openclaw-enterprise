@@ -34,6 +34,7 @@ import {
   NamespaceResponse,
 } from "../../packages/contracts/src/api/resources.ts";
 import { NAME_MAX_CHARACTERS } from "../../packages/contracts/src/api/plain-text.ts";
+import { WORKSPACE_DEFAULTS, WORKSPACE_DEFAULTS_ID } from "../../packages/contracts/src/index.ts";
 import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
 import {
   DependencyUnavailableError,
@@ -859,6 +860,14 @@ export async function createConsoleAppFixture(t, options = {}) {
         ...(defaultAgentGatewayManagedMode === undefined
           ? {}
           : { gatewayManagedMode: defaultAgentGatewayManagedMode }),
+        // The Console create path submits the four stock files, which also gives the Agent
+        // a durable workspace setup record. A fixture that writes workspace files needs one.
+        ...(options.workspaceFiles === true
+          ? {
+              initialWorkspaceFiles: { ...WORKSPACE_DEFAULTS },
+              workspaceDefaultsId: WORKSPACE_DEFAULTS_ID,
+            }
+          : {}),
       },
     });
     const created = fixtureResponse(agent, 201, AgentResponse, "create Agent").data;

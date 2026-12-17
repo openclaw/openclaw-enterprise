@@ -10,6 +10,8 @@ import {
   CODEX_FAILURE_OUTPUT_CLASSES,
   RUNTIME_COMPONENTS,
   RUNTIME_DIAGNOSTIC_CODES,
+  WORKSPACE_DEFAULTS,
+  WORKSPACE_DEFAULTS_ID,
   type InstallationCapabilities,
 } from "../../../packages/contracts/src/index.ts";
 import { DEPLOYMENT_FAILURE_STEPS } from "../../../packages/occ/src/deployment-failure-steps.ts";
@@ -212,6 +214,10 @@ async function createAgent(f: Fixture, model: string, token: string, afterDelete
     gatewayManagedMode: true,
     harnessAuth: { method: "credential_source", sourceId: source.id },
     credentialSources: [{ sourceId: source.id }],
+    // The GitHub challenge edits AGENTS.md; a live write needs a durable workspace setup
+    // record, which the Console create path also creates by submitting the stock files.
+    initialWorkspaceFiles: { ...WORKSPACE_DEFAULTS },
+    workspaceDefaultsId: WORKSPACE_DEFAULTS_ID,
   });
   assert.ok(
     agent.id &&

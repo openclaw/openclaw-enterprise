@@ -83,6 +83,7 @@ function registerAccess({
     const servicePrincipalId = "service_agent_a";
     return {
       mode: selection.mode,
+      workspaceSetupPresent: false,
       agent: {
         name: "Reset Agent",
         status: "active",

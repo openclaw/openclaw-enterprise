@@ -1580,6 +1580,8 @@ export async function runNativeAdminScenario(context) {
     },
     workspaceGateway: true,
     includeApprovedClient: false,
+    // The stop/redeploy proof writes a workspace file, which needs a durable setup record.
+    workspaceFiles: true,
   });
   ingress.setUpstream(topology.controllerUrl);
   await assertTenantApiRouteAccess(topology, { canReadRoutes: true });

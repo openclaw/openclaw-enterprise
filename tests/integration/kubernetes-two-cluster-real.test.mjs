@@ -5,6 +5,7 @@ import { promisify } from "node:util";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { readTwoClusterInputs } from "../helpers/kubernetes-two-cluster-inputs.ts";
+import { WORKSPACE_DEFAULTS, WORKSPACE_DEFAULTS_ID } from "../../packages/contracts/src/index.ts";
 
 const execute = promisify(execFile);
 const configurationFile = process.env.OCC_TEST_TWO_CLUSTER_CONFIG;
@@ -159,6 +160,10 @@ test(
       executionMode: "dedicated",
       harnessAuth: { method: "credential_source", sourceId: source.id },
       credentialSources: [{ sourceId: source.id }],
+      // A live workspace file write needs a durable setup record; submit the four stock files
+      // the Console create path always sends. The file assertions below edit USER.md.
+      initialWorkspaceFiles: { ...WORKSPACE_DEFAULTS },
+      workspaceDefaultsId: WORKSPACE_DEFAULTS_ID,
     });
     const agentPath = `${base}/agents/${agent.id}`;
     const role = await api("POST", `${base}/iam/roles`, {

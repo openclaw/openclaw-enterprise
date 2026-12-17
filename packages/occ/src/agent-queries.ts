@@ -59,6 +59,12 @@ export interface AgentRevisionListPage {
 export interface ActiveAgentRevisionSelection {
   readonly agent: Readonly<Agent>;
   readonly revision: Readonly<AgentRevision>;
+  /**
+   * Whether the Agent has a durable workspace setup record. Only its presence is disclosed:
+   * the record's files never leave OCC. A live workspace file write needs one to survive a
+   * redeploy, which re-initializes stock files for an Agent that has none.
+   */
+  readonly workspaceSetupPresent: boolean;
   /** Administering reads only: the newest admitted revision after the active one, if any. */
   readonly successor?: Readonly<AgentRevision>;
   readonly predecessorPhase?: "pre-stop" | "stopping";
@@ -587,8 +593,10 @@ export function createAgentQueries(deps: AgentQueryDependencies) {
       if (!revision) {
         throw new DependencyUnavailableError("The active Agent revision is unavailable.");
       }
+      const workspaceSetupPresent =
+        (await state.workspaceSetups.find(namespace.id, agent.id)) !== undefined;
       if (action !== "administer" && !browserAccess) {
-        return Object.freeze({ agent, revision });
+        return Object.freeze({ agent, revision, workspaceSetupPresent });
       }
       // Native admin status must know whether a newer deployment is replacing this revision.
       // Only the newest later revision is decoded strictly, so an unreadable older snapshot
@@ -606,6 +614,7 @@ export function createAgentQueries(deps: AgentQueryDependencies) {
       const selection = Object.freeze({
         agent,
         revision,
+        workspaceSetupPresent,
         ...(successor === undefined ? {} : { successor }),
         ...(replacement?.predecessorRevisionId === revision.id
           ? { predecessorPhase: replacement.phase }
