@@ -2181,6 +2181,7 @@ test(
     // scope must not extend either existing grant.
     const expand = () =>
       inject("PATCH", sharedPath, {
+        grantType: settings.grantType,
         mode: settings.mode,
         issuer,
         expectedVersion: savedTemplate.current.version,
