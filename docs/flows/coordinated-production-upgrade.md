@@ -176,12 +176,10 @@ Job failure override Pod success; refusals report an unstarted Pod's last Warnin
 labels. Separate mode (`--require-current`) requires `migration.checked-for-installation`.
 After cleanup, rechecked migrator and CA Secret identities are recorded.
 
-`--check` and `--check-for-installation` call `scripts/migration-history.mjs:migrateWithHistory`.
-Read-only [preflight](production-startup.md) checks cutover, OAuth, legacy Proxy
-settlement and policy reset eligibility. It lists Agents due for automatic cleanup.
-On confirmed refusal, `scripts/migration-history-preflight.ts:retirementReport`
-lists validated IDs and [actions](../guides/deploy/production-upgrade-credentials.md).
-Apply rechecks under lock.
+`migrateWithHistory` checks [readiness](production-startup.md) and reports
+[credential cleanup](../guides/deploy/production-upgrade-credentials.md).
+Migration 0153 rechecks binding and TokenService Source identities under lock.
+It converts saved revisions in one transaction and preserves startup settings.
 
 Rehearsal and initial apply invoke `apps/controller/src/auth/index.ts:humanLoginConfiguration`
 with Kubernetes-resolved `process.env` Secret references; import or parse failure
