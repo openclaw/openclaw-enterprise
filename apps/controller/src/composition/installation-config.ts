@@ -109,7 +109,7 @@ import {
   type StrandsBoxOptions,
 } from "../drivers/sandbox/strands-box/driver.ts";
 import { ManagedOpenShellSandbox } from "../drivers/sandbox/openshell/managed.ts";
-import { agentWorkloadSettings } from "./agent-workload.ts";
+import { agentWorkloadPolicy, agentWorkloadSettings } from "./agent-workload.ts";
 import { refuseRewrittenIpv4Host, refuseWrittenUserinfo } from "../auth/configuration.ts";
 import {
   createExternalDriver,
@@ -1678,6 +1678,7 @@ async function composeInstallationConfiguration(
         {
           id: sandbox.id,
           managed: managedBox,
+          ...(workload !== undefined && { agentMetadata: agentWorkloadPolicy(workload).caller }),
           excludedCidrs: kubernetes.network.excludedCidrs,
           authentication: kubernetes.authentication,
           dns: kubernetes.network.dns,

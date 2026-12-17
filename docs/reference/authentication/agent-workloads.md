@@ -53,8 +53,43 @@ cluster permissions or network access. Projected ServiceAccount tokens cannot
 replace a JWT-SVID. If a Pod is replaced outside OCC, stop and redeploy the
 Agent to retire the previous assignment.
 
-Bundled OpenShell and Strands Box drivers have no verifier for this contract.
-Selecting either prevents fallback to Compute for its sandboxed workloads.
+### Stock Strands Box
+
+The [stock launcher](../drivers/strands-box.md#stock-launcher-preview) runs
+the harness and the OCE companion in one dedicated Pod. The Sandbox Driver
+verifies the original ready Pod and its Deployment through the ReplicaSet
+and the pinned listener receipt. The Pod UID identifies the assignment.
+The companion is part of that workload, so it exchanges and uses the token
+without a separate proxy identity or broker.
+
+Before deploying the Agent:
+
+1. [Build the companion with the Workload API client](../../guides/integrations/build-strands-box-companion.md#optional-agent-identity)
+   and pin the image digest. The companion must trust the listener's HTTPS
+   certificate and be allowed to reach its origin.
+2. Install the SPIFFE CSI driver. Configure SPIRE to issue the Pod identity
+   described above only to the `agent` container in the registered tenant.
+   Require the Pod UID and container name in the registration selectors.
+3. Set `OCE_STOCK_WORKLOAD_API=enabled` when rendering the stock admission
+   policy. The extra read-only CSI mount is restricted to `/run/spiffe` in
+   the companion. Give the worker and API permission to read the listener
+   ConfigMap, Deployment, ReplicaSet and Pods in the tenant namespace.
+
+After enrollment, the harness can read its Agent record through the socket
+in `OCE_AGENT_METADATA_SOCKET`. Box permits this exact shell command even
+when the Agent has no other curl grant.
+
+```sh
+/usr/bin/curl -q -si --noproxy localhost --unix-socket /run/strands-metadata/agent.sock http://localhost/agent
+```
+
+The companion chooses the OCC destination and path from the deployment.
+It forwards no guest headers and returns no credentials. It reuses the
+token until expiry and does not retry a denied read. If a Pod disappears
+outside OCE, stop and redeploy the Agent to retire the assignment.
+
+The default Box receiver and bundled OpenShell Driver cannot enroll Agents
+for this feature. A sandboxed revision never falls back to Compute.
 
 ## Enable the listener
 

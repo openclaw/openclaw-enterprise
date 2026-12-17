@@ -71,6 +71,10 @@ const pinError = "Expected exact managed tenant registration and independent ope
 const rawTenant = tenantInput === undefined ? undefined : parseJsonObject(tenantInput, pinError);
 const rawPins = guardInput === undefined ? undefined : parseJsonObject(guardInput, pinError);
 const admissionSet = process.env.OCE_STOCK_ADMISSION_SET;
+const workloadApi = process.env.OCE_STOCK_WORKLOAD_API;
+if (workloadApi !== undefined && workloadApi !== "enabled") {
+  throw new Error("OCE_STOCK_WORKLOAD_API must be unset or enabled");
+}
 if (admissionSet !== undefined && (admissionSet !== "reserve" || !rawTenant || !rawPins)) {
   throw new Error(
     "OCE_STOCK_ADMISSION_SET must be unset or reserve with tenant and admission pins",
@@ -243,7 +247,17 @@ stockRule(
     c.securityContext.readOnlyRootFilesystem &&
     c.terminationMessagePath == '/dev/termination-log' &&
     c.?volumeMounts.orValue([]).all(m, !has(m.mountPropagation))) &&
-  variables.pod.volumes.all(v,
+  variables.pod.volumes.all(v,${
+    workloadApi
+      ? `
+    (v.name == 'workload-api' && has(v.csi) &&
+      v.csi.driver == 'csi.spiffe.io' && v.csi.readOnly &&
+      !has(v.csi.nodePublishSecretRef) && !has(v.csi.volumeAttributes) && !has(v.csi.fsType) &&
+      variables.allContainers.all(c, c.?volumeMounts.orValue([]).all(m,
+        m.name != 'workload-api' || (c.name == 'agent' && m.mountPath == '/run/spiffe' &&
+          m.readOnly && !has(m.subPath) && !has(m.subPathExpr))))) ||`
+      : ""
+  }
     has(v.emptyDir) || has(v.secret) || has(v.configMap) ||
     has(v.projected) || has(v.persistentVolumeClaim))
 `,
@@ -274,7 +288,7 @@ stockRule(
     !has(m.subPathExpr) && !m.mountPath.contains('/../') && !m.mountPath.endsWith('/..') &&
     ((m.name == 'private-home' && m.mountPath == '/home/node') ||
      (m.name == 'temporary' && m.mountPath == '/tmp') ||
-     (m.name == 'box-state' && m.mountPath == '/run/strands-box') ||
+     (m.name == 'box-state' && m.mountPath == '/run/strands-box') ||${workloadApi ? "\n     (m.name == 'agent-metadata' && m.mountPath == '/run/strands-metadata' && m.readOnly && !has(m.subPath) && variables.pod.volumes.exists(v, v.name == m.name && has(v.emptyDir))) ||" : ""}
      (m.name == 'stock-control' && m.mountPath == '/run/strands-stock' && m.readOnly) ||
      (m.name == 'stock-material' && m.mountPath == '/run/strands-material' && m.readOnly && !has(m.subPath)) ||
      (m.name == 'stock-refresh' && m.mountPath == '/run/strands-refresh' && m.readOnly && !has(m.subPath)) ||

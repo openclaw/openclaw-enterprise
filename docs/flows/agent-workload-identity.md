@@ -1,7 +1,7 @@
 ---
 created: "2026-12-16"
-updated: "2026-12-16"
-last_updated_session: "authoring-run/64369659-299b-4f99-92ca-49ce5af9e54c"
+updated: "2026-12-17"
+last_updated_session: "authoring-run/67133ab8-267d-4c2a-abcf-0c14ca966fe8"
 ---
 
 # Agent workload identity flow
@@ -56,6 +56,12 @@ worker records the assignment only while the Agent is still running that
 revision. Evidence collected before Stop cannot create an assignment after
 a restart. Missing evidence leaves the Agent unenrolled.
 
+For [stock Strands Box](strands-box-companion.md#agent-metadata), the Sandbox
+Driver calls `apps/controller/src/drivers/sandbox/strands-box/listener.ts:observeExecution`
+to check the live Pod and its controllers against the listener receipt
+for the revision. The Pod UID identifies the assignment. Only the OCE
+companion in that Pod receives the workload credentials.
+
 ### 2. Exchange the workload credential
 
 `apps/controller/src/admission/workload-token.ts:agentTokens`
@@ -66,6 +72,12 @@ assigned requester, rechecks the provider evidence and reads the assignment
 again. When binding is required, OCC signs the thumbprint of the API caller's
 certificate into the token. A broker can supply the proxy's verified public
 certificate only if both the assignment and the Installation trust it.
+
+In stock Box, `deploy/runtime/strands-box/agent-metadata.mjs:agentMetadata`
+handles the harness’s `GET /agent` on its private socket. The companion
+performs the exchange and sends the Agent GET to OCC. It returns the
+status and body to the harness and keeps the credentials in memory.
+An unsuccessful exchange returns `503` locally.
 
 ### 3. Authorize each call
 
@@ -120,5 +132,6 @@ the Agent throughout the move.
 
 ## Changelog
 
+- 2026-12-17 11:35: Trace enrollment for the stock Strands companion. (authoring-run/67133ab8-267d-4c2a-abcf-0c14ca966fe8 - 89c81c7e7f8417f355b87a55c4c85e7dbd3ac72f)
 - 2026-12-16 23:02: Describe the Driver contract, token exchange and provider-confirmed handoff. (authoring-run/64369659-299b-4f99-92ca-49ce5af9e54c - 18fe2ff92797e22f0f920481a88f05e6315e5e04)
 - 2026-12-16 01:56: Describe enrollment, authorization and retirement in the accompanying implementation. (authoring-run/612c9190-35d4-424e-b3d3-5137d0cdd671 - de81c4889819af6a660ebd2b607956dd7e25b299)

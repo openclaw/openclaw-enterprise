@@ -25,12 +25,7 @@ export function validSpiffeId(value: string, domain: string): boolean {
 
 export type AgentWorkloadSettings = ReturnType<typeof agentWorkloadSettings>;
 
-export function agentWorkloadSettings(
-  raw: string,
-  role: "worker" | "api",
-  compute: ComputeDriver,
-  sandbox?: SandboxDriver,
-) {
+export function agentWorkloadPolicy(raw: string) {
   const cfg = object(JSON.parse(raw), setting);
   closed(
     cfg,
@@ -65,6 +60,22 @@ export function agentWorkloadSettings(
   ) {
     throw new Error("Invalid Agent workload origin, trust domain or token policy.");
   }
+  return {
+    caller: { origin: origin.origin, trustDomain, requireBinding },
+    cfg,
+    tokenLifetimeSeconds,
+    trustedBrokers: new Set<string>(brokers),
+  };
+}
+
+export function agentWorkloadSettings(
+  raw: string,
+  role: "worker" | "api",
+  compute: ComputeDriver,
+  sandbox?: SandboxDriver,
+) {
+  const { caller, cfg, tokenLifetimeSeconds, trustedBrokers } = agentWorkloadPolicy(raw);
+  const { trustDomain } = caller;
   const driverIds = [compute, sandbox].flatMap((d) => (d?.workloadIdentity ? [d.id] : []));
   if (driverIds.length === 0) {
     throw new Error(
@@ -72,12 +83,10 @@ export function agentWorkloadSettings(
     );
   }
   const profile = {
-    trustDomain,
-    origin: origin.origin,
+    ...caller,
     driverIds,
-    requireBinding,
     tokenLifetimeSeconds,
-    trustedBrokers: new Set<string>(brokers),
+    trustedBrokers,
   };
 
   async function verifyExecution(
