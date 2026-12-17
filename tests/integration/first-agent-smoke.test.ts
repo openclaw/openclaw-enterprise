@@ -1949,6 +1949,13 @@ test("the Actions smoke command reports no retirement waits when image setup is 
     assert.ifError(command.error);
     assert.equal(command.status, 1);
     assert.match(command.stderr, /first-agent-smoke: Error: Run .* images.* first/);
+    for (const scenario of [
+      "agent/deploy",
+      "drivers/repo/revoke-reader",
+      "drivers/channel/change-proxy",
+    ]) {
+      assert.ok(command.stdout.includes(`| ${scenario} | incomplete |`), command.stdout);
+    }
     assert.doesNotMatch(
       command.stderr + command.stdout,
       /::notice title=First Agent Smoke retirement wait::/,

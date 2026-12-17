@@ -1,4 +1,9 @@
-import { pathCovered, type DeploymentPolicy } from "@openclaw-enterprise/contracts";
+import {
+  executablesOverlap,
+  pathCovered,
+  type AgentRevision,
+  type DeploymentPolicy,
+} from "@openclaw-enterprise/contracts";
 import type { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/openshell/driver.ts";
 import type { OpenShellSandboxDriver } from "../drivers/sandbox/openshell/driver.ts";
 import {
@@ -13,17 +18,22 @@ export function supportsOpenShellCredentialDeployment({
   proxy,
   policy,
   explain,
+  revision,
+  gatewayEndpoint,
 }: {
   sandbox: OpenShellSandboxDriver;
   proxy: OpenShellCredentialProxyDriver;
   policy: DeploymentPolicy;
+  revision?: Readonly<AgentRevision> | undefined;
+  gatewayEndpoint?: string | undefined;
   explain?: ((reason: string) => void) | undefined;
 }): boolean {
   try {
     const { credentialRoutes } = compileOpenShellCredentialPolicy(
       policy,
-      sandbox.admitNetworkPolicy([], 1).defaults,
+      revision?.sandboxPolicy?.defaults ?? sandbox.admitNetworkPolicy([], 1).defaults,
       proxy.nativeSourceOwner,
+      revision,
     );
     // OCC already intersected the requests with each Source Template. In OpenShell
     // a denial wins across endpoints, so a narrower HEAD grant could be ineffective.
@@ -36,7 +46,7 @@ export function supportsOpenShellCredentialDeployment({
           (grant) =>
             grant.protocol === "rest" &&
             grant.binding.bindingRef === route.binding.bindingRef &&
-            grant.binary === route.binary &&
+            executablesOverlap(grant.binary, route.binary) &&
             grant.host.toLowerCase() === route.host.toLowerCase() &&
             grant.port === route.port &&
             grant.rules.some(({ allow }) => allow.method === "HEAD") &&
@@ -46,7 +56,13 @@ export function supportsOpenShellCredentialDeployment({
         return false;
       }
     }
-    // TODO(1.0 strict policy): require HTTPS when native support is available.
+    if (revision) {
+      const refusal = sandbox.credentialPolicyRefusal(revision, credentialRoutes, gatewayEndpoint);
+      if (refusal) {
+        explain?.(refusal);
+        return false;
+      }
+    }
     return true;
   } catch (error) {
     if (error instanceof OpenShellPublicGitReadConflict) {

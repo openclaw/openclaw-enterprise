@@ -28,7 +28,6 @@ import {
   type OAuthSourceRegistrationInput,
   type SourceRegistrationInput,
   type SourceUpdate,
-  type StoredCredentialSource,
   type TokenServiceDeviceAuthorizationContext,
   type TokenServiceDriver,
   type TokenServiceSourceInstance,
@@ -418,11 +417,11 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
   private storedProvider(
     namespace: Readonly<Namespace>,
     sourceId: string,
-    source: Readonly<StoredCredentialSource> | undefined,
+    source: Readonly<CredentialSource> | undefined,
     state: CredentialSource["state"],
   ): StoredProvider {
     if (
-      source?.ownerCapability !== "token_service" ||
+      source === undefined ||
       source.namespaceId !== namespace.id ||
       source.id !== sourceId ||
       source.tokenServiceInstanceId !== this.options.tokenServiceInstanceId ||

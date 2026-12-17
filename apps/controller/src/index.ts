@@ -555,6 +555,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     event: requestAudit.event,
   });
   const namespaceHandlers = createNamespaceHandlers({
+    computeDriver: options.computeDriver,
     nativeAdminEnabled: options.nativeAdmin?.enabled === true,
     setAuditReadTarget: requestAudit.setAuditReadTarget,
     event: requestAudit.event,

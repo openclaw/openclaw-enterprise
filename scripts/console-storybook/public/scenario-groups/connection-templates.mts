@@ -28,12 +28,46 @@ export const connectionTemplateScenarios = {
       "Team Workspace shares a sign-in across three MCP servers. Each server lists its saved scopes.",
     steps: [
       "Clear gmail.messages.readonly and drive. Keep gmail.modify and drive.readonly selected.",
-      "Clear the Calendar server.",
+      "Clear the Calendar server. Check that Selected scopes lists only gmail.modify and drive.readonly.",
       "Choose Save new version. Reopen Team Workspace and check that only the two selected scopes remain checked.",
       "Clear the Drive server and save again. Choose Add MCP servers on Team Workspace and check that only Gmail and gmail.modify are selected.",
       "Expand OAuth settings. Check that the saved hd parameter still has the value example.com.",
     ],
     gap: "Storybook simulates discovery and saving. It does not change a Google account.",
+  },
+  credentialsImportSharedMcp: {
+    group: "Pages/Credentials",
+    name: "Import a shared MCP template",
+    path: "/console/credentials/connection-templates",
+    oauthCatalog: "empty",
+    actions: [
+      ...openTemplate,
+      click("Import JSON"),
+      {
+        selector: "#template-json",
+        value: JSON.stringify(
+          {
+            displayName: "Team operations",
+            mode: "mcp_discovery",
+            issuer: "https://identity.example.com",
+            mcpServers: [
+              { serverUrl: "https://reports.example.com/mcp", scopes: ["read", "reports.write"] },
+              { serverUrl: "https://tickets.example.com/mcp", scopes: ["read", "tickets.write"] },
+            ],
+          },
+          null,
+          2,
+        ),
+      },
+    ],
+    description:
+      "An Installation administrator reviews two custom MCP servers before allowing one token to reach both.",
+    steps: [
+      "Choose Use JSON. Check both URLs and the warning about sharing one token.",
+      "Clear reports.write and tickets.write. Leave read selected for both servers.",
+      "Choose Create template, then edit Team operations. Both servers should still allow read.",
+    ],
+    gap: "Storybook simulates discovery and saving. It does not contact either server.",
   },
   credentialsImportGoogleWorkspace: {
     group: "Pages/Credentials",
@@ -46,6 +80,7 @@ export const connectionTemplateScenarios = {
     steps: [
       "Choose the bundled google-workspace.json file, then select Use JSON. All three MCP servers and their six scopes should be checked.",
       "Clear the Gmail server. Under Drive, clear drive and keep drive.readonly. Keep both Calendar scopes.",
+      "Check that Configure OAuth scopes links to Data Access and that the list shows one Drive and two Calendar scopes.",
       "Choose Create template. Reopen the template and check the three saved scopes.",
     ],
     gap: "Storybook simulates discovery and saving. It does not contact Google.",
@@ -487,6 +522,7 @@ export const connectionTemplateScenarios = {
       | "discovery-manage"
       | "discovery-rotate"
       | "google-workspace"
+      | "google-workspace-no-client"
       | "google-workspace-scopes"
       | "discovery-empty"
       | "discovery-failed"

@@ -338,7 +338,8 @@ test(
     const failed = page.waitForResponse(
       (response) => response.url() === `${origin}${url}` && response.status() === 503,
     );
-    await page.getByRole("button", { name: "Refresh sharing" }).click();
+    await page.getByRole("tab", { name: "Configuration", exact: true }).click();
+    await page.getByRole("tab", { name: "Access", exact: true }).click();
     await failed;
     await roster.locator("summary").getByText(first.principalId, { exact: true }).waitFor();
     await support.getByText(readBinding, { exact: true }).waitFor();

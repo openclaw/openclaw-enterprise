@@ -666,6 +666,7 @@ function createOpenShellSandboxConfiguration({
   gatewayImage,
   codexImage,
   cluster,
+  excludedCidrs,
 }) {
   const configuration = createKubernetesInstallationConfiguration({
     authentication,
@@ -676,6 +677,7 @@ function createOpenShellSandboxConfiguration({
   });
   configuration.drivers.configuration.id = "configuration-kubernetes-production";
   configuration.drivers.compute.id = "compute-kubernetes-production";
+  configuration.drivers.compute.configuration.network.excludedCidrs = excludedCidrs;
   // The real Gateway loads its plugins and installs the native worker bundle during the first turn.
   configuration.drivers.compute.configuration.resources.gateway.limits.memory =
     productionGatewayMemoryLimit;
@@ -1048,17 +1050,19 @@ export function createOpenShellKubernetesFixture({
     return base.kubectl(...args);
   }
 
-  async function validatePrerequisites() {
+  async function validatePrerequisites(
+    credential = process.env.OCC_TEST_OPENSHELL_HARNESS === "openclaw" ||
+    process.env.OCC_TEST_OPENSHELL_MODEL_BASE_URL?.trim()
+      ? process.env.OPENAI_API_KEY
+      : process.env.CODEX_ACCESS_TOKEN,
+  ) {
     assert.equal(
       process.env.OCC_TEST_OPENSHELL_K3D_REAL,
       "1",
       "OCC_TEST_OPENSHELL_K3D_REAL=1 is required for the real OpenShell integration.",
     );
     assert.ok(
-      process.env.OCC_TEST_OPENSHELL_HARNESS === "openclaw" ||
-        process.env.OCC_TEST_OPENSHELL_MODEL_BASE_URL?.trim()
-        ? process.env.OPENAI_API_KEY
-        : process.env.CODEX_ACCESS_TOKEN,
+      credential,
       "The selected Harness requires OPENAI_API_KEY (native or custom endpoint) or CODEX_ACCESS_TOKEN (default Codex).",
     );
     assert.ok(

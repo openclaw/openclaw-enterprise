@@ -143,10 +143,23 @@ async function advisorySource(repo: string, root: string) {
   for (const planner of [
     "scripts/ci/qa-advisory.mjs",
     "scripts/ci/qa-runtime-image.mjs",
+    "scripts/ci/qa-matrix-jobs.mjs",
     "scripts/ci/qa-scenarios.json",
   ]) {
     await copyFile(join(repo, planner), join(source, planner));
   }
+  await writeFile(
+    join(source, "scripts/ci/direct-test-callers.json"),
+    JSON.stringify({
+      focused: {
+        source: "scripts/ci/qa-advisory.mjs",
+        entry: "planAdvisory",
+        selection: "agent/chat",
+        tags: [],
+        scenario: "agent/chat",
+      },
+    }),
+  );
   return { source, git, full, openshellFiles };
 }
 
@@ -191,41 +204,235 @@ async function createPrMerge(repo: string, root: string) {
   return { checkout, base, head, sha, full, openshellFiles };
 }
 
+function checkOwnership(repo: string, source: string, failure?: RegExp) {
+  const result = spawnSync(
+    process.execPath,
+    [join(repo, "scripts/ci/check-test-ownership.ts"), "HEAD"],
+    { cwd: source, encoding: "utf8" },
+  );
+  assert.equal(result.status, failure ? 1 : 0, result.stderr);
+  if (failure) {
+    assert.match(result.stderr, failure);
+  }
+  return result.stderr;
+}
+
 export function registerAdvisoryCases(repo: string) {
+  test("interface sketch CI fails if a required subtest did not run", async (t) => {
+    const root = await fixture(t);
+    const entry = join(root, "diagram.test.ts");
+    const reporter = join(repo, "scripts/interface-sketches/required-tests.ts");
+    // Node normally exits successfully even when a nested check was skipped.
+    await writeFile(
+      entry,
+      `import { test } from "node:test";
+      test("diagram", async (t) => {
+        await t.test("preview", { skip: "unavailable" }, () => {});
+      });`,
+    );
+    const result = spawnSync(process.execPath, ["--test", "--test-reporter=" + reporter, entry], {
+      encoding: "utf8",
+      env: { ...process.env, NODE_TEST_CONTEXT: undefined, CI: "true" },
+    });
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stdout, /Required interface sketches: .*1 skipped/);
+  });
+
+  test("CI keeps owners for installed tests without loading unused registration helpers", async (t) => {
+    const { source, git } = await advisorySource(repo, await fixture(t));
+    await writeFile(join(source, "scripts/ci/baseline-direct.json"), "{}");
+    const manifest = join(source, "scripts/ci/test-suites.json");
+    const path = "tests/integration/installed.test.ts";
+    await mkdir(dirname(join(source, path)), { recursive: true });
+    await writeFile(
+      join(source, path),
+      `import {title, otherTitle} from "./helper.ts";
+      import test from "node:test"; test(title,()=>{}); test(otherTitle,()=>{});`,
+    );
+    await writeFile(
+      join(source, "tests/integration/helper.ts"),
+      `import test from "node:test";
+      export const title="create";
+      export const otherTitle="remove";
+      export function other() {test("unrelated",()=>{});}`,
+    );
+    const register = async (ownership?: object) => {
+      const files = [{ path, expectedTests: ["create"], ownership }];
+      await writeFile(
+        manifest,
+        JSON.stringify({
+          groups: { ci: ["postgres"], full: ["postgres"] },
+          runTags: { postgres: ["require-on-every-merge", "full-integ"] },
+          lanes: { postgres: { files } },
+        }),
+      );
+    };
+    // A pre-existing file with no owner must fail even without a source edit.
+    await register();
+    git(source, "add", ".");
+    git(source, "commit", "-m", "unassigned");
+    checkOwnership(repo, source, /missing scenario ownership/);
+    await register({ cases: { remove: "installation/remove-namespace" } });
+    checkOwnership(repo, source, /missing owner for create/);
+    await register({
+      cases: { create: "installation/create-namespace", remove: "installation/remove-namespace" },
+    });
+    checkOwnership(repo, source);
+    git(source, "add", ".");
+    git(source, "commit", "-m", "assigned");
+    await register({ scenario: "installation/create-namespace" });
+    checkOwnership(repo, source, /keep case owners/);
+    // Editing a helper must not let an imported second flow lose its owner.
+    const helper = join(source, "tests/integration/helper.ts");
+    await writeFile(helper, (await readFile(helper, "utf8")) + "\n// Still exports both titles.\n");
+    checkOwnership(repo, source, /keep case owners/);
+  });
+
+  test("CI requires baseline owners even when only the map changes", async (t) => {
+    const { source, git } = await advisorySource(repo, await fixture(t));
+    const check = (failure?: RegExp) => checkOwnership(repo, source, failure);
+    const manifest = join(source, "scripts/ci/test-suites.json");
+    const direct = join(source, "scripts/ci/baseline-direct.json");
+    const path = "tests/browser/chat.test.ts";
+    const imported = "tests/browser/history.mts";
+    const go = "chat_test.go";
+    const sketch = "scripts/interface-sketches/chat.test.ts";
+    await mkdir(dirname(join(source, path)), { recursive: true });
+    await mkdir(dirname(join(source, sketch)), { recursive: true });
+    // Loading the module would execute code from the PR during static checks.
+    await writeFile(join(source, path), 'import "./history.mts";\nthrow new Error("do not run");');
+    await writeFile(
+      join(source, imported),
+      'import {test} from "node:test"; test("resume", () => {}); for (const row of rows) test(row.name, row.run);',
+    );
+    await writeFile(
+      join(source, sketch),
+      'import {test} from "node:test"; test("preview", () => {});',
+    );
+    await writeFile(
+      join(source, go),
+      'package chat\nimport "testing"\nfunc TestMain(m *testing.M) { m.Run() }\nfunc TestChat(t *testing.T) {}\n/*\nfunc TestComment(t *testing.T) {}\n*/\n',
+    );
+    const register = async (ownership: object) => {
+      const files = [{ path, ownership }];
+      await writeFile(
+        manifest,
+        JSON.stringify({
+          groups: { ci: ["checks-browser"], full: ["checks-browser"] },
+          runTags: { "checks-browser": ["require-on-every-merge", "full-integ"] },
+          lanes: { "checks-browser": { files } },
+        }),
+      );
+    };
+    const generated = `generated: ${imported} :: row.name`;
+    const owners = { resume: "agent/chat", [generated]: "agent/diagnose" };
+    const goOwner = { [go]: { cases: { TestChat: "agent/chat" } } };
+    const directOwners = { ...goOwner, [sketch]: { scenario: "tooling/publish-docs" } };
+    await writeFile(direct, JSON.stringify(directOwners));
+    await register({ cases: owners });
+    git(source, "add", ".");
+    git(source, "commit", "-m", "baseline");
+    check();
+    await register({ cases: { resume: "agent/chat" } });
+    check(/missing owner for generated: tests\/browser\/history.mts :: row.name/);
+    await register({ cases: { ...owners, orphan: "agent/chat" } });
+    check(/no registration for orphan/);
+    // Both flows must stay distinct, even if the map still lists both titles.
+    await register({ cases: { ...owners, [generated]: "agent/chat" } });
+    check(/keep case owners/);
+    await register({ scenario: "agent/chat" });
+    check(/keep case owners/);
+    await writeFile(
+      join(source, imported),
+      'import {test} from "node:test"; test("resume", () => {});',
+    );
+    check();
+    await writeFile(direct, JSON.stringify(goOwner));
+    check(/chat.test.ts: missing scenario ownership/);
+    await writeFile(direct, JSON.stringify(directOwners));
+    // A new Go test in a mixed file must have one owner. Its subtests inherit it.
+    await writeFile(
+      join(source, go),
+      (await readFile(join(source, go), "utf8")) +
+        'func TestReconnect(t *testing.T) { t.Run("retry", func(t *testing.T) {}) }\n',
+    );
+    check(/missing owner for TestReconnect/);
+  });
+
+  test("CI follows interface sketch registrations through local imports", async (t) => {
+    const { source, git } = await advisorySource(repo, await fixture(t));
+    const entry = "scripts/interface-sketches/render.test.ts";
+    const root = dirname(join(source, entry));
+    const direct = join(source, "scripts/ci/baseline-direct.json");
+    const preview = "tooling/publish-docs";
+    await mkdir(join(root, "helpers"), { recursive: true });
+    await writeFile(
+      join(source, "scripts/ci/test-suites.json"),
+      JSON.stringify({ lanes: {}, groups: { ci: [], full: [] }, runTags: {} }),
+    );
+    await writeFile(
+      join(source, entry),
+      'import "./helpers/register.mts"; import {test} from "node:test"; test("preview", () => {});',
+    );
+    await writeFile(join(root, "helpers/register.mts"), 'import "../assets.ts";');
+    await writeFile(
+      join(root, "assets.ts"),
+      'import {test} from "node:test"; test("asset boundary", () => {});',
+    );
+    const owners = { preview, "asset boundary": "tooling/check-boundaries" };
+    await writeFile(direct, JSON.stringify({ [entry]: { cases: owners } }));
+    git(source, "add", ".");
+    git(source, "commit", "-m", "sketch imports");
+
+    // Both checks run from the same entry. The helper needs no separate job.
+    checkOwnership(repo, source);
+    await writeFile(direct, JSON.stringify({ [entry]: { cases: { preview } } }));
+    checkOwnership(repo, source, /missing owner for asset boundary/);
+    await writeFile(direct, JSON.stringify({ [entry]: { scenario: preview } }));
+    checkOwnership(repo, source, /keep case owners/);
+  });
+
   test("CI requires registered scenarios and reuse of existing test fixtures", async (t) => {
     const { source, git } = await advisorySource(repo, await fixture(t));
+    await writeFile(join(source, "scripts/ci/baseline-direct.json"), "{}");
     const manifest = join(source, "scripts/ci/test-suites.json");
     const original = "tests/integration/chat.test.ts";
     const extra = "tests/integration/follow-up.test.ts";
+    // Keep the matrix's delegated tests registered with their real owners.
+    const delegates = [
+      "channel-egress-upgrade",
+      "openshell-token-service-agent",
+      "sandbox-github-actions",
+    ];
+    for (const lane of delegates) {
+      const path = join(manifestDirectory, lane + ".json");
+      await copyFile(join(repo, path), join(source, path));
+    }
     const register = async (files: object[], prepare = {}) => {
       await writeFile(
         manifest,
         JSON.stringify({
+          groups: { ci: [], full: ["qa-matrix", "openshell", "gateway-routing"] },
+          runTags: {
+            "qa-matrix": ["full-integ"],
+            openshell: ["full-integ"],
+            "gateway-routing": ["full-integ"],
+            ordinary: [],
+            ...Object.fromEntries(delegates.map((lane) => [lane, []])),
+          },
           lanes: {
             "qa-matrix": "./test-suites/qa-matrix.json",
             openshell: "./test-suites/openshell.json",
             "gateway-routing": "./test-suites/gateway-routing.json",
             ordinary: { files, prepare },
+            ...Object.fromEntries(delegates.map((lane) => [lane, `./test-suites/${lane}.json`])),
           },
         }),
       );
     };
-    const check = (failure?: RegExp) => {
-      const result = spawnSync(
-        process.execPath,
-        [join(repo, "scripts/ci/check-test-ownership.ts"), "HEAD"],
-        {
-          cwd: source,
-          encoding: "utf8",
-        },
-      );
-      assert.equal(result.status, failure ? 1 : 0, result.stderr);
-      if (failure) {
-        assert.match(result.stderr, failure);
-      }
-    };
+    const check = (failure?: RegExp) => checkOwnership(repo, source, failure);
 
-    // A legacy file has no scenario yet. A PR extends its existing fixture.
+    // An existing file still needs an owner, even without a source edit.
     await mkdir(join(source, "tests/integration"), { recursive: true });
     const first = 'import {test as check} from "node:test";\ncheck("existing", () => {});\n';
     const useHelper = 'import { register } from "./history.ts";\nregister();\n';
@@ -243,7 +450,7 @@ export function registerAdvisoryCases(repo: string) {
     await register([{ path: original }]);
     git(source, "add", ".");
     git(source, "commit", "-m", "base");
-    check();
+    check(/missing scenario ownership/);
     // Importing an unchanged helper adds its cases to the caller. A local
     // constant names the same case as a literal in the manifest.
     await writeFile(join(source, original), first + useHelper);
@@ -317,12 +524,62 @@ export function registerAdvisoryCases(repo: string) {
     await register([shared, followup]);
     check(/missing owner for show the previous message/);
     await writeFile(join(source, original), first);
-    await register([{ path: original }, followup]);
+    await register([{ path: original, ownership: { scenario: "agent/chat" } }, followup]);
     check();
 
-    // A valid path alone cannot earn credit without an observable result.
+    // An opt-in caller cannot acquire a merge tag by changing metadata.
+    const current = JSON.parse(await readFile(manifest, "utf8"));
+    current.runTags.ordinary = ["require-on-every-merge"];
+    await writeFile(manifest, JSON.stringify(current));
+    check(/ordinary: run tags must match/);
+    delete current.runTags.ordinary;
+    await writeFile(manifest, JSON.stringify(current));
+    check(/Label every lane/);
+    current.runTags.ordinary = [];
+    await writeFile(manifest, JSON.stringify(current));
+
+    // Removing the record does not retire a separate caller of these tests.
+    const direct = join(source, "scripts/ci/direct-test-callers.json");
+    const registration = await readFile(direct, "utf8");
+    const planner = join(source, "scripts/ci/qa-advisory.mjs");
+    await writeFile(planner, (await readFile(planner, "utf8")) + "\n// unrelated edit\n");
+    await writeFile(direct, "{}");
+    check(/focused: caller still exists/);
+
+    // Two configurations can share one command. Either can retire while
+    // the other still runs, but a new name cannot hide a missing owner.
+    const { focused } = JSON.parse(registration);
+    const compose = { ...focused, selection: "compose/Codex" };
+    const kubernetes = { ...focused, selection: "kubernetes/Codex" };
+    await writeFile(direct, JSON.stringify({ compose, kubernetes }));
+    git(source, "add", ".");
+    git(source, "commit", "-m", "register both deployments");
+    await writeFile(direct, JSON.stringify({ compose }));
+    assert.match(check(), /kubernetes: shared caller/);
+    await writeFile(direct, JSON.stringify({ kubernetes }));
+    assert.match(check(), /compose: shared caller/);
+    await writeFile(direct, registration);
+    check(/compose: caller still exists/);
+    await writeFile(direct, JSON.stringify({ compose, kubernetes }));
+
     const qa = join(source, manifestDirectory, "qa-matrix.json");
     const suite = JSON.parse(await readFile(qa, "utf8"));
+    // Vault has a separate Advisory configuration. It must not inherit
+    // Full Integration from the standard credential case in the same file.
+    const vault = suite.files[0].ownership.selectors["vault-gateway-startup-credentials"];
+    vault.fullIntegration = ["kubernetes/Codex/Vault"];
+    await writeFile(qa, JSON.stringify(suite));
+    check(/vault-gateway-startup-credentials: wrong Full Integration configurations/);
+    vault.fullIntegration = [];
+    // A direct call to a protected journey cannot acquire a QA owner.
+    const delegated = suite.files[0].ownership.selectors["sandbox-github-actions"];
+    const originalOwner = { ...delegated };
+    delegated.scenario = "agent/chat";
+    delete delegated.targetWorkflow;
+    await writeFile(qa, JSON.stringify(suite));
+    check(/sandbox-github-actions: owner differs/);
+    Object.assign(delegated, originalOwner);
+    // A valid path alone cannot earn credit without an observable result.
     suite.files[0].ownership.selectors["console-secrets"].outcomes.unverified = "agent/diagnose";
     await writeFile(qa, JSON.stringify(suite));
     check(/must have a verification stage/);

@@ -853,7 +853,7 @@ test("a Refresh after an administrator grants Namespace create offers creation a
   assert.equal(await opener.isDisabled(), true);
   // Another page and back keeps the refusal.
   await page.getByRole("link", { name: "Agents", exact: true }).click();
-  await page.locator(settledView).getByRole("button", { name: "Create Agent" }).waitFor();
+  await page.locator(settledView).getByRole("heading", { name: "No Agents to show" }).waitFor();
   await page.getByRole("link", { name: "Namespaces", exact: true }).click();
   await page.locator(settledView).getByText(REFUSED).waitFor();
   assert.equal(await opener.isDisabled(), true);

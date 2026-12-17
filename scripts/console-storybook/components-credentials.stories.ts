@@ -35,6 +35,7 @@ export const CredentialsSlackStored = {
   ...story("credentialsSlackStored"),
   name: "Slack tokens stored",
 };
+export const CredentialsSlackMemberNoGrant = story("credentialsSlackMemberNoGrant");
 export const CredentialsSlackReplacement = {
   ...story("credentialsSlackReplacement"),
   name: "Slack token switch",
@@ -110,9 +111,9 @@ export const AuthSourceGrantParked = {
   ...story("authSourceGrantParked"),
   name: "Parked authentication grant",
 };
-export const AuthSourceGrantMemberUnverified = {
-  ...story("authSourceGrantMemberUnverified"),
-  name: "Member authentication saved, access not verified",
+export const AuthSourceGrantMemberAtDeploy = {
+  ...story("authSourceGrantMemberAtDeploy"),
+  name: "Member authentication saved, access granted at deployment",
 };
 export const AuthSourceGrantLoading = {
   ...story("authSourceGrantLoading"),
@@ -136,6 +137,7 @@ export const AuthOAuthRestartTabSwitch = story("authOAuthRestartTabSwitch");
 export const DirectApiCredentialsEmpty = story("credentialsDirectEmpty");
 export const DirectApiCredentialsIneligible = story("credentialsDirectIneligible");
 export const DirectApiCredentialsAttached = story("credentialsDirectAttached");
+export const DirectApiCredentialsMember = story("credentialsDirectMember");
 export const DirectApiCredentialsLoading = story("credentialsDirectLoading");
 export const DirectApiCredentialsDenied = story("credentialsDirectDenied");
 export const DirectApiCredentialsError = story("credentialsDirectError");

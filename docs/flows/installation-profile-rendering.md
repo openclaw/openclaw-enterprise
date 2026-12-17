@@ -1,7 +1,7 @@
 ---
 created: 2026-09-28
-updated: "2026-12-07 11:29"
-last_updated_session: "authoring-run/e44b18d7-6a0c-46b9-ad0e-da9ada548502"
+updated: "2026-12-15"
+last_updated_session: "authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601"
 ---
 
 # Installation Profile Rendering Flow
@@ -17,7 +17,7 @@ service accounts, the repository registry, and Slack consumers.
 
 ## Entry Points
 
-- Trigger: `node scripts/render-installation-profile.ts --profile openclaw|codex --input <json> --out-dir <dir>`.
+- Trigger: `node scripts/render-installation-profile.ts --profile openclaw|codex|stock-box --input <json> --out-dir <dir>`.
 - Source: `scripts/render-installation-profile.ts:runInstallationProfileCli`,
   and `scripts/render-installation-profile.ts:buildRendered`.
 - Assumptions: The caller runs from the repository root with installed
@@ -29,15 +29,15 @@ service accounts, the repository registry, and Slack consumers.
 ```mermaid
 graph TD
   A["Operator invokes renderer"] --> B["Parse profile, input path, and output directory"]
-  B --> C{"Profile is openclaw or codex?"}
+  B --> C{"Profile is openclaw,<br/>codex or stock-box?"}
   C -->|No| X["Exit before reading input"]
   C -->|Yes| P{"Input shares a generated file identity?"}
   P -->|Yes| Q["Refuse without changing existing files"]
   P -->|No| R["Clear prior generated files and preflight"]
-  R --> D["Load deploy/profiles/<profile>.json and input JSON"]
+  R --> D["Load profile and site JSON"]
   D --> E["Reject unsupported sections and fields"]
   E --> F["Build objects and validate consumed inputs"]
-  F --> G{"Any diagnostics errors?"}
+  F --> G{"Any errors?"}
   G -->|Yes| H["Write preflight.json with ok:false"]
   G -->|No| J["Render YAML"]
   J --> K["Write values.yaml and installation.yaml"]
@@ -54,7 +54,7 @@ Direct Node execution runs the CLI. Importing the module exposes the renderer
 and its refusal type without running the command.
 
 `parseArgs` accepts `--profile`, `--input`, and `--out-dir`; other flags fail
-before output. Profiles are `openclaw` or `codex`, with no `default`. JSON supplies
+before output. The profile is required. JSON supplies
 the release name and namespace for Helm and Installation settings.
 
 Before cleanup, the renderer compares the input file identity with each of its
@@ -186,11 +186,11 @@ already checked in step 3 with the API's `parseCidr` rules
 IPv4-mapped address, and no range that covers every IPv4 peer. Like the chart,
 preflight also refuses a zone ID, which the API accepts.
 
-When `channels.managedEgress` is true, the renderer writes matching
-`channelEgress` Helm values and `runtime.channelEgress` Compute configuration.
-The operator supplies installation address exclusions. OCC derives its reserved
-listener from that configuration; Compute assigns each enabled Agent its own
-listener. See [channel egress](channel-egress.md).
+The renderer copies `channels.excludedCidrs` to Compute's `network.excludedCidrs`.
+`configureStockBox` sets `policy.networkPolicies: []`. This profile requires
+the exclusions and disables managed channels. With [managed channel egress](channel-egress.md),
+the renderer also supplies matching exclusions to Helm and `runtime.channelEgress`.
+OCC reserves a listener and Compute assigns one per enabled Agent.
 
 Repository values render only when the input explicitly sets
 `repository.enabled: true`. The renderer copies `repository.serviceName` only when the input sets it, and only
@@ -312,6 +312,8 @@ activation, and repository registry creation need separate evidence.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-15 00:32: Trace cluster exclusions and stock Box defaults. (authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601 - a31e11ea27c13d91d92e28043505f3c382ba7406)
 
 - 2026-12-07 11:29: Trace named OIDC profile validation and Helm settings in the accompanying changes. (authoring-run/e44b18d7-6a0c-46b9-ad0e-da9ada548502 - 37dba659b79972e34f26a18c7fb809e408b013cf)
 - 2026-12-05 05:42: Explain when operators select Codex Sources. (authoring-run/1f50850f-8048-4393-8600-3deb7a52a3b5 - 4ee79c7f25f88d07c9a93c39a3d19b718457c843)

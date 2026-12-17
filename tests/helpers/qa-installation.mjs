@@ -68,6 +68,29 @@ export async function installedQaGatewayRouting(f) {
   return routing;
 }
 
+export async function managedQaHarnessPod(f, agent, { requireReady = true } = {}) {
+  const { managedHarnessPodSelector, assertManagedHarnessBinding } =
+    await import("./openshell-kubernetes-real.mjs");
+  // The managed workload keeps its identity across revisions. OCC identifies
+  // the active revision and the Sandbox identifies the worker that serves it.
+  const selector = managedHarnessPodSelector(agent.namespaceId, agent.id);
+  const pods = JSON.parse(await f.kubectl("get", "pods", "-A", "-l", selector, "-o", "json"));
+  // A failed startup can leave a worker available for logs before it is Ready.
+  const matches = pods.items.filter(
+    (pod) =>
+      !pod.metadata.deletionTimestamp &&
+      (!requireReady ||
+        pod.status.conditions?.some(({ type, status }) => type === "Ready" && status === "True")),
+  );
+  assert.equal(matches.length, 1, "expected one matching OpenShell worker");
+  const [pod] = matches;
+  const owner = pod.metadata.ownerReferences.find(({ kind }) => kind === "Sandbox");
+  assert.ok(owner?.name, "OpenShell must own the worker");
+  const sandbox = await f.resource("sandboxes.agents.x-k8s.io", owner.name, pod.metadata.namespace);
+  assertManagedHarnessBinding(pod.metadata.namespace, agent.revision, sandbox, pod);
+  return pod;
+}
+
 export async function createQaInstallation(
   context,
   controlPlane,
@@ -75,8 +98,9 @@ export async function createQaInstallation(
   {
     repositoryInputs = true,
     sandboxDriver: sandbox = process.env.OCC_TEST_QA_SANDBOX_DRIVER ?? "none",
-    sandboxNetworkPolicyFile = undefined,
+    sandboxNetworkPolicyFile = /** @type {string | undefined} */ (undefined),
     disableNativeAdmin = false,
+    channelEgress = false,
   } = {},
 ) {
   assert.ok(["compose", "kubernetes"].includes(controlPlane));
@@ -110,6 +134,7 @@ export async function createQaInstallation(
     OCC_DEVELOPMENT_KUBERNETES_CLUSTER: cluster,
     OCC_DEVELOPMENT_KUBERNETES_API_PORT: String(kubePort),
     OCC_DEVELOPMENT_STARTUP_TIMEOUT_SECONDS: "900",
+    ...(channelEgress ? { OCC_DEVELOPMENT_CHANNEL_EGRESS: "1" } : {}),
   };
   if (engine === "podman") {
     env.PODMAN_COMPOSE_PROVIDER = "podman-compose";
@@ -183,14 +208,17 @@ export async function createQaInstallation(
       });
       return path;
     },
-    async kubectl(...args) {
-      return f.run("kubectl", [
+    kubectlArguments(...args) {
+      return [
         "--kubeconfig",
         join(stateDirectory, "kubeconfig"),
         "--context",
         `k3d-${cluster}`,
         ...args,
-      ]);
+      ];
+    },
+    async kubectl(...args) {
+      return f.run("kubectl", f.kubectlArguments(...args));
     },
     async get(kind, name, namespace) {
       return f.resource(kind, name, namespace);
@@ -731,7 +759,7 @@ export async function prepareQaPluginCatalogs(f) {
   ]);
   const path = `/namespaces/${f.namespace.id}/agents/plugins`;
   const { plugins } = await f.api("POST", path, { harnessId: "openclaw", q: "Google Workspace" });
-  assert.ok(plugins.some(({ id }) => id === "occ-plugin:google@1.1.2"));
+  assert.ok(plugins.some(({ id }) => id === "occ-plugin:google@2.0.0"));
   // This shared setup runs before any account is enrolled. Hosted reads need a Source.
   await assert.rejects(
     f.api("POST", path, { harnessId: "codex", q: "Linear" }),

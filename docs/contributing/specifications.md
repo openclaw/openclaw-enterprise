@@ -285,3 +285,7 @@ RFC-0019, RFC-0021 and RFC-0022 are now assigned to other proposals.
 | `0043-installation-network-policy-ceiling.md` | [RFC-20261106-installation-network-policy-ceiling](../../specs/rfcs/20261106-installation-network-policy-ceiling.md) |
 | `0044-installation-network-policy-ceiling.md` | [RFC-20261106-installation-network-policy-ceiling](../../specs/rfcs/20261106-installation-network-policy-ceiling.md) |
 | `0045-installation-network-policy-ceiling.md` | [RFC-20261106-installation-network-policy-ceiling](../../specs/rfcs/20261106-installation-network-policy-ceiling.md) |
+| `0035-selectable-agent-models.md`             | [RFC-20261110-selectable-agent-models](../../specs/rfcs/20261110-selectable-agent-models.md)                         |
+| `0040-selectable-agent-models.md`             | [RFC-20261110-selectable-agent-models](../../specs/rfcs/20261110-selectable-agent-models.md)                         |
+| `0042-selectable-agent-models.md`             | [RFC-20261110-selectable-agent-models](../../specs/rfcs/20261110-selectable-agent-models.md)                         |
+| `0043-selectable-agent-models.md`             | [RFC-20261110-selectable-agent-models](../../specs/rfcs/20261110-selectable-agent-models.md)                         |

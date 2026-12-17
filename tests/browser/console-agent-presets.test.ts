@@ -1,5 +1,6 @@
 /// <reference lib="es2024.promise" />
 
+import { managedRelease } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import {
   enterModelCredential,
   openAdvancedSettings,
@@ -90,7 +91,7 @@ import {
   newPage,
   nonAuthWriteRequests,
   pathRequests,
-  publishNamespacePlugin,
+  publishPluginRelease,
   revokeMemberGrant,
   settlePageRequests,
   waitForEnabled,
@@ -243,6 +244,8 @@ async function createTokenServiceConsoleFixture(t: TestContext) {
       },
     },
   );
+  // These Source enrollment scenarios exercise ordinary draft creation.
+  Object.assign(computeDriver, { agentProvisioning: undefined });
   const placements = new Map<string, string>();
   computeDriver.resolveSandboxNamespace = async (namespace) => {
     let name = placements.get(namespace.id);
@@ -1124,7 +1127,7 @@ function assertCodexCatalog(
 test("Create Agent selects a published skill on Codex with only the OCC Plugin Driver", async (t) => {
   const { fixture, namespace } = await createCodexPluginFixture(t, [new OCCPluginDriver()]);
   const archiveBase64 = await importedPluginPackage(t, "published marker", { executable: false });
-  await publishNamespacePlugin(fixture, namespace.id, archiveBase64);
+  const digest = await publishPluginRelease(fixture, namespace.id, archiveBase64);
 
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
@@ -1140,7 +1143,7 @@ test("Create Agent selects a published skill on Codex with only the OCC Plugin D
   await dialog.getByRole("button", { name: "Add " + title, exact: true }).click();
   await dialog.getByRole("button", { name: "Done", exact: true }).click();
   assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), {
-    "occ-plugin:import-probe@1.0.0": { enabled: true },
+    "occ-plugin:import-probe@1.0.0": { enabled: true, releaseSha256: digest },
   });
   const catalogPath = `/namespaces/${namespace.id}/agents/plugins`;
   assertCodexCatalog(requests, catalogPath);
@@ -1183,7 +1186,7 @@ test("Create Agent discovers public MCP tools on OpenClaw and saves per-tool app
     publicMcp: true,
     skillName: null,
   });
-  const digest = await publishNamespacePlugin(fixture, namespace.id, archive);
+  const digest = await publishPluginRelease(fixture, namespace.id, archive);
   const pluginId = "occ-plugin:import-probe@1.0.0";
   const title = "import-probe";
   const { page } = await newPage(t, fixture);
@@ -1230,12 +1233,11 @@ test("Create Agent discovers public MCP tools on OpenClaw and saves per-tool app
   assert.deepEqual(created.plugins, {
     [pluginId]: {
       enabled: true,
+      releaseSha256: digest,
       driverPolicy: {
-        releaseSha256: digest,
         servers: {
           probe: {
             sourceId: null,
-            toolNames: ["list_reports"],
             tools: { list_reports: { approval: "all_actions" } },
           },
         },
@@ -1268,7 +1270,7 @@ for (const [kind, fixedPreset] of [
       publicMcp: !fixedPreset,
       executable: false,
     });
-    const digest = await publishNamespacePlugin(fixture, namespace.id, archive);
+    const digest = await publishPluginRelease(fixture, namespace.id, archive);
     const pluginId = "occ-plugin:import-probe@1.0.0";
     const title = "import-probe";
     const template = await fixture.request("POST", "/connection-templates", {
@@ -1377,12 +1379,12 @@ for (const [kind, fixedPreset] of [
     const expected = {
       [pluginId]: {
         enabled: true,
+        releaseSha256: digest,
         driverPolicy: {
-          releaseSha256: digest,
           servers: {
             probe: fixedPreset
-              ? { sourceId: source.id, toolNames: ["list_reports"] }
-              : { sourceId: null, toolNames: ["get_status"] },
+              ? { sourceId: source.id, tools: { list_reports: {} } }
+              : { sourceId: null, tools: { get_status: {} } },
           },
         },
       },
@@ -1446,7 +1448,10 @@ test("Create Agent switches catalogs without a model credential and clears selec
   await dialog.getByRole("button", { name: "Google Workspace", exact: true }).click();
   await dialog.getByRole("button", { name: "Add Google Workspace", exact: true }).click();
   assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), {
-    "occ-plugin:google@1.1.2": { enabled: true },
+    "occ-plugin:google@2.0.0": {
+      enabled: true,
+      releaseSha256: managedRelease("occ-plugin:google@2.0.0")?.digest,
+    },
   });
 });
 
@@ -3801,9 +3806,9 @@ test("A fixed model Source Preset uses the draft path after selecting a Slack Pl
   assert.ok(isRecord(plugin));
   assert.ok(isRecord(plugin.driverPolicy));
   assert.deepEqual(plugin.driverPolicy.servers, {
-    account: { sourceId: account.id, toolNames: [] },
+    account: { sourceId: account.id, tools: {} },
   });
-  assert.match(String(plugin.driverPolicy.releaseSha256), /^[a-f0-9]{64}$/u);
+  assert.match(String(plugin.releaseSha256), /^[a-f0-9]{64}$/u);
   assert.equal(
     pathRequests(requests, "POST", `/namespaces/${namespace.id}/agents/provision`).length,
     1,
@@ -4725,9 +4730,16 @@ for (const viewport of consoleViewports) {
       await tab("Basics").click();
       // Moving on from the editor before the reply must leave focus on the chosen tab.
       await page.keyboard.press("ArrowRight");
+      // The Settings | JSON switch comes before the editor.
+      for (const stop of ["Settings", "JSON"]) {
+        await page.keyboard.press("Tab");
+        assert.equal(await hasFocus(page.getByRole("button", { name: stop, exact: true })), true);
+      }
       await page.keyboard.press("Tab");
       assert.equal(await hasFocus(page.getByLabel("Configuration JSON", { exact: true })), true);
-      await page.keyboard.press("Shift+Tab");
+      for (let stop = 0; stop < 3; stop += 1) {
+        await page.keyboard.press("Shift+Tab");
+      }
       // The last tab starts outside the visible strip on a phone.
       await page.keyboard.press("End");
       assert.equal(await hasFocus(workspace), true);
@@ -4766,6 +4778,13 @@ for (const viewport of consoleViewports) {
   });
 }
 
+// The Settings | JSON switch sits between the Configuration tab and the editor.
+async function tabToConfigurationEditor(page: Page) {
+  for (let stop = 0; stop < 3; stop += 1) {
+    await page.keyboard.press("Tab");
+  }
+}
+
 async function enterConfigurationWhileLoading(
   t: TestContext,
   fixture: ConsoleFixture,
@@ -4784,7 +4803,7 @@ async function enterConfigurationWhileLoading(
   await page.getByRole("button", { name: "Start with default Preset" }).click();
   assert.equal((await held.requested)?.status(), 200);
   await tab.click();
-  await page.keyboard.press("Tab");
+  await tabToConfigurationEditor(page);
   assert.equal(await hasFocus(editor), true);
   const apply = async () => {
     held.release();
@@ -4871,7 +4890,7 @@ test("Configuration JSON waits for Tab before editing different default Preset t
   assert.equal(await accessibleDescription(tab), origin);
   await page.keyboard.press("x");
   assert.equal(await editor.inputValue(), changed);
-  await page.keyboard.press("Tab");
+  await tabToConfigurationEditor(page);
   assert.equal(await hasFocus(editor), true);
   await page.keyboard.press("Control+Home");
   await page.keyboard.press("Space");

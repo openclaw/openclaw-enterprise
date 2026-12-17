@@ -5,10 +5,13 @@ protected Bash session**, from the same OCE checkout, with the staged `$RUN_DIR`
 private `$KUBECONFIG`, selected `$CONTEXT`, image/chart references and network
 inventory. Do not restart the session setup or replace its protected files.
 
-This continues the development and evaluation workflow; [OpenShell production
-qualification remains incomplete](../../reference/drivers/openshell-sandbox.md#remaining-qualification-work).
+Use this workflow for evaluation. [OpenShell production qualification remains incomplete](../../reference/drivers/openshell-sandbox.md#remaining-qualification-work).
 
 ## Check network policy coverage
+
+Set `CHANNEL_EXCLUDED_CIDRS` to a JSON array of [protected cluster ranges](../../reference/drivers/kubernetes-compute/configuration.md#network),
+including Pod and Service CIDRs and all node IP addresses. OpenShell needs
+these exclusions even with channels disabled.
 
 List each Kubernetes API address in `cluster.cidrs` and each database address
 in `database.cidrs`. Use one IPv4 `/32` entry per address and keep both lists

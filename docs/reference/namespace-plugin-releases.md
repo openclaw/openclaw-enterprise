@@ -98,7 +98,7 @@ A release retains the selected skills with their files and modes, plus server na
 Use `occ-plugin` with a dedicated OpenClaw or Codex Agent on Kubernetes Compute. Direct URLs create MCP-only releases.
 Agent-owned MCP instances remain a [separate proposal](../../specs/rfcs/20261125-agent-owned-mcp.md).
 
-The directory lists each publication. The Agent picker combines Installation and Namespace releases by catalog ID, such as `occ-plugin:weekly-reports@1.0.0`. Missing versions use `@unversioned`. Select the returned ID. Deployment pins the digest.
+The directory lists each publication. The Agent picker combines Installation and Namespace releases by catalog ID, such as `occ-plugin:weekly-reports@1.0.0`. Missing versions use `@unversioned`. Enable each release with its catalog ID and `releaseSha256`. OCC verifies the pin on save and deployment.
 
 Bundled IDs are reserved. Overlapping publications must agree on the digest for each ID. Within a scope, declared versions remain immutable after unpublishing. For changed content, publish a new version or replace an unversioned package after removal. Select and deploy the new release.
 
@@ -108,9 +108,9 @@ Publishers can send `DELETE` to `{base}/{digest}` to unpublish in one scope. Oth
 
 ### Dedicated Codex
 
-With a model API key or Codex account, [combine](drivers/plugin.md#package-import) [Slack](drivers/openclaw-plugin.md#configuration) with imported skills and MCP servers. Clear all selections, including disabled entries, before switching Drivers.
+With a model API key or Codex account, [combine](drivers/plugin.md#package-import) [Google Workspace and Slack](drivers/openclaw-plugin.md#configuration) with imported skills and MCP servers. Clear all selections, including disabled entries, before switching Drivers.
 
-- For skills alone, set `{"enabled": true}`. Use unique names and non-executable UTF-8 text without NUL bytes. Codex uploads allow 256 KiB per companion file.
+- For skills alone, set `{"enabled": true, "releaseSha256": "<digest>"}`. Use unique names and non-executable UTF-8 text without NUL bytes. Codex uploads allow 256 KiB per companion file.
 - For MCP, [select access and tools](#hosted-mcp-servers) per server. An MCP-only release needs at least one selected tool.
 
 Compute verifies the digest and builds `oce-imports` locally with manifests, skills and `.mcp.json` for connected servers. Claude skills get their inspected name and any missing description. Compute omits `agents/openai.yaml` display and invocation settings because that file can declare dependencies.
@@ -125,9 +125,9 @@ The Gateway registers the read-only skills directory in `skills.load.extraDirs`.
 
 ## Hosted MCP servers
 
-Choose one access method per server. Each has a fixed HTTPS URL. Omit disconnected servers. Without selected tools, the account stays in the draft and the revision omits the server and credential. Skills deploy independently. MCP-only plugins require at least one tool.
+Choose one access method per server. Each has a fixed HTTPS URL. Omit disconnected servers. When you clear the last tool, the account stays in the draft. The revision omits that server and credential, so the account does not reserve the host and port. Skills deploy independently. OCE requires at least one tool when deploying an MCP-only plugin.
 
-- **Public.** If the slot reports `publicAccess: true`, call the [details endpoint](drivers/plugin.md#selection-and-catalogs) with the plugin ID and `"managedConnection": {"slot": "docs", "sourceId": null}`. Replace `docs` with the published server name. Save a server entry such as `{"sourceId": null, "toolNames": ["search_docs"]}`. A server can still require authentication.
+- **Public.** If the slot reports `publicAccess: true`, call the [details endpoint](drivers/plugin.md#selection-and-catalogs) with the plugin ID and `"managedConnection": {"slot": "docs", "sourceId": null}`. Replace `docs` with the published server name. Save a server entry such as `{"sourceId": null, "tools": {"search_docs": {}}}`. A server can still require authentication.
 - **Managed.** Select a compatible Source and the tools to enable. All calls in that session use the Source, including calls to public tools. A managed connection never falls back to anonymous access.
 
 Public servers use existing network permissions without a credential proxy. To prevent credential leakage, OCC rejects host and port overlaps with credential routes. Model keys grant no MCP access.
@@ -145,19 +145,19 @@ all tool discovery require DNS names that resolve only to public addresses.
 Publication neither creates credentials nor grants access to them.
 
 For API clients, copy the plugin ID from the catalog and use the server name from the manifest. Replace the example digest, Source ID and tool names with the actual
-values. A release with only skills needs only `enabled: true`.
+values. For skills alone, set `enabled: true` and `releaseSha256`. Omit `driverPolicy`.
 
 ```json
 {
   "plugins": {
     "occ-plugin:weekly-reports@1.0.0": {
       "enabled": true,
+      "releaseSha256": "<digest>",
       "driverPolicy": {
-        "releaseSha256": "<digest>",
         "servers": {
           "reports": {
             "sourceId": "<source-id>",
-            "toolNames": ["read_report", "publish_report"]
+            "tools": { "read_report": {}, "publish_report": {} }
           }
         }
       }
@@ -166,11 +166,11 @@ values. A release with only skills needs only `enabled: true`.
 }
 ```
 
-Save exact, case-sensitive MCP names in `toolNames`. OpenClaw and Codex assign their own [model-facing aliases](drivers/openclaw-plugin.md#limits). OCC checks each Source at deployment. OpenShell enforces the original names when supplying credentials.
+Use exact, case-sensitive MCP names as keys in `tools`. OpenClaw and Codex assign their own [model-facing aliases](drivers/openclaw-plugin.md#limits). OCC checks each Source at deployment. OpenShell enforces the original names when supplying credentials.
 
-**Codex** supports tool enablement without approval overrides. Public servers need no Sandbox. Startup isolates the MCP OAuth store and rejects an existing MCP credentials file. Model authentication is separate. A public server can advertise OAuth. Codex can report `notLoggedIn` and still start if it lists the selected tools anonymously. Managed access requires a Sandbox and Credential Proxy that support delivery to the Harness, such as OpenShell.
+**Codex** receives your selected tools in `enabled_tools`. OCE rejects per-tool approval overrides for Codex because it does not map Codex approval settings to OCE approvers. Public servers need no Sandbox. Startup isolates the MCP OAuth store and rejects an existing MCP credentials file. Model authentication is separate. A public server can advertise OAuth. Codex can report `notLoggedIn` and still start if it lists the selected tools anonymously. Managed access requires a Sandbox and Credential Proxy that support delivery to the Harness, such as OpenShell.
 
-**OpenClaw** uses its worker Sandbox. The Gateway policy checks exact server and tool names for public connections. To request approval for each native call to an enabled tool, add `"tools": {"publish_report": {"approval": "all_actions"}}` alongside `toolNames`. This applies to public and managed servers.
+**OpenClaw** uses its worker Sandbox. The Gateway policy checks exact server and tool names for public connections. To request approval for each native call to an enabled tool, set `"publish_report": {"approval": "all_actions"}` inside `tools`. This applies to public and managed servers.
 
 The Gateway can become ready even if the policy fails to register. In that case, a tool can run without approval. If a selected public tool disappears, its name can also match another tool's alias. Direct scripts can bypass [Gateway approval](drivers/openclaw-plugin.md#limits).
 

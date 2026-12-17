@@ -5,8 +5,6 @@ import pg, { type Pool } from "pg";
 import { waitFor } from "../helpers/wait-for.ts";
 
 interface ProxyOptions {
-  port?: number;
-  egressDispatch?: boolean;
   transactionStatement?: string;
 }
 
@@ -14,13 +12,12 @@ interface ArmOptions {
   backendPid?: number;
   skipCommits?: number;
   pauseCommit?: boolean;
-  instanceId?: string;
 }
 
 // Real PostgreSQL transport faults: drop the server's COMMIT completion, or
 // pause the client's COMMIT request before forwarding it to the server.
 export async function commitAckProxy(databaseUrl: string, options: ProxyOptions = {}) {
-  const { port = 0, egressDispatch = false, transactionStatement } = options;
+  const { transactionStatement } = options;
   const target = new URL(databaseUrl);
   // Resolve query-string and environment precedence with the same installed
   // driver as the caller. URL authority alone is not the effective destination.
@@ -44,22 +41,6 @@ export async function commitAckProxy(databaseUrl: string, options: ProxyOptions 
   let heldCommit: { upstream: Socket; frame: Buffer } | undefined;
   let heldBackendPid: number | undefined;
   const sockets = new Set<Socket>();
-  let expectedInstance: string | undefined;
-  let dropped: ReturnType<typeof dispatch>;
-  let authorizations = 0;
-  const dispatch = (params: readonly string[]) => {
-    const [instanceId, useId, attemptId] = params;
-    if (
-      instanceId === undefined ||
-      useId === undefined ||
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(useId) ||
-      attemptId !== useId ||
-      (expectedInstance && instanceId !== expectedInstance)
-    ) {
-      return;
-    }
-    return { instanceId, useId, attemptId };
-  };
   const server = net.createServer((client) => {
     client.setNoDelay(true);
     const upstream = net.connect({
@@ -74,9 +55,6 @@ export async function commitAckProxy(databaseUrl: string, options: ProxyOptions 
     let startup = true;
     let backendPid: number | undefined;
     let dropping = false;
-    let parsedDispatch = false;
-    let selected: ReturnType<typeof dispatch>;
-    let updated: ReturnType<typeof dispatch>;
     let sawTransactionStatement = false;
     const close = () => {
       if (heldCommit?.upstream === upstream) {
@@ -113,46 +91,12 @@ export async function commitAckProxy(databaseUrl: string, options: ProxyOptions 
           sawTransactionStatement ||=
             sql.replace(/\n[ \t]+/gu, "\n") === transactionStatement.replace(/\n[ \t]+/gu, "\n");
         }
-        if (!startup && egressDispatch && frame[0] === 80) {
-          // Parse. Match only the OCC authorization update, never a reservation or
-          // an unrelated COMMIT. The product uses pg's unnamed extended query.
-          const sql = frame.toString("utf8", 6, frame.indexOf(0, 6));
-          parsedDispatch =
-            frame[5] === 0 &&
-            /^UPDATE occ[.]egress_send_receipts SET authorized_dispatch=\$6 WHERE /i.test(sql) &&
-            sql.endsWith(
-              " AND authorized_dispatch IS NULL AND NOT settled AND observation IS NULL RETURNING sender_id",
-            );
-        }
-        if (!startup && parsedDispatch && frame[0] === 66) {
-          // Bind. Inspect only the three nonsecret identity parameters, never $6.
-          let offset = frame.indexOf(0, frame.indexOf(0, 5) + 1) + 1;
-          offset += 2 + frame.readUInt16BE(offset) * 2;
-          if (frame.readUInt16BE(offset) === 6) {
-            offset += 2;
-            const params = [];
-            for (let n = 0; n < 5; ++n) {
-              const size = frame.readInt32BE(offset);
-              offset += 4;
-              if (size < 0 || size > frame.length - offset) {
-                return close();
-              }
-              if (n >= 2) {
-                params.push(frame.toString("utf8", offset, offset + size));
-              }
-              offset += size;
-            }
-            selected = dispatch(params);
-          }
-          parsedDispatch = false;
-        }
         if (
           !startup &&
           frame[0] === 81 &&
           frame.subarray(5, -1).toString().trim().toUpperCase() === "COMMIT" &&
           armed &&
           (targetPid === undefined || targetPid === backendPid) &&
-          (!egressDispatch || updated) &&
           (transactionStatement === undefined || sawTransactionStatement)
         ) {
           if (skipCommits > 0) {
@@ -191,35 +135,15 @@ export async function commitAckProxy(databaseUrl: string, options: ProxyOptions 
           // BackendKeyData names the server process that runs this connection's transactions.
           backendPid = frame.readInt32BE(5);
         }
-        if (
-          frame[0] === 67 &&
-          selected &&
-          frame.toString("utf8", 5, frame.length - 1) === "UPDATE 1"
-        ) {
-          updated = selected;
-          selected = undefined;
-          authorizations++;
-        }
         if (frame[0] === 67 && frame.subarray(5, -1).toString() === "COMMIT") {
           commits++;
           if (dropping) {
-            dropped = updated;
+            observed = true;
+            return close();
           }
-          updated = undefined;
         }
         if (frame[0] === 90 && frame[5] === 73) {
           sawTransactionStatement = false;
-        }
-        if (
-          egressDispatch &&
-          (frame[0] === 69 || (frame[0] === 90 && frame[5] === 73 && !dropping))
-        ) {
-          // A failed/rolled-back transaction cannot arm an unrelated transaction.
-          updated = selected = undefined;
-        }
-        if (dropping && frame[0] === 67 && frame.subarray(5, -1).toString() === "COMMIT") {
-          observed = true;
-          return close();
         }
         if (!dropping) {
           client.write(frame);
@@ -227,7 +151,7 @@ export async function commitAckProxy(databaseUrl: string, options: ProxyOptions 
       }
     });
   });
-  server.listen(port, "127.0.0.1");
+  server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const proxyUrl = new URL(target);
   proxyUrl.hostname = "127.0.0.1";
@@ -246,24 +170,10 @@ export async function commitAckProxy(databaseUrl: string, options: ProxyOptions 
       if (armed || observed) {
         throw new Error("The single-use fault is already armed or consumed.");
       }
-      if (egressDispatch) {
-        if (
-          typeof options.instanceId !== "string" ||
-          !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
-            options.instanceId,
-          )
-        ) {
-          throw new Error("Expected supervisor instance UUID.");
-        }
-        expectedInstance = options.instanceId;
-      }
       skipCommits = skip;
       pauseCommit = options.pauseCommit === true;
       targetPid = options.backendPid;
       armed = true;
-    },
-    get egress() {
-      return { authorizations, dropped, observed, armed };
     },
     get commits() {
       return commits;

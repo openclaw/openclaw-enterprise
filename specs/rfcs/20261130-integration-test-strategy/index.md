@@ -1,13 +1,13 @@
 ---
 status: Proposed
-implementation_status: Not implemented
+implementation_status: Partially implemented
 author: kevinlin-openai
 ---
 
 # Proposal: QA Matrix and End2End for OpenClaw Enterprise
 
 - **ID** RFC-20261130-integration-test-strategy
-- **Created** 2026-11-30. **Updated** 2026-12-09.
+- **Created** 2026-11-30. **Updated** 2026-12-15.
 - [Migration plan](../../plans/20261130-integration-test-strategy.md) · [Capability map](capabilities.md) · [QA Advisory by topic](advisory.md) · [Other test sources](routing.md) · [Merge budget](merge.md) · [End2End use cases](end2end.md)
 
 ## Problem and Decision
@@ -17,18 +17,21 @@ all relevant tests. The same file can run in several jobs with different
 configurations. A green job alone cannot show which user result it verified.
 
 Give each OpenClaw Enterprise (OCE) test one scenario and one workflow.
-Use the scenario to choose coverage. Keep existing jobs and fixtures together
-during the first change to selection.
+Use QA Advisory as the feature catalog. Assign [selection tags](merge.md#selection-tags)
+to each test configuration to preserve what runs for each request.
 
 | Workflow | What succeeds | When to run |
 | --- | --- | --- |
-| **QA Matrix** | A caller can use one feature, such as `agent/chat`. | Start every feature lane in parallel on each push to protected `main`. Publish the complete result in **under 20 minutes**. Keep required checks before merge. |
-| **End2End** | An operator can complete a use case, such as setting up a first Agent with Slack, GitHub and a plugin through the Console. | Run only for a release, an explicitly requested regression check or a manual choice. No routine PR, push or scheduled runs. |
+| **QA Matrix** | A caller can use one feature, such as `agent/chat`. | Run only mandatory QA Advisory cases on ordinary merges. Finish in **under 20 minutes**. Keep other Advisory requests, Full Integration and existing direct calls separate. |
+| **End2End** | An operator completes a use case, such as setting up an Agent with Slack, GitHub and a plugin through the Console. | Preserve protected requests, including existing Full Integration cases. Select new journeys explicitly for releases, regression checks or manual requests. |
 
-**Decision for PR 1.** Review the [feature owners and expected results](capabilities.md),
-[Advisory assignments](advisory.md) and [current costs and gates](merge.md).
-This PR changes contributor guidance only. The [CI guide](../../../docs/testing/ci.md)
-still defines the commands that run today.
+**Implementation status.** [Scenario ownership and selection](../../../docs/testing/scenario-taxonomy.md)
+are available on [main at `d8f2e2000`](https://github.com/openclaw/openclaw-enterprise/commit/d8f2e2000477f30152bd38c605a88c1344bb2aca).
+PR 9 adds [tags](../../../docs/testing/scenario-taxonomy.md#read-the-selection-tags).
+PR 10 selects mandatory lanes by tag. The Full Integration switch remains proposed.
+See the
+[delivery record](../../plans/20261130-integration-test-strategy.md#delivery-record)
+and the [CI guide](../../../docs/testing/ci.md) for current behavior.
 
 ## Scope
 
@@ -60,6 +63,11 @@ This proposal changes no product capabilities, credentials or supported runtime 
   once. Its owner starts teardown once after all users stop. Preserve cleanup
   retries and recovery. Keep mutable test state and its cleanup separate.
   Assigning a path alone must never create a job or installation.
+- **Triggers.** Mark mandatory QA Advisory cases `require-on-every-merge`.
+  Mark existing Full Integration cases `full-integ` in either workflow.
+  Allow both tags. Record an explicit empty list and caller for other cases.
+  A merge must never start broad Advisory by default. Keep
+  [extra requests for one merge](merge.md#ad-hoc-requests) as future work.
 - **Selection.** Choose a path or a whole topic. Expand descendants and combine
   selections once per case and configuration. Reject unknown, empty or ambiguous
   selections. Keep the environment separate from the path. A focused result
@@ -108,26 +116,26 @@ Separate lists for each workflow would allow one caller to miss a test.
 A new scenario per assertion would hide the result the caller needs.
 
 [The earlier tagged QA proposal](https://github.com/openclaw/openclaw-enterprise/pull/4710)
-also separates selection from execution. It proposes multiple tags and hourly
-QA. This proposal uses a single path per result, feature checks on merge and
-explicit End2End requests. One path gives each failure an unambiguous owner.
+also separates selection from execution. Here each failure has one owner.
+A test can serve more than one caller without a second scenario or job.
 
 ## Acceptance Criteria
 
 - **AC-1.** Reconcile all discovered tests with exactly one path each. Prove
   that a topic selects the union of its children once. Detect a missing case,
   a repeated owner and a partial result.
-- **AC-2.** Verify [every merge](merge.md) against the complete QA selection.
-  Include queue time and cleanup. Retain a separate result for each commit.
+- **AC-2.** Verify the [mandatory merge selection](merge.md) for each SHA.
+  Include queue time and cleanup. Compare all existing triggers against their
+  current case lists. Require the same cases, configurations and consequences.
 - **AC-3.** On a clean supported target, complete both [bootstrap routes and
   first-Agent journeys](end2end.md). Change an eligible environment without
   editing the steps. Reject an incompatible choice before setup.
 - **AC-4.** For a fork, a reviewed PR, a merge group, a main push and a release,
   verify the allowed tests and credentials. Reject missing or unrelated proof.
   No third workflow executes tests when the migration ends.
-- **AC-5.** Before merging PR 3, meet [all stage 2 exit criteria](merge.md#stage-2-exit-criteria).
-  Show that path selection preserves execution, fixture sharing, cleanup on
-  failure and performance. Keep the current callers if any comparison fails.
+- **AC-5.** Apply the [stage 2 comparisons](merge.md#stage-2-exit-criteria)
+  to later moves. Verify execution, fixture sharing, cleanup on failure and
+  performance. Keep the current callers if any comparison fails.
 
 ## Verification
 

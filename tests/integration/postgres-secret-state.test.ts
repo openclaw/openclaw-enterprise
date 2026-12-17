@@ -159,7 +159,7 @@ async function queueRevision(
     gatewayManagedMode: agent.gatewayManagedMode,
     harnessAuth: {
       method: "credential_source",
-      ...modelSource,
+      sourceId: model.id,
       ...(dedicated && { startup: { delivery: "direct", loginMode: "api_key" } }),
     },
     credentialSources: [modelSource],
@@ -175,7 +175,6 @@ async function queueRevision(
       configuration: {},
     },
     compute: { id: "compute-kubernetes-local", implementation: "kubernetes-local" },
-    executionAdmission: { version: 2, mode: "unprotected" },
     servicePrincipalId: agent.servicePrincipalId,
     createdAt: new Date().toISOString(),
   } satisfies AgentRevision);
@@ -227,7 +226,6 @@ async function gatewaySource(
     name: `Gateway Source ${randomUUID()}`,
     type: "static",
     config: {},
-    ownerCapability: "token_service",
     tokenServiceInstanceId: instanceId,
     state: "ready",
     createdAt: new Date().toISOString(),
@@ -624,7 +622,6 @@ test(
             },
             compute: { id: "compute-test", implementation: "deterministic-test" },
             harness_auth: { method: "runtime" },
-            execution_admission: { version: 2, mode: "unprotected" },
             unexpected: true,
           }),
         ],

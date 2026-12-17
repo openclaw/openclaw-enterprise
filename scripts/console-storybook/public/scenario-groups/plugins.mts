@@ -8,6 +8,8 @@ import type { StoryAction } from "../../story-action.mts";
 import { click } from "../create-agent-form-data.mts";
 import {
   calendarPlugin,
+  googleWorkspaceEntry,
+  googleWorkspaceSlots,
   openClawManagedMcp,
   pluginCapabilities,
   pluginCatalog,
@@ -246,20 +248,16 @@ export const pluginsScenarios = {
     pluginCapabilities: {
       ...pluginCapabilities,
       driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
-      policyScopeByPlugin: { "occ-plugin:google@1.1.2": "enablement_only" },
+      managedMcp: openClawManagedMcp,
+      policyScopeByPlugin: { [googleWorkspaceEntry.id]: "tool_human_approval" },
+      credentialSlots: googleWorkspaceSlots.map((slot) => ({
+        ...slot,
+        sources: [{ id: "cs_workspace", name: "Team Workspace (simulated)" }],
+      })),
     },
     pluginCatalog: {
       status: "ready",
-      entries: [
-        {
-          id: "occ-plugin:google@1.1.2",
-          name: "Google Workspace",
-          description:
-            "Install the pinned gog Google Workspace CLI on a dedicated OpenClaw worker using Kubernetes Compute.",
-          selectableWithoutTools: true,
-          tools: [],
-        },
-      ],
+      entries: [googleWorkspaceEntry],
     },
     actions: [
       click("Configure plugins"),
@@ -267,7 +265,7 @@ export const pluginsScenarios = {
       click("Add Google Workspace"),
     ],
     description:
-      "Find Google Workspace in the fixture catalog. Toggle Enable plugin, then find Remove Google Workspace under More actions. Compare Plugin policies, Driver policy, and Tools to see which settings are supported.",
+      "Turn on Gmail and Google Drive. Choose Team Workspace for both. Turn off Drive and check that Gmail keeps its account.",
     gap: "Storybook supplies the catalog and capabilities directly. The saved-Agent browser test checks catalog discovery through the Controller.",
   },
   pluginsNativeLimited: {
@@ -497,8 +495,8 @@ export function pluginImportScenarios(draft: string) {
     actions: [],
   } as const;
   const namespacePublisher = {
-    group: "Pages/Namespaces",
-    path: "/console/namespaces",
+    group: "Pages/Plugins",
+    path: "/console/plugins?namespace=ns_00000000-0000-4000-8000-000000000001",
     emptyAgents: true,
     gap: "The fixture simulates package inspection and publication. It does not deploy a worker.",
   } as const;
@@ -626,13 +624,14 @@ export function pluginImportScenarios(draft: string) {
     },
     pluginImport: {
       ...namespacePublisher,
-      pluginImport: "admin",
+      pluginImport: "namespace",
+      observabilityDenied: true,
       name: "Publish a Namespace plugin",
       description:
         "A Namespace publisher can preview and publish a package without access to an Agent.",
       actions: [],
       steps: [
-        "Choose Import plugin for Engineering. Upload a .tgz file or choose GitHub marketplace and enter https://github.com/example/plugins.",
+        "In Plugins, check that Engineering is selected, then choose Import plugin. Upload a .tgz file or choose GitHub marketplace and enter https://github.com/example/plugins.",
         "For GitHub, load the marketplace. Check the commit and unavailable external entry. Select weekly-reports, then expand its row to review the prefilled name and description.",
         "Preview the fixture. Review the skill, server URL, excluded hooks, workspace precedence and account setup.",
         "Publish to Namespace and check the publication confirmation.",

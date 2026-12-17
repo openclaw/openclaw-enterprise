@@ -17,6 +17,7 @@ kind: reference/driver
   - [`configureDeployment`](#method-configuredeployment)
   - [`getDeploymentStatus`](#method-getdeploymentstatus)
   - [`removeDeployment`](#method-removedeployment)
+  - [`retireSource`](#method-retiresource)
   - [`notifyCredentialUpdated`](#method-notifycredentialupdated)
 
 ## Overview
@@ -46,26 +47,28 @@ defines the canonical `CredentialProxyDriver` contract, which extends `Driver`.
 | <a id="property-requires-runtime-retirement-for-withdrawal"></a>`requiresRuntimeRetirementForWithdrawal`      | Optional    | Set `true` when staged bindings drop only at runtime stop. Withdrawals wait for retirement, maintenance reads `observeCredentialDeployment` behind a pending non-model withdrawal, and terminal credential failures retire the Pod.                                                 |
 | <a id="property-requires-runtime-retirement-for-static-update"></a>`requiresRuntimeRetirementForStaticUpdate` | Optional    | Set `true` when static credentials are immutable for a running execution. Operator retries with `sources: "all"` skip static Sources (explicit static IDs still report `delivery_failed`), and TokenService skips post-commit static push notifications after verifying retirement. |
 
-Each staged [request match](../../../packages/contracts/src/deployment-request-match.ts) selects an executable (`binary`) or every Agent process (`subject: "agent"`). OCC and PostgreSQL reject missing or mixed subject kinds and require network coverage for each injection request with the same subject.
+Each staged [request match](../../../packages/contracts/src/deployment-request-match.ts)
+requires `binary`. Use `/**` for every process in the Sandbox. A request to
+inject a credential needs an independent network grant for that selector
+and request. OCC and PostgreSQL reject missing selectors and network `subject`
+fields.
 
-For `subject: "agent"`, both Sandbox and Credential Proxy must declare
-[`supportsAgentSubject: true`](../../../packages/contracts/src/deployment-policy.ts).
-The [Strands Box preview](strands-box.md#use-a-managed-openai-source) uses this
-subject because it cannot distinguish executables on a request.
+OCC checks the [complete policy](../../../packages/contracts/src/deployment-policy.ts)
+with the Sandbox's `supportsNetworkPolicy` and each binding with the Proxy's
+`supportsBindingRequest`. A Proxy that cannot distinguish executables
+(`distinguishesExecutable: false`), such as [Box](strands-box.md#use-a-managed-openai-source),
+must refuse an executable-specific binding.
 
-OpenShell uses `binary`. For new model, direct API and repository Git routes,
-`binary: "/**"` matches every process in the Sandbox. In both runtimes the
-Sandbox enforces network policy and the Proxy enforces each binding's request limits.
-
-For each binding, `injectionPolicies[].allowedRequests` pairs a request with
+For each binding, `bindings[].injectionPolicy.allowedRequests` pairs a request with
 `presentation.header`. The model preset, Plugin Driver or Repository integration
 chooses that header. OCC saves its lowercase name. The caller, destination,
 operation and header must match the same rule. Compare header names without
 regard to case. Network grants carry no permission to substitute a credential.
 
 Refuse overlapping rules for the same binding if they name different headers.
-Keep each placeholder within its own rules across bindings. Refuse deployment
-if the runtime cannot enforce this. The bundled OpenShell and Strands Box
+Substitute a credential only when the request matches its own binding. A
+different binding cannot authorize substitution. Refuse deployment if the
+runtime cannot enforce this distinction. The bundled OpenShell and Strands Box
 profiles accept only `authorization`. OpenShell checks the Provider profile
 and refuses to bind one native Source twice in a Sandbox.
 
@@ -78,10 +81,11 @@ an exact scheme or username.
 
 | Method                                                               | Requirement | Caller and behavior                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | -------------------------------------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| <a id="method-deployproxy"></a>`deployProxy`                         | Required    | Compute prepares Proxy resources for the Namespace, revision, network policy, and injection policies; returns any required routing configuration.                                                                                                                                                                                                                                                                                                                                                                                                |
-| <a id="method-configuredeployment"></a>`configureDeployment`         | Required    | The Worker supplies the target reported by Compute, admitted bindings, exact Source resolvers, and injection policies. The Proxy rejects a mismatched target before resolving and returns projections.                                                                                                                                                                                                                                                                                                                                           |
+| <a id="method-deployproxy"></a>`deployProxy`                         | Required    | Compute passes the Namespace and revision before Sandbox creation. The Proxy reads the admitted policies and returns any required routing.                                                                                                                                                                                                                                                                                                                                                                                                       |
+| <a id="method-configuredeployment"></a>`configureDeployment`         | Required    | The Worker supplies the target, active binding IDs and a Source resolver for each ID. The Proxy reads the rules from the revision and returns projections.                                                                                                                                                                                                                                                                                                                                                                                       |
 | <a id="method-getdeploymentstatus"></a>`getDeploymentStatus`         | Required    | Compute checks the target's expected configuration, policy, serving copies, and versions without reloading or repairing them.                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | <a id="method-removedeployment"></a>`removeDeployment`               | Required    | Compute removes only the named target's bindings or unbound resources left by failed staging.                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| <a id="method-retiresource"></a>`retireSource`                       | Required    | After detachment, the recorded Proxy must remove delivery copies or confirm their absence at the Namespace placement verified by Compute. A replacement cannot confirm cleanup. Failure leaves cleanup pending. Only TokenService deletes the authoritative Source.                                                                                                                                                                                                                                                                              |
 | <a id="method-notifycredentialupdated"></a>`notifyCredentialUpdated` | Optional    | TokenService or an Agent retry notifies the Proxy of an update for one Source. Omitted `recipient` targets every serving copy; provided `recipient` (`{ agentId, revisionId }`) narrows per-revision copy proxies to that exact revision while OCC-custody shared-Provider proxies still authorize every attached Sandbox and native OpenShell custody checks the authoritative Provider read-only. With no matching delivery resource, the Proxy does nothing. Otherwise, it resolves only when transfer is needed and confirms serving copies. |
 
 OpenShell prepares admitted HTTP and managed MCP projections with one Provider
@@ -161,10 +165,17 @@ sequenceDiagram
     W->>C: Activate after authorization recheck
 ```
 
-Compute prepares an idle Sandbox and calls `deployProxy`. It reports the actual
-target to the Worker, which binds Source resolvers to the admitted credential
-bindings and calls `configureDeployment`. Compute receives only the returned
-projections and checks `getDeploymentStatus` before the Worker releases the Agent.
+Before Sandbox creation, an integrated Proxy can return `{}`. A separate Proxy
+can return `proxyRouting` with its endpoint, required destinations and optional
+public trust bundle. Routing grants no network access. Kubernetes Compute
+rejects separate routing.
+
+Compute reports the idle Sandbox and configuration ID to the Worker. Before
+resolving credentials, the Proxy verifies the target and rejects unknown or
+duplicate binding IDs. OpenShell can omit withdrawn bindings. Box requires the
+complete set. The Worker checks the returned binding IDs, environment names
+and placeholders and adds trusted account metadata. Compute checks
+`getDeploymentStatus` before the Worker releases the Agent.
 
 For OCC custody, the Proxy resolves the Source to create or update delivery
 copies. For native OpenShell custody, it attaches the authoritative Provider.
@@ -212,12 +223,26 @@ same Sandbox and Gateway.
 
 ## Limits
 
-Supported models, Git, Plugin paths, and custody modes have separate
-[implementation limits](../credential-sources.md#implementation-status).
-OpenShell's accepted temporary MCP exceptions allow bodyless legacy SSE GET and
-unsolicited JSON-RPC response POST to reach substitution without an admitted RPC
-or tool match. A successful delivery push or Provider metadata check does not
-prove that a running Harness consumed the credential.
+Before you grant access, check [Source support](../credential-sources.md#implementation-status)
+and the native checks of the selected Sandbox and Proxy. OCC checks the
+approved binding, destination, operation and header. It does not require
+all Proxies to enforce HTTPS or reject every stale or misplaced placeholder.
+
+- [OpenShell 0.1.11](openshell-sandbox.md#configuration) can substitute a
+  credential on a matching plaintext HTTP request, including on port 443
+  or a custom model port. Any process with access to that route can send
+  such a request. If you require encryption, prevent plaintext requests
+  from reaching the route or avoid this configuration.
+  See [OpenShell #6138](https://github.com/ai-openshell/openshell/pull/6138).
+- [Stock Strands Box 0.3.3](strands-box.md#use-a-managed-openai-source)
+  requires HTTPS for credential substitution on a bound route. On other
+  allowed requests, [Box can forward an opaque placeholder unchanged](https://github.com/strands-agents/box/blob/b4e3d3999d0df8d3b916dfc081868c451b7bbfe9/docs/design/egress.md#L332-L354).
+  The recipient can see the placeholder. Box supplies no key on that route.
+
+OpenShell also permits a bodyless legacy SSE GET and an unsolicited JSON-RPC
+response POST to reach substitution without an admitted MCP method or tool
+match. A successful delivery push or Provider metadata check cannot establish
+that a running Harness consumed the credential.
 
 ## Troubleshooting
 

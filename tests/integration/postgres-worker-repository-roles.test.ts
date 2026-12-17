@@ -592,11 +592,11 @@ test(
             metrics,
           });
           const successMetric =
-            /occ_reconciliation_attempts_total\{[^}]*work_kind="agent_revision"[^}]*outcome="success"[^}]*\} (\d+)(?:\n|$)/;
+            /occ_reconciliation_attempts_total\{[^}]*work_kind="agent_repository_cleanup"[^}]*outcome="success"[^}]*\} (\d+)(?:\n|$)/;
           const pendingMetric =
-            /occ_reconciliation_attempts_total\{[^}]*work_kind="agent_revision"[^}]*outcome="pending"[^}]*\} [1-9]\d*(?:\n|$)/;
+            /occ_reconciliation_attempts_total\{[^}]*work_kind="agent_repository_cleanup"[^}]*outcome="pending"[^}]*\} [1-9]\d*(?:\n|$)/;
           const errorMetric =
-            /occ_reconciliation_attempts_total\{[^}]*work_kind="agent_revision"[^}]*outcome="error"[^}]*\} [1-9]\d*(?:\n|$)/;
+            /occ_reconciliation_attempts_total\{[^}]*work_kind="agent_repository_cleanup"[^}]*outcome="error"[^}]*\} [1-9]\d*(?:\n|$)/;
           const policy = nativeRepositoryPolicy(backend, fixture.namespace.id);
           const provisioning = context.mock.method(OpenClawController, "forInstallation");
           const events: Record<string, unknown>[] = [];
@@ -700,7 +700,7 @@ test(
             assert.equal(
               Number(completed.match(successMetric)?.[1] ?? 0),
               successesBeforeCleanup + 1,
-              "committed cleanup must add one successful revision pass",
+              "committed cleanup must add one successful cleanup pass",
             );
             assert.doesNotMatch(completed, errorMetric);
           }
