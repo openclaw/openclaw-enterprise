@@ -364,6 +364,10 @@ export const DeployRefusedSetting = {
   ...story("deployRefusedSetting"),
   name: "Deployment refused by a Configuration setting",
 };
+export const DeployRequiresStop = {
+  ...story("deployRequiresStop"),
+  name: "Stop required before deploying a new version",
+};
 export const DeployOpensVersion = {
   ...story("deployOpensVersion"),
   name: "Deployment opens the new version",

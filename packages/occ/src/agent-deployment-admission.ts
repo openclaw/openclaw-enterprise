@@ -306,6 +306,9 @@ export interface DeploymentAdmissionDependencies {
 // The port range limit of a saved network rule and of a deployment request.
 const MAX_REQUEST_PORT_RANGES = 16;
 
+const REDEPLOY_AFTER_STOP_GUIDANCE =
+  "On the Configuration tab, select Stop Agent in Danger zone. Use Refresh stop status until you see No current version, then deploy again. Ask an operator to stop it if needed.";
+
 function stripPortFromRanges(
   ports: readonly { readonly from: number; readonly to: number }[],
   port: number,
@@ -1829,7 +1832,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         startupModel === undefined
       ) {
         throw new ResourceStateConflictError(
-          "Replacing an active Agent revision with a staged managed credential is not supported.",
+          `Stop the current version before the new version can use managed credentials. ${REDEPLOY_AFTER_STOP_GUIDANCE}`,
         );
       }
       requireStartupModelDelivery(startupModel, modelSource, compute, metadata.secretBindings);
@@ -2411,7 +2414,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     );
     if (active?.credentialDeployment !== undefined) {
       throw new ResourceStateConflictError(
-        "Replacing an active staged managed-credential revision is not supported. Complete Stop before deploying again.",
+        `Stop the current version to remove its access to managed credentials. ${REDEPLOY_AFTER_STOP_GUIDANCE}`,
       );
     }
   }
