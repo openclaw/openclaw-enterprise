@@ -912,7 +912,7 @@ fi
   PATH="$ORIGINAL_TOOL_PATH" exec jq "$@"
 fi
 case "\${!#}" in
-  */before-workloads.json|*/observed-api-deployment.json|*/observed-worker-deployment.json|*/current-api-deployment.json|*/current-worker-deployment.json|*/quiescence-api-deployment.json|*/quiescence-worker-deployment.json|*/quiescence-pods.json|*/worker-stop-confirmed.json)
+  */current-helm-status.json|*/before-workloads.json|*/observed-api-deployment.json|*/observed-worker-deployment.json|*/current-api-deployment.json|*/current-worker-deployment.json|*/quiescence-api-deployment.json|*/quiescence-worker-deployment.json|*/quiescence-pods.json|*/worker-stop-confirmed.json)
     PATH="$ORIGINAL_TOOL_PATH" exec jq "$@" ;;
 esac
 if [[ "$*" == '-S '* || "$*" == '-eS '* ]]; then
@@ -1052,19 +1052,19 @@ case "$*" in
       *) exit 91 ;;
     esac
     if [[ "$1" == get ]]; then
-      [[ $# == 4 && "$3" == --output && "$4" == json ]] || exit 91
+      [[ "$3" == --output && "$4" == json && ( $# == 4 || ( $# == 5 && "$5" == --show-managed-fields ) ) ]] || exit 91
       show_writer "$component"
       exit
     fi
-    [[ "$1" == patch && "$3" == --type && "$4" == json && "$5" == --patch-file && -f "$6" && "$6" != -* ]] || exit 91
+    [[ "$1" == patch && "$3" == --type && "$4" == json && "$5" == --patch-file && -f "$6" && "$6" != -* && "$7" == --field-manager=* ]] || exit 91
     preview=0
-    if [[ "$7" == --dry-run=server ]]; then
-      [[ $# == 9 && "$8" == --output && "$9" == 'jsonpath={.spec.replicas}' ]] || exit 91
+    if [[ "$8" == --dry-run=server ]]; then
+      [[ $# == 10 && "$9" == --output && "\${10}" == 'jsonpath={.spec.replicas}' ]] || exit 91
       preview=1
     elif [[ "$component" == worker ]]; then
-      [[ $# == 8 && "$7" == --output && "$8" == 'jsonpath={.metadata.uid}{"\\t"}{.metadata.generation}{"\\t"}{.spec.replicas}' ]] || exit 91
+      [[ $# == 9 && "$8" == --output && "$9" == 'jsonpath={.metadata.uid}{"\\t"}{.metadata.generation}{"\\t"}{.spec.replicas}' ]] || exit 91
     else
-      [[ $# == 6 ]] || exit 91
+      [[ $# == 7 ]] || exit 91
     fi
     read_writer "$component"
     PATH="$ORIGINAL_TOOL_PATH" jq -es --arg uid "fixture-$component" --arg version "$generation" \\
