@@ -27,6 +27,9 @@ function compatibleTemplate(
   template: ConnectionTemplate,
 ): template is OAuthTemplate {
   const version = template.current;
+  if (version.grantType === "jwt_bearer") {
+    return false;
+  }
   if (slot.recipient?.mode === "manual") {
     // OCC matches the current Template against the slot’s credentialed requests.
     return version.mode === "manual";

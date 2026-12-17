@@ -46,6 +46,7 @@ export function matchesPluginTemplate(
 ): boolean {
   return (
     template.mode === "manual" &&
+    template.grantType !== "jwt_bearer" &&
     requests.some(
       (request) => intersectCredentialRequests([request], template.destinations).length > 0,
     )

@@ -179,6 +179,7 @@ export class OpenShellClientSecrets {
 
   private owner(client: CredentialClientSecretInstance) {
     if (
+      client.kind === "oauth2-signing" ||
       !client.namespaceId ||
       client.tokenServiceInstanceId !== this.options.tokenServiceInstanceId ||
       !client.id
@@ -246,7 +247,7 @@ export class OpenShellClientSecrets {
         "openclaw.dev/client-owner": sha256Hex(
           JSON.stringify([
             client.tokenServiceInstanceId,
-            client.kind === "oauth2" ? client.issuer : client.appId,
+            client.kind === "github-app" ? client.appId : client.issuer,
           ]),
           48,
         ),

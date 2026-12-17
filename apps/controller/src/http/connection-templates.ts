@@ -21,7 +21,12 @@ export function withConnectionCallback(
   publicOrigin: string | undefined,
 ): ConnectionTemplate {
   const version = template.current;
-  if (!publicOrigin || version.mode === "static" || !version.configured) {
+  if (
+    !publicOrigin ||
+    version.mode === "static" ||
+    version.grantType === "jwt_bearer" ||
+    !version.configured
+  ) {
     return template;
   }
   return {

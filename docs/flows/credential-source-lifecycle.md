@@ -94,6 +94,8 @@ then atomically records consent, grants creator access and publishes `ready`.
 Browser consent grants exact Source access. Device login uses its configured role.
 Failed registrations remain unusable but removable.
 
+[OCC TokenService](../../apps/controller/src/connections/jwt-bearer-issuer.ts) exchanges signed JWT Bearer grants for expiring tokens. This operation does not create a Source.
+
 #### Device authorization and configuration
 
 `packages/occ/src/device-authorization-flow.ts:createDeviceAuthorizationFlow`

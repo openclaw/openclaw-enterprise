@@ -6,9 +6,10 @@ or Namespace under **Credentials → Connection templates**.
 For [model discovery](drivers/kubernetes-compute/model-provider.md#saved-model-providers),
 approve the Agent’s inference request, not OCC’s `GET /models`.
 
-For OAuth, [save the Template](#create-a-template), [register the callback](#register-the-callback)
-with the provider and register a compatible Client in OCC. At sign-in, select
-an Installation Client or one in the current Namespace.
+For browser sign-in, [save the Template](#create-a-template), [register the callback](#register-the-callback)
+and register a compatible Client in OCC. Choose an Installation or Namespace Client at sign-in.
+
+[OAuth JWT Bearer](credential-sources.md#jwt-bearer-templates) uses no callback. You can save the Template but not yet enroll a Source.
 
 ## Register a client
 
@@ -86,9 +87,8 @@ and **Path** under **API destinations**. A terminal `/**` includes the path
 subtree. Choose **Create template**. Use **Edit** and **Save changes** to
 rename the Template or change destinations. Static Templates need no Client.
 
-New Installations have no Google Template. The
-[Google Workspace example](../guides/console/secrets.md#share-one-sign-in-across-google-mcp-servers)
-provides setup links and a copyable scope list without changing existing Templates or connections.
+For browser sign-in to Google Workspace, [copy the example scopes](../guides/console/secrets.md#share-one-sign-in-across-google-mcp-servers).
+New Installations have no Google Template.
 
 For manual OAuth, select methods under **API destinations**. Leaving a row
 unchecked allows every method the plugin declares for that path, including
@@ -97,7 +97,7 @@ the selected methods, **Plugin-only** when all rows omit methods, or
 **Not direct** when only some rows specify methods. For `github.com` or
 `api.github.com`, the editor recommends GitHub App Repository Access.
 
-For manual OAuth, **Scope selection** controls each new connection.
+For manual browser sign-in, **Scope selection** controls each connection.
 
 - **Use fixed scopes** requests every entry in **Requested scopes**.
   The account owner cannot change the list at sign-in.

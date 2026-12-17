@@ -4,6 +4,7 @@ import type {
   ConnectionTemplate,
   ConnectionTemplateVersion,
   OAuthConnectionTemplateVersion,
+  JwtBearerTemplateValues,
 } from "@openclaw-enterprise/contracts";
 import { DependencyUnavailableError, ResourceStateConflictError } from "../errors.ts";
 import type { ConnectionTemplateRepository } from "../ports/connection-templates.ts";
@@ -12,7 +13,7 @@ import type { PostgresQueryClient } from "./postgres-work-queue.ts";
 type Row = Record<string, unknown>;
 
 // Template versions are immutable. Omit the retired grant group from historical discovery metadata.
-const versionColumns = `v.template_id, v.version, v.issuer, v.mode,
+const versionColumns = `v.template_id, v.version, v.issuer, v.mode, v.grant_type, v.audience, v.scope_placement, v.subject_mode,
   v.observed_metadata - 'sharedGrantGroup' AS observed_metadata, v.callback_path, v.revocation_url,
   v.authorization_url, v.token_url, v.scopes, v.authorization_parameters, v.destinations, v.created_at AS version_created_at`;
 
@@ -85,12 +86,35 @@ function versionFromRow(row: Row): OAuthConnectionTemplateVersion {
   return version;
 }
 
+function currentVersion(row: Row): ConnectionTemplateVersion {
+  if (row.static_key === true) {
+    return staticVersionFromRow(row);
+  }
+  if (row.grant_type === "jwt_bearer") {
+    return {
+      type: "oauth2",
+      grantType: row.grant_type,
+      mode: "manual",
+      templateId: text(row, "template_id"),
+      version: integer(row, "version"),
+      createdAt: timestamp(row, "version_created_at"),
+      tokenUrl: text(row, "token_url"),
+      audience: text(row, "audience"),
+      subjectMode: row.subject_mode as JwtBearerTemplateValues["subjectMode"],
+      scopePlacement: row.scope_placement as JwtBearerTemplateValues["scopePlacement"],
+      scopes: row.scopes as string[],
+      destinations: row.destinations as JwtBearerTemplateValues["destinations"],
+    };
+  }
+  return versionFromRow(row);
+}
+
 function templateFromRow(row: Row): Readonly<ConnectionTemplate> {
   return immutableCopy({
     id: text(row, "id"),
     ...(row.namespace_id === null ? {} : { namespaceId: text(row, "namespace_id") }),
     displayName: text(row, "display_name"),
-    current: row.static_key === true ? staticVersionFromRow(row) : versionFromRow(row),
+    current: currentVersion(row),
     createdAt: timestamp(row, "created_at"),
   });
 }
@@ -118,6 +142,26 @@ async function insertVersion(
       [
         version.templateId,
         version.version,
+        JSON.stringify(version.destinations),
+        version.createdAt,
+      ],
+    );
+    return;
+  }
+  if (version.grantType === "jwt_bearer") {
+    await client.query(
+      `INSERT INTO occ.oauth_connection_template_versions
+        (template_id, version, mode, grant_type, token_url, audience, subject_mode, scope_placement,
+         scopes, destinations, created_at, authorization_parameters)
+       VALUES ($1,$2,'manual','jwt_bearer',$3,$4,$5,$6,$7,$8,$9,'{}')`,
+      [
+        version.templateId,
+        version.version,
+        version.tokenUrl,
+        version.audience,
+        version.subjectMode,
+        version.scopePlacement,
+        version.scopes,
         JSON.stringify(version.destinations),
         version.createdAt,
       ],
@@ -194,7 +238,7 @@ export function postgresConnectionTemplates(
       const [row] = (
         await client.query(
           `SELECT ${versionColumns} FROM occ.oauth_connection_template_versions v
-           WHERE v.template_id = $1 AND v.version = $2`,
+           WHERE v.template_id = $1 AND v.version = $2 AND v.grant_type = 'authorization_code'`,
           [templateId, version],
         )
       ).rows;

@@ -61,6 +61,8 @@ interface DirectDestination {
   readonly path: string;
 }
 
+type SourceTemplateVersion = Exclude<ConnectionTemplateVersion, { grantType: "jwt_bearer" }>;
+
 export interface DirectTemplateCredentialBinding {
   readonly environment: string;
   readonly destinations: readonly DirectDestination[];
@@ -69,9 +71,7 @@ export interface DirectTemplateCredentialBinding {
 }
 
 /** Validate once when binding the Source and retain the exact HTTP tuples for admission. */
-function directTemplateDestinations(
-  template: ConnectionTemplateVersion,
-): readonly DirectDestination[] {
+function directTemplateDestinations(template: SourceTemplateVersion): readonly DirectDestination[] {
   if (template.mode !== "static" && template.mode !== "manual") {
     throw new ResourceStateConflictError(
       "Direct Credential Source attachment does not support MCP discovery Connection Templates.",
@@ -445,7 +445,7 @@ export function createAgentCredentialAccess({
     source: Readonly<CredentialSource>,
     label: string,
   ): Promise<{
-    readonly current: ConnectionTemplateVersion;
+    readonly current: SourceTemplateVersion;
     readonly consent?: OAuthConnectionTemplateVersion;
   }> {
     if (source.namespaceId !== namespaceId || source.state !== "ready") {
@@ -478,6 +478,7 @@ export function createAgentCredentialAccess({
     }
     if (
       current.mode === "static" ||
+      current.grantType === "jwt_bearer" ||
       source.type !== "oauth2-refresh-token" ||
       source.consent.kind !== "connection_template" ||
       source.consent.revocationRequestedBy !== undefined ||

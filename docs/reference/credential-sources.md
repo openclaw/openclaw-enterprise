@@ -56,6 +56,16 @@ Live verification at `a009380c` covered Dedicated Codex OAuth and Git rotation i
 Agent, plus Git read, push, withdrawal and direct TCP denial. A fresh combined
 deployment on the merged code and a genuine Codex PAT turn remain unverified. [Cutover verification](https://github.com/openclaw/openclaw-enterprise/pull/7224)
 
+### JWT Bearer templates
+
+Select **OAuth → JWT Bearer**. Set the token URL, audience, subject, scope placement,
+scopes and API destinations. **Use Google service account settings** fills the URL
+and audience, omits the subject and puts scopes in the signed JWT. You can edit
+these values. OCC saves the settings, not the preset.
+
+[OCC TokenService](../flows/credential-source-lifecycle.md#1-register-a-source) can exchange an RS256 assertion without separate client authentication.
+The API saves Templates but cannot yet register signing Clients or create Sources for Agents.
+
 ### Codex account model requests
 
 The built-in device login profile defines these requests for every Sandbox

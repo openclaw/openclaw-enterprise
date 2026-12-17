@@ -9,6 +9,8 @@ import {
   type ConnectionTemplateValues,
   type ConnectionTemplateSettings,
   type StaticKeyTemplateValues,
+  type JwtBearerTemplateValues,
+  validateOAuthUrl,
   type StandardHttpMethod,
   type McpAuthorizationMetadata,
   type OAuthClient,
@@ -27,6 +29,7 @@ interface OAuthTemplateSettings {
 }
 type TemplateInput =
   | StaticKeyTemplateValues
+  | JwtBearerTemplateValues
   | {
       readonly mode: "mcp_discovery";
       readonly issuer: string;
@@ -83,6 +86,20 @@ async function effectiveConnectionTemplate(
 ): Promise<ConnectionTemplateSettings> {
   if (input.mode === "static") {
     return { mode: input.mode, destinations: normalizeStaticKeyDestinations(input.destinations) };
+  }
+  if ("grantType" in input && input.grantType === "jwt_bearer") {
+    validateOAuthUrl("tokenUrl", input.tokenUrl);
+    return {
+      type: "oauth2",
+      mode: "manual",
+      grantType: input.grantType,
+      tokenUrl: input.tokenUrl,
+      audience: input.audience,
+      subjectMode: input.subjectMode,
+      scopePlacement: input.scopePlacement,
+      scopes: input.scopes,
+      destinations: normalizeConnectionDestinations(input.destinations),
+    };
   }
   if ("mcpServers" in input) {
     return sharedMcpTemplate(input, discover);

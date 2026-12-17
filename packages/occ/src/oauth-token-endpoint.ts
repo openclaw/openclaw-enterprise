@@ -69,6 +69,13 @@ export function appendOAuthResources(
   }
 }
 
+function tokenHeaders() {
+  return new Headers({
+    "Content-Type": "application/x-www-form-urlencoded",
+    Accept: "application/json",
+  });
+}
+
 /** The caller pins the endpoint, client and requested scope before sending any credential. */
 export async function requestOAuthTokens(
   tokenUrl: string,
@@ -82,10 +89,7 @@ export async function requestOAuthTokens(
   signal: AbortSignal,
   fetchToken?: (init: RequestInit) => Promise<Response>,
 ) {
-  const headers = new Headers({
-    "Content-Type": "application/x-www-form-urlencoded",
-    Accept: "application/json",
-  });
+  const headers = tokenHeaders();
   if (client.tokenEndpointAuthMethod === "client_secret_basic") {
     if (!clientSecret) {
       throw new BrowserAuthorizationError("client_refused", "fix_configuration");
@@ -107,6 +111,22 @@ export async function requestOAuthTokens(
     }
   }
   appendOAuthResources(parameters, client);
+  return postOAuthGrant(
+    parameters,
+    scopeLimit,
+    signal,
+    fetchToken ?? ((init) => fetch(tokenUrl, init)),
+    headers,
+  );
+}
+
+export async function postOAuthGrant(
+  parameters: URLSearchParams,
+  scopeLimit: readonly string[] | undefined,
+  signal: AbortSignal,
+  fetchToken: (init: RequestInit) => Promise<Response>,
+  headers = tokenHeaders(),
+) {
   const startedAt = Date.now();
   const init: RequestInit = {
     method: "POST",
@@ -115,7 +135,7 @@ export async function requestOAuthTokens(
     body: parameters,
     signal: AbortSignal.any([signal, AbortSignal.timeout(OAUTH_EXCHANGE_TIMEOUT_MS)]),
   };
-  const response = await (fetchToken ? fetchToken(init) : fetch(tokenUrl, init));
+  const response = await fetchToken(init);
   if (response.status >= 500 || response.status === 429) {
     await response.body?.cancel();
     // A proxy failure does not establish whether the issuer consumed the one-use grant.

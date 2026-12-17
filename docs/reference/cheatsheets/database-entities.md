@@ -185,7 +185,8 @@ Stores each immutable Static Template version, including the exact HTTP method, 
 
 Pins the saved OAuth configuration and the HTTPS destinations that can receive the credential. A discovered version also retains the MCP metadata observed when the administrator saved it.
 
-- `template_id`, `version`, `mode`
+- `template_id`, `version`, `mode`, `grant_type`
+- `audience`, `subject_mode`, `scope_placement`
 - `issuer`, `authorization_url`, `token_url`, `revocation_url`
 - `scopes`, `authorization_parameters`, `observed_metadata`
 - `callback_path` (`/oauth/callback` for a shared callback, an endpoint-specific path for a distinct callback, or null for an unconfigured version)

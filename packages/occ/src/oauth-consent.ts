@@ -193,8 +193,11 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
     return deps.read(async (state) => {
       await exactNamespace(state, namespaceId);
       const templates = await state.connectionTemplates.listConnectionTemplates();
+      // TODO: Offer signing Templates here when Source enrollment accepts a signing Client.
       const visible = templates.filter(
-        (template) => template.namespaceId === undefined || template.namespaceId === namespaceId,
+        (template) =>
+          template.current.grantType !== "jwt_bearer" &&
+          (template.namespaceId === undefined || template.namespaceId === namespaceId),
       );
       if (!slot) {
         return visible;
@@ -225,8 +228,10 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
       ) {
         throw new ScopeViolationError("The connection template does not exist.");
       }
-      if (template.current.mode === "static") {
-        throw new ResourceStateConflictError("A static template cannot use an OAuth client.");
+      if (template.current.mode === "static" || template.current.grantType === "jwt_bearer") {
+        throw new ResourceStateConflictError(
+          "Choose an authorization code Template to connect an account.",
+        );
       }
       const version = template.current;
       const owner = deps.selectedTokenServiceDriver();
@@ -262,8 +267,10 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
         throw new ScopeViolationError("The connection template does not exist.");
       }
       const version = template.current;
-      if (version.mode === "static") {
-        throw new ResourceStateConflictError("A static template cannot start OAuth consent.");
+      if (version.mode === "static" || version.grantType === "jwt_bearer") {
+        throw new ResourceStateConflictError(
+          "Only authorization code Templates can start OAuth consent.",
+        );
       }
       // The picker checked the displayed endpoints. Pin that decision under the Template lock.
       if (

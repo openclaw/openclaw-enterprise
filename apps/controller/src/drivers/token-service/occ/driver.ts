@@ -9,7 +9,10 @@ import type {
   CredentialSourceDeviceAuthorization,
   CredentialClient,
   CredentialClientSecretInstance,
+  CredentialClientSecretRegistration,
+  JwtBearerClientSecretInstance,
   OAuthClientSecretInstance,
+  OAuthConnectionAccessToken,
   CredentialSourceReference,
   ErrorDetail,
   GitHubAppClient,
@@ -36,10 +39,17 @@ import {
   TokenServiceSourceInputError,
 } from "@openclaw-enterprise/occ";
 import type { PlatformReadView, PlatformStateStore } from "@openclaw-enterprise/occ";
-import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
+import { asRecord, isNonEmptyString, sha256Hex } from "@openclaw-enterprise/utils";
 
 import { withoutMutationDeadline } from "../../../admission/mutation-deadline.ts";
-import type { OAuthAccountTokens } from "../../../backends/token-service/oauth-connection.ts";
+import {
+  issueJwtBearerToken,
+  validateJwtBearerClient,
+} from "../../../connections/jwt-bearer-issuer.ts";
+import {
+  oauthRenewalTime,
+  type OAuthAccountTokens,
+} from "../../../backends/token-service/oauth-connection.ts";
 import { withComputeAbortSignal } from "../../compute/operation-context.ts";
 import { parseGitHubNumericId } from "../../repo/github/access/repository-grant.ts";
 import { providerClockSkewMs } from "../../repo/github/access/driver/lifetime.ts";
@@ -209,6 +219,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     "oauth2-public": allClientScopes,
     oauth2: allClientScopes,
     "github-app": allClientScopes,
+    "oauth2-signing": Object.freeze(["namespace"] as const),
   });
   readonly id: string;
   private readonly installationId: string;
@@ -327,6 +338,25 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     ) {
       purpose = "oauth_client";
       authority = client.issuer;
+    } else if (kind === "oauth2-signing") {
+      // Different signing authority cannot retrieve the key, even with the same Client ID.
+      const { template } = client;
+      purpose = "jwt_bearer_client";
+      authority = sha256Hex(
+        JSON.stringify([
+          client.issuer,
+          client.subject,
+          client.keyId,
+          template.templateId,
+          template.version,
+          template.subjectMode,
+          template.scopePlacement,
+          template.tokenUrl,
+          template.audience,
+          template.scopes,
+          template.destinations.map(({ host, port, path, methods }) => [host, port, path, methods]),
+        ]),
+      );
     } else if (kind === "github-app" && parseGitHubNumericId(client.appId) !== undefined) {
       purpose = "github_app_client";
       authority = client.appId;
@@ -360,13 +390,19 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
   }
 
   async registerClientSecret(
-    client: CredentialClientSecretInstance,
+    client: CredentialClientSecretRegistration,
     secret: string,
     signal: AbortSignal,
   ): Promise<void> {
     signal.throwIfAborted();
     const ref = this.clientSecretRef(client);
     this.assertClientSecret(secret);
+    if (client.kind === "oauth2-signing") {
+      if (!client.allowedTokenUrls.includes(client.template.tokenUrl)) {
+        throw new ScopeViolationError("The signing Client must approve the Template token URL.");
+      }
+      validateJwtBearerClient(client, secret);
+    }
     await withComputeAbortSignal(signal, () => this.store.create(ref, secret));
   }
 
@@ -378,7 +414,36 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     signal.throwIfAborted();
     const ref = this.clientSecretRef(client);
     this.assertClientSecret(secret);
+    if (client.kind === "oauth2-signing") {
+      // Check the saved approval before signing with the replacement key. An update
+      // to an unknown registration must not send an assertion to its supplied URL.
+      await withComputeAbortSignal(signal, () =>
+        this.store.withValue(ref, () => issueJwtBearerToken(client, secret, signal)),
+      );
+      signal.throwIfAborted();
+    }
     await withComputeAbortSignal(signal, () => this.store.update(ref, secret));
+  }
+
+  /** Only the expiring grant leaves the private store read. */
+  async issueJwtBearerToken(
+    client: JwtBearerClientSecretInstance,
+    signal: AbortSignal,
+  ): Promise<OAuthConnectionAccessToken> {
+    signal.throwIfAborted();
+    if (client.kind !== "oauth2-signing") {
+      throw new ScopeViolationError("This Client cannot sign a JWT Bearer grant.");
+    }
+    const grant = await withComputeAbortSignal(signal, () =>
+      this.store.withValue(this.clientSecretRef(client), (key) =>
+        issueJwtBearerToken(client, key, signal),
+      ),
+    );
+    return {
+      ...grant,
+      version: randomUUID(),
+      nextRefreshAt: oauthRenewalTime(grant.expiresAt, Date.now()),
+    };
   }
 
   /** Only OCC's GitHub integration receives the assertion. The key stays inside the store read. */

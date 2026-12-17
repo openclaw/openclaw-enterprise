@@ -3282,15 +3282,22 @@ export const oauthConnectionTemplateVersions = occSchema.table(
       .notNull()
       .references(() => connectionTemplates.id, { onDelete: "cascade", onUpdate: "restrict" }),
     version: integer("version").notNull(),
-    issuer: collatedText("issuer").notNull(),
+    issuer: collatedText("issuer"),
     mode: text("mode").$type<"manual" | "mcp_discovery">().notNull(),
+    grantType: text("grant_type")
+      .$type<"authorization_code" | "jwt_bearer">()
+      .notNull()
+      .default("authorization_code"),
+    audience: text("audience"),
+    subjectMode: text("subject_mode").$type<"client" | "omit">(),
+    scopePlacement: text("scope_placement").$type<"form" | "jwt">(),
     revocationUrl: text("revocation_url"),
     observedMetadata:
       jsonb("observed_metadata").$type<
         import("@openclaw-enterprise/contracts").McpAuthorizationMetadata
       >(),
     callbackPath: collatedText("callback_path"),
-    authorizationUrl: collatedText("authorization_url").notNull(),
+    authorizationUrl: collatedText("authorization_url"),
     tokenUrl: collatedText("token_url").notNull(),
     scopes: text("scopes").array().notNull(),
     authorizationParameters: jsonb("authorization_parameters")
@@ -3306,6 +3313,19 @@ export const oauthConnectionTemplateVersions = occSchema.table(
     check(
       "oauth_connection_template_versions_mode_check",
       sql`${table.mode} IN ('manual','mcp_discovery')`,
+    ),
+    check(
+      "oauth_template_grant_settings",
+      sql`((
+      (${table.grantType} = 'authorization_code' AND ${table.issuer} IS NOT NULL AND ${table.authorizationUrl} IS NOT NULL
+        AND ${table.audience} IS NULL AND ${table.subjectMode} IS NULL AND ${table.scopePlacement} IS NULL)
+      OR
+      (${table.grantType} = 'jwt_bearer' AND ${table.mode} = 'manual'
+        AND ${table.issuer} IS NULL AND ${table.authorizationUrl} IS NULL AND ${table.callbackPath} IS NULL
+        AND ${table.revocationUrl} IS NULL AND ${table.authorizationParameters} = '{}'::jsonb
+        AND ${table.audience} ~ '[^[:space:]]' AND ${table.subjectMode} IN ('client','omit')
+        AND ${table.scopePlacement} IN ('form','jwt'))
+    ) IS TRUE)`,
     ),
     check("oauth_connection_template_versions_version_positive", sql`${table.version} >= 1`),
     check(

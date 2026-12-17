@@ -128,7 +128,7 @@ export function createConnectionTemplateFixture(
     };
   }
   function savedSettings(config: Record<string, unknown>) {
-    if (config.mode === "static") {
+    if (config.mode === "static" || config.grantType === "jwt_bearer") {
       return config;
     }
     if (config.mode === "mcp_discovery") {

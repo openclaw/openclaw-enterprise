@@ -13,7 +13,7 @@ import {
   scopeChoices,
   type ConsentStart,
   type OAuthTemplate,
-  isOAuthTemplate,
+  isBrowserOAuthTemplate,
 } from "./credential-consent.mjs";
 import type { NamespacePageContext } from "./namespaces.mjs";
 import type { ConsolePageContext } from "./page-context.mjs";
@@ -535,7 +535,7 @@ export function renderCredentialSources(context: Context) {
       const template = selectedTemplate();
       updateStaticSubmit(
         pending ||
-          (template && isOAuthTemplate(template)
+          (template && isBrowserOAuthTemplate(template)
             ? !client?.value || selectedScopes === null
             : false),
       );
@@ -673,7 +673,7 @@ export function renderCredentialSources(context: Context) {
         showStatic(template?.id);
         return;
       }
-      if (!isOAuthTemplate(template)) {
+      if (!isBrowserOAuthTemplate(template)) {
         return;
       }
       await renderOAuthTemplate(template, number);
@@ -773,7 +773,7 @@ export function renderCredentialSources(context: Context) {
         return;
       }
       const template = selectedTemplate();
-      if (template && isOAuthTemplate(template)) {
+      if (template && isBrowserOAuthTemplate(template)) {
         await startOAuthConsent(template);
       } else {
         await createStaticSource(template?.id);

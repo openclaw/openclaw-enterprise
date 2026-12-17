@@ -1225,6 +1225,14 @@
       "tag": "0155_model_provider_discovery",
       "breakpoints": true,
       "sha256": "1ac2750835797b0c77ab60c2b9d2ac7dc0fdf55ef82c8bc92f90690217bdf500"
+    },
+    {
+      "idx": 156,
+      "version": "7",
+      "when": 1787000000156,
+      "tag": "0156_oauth_jwt_bearer_templates",
+      "breakpoints": true,
+      "sha256": "f392d2225a1ca496e3a5fbadf27dfb963dc3aa20c84f0eaeeb91730f78ed81fc"
     }
   ],
   "initialSchemaStates": {
@@ -2120,7 +2128,8 @@
     "preCredentialDeploymentBindings": "aaa10ce2124628243e9f9bf56b579e668ea0947ce8ad430912622a161a4140d8",
     "preSharedSandboxNetworkPolicy": "cb344e6a37db4af01c9b82575f3b64607be41001ae61becafd538c07428dfb0f",
     "preModelProviderDiscovery": "98f79a6f6880f064a6f42ee183fd8b46ac9f2579bc69310361d7fb88ee2996c0",
-    "completed": "1a86c5e0f6a71f3af4c04983264b121a0e959a598d165ef2b11c75fcb8e04189"
+    "preJwtBearerTemplates": "1a86c5e0f6a71f3af4c04983264b121a0e959a598d165ef2b11c75fcb8e04189",
+    "completed": "18ccc77318cd4e19f8d91c50d7f67d89e67a3b1e6a8c7cba5bdecd574bf570e1"
   },
   "ledgerCatalogs": {
     "initialized": "62946da6b1fc2b06df09e97dda4cf1831f170a2f3d5ff35a9f107af206c425dc",

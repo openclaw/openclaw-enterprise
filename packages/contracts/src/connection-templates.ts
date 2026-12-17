@@ -84,13 +84,14 @@ export interface JwtBearerTemplateValues extends OAuthTemplateBase {
 export type OAuthTemplateSettings = ConnectionTemplateValues | JwtBearerTemplateValues;
 
 export interface StaticKeyTemplateValues {
+  readonly grantType?: never;
   readonly mode: "static";
   readonly destinations: readonly StaticKeyDestination[];
 }
-export type ConnectionTemplateSettings = ConnectionTemplateValues | StaticKeyTemplateValues;
+export type ConnectionTemplateSettings = OAuthTemplateSettings | StaticKeyTemplateValues;
 export type ConnectionTemplateVersion =
   | OAuthConnectionTemplateVersion
-  | (StaticKeyTemplateValues & {
+  | ((StaticKeyTemplateValues | JwtBearerTemplateValues) & {
       readonly templateId: string;
       readonly version: number;
       readonly createdAt: string;
@@ -447,6 +448,18 @@ export function connectionValuesChanged(
       current.mode !== "static" ||
       next.mode !== "static" ||
       !sameStaticDestinations(current.destinations, next.destinations)
+    );
+  }
+  if (current.grantType === "jwt_bearer" || next.grantType === "jwt_bearer") {
+    return (
+      current.grantType !== "jwt_bearer" ||
+      next.grantType !== "jwt_bearer" ||
+      current.tokenUrl !== next.tokenUrl ||
+      current.audience !== next.audience ||
+      current.scopePlacement !== next.scopePlacement ||
+      current.subjectMode !== next.subjectMode ||
+      current.scopes.join(" ") !== next.scopes.join(" ") ||
+      !sameDestinations(current.destinations, next.destinations)
     );
   }
   return (

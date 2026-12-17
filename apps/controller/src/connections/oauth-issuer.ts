@@ -11,7 +11,9 @@ import {
   type OAuthTransportOptions,
 } from "./mcp-discovery.ts";
 
-function transportMode(mode: ConnectionTemplateValues["mode"]): OAuthTransportMode {
+type TokenEndpoint = Pick<ConnectionTemplateValues, "mode" | "tokenUrl">;
+
+function transportMode(mode: TokenEndpoint["mode"]): OAuthTransportMode {
   if (mode === "mcp_discovery") {
     return "mcp";
   }
@@ -59,7 +61,7 @@ export function revalidateOAuthTokenEndpoint(
 
 /** The caller supplies the exact token URL and mode from the saved Template version. */
 export function fetchOAuthTokenEndpoint(
-  endpoint: Pick<ConnectionTemplateValues, "mode" | "tokenUrl">,
+  endpoint: TokenEndpoint,
   {
     init,
     attempt,

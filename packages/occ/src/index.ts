@@ -39,6 +39,7 @@ export {
   parseOAuthGrantedScopes,
   readOAuthTokenResponse,
   refreshPinnedOAuthGrant,
+  postOAuthGrant,
 } from "./oauth-token-endpoint.ts";
 export {
   PostgresScimUsers,

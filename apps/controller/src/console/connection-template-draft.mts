@@ -107,10 +107,21 @@ export function templateDraftProblem(value: unknown): string | undefined {
     return;
   }
   const fields = ["displayName", "mode"];
-  if (mode !== "static") {
+  const jwtBearer = mode === "manual" && value.grantType === "jwt_bearer";
+  if (jwtBearer) {
+    fields.push(
+      "scopes",
+      "grantType",
+      "type",
+      "tokenUrl",
+      "scopePlacement",
+      "subjectMode",
+      "audience",
+    );
+  } else if (mode !== "static") {
     fields.push("scopes", "issuer", "authorizationParameters");
   }
-  if (mode === "manual") {
+  if (mode === "manual" && !jwtBearer) {
     fields.push("authorizationUrl", "tokenUrl", "revocationUrl", "useSharedCallback");
   }
   fields.push(mode === "mcp_discovery" ? "serverUrl" : "destinations");
@@ -136,6 +147,19 @@ export function templateDraftProblem(value: unknown): string | undefined {
     !scopes.every((s) => typeof s === "string" && /^[\x21\x23-\x5b\x5d-\x7e]+$/.test(s))
   ) {
     return "Provide scopes as an array of individual OAuth scopes.";
+  }
+  if (jwtBearer) {
+    if (
+      value.type !== "oauth2" ||
+      !endpoint(value.tokenUrl) ||
+      typeof value.audience !== "string" ||
+      !value.audience.trim() ||
+      (value.scopePlacement !== "form" && value.scopePlacement !== "jwt") ||
+      (value.subjectMode !== "client" && value.subjectMode !== "omit")
+    ) {
+      return "Check the OAuth JWT Bearer token URL, audience, scope placement and subject.";
+    }
+    return;
   }
   if (
     authorizationParameters !== undefined &&

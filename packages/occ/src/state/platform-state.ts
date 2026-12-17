@@ -1775,11 +1775,17 @@ function repositories(
     version: ConnectionTemplateVersion,
   ) => {
     validateConnectionTemplateDestinations(version);
-    if (version.mode !== "static" && version.configured && !version.useSharedCallback) {
+    if (
+      version.mode !== "static" &&
+      version.grantType !== "jwt_bearer" &&
+      version.configured &&
+      !version.useSharedCallback
+    ) {
       const path = connectionCallbackPath(version);
       for (const existing of snapshot.connectionTemplateVersions.values()) {
         if (
           existing.mode !== "static" &&
+          existing.grantType !== "jwt_bearer" &&
           existing.configured &&
           connectionCallbackPath(existing) === path &&
           (existing.issuer !== version.issuer ||
@@ -2174,7 +2180,9 @@ function repositories(
     },
     findOAuthConnectionTemplateVersion: async (templateId, version) => {
       const found = snapshot.connectionTemplateVersions.get(versionKey(templateId, version));
-      return found === undefined || found.mode === "static" ? undefined : immutableCopy(found);
+      return found === undefined || found.mode === "static" || found.grantType === "jwt_bearer"
+        ? undefined
+        : immutableCopy(found);
     },
     lockConnectionTemplate: findConnectionTemplate,
     createConnectionTemplate: async (template) => {
@@ -2256,6 +2264,7 @@ function repositories(
       (template.namespaceId !== undefined && template.namespaceId !== record.namespaceId) ||
       !version ||
       version.mode === "static" ||
+      version.grantType === "jwt_bearer" ||
       !client ||
       client.cleanupAfter !== undefined ||
       client.kind !== "oauth2" ||
@@ -2958,6 +2967,7 @@ function repositories(
           if (
             !version ||
             version.mode === "static" ||
+            version.grantType === "jwt_bearer" ||
             !client ||
             client.kind !== "oauth2" ||
             client.cleanupAfter !== undefined ||

@@ -55,7 +55,8 @@ export type RotateCredentialClientInput =
 
 type ScopedClient =
   | Pick<OAuthClient, "kind" | "namespaceId" | "tokenEndpointAuthMethod">
-  | { readonly kind: "github-app"; readonly namespaceId?: string | undefined };
+  | { readonly kind: "github-app"; readonly namespaceId?: string | undefined }
+  | { readonly kind: "oauth2-signing"; readonly namespaceId: string };
 
 function clientScope(namespaceId?: string) {
   return namespaceId === undefined ? "installation" : "namespace";
