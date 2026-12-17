@@ -1,7 +1,7 @@
 ---
 created: 2026-11-19
-updated: 2026-12-04
-last_updated_session: authoring-run/c7a37a9f-e84d-4690-9f73-1bfb8f2ed657
+updated: 2026-12-11
+last_updated_session: authoring-run/0e87f4e2-b7f1-45db-a2f8-e52d8c653bbe
 ---
 
 # Channel egress flow
@@ -23,33 +23,54 @@ require the [one-time upgrade](coordinated-production-upgrade.md).
 - `apps/controller/src/drivers/compute/kubernetes/index.ts:KubernetesComputeDriver.prepareRevision`
 - `apps/controller/src/drivers/compute/kubernetes/channel-egress.ts:KubernetesChannelEgress.prepare`
 
-The [Worker](controller-worker.md) needs a live claim, the original actor's
-authorization, the managed fleet and enforced NetworkPolicies.
+The [Worker](controller-worker.md) holds a live PostgreSQL claim and rechecks
+the original actor's permissions before Compute acts. Revisions with enabled
+channels also need the managed fleet and enforced NetworkPolicies.
 
 ## Flow
 
 ```mermaid
 graph TD
-  I["Explicit one-off upgrade"] --> J["Validate channel-only patch and current drafts"]
-  J --> K{"Legacy channels enabled?"}
-  K -->|no| O["Checked OCC and Helm upgrade"]
-  K -->|yes| L["Verify Envoy dependencies and patch delivery"]
-  L --> Z["Worker startup Job forecasts the direct-egress guard"]
-  Z -->|refused or result missing| W["Refuse upgrade before Stop"]
-  Z -->|no refusal, unavailable, or no input| H["Journal original running set"]
-  H --> C0{"All required original revisions can retain overrides?"}
-  C0 -->|no| W
-  C0 -->|yes| M["Compare and Stop on old controller"]
-  M --> N{"Stops settled and expected inventory?"}
-  N -->|no| X
-  N -->|yes| O
-  O --> P{"Channels were enabled?"}
-  P -->|no| Q["Finish without Agent transitions"]
-  P -->|yes| Y["Deploy saved drafts and record responses"]
-  Y -->|unknown response| X
-  Y -->|accepted| A
-  A["Worker reads saved Agent revision"] --> B["Resolve current Channel Drivers"]
-  B --> C{"Rules supported and fleet available?"}
+  I["One-off upgrade<br/>Check channel settings<br/>and Gateway conversion"] --> K{"Legacy channels<br/>enabled?"}
+  K -->|no| Q["Check retained revisions"]
+  K -->|yes| L["Check Envoy dependencies<br/>and patch delivery"]
+  Q --> P{"Startup and migration<br/>preflight passed?"}
+  L --> P
+  P -->|no| PAUSE["Resolve the refusal<br/>Keep any existing journal"]
+  P -->|yes, disabled| KEEP["Upgrade OCC and Helm<br/>without Agent transitions"]
+  P -->|yes, enabled| H["Journal running Agents"]
+  H --> C0{"Can all required revisions<br/>retain Harness overrides?"}
+  C0 -->|no| W["Block further Stops"]
+  C0 -->|yes| C1{"Reference instead of a<br/>literal Slack user or<br/>channel ID?"}
+  C1 -->|yes| W
+  C1 -->|no| C2{"Active Slack credential<br/>bound to a public<br/>Namespace Secret?"}
+  C2 -->|yes| W
+  C2 -->|no| M["Compare revisions<br/>Stop on old controller"]
+```
+
+After Stop, the upgrade checks the journal and inventory before it replaces OCC.
+
+```mermaid
+graph TD
+  N{"Stops settled and<br/>inventory as expected?"}
+  N -->|no| CHECK["Inspect journal and inventory"]
+  N -->|yes| O["Upgrade OCC and Helm<br/>Wait for the fleet"]
+  O --> PRE{"Agent stopped and original<br/>overrides recoverable?"}
+  PRE -->|no| HOLD["Leave Deploy unsent"]
+  PRE -->|yes| Y["Record sending<br/>Invoke Deploy"]
+  Y -->|unknown outcome| REC["Reconcile the journal<br/>Do not replay"]
+  Y -->|accepted| A1["Wait for deployment<br/>Verify the new revision"]
+```
+
+The Worker follows the same activation path for upgrade deployments,
+ordinary deployments and retries.
+
+```mermaid
+graph TD
+  A["Worker reads saved Agent revision"] --> CH{"Channels enabled?"}
+  CH -->|no| FREE["Continue without a channel binding"]
+  CH -->|yes| B["Resolve current Channel Drivers"]
+  B --> C{"Routing supported and fleet available?"}
   C -->|no| X["Fail activation without direct fallback"]
   C -->|yes| D["Reserve a port using resourceVersion"]
   D --> E["Install the binding's Envoy policy"]
@@ -106,18 +127,14 @@ ownership; incompatible configuration requires the owner's repair.
 files. For flat Gateway routing it also runs
 `scripts/upgrade-gateway-routing.py:convert`. See
 [Gateway conversion](../guides/deploy/gateway-routing-upgrade.md).
-Before `prepare` writes candidates or `validate` compares inputs, `helm_values`
-reads a private regular file once and checks the first physical line for
-`USER-SUPPLIED VALUES:` or `COMPUTED VALUES:` with optional trailing whitespace.
-For that line shape, it checks the first entry as YAML regardless of the
-filename. An implicit null at that entry or a failure of that YAML check
-triggers recapture guidance. For accepted inputs, `yq` selects the values parser
-by filename and reads the same bytes through standard input.
-`validate` requires the supported source, matching target channel fields and
-an unchanged normalized remainder. It permits the existing validated immutable
-Secret reference switch. The shared `scripts/upgrade-production-images` binds
-this operation mode and helper hashes to recovery evidence and retains its
-live-input, identity, Secret, startup, migration, quiescence and Helm checks.
+Before writing or comparing candidates, `helm_values` reads a private regular
+file once. It checks a leading Helm display heading as YAML. Then `yq` selects
+the parser by filename and reads the same bytes. See the [capture and recapture rules](../guides/deploy/one-off-upgrades.md#prepare-the-maintenance-window).
+`validate` compares against the converted baseline. It checks the supported
+source and matching channel fields, permits a verified immutable Secret switch
+and rejects unrelated changes. The shared `scripts/upgrade-production-images`
+binds the mode and helper hashes to recovery evidence and retains its live
+input, identity, Secret, startup, migration, quiescence and Helm checks.
 
 The candidate Worker startup Job receives a compact list of dedicated channel
 targets and resolves each Agent's tenant namespace. In a single cluster it uses
@@ -137,51 +154,47 @@ namespace and a validated policy UID when available. After Agent Stop,
 activation still checks Envoy inspection, ingress, and the actual assigned
 listener, including conflicts.
 
-The preflight Secret reserves space for the API Job's complete drafts when they
-fit beside the candidate Installation. The Worker receives channel targets if
-they fit in the remaining space, even when the drafts exceed the limit. The upgrade
-warns when targets do not fit or the candidate image reports that the check is
-unavailable. With targets mounted, a successful Job must report a direct-egress
-guard result or explicit unavailability before Stop.
+The preflight Secret includes complete API drafts if space permits. The Worker
+gets channel targets if they fit, even when drafts exceed the limit. The upgrade
+warns if targets exceed the limit. With targets mounted, a refusal or missing
+result blocks Stop. If the Worker explicitly reports that it cannot forecast,
+the upgrade warns and leaves the check to activation.
 
-Before the upgrade stops Agents or OCC writers,
-`scripts/migration-history.mjs:checkMigration0120` refuses
-[old proxy Secret selections](../reference/agents/network-proxy.md#existing-namespace-secret-selections)
-in drafts, retained revisions and pending provisioning requests. The SQL
-transaction repeats the check under lock.
+On new attempts, before the Agent journal or writer shutdown,
+`scripts/migration-history.mjs:migrateWithHistory`
+checks pending migrations for [old proxy selections](../reference/agents/network-proxy.md#existing-namespace-secret-selections),
+[legacy bindings](../guides/deploy/one-off-upgrades.md#check-configuration-bindings)
+and remaining Namespace Secrets. Stop preserves revisions. Apply rechecks under lock.
 
-For enabled channels, `scripts/upgrade-channel-egress:lifecycle` saves the
-complete original running set in a private journal. Before any new Stop, it
-refuses an uncertain Stop submission anywhere in that set. It then checks every
-original revision still needed by Deploy, including those whose Stop completed,
-through `occ --output json --namespace NAMESPACE_ID agent revision AGENT_ID REVISION_ID --check-retain-harness-overrides`.
-The hidden JSON mode in `internal/occcli/cli.go:agentCommand` invokes
-`readRetainedHarnessOverrides`, the same reader as Deploy. It accepts a readable overrides object, including
-`{}`. For unreadable settings, the exact revision's listed Harness summary must
-record an overrides object or certify that none were recorded. Missing or invalid
-evidence, denied reads, an unsupported CLI, or a receipt with different Namespace,
-Agent or revision IDs refuses the pass before another Stop. The receipt contains
-those IDs and `canRetainHarnessOverrides: true`, without override values.
-Before Stop, the helper also reads each Agent and its current Configuration through
-the OCC CLI. For enabled Slack and its active accounts, it refuses a policy
-reference where the destination requires a literal user or channel ID. It also
-refuses a Slack credential bound to a public Namespace Secret. The helper reads
-the settings and binding references without reading credential values.
+Disabled channels skip Agent transitions. Otherwise,
+`scripts/upgrade-channel-egress:lifecycle` journals the original running set.
+An uncertain Stop blocks further Stops. Before each Stop pass, the script
+checks the original revision of every Agent still awaiting Deploy, even after Stop.
+`occ --output json --namespace NAMESPACE_ID agent revision AGENT_ID REVISION_ID --check-retain-harness-overrides`
+uses the same reader as Deploy
+(`internal/occcli/cli.go:readRetainedHarnessOverrides`). The receipt must match
+the Namespace, Agent and revision and confirm `canRetainHarnessOverrides`
+without exposing values. See the [override evidence and Slack remedies](../guides/deploy/one-off-upgrades.md#run-the-transition).
 
-Each Stop still compares the original active revision. Completion requires the
-Agent to be stopped with no active revision. `stopped_inventory` checks the
-expected selection changes before OCC writer shutdown. While both writers are
-quiesced, resume verifies the recorded inventory offline. After access to the
-same Installation and channel fleet recovers, Deploy repeats that check for each
-Agent before recording `sending`, so a failed read leaves that Deploy unsent and a
-later run resumes it. Deploy then rereads each original
-revision through `--retain-harness-overrides` and submits its requested overrides
-with the current saved draft. An empty object uses current Installation defaults.
+The later Stop helper checks each target's saved Configuration and bindings
+without fetching Secret values. For enabled Slack and its active accounts, it rejects
+references where literal IDs are required. It also rejects active Slack credentials
+bound to public Namespace Secrets.
+
+The script requests Stop for the original revision and waits until the
+Agent is stopped with no active revision. Before writer shutdown,
+`stopped_inventory` checks the expected selection changes.
+While both writers are quiesced, resume verifies the recorded inventory offline.
+
+Once the same Installation and fleet recover, each Deploy stays `unsent` until
+the script confirms the Agent is stopped and rechecks override retention.
+It records `sending` before invoking Deploy with `--retain-harness-overrides`.
+The CLI rereads the original revision and submits its requested overrides
+with the current draft. Empty overrides select current Installation defaults.
 If Deploy cannot write the fallback notice to stderr, it stops before submission.
-The script waits for each accepted deployment and checks the recorded new
-revision. An uncertain submission requires manual inspection and is not replayed.
-Disabled channels skip Agent transitions. Follow [One Off
-Upgrades](../guides/deploy/one-off-upgrades.md) for commands and recovery.
+Even a failed second read leaves `sending`. [Reconcile the journal](../guides/deploy/one-off-upgrades.md#recover-and-verify)
+before resuming. Never replay an uncertain request. The script waits for each
+accepted deployment and verifies the new revision.
 
 ### 1. Resolve one coherent set of requirements
 
@@ -329,6 +342,8 @@ and remaining acceptance evidence.
 
 ## Changelog
 
+- 2026-12-11 15:28: Clarify preflight prerequisites. (authoring-run/0e87f4e2-b7f1-45db-a2f8-e52d8c653bbe - e9f355b9743dd253dd11039e2c5208b60febf528)
+- 2026-12-06 14:24: Trace Gateway conversion, migration checks before Stop, Slack refusals and journal recovery. (authoring-run/97c0c49d-3d86-4018-b189-92f71b6a07b7 - 4a3bda29e111d16857f16ac31999d5f694b3a6d7)
 - 2026-12-04 17:38: Describe read-only callback paths and the shared route checks. (authoring-run/c7a37a9f-e84d-4690-9f73-1bfb8f2ed657 - d088e069c4c7e141cfac7df060459e5bbdce7b84)
 - 2026-12-04 23:54: Keep the proxy authorization check at the shared Gateway deployment write. (authoring-run/0b2ae7c1-23e6-4903-975b-39dab2328bf0 - 22f3cda9546ccf9d6c580f1c88553fbeb2d8c69a)
 - 2026-12-04 23:45: Update the proxy preflight reference after the GitHub read migration. (authoring-run/1e8b5099-3095-4636-a069-9cc7fdcbc52f - 899d37f6e884d68a8e4dc9462416fdb802696c3e)
@@ -339,6 +354,8 @@ and remaining acceptance evidence.
 - 2026-12-04 08:58: Keep Namespace Secret authorization for upstream proxies and the Slack checks before Stop. (authoring-run/a3240340-2544-46d7-a96a-401477a1aa7f - 17f59e94fb153c2d6506c3c499aede52d75a8e33)
 - 2026-12-03 16:49: Record transport admission and Gateway conversion. (authoring-run/bade3596-b567-40b2-8c73-884e186a2a89 - fce5826eed04134aa78562459aac4635bbd83cdd)
 - 2026-11-26 17:37: Refuse legacy Slack policy references before stopping Agents for the one-off channel transition (authoring-run/a45d74f8-81b7-44d8-af7a-db566e79ea5f - 972a2335)
+
+- 2026-11-23 22:56: Distinguish uncertain upgrades, ordinary deployments and revisions without channels. (authoring-run/fbe7e744-822d-470c-aca7-20edc8b0b8a2 - a4d2b07e7f0efd28e1e2f1fe70d6ab3fde2703ee)
 
 - 2026-11-23 16:55: Check the original revision again before recording each one-off Deploy as sending.
 
