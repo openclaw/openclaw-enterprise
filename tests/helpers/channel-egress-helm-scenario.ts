@@ -56,7 +56,33 @@ function httpsProxy(env: Record<string, unknown>[]) {
   return string(env.find((entry) => entry.name === "HTTPS_PROXY")?.value);
 }
 
+// Slack Live can run without Microsoft access. A partial opt-in must fail before setup.
+async function teamsCredentials(t: TestContext) {
+  const {
+    OCC_TEST_TEAMS_APP_ID: appId,
+    OCC_TEST_TEAMS_TENANT_ID: tenantId,
+    OCC_TEST_TEAMS_APP_PASSWORD_FILE: passwordFile,
+  } = process.env;
+  if (appId === undefined && tenantId === undefined && passwordFile === undefined) {
+    t.diagnostic("Slack only. Teams and combined egress checks were not selected.");
+    return undefined;
+  }
+  assert.ok(
+    appId && tenantId && passwordFile,
+    "Set OCC_TEST_TEAMS_APP_ID, OCC_TEST_TEAMS_TENANT_ID and OCC_TEST_TEAMS_APP_PASSWORD_FILE together.",
+  );
+  const guid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+  assert.ok(guid.test(appId), "OCC_TEST_TEAMS_APP_ID must be a UUID");
+  assert.ok(guid.test(tenantId), "OCC_TEST_TEAMS_TENANT_ID must be a UUID");
+  return {
+    appId,
+    tenantId,
+    password: await protectedText(passwordFile, "Teams test bot password"),
+  };
+}
+
 export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgrade: boolean }) {
+  const teams = upgrade ? undefined : await teamsCredentials(t);
   const { context } = boundedTeardown(t, { label: "Helm channel proof cleanup" });
   const selection = {
     kubeconfigPath: process.env.OCC_TEST_KUBERNETES_KUBECONFIG,
@@ -92,20 +118,6 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
   };
   for (const value of Object.values(slack)) {
     assert.ok(value);
-  }
-  // The fresh install deploys Teams; OCC validates its bot credentials before deployment.
-  const teams = upgrade
-    ? undefined
-    : {
-        appId: process.env.OCC_TEST_TEAMS_APP_ID,
-        tenantId: process.env.OCC_TEST_TEAMS_TENANT_ID,
-        password: await protectedText(
-          process.env.OCC_TEST_TEAMS_APP_PASSWORD_FILE,
-          "Teams test bot password",
-        ),
-      };
-  for (const id of teams === undefined ? [] : [teams.appId, teams.tenantId]) {
-    assert.match(id ?? "", /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i);
   }
   const targetIdentity = await slackApi("auth.test", slack.botToken);
   const senderIdentity = await slackApi("auth.test", slack.senderBotToken);
@@ -1569,6 +1581,9 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
       );
     }),
   );
+  if (teams) {
+    t.diagnostic("Teams and combined egress checks passed.");
+  }
   t.diagnostic(
     upgrade
       ? "Historical Slack proof ended at Stop; the unrelated channel-free upgrade completed."

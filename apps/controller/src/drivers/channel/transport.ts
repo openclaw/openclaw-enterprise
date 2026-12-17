@@ -10,7 +10,7 @@ const PROXY_ENDPOINT =
 const MANAGED_SERVICE_PROXY_ENDPOINT =
   /^https?:\/\/([a-z]([-a-z0-9]*[a-z0-9])?\.[a-z0-9]([-a-z0-9]*[a-z0-9])?\.svc):([1-9][0-9]{0,4})$/;
 // Each provider request has this budget; the caller's signal can end it sooner.
-const REQUEST_TIMEOUT_MS = 8_000;
+export const REQUEST_TIMEOUT_MS = 8_000;
 // Slack user and channel pages are the largest bodies that a bundled Driver reads.
 const MAX_BODY_BYTES = 8_000_000;
 

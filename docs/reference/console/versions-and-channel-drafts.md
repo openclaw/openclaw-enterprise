@@ -98,9 +98,10 @@ and separate personal-message access. **Enable channel conversations** uses
 `channels.msteams.groupPolicy` when set. Otherwise, it inherits
 `channels.defaults.groupPolicy`. Changing only the SharePoint site preserves
 inheritance even with no channels. Removing the last channel disables channel
-conversations. Advanced shapes, including native group access
-based only on sender allowlists, disable the editor and remain
-inspectable in Configuration JSON. Operator-configured public callback routing
+conversations. Use the Configuration API to change the Team key if the Team
+or a channel has tool rules. The editor shows a read-only view for sender-only
+group access, conversation grants, and open personal messages with named
+approvers. Operator-configured public callback routing
 and proxy egress are required before Teams deployment; see
 [Teams setup](../../guides/integrations/teams.md).
 Saving channel settings patches `values` and includes `secretBindings` for changed

@@ -36,11 +36,14 @@ model turns across revision cutover plus Slack delivery. PostgreSQL uses the
 repository's pinned fixture image unless `OCC_TEST_PRODUCTION_POSTGRES_IMAGE`
 selects another qualified immutable reference.
 
-The Helm case also checks Teams-only, Slack-only, and combined provider egress.
-Supply `OCC_TEST_TEAMS_APP_ID` and `OCC_TEST_TEAMS_TENANT_ID` for a dedicated test
-bot and point `OCC_TEST_TEAMS_APP_PASSWORD_FILE` at its private password file.
-The case uses Microsoft OAuth during deployment. It does not change a Teams
-endpoint or send a Teams message.
+Slack Live runs without Microsoft credentials. To check Teams and combined
+Slack and Teams egress on a fresh Helm installation, set all three variables
+for a dedicated Teams test bot. Set `OCC_TEST_TEAMS_APP_ID` and
+`OCC_TEST_TEAMS_TENANT_ID` to the app and tenant UUIDs. Set
+`OCC_TEST_TEAMS_APP_PASSWORD_FILE` to the path of its private password file.
+The Helm test reports when it runs only Slack checks. It rejects incomplete
+Teams settings before setup. The Teams checks use Microsoft OAuth during
+deployment. They do not change a Teams endpoint or send a Teams message.
 
 Before provisioning the Slack-enabled topology or posting, the test uses the Gateway bot's `conversations.info` response to identify the exact public or private channel. The response must explicitly report `false` for both `is_im` and `is_mpim`, including for legacy private channels. The Gateway bot's paginated `conversations.members` response must include both bot users. The distinct sender must independently read channel history. The sender does not need channel-read scope.
 

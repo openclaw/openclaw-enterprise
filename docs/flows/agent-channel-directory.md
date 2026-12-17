@@ -1,7 +1,7 @@
 ---
 created: 2026-09-27
 updated: 2026-12-16
-last_updated_session: authoring-run/4323c6c7-913b-40d3-96f5-b51051adfeab
+last_updated_session: authoring-run/9f1074c9-f75c-4bd3-9834-d32aabc870f1
 ---
 
 # Agent Channel Directory Lookup Flow
@@ -169,7 +169,9 @@ view.
 
 `apps/controller/src/console/channels/teams.mts:support` first keeps native
 group access based only on sender allowlists outside the limited editor.
-Their JSON remains inspectable; no editor save can disable that existing policy.
+It also keeps conversation grants and open personal messages with named
+approvers in the JSON view. The editor cannot show the scope of these grants.
+Use the Configuration API to edit them.
 
 `apps/controller/src/console/channels/teams.mts:appendFields`
 
@@ -180,7 +182,8 @@ the save. For the same Team, `updatedValues` keeps the exact saved key,
 including a group UUID or a prefixed native ID. `channelKeys` maps each
 directory ID back to the saved channel key so reselecting a channel keeps
 its tool rules. The Team keeps its tool rules even
-when its channel list is empty.
+when its channel list is empty. If the Team or a channel has tool rules,
+the editor blocks a change that would replace the saved Team key.
 Search and saved-name hydration use the selected app-password
 Credential Source and exact Configuration edit target. Selecting a candidate
 adds its exact ID. Manual sender entries require Entra object IDs.
@@ -236,6 +239,8 @@ Saving this setting performs no provider request or permission grant; see
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-16 18:07: Explain which Teams access and tool rules require the Configuration API. (authoring-run/9f1074c9-f75c-4bd3-9834-d32aabc870f1 - 0066dc764e70d754d3f9f8c376ce3f03574590ef)
 
 - 2026-12-16 07:41: Explain how the editor preserves prefixed channel keys and shared policy on empty lists. (authoring-run/4323c6c7-913b-40d3-96f5-b51051adfeab - eff3cc7730d21c1b70efa0837152b5db93168c67)
 

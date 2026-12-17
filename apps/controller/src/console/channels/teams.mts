@@ -55,7 +55,11 @@ const SEPARATED_ACCESS =
 // whether channel access still inherits the personal-message list.
 const editors = new WeakMap<
   HTMLFormElement,
-  { teamId(): string | null | undefined; inheritsAccess(): boolean }
+  {
+    teamId(): string | null | undefined;
+    toolPolicyTeamId: string | undefined;
+    inheritsAccess(): boolean;
+  }
 >();
 
 const isTeamsId = (value: string, kind: DirectoryKind) =>
@@ -169,9 +173,14 @@ function support(values: ChannelValues): ChannelSupport<TeamsConfig> {
     (config.groupPolicy === undefined || ["allowlist", "disabled"].includes(config.groupPolicy)) &&
     (config.dmPolicy === undefined || DM_POLICIES.includes(config.dmPolicy)) &&
     (config.allowFrom === undefined || arrayOfStrings(config.allowFrom)) &&
-    // The editor writes `*` to the personal list only for Open personal messages.
-    (config.dmPolicy === "open" || !config.allowFrom?.includes("*")) &&
-    (config.groupAllowFrom === undefined || arrayOfStrings(config.groupAllowFrom)) &&
+    // Open personal messages hide the list. Extra IDs can still authorize native approvals.
+    (config.dmPolicy === "open"
+      ? config.allowFrom?.length === 1 && config.allowFrom[0] === "*"
+      : !config.allowFrom?.includes("*")) &&
+    // A conversation ID grants access to the whole conversation, not a specific person.
+    (config.groupAllowFrom === undefined ||
+      (arrayOfStrings(config.groupAllowFrom) &&
+        config.groupAllowFrom.every((id) => id === "*" || GUID.test(id)))) &&
     (config.teams === undefined || isRecord(config.teams)) &&
     entries.length <= 1 &&
     (config.groupPolicy === "disabled" ||
@@ -358,6 +367,11 @@ function appendFields(body: HTMLFormElement, config: TeamsConfig, context: Chann
   personalInput.addEventListener("change", changePersonalAccess);
   updateAccess();
   editors.set(body, {
+    toolPolicyTeamId: [team, ...Object.values(team.channels ?? {})].some(
+      (rule) => "tools" in rule || "toolsBySender" in rule,
+    )
+      ? savedTeamId
+      : undefined,
     teamId() {
       const reference = teamsReference(teamInput.value);
       const found =
@@ -444,6 +458,11 @@ export const teams = {
   support,
   appendFields,
   validate(body) {
+    const editor = editors.get(body)!;
+    const teamId = editor.teamId();
+    if (editor.toolPolicyTeamId && teamId !== editor.toolPolicyTeamId) {
+      return "Keep the saved Team ID to preserve tool rules. To change Teams, use the Configuration API.";
+    }
     if (!body.querySelector<HTMLInputElement>("#msteams-enabled")!.checked) {
       return null;
     }
@@ -467,7 +486,6 @@ export const teams = {
     if (ids.length && !team) {
       return "Provide both a team ID and at least one channel ID, or leave both empty for personal messages only.";
     }
-    const teamId = editors.get(body)!.teamId();
     if (teamId === null) {
       return "This Team link names two different Teams. Copy the link from Teams again.";
     }

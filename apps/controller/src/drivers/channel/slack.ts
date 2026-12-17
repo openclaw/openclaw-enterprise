@@ -19,6 +19,7 @@ import {
   boundedText,
   fetchProviderJson,
   httpsDestinations,
+  REQUEST_TIMEOUT_MS,
   requireRoute,
   type ChannelRequest,
 } from "./transport.ts";
@@ -128,6 +129,8 @@ export class SlackChannelDriver implements ChannelDriver {
       return;
     }
     const request = requireRoute(this.request);
+    // All sequential bot checks share one deadline, including the implicit account.
+    const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
     // OpenClaw still starts an implicit "default" account from the top-level bot and app
     // tokens when named accounts exist, unless one of them is named "default".
     const targets = slackAccountTargets(slack).map(({ account, config }) => ({
@@ -169,7 +172,7 @@ export class SlackChannelDriver implements ChannelDriver {
             return;
           }
           try {
-            const identity = await this.call({ request, token: value }, "auth.test");
+            const identity = await this.call({ request, token: value, signal }, "auth.test");
             if (typeof identity.bot_id !== "string" || !/^B[A-Z0-9]+$/.test(identity.bot_id)) {
               throw new ChannelCredentialError("credentials_rejected", field);
             }

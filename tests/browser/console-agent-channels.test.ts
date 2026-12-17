@@ -1374,6 +1374,22 @@ for (const [name, access] of [
     { groupPolicy: "allowlist", groupAllowFrom: [teamsMemberId], teams: {} },
   ],
   ["inherited sender-only access without a Team map", { allowFrom: [teamsMemberId] }],
+  [
+    "approver IDs alongside open personal messages",
+    {
+      dmPolicy: "open",
+      allowFrom: ["*", teamsMemberId],
+      groupPolicy: "disabled",
+    },
+  ],
+  [
+    "conversation grants alongside individual senders",
+    {
+      dmPolicy: "disabled",
+      groupAllowFrom: [teamsMemberId, `msteams:conversation:${teamsNativeId}`],
+      teams: { [teamsNativeId]: { channels: { [teamsNativeId]: {} } } },
+    },
+  ],
   // The picker has one row for this channel and cannot choose between two saved policies.
   [
     "two keys for the same channel",
@@ -1964,6 +1980,15 @@ for (const [scenario, teamId, lookup, channelId = teamsNativeId] of [
       await dialog
         .getByText(lookup === 200 ? /^General$/ : /Directory consent is missing/)
         .waitFor();
+    }
+    if (lookup === 403) {
+      // Without a directory match the bare ID cannot prove this is the same Team.
+      // The operator can restore the saved UUID without losing the tool rules.
+      const team = dialog.getByLabel("Team ID or link", { exact: true });
+      await team.fill(teamsNativeId);
+      await dialog.getByRole("button", { name: "Save configuration" }).click();
+      await dialog.getByText(/keep the saved Team ID/i).waitFor();
+      await team.fill(teamId);
     }
     await dialog.getByLabel("SharePoint site ID", { exact: true }).fill(sharePointSiteId);
     await dialog.getByRole("button", { name: "Save configuration" }).click();
