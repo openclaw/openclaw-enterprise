@@ -806,10 +806,12 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     const selector = { workspace, name: this.agentSandboxName(revision.agentId) };
     const current = await client.getSandbox(selector, context.signal);
     if (current === undefined) {
-      // A hidden Sandbox also reads NOT_FOUND. Confirm Workspace visibility first.
+      // A Sandbox is addressed under its Workspace, so an absent Workspace means no
+      // Sandbox remains and teardown has converged. A visible Workspace still needs
+      // the second read, because a hidden Sandbox also reads NOT_FOUND.
       const owner = await client.getWorkspace(workspace, context.signal);
       if (owner === undefined) {
-        throw new Error("Cannot confirm managed Sandbox absence.");
+        return;
       }
       verifyActiveWorkspace(owner, context.namespace);
       if ((await client.getSandbox(selector, context.signal)) !== undefined) {
@@ -844,9 +846,11 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     }
     const client = this.gatewayClientForNamespace(binding.namespace.name);
     const workspace = workspaceName(binding.namespace);
+    // A Sandbox and its runtime Provider are addressed under their Workspace, so an
+    // absent Workspace means nothing remains for this Agent's deletion to remove.
     const owner = await client.getWorkspace(workspace, signal);
     if (owner === undefined) {
-      throw new Error("Cannot confirm managed Workspace ownership for Agent deletion.");
+      return;
     }
     verifyActiveWorkspace(owner, binding.namespace);
     const selector = { workspace, name: this.agentSandboxName(binding.agent.id) };

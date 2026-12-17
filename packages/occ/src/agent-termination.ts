@@ -6,11 +6,7 @@ import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
 import { workMatchesRevision } from "./controller-work.ts";
 import { controllerWorkDeploymentStatus } from "./deployment-work-status.ts";
-import {
-  DeletionRetryOwnedError,
-  ResourceStateConflictError,
-  ScopeViolationError,
-} from "./errors.ts";
+import { ResourceStateConflictError, ScopeViolationError } from "./errors.ts";
 import type { PlatformOperation } from "./ports/platform-operations.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 
@@ -20,10 +16,7 @@ interface TerminationDependencies {
   readonly timestamp: () => string;
   readonly record: (state: PlatformUnitOfWork, operation: PlatformOperation) => Promise<void>;
   readonly transactions: Pick<ControllerTransactions, "transact">;
-  readonly authority: Pick<
-    ControllerAuthority,
-    "authorize" | "authorizationDecision" | "holdAuthority"
-  >;
+  readonly authority: Pick<ControllerAuthority, "authorize" | "holdAuthority">;
   readonly now: () => Date;
 }
 
@@ -129,9 +122,9 @@ export function createAgentTermination(dependencies: TerminationDependencies) {
       await state.workspaceSetups.delete(namespace.id, agent.id);
       // Keep in-flight teardown idempotent. The original caller can explicitly
       // retry terminal work after repairing the dependency or permission failure.
-      // Another authorized caller can take over only once the initiating actor
-      // no longer holds delete permission on this Agent (for example, it was
-      // offboarded), so terminal teardown is never stranded.
+      // Any other caller that holds delete on this Agent can also take over, so a
+      // terminal teardown is never stranded by an unavailable initiator. The
+      // takeover is recorded in the retry audit.
       if (agent.status === "deleting") {
         await retryFailedDeletion(state, principalId, namespace.id, agent.id);
         return agent;
@@ -218,22 +211,6 @@ export function createAgentTermination(dependencies: TerminationDependencies) {
       return;
     }
     const takeover = work.actorId !== principalId;
-    if (
-      takeover &&
-      (
-        await dependencies.authority.authorizationDecision(work.actorId, "delete", {
-          kind: "agent",
-          id: agentId,
-          namespaceId,
-        })
-      ).decision.allowed
-    ) {
-      throw new DeletionRetryOwnedError(work.actorId, {
-        kind: "agent",
-        id: agentId,
-        namespaceId,
-      });
-    }
     if (
       !(await state.operations.retryFailedAgentDeletion(
         namespaceId,

@@ -397,20 +397,15 @@ test("a refused Request Stop again names the Agent and stays unavailable", async
 });
 
 // A first Stop or Delete that the API refuses for a reason other than grants shows the API's text
-// as written (findings 2534, 2955): the caller-state denial any authorized request can get, and
-// the retry-ownership denial a Delete gets when another actor's deletion failed after this page
-// loaded. Sending it again would be refused the same way, so the control stays unavailable,
-// described by that text. The API's answer is fulfilled here: the in-memory app has no disabled
-// identity or permanently failed deletion work.
+// as written (findings 2534, 2955): the caller-state denial any authorized request can get, and one
+// the same page's Delete gets when the caller's account becomes unavailable after the page loaded.
+// Sending it again would be refused the same way, so the control stays unavailable, described by
+// that text. The API's answer is fulfilled here: the in-memory app has no disabled identity.
 test("a first Stop or Delete refused for another reason shows the API's text and stays unavailable", async (t) => {
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "Other refusals");
   for (const [action, message, requestId] of [
     ["Stop", "The acting identity is unavailable.", "req_00000000-0000-4000-8000-000000000a01"],
-    [
-      "Delete",
-      "Only the actor that started this deletion can retry it while that actor still holds delete. Retry as that actor, or remove its delete permission first.",
-      "req_00000000-0000-4000-8000-000000000a02",
-    ],
+    ["Delete", "The acting identity is unavailable.", "req_00000000-0000-4000-8000-000000000a02"],
   ] as const) {
     const stopping = action === "Stop";
     const name = `Other ${action.toLowerCase()} refusal`;
@@ -557,12 +552,8 @@ test("an Agents list preserves server reasons and honors the last permission ans
   for (const [action, message, id] of [
     // A caller-state denial any authorized request can get.
     ["Stop", "The acting identity is unavailable.", "req_00000000-0000-4000-8000-000000000b01"],
-    // Another actor's deletion failed after this list loaded: the row is stale.
-    [
-      "Delete",
-      "Only the actor that started this deletion can retry it while that actor still holds delete. Retry as that actor, or remove its delete permission first.",
-      "req_00000000-0000-4000-8000-000000000b02",
-    ],
+    // The caller's account became unavailable after this list loaded: the row is stale.
+    ["Delete", "The acting identity is unavailable.", "req_00000000-0000-4000-8000-000000000b02"],
   ] as const) {
     const { row, icon, alert } = await refuse("Other Row", action, message, id);
     assert.equal(

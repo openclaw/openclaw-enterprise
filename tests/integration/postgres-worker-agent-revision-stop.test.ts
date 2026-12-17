@@ -2223,22 +2223,6 @@ test(
     );
     assert.deepEqual(await observe(), exhausted);
 
-    const otherActor = `delete-operator-${randomUUID()}`;
-    await fixture.copyActorGrants(otherActor);
-    await assert.rejects(
-      fixture.controller.deleteAgent(otherActor, fixture.namespace.id, owner.id),
-      {
-        name: "DeletionRetryOwnedError",
-        message: /Only the actor that started this deletion can retry it/,
-        initiatingActorId: fixture.actor.id,
-        authorization: {
-          action: "delete",
-          resource: { kind: "agent", id: owner.id, namespaceId: fixture.namespace.id },
-        },
-      },
-    );
-    assert.deepEqual(await observe(), exhausted);
-
     unavailable = false;
     await fixture.requestDeletion(owner);
     const retried = required(await observe());
@@ -2312,7 +2296,7 @@ test(
 );
 
 test(
-  "another authorized actor takes over failed Agent deletion once the initiator loses permission",
+  "another authorized actor takes over a failed Agent deletion while the initiator still holds delete",
   requiresPostgres,
   async (context) => {
     const fixture = await setup(context, { maxAttempts: 1 });
@@ -2340,9 +2324,7 @@ test(
     const otherActor = `delete-successor-${randomUUID()}`;
     await fixture.copyActorGrants(otherActor);
     const unprivileged = await deleteDeniedCaller(fixture, "unprivileged");
-    // The initiator is offboarded: it no longer holds any access.
-    await removeAccessBindings(fixture, fixture.actor.id);
-    // A caller without delete permission still cannot take over.
+    // A caller without delete permission cannot take over.
     await assert.rejects(
       fixture.controller.deleteAgent(unprivileged, fixture.namespace.id, owner.id),
       deleteDenied({ kind: "agent", id: owner.id, namespaceId: fixture.namespace.id }),
@@ -2350,6 +2332,8 @@ test(
     assert.deepEqual(await observe(), exhausted);
 
     unavailable = false;
+    // Any caller that holds delete may retry the terminal teardown, even while the
+    // initiating actor still holds it. The takeover is audited.
     await fixture.controller.deleteAgent(otherActor, fixture.namespace.id, owner.id);
     const retried = await observe();
     assert.ok(

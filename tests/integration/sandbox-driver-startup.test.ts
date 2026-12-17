@@ -26,6 +26,7 @@ import test from "node:test";
 import {
   verifyNativeOpenClawProvisioning,
   verifyConfirmedSandboxCleanup,
+  verifyManagedAgentDeletionWithoutWorkspace,
   verifyNativeHeldFailureExposure,
   verifyExistingSandboxAdoption,
 } from "./sandbox-driver-adoption-cases.ts";
@@ -102,6 +103,11 @@ test(
 test(
   "managed OpenShell cleanup confirms stop or absence before retiring revision state",
   verifyConfirmedSandboxCleanup,
+);
+
+test(
+  "managed OpenShell Agent deletion converges when its Workspace is already gone",
+  verifyManagedAgentDeletionWithoutWorkspace,
 );
 
 // Finding 1642: a native worker that holds a failed model check never connects its node.

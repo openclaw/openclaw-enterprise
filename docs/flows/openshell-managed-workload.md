@@ -1,7 +1,7 @@
 ---
 created: "2026-10-22"
-updated: "2026-12-14"
-last_updated_session: authoring-run/953ce751-bd57-4753-b04f-764b4a828ae2
+updated: "2026-12-17"
+last_updated_session: authoring-run/40e75a51-b98b-45a2-8a92-4cf3ce410c45
 ---
 
 # Managed OpenShell workload flow
@@ -199,7 +199,10 @@ selects `/sandbox/oce/workspace`. See
 Sandbox owner and revision. For the current running revision, it calls
 `StopSandbox` and reads the Sandbox again to confirm that it stopped. A stop
 retains Sandbox storage. Cleanup for an older revision leaves the successor
-workload running.
+workload running. A Sandbox is addressed under its Workspace, so an absent
+Workspace means no Sandbox remains and cleanup converges. When the Workspace is
+visible but the Sandbox reads as hidden, cleanup still repeats the read to detect
+a Sandbox that appeared during the stop.
 
 When a stopped revision has staged credentials, Compute reads the saved Sandbox
 target and calls `CredentialProxyDriver.removeDeployment`. The native Proxy
@@ -214,7 +217,8 @@ TokenService retains the Sources. See the
 `KubernetesComputeDriver.deleteAgentRuntimeCredentials` resolves the tenant's
 Kubernetes namespace name and calls `ManagedOpenShellHarnessRuntime.deleteAgent`.
 It deletes the owned Sandbox and runtime Provider through OpenShell before shared
-Gateway cleanup. Failure leaves final Agent deletion incomplete. OCE makes no
+Gateway cleanup. An absent Workspace means both are already gone, so Agent
+deletion converges. Failure leaves final Agent deletion incomplete. OCE makes no
 Harness PVC calls.
 
 `ManagedOpenShellSandbox.cleanupWorkspace` removes unused runtime profiles and
@@ -248,6 +252,8 @@ do not establish cluster isolation or durable replacement after failures.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-17 15:05: Converge managed teardown when the Workspace is absent. (authoring-run/40e75a51-b98b-45a2-8a92-4cf3ce410c45 - 538d4a9f6f92bc58b72fba023956bc053fd5d61a)
 
 - 2026-12-14 09:51: Apply the shared OpenShell tool grant to Codex and OpenClaw. (authoring-run/953ce751-bd57-4753-b04f-764b4a828ae2 - 85c308bc5916458d407e024987cd2f1f212e3fed)
 
