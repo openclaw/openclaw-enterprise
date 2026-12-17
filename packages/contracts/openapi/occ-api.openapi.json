@@ -1803,11 +1803,97 @@
       "def-14": {
         "additionalProperties": false,
         "properties": {
+          "audience": { "minLength": 1, "pattern": "\\S", "type": "string" },
+          "createdAt": { "type": "string" },
+          "destinations": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "host": { "type": "string" },
+                "methods": {
+                  "description": "Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates.",
+                  "items": {
+                    "anyOf": [
+                      { "const": "GET", "type": "string" },
+                      { "const": "POST", "type": "string" },
+                      { "const": "PUT", "type": "string" },
+                      { "const": "PATCH", "type": "string" },
+                      { "const": "DELETE", "type": "string" },
+                      { "const": "HEAD", "type": "string" }
+                    ]
+                  },
+                  "maxItems": 6,
+                  "minItems": 1,
+                  "type": "array",
+                  "uniqueItems": true
+                },
+                "path": { "type": "string" },
+                "port": { "type": "integer" }
+              },
+              "required": ["host", "port", "path"],
+              "type": "object"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "grantType": { "const": "jwt_bearer", "type": "string" },
+          "mode": { "const": "manual", "type": "string" },
+          "scopePlacement": {
+            "anyOf": [
+              { "const": "form", "type": "string" },
+              { "const": "jwt", "type": "string" }
+            ]
+          },
+          "scopes": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "pattern": "^[\\x21\\x23-\\x5b\\x5d-\\x7e]+$",
+              "type": "string"
+            },
+            "type": "array",
+            "uniqueItems": true
+          },
+          "subjectMode": {
+            "anyOf": [
+              { "const": "client", "type": "string" },
+              { "const": "omit", "type": "string" }
+            ]
+          },
+          "templateId": {
+            "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "tokenUrl": { "maxLength": 2048, "pattern": "^https://[^\\s/]", "type": "string" },
+          "type": { "const": "oauth2", "type": "string" },
+          "version": { "minimum": 1, "type": "integer" }
+        },
+        "required": [
+          "type",
+          "mode",
+          "grantType",
+          "tokenUrl",
+          "audience",
+          "subjectMode",
+          "scopePlacement",
+          "scopes",
+          "destinations",
+          "templateId",
+          "version",
+          "createdAt"
+        ],
+        "title": "OAuth JWT Bearer template version",
+        "type": "object"
+      },
+      "def-15": {
+        "additionalProperties": false,
+        "properties": {
           "createdAt": { "type": "string" },
           "current": {
             "anyOf": [
               { "$ref": "#/components/schemas/def-13" },
-              { "$ref": "#/components/schemas/def-15" }
+              { "$ref": "#/components/schemas/def-14" },
+              { "$ref": "#/components/schemas/def-16" }
             ]
           },
           "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
@@ -1824,7 +1910,7 @@
         "title": "Connection template",
         "type": "object"
       },
-      "def-15": {
+      "def-16": {
         "additionalProperties": false,
         "properties": {
           "createdAt": { "type": "string" },
@@ -1860,7 +1946,7 @@
         "title": "Static-key connection template version",
         "type": "object"
       },
-      "def-16": {
+      "def-17": {
         "additionalProperties": false,
         "properties": {
           "contextWindow": { "minimum": 1, "type": "integer" },
@@ -1889,7 +1975,7 @@
         "title": "Model offered by this provider",
         "type": "object"
       },
-      "def-17": {
+      "def-18": {
         "additionalProperties": false,
         "properties": {
           "baseUrl": {
@@ -1924,7 +2010,7 @@
           },
           "models": {
             "description": "List each model ID once. With discovery set to 'all', the list supplies metadata overrides and can be empty. Otherwise, list at least one model.",
-            "items": { "$ref": "#/components/schemas/def-16" },
+            "items": { "$ref": "#/components/schemas/def-17" },
             "maxItems": 256,
             "type": "array"
           },
@@ -1977,7 +2063,7 @@
         "type": "array",
         "uniqueItems": true
       },
-      "def-25": {
+      "def-26": {
         "additionalProperties": false,
         "properties": {
           "consecutiveFailures": { "maximum": 9007199254740991, "minimum": 0, "type": "integer" },
@@ -2019,7 +2105,7 @@
         "title": "AuditCleanupBatchHealth",
         "type": "object"
       },
-      "def-26": {
+      "def-27": {
         "additionalProperties": false,
         "properties": {
           "remainingBytes": {
@@ -15821,7 +15907,7 @@
                 "schema": {
                   "additionalProperties": false,
                   "properties": {
-                    "data": { "items": { "$ref": "#/components/schemas/def-14" }, "type": "array" },
+                    "data": { "items": { "$ref": "#/components/schemas/def-15" }, "type": "array" },
                     "meta": {
                       "additionalProperties": false,
                       "properties": {
@@ -15966,6 +16052,96 @@
                       }
                     },
                     "required": ["displayName", "mode", "destinations"],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "audience": { "minLength": 1, "pattern": "\\S", "type": "string" },
+                      "destinations": {
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "host": { "maxLength": 253, "minLength": 1, "type": "string" },
+                            "methods": {
+                              "description": "Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates.",
+                              "items": {
+                                "anyOf": [
+                                  { "const": "GET", "type": "string" },
+                                  { "const": "POST", "type": "string" },
+                                  { "const": "PUT", "type": "string" },
+                                  { "const": "PATCH", "type": "string" },
+                                  { "const": "DELETE", "type": "string" },
+                                  { "const": "HEAD", "type": "string" }
+                                ]
+                              },
+                              "maxItems": 6,
+                              "minItems": 1,
+                              "type": "array",
+                              "uniqueItems": true
+                            },
+                            "path": {
+                              "maxLength": 512,
+                              "minLength": 1,
+                              "pattern": "^/",
+                              "type": "string"
+                            },
+                            "port": { "maximum": 65535, "minimum": 1, "type": "integer" }
+                          },
+                          "required": ["host"],
+                          "type": "object"
+                        },
+                        "minItems": 1,
+                        "type": "array"
+                      },
+                      "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
+                      "grantType": { "const": "jwt_bearer", "type": "string" },
+                      "mode": { "const": "manual", "type": "string" },
+                      "namespaceId": {
+                        "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                        "type": "string"
+                      },
+                      "scopePlacement": {
+                        "anyOf": [
+                          { "const": "form", "type": "string" },
+                          { "const": "jwt", "type": "string" }
+                        ]
+                      },
+                      "scopes": {
+                        "items": {
+                          "maxLength": 512,
+                          "minLength": 1,
+                          "pattern": "^[\\x21\\x23-\\x5b\\x5d-\\x7e]+$",
+                          "type": "string"
+                        },
+                        "type": "array",
+                        "uniqueItems": true
+                      },
+                      "subjectMode": {
+                        "anyOf": [
+                          { "const": "client", "type": "string" },
+                          { "const": "omit", "type": "string" }
+                        ]
+                      },
+                      "tokenUrl": {
+                        "maxLength": 2048,
+                        "pattern": "^https://[^\\s/]",
+                        "type": "string"
+                      },
+                      "type": { "const": "oauth2", "type": "string" }
+                    },
+                    "required": [
+                      "displayName",
+                      "type",
+                      "mode",
+                      "grantType",
+                      "tokenUrl",
+                      "audience",
+                      "subjectMode",
+                      "scopePlacement",
+                      "scopes",
+                      "destinations"
+                    ],
                     "type": "object"
                   },
                   {
@@ -16201,7 +16377,7 @@
                 "schema": {
                   "additionalProperties": false,
                   "properties": {
-                    "data": { "$ref": "#/components/schemas/def-14" },
+                    "data": { "$ref": "#/components/schemas/def-15" },
                     "meta": {
                       "additionalProperties": false,
                       "properties": {
@@ -16717,7 +16893,7 @@
                 "schema": {
                   "additionalProperties": false,
                   "properties": {
-                    "data": { "$ref": "#/components/schemas/def-14" },
+                    "data": { "$ref": "#/components/schemas/def-15" },
                     "meta": {
                       "additionalProperties": false,
                       "properties": {
@@ -16837,6 +17013,92 @@
                       "displayName": { "maxLength": 200, "minLength": 1, "type": "string" }
                     },
                     "required": ["displayName"],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "audience": { "minLength": 1, "pattern": "\\S", "type": "string" },
+                      "destinations": {
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "host": { "maxLength": 253, "minLength": 1, "type": "string" },
+                            "methods": {
+                              "description": "Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates.",
+                              "items": {
+                                "anyOf": [
+                                  { "const": "GET", "type": "string" },
+                                  { "const": "POST", "type": "string" },
+                                  { "const": "PUT", "type": "string" },
+                                  { "const": "PATCH", "type": "string" },
+                                  { "const": "DELETE", "type": "string" },
+                                  { "const": "HEAD", "type": "string" }
+                                ]
+                              },
+                              "maxItems": 6,
+                              "minItems": 1,
+                              "type": "array",
+                              "uniqueItems": true
+                            },
+                            "path": {
+                              "maxLength": 512,
+                              "minLength": 1,
+                              "pattern": "^/",
+                              "type": "string"
+                            },
+                            "port": { "maximum": 65535, "minimum": 1, "type": "integer" }
+                          },
+                          "required": ["host"],
+                          "type": "object"
+                        },
+                        "minItems": 1,
+                        "type": "array"
+                      },
+                      "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
+                      "expectedVersion": { "minimum": 1, "type": "integer" },
+                      "grantType": { "const": "jwt_bearer", "type": "string" },
+                      "mode": { "const": "manual", "type": "string" },
+                      "scopePlacement": {
+                        "anyOf": [
+                          { "const": "form", "type": "string" },
+                          { "const": "jwt", "type": "string" }
+                        ]
+                      },
+                      "scopes": {
+                        "items": {
+                          "maxLength": 512,
+                          "minLength": 1,
+                          "pattern": "^[\\x21\\x23-\\x5b\\x5d-\\x7e]+$",
+                          "type": "string"
+                        },
+                        "type": "array",
+                        "uniqueItems": true
+                      },
+                      "subjectMode": {
+                        "anyOf": [
+                          { "const": "client", "type": "string" },
+                          { "const": "omit", "type": "string" }
+                        ]
+                      },
+                      "tokenUrl": {
+                        "maxLength": 2048,
+                        "pattern": "^https://[^\\s/]",
+                        "type": "string"
+                      },
+                      "type": { "const": "oauth2", "type": "string" }
+                    },
+                    "required": [
+                      "type",
+                      "mode",
+                      "grantType",
+                      "tokenUrl",
+                      "audience",
+                      "subjectMode",
+                      "scopePlacement",
+                      "scopes",
+                      "destinations"
+                    ],
                     "type": "object"
                   },
                   {
@@ -17097,7 +17359,7 @@
                 "schema": {
                   "additionalProperties": false,
                   "properties": {
-                    "data": { "$ref": "#/components/schemas/def-14" },
+                    "data": { "$ref": "#/components/schemas/def-15" },
                     "meta": {
                       "additionalProperties": false,
                       "properties": {
@@ -20771,8 +21033,8 @@
                         "cleanup": {
                           "additionalProperties": false,
                           "properties": {
-                            "expiry": { "$ref": "#/components/schemas/def-25" },
-                            "purge": { "$ref": "#/components/schemas/def-25" }
+                            "expiry": { "$ref": "#/components/schemas/def-26" },
+                            "purge": { "$ref": "#/components/schemas/def-26" }
                           },
                           "required": ["expiry", "purge"],
                           "type": "object"
@@ -21431,11 +21693,11 @@
                             "writerThresholdStatus": {
                               "additionalProperties": false,
                               "properties": {
-                                "allEvents": { "$ref": "#/components/schemas/def-26" },
-                                "descriptors": { "$ref": "#/components/schemas/def-26" },
-                                "gatewayRuntime": { "$ref": "#/components/schemas/def-26" },
-                                "openShell": { "$ref": "#/components/schemas/def-26" },
-                                "ordinaryEvents": { "$ref": "#/components/schemas/def-26" }
+                                "allEvents": { "$ref": "#/components/schemas/def-27" },
+                                "descriptors": { "$ref": "#/components/schemas/def-27" },
+                                "gatewayRuntime": { "$ref": "#/components/schemas/def-27" },
+                                "openShell": { "$ref": "#/components/schemas/def-27" },
+                                "ordinaryEvents": { "$ref": "#/components/schemas/def-27" }
                               },
                               "required": [
                                 "openShell",
@@ -23202,7 +23464,7 @@
                 "schema": {
                   "additionalProperties": false,
                   "properties": {
-                    "data": { "items": { "$ref": "#/components/schemas/def-17" }, "type": "array" },
+                    "data": { "items": { "$ref": "#/components/schemas/def-18" }, "type": "array" },
                     "meta": {
                       "additionalProperties": false,
                       "properties": {
@@ -23335,7 +23597,7 @@
                   "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
                   "models": {
                     "description": "List each model ID once. With discovery set to 'all', the list supplies metadata overrides and can be empty. Otherwise, list at least one model.",
-                    "items": { "$ref": "#/components/schemas/def-16" },
+                    "items": { "$ref": "#/components/schemas/def-17" },
                     "maxItems": 256,
                     "type": "array"
                   },
@@ -23384,7 +23646,7 @@
                 "schema": {
                   "additionalProperties": false,
                   "properties": {
-                    "data": { "$ref": "#/components/schemas/def-17" },
+                    "data": { "$ref": "#/components/schemas/def-18" },
                     "meta": {
                       "additionalProperties": false,
                       "properties": {
@@ -23543,7 +23805,7 @@
                 "schema": {
                   "additionalProperties": false,
                   "properties": {
-                    "data": { "$ref": "#/components/schemas/def-17" },
+                    "data": { "$ref": "#/components/schemas/def-18" },
                     "meta": {
                       "additionalProperties": false,
                       "properties": {
@@ -23699,7 +23961,7 @@
                   },
                   "models": {
                     "description": "List each model ID once. With discovery set to 'all', the list supplies metadata overrides and can be empty. Otherwise, list at least one model.",
-                    "items": { "$ref": "#/components/schemas/def-16" },
+                    "items": { "$ref": "#/components/schemas/def-17" },
                     "maxItems": 256,
                     "type": "array"
                   },
@@ -23749,7 +24011,7 @@
                 "schema": {
                   "additionalProperties": false,
                   "properties": {
-                    "data": { "$ref": "#/components/schemas/def-17" },
+                    "data": { "$ref": "#/components/schemas/def-18" },
                     "meta": {
                       "additionalProperties": false,
                       "properties": {
@@ -52227,7 +52489,7 @@
                 "schema": {
                   "additionalProperties": false,
                   "properties": {
-                    "data": { "items": { "$ref": "#/components/schemas/def-14" }, "type": "array" },
+                    "data": { "items": { "$ref": "#/components/schemas/def-15" }, "type": "array" },
                     "meta": {
                       "additionalProperties": false,
                       "properties": {
@@ -56969,7 +57231,7 @@
                 "schema": {
                   "additionalProperties": false,
                   "properties": {
-                    "data": { "items": { "$ref": "#/components/schemas/def-17" }, "type": "array" },
+                    "data": { "items": { "$ref": "#/components/schemas/def-18" }, "type": "array" },
                     "meta": {
                       "additionalProperties": false,
                       "properties": {

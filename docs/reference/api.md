@@ -2810,7 +2810,7 @@ List all Installation-wide and Namespace-scoped connection templates
 | --- | --- | --- | --- |
 | `data` | `array<Connection template>` | Yes | — |
 | `data[].createdAt` | `string` | Yes | — |
-| `data[].current` | `OAuth connection template version or Static-key connection template version` | Yes | — |
+| `data[].current` | `OAuth connection template version or OAuth JWT Bearer template version or Static-key connection template version` | Yes | — |
 | **`data[].current`: OAuth connection template version** | — | — | Fields below apply to this variant. |
 | `data[].current.authorizationParameters` | `object<string, string>` | Yes | max properties: 32 |
 | `data[].current.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
@@ -2851,6 +2851,23 @@ List all Installation-wide and Namespace-scoped connection templates
 | `data[].current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data[].current.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data[].current.useSharedCallback` | `boolean` | Yes | Whether this version uses /oauth/callback and requires a matching iss parameter on every response, including errors. Manual Templates use the saved choice. For configured MCP Templates, discovery determines whether the issuer supports iss. |
+| `data[].current.version` | `integer` | Yes | minimum: 1 |
+| **`data[].current`: OAuth JWT Bearer template version** | — | — | Fields below apply to this variant. |
+| `data[].current.audience` | `string` | Yes | min length: 1; pattern: `\S` |
+| `data[].current.createdAt` | `string` | Yes | — |
+| `data[].current.destinations` | `array<object>` | Yes | min items: 1 |
+| `data[].current.destinations[].host` | `string` | Yes | — |
+| `data[].current.destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
+| `data[].current.destinations[].path` | `string` | Yes | — |
+| `data[].current.destinations[].port` | `integer` | Yes | — |
+| `data[].current.grantType` | `"jwt_bearer"` | Yes | — |
+| `data[].current.mode` | `"manual"` | Yes | — |
+| `data[].current.scopePlacement` | `"form" or "jwt"` | Yes | — |
+| `data[].current.scopes` | `array<string>` | Yes | unique items: true |
+| `data[].current.subjectMode` | `"client" or "omit"` | Yes | — |
+| `data[].current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data[].current.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.type` | `"oauth2"` | Yes | — |
 | `data[].current.version` | `integer` | Yes | minimum: 1 |
 | **`data[].current`: Static-key connection template version** | — | — | Fields below apply to this variant. |
 | `data[].current.createdAt` | `string` | Yes | — |
@@ -2951,6 +2968,26 @@ Create an Installation-wide or Namespace-scoped connection template
 | `mode` | `"static"` | Yes | — |
 | `namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
+**`grantType: "jwt_bearer"`**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `audience` | `string` | Yes | min length: 1; pattern: `\S` |
+| `destinations` | `array<object>` | Yes | min items: 1 |
+| `destinations[].host` | `string` | Yes | min length: 1; max length: 253 |
+| `destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
+| `destinations[].path` | `string` | No | min length: 1; max length: 512; pattern: `^/` |
+| `destinations[].port` | `integer` | No | minimum: 1; maximum: 65535 |
+| `displayName` | `string` | Yes | min length: 1; max length: 200 |
+| `grantType` | `"jwt_bearer"` | Yes | — |
+| `mode` | `"manual"` | Yes | — |
+| `namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `scopePlacement` | `"form" or "jwt"` | Yes | — |
+| `scopes` | `array<string>` | Yes | unique items: true |
+| `subjectMode` | `"client" or "omit"` | Yes | — |
+| `tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `type` | `"oauth2"` | Yes | — |
+
 **`mode: "manual"`**
 
 | Field | Type | Required | Constraints |
@@ -3039,7 +3076,7 @@ Example request
 | --- | --- | --- | --- |
 | `data` | `Connection template` | Yes | — |
 | `data.createdAt` | `string` | Yes | — |
-| `data.current` | `OAuth connection template version or Static-key connection template version` | Yes | — |
+| `data.current` | `OAuth connection template version or OAuth JWT Bearer template version or Static-key connection template version` | Yes | — |
 | **`data.current`: OAuth connection template version** | — | — | Fields below apply to this variant. |
 | `data.current.authorizationParameters` | `object<string, string>` | Yes | max properties: 32 |
 | `data.current.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
@@ -3080,6 +3117,23 @@ Example request
 | `data.current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.current.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.useSharedCallback` | `boolean` | Yes | Whether this version uses /oauth/callback and requires a matching iss parameter on every response, including errors. Manual Templates use the saved choice. For configured MCP Templates, discovery determines whether the issuer supports iss. |
+| `data.current.version` | `integer` | Yes | minimum: 1 |
+| **`data.current`: OAuth JWT Bearer template version** | — | — | Fields below apply to this variant. |
+| `data.current.audience` | `string` | Yes | min length: 1; pattern: `\S` |
+| `data.current.createdAt` | `string` | Yes | — |
+| `data.current.destinations` | `array<object>` | Yes | min items: 1 |
+| `data.current.destinations[].host` | `string` | Yes | — |
+| `data.current.destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
+| `data.current.destinations[].path` | `string` | Yes | — |
+| `data.current.destinations[].port` | `integer` | Yes | — |
+| `data.current.grantType` | `"jwt_bearer"` | Yes | — |
+| `data.current.mode` | `"manual"` | Yes | — |
+| `data.current.scopePlacement` | `"form" or "jwt"` | Yes | — |
+| `data.current.scopes` | `array<string>` | Yes | unique items: true |
+| `data.current.subjectMode` | `"client" or "omit"` | Yes | — |
+| `data.current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.current.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.type` | `"oauth2"` | Yes | — |
 | `data.current.version` | `integer` | Yes | minimum: 1 |
 | **`data.current`: Static-key connection template version** | — | — | Fields below apply to this variant. |
 | `data.current.createdAt` | `string` | Yes | — |
@@ -3302,7 +3356,7 @@ Get one connection template
 | --- | --- | --- | --- |
 | `data` | `Connection template` | Yes | — |
 | `data.createdAt` | `string` | Yes | — |
-| `data.current` | `OAuth connection template version or Static-key connection template version` | Yes | — |
+| `data.current` | `OAuth connection template version or OAuth JWT Bearer template version or Static-key connection template version` | Yes | — |
 | **`data.current`: OAuth connection template version** | — | — | Fields below apply to this variant. |
 | `data.current.authorizationParameters` | `object<string, string>` | Yes | max properties: 32 |
 | `data.current.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
@@ -3343,6 +3397,23 @@ Get one connection template
 | `data.current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.current.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.useSharedCallback` | `boolean` | Yes | Whether this version uses /oauth/callback and requires a matching iss parameter on every response, including errors. Manual Templates use the saved choice. For configured MCP Templates, discovery determines whether the issuer supports iss. |
+| `data.current.version` | `integer` | Yes | minimum: 1 |
+| **`data.current`: OAuth JWT Bearer template version** | — | — | Fields below apply to this variant. |
+| `data.current.audience` | `string` | Yes | min length: 1; pattern: `\S` |
+| `data.current.createdAt` | `string` | Yes | — |
+| `data.current.destinations` | `array<object>` | Yes | min items: 1 |
+| `data.current.destinations[].host` | `string` | Yes | — |
+| `data.current.destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
+| `data.current.destinations[].path` | `string` | Yes | — |
+| `data.current.destinations[].port` | `integer` | Yes | — |
+| `data.current.grantType` | `"jwt_bearer"` | Yes | — |
+| `data.current.mode` | `"manual"` | Yes | — |
+| `data.current.scopePlacement` | `"form" or "jwt"` | Yes | — |
+| `data.current.scopes` | `array<string>` | Yes | unique items: true |
+| `data.current.subjectMode` | `"client" or "omit"` | Yes | — |
+| `data.current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.current.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.type` | `"oauth2"` | Yes | — |
 | `data.current.version` | `integer` | Yes | minimum: 1 |
 | **`data.current`: Static-key connection template version** | — | — | Fields below apply to this variant. |
 | `data.current.createdAt` | `string` | Yes | — |
@@ -3430,6 +3501,26 @@ Rename a connection template or create a version with updated settings
 | --- | --- | --- | --- |
 | `displayName` | `string` | Yes | min length: 1; max length: 200 |
 
+**`grantType: "jwt_bearer"`**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `audience` | `string` | Yes | min length: 1; pattern: `\S` |
+| `destinations` | `array<object>` | Yes | min items: 1 |
+| `destinations[].host` | `string` | Yes | min length: 1; max length: 253 |
+| `destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
+| `destinations[].path` | `string` | No | min length: 1; max length: 512; pattern: `^/` |
+| `destinations[].port` | `integer` | No | minimum: 1; maximum: 65535 |
+| `displayName` | `string` | No | min length: 1; max length: 200 |
+| `expectedVersion` | `integer` | No | minimum: 1 |
+| `grantType` | `"jwt_bearer"` | Yes | — |
+| `mode` | `"manual"` | Yes | — |
+| `scopePlacement` | `"form" or "jwt"` | Yes | — |
+| `scopes` | `array<string>` | Yes | unique items: true |
+| `subjectMode` | `"client" or "omit"` | Yes | — |
+| `tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `type` | `"oauth2"` | Yes | — |
+
 **`mode: "static"`**
 
 | Field | Type | Required | Constraints |
@@ -3515,7 +3606,7 @@ Example request
 | --- | --- | --- | --- |
 | `data` | `Connection template` | Yes | — |
 | `data.createdAt` | `string` | Yes | — |
-| `data.current` | `OAuth connection template version or Static-key connection template version` | Yes | — |
+| `data.current` | `OAuth connection template version or OAuth JWT Bearer template version or Static-key connection template version` | Yes | — |
 | **`data.current`: OAuth connection template version** | — | — | Fields below apply to this variant. |
 | `data.current.authorizationParameters` | `object<string, string>` | Yes | max properties: 32 |
 | `data.current.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
@@ -3556,6 +3647,23 @@ Example request
 | `data.current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.current.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.useSharedCallback` | `boolean` | Yes | Whether this version uses /oauth/callback and requires a matching iss parameter on every response, including errors. Manual Templates use the saved choice. For configured MCP Templates, discovery determines whether the issuer supports iss. |
+| `data.current.version` | `integer` | Yes | minimum: 1 |
+| **`data.current`: OAuth JWT Bearer template version** | — | — | Fields below apply to this variant. |
+| `data.current.audience` | `string` | Yes | min length: 1; pattern: `\S` |
+| `data.current.createdAt` | `string` | Yes | — |
+| `data.current.destinations` | `array<object>` | Yes | min items: 1 |
+| `data.current.destinations[].host` | `string` | Yes | — |
+| `data.current.destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
+| `data.current.destinations[].path` | `string` | Yes | — |
+| `data.current.destinations[].port` | `integer` | Yes | — |
+| `data.current.grantType` | `"jwt_bearer"` | Yes | — |
+| `data.current.mode` | `"manual"` | Yes | — |
+| `data.current.scopePlacement` | `"form" or "jwt"` | Yes | — |
+| `data.current.scopes` | `array<string>` | Yes | unique items: true |
+| `data.current.subjectMode` | `"client" or "omit"` | Yes | — |
+| `data.current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.current.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.type` | `"oauth2"` | Yes | — |
 | `data.current.version` | `integer` | Yes | minimum: 1 |
 | **`data.current`: Static-key connection template version** | — | — | Fields below apply to this variant. |
 | `data.current.createdAt` | `string` | Yes | — |
@@ -4501,7 +4609,7 @@ List connection templates available in this Namespace
 | --- | --- | --- | --- |
 | `data` | `array<Connection template>` | Yes | — |
 | `data[].createdAt` | `string` | Yes | — |
-| `data[].current` | `OAuth connection template version or Static-key connection template version` | Yes | — |
+| `data[].current` | `OAuth connection template version or OAuth JWT Bearer template version or Static-key connection template version` | Yes | — |
 | **`data[].current`: OAuth connection template version** | — | — | Fields below apply to this variant. |
 | `data[].current.authorizationParameters` | `object<string, string>` | Yes | max properties: 32 |
 | `data[].current.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
@@ -4542,6 +4650,23 @@ List connection templates available in this Namespace
 | `data[].current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data[].current.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data[].current.useSharedCallback` | `boolean` | Yes | Whether this version uses /oauth/callback and requires a matching iss parameter on every response, including errors. Manual Templates use the saved choice. For configured MCP Templates, discovery determines whether the issuer supports iss. |
+| `data[].current.version` | `integer` | Yes | minimum: 1 |
+| **`data[].current`: OAuth JWT Bearer template version** | — | — | Fields below apply to this variant. |
+| `data[].current.audience` | `string` | Yes | min length: 1; pattern: `\S` |
+| `data[].current.createdAt` | `string` | Yes | — |
+| `data[].current.destinations` | `array<object>` | Yes | min items: 1 |
+| `data[].current.destinations[].host` | `string` | Yes | — |
+| `data[].current.destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
+| `data[].current.destinations[].path` | `string` | Yes | — |
+| `data[].current.destinations[].port` | `integer` | Yes | — |
+| `data[].current.grantType` | `"jwt_bearer"` | Yes | — |
+| `data[].current.mode` | `"manual"` | Yes | — |
+| `data[].current.scopePlacement` | `"form" or "jwt"` | Yes | — |
+| `data[].current.scopes` | `array<string>` | Yes | unique items: true |
+| `data[].current.subjectMode` | `"client" or "omit"` | Yes | — |
+| `data[].current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data[].current.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.type` | `"oauth2"` | Yes | — |
 | `data[].current.version` | `integer` | Yes | minimum: 1 |
 | **`data[].current`: Static-key connection template version** | — | — | Fields below apply to this variant. |
 | `data[].current.createdAt` | `string` | Yes | — |
@@ -18330,6 +18455,7 @@ Reusable schema names are referenced by operation request and response tables.
 | `AgentRuntimeCredentialResponse` | `object` |
 | `CredentialSourceResponse` | `object` |
 | `OAuth connection template version` | `object` |
+| `OAuth JWT Bearer template version` | `object` |
 | `Connection template` | `object` |
 | `Static-key connection template version` | `object` |
 | `Model offered by this provider` | `object` |

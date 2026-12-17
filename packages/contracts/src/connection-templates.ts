@@ -40,16 +40,22 @@ export interface McpAuthorizationMetadata {
   readonly tokenEndpointAuthMethods?: readonly string[];
 }
 
-export interface ConnectionTemplateValues {
+interface OAuthTemplateBase {
+  readonly tokenUrl: string;
+  /** Requested scopes for manual grants, or a selection limit for discovered MCP servers. */
+  readonly scopes: readonly string[];
+  readonly destinations: readonly ConnectionEndpoint[];
+}
+
+/** Browser consent is the default grant for manual and discovered OAuth Templates. */
+export interface ConnectionTemplateValues extends OAuthTemplateBase {
+  readonly type?: "oauth2";
+  readonly grantType?: "authorization_code";
   readonly mode: "manual" | "mcp_discovery";
   readonly issuer: string;
   readonly authorizationUrl: string;
-  readonly tokenUrl: string;
   readonly revocationUrl?: string;
-  /** Fixed scopes for manual Templates or a selection limit for MCP. An empty list sets no limit. */
-  readonly scopes: readonly string[];
   readonly authorizationParameters: Readonly<Record<string, string>>;
-  readonly destinations: readonly ConnectionEndpoint[];
   readonly mcp?: { readonly serverUrl: string; readonly resource: string };
   /** All MCP resources in a shared grant, including the first resource in mcp. */
   readonly mcpServers?: readonly {
@@ -64,6 +70,18 @@ export interface ConnectionTemplateValues {
   /** False when an administrator must save the settings before consent can start. */
   readonly configured: boolean;
 }
+
+/** Service-to-service OAuth, without browser authorization or a callback. */
+export interface JwtBearerTemplateValues extends OAuthTemplateBase {
+  readonly type: "oauth2";
+  readonly grantType: "jwt_bearer";
+  readonly mode: "manual";
+  readonly audience: string;
+  readonly scopePlacement: "form" | "jwt";
+  readonly subjectMode: "client" | "omit";
+}
+
+export type OAuthTemplateSettings = ConnectionTemplateValues | JwtBearerTemplateValues;
 
 export interface StaticKeyTemplateValues {
   readonly mode: "static";
@@ -155,12 +173,11 @@ export function validateConnectionTemplateAuthorization(
     "issuer" | "authorizationUrl" | "tokenUrl" | "revocationUrl" | "authorizationParameters"
   >,
 ): void {
-  for (const field of ["issuer", "authorizationUrl", "tokenUrl", "revocationUrl"] as const) {
-    const value = values[field];
-    if (value === undefined) {
-      continue;
-    }
-    validateOAuthUrl(field, value);
+  for (const field of ["issuer", "authorizationUrl", "tokenUrl"] as const) {
+    validateOAuthUrl(field, values[field]);
+  }
+  if (values.revocationUrl !== undefined) {
+    validateOAuthUrl("revocationUrl", values.revocationUrl);
   }
   const endpointParameters = new URL(values.authorizationUrl).searchParams;
   if ([...endpointParameters.keys()].some(isFlowOwnedOAuthParameter)) {

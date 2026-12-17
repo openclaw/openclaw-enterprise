@@ -74,6 +74,18 @@ const staticTemplate = {
   mode: Type.Literal("static"),
   destinations: StaticKeyDestinationsSchema,
 };
+const jwtBearer = {
+  type: Type.Literal("oauth2"),
+  mode: Type.Literal("manual"),
+  grantType: Type.Literal("jwt_bearer"),
+  tokenUrl: HttpsUrl,
+  audience: Type.String({ minLength: 1, pattern: "\\S" }),
+  subjectMode: Type.Union([Type.Literal("client"), Type.Literal("omit")]),
+  scopePlacement: Type.Union([Type.Literal("form"), Type.Literal("jwt")]),
+  scopes: Type.Array(OAuthScope, { uniqueItems: true }),
+  destinations: Type.Array(ConnectionEndpointSchema, { minItems: 1 }),
+};
+
 const manual = {
   mode: Type.Literal("manual"),
   useSharedCallback: Type.Optional(
@@ -117,12 +129,14 @@ export const CreateConnectionTemplateBody = Type.Union([
     },
     strict,
   ),
+  Type.Object({ ...create, ...jwtBearer }, strict),
   Type.Object({ ...create, ...fields, ...manual }, strict),
   Type.Object({ ...create, ...fields, ...mcp }, strict),
   Type.Object({ ...create, ...sharedMcp }, strict),
 ]);
 export const UpdateConnectionTemplateBody = Type.Union([
   Type.Object({ displayName: DisplayName }, strict),
+  Type.Object({ ...rename, ...jwtBearer, expectedVersion: Type.Optional(expectedVersion) }, strict),
   Type.Object(
     {
       ...rename,
@@ -209,6 +223,20 @@ export const OAuthConnectionTemplateVersionSchema = Type.Object(
   },
   { $id: "OAuthConnectionTemplateVersion", title: "OAuth connection template version", ...strict },
 );
+export const JwtBearerConnectionTemplateVersionSchema = Type.Object(
+  {
+    ...jwtBearer,
+    destinations: ConnectionDestinationsSchema,
+    templateId: ConnectionTemplateId,
+    version: Type.Integer({ minimum: 1 }),
+    createdAt: Type.String(),
+  },
+  {
+    ...strict,
+    $id: "JwtBearerConnectionTemplateVersion",
+    title: "OAuth JWT Bearer template version",
+  },
+);
 export const StaticKeyConnectionTemplateVersionSchema = Type.Object(
   {
     ...staticTemplate,
@@ -228,6 +256,7 @@ export const ConnectionTemplateSchema = Type.Object(
     id: ConnectionTemplateId,
     current: Type.Union([
       Type.Ref("OAuthConnectionTemplateVersion"),
+      Type.Ref("JwtBearerConnectionTemplateVersion"),
       Type.Ref("StaticKeyConnectionTemplateVersion"),
     ]),
     createdAt: Type.String(),

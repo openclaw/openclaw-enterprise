@@ -1074,7 +1074,7 @@ export function openConnectionTemplateEditor(
         });
         return;
       }
-      const oauth = draft?.mode === "static" ? undefined : draft;
+      const oauth = draft && draft.mode !== "static" && !("grantType" in draft) ? draft : undefined;
       const provider = oauth?.mode === "manual" ? oauth : undefined;
       name.value = draft?.displayName ?? "";
       authentication.value = draft?.mode === "static" ? "static" : "oauth";
