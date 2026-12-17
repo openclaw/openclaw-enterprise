@@ -3,8 +3,7 @@
 Simulations cannot verify persistence or runtime behavior.
 
 In **Pages / Agent detail / Stop required before deploying a new version**,
-select **Deploy new version**. Check the **No current version** guidance, then
-open **Stop Agent** in **Danger zone**.
+select **Deploy new version**. Check the error, then open **Stop Agent**.
 
 In **Pages / Agent detail / Startup credential uses Installation destination**,
 deploy with **Development mode** off. After refusal, select it and deploy again.
