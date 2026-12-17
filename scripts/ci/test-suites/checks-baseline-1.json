@@ -765,7 +765,8 @@
           "Gateway admission and creation enforce the 1 MiB rendered ConfigMap limit": "agent/deploy",
           "Strands Box admission rejects malformed skills even without repository bindings": "agent/deploy",
           "the OpenShell Sandbox Driver renders no client Pod template labels": "drivers/sandbox/openshell/provision",
-          "stopping a managed revision whose retained Sandbox still carries client Pod labels refuses before the stop": "drivers/sandbox/openshell/provision"
+          "stopping a managed revision whose retained Sandbox still carries client Pod labels refuses before the stop": "drivers/sandbox/openshell/provision",
+          "replacement admission resolves an adopted Kubernetes namespace before checking its Sandbox": "drivers/sandbox/openshell/provision"
         }
       }
     },

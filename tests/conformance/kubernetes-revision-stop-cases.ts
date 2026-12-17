@@ -1117,3 +1117,134 @@ export async function checkManagedLabeledSandboxStopRefusal(): Promise<void> {
     "ordinary Stop stops the Sandbox",
   );
 }
+
+export async function checkManagedLabeledSandboxAdoptedNamespace(): Promise<void> {
+  // An adopted existingNamespace placement names its OpenShell Workspace after the
+  // actual Kubernetes namespace, not the generated one. The replacement check must
+  // resolve the actual placement before querying the Sandbox, or it silently passes.
+  const gateway = workspaceGatewayClient();
+  const sandbox = new ManagedOpenShellSandbox(
+    buildSandboxInstallation().drivers.sandbox.configuration,
+    { id: "openshell-sandbox", backend: backendFor(gateway) },
+  );
+  const compute = new KubernetesComputeDriver(
+    options({
+      runtime: { transportSecretPrefix: "transport", gatewayStorageClassName: "local-path" },
+      servicePrincipalCredentials: { mode: "disabled" },
+    }),
+    { sandboxDriver: sandbox },
+  );
+  const agentId = "agent-labeled-adopted";
+  const revision = routedRevision(compute, {
+    id: "revision-labeled-adopted",
+    agentId,
+    sandboxDriverId: sandbox.id,
+  });
+  // The Kubernetes namespace is adopted (short name), not the generated one.
+  const adoptedNamespace = "tenant-a";
+  // An adopted namespace carries the external lifecycle annotation and restricted PSA
+  // labels, which is what resolveNamespace requires for non-generated placement.
+  const namespaceReads = lifecycleNamespaceReads(compute, adoptedNamespace, tenant.id);
+  const adoptedResource = {
+    apiVersion: "v1",
+    kind: "Namespace",
+    metadata: {
+      name: adoptedNamespace,
+      labels: {
+        "app.kubernetes.io/managed-by": "openclaw-enterprise",
+        "openclaw.dev/namespace": tenant.id,
+        "pod-security.kubernetes.io/enforce": "restricted",
+        "pod-security.kubernetes.io/audit": "restricted",
+        "pod-security.kubernetes.io/warn": "restricted",
+      },
+      annotations: {
+        "openclaw.dev/namespace-id": tenant.id,
+        "openclaw.dev/namespace-lifecycle": "external",
+      },
+    },
+    status: { phase: "Active" },
+  };
+  const sandboxName = `oc-${createHash("sha256").update(agentId).digest("hex").slice(0, 16)}`;
+
+  // The Sandbox lives in the adopted namespace's Workspace, serving this revision.
+  const stored = storedSandbox(
+    {
+      name: sandboxName,
+      workspace: adoptedNamespace,
+      labels: {
+        "app.kubernetes.io/managed-by": "openclaw-enterprise",
+        "openclaw.dev/namespace": tenant.id,
+        "openclaw.dev/agent": agentId,
+        "openclaw.dev/revision": revision.id,
+      },
+      annotations: {
+        "openclaw.dev/namespace-id": tenant.id,
+        "openclaw.dev/agent-id": agentId,
+        "openclaw.dev/revision-id": revision.id,
+      },
+      spec: {
+        log_level: "info",
+        environment: {},
+        template: {
+          image: "agent:local",
+          labels: { "openclaw.dev/namespace": tenant.id, "openclaw.dev/agent": agentId },
+          resources: { fields: {} },
+        },
+        policy: {
+          version: 1,
+          filesystem: { read_only: [], read_write: [] },
+          landlock: { compatibility: "hard_requirement" },
+          process: { run_as_user: "1000", run_as_group: "1000" },
+          network_policies: {},
+        },
+        command: ["/bin/true"],
+        restart_policy: "SANDBOX_RESTART_POLICY_ALWAYS",
+        providers: [],
+      },
+    },
+    { phase: "SANDBOX_PHASE_READY" },
+  );
+  gateway.sandboxes.set(sandboxName, stored);
+  gateway.workspaces.set(adoptedNamespace, {
+    id: "workspace-adopted",
+    name: adoptedNamespace,
+    labels: {},
+    phase: "WORKSPACE_PHASE_ACTIVE",
+  });
+  Object.assign(compute, {
+    apiClients: Promise.resolve({
+      core: {
+        ...absentStopResourceReads,
+        ...namespaceReads,
+        async listNamespace() {
+          return { apiVersion: "v1", kind: "NamespaceList", items: [adoptedResource] };
+        },
+        async listNamespacedPod() {
+          return { apiVersion: "v1", kind: "PodList", items: [] };
+        },
+        readNamespacedPersistentVolumeClaim: readAbsentStopResource,
+      },
+      apps: {
+        readNamespacedDeployment: readAbsentStopResource,
+        deleteNamespacedDeployment: async () => undefined,
+      },
+      networking: {
+        readNamespacedNetworkPolicy: readAbsentStopResource,
+      },
+      objects: {
+        read: readAbsentStopResource,
+        delete: async () => undefined,
+      },
+    }),
+  });
+
+  // The replacement check must resolve tenant.id to the adopted namespace name and
+  // query its Workspace: the labeled Sandbox is found and the refusal fires.
+  await assert.rejects(
+    compute.assertRevisionReplaceable?.(revision),
+    (error: { code?: string }) => {
+      assert.equal(error.code, "SANDBOX_RECREATION_REQUIRED");
+      return true;
+    },
+  );
+}

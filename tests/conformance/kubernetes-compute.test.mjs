@@ -336,6 +336,7 @@ import {
   checkForeignWorkloadPodRefusal,
   checkGatewayDrainYield,
   checkManagedLabeledSandboxStopRefusal,
+  checkManagedLabeledSandboxAdoptedNamespace,
   checkProviderStopTermination,
   checkRefusedCandidateStopOrder,
   checkStopPreservesReplacement,
@@ -8208,6 +8209,11 @@ test(
 test(
   "stopping a managed revision whose retained Sandbox still carries client Pod labels refuses before the stop",
   checkManagedLabeledSandboxStopRefusal,
+);
+
+test(
+  "replacement admission resolves an adopted Kubernetes namespace before checking its Sandbox",
+  checkManagedLabeledSandboxAdoptedNamespace,
 );
 
 for (const cutover of ["already deployed", "during Deployment deletion", "during route deletion"]) {

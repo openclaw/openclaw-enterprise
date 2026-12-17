@@ -9649,12 +9649,12 @@ export class KubernetesComputeDriver implements ComputeDriver {
       // would strand the Agent after this stop retires the serving revision. The Worker
       // calls this during replacement admission, before stopPredecessors records phase
       // stopping or closes credentials. Ordinary Stop, retirement and Agent deletion
-      // bypass this and remove the Sandbox.
+      // bypass this and remove the Sandbox. Resolve the actual placement: adopted
+      // existingNamespace Sandboxes live in the tenant's Kubernetes namespace, not the
+      // generated one, so GetSandbox must use the same resolver stopRevision does.
+      const { name } = await this.resolveNamespace(revision.namespaceId);
       await this.selectedHarness.assertWorkloadReplaceable({
-        namespace: this.sandboxNamespaceForRevision(revision, {
-          name: kubernetesNamespaceName(revision.namespaceId),
-          plane: "execution",
-        }),
+        namespace: this.sandboxNamespaceForRevision(revision, name),
         revision,
         signal: this.operationSignal(),
       });
