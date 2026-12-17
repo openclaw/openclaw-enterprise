@@ -2,14 +2,15 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
-import { planEvent, requiredAdvisoryChecks } from "./qa-advisory.mjs";
+import { requiredAdvisoryChecks } from "./qa-advisory.mjs";
+import { selectedAdvisoryJob } from "./qa-matrix-jobs.mjs";
 import { matrixStages } from "./qa-matrix-stages.ts";
 import { isRecord, optionalRecord } from "./records.ts";
 import { defaultManifestPath, loadRunnerManifest, selectLane } from "./runner-inputs.ts";
 import { selectQaMatrix } from "../../tests/helpers/qa-selection.mjs";
 
 type Row = Record<string, unknown>;
-type Invocation = ReturnType<typeof planEvent>["invocations"][number];
+type Invocation = ReturnType<typeof selectedAdvisoryJob>;
 
 const env = process.env;
 
@@ -31,18 +32,6 @@ function passed(result: Row, total: number) {
     result.status === "passed" &&
     isDeepStrictEqual(result.issues, []) &&
     isDeepStrictEqual(result.counts, { total, passed: total, failed: 0, skipped: 0, todo: 0 })
-  );
-}
-
-function matches(job: Invocation) {
-  return (
-    job.lane === env.CI_SELECTED_LANE &&
-    job.file === env.CI_SELECTED_TEST_FILE &&
-    job.podman === (env.OCC_TEST_QA_CONTAINER_ENGINE === "podman") &&
-    (!("matrix" in job) ||
-      (job.matrix.installation === env.OCC_TEST_QA_INSTALLATION &&
-        job.matrix.preset === env.OCC_TEST_QA_PRESET &&
-        job.matrix.scenarios === env.OCC_TEST_QA_SCENARIOS))
   );
 }
 
@@ -205,18 +194,9 @@ function checkLane(job: Invocation, sha: string) {
 }
 
 function summarize() {
-  const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH!, "utf8"));
-  const plan = planEvent(event, env);
-  const [job, other] = plan.invocations.filter(matches);
+  const job = selectedAdvisoryJob(env);
   const { GITHUB_SHA: sha = "", GITHUB_RUN_ID: run = "", GITHUB_RUN_ATTEMPT: attempt = "" } = env;
-  if (
-    !job ||
-    other ||
-    plan.paths.join(",") !== env.CI_ADVISORY_PATHS ||
-    !/^[a-f0-9]{40}$/.test(sha) ||
-    !/^\d+$/.test(run) ||
-    !/^\d+$/.test(attempt)
-  ) {
+  if (!/^[a-f0-9]{40}$/.test(sha) || !/^\d+$/.test(run) || !/^\d+$/.test(attempt)) {
     throw new Error("Missing job identity");
   }
   const failures = checkLane(job, sha);

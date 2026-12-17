@@ -49,23 +49,8 @@ func (r *runner) readDevelopmentChartValues(ctx context.Context, state *developm
 	return r.output(ctx, "helm", args...)
 }
 
-// Read the chart's normal channel defaults and use the same settings in the
-// external Installation. Discovery belongs to local setup, not the worker.
-func (r *runner) prepareDevelopmentChannelEgress(ctx context.Context, state *developmentState) (map[string]any, error) {
-	data, err := r.readDevelopmentChartValues(ctx, state)
-	if err != nil {
-		return nil, err
-	}
-	var chart struct {
-		ChannelEgress map[string]any `yaml:"channelEgress"`
-	}
-	if err := yaml.Unmarshal(data, &chart); err != nil {
-		return nil, err
-	}
-	egress := chart.ChannelEgress
-	if egress == nil {
-		return nil, fmt.Errorf("chart channel defaults are missing")
-	}
+// Local setup discovers the inventory once, before the controllers can deploy Agents.
+func (r *runner) developmentClusterExclusions(ctx context.Context) ([]string, error) {
 	nodes, err := r.output(ctx, "kubectl", "get", "nodes", "-o", "json")
 	if err != nil {
 		return nil, err
@@ -88,7 +73,7 @@ func (r *runner) prepareDevelopmentChannelEgress(ctx context.Context, state *dev
 	exclusions := map[string]bool{}
 	for _, node := range list.Items {
 		if len(node.Spec.PodCIDRs) == 0 {
-			return nil, fmt.Errorf("node Pod CIDRs are missing; channel exclusions cannot be discovered")
+			return nil, fmt.Errorf("node Pod CIDRs are missing; cluster exclusions cannot be discovered")
 		}
 		for _, cidr := range node.Spec.PodCIDRs {
 			prefix, err := netip.ParsePrefix(cidr)
@@ -97,15 +82,20 @@ func (r *runner) prepareDevelopmentChannelEgress(ctx context.Context, state *dev
 			}
 			exclusions[prefix.Masked().String()] = true
 		}
+		foundAddress := false
 		for _, item := range node.Status.Addresses {
 			if address, err := netip.ParseAddr(item.Address); err == nil {
 				exclusions[netip.PrefixFrom(address, address.BitLen()).String()] = true
+				foundAddress = true
 			}
+		}
+		if !foundAddress {
+			return nil, fmt.Errorf("node IP addresses are missing from cluster exclusions")
 		}
 	}
 	ranges, err := r.output(ctx, "kubectl", "get", "servicecidrs", "-o", "json")
 	if err != nil {
-		return nil, fmt.Errorf("discover Service CIDRs for channel exclusions: %w", err)
+		return nil, fmt.Errorf("discover Service CIDRs for cluster exclusions: %w", err)
 	}
 	var services struct {
 		Items []struct {
@@ -137,6 +127,33 @@ func (r *runner) prepareDevelopmentChannelEgress(ctx context.Context, state *dev
 		cidrs = append(cidrs, cidr)
 	}
 	sort.Strings(cidrs)
+	return cidrs, nil
+}
+
+// Read the chart's normal channel defaults and use the same settings in the
+// external Installation. Discovery belongs to local setup, not the worker.
+func (r *runner) prepareDevelopmentChannelEgress(ctx context.Context, state *developmentState) (map[string]any, error) {
+	data, err := r.readDevelopmentChartValues(ctx, state)
+	if err != nil {
+		return nil, err
+	}
+	var chart struct {
+		ChannelEgress map[string]any `yaml:"channelEgress"`
+	}
+	if err := yaml.Unmarshal(data, &chart); err != nil {
+		return nil, err
+	}
+	egress := chart.ChannelEgress
+	if egress == nil {
+		return nil, fmt.Errorf("chart channel defaults are missing")
+	}
+	cidrs := state.clusterExclusions
+	if len(cidrs) == 0 {
+		cidrs, err = r.developmentClusterExclusions(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
 	egress["excludedCidrs"] = cidrs
 	egress["enabled"] = true
 	installationPath := filepath.Join(state.directory, "installation.yaml")

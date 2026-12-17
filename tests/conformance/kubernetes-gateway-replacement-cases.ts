@@ -60,7 +60,7 @@ export async function checkGatewayRolloutReadiness() {
     namespace,
     images: { runtime: options().images.gateway, workspaceSetup: options().images.gateway },
     serviceAccountName: name,
-    role: "gateway",
+    program: { kind: "gateway" },
     environment: {},
     loggingLevel: "info",
   });
@@ -199,7 +199,7 @@ export async function checkCandidateGatewayReplacement(t: TestContext) {
     namespace: { name: gatewayNamespace, plane: "control" },
     images: { runtime: options().images.gateway, workspaceSetup: options().images.gateway },
     serviceAccountName: gatewayName,
-    role: "gateway",
+    program: { kind: "gateway" },
     environment: {},
     loggingLevel: "info",
     configuration: driver["gatewayConfiguration"](oldRevision, "previous-node", {

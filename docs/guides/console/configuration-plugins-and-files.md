@@ -12,6 +12,13 @@ native document, and **Gateway channel proxy**. The draft adds **Collaboration
 and safety** and **Gateway managed mode**. The help under each control states
 what the control does and what it risks.
 
+**Settings** shows the native document in two views. **JSON** is the document.
+**Settings** is a form that the Console generates from the
+[schema of the pinned OpenClaw runtime](../../reference/configuration/runtime-schema.md).
+The two views show the same document, and the Console opens the view that you
+selected last. To [change a setting in the form](#change-a-setting-in-the-settings-view),
+open the draft's editor.
+
 | Field                                  | Meaning                                                                                                          |
 | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | **Model**                              | Primary model configured for the Agent.                                                                          |
@@ -56,7 +63,7 @@ the workspace. Turning Strict mode off removes those two settings. Setting an
 individual toggle back to its default removes just that value. Changing the
 toggles requires Configuration `update`. Save the draft, then deploy a new version.
 
-Use **Edit Configuration** to change native JSON. **Save Configuration**
+Use **Edit Configuration** to change the native document. **Save Configuration**
 requires an object. **Cancel** discards edits. From a saved version,
 **Edit current Configuration** opens the current draft. Editing requires Configuration
 `read` and `update`. You can remove or replace a Source you cannot use.
@@ -65,6 +72,37 @@ You need `operate` on each Credential Source you keep.
 Saving preserves existing versions. **Deploy new version** applies the saved
 settings. Other Agents that share this Configuration use them on their next
 deployment.
+
+### Change a setting in the Settings view
+
+1. Select **Edit Configuration**, then **Settings**. The first time, the
+   Console reads the runtime schema before it shows the form.
+2. Type part of the setting's name in **Search settings** and select a match.
+   You can also choose a section in **Section**. A dot marks a section that
+   sets a value. The search finds a list or a set of named entries, not the
+   settings in its items: search for the list, then open the item.
+3. Change the value in its row. Select **?** to read the full help, the path of
+   the setting, its default, and a documentation link. Select **Reset to
+   default** (↺) to remove the value. The runtime then uses its default. A text
+   box that you clear sets empty text if the setting accepts it; the box then
+   shows **Empty**. A credential box that you clear removes the value. A list or
+   a set of named entries stays, empty, when you remove its last item.
+4. Select **JSON** to read the document that the save sends, then select
+   **Save Configuration**.
+
+The form does not show the `channels` and `plugins` settings; use the
+**Channels** and **Plugins** tabs or the JSON view. A setting that the form
+cannot show as a control has an **Edit in JSON** button, for example a Secret
+reference or text with a line break. If the document has a
+setting that the schema does not have, the form names it above the sections and
+keeps it. Select **Open JSON** to edit that setting. The form does not check a
+value against the schema: the save applies the same checks as a JSON edit. JSON
+that the Console cannot read keeps the JSON view until you correct it. If the
+Console cannot read the schema, a line under the header row says so and the
+JSON view stays. Select **Settings** to try again.
+
+Create Agent has the same two views on its **Configuration** tab. There, Enter
+in a setting changes the setting and does not create the Agent.
 
 If a number such as `1e400` exceeds JavaScript's finite range, the Console stops
 the save, keeps your draft, and shows the error under **Configuration JSON**.
@@ -93,9 +131,10 @@ The API rejects a stale generation.
 - **Save conflict.** Select **Reload draft**. If you can still edit the same
   Configuration, the Console can reapply changes to the latest values.
   Check overlaps and skipped choices. Save only the changes you still need.
-- **Outcome unknown.** The save may have succeeded. The JSON stays visible
-  but read-only. Note any non-sensitive changes you still need. **Reload draft**
-  discards your edits. Check the saved values before editing again.
+- **Outcome unknown.** The save may have succeeded. Your edits are read-only.
+  Select **JSON** to see the full draft. Note any non-sensitive changes you still
+  need. **Reload draft** discards your edits. Check the saved values before
+  editing again.
 
 Invalid JSON stays in the editor. If the Agent or Configuration check before
 saving returns `403`, the Console clears this Agent’s local drafts and sends no

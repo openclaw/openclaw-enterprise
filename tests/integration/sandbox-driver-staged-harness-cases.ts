@@ -63,7 +63,7 @@ import { selfSigned } from "../helpers/certificates.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { waitFor } from "../helpers/qa-wait.ts";
 import { storedSandbox } from "./sandbox-driver-gateway-response-fixture.ts";
-import { backendFor } from "./sandbox-driver-openshell-fixture.ts";
+import { backendFor, openShellDriver } from "./sandbox-driver-openshell-fixture.ts";
 import { openShellWorkspaceHarnessConfiguration } from "./sandbox-driver-installation-fixture.ts";
 import { completeSandboxRevision } from "./sandbox-driver-revision-fixture.ts";
 import {
@@ -141,6 +141,12 @@ async function withMailRead(model: AgentRevision, target: "gmail" | { graphPath:
       connection: "default",
     },
     projection: account.projection,
+    injectionPolicy: {
+      allowedRequests: approved.map((match) => ({
+        ...match,
+        presentation: { header: "authorization" },
+      })),
+    },
   };
   const tokenServiceInstanceId = model.credentialSources?.[0]?.tokenServiceInstanceId;
   assert.ok(tokenServiceInstanceId);
@@ -162,16 +168,6 @@ async function withMailRead(model: AgentRevision, target: "gmail" | { graphPath:
         allowed: [...deployment.networkAccessPolicy.allowed, ...approved],
       },
       bindings: [...deployment.bindings, pluginBinding],
-      injectionPolicies: [
-        ...deployment.injectionPolicies,
-        {
-          bindingRef: pluginBinding.bindingRef,
-          allowedRequests: approved.map((match) => ({
-            ...match,
-            presentation: { header: "authorization" },
-          })),
-        },
-      ],
     },
   };
   return { revision, request, pluginBinding, pluginSource };
@@ -231,8 +227,6 @@ async function stagedModelFixture({
     ...completeSandboxRevision(fixture.revision, {
       method: "credential_source",
       sourceId: binding.sourceRef.id,
-      sourceType: "static",
-      tokenServiceInstanceId: "tokens-fixture",
     }),
     credentialSources: [
       {
@@ -241,7 +235,6 @@ async function stagedModelFixture({
         tokenServiceInstanceId: "tokens-fixture",
       },
     ],
-    executionAdmission: { version: 8, mode: "standalone" },
     sandboxPolicy: driver.admitNetworkPolicy(agentGrant ? [grant] : [], 1),
     credentialDeployment: {
       driver: {
@@ -250,16 +243,13 @@ async function stagedModelFixture({
         configurationId: "a".repeat(64),
       },
       proxyDriverId: driver.id,
-      networkAccessPolicy: {
-        allowed: agentGrant
-          ? [{ binary: grant.binary, host: grant.host, ports: grant.ports }]
-          : [request],
-      },
-      bindings: [binding],
-      injectionPolicies: [
+      networkAccessPolicy: { allowed: [request] },
+      bindings: [
         {
-          bindingRef: binding.bindingRef,
-          allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
+          ...binding,
+          injectionPolicy: {
+            allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
+          },
         },
       ],
     },
@@ -612,6 +602,10 @@ export async function verifyStagedModelPolicyObservation(
   const gatewayImage = `docker.io/example/gateway@${gatewayDigest}`;
   const agentImage = `docker.io/example/agent@${agentDigest}`;
   const workspaceUrl = `wss://gateway.example.test${workspaceNodePathFor(revision.namespaceId, revision.agentId)}`;
+  const chatRequest = {
+    ...request,
+    requestPolicy: { type: "http" as const, method: "POST", path: "/v1/chat/completions" },
+  };
   const repositoryRevision: AgentRevision = {
     ...revision,
     id: "rev_00000000-0000-4000-8000-000000000002",
@@ -652,38 +646,39 @@ export async function verifyStagedModelPolicyObservation(
     },
     credentialDeployment: {
       ...revision.credentialDeployment!,
-      bindings: [binding, repositoryBinding],
+      bindings: [
+        {
+          ...binding,
+          injectionPolicy: {
+            allowedRequests: [
+              { ...request, presentation: { header: "authorization" } },
+              {
+                presentation: { header: "authorization" },
+                ...request,
+                requestPolicy: { type: "http", method: "POST", path: "/v1/chat/completions" },
+              },
+            ],
+          },
+        },
+        {
+          ...repositoryBinding,
+          injectionPolicy: {
+            allowedRequests: repositoryRequests.map((request) => ({
+              ...request,
+              presentation: { header: "authorization" },
+            })),
+          },
+        },
+      ],
       networkAccessPolicy: {
         allowed: [
           ...revision.credentialDeployment!.networkAccessPolicy.allowed,
+          chatRequest,
           ...repositoryRequests,
-          // Also exercise an Installation ceiling that admits the optional public
-          // metadata GET. Its generated HTTP rule belongs to the idle policy.
-          ...(nativeSourceOwner
-            ? [githubRepositoryMetadataRequest(repositoryGrants[0].repository)]
-            : []),
+          // The repository grant includes a credential-free metadata GET even while idle.
+          githubRepositoryMetadataRequest(repositoryGrants[0].repository),
         ],
       },
-      injectionPolicies: [
-        {
-          ...revision.credentialDeployment!.injectionPolicies[0]!,
-          allowedRequests: [
-            { ...request, presentation: { header: "authorization" } },
-            {
-              presentation: { header: "authorization" },
-              ...request,
-              requestPolicy: { type: "http", method: "POST", path: "/v1/chat/completions" },
-            },
-          ],
-        },
-        {
-          bindingRef: repositoryBinding.bindingRef,
-          allowedRequests: repositoryRequests.map((request) => ({
-            ...request,
-            presentation: { header: "authorization" },
-          })),
-        },
-      ],
     },
   };
   const repositoryContext = {
@@ -732,7 +727,9 @@ ${NATIVE_WORKER_ENTRYPOINT}
   }
   const repositoryProvider = nativeSourceOwner
     ? openShellProviderName(repositoryBinding.sourceRef.id)
-    : openShellCredentialProviderName(repositoryBinding);
+    : openShellCredentialProviderName(
+        repositoryContext.revision.credentialDeployment!.bindings[1]!,
+      );
   const idleProviders = repositorySandbox.spec!.providers;
   assert.ok(Array.isArray(idleProviders));
   assert.equal(idleProviders.includes(repositoryProvider), false);
@@ -1257,7 +1254,7 @@ async function prepareLocalWorker(
 function credentialRoutes(policy: DeploymentPolicy, host: string) {
   const routes = [
     ...policy.networkAccessPolicy.allowed,
-    ...policy.injectionPolicies.flatMap(({ allowedRequests }) => allowedRequests),
+    ...policy.bindings.flatMap(({ injectionPolicy }) => injectionPolicy.allowedRequests),
   ].filter((request) => request.host === host);
   assert.ok(routes.length);
   return routes;
@@ -1404,6 +1401,62 @@ async function verifyWorkerGitActivation(
   }
 }
 
+function conflictingMcpHeaders(deployment: DeploymentPolicy): DeploymentPolicy {
+  return {
+    ...deployment,
+    bindings: deployment.bindings.map((binding, index) =>
+      index === 0
+        ? binding
+        : {
+            ...binding,
+            injectionPolicy: {
+              allowedRequests: binding.injectionPolicy.allowedRequests.map((rule) => ({
+                ...rule,
+                presentation: { header: "x-api-key" },
+              })),
+            },
+          },
+    ),
+  };
+}
+
+export async function verifyWorkspaceMcpRoutes(): Promise<void> {
+  // Compile the selected tools independently of the installed transport's qualification.
+  const gateway = workspaceGatewayClient();
+  const driver = openShellDriver(gateway, openShellWorkspaceHarnessConfiguration());
+  const { staged } = await stagedWorkspaceRelease(driver);
+  const duplicateSource = staged.revision.credentialDeployment!;
+  const { credentialRoutes } = compileOpenShellCredentialPolicy(duplicateSource);
+  const googleRoutes = credentialRoutes.filter((route) => route.protocol === "mcp");
+  assert.equal(googleRoutes.length, 3);
+  assert.equal(new Set(googleRoutes.map(({ provider }) => provider)).size, 3);
+  assert.deepEqual(
+    Object.fromEntries(
+      googleRoutes.map(({ host, rules }) => [
+        host,
+        rules.flatMap(({ allow }) => (allow.params ? [allow.params.name.glob] : [])),
+      ]),
+    ),
+    {
+      "gmailmcp.googleapis.com": ["get_message", "send_message"],
+      "drivemcp.googleapis.com": ["search_files"],
+      "calendarmcp.googleapis.com": ["list_events"],
+    },
+  );
+  // A native Provider has just one placeholder and cannot isolate the three bindings.
+  assert.throws(
+    () => compileOpenShellCredentialPolicy(duplicateSource, undefined, true),
+    /same native credential Source cannot be bound twice/,
+  );
+  const conflictingHeaders = conflictingMcpHeaders(duplicateSource);
+  assert.throws(() => compileOpenShellCredentialPolicy(conflictingHeaders), /unsupported/);
+  assert.throws(
+    () => compileOpenShellCredentialPolicy(conflictingHeaders, undefined, true),
+    /same native credential Source cannot be bound twice/,
+  );
+  assert.equal(gateway.sandboxes.size, 0);
+}
+
 export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
   const gateway = workspaceGatewayClient();
   const configuration = openShellWorkspaceHarnessConfiguration();
@@ -1437,6 +1490,9 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
     },
     consumer: { kind: "model", providerId: "openai" },
     projection: { environment: "OPENAI_API_KEY" },
+    injectionPolicy: {
+      allowedRequests: [{ ...modelRequest, presentation: { header: "authorization" } }],
+    },
   };
   const server = { name: "inventory", url: "https://inventory.example.test:8443/api/mcp" };
   const release = {
@@ -1481,6 +1537,12 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
       connection: "default",
     },
     projection: account.projection,
+    injectionPolicy: {
+      allowedRequests: requests.map((match) => ({
+        ...match,
+        presentation: { header: "authorization" },
+      })),
+    },
   };
   const credentialDeployment: NonNullable<AgentRevision["credentialDeployment"]> = {
     driver: {
@@ -1489,28 +1551,13 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
       configurationId: "a".repeat(64),
     },
     proxyDriverId: driver.id,
-    networkAccessPolicy: { allowed: [{ binary, host, ports }, ...requests] },
+    networkAccessPolicy: { allowed: [modelRequest, ...requests] },
     bindings: [model, pluginBinding],
-    injectionPolicies: [
-      {
-        bindingRef: model.bindingRef,
-        allowedRequests: [{ ...modelRequest, presentation: { header: "authorization" } }],
-      },
-      {
-        bindingRef: pluginBinding.bindingRef,
-        allowedRequests: requests.map((request) => ({
-          ...request,
-          presentation: { header: "authorization" },
-        })),
-      },
-    ],
   };
   const revision: AgentRevision = {
     ...completeSandboxRevision(fixture.revision, {
       method: "credential_source",
       sourceId: model.sourceRef.id,
-      sourceType: "static",
-      tokenServiceInstanceId: "tokens",
     }),
     credentialSources: [model, pluginBinding].map(({ sourceRef }) => ({
       sourceId: sourceRef.id,
@@ -1523,7 +1570,6 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
       ...(imported && { importedReleases: { [pluginId]: release } }),
     },
     sandboxPolicy: driver.admitNetworkPolicy([modelGrant], 1),
-    executionAdmission: { version: 8, mode: "standalone" },
     credentialDeployment,
   };
   const proxy = new OpenShellCredentialProxyDriver({
@@ -1533,13 +1579,18 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
     backend: occBackend,
     sandbox: driver,
   });
+  let refusal: string | undefined;
   assert.equal(
     supportsOpenShellCredentialDeployment({
       sandbox: driver,
       proxy,
       policy: credentialDeployment,
+      explain: (reason) => {
+        refusal = reason;
+      },
     }),
     true,
+    refusal,
   );
   const nativeBackend = {
     ...occBackend,
@@ -1569,22 +1620,6 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
   // has a single placeholder per Source and cannot safely share it across bindings.
   const { staged } = await stagedWorkspaceRelease(driver);
   const duplicateSource = staged.revision.credentialDeployment!;
-  const { credentialRoutes } = compileOpenShellCredentialPolicy(duplicateSource);
-  const googleRoutes = credentialRoutes.filter((route) => route.protocol === "mcp");
-  assert.equal(new Set(googleRoutes.map(({ provider }) => provider)).size, 3);
-  assert.deepEqual(
-    Object.fromEntries(
-      googleRoutes.map(({ host, rules }) => [
-        host,
-        rules.flatMap(({ allow }) => (allow.params ? [allow.params.name.glob] : [])),
-      ]),
-    ),
-    {
-      "gmailmcp.googleapis.com": ["get_message", "send_message"],
-      "drivemcp.googleapis.com": ["search_files"],
-      "calendarmcp.googleapis.com": ["list_events"],
-    },
-  );
   assert.equal(gateway.sandboxes.size, 0);
   assert.equal(
     supportsOpenShellCredentialDeployment({
@@ -1602,20 +1637,7 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
     }),
     true,
   );
-  const conflictingHeaders = {
-    ...duplicateSource,
-    injectionPolicies: duplicateSource.injectionPolicies.map((policy, index) =>
-      index === 0
-        ? policy
-        : {
-            ...policy,
-            allowedRequests: policy.allowedRequests.map((rule) => ({
-              ...rule,
-              presentation: { header: "x-api-key" },
-            })),
-          },
-    ),
-  };
+  const conflictingHeaders = conflictingMcpHeaders(duplicateSource);
   assert.equal(
     supportsOpenShellCredentialDeployment({
       sandbox: nativeDriver,
@@ -1634,15 +1656,17 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
   const movedRequests = requests.map((request) => ({ ...request, host: "mcp.example.test" }));
   const movedPolicy = {
     ...credentialDeployment,
-    networkAccessPolicy: { allowed: [{ binary, host, ports }, ...movedRequests] },
-    injectionPolicies: [
-      credentialDeployment.injectionPolicies[0]!,
+    networkAccessPolicy: { allowed: [modelRequest, ...movedRequests] },
+    bindings: [
+      credentialDeployment.bindings[0]!,
       {
-        bindingRef: pluginBinding.bindingRef,
-        allowedRequests: movedRequests.map((request) => ({
-          ...request,
-          presentation: { header: "authorization" },
-        })),
+        ...credentialDeployment.bindings[1]!,
+        injectionPolicy: {
+          allowedRequests: movedRequests.map((request) => ({
+            ...request,
+            presentation: { header: "authorization" },
+          })),
+        },
       },
     ],
   };
@@ -1795,8 +1819,6 @@ ${NATIVE_WORKER_ENTRYPOINT}
   const base = completeSandboxRevision(fixture.revision, {
     method: "credential_source",
     sourceId: modelSourceId,
-    sourceType: "static",
-    tokenServiceInstanceId: "tokens",
   });
   const grant = {
     id: "model",
@@ -1834,7 +1856,6 @@ ${NATIVE_WORKER_ENTRYPOINT}
       credentialSources: [
         { sourceId: modelSourceId, sourceType: "static", tokenServiceInstanceId: "tokens" },
       ],
-      executionAdmission: { version: 8, mode: "standalone" },
       sandboxPolicy: driver.admitNetworkPolicy([grant], 1),
       credentialDeployment: {
         driver: {
@@ -1844,13 +1865,17 @@ ${NATIVE_WORKER_ENTRYPOINT}
         },
         proxyDriverId: driver.id,
         networkAccessPolicy: {
-          allowed: [{ binary: grant.binary, host: grant.host, ports: grant.ports }],
+          allowed: [
+            { binary: grant.binary, host: grant.host, ports: [{ from: 8443, to: 8443 }] },
+            request,
+          ],
         },
-        bindings: [binding],
-        injectionPolicies: [
+        bindings: [
           {
-            bindingRef: binding.bindingRef,
-            allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
+            ...binding,
+            injectionPolicy: {
+              allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
+            },
           },
         ],
       },
@@ -2031,16 +2056,25 @@ ${NATIVE_WORKER_ENTRYPOINT}
   };
   const installedDefaultPluginRequest = { ...googleRequest, host: "docs.example.test" };
   const duplicateModelGrant = { ...grant, id: "model-duplicate" };
-  const agentRequest = {
-    subject: "agent" as const,
-    host: request.host,
-    ports: request.ports,
-    requestPolicy: request.requestPolicy,
-  };
+  // Simulate an old stored policy. Neither a retired selector nor a missing one
+  // may be interpreted as permission for every process during recovery.
+  const retiredSelector = structuredClone(revision);
+  for (const route of credentialRoutes(retiredSelector.credentialDeployment!, request.host)) {
+    Reflect.deleteProperty(route, "binary");
+    Object.assign(route, { subject: "agent" });
+  }
+  const missingSelector = structuredClone(revision);
+  Reflect.deleteProperty(
+    missingSelector.credentialDeployment!.networkAccessPolicy.allowed[0]!,
+    "binary",
+  );
   const mixedSubject = structuredClone(revision);
-  Object.assign(mixedSubject.credentialDeployment!.injectionPolicies[0]!.allowedRequests[0]!, {
-    subject: "agent",
-  });
+  Object.assign(
+    mixedSubject.credentialDeployment!.bindings[0]!.injectionPolicy.allowedRequests[0]!,
+    {
+      subject: "agent",
+    },
+  );
   const widenedPlugin = structuredClone(revision);
   for (const route of credentialRoutes(widenedPlugin.credentialDeployment!, googleRequest.host)) {
     Object.assign(route, { binary: ANY_EXECUTABLE });
@@ -2054,25 +2088,8 @@ ${NATIVE_WORKER_ENTRYPOINT}
   const unsafeRevisions: readonly { readonly reason: string; readonly revision: AgentRevision }[] =
     [
       {
-        reason:
-          "OpenShell refuses a model policy with matching Agent-wide network and injection grants",
-        revision: {
-          ...base,
-          credentialSources: [revision.credentialSources![0]!],
-          executionAdmission: revision.executionAdmission,
-          sandboxPolicy: driver.admitNetworkPolicy([], 1),
-          credentialDeployment: {
-            ...revision.credentialDeployment!,
-            bindings: [binding],
-            networkAccessPolicy: { allowed: [agentRequest] },
-            injectionPolicies: [
-              {
-                bindingRef: binding.bindingRef,
-                allowedRequests: [{ ...agentRequest, presentation: { header: "authorization" } }],
-              },
-            ],
-          },
-        },
+        reason: "OpenShell refuses a retired selector in network and injection grants",
+        revision: retiredSelector,
       },
       {
         reason: "An executable-restricted Google account cannot be shared with every process",
@@ -2087,19 +2104,8 @@ ${NATIVE_WORKER_ENTRYPOINT}
         revision: mixedSubject,
       },
       {
-        reason: "OpenShell cannot enforce an Agent-wide grant even without a request selector",
-        revision: {
-          ...revision,
-          credentialDeployment: {
-            ...revision.credentialDeployment!,
-            networkAccessPolicy: {
-              allowed: [
-                ...revision.credentialDeployment!.networkAccessPolicy.allowed,
-                { subject: "agent", host: "other.example.test", ports: grant.ports },
-              ],
-            },
-          },
-        },
+        reason: "a missing stored binary cannot authorize whole-Agent access",
+        revision: missingSelector,
       },
       {
         reason: "two consumers cannot share one credential environment",
@@ -2107,7 +2113,10 @@ ${NATIVE_WORKER_ENTRYPOINT}
           ...revision,
           credentialDeployment: {
             ...revision.credentialDeployment!,
-            bindings: [binding, { ...pluginBinding, projection: binding.projection }],
+            bindings: [
+              revision.credentialDeployment!.bindings[0]!,
+              { ...pluginBinding, projection: binding.projection },
+            ],
           },
         },
       },
@@ -2118,13 +2127,15 @@ ${NATIVE_WORKER_ENTRYPOINT}
           credentialDeployment: {
             ...revision.credentialDeployment!,
             networkAccessPolicy: { allowed: [request, conflictingRequest] },
-            injectionPolicies: [
-              revision.credentialDeployment!.injectionPolicies[0]!,
+            bindings: [
+              revision.credentialDeployment!.bindings[0]!,
               {
-                bindingRef: pluginBinding.bindingRef,
-                allowedRequests: [
-                  { ...conflictingRequest, presentation: { header: "authorization" } },
-                ],
+                ...revision.credentialDeployment!.bindings[1]!,
+                injectionPolicy: {
+                  allowedRequests: [
+                    { ...conflictingRequest, presentation: { header: "authorization" } },
+                  ],
+                },
               },
             ],
           },
@@ -2142,13 +2153,15 @@ ${NATIVE_WORKER_ENTRYPOINT}
                 installedDefaultPluginRequest,
               ],
             },
-            injectionPolicies: [
-              revision.credentialDeployment!.injectionPolicies[0]!,
+            bindings: [
+              revision.credentialDeployment!.bindings[0]!,
               {
-                bindingRef: pluginBinding.bindingRef,
-                allowedRequests: [
-                  { ...installedDefaultPluginRequest, presentation: { header: "authorization" } },
-                ],
+                ...revision.credentialDeployment!.bindings[1]!,
+                injectionPolicy: {
+                  allowedRequests: [
+                    { ...installedDefaultPluginRequest, presentation: { header: "authorization" } },
+                  ],
+                },
               },
             ],
           },
@@ -2184,21 +2197,22 @@ ${NATIVE_WORKER_ENTRYPOINT}
                 sameTuplePluginRequest,
               ],
             },
-            injectionPolicies: [
-              revision.credentialDeployment!.injectionPolicies[0]!,
+            bindings: [
+              revision.credentialDeployment!.bindings[0]!,
               {
-                bindingRef: pluginBinding.bindingRef,
-                allowedRequests: [
-                  { ...sameTuplePluginRequest, presentation: { header: "authorization" } },
-                ],
+                ...revision.credentialDeployment!.bindings[1]!,
+                injectionPolicy: {
+                  allowedRequests: [
+                    { ...sameTuplePluginRequest, presentation: { header: "authorization" } },
+                  ],
+                },
               },
             ],
           },
         },
       },
       {
-        reason:
-          "only the canonical broad model grant may cover the model executable and destination",
+        reason: "no unrestricted grant may cover the model executable and protected port",
         revision: {
           ...revision,
           sandboxPolicy: driver.admitNetworkPolicy([grant, duplicateModelGrant], 1),

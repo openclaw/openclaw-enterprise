@@ -1,7 +1,7 @@
 ---
 created: 2026-09-01
-updated: "2026-12-11"
-last_updated_session: "authoring-run/4c435920-dfa1-4496-b823-a1d63544d993"
+updated: "2026-12-17"
+last_updated_session: "authoring-run/4fc64ea3-5503-4553-b5eb-8447c42c3ea7"
 ---
 
 # Platform console request flow
@@ -65,11 +65,12 @@ graph TD
     SAPI -->|metadata or confirmed mutation| I
     SAPI -->|unconfirmed write| SU["Erase input and block resubmission"]
     SU -->|manual inspection| SEC
-    E1 -->|Save draft| M1["POST creates Configuration with staged bindings"]
-    E1 -->|Provision and deploy| M3["POST queues provisioning with inline Configuration"]
+    E1 --> CH{"Action?"}
+    CH -->|Save draft| M1["POST Configuration (staged bindings)"]
+    M1 -->|returned Configuration ID| M["POST Agent draft only"]
+    M --> M2["Model Source grant needed?"]
+    CH -->|Provision and deploy| M3["POST queues provisioning with inline Configuration"]
     M3 --> M4["Worker creates resources, grants and first deployment"]
-    M1 -->|returned Configuration ID| M["POST creates Agent draft only"]
-    M --> M2["Check whether the model Source needs a grant"]
     E2 --> N["GET draft Configuration or Agent revision"]
     E3 --> O["PATCH Configuration with Source references"]
     E4 --> P["DELETE exact Agent"]
@@ -161,8 +162,8 @@ Discovery, passwords, mutations and pending or failed
 reads prevent reuse. Read-only POSTs permit it.
 
 In unchanged drafts, Back and Forward can refocus **Configuration**,
-**Edit Configuration** or **Configuration JSON** unless you moved focus.
-Refocusing the editor also restores its scroll position.
+**Edit Configuration**, **Settings** or **Configuration JSON** unless you moved focus.
+The JSON editor restores its scroll position.
 **Open Configuration draft** focuses the tab.
 
 `console.mts:revalidateMountedAgent` checks session, Namespace, Agent, and detail
@@ -214,17 +215,17 @@ Agent and Source requests use the selected readable Namespace; OCC filters exact
 `GET /backends` requires Installation `administer`; missing wiring or dependencies return errors.
 The [Credential Source flow](platform-console/credential-sources.md) traces discovery and registration.
 
-On **Credential clients**, `credential-clients.mts` refreshes the list when
-registration or rotation succeeds or the outcome is uncertain. Canceling
-registration keeps the current list. The Console confirms rotation from the
-response status because an approval change can alter the token URLs while the
-dialog is open. If the reply is lost when registering a GitHub App through
-discovery, `oauth-client-registration.mts` looks up the registration ID.
+`credential-clients.mts` refreshes **Credential clients** after successful or
+uncertain registration or rotation. Canceling registration keeps the list.
+The Console confirms rotation from the response status because approval
+changes can alter token URLs during the dialog. If discovery-based GitHub App
+registration loses its reply, `oauth-client-registration.mts` looks up the
+registration ID.
 
-After revalidation or Back, `console.mts:loadPage` restores the Namespace search
-for the current session. The search filters readable names and IDs locally.
+After revalidation or Back, `console.mts:loadPage` restores the session's
+Namespace search, which filters readable names and IDs locally.
 `focusInShownView` restores selection or row focus unless focus moved.
-**Refresh** clears the search.
+**Refresh** clears search.
 
 [`namespaces.mts:renderNamespaces`](../guides/console/create-namespace.md) validates names.
 `OpenClawController.createNamespace` authorizes `POST /namespaces` and queues
@@ -241,19 +242,26 @@ search toolbar disappears, the result receives focus. A 403 signals lost access.
 Failed or invalid reads close confirmation. For **Status unknown**,
 [**Refresh status**](../guides/console/delete-namespace.md) restores confirmed actions.
 
-Agents, Credentials and Create Agent read Namespace permissions. False `agents.create` or an Agent-refusing
-[Namespace status](../reference/namespaces.md#lifecycle) explains why, rechecking on return; failed reads keep creation open.
-Refused `GET /installation` saves only drafts. `agents/collection.mts` polls provisioning Namespaces;
-omission disables Create (`NAMESPACE_MISSING`), clears rows and feedback, closes
-confirmations, and ends polling. Its note replaces empty states. Late outcomes are
-generic, without replay; 401 expires the session. Focus: Search. Failed reads retry.
+Agents, Credentials and Create Agent recheck Namespace permissions on return.
+`agents/collection.mts:renderAgentList` hides **Create Agent** on false
+`agents.create`. Failed reads leave it available. The form explains refusals.
+[Namespace status](../reference/namespaces.md#lifecycle) has separate messages.
+Refused `GET /installation` allows drafts only.
 
-`agents/create.mts:shouldProvision` selects [guided provisioning](platform-console/agent-creation.md)
-for a supported Dedicated runtime in a ready Namespace. A model Source can
-accompany that request. Scoped Git or additional Agent Source bindings require
-a draft, even with a valid repository selection. The form shows **Save Agent draft**
-for the repository draft action and **Create Agent** otherwise. Guided setup sends the
-**Development mode** choice. Saving a stopped draft omits it.
+The list polls provisioning Namespaces and retries failed reads. Omission
+(`NAMESPACE_MISSING`) disables Create, clears rows and feedback, closes
+confirmations, stops polling, focuses Search, and replaces empty states.
+Late outcomes are generic without replay. A 401 expires the session.
+
+`model-providers.mts` shows administrators the Installation catalog.
+The sidebar and Create Agent share `agents/named-provider-choices.mts:usableProviders`.
+OCC checks Namespace `agent:create` and Template approval per destination.
+
+`agents/create.mts:shouldProvision` selects [guided setup](platform-console/agent-creation.md)
+for supported Dedicated runtimes in ready Namespaces. It accepts a model Source.
+Scoped Git or other Source bindings require drafts. For a repository draft,
+select **Save Agent draft**. Otherwise select **Create Agent**. Only guided setup sends
+**Development mode**.
 
 ### 4–6. Edit the Agent and access runtime files
 
@@ -355,7 +363,7 @@ this client never infers it from a network error.
 ## Deploy the new version
 
 **Deploy new version** sends `POST /namespaces/:namespaceId/agents/:agentId/deploy`
-with `development`, `harnessOverrides` and optional `expectedRepositoryPolicyVersion`.
+with `development` and optional `harnessOverrides` and `expectedRepositoryPolicyVersion`.
 [Agent editing](platform-console/agent-editing.md#4-render-draft-revision-or-channels)
 covers checks and uncertain outcomes. With **Operator-managed credentials**
 (`{"method":"runtime"}`), OCC skips managed setup and host credential validation.
@@ -387,6 +395,10 @@ Workspace reads check gateway startup and file availability.
 
 ## Changelog
 
+- 2026-12-17 08:00: Distinguish provisioning. (authoring-run/4fc64ea3-5503-4553-b5eb-8447c42c3ea7 - 538d4a9f6f92bc58b72fba023956bc053fd5d61a)
+- 2026-12-17 07:12: Trace draft focus and deployment options. (authoring-run/85f79db4-f7a5-4c39-84ea-b64b6ea04be0 - 538d4a9f6f92bc58b72fba023956bc053fd5d61a)
+- 2026-12-14 19:47: Trace provider browsing. (authoring-run/0c0739d3-9b5b-4012-8052-64090d2628ee - b89a93775ee3d01231633432fcde2607a315b4fd)
+- 2026-12-14 17:24: Hide Create Agent on the Agents list when Namespace permissions deny Agent creation. (authoring-run/bb7ee233-be35-4111-b658-1ac48840106a - 28f2b9445edccdeeb99935aa9af383278308670d)
 - 2026-12-11 22:06: Archive November entries. (authoring-run/4c435920-dfa1-4496-b823-a1d63544d993 - a9fe0df6693cb35d4027087f0229dafb38cee4be)
 - 2026-12-11 16:11: Trace the console root redirect. (authoring-run/693e3e57-744f-4bb9-9e3e-f27ca6da091c - 5d6557934dc87680893882cd266088085cdbc3ec)
 - 2026-12-11 01:48: Trace Client rotation and recovery after a lost registration reply. (authoring-run/ec034774-297a-408d-afc7-f574ad81d74a - 3db1e6e04ed8b4e1f3d4792da295e3f191b3504e)

@@ -205,36 +205,53 @@ async function requireMigrationRoles(client: MigrationSession): Promise<void> {
   }
 }
 
-export function receiptsMatchEntries(
+function firstReceiptMismatch(
   receipts: readonly MigrationReceipt[],
   entries: readonly ManifestEntry[],
-): boolean {
+): string | undefined {
   let previousId = 0;
   for (const [index, receipt] of receipts.entries()) {
     const entry = entries[index];
+    if (entry === undefined) {
+      return `has no entry for extra receipt ${index + 1}`;
+    }
     if (
       !Number.isSafeInteger(receipt.id) ||
       receipt.id <= previousId ||
-      entry === undefined ||
       receipt.hash !== entry.sha256 ||
       Number(receipt.created_at) !== entry.when
     ) {
-      return false;
+      return `first differs at receipt ${index + 1}`;
     }
     previousId = receipt.id;
   }
-  return receipts.length <= entries.length;
 }
 
 export function requireReceiptsMatchEntries(
   receipts: readonly MigrationReceipt[],
   entries: readonly ManifestEntry[],
-): void {
-  if (!receiptsMatchEntries(receipts, entries)) {
+  provider: readonly ManifestEntry[] = [],
+): "canonical" | "provider" {
+  let providerMismatch: string | undefined;
+  if (provider.length > 0 && receipts.length >= provider.length) {
+    providerMismatch = firstReceiptMismatch(receipts, [
+      ...provider,
+      ...entries.slice(provider.length),
+    ]);
+    if (!providerMismatch) {
+      return "provider";
+    }
+  }
+  const canonicalMismatch = firstReceiptMismatch(receipts, entries);
+  if (canonicalMismatch) {
     refuse(
-      "the applied receipts differ from canonical history; pre-merge preview histories are unsupported; preserve the database with its matching release or explicitly reset a disposable preview",
+      "the applied receipts differ from canonical history; pre-merge preview histories are unsupported. " +
+        `Canonical history ${canonicalMismatch}. ` +
+        (providerMismatch ? `Provider history ${providerMismatch}. ` : "") +
+        "Preserve the database with its matching release or explicitly reset a disposable preview",
     );
   }
+  return "canonical";
 }
 
 async function requireUnambiguousTerminologyData(client: MigrationSession): Promise<void> {
@@ -337,7 +354,7 @@ const retirementActions = new Map([
 
 // Never forward database error text or arbitrary saved settings to the operator log.
 // Older guards have no detail. Keep the same refusal if no safe rows are available.
-function retirementReport(detail: unknown): string {
+function retirementReport(detail: unknown, label: string): string {
   if (typeof detail !== "string") {
     return "";
   }
@@ -364,7 +381,7 @@ function retirementReport(detail: unknown): string {
       agent.test(agentId) &&
       action !== undefined
     ) {
-      report += `\nLegacy Proxy blocker: ${namespaceId} ${agentId} ${action}`;
+      report += `\n${label} blocker: ${namespaceId} ${agentId} ${action}`;
     }
   }
   return report;
@@ -377,7 +394,16 @@ export const legacyProxyRetirement = {
     "Stop affected Agents and settle their pending legacy Proxy work on the installed controller before retrying the upgrade. " +
     "If protected Git tokens remain after Stop, ask the credential owner to retire them with the original Driver registration and issuer. " +
     "If either is unavailable, preserve the database and defer the upgrade.",
-  report: retirementReport,
+  report: (detail: unknown) => retirementReport(detail, "Legacy Proxy"),
+};
+
+export const sandboxPolicyRetirement = {
+  code: "MIGRATION_SANDBOX_NETWORK_POLICY_PENDING",
+  message:
+    "Incompatible sandbox network policies still need execution or cleanup. " +
+    "Stop affected Agents and let the original Worker settle pending work. " +
+    "After the upgrade, deploy new revisions from reviewed settings.",
+  report: (detail: unknown) => retirementReport(detail, "Sandbox policy"),
 };
 
 export async function requireMigrationReady(

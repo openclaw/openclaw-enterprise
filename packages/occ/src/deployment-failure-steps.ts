@@ -72,6 +72,7 @@ export const DEPLOYMENT_FAILURE_STEPS: Readonly<Record<string, DeploymentFailure
     INVALID_ACTIVE_REVISION: "change",
     INVALID_ADMITTED_REVISION: "change",
     INVALID_AGENT_PRINCIPAL: "change",
+    INVALID_GATEWAY_CONFIGURATION: "change",
     INVALID_HARNESS_AUTH: "change",
     INVALID_REPOSITORY_ATTEMPT_OWNER: "change",
     INVALID_REVISION_OWNER: "change",

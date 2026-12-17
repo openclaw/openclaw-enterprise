@@ -98,7 +98,9 @@ then rerender with `repository.enabled: true`.
 ## Prepare inputs
 
 Create a JSON file outside the repository or under an ignored local output
-directory. The renderer rejects any field it does not consume.
+directory. The renderer rejects any field it does not consume. For the
+`openclaw` and `codex` profiles on OpenShift, see
+[let OpenShift assign Pod identity](openshift.md#let-openshift-assign-pod-identity).
 `controlPlane.releaseName` must satisfy Helm's lowercase
 release-name syntax and be at most 53 characters. Image references in
 `controlPlane.controllerImage`, `runtime.image`, and enabled `repository.image`
@@ -382,13 +384,15 @@ the install as ready:
   `runtime.gatewayStorageClassName` for gateway state.
 - For Codex, the configured localhost seccomp profile installed and verified on
   every node selected by `runtime.nodeSelector`.
+- For `stock-box` and managed channel egress, supply Pod, Service and node
+  ranges (including public node addresses) in `channels.excludedCidrs`.
+  The renderer sets [Compute exclusions](../../reference/drivers/kubernetes-compute/configuration.md#network).
+  `stock-box` requires `channels.managedEgress: false`.
 - For Slack, [managed channel egress](../../reference/drivers/kubernetes-compute/channel-egress.md)
-  with EnvoyPatchPolicy support. `channels.managedEgress` defaults to true;
-  explicit false disables the fleet. `channels.excludedCidrs` produces matching
-  Helm and Compute settings. Supply
-  actual Pod, Service and node ranges, including public node addresses. Rendering
-  the fleet does not enable channel consumers. Slack Agents require dedicated
-  Codex execution; customer upstream proxies are not supported.
+  with EnvoyPatchPolicy support. On `openclaw` and `codex`, `channels.managedEgress`
+  defaults to true. Explicit false disables the fleet. The renderer supplies
+  the same exclusions to Helm and Compute. Enable Slack separately on
+  dedicated Codex Agents. Customer upstream proxies are unsupported.
 - For Codex hosted plugin discovery and runtime authentication, a same-Namespace
   `codex_pat` token Secret, a PAT entered during Agent creation, or a Codex OAuth
   Source created by successful ChatGPT sign-in. See

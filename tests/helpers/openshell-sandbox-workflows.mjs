@@ -3,6 +3,7 @@ import { inferenceKeyDestination } from "../../packages/contracts/src/index.ts";
 import { createReplacementNodeObservation } from "./openshell-workspace-node-observation.ts";
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
 import { runOpenShellStage } from "./openshell-stage.ts";
+import { startPrivateModel } from "./openshell-private-model.ts";
 import { hasOrderedDurableCommands } from "./openshell-durable-command-proof.ts";
 import {
   assertOpenShellModelId,
@@ -71,6 +72,7 @@ import {
   diagnosticDeadlineMs,
   diagnosticDeadlinePassed,
   diagnosticRequestTimeout,
+  realClusterExclusions,
   retryKubectlRead,
   withinDiagnosticDeadline,
 } from "../helpers/kubernetes-real.ts";
@@ -82,6 +84,9 @@ import {
   workerFailureDetail,
   rethrowOpenShellFailure,
 } from "../helpers/k3d-failure-diagnostics.ts";
+import { assertDockerImageId } from "../../scripts/ci/k3d-image-admission.ts";
+import { runDocker, waitForDockerLog } from "./runtime-image-docker.ts";
+import { startWorkspaceGatewayRelayContainer } from "./workspace-gateway-relay-container.ts";
 import { startWorkspaceGatewayHostRelay } from "./workspace-gateway-host-relay.ts";
 import { issueServingCertificate } from "./keycloak-issuer-material.ts";
 import { defaultKeycloakImage, startKeycloak } from "./keycloak-real.ts";
@@ -485,7 +490,7 @@ function assertNoProjectedAgentIdentity(pod) {
   );
 }
 
-async function assertModelKeyIsPlaceholderOnly(namespace, pod, modelKey) {
+async function assertModelKeyIsPlaceholderOnly(namespace, pod, modelKey, variable) {
   const container = pod.spec.containers.find(({ name }) => name === "agent");
   assert.ok(container, "the OpenShell Sandbox must provide its Agent container.");
   const script = [
@@ -502,10 +507,10 @@ async function assertModelKeyIsPlaceholderOnly(namespace, pod, modelKey) {
     '  for (const variable of environ.split("\\0")) {',
     '    const separator = variable.indexOf("=");',
     "    if (separator > 0 && digest(variable.slice(separator + 1)) === keyDigest) leaked = true;",
-    `    if (variable.startsWith(${JSON.stringify(modelCredentialVariable + "=")})) values.push(variable.slice(${modelCredentialVariable.length + 1}));`,
+    `    if (variable.startsWith(${JSON.stringify(variable + "=")})) values.push(variable.slice(${variable.length + 1}));`,
     "  }",
     "}",
-    ...(modelSourceType === "codex-pat"
+    ...(variable === "CODEX_ACCESS_TOKEN"
       ? [
           'const auth = JSON.parse(fs.readFileSync("/opt/oce/managed/private/home/.codex/auth.json", "utf8"));',
           'if (digest(auth.personal_access_token ?? "") === keyDigest) leaked = true;',
@@ -552,7 +557,14 @@ function throwOpenShellAbortReason(signal) {
 function createIntegrationSandboxDriverFactory(
   GrpcOpenShellGatewayClient,
   OpenShellGateway,
-  { gatewayTrustPem, observeScratchEffect, onGatewayInstall, upstreamProxy, workspaceCaPem },
+  {
+    gatewayTrustPem,
+    observeScratchEffect,
+    onGatewayInstall,
+    sandboxAddresses,
+    upstreamProxy,
+    workspaceCaPem,
+  },
 ) {
   const gatewayState = new Map();
   const endpointClients = new Map();
@@ -564,7 +576,7 @@ function createIntegrationSandboxDriverFactory(
     }
     // OCC reports gateway failures only as DEPENDENCY_UNAVAILABLE. Record which call failed and
     // its gRPC status, never request contents, so a registration regression is actionable.
-    const client = new GrpcOpenShellGatewayClient({ endpoint });
+    const client = new GrpcOpenShellGatewayClient({ endpoint, sandboxAddresses });
     const created = new Proxy(client, {
       get(target, property) {
         const value = Reflect.get(target, property, target);
@@ -750,7 +762,7 @@ function createIntegrationSandboxDriverFactory(
     const state = gatewayState.get(namespaceName);
     assert.ok(state, `OpenShell gateway for namespace ${namespaceName} was not initialized.`);
     if (auth !== undefined) {
-      return new GrpcOpenShellGatewayClient({ endpoint: state.endpoint, auth });
+      return new GrpcOpenShellGatewayClient({ endpoint: state.endpoint, auth, sandboxAddresses });
     }
     return clientForEndpoint(state.endpoint);
   };
@@ -928,6 +940,7 @@ async function prepareProductionInstallation(
     withTokenService = false,
     withPolicyIssuer = false,
     withUpstream = false,
+    withPrivateModel = false,
     withScratch = false,
   } = {},
 ) {
@@ -945,14 +958,9 @@ async function prepareProductionInstallation(
       "The model host must not bypass the fixture's Git relay.",
     );
   }
-  const modelTemplate =
-    withUpstream && modelBaseUrl !== "https://api.openai.com/v1"
-      ? {
-          mode: "static",
-          destinations: [inferenceKeyDestination(modelBaseUrl, "openai-responses")],
-        }
-      : undefined;
-  const kubeconfig = await validateOpenShellPrerequisites();
+  const credential = withPrivateModel ? randomUUID() : modelCredential;
+  const kubeconfig = await validateOpenShellPrerequisites(credential);
+  const excludedCidrs = await realClusterExclusions(kubectl);
   const identifier = randomUUID();
   const platformNamespace = `oce-openshell-${hash(identifier)}`;
   await kubectl("create", "namespace", platformNamespace);
@@ -983,6 +991,18 @@ async function prepareProductionInstallation(
     { platformNamespace },
     gatewayHelpers,
   );
+  // The controlled server uses a synthetic key and a certificate from the same
+  // disposable issuer as the workspace Gateway. Never send a live key to it.
+  const privateModel = withPrivateModel
+    ? await startPrivateModel({
+        ...gatewayHelpers,
+        namespace: platformNamespace,
+        issuerName: workspaceGateway.caIssuerName,
+        image: gatewayImage,
+        harnessId,
+        credential,
+      })
+    : undefined;
   workspaceGateway.routing.endpointPort = await startWorkspaceGatewayHostRelay(
     context,
     workspaceGateway,
@@ -1001,6 +1021,7 @@ async function prepareProductionInstallation(
     { composeProduction },
     { createControllerWorker },
     { kubernetesNamespaceName },
+    { openShellEndpointAddresses },
     { GrpcOpenShellGatewayClient },
     { OpenShellGateway },
     { AuthorizationV1Api, KubeConfig },
@@ -1011,6 +1032,7 @@ async function prepareProductionInstallation(
     import("../../apps/controller/src/composition/production.ts"),
     import("../../apps/controller/src/worker.ts"),
     import("../../apps/controller/src/drivers/compute/kubernetes/index.ts"),
+    import("../../apps/controller/src/drivers/sandbox/openshell/endpoint-addresses.ts"),
     import("../../apps/controller/src/backends/openshell/gateway-client.ts"),
     import("../../apps/controller/src/backends/openshell/backend.ts"),
     import(controllerRequire.resolve("@kubernetes/client-node")),
@@ -1026,6 +1048,7 @@ async function prepareProductionInstallation(
     : createOpenShellInstallationConfiguration;
   const configuration = buildInstallation({
     authentication: controller.authentication,
+    excludedCidrs,
     platformNamespace,
     gatewayImage,
     codexImage,
@@ -1057,7 +1080,7 @@ async function prepareProductionInstallation(
   // The Codex scenario runs a second Agent beside the first. Each Agent holds about 7 GiB of
   // limits: its 4 GiB Gateway, its Harness and the 1 GiB OpenShell supervisor. A rolling
   // replacement of a Gateway briefly holds another 4 GiB.
-  if (modelSourceType === "openai") {
+  if (!privateModel && modelSourceType === "openai") {
     configuration.drivers.compute.configuration.runtime.modelProvider = {
       protocol: "openai-responses",
       baseUrl: modelBaseUrl,
@@ -1146,6 +1169,8 @@ async function prepareProductionInstallation(
     GrpcOpenShellGatewayClient,
     OpenShellGateway,
     {
+      // The loopback transport must use the same destination checks as the installed Backend.
+      sandboxAddresses: openShellEndpointAddresses(excludedCidrs),
       observeScratchEffect,
       async onGatewayInstall(workspace) {
         context.after(
@@ -1154,7 +1179,7 @@ async function prepareProductionInstallation(
       },
       ...(keycloak === undefined ? {} : { gatewayTrustPem: keycloak.caPem }),
       upstreamProxy: upstreamGit?.upstreamProxy,
-      workspaceCaPem: withUpstream ? workspaceGateway.caPem : undefined,
+      workspaceCaPem: withUpstream || privateModel ? workspaceGateway.caPem : undefined,
     },
   );
   const loadDrivers = async (path) => {
@@ -1239,6 +1264,18 @@ async function prepareProductionInstallation(
     productionApp: async () => {
       if (productionApp !== undefined) {
         await productionApp.close();
+      }
+      // Once OCC stops, the private endpoint and Secret store can drain alongside
+      // the Sandbox. Their registered cleanups still wait for both deletions.
+      if (privateModel) {
+        await kubectl(
+          "delete",
+          "namespace",
+          platformNamespace,
+          installationSecretNamespace,
+          "--wait=false",
+          "--ignore-not-found=true",
+        );
       }
     },
     observerPool: () => observerPool.end(),
@@ -1424,32 +1461,44 @@ async function prepareProductionInstallation(
   const modelSourceName = `openshell-model-${randomUUID()}`;
   let modelSourceInput;
   let modelSecretId;
-  if (modelTemplate) {
+  const templateUrls = [];
+  if (privateModel) {
+    templateUrls.push(
+      privateModel.ipUrl,
+      privateModel.serviceUrl,
+      privateModel.untrustedUrl,
+      privateModel.unreachableUrl,
+    );
+  } else if (withUpstream && modelBaseUrl !== "https://api.openai.com/v1") {
+    templateUrls.push(modelBaseUrl);
+  }
+  if (templateUrls.length > 0) {
     const template = await request("POST", "/connection-templates", {
       namespaceId,
       displayName: "Upstream test model",
-      ...modelTemplate,
+      mode: "static",
+      destinations: templateUrls.map((url) => inferenceKeyDestination(url, "openai-responses")),
     });
     assert.equal(template.status, 201, JSON.stringify(template.error));
     modelSourceInput = {
       type: "static",
       connectionTemplateId: template.data.id,
       config: {},
-      secret: modelCredential,
+      secret: credential,
     };
   } else if (withTokenService) {
     modelSourceInput = {
       type: "static",
       config: { provider_preset: modelSourceType },
-      secret: modelCredential,
+      secret: credential,
     };
   } else {
     const modelSecret = await request("POST", `/namespaces/${namespaceId}/secrets`, {
       name: modelSourceName,
-      value: modelCredential,
+      value: credential,
     });
     assert.equal(modelSecret.status, 201, JSON.stringify(modelSecret.error));
-    assert.equal(JSON.stringify(modelSecret).includes(modelCredential), false);
+    assert.equal(JSON.stringify(modelSecret).includes(credential), false);
     modelSecretId = modelSecret.data.id;
     modelSourceInput = {
       type: modelSourceType,
@@ -1464,26 +1513,26 @@ async function prepareProductionInstallation(
     ...modelSourceInput,
   });
   if (withTokenService) {
-    assertModelCredentialResponse(modelSource, modelCredential);
+    assertModelCredentialResponse(modelSource, credential);
   }
   assert.equal(modelSource.status, 201, JSON.stringify(modelSource.error));
   assert.equal(modelSource.data.state, "ready");
   if (withTokenService) {
     assert.equal(modelSource.data.type, "static");
     assert.deepEqual(modelSource.data.config, modelSourceInput.config);
-    if (modelTemplate) {
+    if (modelSourceInput.connectionTemplateId) {
       assert.equal(modelSource.data.connectionTemplateId, modelSourceInput.connectionTemplateId);
     }
   } else {
     assert.deepEqual(modelSource.data.status, { state: "ready" });
-    assert.equal(JSON.stringify(modelSource).includes(modelCredential), false);
+    assert.equal(JSON.stringify(modelSource).includes(credential), false);
   }
   const observedSource = await request(
     "GET",
     `/namespaces/${namespaceId}/credential-sources/${modelSource.data.id}`,
   );
   if (withTokenService) {
-    assertModelCredentialResponse(observedSource, modelCredential);
+    assertModelCredentialResponse(observedSource, credential);
   }
   assert.equal(observedSource.status, 200, JSON.stringify(observedSource.error));
   if (withTokenService) {
@@ -1511,6 +1560,10 @@ async function prepareProductionInstallation(
             : [`http://127.0.0.1:${demoControlUiPort}`, `http://localhost:${demoControlUiPort}`],
         )
       : nativeCodexConfiguration(workspaceGateway.nativeOptions.gatewayAuth);
+  if (privateModel && harnessId === "openclaw") {
+    // Keep the shell tool directly visible to the controlled Responses server.
+    nativeConfiguration.tools = { allow: ["exec"], codeMode: false, toolSearch: false };
+  }
   if (controlUiOrigin !== undefined) {
     nativeConfiguration.gateway.controlUi = { enabled: true, allowedOrigins: [controlUiOrigin] };
   }
@@ -1628,6 +1681,7 @@ async function prepareProductionInstallation(
   const deployed = await request(
     "POST",
     `/namespaces/${namespaceId}/agents/${agent.data.id}/deploy`,
+    privateModel ? privateModelDeployment(privateModel.ipUrl) : undefined,
   );
   assert.equal(deployed.status, 202, JSON.stringify(deployed.error));
   if (upstreamGit) {
@@ -1882,22 +1936,24 @@ async function prepareProductionInstallation(
       "-w",
       nodeState,
     );
-    const relayPolicy = await resource(
-      "networkpolicy",
-      `allow-gateway-workspace-node-${hash(agent.data.id, 12)}`,
-      gatewayPlacement,
+    const relayName = `allow-gateway-workspace-node-${hash(agent.data.id, 12)}`;
+    // The bundled OpenShell runtime connects through Envoy. Compute must not
+    // also authorize a direct connection from the supervisor to the Gateway.
+    assert.equal(
+      await fixture.maybeResource("networkpolicy", relayName, gatewayPlacement),
+      undefined,
     );
-    const sandboxId = harnessPod.metadata.labels["openshell.ai/boundary-pair"];
-    assert.ok(sandboxId);
+    const ingress = await resource("networkpolicy", "allow-gateway-ingress", gatewayPlacement);
+    const { envoyNamespace, gatewayNamespace, gatewayName } = workspaceGateway.routing;
     assert.deepEqual(
-      relayPolicy.spec.ingress.flatMap(({ from }) => from),
+      ingress.spec.ingress.flatMap(({ from }) => from),
       [
         {
-          namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": harnessNamespace } },
+          namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": envoyNamespace } },
           podSelector: {
             matchLabels: {
-              "openshell.ai/sandbox-id": sandboxId,
-              "openshell.ai/boundary-role": "supervisor",
+              "gateway.envoyproxy.io/owning-gateway-namespace": gatewayNamespace,
+              "gateway.envoyproxy.io/owning-gateway-name": gatewayName,
             },
           },
         },
@@ -1907,9 +1963,14 @@ async function prepareProductionInstallation(
   process.stderr.write(
     "OpenShell integration: approved mounts and privileges verified; checking secret exposure.\n",
   );
-  await assertNoSecretBytes(gatewayPlacement, [modelCredential, transport.appServerToken]);
-  await assertNoSecretBytes(harnessNamespace, [modelCredential, transport.appServerToken]);
-  await assertModelKeyIsPlaceholderOnly(harnessNamespace, harnessPod, modelCredential);
+  await assertNoSecretBytes(gatewayPlacement, [credential, transport.appServerToken]);
+  await assertNoSecretBytes(harnessNamespace, [credential, transport.appServerToken]);
+  await assertModelKeyIsPlaceholderOnly(
+    harnessNamespace,
+    harnessPod,
+    credential,
+    privateModel ? "OPENAI_API_KEY" : modelCredentialVariable,
+  );
   process.stderr.write(
     "OpenShell integration: secret exposure checks passed; verifying gateway routing.\n",
   );
@@ -1962,6 +2023,7 @@ async function prepareProductionInstallation(
     revision: deployed.data,
     harnessNamespace,
     providerSandboxName,
+    privateModel,
     async requestWithKey(key, method, url, payload) {
       const response = await productionApp.inject({
         method,
@@ -2045,6 +2107,72 @@ async function prepareProductionInstallation(
   };
 }
 
+// OpenShell excludes Pod, Service and node addresses even for the exact model host.
+// Give each DNS override its own peer on the private k3d network. It forwards raw
+// TCP to one fixture Pod only, without publishing a host port or terminating TLS.
+async function exposeModelUpstream(context, namespace, pod, targetPort) {
+  const image = process.env.OCC_DOCKER_RUNTIME_IMAGE;
+  assertDockerImageId(image, "OCC_DOCKER_RUNTIME_IMAGE");
+  assert.match(kubernetesContext, /^k3d-[a-z0-9-]+$/u);
+  await kubectl(
+    "expose",
+    `pod/${pod}`,
+    "--namespace",
+    namespace,
+    "--type=NodePort",
+    `--port=${modelPort}`,
+    `--target-port=${targetPort}`,
+  );
+  await kubectl(
+    "wait",
+    "--namespace",
+    namespace,
+    "--for=condition=Ready",
+    `pod/${pod}`,
+    "--timeout=180s",
+  );
+  const service = await resource("service", pod, namespace);
+  const { nodePort } = service.spec.ports[0];
+  assert.ok(Number.isInteger(nodePort) && nodePort > 0);
+  const relayName = `oce-${pod}-${randomUUID()}`;
+  const program = `
+    const net = require("node:net");
+    net.createServer((client) => {
+      const upstream = net.connect(${nodePort}, "${kubernetesContext}-server-0");
+      client.on("error", () => upstream.destroy());
+      upstream.on("error", () => client.destroy());
+      client.pipe(upstream).pipe(client);
+    }).listen(${modelPort}, "0.0.0.0", () => console.log("listening"));
+  `;
+  await startWorkspaceGatewayRelayContainer(context, {
+    containerEngine: process.env.OCC_DOCKER_BIN ?? "docker",
+    relayName,
+    runArguments: [
+      "--pull=never",
+      "--network",
+      kubernetesContext,
+      "--read-only",
+      "--cap-drop=ALL",
+      "--security-opt=no-new-privileges",
+      "--entrypoint",
+      "node",
+      image,
+      "-e",
+      program,
+    ],
+  });
+  await waitForDockerLog(relayName, /^listening$/mu);
+  const { stdout } = await runDocker([
+    "inspect",
+    "--format",
+    "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
+    relayName,
+  ]);
+  const address = stdout.trim();
+  assert.ok(isIPv4(address), "The model upstream needs a private k3d address.");
+  return address;
+}
+
 const untrustedCaName = "OCE untrusted upstream CA";
 
 /**
@@ -2112,28 +2240,9 @@ async function startUntrustedTlsObserver(context) {
     "-e",
     program,
   );
-  await kubectl(
-    "create",
-    "service",
-    "clusterip",
-    "untrusted-tls",
-    "--namespace",
-    namespace,
-    "--tcp=443:8443",
-    ...(modelPort === 443 ? [] : [`--tcp=${modelPort}:8443`]),
-  );
-  await kubectl(
-    "wait",
-    "--namespace",
-    namespace,
-    "--for=condition=Ready",
-    "pod/untrusted-tls",
-    "--timeout=180s",
-  );
-  const service = await resource("service", "untrusted-tls", namespace);
   return {
     namespace,
-    address: service.spec.clusterIP,
+    address: await exposeModelUpstream(context, namespace, "untrusted-tls", 8443),
     events: async () =>
       (await kubectl("logs", "pod/untrusted-tls", "--namespace", namespace))
         .split("\n")
@@ -3701,9 +3810,8 @@ function modelEndpointSupportsDnsProofs() {
 }
 
 /**
- * Serves the model host from an upstream signed by a CA nothing trusts. The model profile allows
- * the provider's exact host even at a cluster address, so OpenShell connects, and must refuse
- * the certificate before Codex's request, and the key OpenShell would insert, leaves the proxy.
+ * OpenShell must reach the model host and reject its untrusted certificate before
+ * sending the request or inserting the model key into an upstream request.
  * It runs on a freshly replaced Harness, which holds no connection to the real provider.
  */
 async function assertModelRouteRefusesUntrustedUpstream(topology, replacementId) {
@@ -3923,7 +4031,7 @@ async function replacementActivationDiagnostic(topology, revision, worker) {
 // A direct dial to an empty Service can hang past the turn deadline. Close the
 // incoming TLS connection as soon as the fixed upstream dial fails. The relay
 // never terminates TLS and records only the outcome, never the client bytes.
-async function startModelOutageRelay(namespace, address) {
+async function startModelOutageRelay(context, namespace, address) {
   const program = `
     const net = require("node:net");
     net.createServer((client) => {
@@ -3958,26 +4066,8 @@ async function startModelOutageRelay(namespace, address) {
     "-e",
     program,
   );
-  await kubectl(
-    "expose",
-    "pod/model-relay",
-    "--namespace",
-    namespace,
-    `--port=${modelPort}`,
-    "--target-port=8444",
-  );
-  await kubectl(
-    "wait",
-    "--namespace",
-    namespace,
-    "--for=condition=Ready",
-    "pod/model-relay",
-    "--timeout=180s",
-  );
-  const service = await resource("service", "model-relay", namespace);
-  assert.ok(isIP(service.spec.clusterIP));
   return {
-    address: service.spec.clusterIP,
+    address: await exposeModelUpstream(context, namespace, "model-relay", 8444),
     outcomes: async () =>
       (await kubectl("logs", "pod/model-relay", "--namespace", namespace))
         .split("\n")
@@ -3985,7 +4075,7 @@ async function startModelOutageRelay(namespace, address) {
   };
 }
 
-async function assertModelProviderOutageFailsClosed(topology, replacementId) {
+async function assertModelProviderOutageFailsClosed(context, topology, replacementId) {
   if (!modelEndpointSupportsDnsProofs()) {
     process.stderr.write(
       "OpenShell integration: model provider outage not tested; the model endpoint is an address.\n",
@@ -4031,7 +4121,7 @@ async function assertModelProviderOutageFailsClosed(topology, replacementId) {
     const address = outage.spec.clusterIP;
     assert.ok(isIP(address), "model outage requires a Service address");
     stage = "outage relay";
-    const relay = await startModelOutageRelay(untrustedTls.namespace, address);
+    const relay = await startModelOutageRelay(context, untrustedTls.namespace, address);
     restoreDns = true;
     stage = "DNS override";
     await setModelProviderDns(topology, relay.address);
@@ -4568,6 +4658,149 @@ function measureOpenShellStage(context, stage, operation) {
   return runOpenShellStage(context, stage, operation, sandboxPhase);
 }
 
+async function createGatewayConnector(context, topology, controlUiOrigin) {
+  const apiSecret = await resource(
+    "secret",
+    topology.gatewayApiKeySecretName,
+    topology.platformNamespace,
+  );
+  const apiKey = Buffer.from(apiSecret.data.occ, "base64").toString();
+  const { GatewayClient } = await import(controllerRequire.resolve("@openclaw/gateway-client"));
+  return async (transport) => {
+    const connected = Promise.withResolvers();
+    // Envoy authenticates the API key. Compute supplies the delegated browser identity.
+    // The Gateway derives controlUiAdmin after authentication; no internal flags
+    // or device-auth exceptions are supplied by this test.
+    const connectedClient = new GatewayClient({
+      url: transport?.endpoint ?? topology.gatewayAdminUrl,
+      origin: controlUiOrigin,
+      edgeAuthHeaders: { "x-api-key": apiKey, ...transport?.headers },
+      clientName: "openclaw-control-ui",
+      mode: "ui",
+      role: "operator",
+      scopes: [],
+      deviceIdentity: null,
+      onHelloOk: connected.resolve,
+      onConnectError: connected.reject,
+    });
+    context.after(() => connectedClient.stopAndWait());
+    const helloTimeout = setTimeout(
+      () => connected.reject(new Error("Gateway admin connection timed out")),
+      15_000,
+    );
+    connectedClient.start();
+    let hello;
+    try {
+      hello = await connected.promise;
+    } finally {
+      clearTimeout(helloTimeout);
+    }
+    assert.equal(hello.auth?.role, "operator");
+    assert.ok(hello.auth.scopes.includes("operator.admin"));
+    return connectedClient;
+  };
+}
+
+async function waitForRunCompletion(runId, deadline, sender, protectedUpdate) {
+  assert.ok(typeof runId === "string" && runId.length > 0);
+  // A transcript terminal can precede accounting. The RPC-owned wait closes
+  // only after dispatch publishes its completed result, including accounting.
+  return waitFor(
+    `Gateway policy run ${runId}`,
+    async () => {
+      const remaining = Math.max(0, deadline - Date.now());
+      const outcome = await sender.request(
+        "agent.wait",
+        { runId, timeoutMs: Math.min(3_000, remaining) },
+        { timeoutMs: Math.max(1, remaining) },
+      );
+      assert.equal(outcome.runId, runId);
+      if (
+        ["pending", "timeout"].includes(outcome.status) &&
+        outcome.endedAt === undefined &&
+        outcome.stopReason === undefined
+      ) {
+        return undefined;
+      }
+      await assertGatewayPolicyRunSucceeded(sender, outcome, protectedUpdate);
+      return outcome;
+    },
+    Math.max(0, deadline - Date.now()),
+  );
+}
+
+function privateModelDeployment(baseUrl) {
+  return { harnessOverrides: { modelProvider: { baseUrl, protocol: "openai-responses" } } };
+}
+
+export const privateModelTestOptions = {
+  skip: process.env.OCC_TEST_OPENSHELL_K3D_REAL !== "1" && "requires the OpenShell k3d fixture",
+  timeout: 2_400_000,
+};
+
+export async function runPrivateModelTest(testContext) {
+  const teardown = boundedTeardown(testContext, { label: "Private inference teardown" });
+  teardownStarted = () => teardown.started;
+  const controlUiOrigin = "http://127.0.0.1";
+  const topology = await prepareProductionInstallation(teardown.context, {
+    harnessId: selectedHarness,
+    controlUiOrigin,
+    withTokenService: true,
+    withPrivateModel: true,
+  });
+  const { request, agent, agentPath, privateModel } = topology;
+  assert.ok(privateModel);
+  const connect = await createGatewayConnector(teardown.context, topology, controlUiOrigin);
+  const stop = () => stopOpenShellTestAgent(topology, { agent, path: agentPath });
+  async function verifyTurn(baseUrl) {
+    // Use an authenticated Gateway session so the Harness advertises its tools.
+    const client = await connect();
+    try {
+      const sent = await client.request("chat.send", {
+        sessionKey: `agent:main:private-model-${randomUUID()}`,
+        idempotencyKey: randomUUID(),
+        message: privateModel.prompt,
+      });
+      await waitForRunCompletion(sent.runId, Date.now() + 120_000, client);
+    } finally {
+      await client.stopAndWait();
+    }
+    await privateModel.assertToolRoundTrip(baseUrl);
+  }
+
+  async function deploy(baseUrl) {
+    const pending = await request("POST", `${agentPath}/deploy`, privateModelDeployment(baseUrl));
+    assert.equal(pending.status, 202, JSON.stringify(pending.error));
+    await waitForOpenShellRevisionActivation(waitFor, {
+      request,
+      agentPath,
+      revisionId: pending.data.id,
+      requireDeploymentSuccess: true,
+    });
+  }
+
+  await verifyTurn(privateModel.ipUrl);
+  await stop();
+
+  // Both Harnesses use the same OpenShell proxy. Split the failure cases so each
+  // exercises one failed startup and recovery without deploying a fourth revision.
+  const checkCertificate = selectedHarness === "openclaw";
+  await assert.rejects(
+    deploy(checkCertificate ? privateModel.untrustedUrl : privateModel.unreachableUrl),
+    (error) =>
+      error instanceof OpenShellDeploymentFailedError &&
+      /^RUNTIME_MODEL_PROBE_(FAILED|TIMEOUT)$/.test(error.code ?? ""),
+  );
+  if (checkCertificate) {
+    await privateModel.assertRejectedCertificate();
+  }
+
+  // Stop the retained revision before replacing its managed credential route.
+  await stop();
+  await deploy(privateModel.serviceUrl);
+  await verifyTurn(privateModel.serviceUrl);
+}
+
 export function registerGatewayToolPolicyTest() {
   return test(
     "OpenShell dedicated Agents enforce Gateway tool policy during normal work",
@@ -4591,46 +4824,7 @@ export function registerGatewayToolPolicyTest() {
         gatewayManagedMode: false,
         withTokenService: true,
       });
-      const apiSecret = await resource(
-        "secret",
-        topology.gatewayApiKeySecretName,
-        topology.platformNamespace,
-      );
-      const apiKey = Buffer.from(apiSecret.data.occ, "base64").toString();
-      const { GatewayClient } = await import(controllerRequire.resolve("@openclaw/gateway-client"));
-      const connectGateway = async (transport) => {
-        const connected = Promise.withResolvers();
-        // Envoy authenticates the API key. Compute supplies the delegated browser identity.
-        // The Gateway derives controlUiAdmin after authentication; no internal flags
-        // or device-auth exceptions are supplied by this test.
-        const connectedClient = new GatewayClient({
-          url: transport?.endpoint ?? topology.gatewayAdminUrl,
-          origin: controlUiOrigin,
-          edgeAuthHeaders: { "x-api-key": apiKey, ...transport?.headers },
-          clientName: "openclaw-control-ui",
-          mode: "ui",
-          role: "operator",
-          scopes: [],
-          deviceIdentity: null,
-          onHelloOk: connected.resolve,
-          onConnectError: connected.reject,
-        });
-        context.after(() => connectedClient.stopAndWait());
-        const helloTimeout = setTimeout(
-          () => connected.reject(new Error("Gateway admin connection timed out")),
-          15_000,
-        );
-        connectedClient.start();
-        let hello;
-        try {
-          hello = await connected.promise;
-        } finally {
-          clearTimeout(helloTimeout);
-        }
-        assert.equal(hello.auth?.role, "operator");
-        assert.ok(hello.auth.scopes.includes("operator.admin"));
-        return connectedClient;
-      };
+      const connectGateway = await createGatewayConnector(context, topology, controlUiOrigin);
       let client = await connectGateway();
       assert.equal(topology.revision.gatewayManagedMode, false);
       const sessionKey = `agent:main:gateway-policy-${randomUUID()}`;
@@ -4695,33 +4889,6 @@ export function registerGatewayToolPolicyTest() {
           timeoutMs,
         );
       };
-      const waitForRunCompletion = async (runId, deadline, protectedUpdate, sender = client) => {
-        assert.ok(typeof runId === "string" && runId.length > 0);
-        // A transcript terminal can precede accounting. The RPC-owned wait closes
-        // only after dispatch publishes its completed result, including accounting.
-        return waitFor(
-          `Gateway policy run ${runId}`,
-          async () => {
-            const remaining = Math.max(0, deadline - Date.now());
-            const outcome = await sender.request(
-              "agent.wait",
-              { runId, timeoutMs: Math.min(3_000, remaining) },
-              { timeoutMs: Math.max(1, remaining) },
-            );
-            assert.equal(outcome.runId, runId);
-            if (
-              ["pending", "timeout"].includes(outcome.status) &&
-              outcome.endedAt === undefined &&
-              outcome.stopReason === undefined
-            ) {
-              return undefined;
-            }
-            await assertGatewayPolicyRunSucceeded(sender, outcome, protectedUpdate);
-            return outcome;
-          },
-          Math.max(0, deadline - Date.now()),
-        );
-      };
       const turn = async (
         prompt,
         marker,
@@ -4733,7 +4900,7 @@ export function registerGatewayToolPolicyTest() {
           idempotencyKey: randomUUID(),
           message: `${prompt} End your reply with exactly ${marker}.`,
         });
-        await waitForRunCompletion(sent.runId, deadline, protectedUpdate, sender);
+        await waitForRunCompletion(sent.runId, deadline, sender, protectedUpdate);
         return waitForTurn(key, marker, Math.max(0, deadline - Date.now()), sender);
       };
       const exists = async (pod, namespace, path) =>
@@ -5135,7 +5302,7 @@ export function registerGatewayToolPolicyTest() {
           typeof accepted.childSessionKey === "string" && accepted.childSessionKey.length > 0,
         );
         const childDeadline = Date.now() + 600_000;
-        await waitForRunCompletion(accepted.runId, childDeadline);
+        await waitForRunCompletion(accepted.runId, childDeadline, client);
         const child = await waitFor(
           "the labeled child of the tested parent",
           async () => {
@@ -5756,7 +5923,7 @@ export function registerProviderLifecycleTest(workflow) {
             "OpenShell integration: tool upstream outage verified; testing a model provider outage.\n",
           );
           await measureOpenShellStage(testContext, "model-outage", () =>
-            assertModelProviderOutageFailsClosed(topology, replacementId),
+            assertModelProviderOutageFailsClosed(context, topology, replacementId),
           );
         }
         if (workflow === "withdrawal") {

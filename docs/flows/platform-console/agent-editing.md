@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: 2026-12-07
-last_updated_session: authoring-run/18e3f57f-f405-4556-99ad-9fe40049c439
+updated: "2026-12-17"
+last_updated_session: "authoring-run/85f79db4-f7a5-4c39-84ea-b64b6ea04be0"
 ---
 
 # Console Agent editing and runtime requests
@@ -150,7 +150,7 @@ Write refusals list required grants without guessing which failed. Preflight ref
 read access, Workspace saves Agent `operate`. Without Agent `update`, Configuration `read` or
 bound-source grants (the note names `operate` and Harness ServiceAccount `read`), the Console summarizes
 plugins and repositories, drops retained plugin edits, disables authentication and skips denied reads.
-Configuration and channel edits require Configuration `update` and exact Source `operate`.
+Saving Configuration and channels requires Configuration `update` and `operate` on retained Sources.
 Read-only drafts say so and omit the checklist without `deploy`.
 
 **Plugins** (`agents/plugin-fields.mts:createPluginFields`) reports access failures
@@ -179,10 +179,10 @@ association, generation, authentication, plugin, execution mode, Backend or
 repository access changes. Pending requests lock controls.
 
 From a saved version, choose **Open draft**. **Deploy new version** sends
-[`development`](../../reference/agents/deployment.md#development-mode) and
-`harnessOverrides` (possibly `{}`) in the [POST](../../reference/api.md#post-namespacesnamespaceidagentsagentiddeploy).
-The **Development mode** checkbox starts clear and resets on submission. The version records that
-choice with the saved Configuration and plugins.
+[`development`](../../reference/agents/deployment.md#development-mode) in the [POST](../../reference/api.md#post-namespacesnamespaceidagentsagentiddeploy).
+With a saved model provider, the Console omits `harnessOverrides`. Otherwise it sends
+the overrides or `{}`. **Development mode** starts clear and resets on submission.
+The version records the choice, Configuration and plugins.
 
 After repository review, the Console sends `expectedRepositoryPolicyVersion`
 with the reviewed version. Without review, it sends `null` only when history
@@ -256,7 +256,9 @@ missing Slack bindings. Validation errors (400) name the setting. After an
 uncertain PATCH, use **Reload draft** to check saved settings before another channel write.
 Disabling a channel leaves running Agents unchanged.
 
-Slack saves issue no IAM writes. At deployment, `agent-deployment-admission.ts`
+For Slack Source changes, **Credentials** and **Edit Slack** call
+`access-reasons.mts:credentialAccessAtDeploy` to explain who can grant access.
+Neither writes IAM policy. At deployment, `agent-deployment-admission.ts`
 passes Configuration bindings to `agent-credential-access.ts:grantDeployedAgentSources`.
 OCC checks the caller's exact Source `operate`. Transactional Native IAM can
 grant missing access to the Agent principal in the same transaction. Otherwise
@@ -280,11 +282,11 @@ Direct and Embedded model Sources rely on deployment admission. For a requested
 managed Proxy grant, `credential-access.mts:ensureCredentialOperateBinding`
 checks or grants exact Source `operate` to the Agent principal. Known members
 skip IAM reads and writes here. Their unverified access offers no retry and
-does not itself block deployment. An administrator’s policy check blocks deployment while it runs or shows a missing grant.
+does not itself block deployment.
 
 A failed grant preserves the save and locks the authentication fields. `credentials.mts:grantWarning` explains the
 outcome. **Retry credential access** rechecks identity and binding before the
-grant, without repeating PATCH. Pending access holds deployment across navigation
+grant, without repeating PATCH. An unfinished save holds deployment across navigation
 until confirmed or reloaded. Access alone cannot establish provider readiness.
 
 The separate direct API editor rejects a changed list before PATCH. After
@@ -300,8 +302,14 @@ prior saved-binding success and identify the failed read, without names or ident
 No write or grant starts on denied preflight. Transient reads and PATCH refusals keep their
 contextual recovery. Lifecycle polling remains separately owned.
 
-The Console disables Deploy when permission checks find a missing `operate`
-grant. The Agent's [permission response](../../reference/api.md#get-namespacesnamespaceidagentsagentidpermissions)
+Missing caller Source `operate` disables Deploy. A pending credential policy read or missing
+Agent grant alone leaves Deploy available. If the saved model Source grant is
+missing and deployment cannot add it, Deploy asks an Installation administrator
+to grant access. `apps/controller/src/http/permission-advice.ts:getAgentCallerPermissions`
+reports the IAM policy owner's `deployGrantsSources`. The Console checks `deploy`
+before suggesting deployment. Refocus refreshes advice after missing grants,
+failed authentication grants and successful credential saves, including Slack
+bindings in Credentials or Edit Slack. The Agent's [permission response](../../reference/api.md#get-namespacesnamespaceidagentsagentidpermissions)
 names denied Source bindings for callers who can read the Configuration and
 either update it or deploy the Agent. Deploy checks each bound Source again.
 Deployment requires neither draft editing nor Source metadata read access.
@@ -363,6 +371,8 @@ Moved to [Agent stop and deletion](agent-stop-and-deletion.md#8-confirm-deletion
 
 ## Changelog
 
+- 2026-12-17 07:12: Clarify provider overrides and grant checks. (authoring-run/85f79db4-f7a5-4c39-84ea-b64b6ea04be0 - 538d4a9f6f92bc58b72fba023956bc053fd5d61a)
+- 2026-12-14 16:56: Distinguish caller permission from Agent grants at deployment (authoring-run/0a00920a-4afc-4333-8e19-99553c425fe8 - 1e6edef875094278f2e2ad7dc068fefe2d8d31f9)
 - 2026-12-07 22:26: Explain development mode for each new version. (authoring-run/18e3f57f-f405-4556-99ad-9fe40049c439 - cf05ac70fe37e165ddec22b873720724e2b373c3)
 - 2026-12-06 08:42: Clarify deployment and recovery. (authoring-run/96355076-a31a-4616-bf03-4c1f44745e67 - 9e4765375f5341c444c335fa0b8d26fbec294add)
 - 2026-12-05 06:50: Explain missing Source grants for deployers. (authoring-run/cd56a673-9691-46c3-8658-3994112d4d3e - d28836c1a813a5f2b1c36c0bc7a9fd781a21aaef)

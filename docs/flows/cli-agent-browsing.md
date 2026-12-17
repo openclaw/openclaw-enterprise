@@ -1,7 +1,7 @@
 ---
 created: 2026-10-10
-updated: 2026-11-19
-last_updated_session: authoring-run/d6c35425-ad20-4bc3-a09a-0756d3839065
+updated: 2026-12-15
+last_updated_session: authoring-run/f566de04-57d7-488d-84c1-50f1c926fa44
 ---
 
 # CLI Agent metadata browsing flow
@@ -39,7 +39,11 @@ CLI presentation does not grant access or make unreadable fields usable.
 graph TD
   A["Read authorized Agent metadata"] --> J{"Deployment status?"}
   J -->|Yes| K["Read saved deployment and try current Agent read"]
-  K --> L["Render saved status and available current Agent state"]
+  K --> M{"Deployment ID supplied?"}
+  M -->|Yes| L["Render saved status and available current Agent state"]
+  M -->|No| N["Write selection notice to stderr"]
+  N -->|Success| L
+  N -->|Failure| O["Return write error<br/>Leave stdout empty"]
   J -->|No| B{"Version history?"}
   B -->|No| F["Render metadata and saved-settings error"]
   B -->|Yes| C["Read one page of version summaries with deployment status"]
@@ -123,7 +127,10 @@ For `occ agent deployment-status`, the CLI reads the selected revision's saved
 deployment record and reads the current Agent once. With Agent read access, the
 operator can see that a deployment succeeded even when the Agent now has no
 active revision or has selected a newer one. If the Agent read fails, the CLI
-still prints the revision record. The table shows the repository redeployment
+can still show the revision record. Without a deployment ID, the CLI first
+explains its choice on stderr. If that write fails, it returns the error
+without printing the record. An explicit ID skips the selection notice.
+The table shows the repository redeployment
 notice when the revision record contains it. `output.go:printDeploymentStatus`
 adds a `CLEANUP` column when the deployment record contains a non-null `cleanup`
 object. The cell shows its status. JSON and YAML keep the full object.
@@ -181,6 +188,10 @@ for each version, and that `--cursor` continues the history. See the PostgreSQL 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-15 11:55: Show when the CLI writes the selection notice and when it returns without printing status. (authoring-run/f566de04-57d7-488d-84c1-50f1c926fa44 - fb0ce1468eebf45dfa82b4d4f2e23bc74e8a466c)
+
+- 2026-12-13 08:31: Stop before printing status when the revision notice fails. (authoring-run/0d353be9-f29f-4240-99a7-5ccc3ded766a - 01fb35f3b80ad8547facf92b15ad95f548519d77)
 
 - 2026-11-19 14:44: Show the recorded cleanup status in the deployment status table. (authoring-run/d6c35425-ad20-4bc3-a09a-0756d3839065 - 7e8f8612809e5c18ad9f0bdde73aa5ab29edfb22)
 

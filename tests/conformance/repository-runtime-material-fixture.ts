@@ -1,4 +1,5 @@
 import {
+  startupSource,
   apiKeyAuth,
   authContext,
   embeddedAuth,
@@ -22,11 +23,9 @@ import type {
   RepositoryCredentialRuntimeBinding,
   RepositoryCredentialSessionFiles,
   RepositoryRevisionState,
-  SandboxDriver,
 } from "../../packages/contracts/src/index.ts";
 import type { GatewayNodeEnrollment } from "../../apps/controller/src/gateway/node-enrollment-client.ts";
 import type { PluginRuntimeSpec } from "../../apps/controller/src/drivers/compute/plugin-runtime.ts";
-import type { CodexLaunch } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import {
   createKubernetesMaterialFixture,
   type KubernetesMaterialClients,
@@ -120,7 +119,6 @@ interface ComputeFixturePorts {
     ownership: ReturnType<ComputeFixturePorts["pluginRuntimeOwnership"]>,
     namespace: { name: string; plane: "execution" },
   ): Omit<FixtureSecret, "data">;
-  codexLaunch(revision: AgentRevision, sandbox: SandboxDriver | undefined): CodexLaunch;
   pluginRuntimeSnapshot(
     revision: AgentRevision,
   ): { runtime: PluginRuntimeSpec; name: string } | undefined;
@@ -137,7 +135,6 @@ export function computeFixturePorts(driver: KubernetesComputeDriver): ComputeFix
     "pluginRuntimeOwnership" in instance && typeof instance.pluginRuntimeOwnership === "function",
   );
   assert.ok("manifest" in instance && typeof instance.manifest === "function");
-  assert.ok("codexLaunch" in instance && typeof instance.codexLaunch === "function");
   assert.ok(
     "pluginRuntimeSnapshot" in instance && typeof instance.pluginRuntimeSnapshot === "function",
   );
@@ -371,8 +368,8 @@ export async function fixture(
       configuration: {},
     },
     harnessAuth: mode === "dedicated" ? apiKeyAuth : embeddedAuth,
+    credentialSources: [startupSource],
     compute: { id: driver.id, implementation: driver.implementation },
-    executionAdmission: { version: 2, mode: "unprotected" },
     servicePrincipalId: "principal-repository-material",
     createdAt: "2026-09-18T00:00:00.000Z",
     repositoryCredentials: {

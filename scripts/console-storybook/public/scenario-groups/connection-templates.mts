@@ -28,7 +28,7 @@ export const connectionTemplateScenarios = {
       "Team Workspace shares a sign-in across three MCP servers. Each server lists its saved scopes.",
     steps: [
       "Clear gmail.messages.readonly and drive. Keep gmail.modify and drive.readonly selected.",
-      "Clear the Calendar server.",
+      "Clear the Calendar server. Check that Selected scopes lists only gmail.modify and drive.readonly.",
       "Choose Save new version. Reopen Team Workspace and check that only the two selected scopes remain checked.",
       "Clear the Drive server and save again. Choose Add MCP servers on Team Workspace and check that only Gmail and gmail.modify are selected.",
       "Expand OAuth settings. Check that the saved hd parameter still has the value example.com.",
@@ -80,6 +80,7 @@ export const connectionTemplateScenarios = {
     steps: [
       "Choose the bundled google-workspace.json file, then select Use JSON. All three MCP servers and their six scopes should be checked.",
       "Clear the Gmail server. Under Drive, clear drive and keep drive.readonly. Keep both Calendar scopes.",
+      "Check that Configure OAuth scopes links to Data Access and that the list shows one Drive and two Calendar scopes.",
       "Choose Create template. Reopen the template and check the three saved scopes.",
     ],
     gap: "Storybook simulates discovery and saving. It does not contact Google.",

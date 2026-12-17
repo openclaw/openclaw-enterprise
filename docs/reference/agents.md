@@ -186,7 +186,7 @@ bindings and requests that never created an Agent, see
 
 For managed Dedicated execution, select a compatible Sandbox and Credential Proxy.
 
-Replacing a revision from or to managed credential delivery currently returns `409` before queueing. Complete Stop before deploying again. See [implementation status](credential-sources.md#implementation-status).
+Complete Stop if `409` refuses to replace an active staged managed-credential revision or to replace an active revision with a staged managed credential. See [implementation status](credential-sources.md#implementation-status).
 
 For SSH embedded OpenClaw, use `{ "method": "runtime" }`. The operator supplies
 credentials in the protected host environment file; OCC neither reads nor

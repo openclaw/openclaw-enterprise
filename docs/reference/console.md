@@ -5,6 +5,8 @@ workspace files and Credential Sources. Diagnostics show runtime observations.
 To confirm a model reply, send a message through the Agent's
 [native browser UI](#open-the-native-admin-ui) if you have access.
 The Console cannot roll back deployments.
+Browse [Model providers](drivers/kubernetes-compute/model-provider.md#saved-model-providers)
+in the sidebar before creation.
 Installation administrators manage [directory provisioning (SCIM)](../guides/deploy/scim-users.md) in **Settings**.
 
 See [Create and deploy Agents](console/create-and-deploy.md) or
@@ -13,9 +15,9 @@ runtime checks belong to the [deployment guide](../guides/deploy.md).
 
 ## Start and sign in
 
-If the Console says it could not load, click **Reload page** to try the same
-address again. If it stays on the loading screen without that button, use your
-browser's Reload command. The Console does not automatically reload the page.
+If loading fails, select **Reload page** to retry the same address.
+If loading stalls without that button, reload in your browser.
+The Console never reloads automatically.
 
 For [external sign-in](authentication/external-sign-in.md), select **Continue with Google**
 or your OpenID Connect provider’s button. [Team enrollment](authentication/team-enrollment.md)
@@ -73,6 +75,11 @@ Delete buttons retain their actions. In **Search Agents**, Enter opens a single
 match. Down Arrow focuses the first name. Up and Down browse, Enter opens, and
 Escape returns to search. Escape there clears the query. Agent headers show
 **Agent details** until an authorized read supplies the name.
+
+Namespace denial of Agent `create` hides **Create Agent**. Agent permissions can
+hide Stop or Delete. After an access refusal, the list shows the reason and
+request ID. Controls stay visible unless a recheck denies access. The Actions column appears when a visible
+row has controls.
 
 When you return to **Search Agents**, a 5xx response without `Retry-After`
 hides rows and moves focus from search to **Retry**. Press Enter to retry.

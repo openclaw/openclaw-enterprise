@@ -81,6 +81,7 @@ export interface AgentRepository extends AgentReadRepository {
     gatewayManagedMode?: boolean,
     pluginDriver?: PluginDriverIdentity | null,
     networkProxy?: AgentNetworkProxy | null,
+    modelProviderId?: string | null,
   ): Promise<Readonly<Agent> | undefined>;
   compareAndSetActiveRevision(
     namespaceId: string,

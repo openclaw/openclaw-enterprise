@@ -78,17 +78,17 @@ The Compute-owned tenant gateway and Agent, controller API, controller worker,
 and initialization Pod templates apply the same restricted Pod and container
 settings:
 
-- `runAsNonRoot: true` with user and group `1000`.
-- Pod `seccompProfile.type: RuntimeDefault`; only the dedicated Codex Agent
-  container can use a configured Localhost seccomp profile.
+- `runAsNonRoot: true`. OCE requests user and group `1000` unless the operator
+  [delegates Pod identity to cluster admission](../guides/deploy/openshift.md#let-openshift-assign-pod-identity).
+- Pod `seccompProfile.type: RuntimeDefault`. The dedicated Codex Agent container
+  can use a configured Localhost profile only with explicit Pod identity.
 - `allowPrivilegeEscalation: false`.
 - `capabilities.drop: ["ALL"]`.
 - `readOnlyRootFilesystem: true`.
 - Explicit CPU and memory requests and limits for each container.
 
-Tenant Gateway and Agent Pods that set `fsGroup: 1000` for private state
-(including the Harness workspace and node-state claims) also set
-`fsGroupChangePolicy: OnRootMismatch`. The kubelet then changes volume ownership
+Tenant Gateway and Agent Pods with private state volumes, including the Harness
+workspace and node-state claims, set `fsGroupChangePolicy: OnRootMismatch`. The kubelet then changes volume ownership
 only when the volume root does not already match, instead of walking every file
 on each Pod start.
 

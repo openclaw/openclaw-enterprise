@@ -1,7 +1,11 @@
+import { isIPv4 } from "node:net";
+import { numericLastLabel } from "@openclaw-enterprise/utils";
+
 /** Structural hostname pattern checks. The selected Driver must qualify native syntax. */
 export function validHostPattern(host: string): boolean {
   return (
     host.length <= 253 &&
+    (!numericLastLabel(host) || isIPv4(host)) &&
     host.split(".").every((label) => /^[a-z0-9*](?:[a-z0-9*-]{0,61}[a-z0-9*])?$/.test(label))
   );
 }
@@ -32,6 +36,9 @@ function labelCovered(value: string, limit: string): boolean {
 
 /** Prove containment without sampling; unknown syntax cannot establish authority. */
 export function hostPatternCovered(host: string, ceiling: string): boolean {
+  if (isIPv4(host) || isIPv4(ceiling)) {
+    return host === ceiling;
+  }
   if (!isLabelGlob(host) || !isLabelGlob(ceiling)) {
     return false;
   }
@@ -47,6 +54,9 @@ export function hostPatternCovered(host: string, ceiling: string): boolean {
 export function hostPatternsMayOverlap(left: string, right: string): boolean {
   if (!isLabelGlob(left) || !isLabelGlob(right)) {
     return true;
+  }
+  if (isIPv4(left) || isIPv4(right)) {
+    return left === right;
   }
   const a = left.split(".");
   const b = right.split(".");
