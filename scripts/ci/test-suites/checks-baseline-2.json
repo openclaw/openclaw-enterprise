@@ -1493,7 +1493,11 @@
         "IAM work escaped from a rollback transaction cannot acquire another client",
         "IAM work escaped from a unknown transaction cannot acquire another client",
         "a BEGIN abandoned by the client query timeout discards the connection",
-        "a SELECT abandoned by the client query timeout discards the connection"
+        "a SELECT abandoned by the client query timeout discards the connection",
+        "catching a client timeout cannot admit more SQL or commit",
+        "a client timeout while draining after the callback returns discards the connection",
+        "a client timeout while draining after the callback throws discards the connection",
+        "a server cancellation still permits rollback and connection reuse"
       ],
       "ownership": {
         "scenario": "storage/commit-transaction"
@@ -2040,7 +2044,8 @@
           "final image inventory measures selected native download clients and rejects invalid executables": "delivery/verify-artifact",
           "only the Debian base stages of the image recipes use Debian package tools": "delivery/verify-artifact",
           "Code Mode image verification rejects replies that skip the handshake": "delivery/start-images",
-          "runtime assembly preserves executable assets and links while excluding development files": "delivery/verify-artifact"
+          "runtime assembly preserves executable assets and links while excluding development files": "delivery/verify-artifact",
+          "the committed OpenClaw configuration schema describes the pinned commit": "drivers/configuration/apply"
         }
       }
     },
@@ -2264,10 +2269,19 @@
         "operator forwarder shutdown waits for normal closure and can repeat",
         "operator forwarder shutdown escalates a stubborn child before returning",
         "operator forwarder shutdown refuses an exited child with an open inherited pipe",
-        "forwarder launch failure remains available after confirmed cleanup"
+        "forwarder launch failure remains available after confirmed cleanup",
+        "forwarder readiness uses only a complete loopback announcement on stdout",
+        "OpenShell port-forward rejects incomplete output even when another listener accepts"
       ],
       "ownership": {
-        "scenario": "tooling/select-tests"
+        "cases": {
+          "operator forwarder shutdown waits for normal closure and can repeat": "tooling/select-tests",
+          "operator forwarder shutdown escalates a stubborn child before returning": "tooling/select-tests",
+          "operator forwarder shutdown refuses an exited child with an open inherited pipe": "tooling/select-tests",
+          "forwarder launch failure remains available after confirmed cleanup": "tooling/select-tests",
+          "forwarder readiness uses only a complete loopback announcement on stdout": "installation/initialize",
+          "OpenShell port-forward rejects incomplete output even when another listener accepts": "installation/initialize"
+        }
       }
     },
     {

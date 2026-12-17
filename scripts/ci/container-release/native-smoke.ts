@@ -31,6 +31,7 @@ export const runtimeImageSmokeTests = Object.freeze([
   "tests/integration/runtime-image-node-state-permissions.test.ts",
   "tests/integration/runtime-image-node-state-lock.test.ts",
   "tests/integration/runtime-image-codex-local-plugins.test.ts",
+  "tests/integration/runtime-image-config-schema.test.ts",
   "tests/integration/sandbox-driver-startup.test.ts",
   "tests/integration/sandbox-driver-workspace-admission.test.ts",
   "tests/integration/sandbox-driver-startup-validation.test.ts",

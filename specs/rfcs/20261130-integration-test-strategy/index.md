@@ -7,7 +7,7 @@ author: kevinlin-openai
 # Proposal: QA Matrix and End2End for OpenClaw Enterprise
 
 - **ID** RFC-20261130-integration-test-strategy
-- **Created** 2026-11-30. **Updated** 2026-12-14.
+- **Created** 2026-11-30. **Updated** 2026-12-15.
 - [Migration plan](../../plans/20261130-integration-test-strategy.md) · [Capability map](capabilities.md) · [QA Advisory by topic](advisory.md) · [Other test sources](routing.md) · [Merge budget](merge.md) · [End2End use cases](end2end.md)
 
 ## Problem and Decision
@@ -27,7 +27,9 @@ to each test configuration to preserve what runs for each request.
 
 **Implementation status.** [Scenario ownership and selection](../../../docs/testing/scenario-taxonomy.md)
 are available on [main at `d8f2e2000`](https://github.com/openclaw/openclaw-enterprise/commit/d8f2e2000477f30152bd38c605a88c1344bb2aca).
-PR 9 adds [tags](../../../docs/testing/scenario-taxonomy.md#read-the-selection-tags). Switching execution remains proposed. See the
+PR 9 adds [tags](../../../docs/testing/scenario-taxonomy.md#read-the-selection-tags).
+PR 10 selects mandatory lanes by tag. The Full Integration switch remains proposed.
+See the
 [delivery record](../../plans/20261130-integration-test-strategy.md#delivery-record)
 and the [CI guide](../../../docs/testing/ci.md) for current behavior.
 

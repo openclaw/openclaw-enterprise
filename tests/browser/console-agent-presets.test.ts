@@ -4730,9 +4730,16 @@ for (const viewport of consoleViewports) {
       await tab("Basics").click();
       // Moving on from the editor before the reply must leave focus on the chosen tab.
       await page.keyboard.press("ArrowRight");
+      // The Settings | JSON switch comes before the editor.
+      for (const stop of ["Settings", "JSON"]) {
+        await page.keyboard.press("Tab");
+        assert.equal(await hasFocus(page.getByRole("button", { name: stop, exact: true })), true);
+      }
       await page.keyboard.press("Tab");
       assert.equal(await hasFocus(page.getByLabel("Configuration JSON", { exact: true })), true);
-      await page.keyboard.press("Shift+Tab");
+      for (let stop = 0; stop < 3; stop += 1) {
+        await page.keyboard.press("Shift+Tab");
+      }
       // The last tab starts outside the visible strip on a phone.
       await page.keyboard.press("End");
       assert.equal(await hasFocus(workspace), true);
@@ -4771,6 +4778,13 @@ for (const viewport of consoleViewports) {
   });
 }
 
+// The Settings | JSON switch sits between the Configuration tab and the editor.
+async function tabToConfigurationEditor(page: Page) {
+  for (let stop = 0; stop < 3; stop += 1) {
+    await page.keyboard.press("Tab");
+  }
+}
+
 async function enterConfigurationWhileLoading(
   t: TestContext,
   fixture: ConsoleFixture,
@@ -4789,7 +4803,7 @@ async function enterConfigurationWhileLoading(
   await page.getByRole("button", { name: "Start with default Preset" }).click();
   assert.equal((await held.requested)?.status(), 200);
   await tab.click();
-  await page.keyboard.press("Tab");
+  await tabToConfigurationEditor(page);
   assert.equal(await hasFocus(editor), true);
   const apply = async () => {
     held.release();
@@ -4876,7 +4890,7 @@ test("Configuration JSON waits for Tab before editing different default Preset t
   assert.equal(await accessibleDescription(tab), origin);
   await page.keyboard.press("x");
   assert.equal(await editor.inputValue(), changed);
-  await page.keyboard.press("Tab");
+  await tabToConfigurationEditor(page);
   assert.equal(await hasFocus(editor), true);
   await page.keyboard.press("Control+Home");
   await page.keyboard.press("Space");

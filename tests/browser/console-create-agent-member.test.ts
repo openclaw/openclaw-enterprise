@@ -336,7 +336,7 @@ test("composing an Agent name does not create a draft until the member presses E
   ]);
 });
 
-test("a member without Agent create never sees the form, and Create Agent names why", async (t) => {
+test("a member without Agent create sees no list action and gets an explanation at the form URL", async (t) => {
   const { fixture, namespace } = await setup(t);
   const limited = await fixture.createNamespaceMember(
     "member-no-create",
@@ -346,14 +346,9 @@ test("a member without Agent create never sees the form, and Create Agent names 
   const { page } = await newPage(t, fixture);
   const answers = apiResponses(page, fixture.origin);
   await login(page, fixture, `/console/agents?namespace=${namespace.id}`, limited.credentials);
-  const open = page.getByRole("button", {
-    name: "Create Agent",
-    exact: true,
-    // The list's reason gives the Create Agent page's next step (finding 2508).
-    description: AGENT_CREATE_DENIED,
-  });
-  await open.waitFor();
-  assert.equal(await open.isDisabled(), true);
+  await page.getByRole("heading", { name: "No Agents to show" }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Create Agent" }).count(), 0);
+  assert.equal(await page.getByText(AGENT_CREATE_DENIED, { exact: true }).count(), 0);
 
   await page.goto(`${fixture.origin}/console/agents/new?namespace=${namespace.id}`);
   // Namespace Roles cannot grant Agent create, so the note sends the member to whoever can

@@ -35,7 +35,7 @@ kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" \
   env -u OPENAI_API_KEY OPENCLAW_STATE_DIR=/tmp/occ-tui-client \
   node /app/openclaw.mjs tui \
     --session "$E2E_SESSION" \
-    --message "Reply exactly: $NONCE"
+    --message "Reply with exactly $NONCE and no other text."
 ```
 
 The command intentionally does not pass `--url` or a token. The OCC service key

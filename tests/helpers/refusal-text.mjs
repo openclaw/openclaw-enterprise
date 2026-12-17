@@ -87,10 +87,6 @@ export const notIncluded = (task, grant) =>
   `Your access does not include ${task}. ${askForGrant(grant)}`;
 export const AGENT_STOP_DENIED = notIncluded("stopping this Agent", "Agent operate on it");
 export const AGENT_DELETE_DENIED = notIncluded("deleting this Agent", "Agent delete on it");
-export const AGENT_STOP_AND_DELETE_DENIED = notIncluded(
-  "stopping or deleting this Agent",
-  "Agent operate and Agent delete on it",
-);
 // Deploy's status line on the draft for a reader without Agent deploy names the grant (D753).
 export const AGENT_DEPLOY_NOT_INCLUDED = notIncluded("deploying this Agent", "Agent deploy on it");
 // The Stop confirmation, on the Agents list and the Agent page, by what the page read of the
@@ -266,7 +262,7 @@ export const selectableModelOffProvider = (policy, provider) =>
 // A provider catalog row (`provider` such as models.providers.openai) that names no selected
 // model; with no model selected at all, the refusal names the model setting instead.
 export const catalogRowUnselected = (provider) =>
-  `Configuration setting ${provider}.models may list only entries whose id names a primary or fallback model set in agents.defaults.model or agents.entries.`;
+  `Configuration setting ${provider}.models may list only a primary, fallback, or selectable model configured for this provider.`;
 export const catalogRowNoModel = (provider) =>
   `Configuration setting ${provider}.models lists models, but no model is selected: set agents.defaults.model or an agents.entries model.`;
 // Deployment progress that asks an administrator to act, in fixed copy that never shows the
@@ -508,8 +504,6 @@ export const CREDENTIAL_PROXY_INSTALLATION_PREVIEW =
   "Installation-wide repository access (profile github-installation) needs the OpenShell Credential Proxy's observed-hook preview, which this Installation does not enable. Choose another profile, or ask an Installation administrator to enable the preview.";
 export const PROXY_REGISTRATION_UNAVAILABLE =
   "The OpenShell gateway does not offer the protected egress middleware the Credential Proxy is configured to use. Ask an operator to check the gateway's middleware registration, protocol and capabilities, then retry.";
-export const storedCredentialSourceConfig = (field) =>
-  `This credential source's saved ${field} no longer meets the OpenShell Credential Gateway's rules, so it cannot be used. Create a new source with a valid ${field}, bind it in place of this one, then delete this one.`;
 // The version exists. Its last access check failed, and Refresh can check again.
 export const VERSION_READ_DENIED_HEADING = "Access to this version was denied";
 // The version draft a reader without Agent update views (finding 2421), and its plugin list.

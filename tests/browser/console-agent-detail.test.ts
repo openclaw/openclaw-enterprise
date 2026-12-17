@@ -131,7 +131,7 @@ function text(value: unknown): string {
 declare global {
   interface Window {
     reloadedText?: (string | null)[];
-    __createStates?: ("disabled" | "enabled")[];
+    __createActionSeen?: boolean;
   }
 }
 
@@ -2522,8 +2522,8 @@ test("a read-only principal sees Agent mutation controls disabled or absent befo
   const requests = apiRequests(page, fixture.origin);
 
   await login(page, fixture, `/console/agents?namespace=${namespace.id}`, viewer.credentials);
-  await page.getByText(AGENT_CREATE_DENIED).waitFor();
-  assert.equal(await page.getByRole("button", { name: "Create Agent" }).isDisabled(), true);
+  await page.getByRole("link", { name: "Read-only Agent", exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Create Agent" }).count(), 0);
 
   const current = detailUrl(fixture, namespace.id, agent.id, active.revision.id, "configuration");
   await page.goto(current.href);
@@ -2781,19 +2781,17 @@ test("the danger zone keeps both rows when the permission answer fails", async (
   }
 });
 
-// A member's full load of Agents painted Create Agent enabled, then disabled it and put the note
-// above the table: 59 px at 390x844, 36 px on desktop (finding 1517). In an empty Namespace the
-// copy then invited creating, and Create Agent by URL refused only at submit (finding 1521).
-for (const viewport of [
-  { width: 1440, height: 900 },
-  { width: 390, height: 844 },
-]) {
-  test(`a member without Agent create is refused from the first paint at ${viewport.width}x${viewport.height}`, async (t) => {
+// A denied Create Agent never appears during a fresh list load on desktop or mobile.
+for (const screen of ["desktop", "phone"]) {
+  test(`a member without Agent create sees no Create Agent action on ${screen}`, async (t) => {
+    const viewport =
+      screen === "desktop" ? { width: 1440, height: 900 } : { width: 390, height: 844 };
     const fixture = await createConsoleAppFixture(t);
     await fixture.bootstrap();
     const listed = await fixture.createNamespace("Member list", { ready: true });
     const empty = await fixture.createNamespace("Member empty", { ready: true });
     await fixture.createAgent(listed.id, "Member visible Agent", nativeValues("m1"));
+    // Allow row deletion so this layout check isolates the missing Create action.
     const member = await fixture.createAccountWithPolicy("agent-list-member", (principal) => {
       for (const namespace of [listed, empty]) {
         fixture.policy.roles.push({
@@ -2802,6 +2800,7 @@ for (const viewport of [
           permissions: [
             { action: "read", resourceKind: "namespace" },
             { action: "read", resourceKind: "agent" },
+            { action: "delete", resourceKind: "agent" },
           ],
         });
         fixture.policy.bindings.push({
@@ -2820,26 +2819,23 @@ for (const viewport of [
     // A full load has no recent input to excuse a shift.
     await page.addInitScript(recordLayoutShifts);
     await page.addInitScript(() => {
-      const states: ("disabled" | "enabled")[] = [];
-      globalThis.window.__createStates = states;
+      globalThis.window.__createActionSeen = false;
       new globalThis.MutationObserver(() => {
-        const create = [...globalThis.document.querySelectorAll("button")].find(
-          (node) => node.textContent === "Create Agent",
-        );
-        // An unavailable Create Agent with its reason is aria-disabled (finding 2899).
-        const unavailable = create?.disabled || create?.getAttribute("aria-disabled") === "true";
-        const state = create ? (unavailable ? "disabled" : "enabled") : null;
-        if (state && states.at(-1) !== state) {
-          states.push(state);
+        if (
+          [...globalThis.document.querySelectorAll("button")].some(
+            (node) => node.textContent === "Create Agent",
+          )
+        ) {
+          globalThis.window.__createActionSeen = true;
         }
       }).observe(globalThis.document, { subtree: true, childList: true, attributes: true });
     });
     await page.reload();
     const note = page.getByText(AGENT_CREATE_DENIED);
-    await note.waitFor();
     await page.locator('.content [aria-live="polite"][aria-busy="false"]').waitFor();
     await page.getByText("Reading deployment…").first().waitFor({ state: "detached" });
-    assert.deepEqual(await page.evaluate(() => globalThis.window.__createStates), ["disabled"]);
+    assert.equal(await page.evaluate(() => globalThis.window.__createActionSeen), false);
+    assert.equal(await note.count(), 0);
     const { shifts } = await takeLayoutShifts(page);
     // Headless Chromium reports a body entry when the page gets shorter; the list must not move.
     const listShifts = shifts.filter((entry) =>
@@ -2847,13 +2843,13 @@ for (const viewport of [
     );
     assert.deepEqual(listShifts, []);
 
-    // With no readable Agents in this Namespace, the list scope is clear under the note.
+    // The empty state explains which Agents the member can see.
     await page.goto(`${fixture.origin}/console/agents?namespace=${empty.id}`);
     assert.equal(
       await page.getByRole("heading", { name: /^No Agents/ }).textContent(),
       "No Agents to show",
     );
-    await note.waitFor();
+    assert.equal(await note.count(), 0);
     await page
       .getByText("Agents you can read in this Namespace appear here.", { exact: true })
       .waitFor();

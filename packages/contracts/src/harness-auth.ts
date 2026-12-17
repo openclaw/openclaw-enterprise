@@ -14,16 +14,10 @@ import type {
 export function embeddedModelSourceAuth(
   harness: Pick<RevisionHarnessDescriptor, "id" | "mode"> | undefined,
   auth: HarnessAuthSnapshot | undefined,
-):
-  | Extract<
-      HarnessAuthSnapshot,
-      { readonly method: "credential_source"; readonly tokenServiceInstanceId: string }
-    >
-  | undefined {
+): Extract<HarnessAuthSnapshot, { readonly method: "credential_source" }> | undefined {
   return harness?.id === "openclaw" &&
     harness.mode === "embedded" &&
     auth?.method === "credential_source" &&
-    auth.tokenServiceInstanceId !== undefined &&
     auth.startup === undefined
     ? auth
     : undefined;
@@ -38,7 +32,6 @@ export function startupModelSourceAuth(
     harness?.id === "codex" &&
     harness.mode === "dedicated" &&
     auth?.method === "credential_source" &&
-    auth.tokenServiceInstanceId !== undefined &&
     auth.startup
   ) {
     return auth;

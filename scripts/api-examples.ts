@@ -5,12 +5,12 @@ import { AGENT_AUDIT_PROJECTION_VERSION } from "../packages/contracts/src/api/ag
 const uuid = "123e4567-e89b-42d3-a456-426614174000";
 const id = (prefix: string) => `${prefix}_${uuid}`;
 const time = "2026-10-01T12:00:00.000Z";
-const ceilingGrant = {
+const networkAddition = {
   id: "approved-service",
-  binary: "/usr/bin/python3.11",
   host: "service.example.com",
   ports: [{ from: 443, to: 443 }],
 };
+const ceilingGrant = { ...networkAddition, binary: "/**" };
 const installationCeiling = {
   installationId: id("ins"),
   version: 1,
@@ -655,9 +655,9 @@ export const requestExamples = {
   pollSavedAgentDeviceAuthorization: {},
   provisionAgentRuntimeCredentials: {},
   updateInstallationSandboxNetworkPolicyCeiling: { expectedVersion: 1, rules: [ceilingGrant] },
-  updateAgentSandboxPolicy: { expectedVersion: 1, additions: [] },
+  updateAgentSandboxPolicy: { expectedVersion: 1, additions: [networkAddition] },
   validateInstallationSandboxNetworkPolicyCeiling: { expectedVersion: 1, rules: [ceilingGrant] },
-  validateAgentSandboxPolicy: { expectedVersion: 1, additions: [] },
+  validateAgentSandboxPolicy: { expectedVersion: 1, additions: [networkAddition] },
   applyAgentSandboxPolicy: { expectedVersion: 1, revisionId },
   TEMPORARY_API_WILL_BREAK_IN_FUTURE_setAgentSandboxPolicyEditing: { enabled: true },
   removeAgentStandingApproval: { expectedGeneration: 1 },
@@ -1104,6 +1104,34 @@ export const responseExamples = {
       openclaw: { executionModes: ["dedicated"] },
     },
   },
+  getAgentConfigurationSchema: {
+    runtime: { commit: "67f29364a94a82f93ca37e28f7e2d980ae05205a" },
+    schema: {
+      $schema: "http://json-schema.org/draft-07/schema#",
+      type: "object",
+      properties: {
+        gateway: {
+          type: "object",
+          properties: { port: { type: "integer", exclusiveMinimum: 0, maximum: 65535 } },
+          additionalProperties: false,
+        },
+      },
+      additionalProperties: false,
+    },
+    uiHints: {
+      gateway: {
+        advanced: true,
+        label: "Gateway",
+        order: 30,
+        docsUrl: "https://docs.openclaw.ai/gateway/configuration",
+      },
+      "gateway.port": {
+        advanced: false,
+        label: "Gateway Port",
+        help: "TCP port used by the gateway listener for API, web app, and channel-facing ingress paths.",
+      },
+    },
+  },
   getNamespaceCallerPermissions: {
     publishPlugins: true,
     delete: true,
@@ -1151,12 +1179,12 @@ export const responseExamples = {
     policy,
     editingEnabled: true,
     protectedExecution: false,
-    ceiling: [],
+    ceiling: [ceilingGrant],
     repositoryNetworkPolicyCeiling: [],
-    defaults: null,
-    capability: null,
+    defaults: {},
+    capability: { distinguishesExecutable: true, wildcards: true, portRanges: true, live: true },
   },
-  updateAgentSandboxPolicy: { ...policy, version: 2 },
+  updateAgentSandboxPolicy: { ...policy, version: 2, additions: [ceilingGrant] },
   applyAgentSandboxPolicy: {
     ...policy,
     application: {
@@ -1173,7 +1201,10 @@ export const responseExamples = {
     success: true,
     data: { rules: [ceilingGrant] },
   },
-  validateAgentSandboxPolicy: { success: true, data: { additions: [] } },
+  validateAgentSandboxPolicy: {
+    success: true,
+    data: { additions: [ceilingGrant], restrictions: [] },
+  },
   getAgentSandboxRecommendations: { recommendations: [], truncated: false },
   withdrawAgentCredentialSource: withdrawal,
   pushAgentCredentials: { results: [{ sourceId: source.id, outcome: "succeeded" }] },

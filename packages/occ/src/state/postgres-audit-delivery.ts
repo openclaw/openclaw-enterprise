@@ -53,16 +53,11 @@ export type ReceiptAuditScope = {
   revisionId: string;
 };
 
-export type ReceiptAuditDetails =
-  | { policy: "repository_send"; receiptId: string; operationId?: string }
-  | {
-      policy: "egress_send";
-      senderId: string;
-      senderGeneration: number;
-      instanceId: string;
-      useId: string;
-      attemptId: string;
-    };
+export type ReceiptAuditDetails = {
+  policy: "repository_send";
+  receiptId: string;
+  operationId?: string;
+};
 
 export type ReceiptAuditObserver = (scope: ReceiptAuditScope, receipt: ReceiptAuditDetails) => void;
 
@@ -295,7 +290,7 @@ export async function appendAuditRows(
 }
 
 /** Build an observation after the receipt owner has authorized the send. */
-export function receiptAuthorizationEvent(
+function receiptAuthorizationEvent(
   scope: ReceiptAuditScope,
   receipt: ReceiptAuditDetails,
 ): AuditEvent | undefined {
