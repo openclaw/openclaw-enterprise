@@ -5,7 +5,7 @@ rfc: ../rfcs/20261130-integration-test-strategy/index.md
 # Move OCE tests to QA Matrix and End2End
 
 - **ID** RFC-20261130-integration-test-strategy
-- **Delivery status** PRs 1–9 and three follow-ups merged. PR 10 implements mandatory tag selection. PRs 11–14 are planned. See the [delivery record](#delivery-record).
+- **Delivery status** PRs 1–10 and three follow-ups merged. PR 11 adds manual bootstrap checks. PRs 12–14 are planned. See the [delivery record](#delivery-record).
 - **Owners** CI maintainers own selection. Feature and release maintainers verify results.
 - **Authority** [Proposed test strategy](../rfcs/20261130-integration-test-strategy/index.md)
 - **Original inventory** [main at d5575b5efeec7568d6e58985eb1410d4711bd882](https://github.com/openclaw/openclaw-enterprise/commit/d5575b5efeec7568d6e58985eb1410d4711bd882)
@@ -116,7 +116,7 @@ not establish performance.
   - [x] Recheck the final base after PR 8 merges. [PR 9](https://github.com/openclaw/openclaw-enterprise/actions/runs/49648581690)
     matched all 13,312 ordinary results, 39 Smoke phases and 12 demo results.
     The 319 Advisory inputs selected the same jobs and shared fixtures.
-- [x] **PR 10 — Implementation.** [Select mandatory tests by tag](https://github.com/openclaw/openclaw-enterprise/pull/8822).
+- [x] **PR 10 — Merged.** [Select mandatory tests by tag](https://github.com/openclaw/openclaw-enterprise/pull/8822).
   - [x] In `ci.yml`, select `require-on-every-merge` for full CI. Keep static checks,
     docs exceptions, PR impact selection, Smoke and one `CI Required` result.
   - [x] Check CI, Advisory and demo requests in the same QA Matrix lane action.
@@ -124,8 +124,8 @@ not establish performance.
     recording and shared setup and teardown. Leave broad QA off by default.
   - [x] Compare the selected jobs, runner settings and shared images with PR 9.
   - [x] Compare the first hosted run with PR 9, including results and cleanup.
-  - Compare with [PR 9 on main](https://github.com/openclaw/openclaw-enterprise/actions/runs/49654253084)
-    and require normal review and CI before merging.
+  - [x] Compare with [PR 9 on main](https://github.com/openclaw/openclaw-enterprise/actions/runs/49654253084)
+    and recheck [CI on main after PR 10](https://github.com/openclaw/openclaw-enterprise/actions/runs/49661574824).
   - [ ] Verify live cleanup after failure, runner capacity, account isolation
     and [cold-start and seven-push timing](../rfcs/20261130-integration-test-strategy/merge.md#which-result-counts).
     On 2026-12-15 the maintainer waived these prerequisites for the PR 10
@@ -137,10 +137,15 @@ No request means no extra tests. Keep this action disabled during migration.
 
 ### 5. Deliver End2End and switch release qualification
 
-- [ ] **PR 11 — Planned. Bootstrap.** Add a protected caller for
-  [both bootstrap paths](../rfcs/20261130-integration-test-strategy/end2end.md#bootstrap).
-  Reuse k3d setup. Verify clean Kubernetes installation, failure and teardown.
-  Reject unsupported environments before setup.
+- [ ] **PR 11 — In progress.** [Manual bootstrap checks](../../docs/testing/ci.md#run-a-bootstrap-check).
+  - [x] Add a protected caller for [both paths](../rfcs/20261130-integration-test-strategy/end2end.md#bootstrap).
+    Reject unsupported targets before setup. Keep both untagged.
+  - [x] Reuse local setup through operator sign-in and the production Helm
+    installer on a separate Kubernetes host. Preserve existing callers,
+    selections, shared setup and teardown.
+  - [ ] Run each path on protected `main`. Check API and Console access on k3d,
+    tenant permissions and traffic denial on Kubernetes. Verify cleanup on
+    success and after partial installation. Confirm the host cluster survives.
 - [ ] **PR 12 — Planned. First Agent by API.** Prove live Slack delivery,
   scoped GitHub access, plugin installation and a real tool result on one Agent.
   Verify the [combined result](../rfcs/20261130-integration-test-strategy/end2end.md#first-agent) and cleanup.

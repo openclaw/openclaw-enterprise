@@ -1,0 +1,205 @@
+name: End2End
+
+on:
+  workflow_dispatch:
+    inputs:
+      scenario:
+        description: Bootstrap scenario
+        required: true
+        type: choice
+        options: [bootstrap/k3d, bootstrap/k8s]
+      target:
+        description: "Choose local-k3d for k3d or standalone-k3s for k8s"
+        required: true
+        type: choice
+        options: [local-k3d, standalone-k3s]
+
+permissions: {}
+
+jobs:
+  select:
+    name: Validate the bootstrap request
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require one supported pair on protected main
+        env:
+          SCENARIO: ${{ inputs.scenario }}
+          TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_RUN_ATTEMPT" == 1 &&
+             "$GITHUB_REPOSITORY" == openclaw/openclaw-enterprise &&
+             "$GITHUB_REF" == refs/heads/main && "$GITHUB_REF_TYPE" == branch &&
+             "$GITHUB_REF_PROTECTED" == true && "$GITHUB_WORKFLOW_SHA" == "$GITHUB_SHA" ]] || {
+            echo "::error::Start a new dispatch on protected main."
+            exit 1
+          }
+          case "$SCENARIO:$TARGET" in
+            bootstrap/k3d:local-k3d|bootstrap/k8s:standalone-k3s) ;;
+            *) echo "::error::Unsupported bootstrap scenario or target."; exit 1 ;;
+          esac
+
+  approve:
+    name: Approve ${{ inputs.scenario }} on ${{ inputs.target }}
+    needs: select
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: integration-main-approval
+    steps:
+      - run: test "$GITHUB_RUN_ATTEMPT" = 1
+
+  approval:
+    needs: approve
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      deployments: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.22.1"
+          package-manager-cache: false
+      # As in Release OCE, use only the approval and environment checks.
+      - name: Verify the dispatcher's team approval and environment policy
+        env:
+          INPUT_LANE: all
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/ci/full-integration-preflight.ts
+
+  runtime-artifact:
+    needs: approval
+    if: github.run_attempt == '1'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci-runtime-artifact.yml
+
+  bootstrap:
+    name: End2End (${{ inputs.scenario }} on ${{ inputs.target }})
+    needs: runtime-artifact
+    runs-on: ubuntu-24.04
+    timeout-minutes: 210
+    permissions:
+      contents: read
+      actions: read
+    env:
+      CI: "1"
+      OCC_TEST_BROWSER_EXECUTABLE: /opt/google/chrome/chrome
+      OCC_CI_RUNTIME_ARTIFACT_SHA256: ${{ needs.runtime-artifact.outputs.archive-sha256 }}
+      OCC_CI_RUNTIME_ARTIFACT_SOURCE_SHA: ${{ needs.runtime-artifact.outputs.source-sha }}
+      OCC_CI_RUNTIME_ARTIFACT_RUN_ID: ${{ needs.runtime-artifact.outputs.run-id }}
+      OCC_CI_RUNTIME_ARTIFACT_ATTEMPT: ${{ needs.runtime-artifact.outputs.producer-attempt }}
+    steps:
+      - name: Reject reruns and artifacts outside this dispatch
+        env:
+          ARTIFACT_ID: ${{ needs.runtime-artifact.outputs.artifact-id }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ &&
+             "$OCC_CI_RUNTIME_ARTIFACT_SHA256" =~ ^[0-9a-f]{64}$ &&
+             "$OCC_CI_RUNTIME_ARTIFACT_SOURCE_SHA" == "$GITHUB_SHA" &&
+             "$OCC_CI_RUNTIME_ARTIFACT_RUN_ID" == "$GITHUB_RUN_ID" &&
+             "$OCC_CI_RUNTIME_ARTIFACT_ATTEMPT" == "$GITHUB_RUN_ATTEMPT" ]]
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.22.1"
+          package-manager-cache: false
+      - name: Prepare hosted disk for source images
+        env:
+          OPENCLAW_CI_HEADROOM_LANE: k3d-quickstart
+        run: node scripts/ci/repository-platform-headroom.ts
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: ./.github/actions/setup-pnpm-store-cache
+      - name: Configure Docker mirror before starting containers
+        run: bash scripts/ci/docker-hub-mirror.sh setup
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+        with:
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
+      - name: Install bootstrap prerequisites
+        run: |
+          set -euo pipefail
+          bash scripts/ci/setup-tools.sh k3d
+          pnpm install --frozen-lockfile
+          image=$(node --input-type=module -e 'import {defaultK3sImage} from "./scripts/ci/prepare.ts"; console.log(defaultK3sImage)')
+          [[ $image =~ @sha256:[a-f0-9]{64}$ ]]
+          echo "OCC_DEVELOPMENT_K3S_IMAGE=$image" >> "$GITHUB_ENV"
+          sudo apt-get install --no-install-recommends -y libnss3-tools skopeo
+          if [[ ! -e /proc/sys/net/bridge/bridge-nf-call-iptables ]]; then
+            sudo modprobe br_netfilter
+          fi
+          sudo sysctl -w net.bridge.bridge-nf-call-iptables=1
+      - name: Download the same-run runtime image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.runtime-artifact.outputs.artifact-id }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ needs.runtime-artifact.outputs.run-id }}
+          path: ${{ runner.temp }}/runtime-artifact
+          merge-multiple: true
+      - name: Prepare the matching image pair
+        id: pair
+        timeout-minutes: 35
+        env:
+          OCC_CI_RUNTIME_ARTIFACT_DIRECTORY: ${{ runner.temp }}/runtime-artifact
+        run: node scripts/ci/k3d-quickstart/images.ts
+      - name: Install locally and sign in to the API and Console
+        id: k3d
+        if: inputs.scenario == 'bootstrap/k3d'
+        timeout-minutes: 105
+        run: bash scripts/ci/end2end/k3d.sh
+      - name: Install on Kubernetes and verify operator and tenant access
+        id: k8s
+        if: inputs.scenario == 'bootstrap/k8s'
+        timeout-minutes: 75
+        run: bash scripts/ci/end2end/k8s.sh
+      - name: Remove the local installation
+        id: local_cleanup
+        if: always() && steps.k3d.outcome != 'skipped' && steps.k3d.outcome != ''
+        timeout-minutes: 20
+        run: bash scripts/ci/end2end/k3d.sh teardown
+      - name: Remove the Kubernetes installation and verify the host
+        id: cluster_cleanup
+        if: always() && steps.k8s.outcome != 'skipped' && steps.k8s.outcome != ''
+        timeout-minutes: 20
+        run: bash scripts/ci/end2end/k8s.sh teardown
+      - name: Remove the run-owned image registry
+        id: registry
+        if: always() && steps.pair.outcome != 'skipped' && steps.pair.outcome != ''
+        run: |
+          set -euo pipefail
+          owner="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          id=$(docker ps --all --quiet --no-trunc --filter "label=openclaw.dev/quickstart-image-owner=$owner")
+          if [[ -n "$id" ]]; then
+            [[ "$id" =~ ^[a-f0-9]{64}$ ]]
+            test "$(docker inspect --format '{{.Name}}' "$id")" = "/oce-quickstart-images-$owner"
+            docker rm --force --volumes "$id"
+          fi
+          remaining=$(docker ps --all --quiet --filter "label=openclaw.dev/quickstart-image-owner=$owner")
+          test -z "$remaining"
+      - name: Verify the selected result and cleanup
+        if: always()
+        env:
+          SCENARIO: ${{ inputs.scenario }}
+          TARGET: ${{ inputs.target }}
+          K3D: ${{ steps.k3d.outcome }}
+          K8S: ${{ steps.k8s.outcome }}
+          LOCAL_CLEANUP: ${{ steps.local_cleanup.outcome }}
+          CLUSTER_CLEANUP: ${{ steps.cluster_cleanup.outcome }}
+          REGISTRY: ${{ steps.registry.outcome }}
+        run: bash scripts/ci/end2end/result.sh

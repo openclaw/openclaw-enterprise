@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFile, stat } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -580,6 +581,97 @@ test("workflow gates scheduled and approved manual attempts before starting lane
   assertLaneAdmission(workflow, execution);
   assertScheduledAdmission(execution);
   assertManualAdmission(workflow);
+});
+
+test("End2End accepts only approved bootstrap pairs and requires matching proof and teardown", async (t) => {
+  const { on, jobs } = await readWorkflow("end2end");
+  assert.deepEqual(Object.keys(record(on)), ["workflow_dispatch"]);
+  const selection = text(present(present(jobs.select).steps)[0]?.run);
+  const steps = present(present(jobs.bootstrap).steps);
+  const gate = text(steps[0]?.run);
+  const result = text(steps.at(-1)?.run);
+  const directory = await temporaryDirectory(t, "bootstrap-request-");
+  const run = (program: string, env: NodeJS.ProcessEnv) => {
+    const child = spawnSync("bash", ["-c", program], {
+      cwd: repositoryRoot,
+      env: { PATH: process.env.PATH, ...env },
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.ifError(child.error);
+    return child.status;
+  };
+  const request = {
+    ...mainRun,
+    GITHUB_EVENT_NAME: "workflow_dispatch",
+    GITHUB_REF_PROTECTED: "true",
+    GITHUB_SHA: "a".repeat(40),
+    GITHUB_WORKFLOW_SHA: "a".repeat(40),
+    RUNNER_TEMP: directory,
+    GITHUB_STEP_SUMMARY: join(directory, "summary"),
+  };
+  const artifact = {
+    ...request,
+    ARTIFACT_ID: "1",
+    OCC_CI_RUNTIME_ARTIFACT_SOURCE_SHA: request.GITHUB_SHA,
+    OCC_CI_RUNTIME_ARTIFACT_SHA256: "b".repeat(64),
+    OCC_CI_RUNTIME_ARTIFACT_RUN_ID: request.GITHUB_RUN_ID,
+    OCC_CI_RUNTIME_ARTIFACT_ATTEMPT: "1",
+  };
+  assert.equal(run(gate, artifact), 0);
+  for (const change of [
+    { ARTIFACT_ID: "" },
+    { GITHUB_RUN_ATTEMPT: "2" },
+    { OCC_CI_RUNTIME_ARTIFACT_SOURCE_SHA: "c".repeat(40) },
+    { OCC_CI_RUNTIME_ARTIFACT_RUN_ID: "456" },
+    { OCC_CI_RUNTIME_ARTIFACT_ATTEMPT: "2" },
+  ]) {
+    assert.equal(run(gate, { ...artifact, ...change }), 1);
+  }
+  for (const local of [true, false]) {
+    const env = {
+      ...request,
+      SCENARIO: local ? "bootstrap/k3d" : "bootstrap/k8s",
+      TARGET: local ? "local-k3d" : "standalone-k3s",
+      K3D: local ? "success" : "skipped",
+      K8S: local ? "skipped" : "success",
+      LOCAL_CLEANUP: local ? "success" : "skipped",
+      CLUSTER_CLEANUP: local ? "skipped" : "success",
+      REGISTRY: "success",
+    };
+    assert.equal(run(selection, env), 0);
+    for (const change of [
+      { TARGET: local ? "standalone-k3s" : "local-k3d" },
+      { SCENARIO: "bootstrap" },
+      { GITHUB_REF_PROTECTED: "false" },
+      { GITHUB_EVENT_NAME: "push" },
+      { GITHUB_RUN_ATTEMPT: "2" },
+      { GITHUB_REPOSITORY: "a/fork" },
+    ]) {
+      assert.equal(run(selection, { ...env, ...change }), 1);
+    }
+    // A green step without a cluster receipt cannot qualify a bootstrap.
+    assert.notEqual(run(result, env), 0);
+    const receipt = local ? "oce-quickstart-cluster-uid" : "oce-k8s-uids";
+    const ids = Array.from({ length: local ? 1 : 3 }, () => randomUUID());
+    await writeFile(join(directory, receipt), ids.join("\n") + "\n");
+    assert.equal(run(result, env), 0);
+    for (const outcome of ["cancelled", "failure", "skipped"]) {
+      const key = local ? "k3d" : "k8s";
+      const cleanup = steps.find(
+        (step) => step.id === (local ? "local_cleanup" : "cluster_cleanup"),
+      );
+      const context = { always: () => true, steps: { [key]: { outcome } } };
+      assert.equal(workflowCondition(present(cleanup).if, context), outcome !== "skipped");
+      for (const field of [
+        local ? "K3D" : "K8S",
+        local ? "LOCAL_CLEANUP" : "CLUSTER_CLEANUP",
+        "REGISTRY",
+      ]) {
+        assert.equal(run(result, { ...env, [field]: outcome }), 1);
+      }
+    }
+  }
 });
 
 test("manual dev-up workflow prepares the complete lane and aggregates its exact source", async (t) => {
