@@ -110,8 +110,12 @@ After a successful Gateway shell turn, the test suspends the original provider
 Sandbox and waits for its Pod to disappear. Redeploying the active Agent must be
 refused. Stop retires the old Sandbox. The replacement must serve the same
 Workspace file. The supervisor trusts the Workspace Gateway CA for inspected
-node enrollment and the Git receiver CA for the relay. Redirecting the model
-hostname to a receiver with an untrusted certificate must fail the TLS handshake
+node enrollment and the Git receiver CA for the relay.
+
+Both model DNS overrides use private k3d peers outside the
+[protected cluster ranges](../reference/drivers/kubernetes-compute/configuration.md#network).
+Each peer forwards TCP to one test Pod without terminating TLS. For the first
+override, OpenShell must reach the receiver and reject its untrusted certificate
 without sending an HTTP request. The test restores DNS before checking the outages.
 
 - **Git upstream.** A local GitHub App issuer grants read access to one repository.

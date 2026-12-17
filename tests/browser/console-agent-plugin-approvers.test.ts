@@ -263,6 +263,7 @@ test("Credentials imports custom MCP servers and checks their issuer during disc
   assert.equal((await save()).status(), 400);
   await load(issuer);
   assert.ok(await editor.getByText(/same token with all granted scopes/).isVisible());
+  assert.equal(await editor.getByRole("link", { name: "Configure OAuth scopes" }).count(), 0);
   for (const url of [reports, files]) {
     assert.ok(await editor.getByRole("checkbox", { name: url, exact: true }).isChecked());
   }
@@ -385,7 +386,13 @@ test("Google Workspace imports and edits independent scopes for each MCP server"
   await additional.fill(scope + "calendar.events.readonly");
   await more.click();
   await row.getByText(/Use the checkbox above/).waitFor();
+  // The list includes pending additions, not omitted servers or cleared checkboxes.
   await additional.fill(extra);
+  const preview = edit.getByLabel("Selected scopes", { exact: true });
+  assert.equal(
+    await preview.inputValue(),
+    [custom, scope + "drive", scope + "calendar.events", extra].join("\n"),
+  );
   await more.click();
   await row.getByRole("checkbox", { name: extra, exact: true, checked: true }).waitFor();
   const update = responseTo(page, "PATCH", fixture.origin + "/connection-templates/" + id);
@@ -738,6 +745,30 @@ test("Google Workspace signs in once and saves independent Gmail and Drive tools
   ]);
   await editor.getByRole("checkbox", { name: calendar, exact: true }).uncheck();
   assert.deepEqual(await apis(), mailAndDrive);
+  // The project links are navigation only. Copy the exact selection for Google's manual entry.
+  for (const [name, section] of [
+    ["Configure OAuth scopes", "scopes"],
+    ["Configure OAuth client", "clients"],
+  ] as const) {
+    assert.equal(
+      await editor.getByRole("link", { name, exact: true }).getAttribute("href"),
+      "https://console.cloud.google.com/auth/" + section,
+    );
+  }
+  await page
+    .context()
+    .grantPermissions(["clipboard-read", "clipboard-write"], { origin: fixture.origin });
+  const modify = editor.getByRole("checkbox", { name: scope + "gmail.modify", exact: true });
+  await modify.uncheck();
+  await editor.getByRole("button", { name: "Copy selected scopes" }).click();
+  const copied = editor.getByRole("status").filter({ hasText: "Selected scopes copied." });
+  await copied.waitFor();
+  assert.equal(
+    await page.evaluate(() => navigator.clipboard.readText()),
+    [scope + "gmail.messages.readonly", scope + "drive.readonly", scope + "drive"].join("\n"),
+  );
+  await modify.check();
+  assert.ok(await copied.isHidden());
   const save = responseTo(page, "POST", fixture.origin + "/connection-templates");
   await editor.getByRole("button", { name: "Create template", exact: true }).click();
   const template = entity(responseData(await (await save).json()));

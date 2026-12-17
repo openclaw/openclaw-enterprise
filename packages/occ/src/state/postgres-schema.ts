@@ -457,32 +457,6 @@ export const agents = occSchema.table(
   ],
 );
 
-export const agentWorkloadAssignments = occSchema.table(
-  "agent_workload_assignments",
-  {
-    spiffeId: text("spiffe_id").primaryKey(),
-    agentId: text("agent_id")
-      .notNull()
-      .references(() => agents.id, { onDelete: "cascade" }),
-    revisionId: text("revision_id").notNull(),
-    workloadUid: uuid("workload_uid").notNull().unique(),
-    supervisorUid: uuid("supervisor_uid").notNull().unique(),
-    sandboxId: uuid("sandbox_id").notNull(),
-    sandboxUid: uuid("sandbox_uid").notNull(),
-    generation: text("generation").notNull(),
-    nodeName: text("node_name").notNull(),
-    destination: text("destination").notNull(),
-    state: text("state").notNull().default("pending"),
-  },
-  (table) => [
-    uniqueIndex("agent_workload_current")
-      .on(table.agentId)
-      .where(sql`${table.state} <> 'retired'`),
-    check("agent_workload_distinct_pods", sql`${table.workloadUid} <> ${table.supervisorUid}`),
-    check("agent_workload_valid_state", sql`${table.state} IN ('pending', 'active', 'retired')`),
-  ],
-);
-
 export const workspaceSetups = occSchema.table(
   "workspace_setups",
   {
@@ -827,6 +801,10 @@ export const agentRevisions = occSchema.table(
     check(
       "agent_revisions_deployment_network_grants_valid",
       sql`occ.sandbox_deployment_network_grants_are_valid(${table.admittedSpec})`,
+    ),
+    check(
+      "agent_revisions_network_selectors",
+      sql`occ.sandbox_revision_network_is_current(${table.admittedSpec})`,
     ),
     check(
       "agent_revisions_admitted_snapshot",

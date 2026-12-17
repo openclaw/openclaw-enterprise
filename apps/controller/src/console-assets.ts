@@ -10,6 +10,7 @@ import {
   SandboxNetworkGrantsSchema,
 } from "@openclaw-enterprise/contracts";
 
+import type { SetupLink } from "./console/connection-template-examples.mjs";
 import { templateDraftProblem, type TemplateDraft } from "./console/connection-template-draft.mts";
 import { renderConsoleThemeShell, type ConsoleTheme } from "./console-theme.ts";
 
@@ -111,6 +112,7 @@ const CONSOLE_ASSETS = new Map([
       "agents/starter-model.mts",
       "agents/workspace.mts",
       "agents/access.mts",
+      "agents/configuration-settings.mts",
       "agents/detail.mts",
       "agents/automation-editor.mts",
       "agents/automations.mts",
@@ -299,29 +301,36 @@ function bundledExamples() {
         if (problem) {
           throw new Error(file + ": " + problem);
         }
-        const link = pkg.extensions["ai.openclaw.oce"].setupLink;
-        if (!link) {
+        const links: SetupLink[] | undefined = pkg.extensions["ai.openclaw.oce"].setupLinks;
+        if (!links) {
           return { pluginId, draft };
         }
-        // Only the bundled package can supply a setup link, never an imported template.
+        // Only the bundled package can supply setup links, never an imported template.
         const { mcpServers } = read(name + "/mcp.json") as {
           mcpServers: Record<string, { url: string }>;
         };
-        const url = new URL(link.url);
-        const valuesByServer = Object.fromEntries(
-          Object.entries(mcpServers).map(([id, { url }]) => [url, link.valuesByServer[id]]),
-        );
-        if (
-          url.protocol !== "https:" ||
-          url.username ||
-          url.password ||
-          !("mcpServers" in draft) ||
-          draft.mcpServers.length !== Object.keys(mcpServers).length ||
-          draft.mcpServers.some(({ serverUrl }) => !valuesByServer[serverUrl]?.length)
-        ) {
-          throw new Error(file + ": Provide an HTTPS setup link and values for each MCP server.");
-        }
-        return { pluginId, draft, setupLink: { ...link, valuesByServer } };
+        const setupLinks = links.map((link) => {
+          const url = new URL(link.url);
+          if (url.protocol !== "https:" || url.username || url.password) {
+            throw new Error(file + ": Provide an HTTPS setup link without credentials.");
+          }
+          const parameter = link.serverParameter;
+          if (!parameter) {
+            return link;
+          }
+          const valuesByServer = Object.fromEntries(
+            Object.entries(mcpServers).map(([id, { url }]) => [url, parameter.valuesByServer[id]]),
+          );
+          if (
+            !("mcpServers" in draft) ||
+            draft.mcpServers.length !== Object.keys(mcpServers).length ||
+            draft.mcpServers.some(({ serverUrl }) => !valuesByServer[serverUrl]?.length)
+          ) {
+            throw new Error(file + ": Provide setup link values for each MCP server.");
+          }
+          return { ...link, serverParameter: { ...parameter, valuesByServer } };
+        });
+        return { pluginId, draft, setupLinks };
       });
   });
 }

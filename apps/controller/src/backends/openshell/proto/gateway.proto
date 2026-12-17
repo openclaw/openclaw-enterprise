@@ -852,17 +852,6 @@ message ProviderReadinessObservation {
   bool launch_environment_installed = 9;
   string process_instance_id = 10;
   ProviderReadinessReason reason = 11;
-  // Proposed extension for Agent identity. OpenShell v0.1.11 does not report it.
-  UpstreamIdentityReadiness upstream_identity = 12;
-}
-
-// Present only while the route has a valid certificate and matching signing key.
-message UpstreamIdentityReadiness {
-  string host = 1;
-  uint32 port = 2;
-  string spiffe_id = 3;
-  string certificate_sha256 = 4;
-  google.protobuf.Timestamp expire_time = 5;
 }
 
 message GetProviderRequest {

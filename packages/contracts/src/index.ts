@@ -7,7 +7,9 @@ import type { AgentNetworkProxy } from "./agent-network-proxy.ts";
 import type { HarnessAuthBindingSchema } from "./api/common.ts";
 import type { ConnectionEndpoint } from "./connection-templates.ts";
 import type { CredentialClient } from "./credential-clients.ts";
+import type { DeploymentRequestMatch } from "./credential-deployment.ts";
 import type { DeploymentPolicy } from "./deployment-policy.ts";
+import { validateMatches } from "./deployment-request-match.ts";
 import {
   PluginReleaseSchema,
   type PluginRelease,
@@ -99,8 +101,11 @@ export { SandboxPolicyDecisionSchema, validSandboxPolicyDecision } from "./sandb
 import type { SandboxPolicySnapshot } from "./sandbox-policy.ts";
 
 export type {
+  PublicOnlyAddition,
+  SandboxNetworkEndpoint,
   SandboxNetworkGrant,
   SandboxNetworkPolicyDefault,
+  SandboxNetworkPolicyRule,
   SandboxPolicy,
   SandboxPolicySnapshot,
   SandboxPolicyApplication,
@@ -109,14 +114,27 @@ export type {
   SandboxPolicyRecommendations,
 } from "./sandbox-policy.ts";
 export {
+  ANY_EXECUTABLE,
   SandboxNetworkGrantSchema,
   SandboxNetworkGrantsSchema,
+  SandboxNetworkPoliciesSchema,
   SandboxNetworkPolicyConfiguration,
+  isSandboxNetworkPolicyBinaries,
+  sandboxNetworkPolicyBinaries,
   parseSandboxNetworkPolicyDefaults,
   requireNoSandboxNetworkPolicyDefaults,
   validateSandboxNetworkGrants,
   createSandboxNetworkGrantChecker,
+  mergedPortRanges,
 } from "./sandbox-policy.ts";
+export {
+  derivePublicOnlyAdditions,
+  SandboxNetworkRangeLimitError,
+  sandboxNetworkAuthorityRetained,
+  splitSandboxNetworkAdditions,
+  validatePublicOnlyAdditions,
+  type ScopedSandboxNetworkGrant,
+} from "./sandbox-network-authority.ts";
 export {
   maxRepositoryNetworkGrants,
   parseRepositoryApiLimits,
@@ -959,6 +977,11 @@ export function managedCatalogEntries(releases: readonly PluginCatalogRelease[],
 }
 
 export interface PluginRevisionState {
+  /** Each Plugin keeps its own approval even when the Sandbox receives one shared request. */
+  readonly publicNetworkRequests?: readonly {
+    readonly pluginId: string;
+    readonly request: DeploymentRequestMatch;
+  }[];
   /** Compact metadata only. Full skill content stays in the immutable Namespace release. */
   readonly importedReleases?: PluginReleaseMap;
   readonly driver: PluginDriverIdentity;
@@ -1019,6 +1042,14 @@ const pluginRevision = Type.Object(
     driver: PluginDriverIdentitySchema,
     plugins: PluginDesiredStateSchema,
     importedReleases: Type.Optional(Type.Record(Type.String(), PluginReleaseSchema)),
+    publicNetworkRequests: Type.Optional(
+      Type.Array(
+        Type.Object(
+          { pluginId: Type.String({ minLength: 1 }), request: Type.Unknown() },
+          { additionalProperties: false },
+        ),
+      ),
+    ),
   },
   { additionalProperties: false },
 );
@@ -1030,7 +1061,20 @@ export function validPluginRevisionState(value: unknown): value is PluginRevisio
   if (!Check(PLUGIN_SCHEMA_REFS, pluginRevision, value)) {
     return false;
   }
-  const { driver, plugins, importedReleases = {} } = value as PluginRevisionState;
+  const {
+    driver,
+    plugins,
+    publicNetworkRequests = [],
+    importedReleases = {},
+  } = value as PluginRevisionState;
+  if (
+    publicNetworkRequests.some(
+      ({ pluginId, request }) =>
+        plugins[pluginId]?.enabled !== true || validateMatches([request], "").length > 0,
+    )
+  ) {
+    return false;
+  }
   if (!isNonEmptyString(driver.id) || !isNonEmptyString(driver.implementation)) {
     return false;
   }
@@ -1949,12 +1993,14 @@ export type {
 } from "./drivers/token-service/index.ts";
 
 export {
-  ANY_EXECUTABLE,
   credentialHeader,
+  executablesOverlap,
   injectionRequestMatch,
   intersectCredentialRequests,
+  intersectPorts,
   requestCovered,
   validateInjectionRules,
+  validateMatches,
 } from "./deployment-request-match.ts";
 
 export {

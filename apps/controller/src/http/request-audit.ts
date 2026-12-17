@@ -367,13 +367,6 @@ export function createRequestAudit(deps: RequestAuditDeps): RequestAudit {
     };
   });
 
-  function workloadAttribution(request: FastifyRequest, context?: RequestContext) {
-    const admitted = deps.getAdmission(request);
-    return context && admitted?.method === "agent_workload"
-      ? { actorWorkload: admitted.workload }
-      : undefined;
-  }
-
   function event(
     operation: RequestOperation,
     request: FastifyRequest,
@@ -413,14 +406,14 @@ export function createRequestAudit(deps: RequestAuditDeps): RequestAudit {
     // administrator can tell which of a ServicePrincipal's keys acted. `serviceKeyId` stays
     // the key a key-management event acts on.
     const admitted = deps.getAdmission(request);
-    const actorDetails =
+    const actorKeyDetails =
       admitted?.method === "api_key" && admitted.serviceKeyId !== undefined
         ? { actorServiceKeyId: admitted.serviceKeyId }
-        : workloadAttribution(request, context);
+        : undefined;
     const details =
-      result?.details === undefined && actorDetails === undefined
+      result?.details === undefined && actorKeyDetails === undefined
         ? evidenceDetails
-        : { ...evidenceDetails, ...result?.details, ...actorDetails };
+        : { ...evidenceDetails, ...result?.details, ...actorKeyDetails };
     return factory.create({
       ...(result?.id === undefined ? {} : { id: result.id }),
       installationId,
@@ -582,7 +575,6 @@ export function createRequestAudit(deps: RequestAuditDeps): RequestAudit {
           ...(context === undefined ? {} : { admissionDecisionId: context.admissionDecisionId }),
           ...("reasonCode" in observation ? { reasonCode: observation.reasonCode } : {}),
           details: {
-            ...workloadAttribution(request, context),
             operationId: operation.operationId,
             method: request.method === "HEAD" ? "HEAD" : operation.method,
             ...("statusCode" in observation ? { statusCode: observation.statusCode } : {}),

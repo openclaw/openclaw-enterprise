@@ -63,6 +63,7 @@ import {
   staticCredentialSourceSelection,
 } from "../credential-source-picker.mjs";
 import { providerSupportsCodex, providerSupportsOpenClaw } from "../model-provider-options.mjs";
+import { openModelProviderEditor, providerTemplates } from "../model-providers.mjs";
 import { namedProviderChoices, providerModelTable } from "./named-provider-choices.mjs";
 import { openStaticCredentialSourceDialog } from "../credential-source-dialog.mjs";
 import { type DeviceLogin, createDeviceLogin, deviceLoginOffered } from "./device-login.mjs";
@@ -80,6 +81,10 @@ import {
   createConfigurationCredentialBindings,
 } from "./configuration-credentials.mjs";
 import { workspaceFileProblem } from "./workspace.mjs";
+import {
+  configurationSchemaReader,
+  editableConfigurationViews,
+} from "./configuration-settings.mjs";
 import { namespaceNameProblem } from "../namespaces.mjs";
 import {
   createPresetFields,
@@ -1168,6 +1173,10 @@ function renderAgentForm(
   );
   nativeProvider.value = initialModel?.startsWith("anthropic/") ? "anthropic" : "openai";
   const providers = namedProviderChoices(context, nativeProvider, draft.inputs?.nativeProvider);
+  let loadingProviderTemplates = false;
+  const providerActionStatus = element("p", { className: "hint", role: "status" });
+  const addProvider = button("Add model provider", () => void addModelProvider(), { size: "sm" });
+  const providerActions = element("div", { hidden: true }, addProvider, providerActionStatus);
   const providerFamily = () => (providers.named() ? "openai" : nativeProvider.value);
   function modelOptions(provider = nativeProvider.value) {
     const prompt = element("option", { value: "" }, "Choose a model");
@@ -1420,6 +1429,7 @@ function renderAgentForm(
     { className: "harness-auth-fields" },
     element("legend", {}, "Model provider"),
     field("Provider", nativeProvider),
+    providerActions,
     field("Harness", harness),
     providers.status,
     harnessHint,
@@ -1486,6 +1496,7 @@ function renderAgentForm(
     setModelFieldValue(configuration, currentTemplate());
     configurationError.clear();
     feedback.textContent = "";
+    configurationViews.sync();
     renderChannelEditor();
   });
   function pluginIdsValid(ids: unknown) {
@@ -1937,6 +1948,7 @@ function renderAgentForm(
     modelSourcePicker.reset();
   }
   nativeProvider.addEventListener("change", () => {
+    providerActionStatus.textContent = "";
     // Operator-managed Presets retain the embedded harness required by their fixed binding.
     const provider = providers.selected();
     const targetHarness =
@@ -2882,15 +2894,38 @@ function renderAgentForm(
     // The open credential editor already reports that creation is in progress.
     held: () => undefined,
   });
+  const configurationField = field(
+    "Configuration JSON",
+    configuration,
+    "Provider and model selections update this JSON. Supported Dedicated runtimes provision and deploy from this form unless you set GitHub access per repository. Embedded and unsupported runtimes save a draft for later deployment. Slack token Credential Sources can be selected in the channel editor.",
+    configurationError.node,
+  );
+  // The Agent page's Settings | JSON views, over this form's JSON. The tab names the document, so
+  // the header row has no heading.
+  const configurationViews = editableConfigurationViews({
+    editor: configuration,
+    json: configurationField,
+    schema: configurationSchemaReader(() =>
+      request(`${namespacePath(namespaceId)}/agents/configuration-schema`, {
+        revalidate: false,
+        rereadOnResume: true,
+      }),
+    ),
+    heading: false,
+    isCurrent: () => context.isCurrent(),
+    onUnreadable: () =>
+      configurationError.show("Correct the Configuration JSON before you switch to Settings."),
+  });
+  const inSettingsView = (node: Node) =>
+    configurationViews.head.contains(node) || configurationViews.settings.contains(node);
+  // What reveals the JSON, an error under it for one, also shows the JSON view.
+  configurationField.addEventListener(REVEAL_FIELD, () => configurationViews.show("json"));
   const configurationPanel = element(
     "div",
     {},
-    field(
-      "Configuration JSON",
-      configuration,
-      "Provider and model selections update this JSON. Supported Dedicated runtimes provision and deploy from this form unless you set GitHub access per repository. Embedded and unsupported runtimes save a draft for later deployment. Slack token Credential Sources can be selected in the channel editor.",
-      configurationError.node,
-    ),
+    configurationViews.head,
+    configurationField,
+    configurationViews.settings,
     gatewayCredentialBindings.section,
     reset,
   );
@@ -2917,13 +2952,16 @@ function renderAgentForm(
       ["workspace", "Workspace files", workspacePanel],
     ],
     (panel) => {
-      if (!presetBadge || presetBadge.parentElement === panel) {
+      if (!presetBadge || panel.contains(presetBadge)) {
         return;
       }
       // On Basics the chooser can show a different, unapplied Preset. Keep the origin
       // beside the fields it filled. Channels lives outside the form.
       if (panel === basicsPanel) {
         presetSection.after(presetBadge);
+      } else if (panel === configurationPanel) {
+        // In the Settings | JSON row, so the editor stays still when a Preset arrives.
+        configurationViews.head.prepend(presetBadge);
       } else {
         panel.prepend(presetBadge);
       }
@@ -2958,10 +2996,12 @@ function renderAgentForm(
     { capture: true },
   );
   // The Preset chooser keeps its own variables, draft and checks: the form's do not include it.
-  const inPresetChooser = (target: EventTarget | null) =>
-    target instanceof Node && presetSection.contains(target);
+  // Nor do they include a control of the Settings view: its search and Section select change
+  // nothing, and a setting it changes reaches the form as an input event of the JSON.
+  const outsideFormDraft = (target: EventTarget | null) =>
+    target instanceof Node && (presetSection.contains(target) || inSettingsView(target));
   form.addEventListener("input", (event) => {
-    if (inPresetChooser(event.target)) {
+    if (outsideFormDraft(event.target)) {
       return;
     }
     edited = true;
@@ -2983,7 +3023,7 @@ function renderAgentForm(
     }
   });
   form.addEventListener("change", (event) => {
-    if (!inPresetChooser(event.target)) {
+    if (!outsideFormDraft(event.target)) {
       edited = true;
     }
   });
@@ -3018,7 +3058,7 @@ function renderAgentForm(
   // Whether the reader changed this form itself, not only the Preset variables before it.
   let changedHere = false;
   const markTouched = (event: Event) => {
-    if (inPresetChooser(event.target)) {
+    if (outsideFormDraft(event.target)) {
       return;
     }
     touched ||= event.isTrusted;
@@ -3561,7 +3601,12 @@ function renderAgentForm(
     for (const node of form.querySelectorAll<
       HTMLInputElement | HTMLSelectElement | HTMLButtonElement | HTMLTextAreaElement
     >("button, input, select, textarea")) {
-      if (repositories?.section.contains(node) || presetSection.contains(node)) {
+      // The Settings view follows the Configuration JSON's lock below.
+      if (
+        repositories?.section.contains(node) ||
+        presetSection.contains(node) ||
+        inSettingsView(node)
+      ) {
         continue;
       }
       node.disabled = planLocked;
@@ -3580,6 +3625,9 @@ function renderAgentForm(
     ]) {
       node.disabled ||= Boolean(savedConfiguration);
     }
+    // Provider, model and template changes write the JSON; Settings shows what they wrote.
+    configurationViews.setReadOnly(configuration.disabled);
+    configurationViews.sync();
     for (const node of actions.querySelectorAll("button")) {
       node.disabled = pending;
     }
@@ -3618,10 +3666,16 @@ function renderAgentForm(
     }
     oauthLogin.setActive(usesOAuth && modelSourcePicker.creating);
     oauthLogin.setDisabled(planLocked || saved || oauthDeliveryUnavailable());
-    // Anthropic and a runtime binding fix the mode too; with a pending or saved form they keep it
-    // natively disabled. The Codex harness lock is applied below, once its hint is set.
+    providerActions.hidden =
+      context.installationAdmin !== true ||
+      Boolean(binding) ||
+      dedicatedModelDelivery() !== "proxy" ||
+      namespacePermissions?.agents?.create === false;
+    addProvider.disabled = nativeProvider.disabled;
+    addProvider.setAttribute("aria-busy", String(loadingProviderTemplates));
     const provider = providers.selected();
     const named = providers.named();
+    // The Codex Harness lock is applied below, after its hint is set.
     const modeNativelyDisabled =
       named ||
       mode.disabled ||
@@ -4272,17 +4326,74 @@ function renderAgentForm(
     }
     capabilityDiscoveryDone = true;
   }
+  function loadProviders() {
+    return providers.load(openclawModeUsable("dedicated"), () => {
+      modelChoice.replaceChildren(...modelOptions());
+      modelChoice.value = model.value;
+      updateControls();
+    });
+  }
+  async function addModelProvider() {
+    if (loadingProviderTemplates || presets.refuseUnused()) {
+      return;
+    }
+    const isCurrent = () => context.isCurrent() && addProvider.isConnected;
+    loadingProviderTemplates = true;
+    providerActionStatus.textContent = "Loading Connection Templates…";
+    updateControls();
+    try {
+      const templates = await providerTemplates(context);
+      if (!isCurrent()) {
+        return;
+      }
+      providerActionStatus.textContent = "";
+      if (nativeProvider.disabled) {
+        return;
+      }
+      openModelProviderEditor(context, {
+        parent: context.view,
+        templates,
+        onReload: () => void loadProviders(),
+        async onSaved(saved) {
+          const previousProvider = nativeProvider.value;
+          const loaded = await loadProviders();
+          if (!isCurrent()) {
+            return;
+          }
+          const selected =
+            loaded &&
+            !nativeProvider.disabled &&
+            nativeProvider.value === previousProvider &&
+            providers.select(saved.id);
+          providerActionStatus.textContent = selected
+            ? "Model provider saved. Choose a matching Model credential."
+            : "Model provider saved. Check its availability in the Provider list.";
+        },
+      });
+    } catch (error) {
+      if (!isCurrent()) {
+        return;
+      }
+      if (requestFailure(error).status === 401) {
+        context.onExpired();
+        return;
+      }
+      providerActionStatus.textContent =
+        "Could not load Connection Templates. Select Add model provider to retry.";
+    } finally {
+      loadingProviderTemplates = false;
+      if (isCurrent()) {
+        updateControls();
+      }
+    }
+  }
   function afterCapabilities() {
     if (
       !binding &&
       dedicatedModelDelivery() === "proxy" &&
       namespacePermissions?.agents?.create !== false
     ) {
-      void providers.load(openclawModeUsable("dedicated"), () => {
-        modelChoice.replaceChildren(...modelOptions());
-        modelChoice.value = model.value;
-        updateControls();
-      });
+      void loadProviders();
     }
     // A mode the form chose but the Installation refuses becomes the usable one, if any.
     if (

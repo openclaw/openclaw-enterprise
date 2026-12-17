@@ -289,8 +289,8 @@ See the [request example](../guides/topics/iam.md#add-a-person) and
 
 ## Authorization and failures
 
-For each protected request, OCC resolves the caller through the selected IAM
-Driver and authorizes the exact resource
+For each protected request, OCC resolves the session user or service-key
+principal through the selected IAM Driver and authorizes the exact resource
 operation. Each identity lookup
 and authorization decision loads current IAM policy, so account and permission
 changes are visible across controller instances. Caller-supplied identity
@@ -307,9 +307,7 @@ Anonymous session inspection returns `200` with `data: null`.
 
 ## Automation credentials
 
-Non-Agent automation uses [service API keys](authentication/service-api-keys.md).
-Dedicated Codex Agents can use the experimental
-[workload listener](authentication/agent-workloads.md). Both require IAM grants.
+Non-Agent automation uses `x-api-key` with an existing IAM ServicePrincipal. [Service API keys](authentication/service-api-keys.md) defines issuance, credential precedence, exact scope, revocation, audit behavior, and failures. Keys do not inherit their issuer’s permissions or create human sessions.
 
 ## Evidence and related references
 

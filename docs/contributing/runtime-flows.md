@@ -40,7 +40,6 @@ from each trace; for commands to run locally, see [Testing](../testing/README.md
 - [Namespace IAM policy](../flows/namespace-iam-policy.md): authorized Role and AccessBinding changes and audit delivery
 
 - [Local password authentication](../flows/local-password-authentication.md) and [service API keys](../flows/service-api-keys.md)
-- [Agent workload identity](../flows/agent-workload-identity.md)
 - [Secret storage and delivery](../flows/secret-storage-and-delivery.md)
 - [Credential source lifecycle](../flows/credential-source-lifecycle.md): gateway registration, Agent binding, admission, and retried deletion
 - [Harness authentication binding](../flows/native-service-account-credential-delivery.md) and [ServiceAccount Driver credential delivery](../flows/service-account-driver-credential-delivery.md)

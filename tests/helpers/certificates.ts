@@ -35,7 +35,7 @@ interface CertificateAuthorityOptions {
   run?: OpenSslRunner | undefined;
 }
 
-type LeafUsage = "serverAuth" | "clientAuth" | "serverAuth,clientAuth";
+type LeafUsage = "serverAuth" | "clientAuth";
 
 interface SignedLeafOptions {
   name: string;

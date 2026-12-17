@@ -67,7 +67,7 @@
           "Agent creation saves native models for dedicated and embedded harnesses": "agent/switch-model",
           "Create Agent offers browser chat only on an enabled installation and submits an explicit opt-in": "agent/open-native-admin",
           "Create Agent binds a saved provider to a matching Namespace credential": "agent/switch-model",
-          "Create Agent offers Dedicated OpenClaw for a saved Chat Completions provider on port 8443": "agent/switch-model"
+          "Create Agent registers a Chat Completions provider with a custom base path and saves selected models": "agent/switch-model"
         }
       }
     },
@@ -389,7 +389,8 @@
           "a refused direct grant stays distinct from an unanswered grant on the current page": "drivers/iam/grant-access",
           "generated: tests/browser/console-direct-credential-sources.test.ts :: `an interrupted grant body preserves a received ${status} while an unreadable success stays unconfirmed`": "drivers/iam/grant-access",
           "a direct API credential save with an unknown outcome holds the page until Reload": "credentials/manage-source",
-          "a member Direct API save receipt follows Deploy permission": "drivers/iam/grant-access"
+          "a member Direct API save receipt follows Deploy permission": "drivers/iam/grant-access",
+          "Agent network review shows the approved requests on protected ports and saves both ports for deployment": "network/enforce-egress"
         }
       }
     },

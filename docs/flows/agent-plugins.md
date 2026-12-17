@@ -1,7 +1,7 @@
 ---
 created: 2026-09-08
-updated: 2026-12-14
-last_updated_session: authoring-run/b7245396-f1d8-478f-b43f-757d772cb4c2
+updated: "2026-12-15"
+last_updated_session: "authoring-run/a075746a-72dd-488f-a764-4deb0b43e237"
 ---
 
 # Agent Plugin Deployment Flow
@@ -132,11 +132,11 @@ Out-of-range **Plugin selections JSON** blocks [Save](../../apps/controller/src/
 
 `packages/occ/src/agent-deployment-admission.ts:admitAgentDeployment`
 
-OCC checks `operate`, Template and slot eligibility for [selected Sources](../../packages/occ/src/plugin-credential-bindings.ts) on save. Deployment rechecks caller and Agent authority, intersects reviewed requests with the Template and saves its version and policy. See [delivery limits](../reference/credential-sources.md#bind-a-source-to-an-agent).
+OCC checks [Source `operate`, Templates and slots](../../packages/occ/src/plugin-credential-bindings.ts) on save. Deployment rechecks caller and Agent authority and intersects requests with the Template before freezing its version. [OpenShell](../../apps/controller/src/composition/openshell-credential-admission.ts) checks route conflicts before revision creation. See [provider limits](../reference/drivers/credential-proxy.md#limits).
 
 The [Driver](../../apps/controller/src/drivers/plugin/managed-catalog.ts) omits idle servers from credentials and revisions. [Both stores](../../packages/occ/src/state/platform-state.ts) check active selections against the locked draft. MCP-only plugins require a tool. [Compute](../../apps/controller/src/drivers/compute/kubernetes/imported-plugin-delivery.ts) verifies imported digests.
 
-- **Microsoft Graph.** [OCC](../../packages/occ/src/plugin-credential-bindings.ts) intersects Graph methods and paths with Template destinations. [OpenShell](../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts) checks the binding against the release. `binary: "/**"` lets any process use the [worker reader](../../deploy/runtime/openshell-direct-credentials.cjs).
+- **Microsoft Graph.** [OpenShell](../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts) checks release bindings. `/**` covers every [worker process](../../deploy/runtime/openshell-direct-credentials.cjs).
 - **Shared MCP.** [Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts) groups tools and assigns placeholders per server, even with one [Google Workspace](../../apps/controller/plugins/oce-google-workspace/README.md) Source.
 - **Skills and MCP.** OpenClaw loads Gateway skills with [native precedence](../reference/namespace-plugin-releases.md#skill-selection). The [Codex adapter](../../apps/controller/src/drivers/compute/kubernetes/codex-local-marketplace.ts) packages bundled and imported releases. [Startup](../../apps/controller/src/drivers/compute/kubernetes/codex-imported-plugins-runtime.ts) verifies skills and tools. Public `notLoggedIn` requires matching origin and tools.
 - **OpenClaw MCP.** Worker advertises selected tools. Gateway checks server, tool and policy. Hooks and cross-node calls return Code Mode results or denials. Managed servers get placeholders. OpenShell enforces tool names. OCC rejects public routes that could receive credentials.
@@ -326,6 +326,10 @@ OpenClaw model probes cap CPU-based deadlines at 600 s. CPU wait is max(PSI, thr
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-15 22:57: Trace managed request admission before Plugin deployment. (authoring-run/a075746a-72dd-488f-a764-4deb0b43e237 - 8e06d5ad9120e99ed47ac5a87894e5182d0ea842)
+
+- 2026-12-15 02:36: Separate Plugin selection from managed deployment. (authoring-run/bdf59387-c9f9-40dd-88fe-b87c389319f0 - 107637c5b1136abe16529a8826b99575ee1709c9)
 
 - 2026-12-14 21:33: Trace server selection and deployment for shared accounts. (authoring-run/b7245396-f1d8-478f-b43f-757d772cb4c2 - d01869112459201b5ee0c172aeda3c7b04d60434)
 

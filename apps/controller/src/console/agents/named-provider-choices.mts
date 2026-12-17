@@ -24,6 +24,7 @@ export function namedProviderChoices(
   restoredId: string | undefined,
 ) {
   const providers = new Map<string, ModelProvider>();
+  let generation = 0;
   const status = element("p", { className: "hint", role: "status", hidden: true });
   const named = () => picker.value.startsWith("mpr_");
   const selected = () => providers.get(picker.value);
@@ -34,14 +35,17 @@ export function namedProviderChoices(
     picker.append(group);
   }
   async function load(dedicatedOpenClaw: boolean, onRestore: () => void) {
+    const request = ++generation;
+    const isCurrent = () => request === generation && context.isCurrent() && picker.isConnected;
     status.hidden = false;
     status.textContent = "Loading saved providers…";
     try {
       const list = await usableProviders(context);
-      if (!context.isCurrent() || !picker.isConnected) {
+      if (!isCurrent()) {
         return;
       }
       const current = picker.value;
+      providers.clear();
       group.replaceChildren();
       for (const provider of list) {
         providers.set(provider.id, provider);
@@ -69,8 +73,9 @@ export function namedProviderChoices(
       if (named()) {
         onRestore();
       }
+      return true;
     } catch (error) {
-      if (!context.isCurrent() || !picker.isConnected) {
+      if (!isCurrent()) {
         return;
       }
       if (requestFailure(error).status === 401) {
@@ -78,10 +83,21 @@ export function namedProviderChoices(
         return;
       }
       status.textContent = "Saved providers are unavailable. Refresh the page to try again.";
-      if (group.firstElementChild) {
-        group.firstElementChild.textContent = "Saved provider unavailable";
+      if (named() && !selected()) {
+        const current = picker.selectedOptions[0];
+        if (current) {
+          current.textContent = "Saved provider unavailable";
+        }
       }
     }
+  }
+
+  function select(id: string) {
+    if (Array.from(picker.options).some((option) => option.value === id && !option.disabled)) {
+      picker.value = id;
+      picker.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    return picker.value === id;
   }
 
   function offered(harness: string) {
@@ -89,7 +105,7 @@ export function namedProviderChoices(
     return harness === "openclaw" ? models.filter(hasOpenClawMetadata) : models;
   }
 
-  return { status, load, named, selected, offered };
+  return { status, load, named, selected, select, offered };
 }
 
 /** One accessible list. Arrow keys on a radio move only between checked models. */

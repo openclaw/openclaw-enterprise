@@ -9,12 +9,10 @@ specs/
   .archive/  Preserved historical specifications
 ```
 
-An RFC defines a decision; a plan describes its implementation. Plans can also
-stand alone, and link relevant RFCs through `rfc` frontmatter.
-Browse [implementation plans](plans/) directly for delivery records.
 See the [specification process](../docs/contributing/specifications.md) for
-authoring, naming, and review. New RFCs use `yyyymmdd-title`; existing numeric
-RFCs keep the names and links listed below.
+naming, companion files and review. Browse [implementation plans](plans/) for
+delivery records. Plans can stand alone or link an RFC in `rfc` frontmatter.
+New RFCs use `yyyymmdd-title`. Numeric RFCs retain their names and links.
 
 ## RFCs
 
@@ -36,6 +34,7 @@ records the removal of public Namespace Secrets and the remaining runtime checks
 
 | RFC                                                                                                                                                      | Status | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Author                                                   |
 | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| [RFC-20261215-shared-sandbox-network-policy](rfcs/20261215-shared-sandbox-network-policy.md) | ✅ | [Network policy](../docs/reference/sandbox-policies.md) ([#8805](https://github.com/openclaw/openclaw-enterprise/pull/8805)) and [Box shared ports](../docs/reference/drivers/strands-box.md#private-addresses-on-shared-ports) ([#8867](https://github.com/openclaw/openclaw-enterprise/pull/8867)). [Verification limits](rfcs/20261215-shared-sandbox-network-policy.md#delivery-and-verification). | [@kevinlin-openai](https://github.com/kevinlin-openai) |
 | [RFC-20261214-oidc-group-claim-mapping](rfcs/20261214-oidc-group-claim-mapping.md) | ✅ | Provider [`groupMappings`](../docs/reference/authentication/team-enrollment.md#map-claim-values-to-groups) set memberships at OIDC sign-in ([#8815](https://github.com/openclaw/openclaw-enterprise/pull/8815)). Fixture IdP proof only. | [@EmilienM](https://github.com/EmilienM) |
 | [RFC-20261214-agent-plugin-selections](rfcs/20261214-agent-plugin-selections.md) | ✅ | [#8718](https://github.com/openclaw/openclaw-enterprise/pull/8718) pins [selected releases](../docs/reference/namespace-plugin-releases.md). | [@stevenlee-oai](https://github.com/stevenlee-oai) |
 | [RFC-20261214-active-plugin-revisions](rfcs/20261214-active-plugin-revisions.md) | ✅ | [#8585](https://github.com/openclaw/openclaw-enterprise/pull/8585) keeps idle MCP connections out of revisions and credential grants. | [@stevenlee-oai](https://github.com/stevenlee-oai) |

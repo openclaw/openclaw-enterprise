@@ -80,6 +80,12 @@ const fixtureObject = Type.Object({
   immutable: Type.Optional(Type.Boolean()),
 });
 
+function exactReplyPrompt(nonce) {
+  // OpenClaw appends runtime facts to the first user message. Give the nonce
+  // a clear end so the model does not copy those facts into its reply.
+  return `Reply with exactly ${nonce} and no other text.`;
+}
+
 function selectedTestTitle() {
   if (signinSelected) {
     return "Owned P/A sign-in receipts survive only the admitted controller transitions";
@@ -1370,7 +1376,7 @@ test(
         finalRevision = revision.id;
         if (round === 1) {
           const nonce = `DENIED_${suffix}`;
-          const prompt = `Reply exactly: ${nonce}`;
+          const prompt = exactReplyPrompt(nonce);
           const output = await run("python3", [
             "tests/helpers/tui-pty.py",
             "expect-failure",
@@ -1400,8 +1406,8 @@ test(
         }
         const first = `TUI_${round}_A_${randomBytes(8).toString("hex")}`;
         const second = `TUI_${round}_B_${randomBytes(8).toString("hex")}`;
-        const firstPrompt = `Reply exactly: ${first}`;
-        const secondPrompt = `Reply exactly: ${second}`;
+        const firstPrompt = exactReplyPrompt(first);
+        const secondPrompt = exactReplyPrompt(second);
         const output = await run(
           "python3",
           [
@@ -1951,8 +1957,8 @@ test(
 
       const firstNonce = `UPGRADE_A_${randomBytes(8).toString("hex")}`;
       const secondNonce = `UPGRADE_B_${randomBytes(8).toString("hex")}`;
-      const firstPrompt = `Reply exactly: ${firstNonce}`;
-      const secondPrompt = `Reply exactly: ${secondNonce}`;
+      const firstPrompt = exactReplyPrompt(firstNonce);
+      const secondPrompt = exactReplyPrompt(secondNonce);
       const modelOutput = await run(
         "python3",
         [

@@ -8,15 +8,13 @@ const INSPECTED_WORKSPACE_PREFIX = "planned-runtime:v3:";
 
 export const IMMUTABLE_IMAGE_DIGEST = /@sha256:[a-f0-9]{64}$/;
 
-export function isImmutableRuntimeImage(image: string) {
-  return IMMUTABLE_IMAGE_DIGEST.test(image) && imageReferenceProblem(image) === undefined;
-}
-
 export function immutableRuntimeImages({
   gateway,
   agent,
 }: Pick<ReplacementRuntime, "gateway" | "agent">): boolean {
-  return [gateway, agent].every(isImmutableRuntimeImage);
+  return [gateway, agent].every(
+    (image) => IMMUTABLE_IMAGE_DIGEST.test(image) && imageReferenceProblem(image) === undefined,
+  );
 }
 
 export interface ReplacementRuntime {

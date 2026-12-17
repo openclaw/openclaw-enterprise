@@ -9,7 +9,7 @@ import { protectedText, redactQaError } from "./qa-secrets.ts";
 import { waitFor } from "./qa-wait.ts";
 import { loadYaml } from "./kubernetes-yaml.ts";
 
-const nativeReadScript = String.raw`
+export const nativeReadScript = String.raw`
 (async () => {
 if (process.env.OPENCLAW_CODEX_PLUGINS_PREPARED !== "true") {
   throw new Error("OpenShell must prepare the selected plugins.");

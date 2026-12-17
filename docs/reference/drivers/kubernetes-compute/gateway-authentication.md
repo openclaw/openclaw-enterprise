@@ -164,7 +164,7 @@ identity, which native roles must allow to administer.
 ## Device grants
 
 This section applies to static human ingress. OCC delegated browser access does
-not use these grants.
+not use these grants. On a static trusted-proxy connection, an approved Control UI device can receive a personal device token bound to the signed-in profile. The scope header still caps each trusted-proxy WebSocket connection.
 
 Human allowlists forbid `operator.admin` in `deviceAutoApprove.scopes`, including
 surrounding whitespace. Device grants are unioned with `identityScopes`; grant

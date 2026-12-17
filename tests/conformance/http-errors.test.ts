@@ -48,7 +48,6 @@ import {
   PluginDiscoveryError,
   PluginPolicyValidationError,
   PostgresCommitOutcomeUnknownError,
-  ProtectedExecutionNetworkPolicyError,
   RepositoryBindingSelectionError,
   RepositoryGitProfileUnsupportedError,
   RepositoryGitSenderUnqualifiedError,
@@ -241,16 +240,6 @@ const cases = [
       code: "CREDENTIAL_TOKEN_UNSETTLED",
       message:
         "A GitHub token issued for this credential source may still be valid, so it cannot be deleted yet. Retry the deletion after 2026-10-23T01:41:00.000Z, when GitHub's maximum token lifetime has passed.",
-    },
-  ],
-  [
-    "network policy additions refused at save explain how to clear the rules",
-    new ProtectedExecutionNetworkPolicyError(),
-    {
-      status: 409,
-      code: "SANDBOX_POLICY_PROTECTED_EXECUTION",
-      message:
-        "The active version has a fixed network policy. Clear the saved additions before deploying again.",
     },
   ],
   [

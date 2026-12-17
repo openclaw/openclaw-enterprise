@@ -148,9 +148,6 @@ export async function composeProduction(
   };
 
   const auditEnabled = config.controlPlaneAuditEnabled === true;
-  if (config.drivers.agentWorkload && !auditEnabled) {
-    throw new Error("The Agent workload listener requires control-plane auditing.");
-  }
   const openShellAuditHeaders =
     auditEnabled && config.privateGatewayRuntimeAudit ? config.openShellAuditHeaders : undefined;
   const pool = await createPostgresPool(config.databaseUrl, {
@@ -378,19 +375,8 @@ export async function composeProduction(
       throw new Error("Native admin UI access requires OCC_GATEWAY_API_KEY_PATH.");
     }
 
-    const workloadListener = config.drivers.agentWorkload
-      ? await (
-          await import("../admission/workload-listener.ts")
-        ).createWorkloadListener(
-          config.drivers.agentWorkload,
-          pool,
-          persistedInstallation.id,
-          config.host,
-        )
-      : undefined;
     phaseCompleted("controller");
     const app = createFastifyApp({
-      ...(workloadListener && { workloadListener }),
       ...(config.consoleTheme === undefined ? {} : { consoleTheme: config.consoleTheme }),
       ...(config.metrics === undefined ? {} : { metrics: config.metrics }),
       controller,
