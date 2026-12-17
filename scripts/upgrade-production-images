@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# An exported BASHOPTS can make distinct YAML cache keys and settings compare equal.
+shopt -u nocasematch
 
 usage() {
   cat >&2 <<'EOF'
@@ -734,6 +736,29 @@ verify_installation_switch() {
     "$evidence_dir/before-candidate-installation-secret.json"
 }
 
+read_live_installation() {
+  if [[ -f "$evidence_dir/before-candidate-installation-secret.json" ]]; then
+    verify_installation_switch
+  else
+    "${kube[@]}" --namespace "$namespace" get secret "$installation_secret" --output json >"$live_secret"
+    jq -e --arg id "$installation_id" --slurpfile before "$evidence_dir/before-live-installation-secret.json" '
+      .metadata.uid == $before[0].metadata.uid and
+      .metadata.annotations["openclaw.dev/installation-id"] == $id and
+      (.data | del(.[$key])) == ($before[0].data | del(.[$key]))
+    ' --arg key "$installation_key" "$live_secret" >/dev/null || die "the Installation Secret identity or unrelated data changed."
+  fi
+  jq -er --arg key "$installation_key" '.data[$key] | strings' "$live_secret" |
+    python3 -c 'import base64,sys; sys.stdout.buffer.write(base64.b64decode(sys.stdin.buffer.read().strip(), validate=True))' \
+      >"$live_installation" ||
+    die "cannot read the selected Installation Secret key. Keep the maintenance freeze and original evidence. Reconcile the Secret before resuming."
+}
+
+verify_changed_installation() {
+  [[ -f "$evidence_dir/installation-changed" ]] || return 0
+  read_live_installation
+  cmp -s "$live_installation" "$candidate_installation" || die "$installation_drift"
+}
+
 # Prints the quoted name of the resource that the OCC read ARGS returns, or
 # nothing when the read fails. tojson escapes C0 controls and DEL; C1 controls
 # are replaced too, so a name cannot forge lines or terminal sequences.
@@ -995,11 +1020,15 @@ if ((cleanup_only)); then
   jq --argjson complete "$([[ $cleanup_status == 0 ]] && echo true || echo false)" \
     '{version: 1, complete: $complete, unknown: .unknown}' <<<"$cleanup_state" \
     >"$evidence_dir/preflight-cleanup-result.json"
-  if ((cleanup_status)); then
-    warn "preflight cleanup is incomplete; inspect $evidence_dir/preflight-cleanup-result.json and preflight-cleanup.err. Original upgrade lock and history are unchanged."
-  else
-    warn "recorded preflight Kubernetes resources are gone; result: $evidence_dir/preflight-cleanup-result.json. This does not authorize upgrade resume or remove the original upgrade lock."
-  fi
+  # The result write succeeded. A failed final notice must not replace its status.
+  (
+    trap '' PIPE XFSZ
+    if ((cleanup_status)); then
+      warn "preflight cleanup is incomplete; inspect $evidence_dir/preflight-cleanup-result.json and preflight-cleanup.err. Original upgrade lock and history are unchanged."
+    else
+      warn "recorded preflight Kubernetes resources are gone; result: $evidence_dir/preflight-cleanup-result.json. This does not authorize upgrade resume or remove the original upgrade lock."
+    fi
+  ) || true
   exit "$cleanup_status"
 fi
 ((previous_process_settled == 0 && evidence_unrestored == 0)) ||
@@ -1530,6 +1559,18 @@ if b"\0" in data:
 sys.stdout.buffer.write(data)'
 }
 
+# Relay only complete, recognized lines from the candidate image. A blocker may
+# have no known Agent, but an automatic cleanup must identify an exact target.
+legacy_proxy_report() {
+  local uuid='[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'
+  local pattern="Legacy Proxy cleanup: ns_$uuid agt_$uuid Remove retired settings automatically"
+  if [[ "$1" == blocked ]]; then
+    local actions='Stop Agent|Clear saved repository selections|Settle pending work|Settle credential withdrawal|Settle credential delivery|Retire Git credentials with original issuer'
+    pattern+="|Legacy Proxy blocker: (ns_$uuid|-) (agt_$uuid|-) ($actions)"
+  fi
+  LC_ALL=C grep -Ex "$pattern" "$evidence_dir/preflight-migration.log" || true
+}
+
 # All preflight components share UID-bound creation, observation, and cleanup.
 # The migration check keeps the initializer's database identity; API and worker
 # use the candidate configuration and their own startup identities.
@@ -1679,6 +1720,9 @@ run_preflight_jobs() {
             grep -qx installation-startup-ready "$evidence_dir/preflight-$component.log" ||
               message="the $component startup preflight succeeded without its result line; no ${writer_qualifier}OCC writer was stopped."
           fi
+          if [[ -z "$message" && "$component" == migration ]] && (( ! migration_check_only )); then
+            legacy_proxy_report checked >&2
+          fi
           if [[ -z "$message" && "$component" == api && -n "$drafts" ]] &&
             grep -qx agent-draft-check-unavailable "$evidence_dir/preflight-api.log"; then
             warn "the selected controller image cannot check Agent drafts before the upgrade; OCC checks each draft when the upgrade deploys it."
@@ -1722,6 +1766,7 @@ run_preflight_jobs() {
               elif . == [["migration.failed", "MIGRATION_LEGACY_CONFIGURATION_BINDINGS"]] then "configuration-bindings"
               elif . == [["migration.failed", "MIGRATION_LEGACY_PROXY_REFERENCES"]] then "channel-proxy"
               elif . == [["migration.failed", "MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING"]] then "legacy-proxy"
+              elif . == [["migration.failed", "MIGRATION_SANDBOX_NETWORK_POLICY_PENDING"]] then "sandbox-policy"
               else empty end
             ' "$evidence_dir/preflight-migration.log" 2>/dev/null) || migration_failure=''
           fi
@@ -1740,8 +1785,13 @@ run_preflight_jobs() {
             message="Old Configuration bindings block the upgrade (MIGRATION_LEGACY_CONFIGURATION_BINDINGS). No ${writer_qualifier}Agent or OCC writer was stopped. Remove Namespace Secret bindings from Configuration drafts and settle pending provisioning on the installed release. Back up any data you need. Delete an Agent only if a retained revision contains an old binding. Deletion permanently removes its workspace and version history. Keep any stopped writers stopped."
           elif [[ "$migration_failure" == channel-proxy ]]; then
             message="Old channel proxy credentials block the upgrade (MIGRATION_LEGACY_PROXY_REFERENCES). No ${writer_qualifier}OCC writer was stopped. Clear old proxy credentials from Agent drafts and settle pending provisioning work on the installed release. Back up any data you need. Deletion permanently removes the workspace and version history. Delete an Agent only if a retained revision uses the old credential. Recreate it with a Source after the upgrade. Keep any stopped writers stopped."
+          elif [[ "$migration_failure" == sandbox-policy ]]; then
+            message="Incompatible sandbox network policies block the upgrade (MIGRATION_SANDBOX_NETWORK_POLICY_PENDING). No ${writer_qualifier}Agent or OCC writer was stopped. Stop the affected Agents and let the original Worker settle pending work. See preflight-migration.log in $evidence_dir. After upgrade, deploy new revisions from reviewed settings."
           elif [[ "$migration_failure" == legacy-proxy ]]; then
             message="The selected controller image cannot retire unsettled legacy Proxy delivery (MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING). Stop affected Agents and settle their pending legacy Proxy work on the installed controller before retrying. If protected Git tokens remain after Stop, ask the credential owner to retire them with the original Driver registration and issuer. If either is unavailable, preserve the database and defer the upgrade. No ${writer_qualifier}Agent or OCC writer was stopped. See preflight-migration.log in $evidence_dir."
+            local details
+            details=$(legacy_proxy_report blocked)
+            [[ -z "$details" ]] || message+=$'\n'"$details"
           elif [[ "$migration_failure" == connections ]]; then
             message="retained OAuth consent or template-backed Sources block migration 0097 (MIGRATION_OAUTH_CONNECTIONS_PENDING). No ${writer_qualifier}OCC writer was stopped. Ask the credential owner to retire affected Sources on the installed release and confirm consent cleanup before retrying. Keep any stopped writers stopped."
           elif [[ "$migration_failure" == oauth ]]; then
@@ -2222,6 +2272,7 @@ check_migration() {
   recheck_migration_release after "$evidence_dir/before-helm-status.json"
   history=$(migration_history_result migration.checked "$evidence_dir/preflight-migration.log") ||
     die "the installed database check did not report one nonempty, recognized migration history. See preflight-migration.log in $evidence_dir."
+  legacy_proxy_report checked >&2
   printf '%s\n' "$history" >"$upgrade_evidence_dir/migration-check-passed"
   printf 'Migration check passed (history: %s). The temporary Job and its Pod are gone. Evidence: %s\n' \
     "$history" "$evidence_dir"
@@ -3041,6 +3092,15 @@ progress "Checking the candidate release and startup."
 helm_attempt=$(python3 scripts/upgrade-helm-state.py new "$evidence_dir" "$release" "$values" "${helm_args[@]}")
 candidate_values="$evidence_dir/helm-attempts/$helm_attempt/values.yaml"
 rendered="$evidence_dir/helm-attempts/$helm_attempt/rendered.yaml"
+# Show the review before the candidate can refuse a retired Box configuration.
+if yaml_json "$candidate_installation" 2>/dev/null &&
+  jq -e '.drivers.sandbox | has("package") == false and .id != null' >/dev/null 2>&1 <<<"$yaml_text"; then
+  progress "Review sandbox network access before replacement. Exact names can reach private DNS answers. Check protected cluster ranges and replace any Box endpoint list with reviewed networkPolicies."
+  if jq -e '.sandboxNetworkPolicyDefaults == null' >/dev/null 2>&1 <<<"$yaml_text"; then
+    progress "Omitting sandboxNetworkPolicyDefaults enables anonymous GitHub clone and fetch on eligible deployments unless an operator rule conflicts. Set [] to disable this default."
+  fi
+  progress "Repository Read and Write grants permit every sandbox process to GET that repository's public metadata without a credential or network ceiling entry."
+fi
 preflight_startup
 if [[ -f "$evidence_dir/before-candidate-installation-secret.json" ]]; then
   verify_installation_switch
@@ -3202,22 +3262,21 @@ matches_yaml "$evidence_dir/current-live-values.yaml" "$evidence_dir/before-live
   die "live Helm values changed outside this upgrade."
 
 live_secret="$evidence_dir/current-live-installation-secret.json"
-if [[ -f "$evidence_dir/before-candidate-installation-secret.json" ]]; then
-  verify_installation_switch
+live_installation="$evidence_dir/current-live-installation.yaml"
+installation_drift="the live Installation Secret does not match the prepared bytes. Keep the maintenance freeze and original evidence. Reconcile the Secret and Helm state before resuming."
+read_live_installation
+replace_installation_secret=0
+if [[ ! -f "$evidence_dir/installation-changed" ]]; then
+  matches_yaml "$live_installation" "$candidate_installation" ||
+    die "the live Installation Secret changed outside this upgrade."
+elif [[ ! -f "$evidence_dir/before-candidate-installation-secret.json" && ! -f "$evidence_dir/helm-started" ]] &&
+  cmp -s "$live_installation" "$evidence_dir/before-live-installation.yaml"; then
+  # Only the original live bytes can still need replacement. Helm intent follows
+  # the write, so seeing those bytes again after intent also requires reconciliation.
+  replace_installation_secret=1
 else
-  "${kube[@]}" --namespace "$namespace" get secret "$installation_secret" --output json >"$live_secret"
-  jq -e --arg id "$installation_id" --slurpfile before "$evidence_dir/before-live-installation-secret.json" '
-    .metadata.uid == $before[0].metadata.uid and
-    .metadata.annotations["openclaw.dev/installation-id"] == $id and
-    (.data | del(.[$key])) == ($before[0].data | del(.[$key]))
-  ' --arg key "$installation_key" "$live_secret" >/dev/null || die "the Installation Secret identity or unrelated data changed."
+  cmp -s "$live_installation" "$candidate_installation" || die "$installation_drift"
 fi
-jq -er --arg key "$installation_key" '.data[$key]' "$live_secret" |
-  python3 -c 'import base64,sys; sys.stdout.buffer.write(base64.b64decode(sys.stdin.buffer.read().strip(), validate=True))' \
-    >"$evidence_dir/current-live-installation.yaml"
-matches_yaml "$evidence_dir/current-live-installation.yaml" "$evidence_dir/before-live-installation.yaml" ||
-  matches_yaml "$evidence_dir/current-live-installation.yaml" "$candidate_installation" ||
-  die "the live Installation Secret changed outside this upgrade."
 
 if [[ ! -f "$evidence_dir/helm-started" ]]; then
   jq -e --slurpfile before "$evidence_dir/before-helm-status.json" \
@@ -3244,8 +3303,6 @@ if [[ -e "$evidence_dir/helm-recovery" || -L "$evidence_dir/helm-recovery" ]]; t
     die "Helm recovery is unresolved; preserve its evidence and reconcile manually. Do not replay recovery."
   helm_complete=1
 elif ((recover_helm)); then
-  matches_yaml "$evidence_dir/current-live-installation.yaml" "$candidate_installation" ||
-    die "Helm recovery requires the exact candidate Installation."
   recovery_attempt=$(python3 scripts/upgrade-helm-state.py check-recovery "$evidence_dir" "$release" "$execution_kubeconfig" "$context" "$namespace") ||
     die "Helm recovery preconditions failed; no recovery preflight or rollback was started."
   rendered="$evidence_dir/helm-attempts/$recovery_attempt/rendered.yaml"
@@ -3277,9 +3334,6 @@ if [[ -f "$evidence_dir/helm-started" ]] && ((helm_complete == 0)); then
     helm_complete=1
   fi
 fi
-if ((helm_complete)) && ! matches_yaml "$evidence_dir/current-live-installation.yaml" "$candidate_installation"; then
-  die "Helm selected the candidate but the live Installation Secret does not; investigate before continuing."
-fi
 retry_separate_handoff=0
 retry_migration=''
 if [[ -f "$evidence_dir/helm-started" ]] && ((helm_complete == 0)); then
@@ -3303,15 +3357,12 @@ if [[ -f "$evidence_dir/helm-started" ]] && ((helm_complete == 0)); then
 fi
 
 if ((helm_complete == 0)); then
-  replace_installation_secret=0
-  if [[ -f "$evidence_dir/installation-changed" ]] &&
-    ! matches_yaml "$evidence_dir/current-live-installation.yaml" "$candidate_installation"; then
+  if ((replace_installation_secret)); then
     require_mutable_installation_secret "$live_secret" \
       "The prepared upgrade is bound to the recorded Installation Secret. Keep the maintenance freeze and preserve the original inputs and evidence. See docs/guides/deploy/production-upgrade-command.md#stop-when-the-recorded-installation-secret-is-immutable."
     if ((resume)); then
       check_installation_update_access "Keep the maintenance freeze. Restore update access and resume with the original inputs and evidence."
     fi
-    replace_installation_secret=1
   fi
   if [[ -f "$evidence_dir/helm-started" ]]; then
     # Every submitted retry has a fresh hook identity; retain earlier attempts.
@@ -3615,9 +3666,7 @@ PYTHON
           >"$evidence_dir/installation-secret-apply.txt"
     fi
   fi
-  if [[ -f "$evidence_dir/before-candidate-installation-secret.json" ]]; then
-    verify_installation_switch
-  fi
+  verify_changed_installation
   recheck_prepared_migration_secrets
   # The marker precedes the request, so a crash cannot turn an unknown Helm
   # outcome into an automatic retry or an unsafe return to the old image.
@@ -3676,8 +3725,8 @@ done
 if [[ -f "$evidence_dir/before-candidate-installation-secret.json" ]]; then
   python3 scripts/upgrade-helm-state.py verify-installation "$evidence_dir" "$release" "$execution_kubeconfig" "$context" "$namespace" ||
     die "the deployed Installation consumers do not match the staged reference."
-  verify_installation_switch
 fi
+verify_changed_installation
 
 if [[ "$repository_enabled" == true ]]; then
   # Check the exact ready Pods, their controlling ReplicaSets, and the selected
@@ -4516,6 +4565,7 @@ if [[ "$repository_enabled" == true ]]; then
   done
 fi
 
+verify_changed_installation
 final_helm_refusal="the final Helm release is not this submission's deployed revision; completion was not recorded."
 record_deployed_helm_status after "$final_helm_refusal"
 jq -e --arg recovered "$recovered_revision" --slurpfile submission "$evidence_dir/helm-started" '

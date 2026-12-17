@@ -1,0 +1,284 @@
+name: End2End
+
+on:
+  pull_request:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      scenario:
+        description: End2End scenario
+        required: true
+        type: choice
+        options: [bootstrap/k3d, bootstrap/k8s, first-agent/api]
+      target:
+        description: "Choose local-k3d for k3d or first-agent/api, standalone-k3s for k8s"
+        required: true
+        type: choice
+        options: [local-k3d, standalone-k3s]
+
+permissions: {}
+
+jobs:
+  select:
+    name: Validate the End2End request
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && github.event.action == 'labeled' &&
+       github.event.label.name == 'e2e-first-agent-api' && github.run_attempt == '1' &&
+       github.repository == 'openclaw/openclaw-enterprise' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       github.event.pull_request.state == 'open' && !github.event.pull_request.draft &&
+       github.event.pull_request.user.type == 'User' && github.event.sender.type == 'User')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require one supported pair on protected main
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          SCENARIO: ${{ inputs.scenario }}
+          TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_RUN_ATTEMPT" == 1 &&
+             "$GITHUB_REPOSITORY" == openclaw/openclaw-enterprise &&
+             "$GITHUB_REF" == refs/heads/main && "$GITHUB_REF_TYPE" == branch &&
+             "$GITHUB_REF_PROTECTED" == true && "$GITHUB_WORKFLOW_SHA" == "$GITHUB_SHA" ]] || {
+            echo "::error::Start a new dispatch on protected main."
+            exit 1
+          }
+          case "$SCENARIO:$TARGET" in
+            bootstrap/k3d:local-k3d|bootstrap/k8s:standalone-k3s|first-agent/api:local-k3d) ;;
+            *) echo "::error::Unsupported End2End scenario or target."; exit 1 ;;
+          esac
+      - name: Identify the pull request for team review
+        if: github.event_name == 'pull_request'
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == "refs/pull/$PR_NUMBER/merge" && "$GITHUB_WORKFLOW_SHA" == "$GITHUB_SHA" ]]
+          printf 'Review first-agent/api for #%s at head %s and merge %s.\n' \
+            "$PR_NUMBER" "$HEAD_SHA" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+  approve:
+    if: github.event_name == 'workflow_dispatch'
+    name: Approve ${{ inputs.scenario }} on ${{ inputs.target }}
+    needs: select
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: integration-main-approval
+    steps:
+      - run: test "$GITHUB_RUN_ATTEMPT" = 1
+
+  approval:
+    needs: approve
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      deployments: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.22.1"
+          package-manager-cache: false
+      # As in Release OCE, use only the approval and environment checks.
+      - name: Verify the dispatcher's team approval and environment policy
+        env:
+          INPUT_LANE: all
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/ci/full-integration-preflight.ts
+
+  runtime-artifact:
+    needs: [select, approval]
+    if: >-
+      !cancelled() && github.run_attempt == '1' && needs.select.result == 'success' &&
+      ((github.event_name == 'workflow_dispatch' && needs.approval.result == 'success') ||
+       (github.event_name == 'pull_request' && needs.approval.result == 'skipped'))
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci-runtime-artifact.yml
+
+  bootstrap:
+    if: inputs.scenario == 'bootstrap/k3d' || inputs.scenario == 'bootstrap/k8s'
+    name: End2End (${{ inputs.scenario }} on ${{ inputs.target }})
+    needs: runtime-artifact
+    runs-on: ubuntu-24.04
+    timeout-minutes: 210
+    permissions:
+      contents: read
+      actions: read
+    env:
+      CI: "1"
+      OCC_TEST_BROWSER_EXECUTABLE: /opt/google/chrome/chrome
+      OCC_CI_RUNTIME_ARTIFACT_SHA256: ${{ needs.runtime-artifact.outputs.archive-sha256 }}
+      OCC_CI_RUNTIME_ARTIFACT_SOURCE_SHA: ${{ needs.runtime-artifact.outputs.source-sha }}
+      OCC_CI_RUNTIME_ARTIFACT_RUN_ID: ${{ needs.runtime-artifact.outputs.run-id }}
+      OCC_CI_RUNTIME_ARTIFACT_ATTEMPT: ${{ needs.runtime-artifact.outputs.producer-attempt }}
+    steps:
+      - name: Reject reruns and artifacts outside this dispatch
+        env:
+          ARTIFACT_ID: ${{ needs.runtime-artifact.outputs.artifact-id }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ &&
+             "$OCC_CI_RUNTIME_ARTIFACT_SHA256" =~ ^[0-9a-f]{64}$ &&
+             "$OCC_CI_RUNTIME_ARTIFACT_SOURCE_SHA" == "$GITHUB_SHA" &&
+             "$OCC_CI_RUNTIME_ARTIFACT_RUN_ID" == "$GITHUB_RUN_ID" &&
+             "$OCC_CI_RUNTIME_ARTIFACT_ATTEMPT" == "$GITHUB_RUN_ATTEMPT" ]]
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-end2end
+        with:
+          artifact-id: ${{ needs.runtime-artifact.outputs.artifact-id }}
+          run-id: ${{ needs.runtime-artifact.outputs.run-id }}
+      - name: Prepare the matching image pair
+        id: pair
+        timeout-minutes: 35
+        env:
+          OCC_CI_RUNTIME_ARTIFACT_DIRECTORY: ${{ runner.temp }}/runtime-artifact
+        run: node scripts/ci/k3d-quickstart/images.ts
+      - name: Install locally and sign in to the API and Console
+        id: k3d
+        if: inputs.scenario == 'bootstrap/k3d'
+        timeout-minutes: 105
+        run: bash scripts/ci/end2end/k3d.sh
+      - name: Install on Kubernetes and verify operator and tenant access
+        id: k8s
+        if: inputs.scenario == 'bootstrap/k8s'
+        timeout-minutes: 75
+        run: bash scripts/ci/end2end/k8s.sh
+      - name: Remove the local installation
+        id: local_cleanup
+        if: always() && steps.k3d.outcome != 'skipped' && steps.k3d.outcome != ''
+        timeout-minutes: 20
+        run: bash scripts/ci/end2end/k3d.sh teardown
+      - name: Remove the Kubernetes installation and verify the host
+        id: cluster_cleanup
+        if: always() && steps.k8s.outcome != 'skipped' && steps.k8s.outcome != ''
+        timeout-minutes: 20
+        run: bash scripts/ci/end2end/k8s.sh teardown
+      - name: Remove the run-owned image registry
+        id: registry
+        if: always() && steps.pair.outcome != 'skipped' && steps.pair.outcome != ''
+        run: bash scripts/ci/end2end/cleanup-registry.sh
+      - name: Verify the selected result and cleanup
+        if: always()
+        env:
+          SCENARIO: ${{ inputs.scenario }}
+          TARGET: ${{ inputs.target }}
+          K3D: ${{ steps.k3d.outcome }}
+          K8S: ${{ steps.k8s.outcome }}
+          LOCAL_CLEANUP: ${{ steps.local_cleanup.outcome }}
+          CLUSTER_CLEANUP: ${{ steps.cluster_cleanup.outcome }}
+          REGISTRY: ${{ steps.registry.outcome }}
+        run: bash scripts/ci/end2end/result.sh
+
+  first-agent-api:
+    name: End2End (first-agent/api on local-k3d, dedicated Codex, OpenShell)
+    needs: runtime-artifact
+    if: >-
+      !cancelled() && needs.runtime-artifact.result == 'success' && github.run_attempt == '1' &&
+      (github.event_name == 'pull_request' ||
+       (github.event_name == 'workflow_dispatch' && inputs.scenario == 'first-agent/api' && inputs.target == 'local-k3d'))
+    environment: ${{ github.event_name == 'pull_request' && 'integration-end2end-pr' || 'integration-main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 260
+    permissions:
+      contents: read
+      actions: read
+      deployments: read
+      pull-requests: read
+    concurrency:
+      group: full-integration-slack-live
+      cancel-in-progress: false
+      queue: max
+    env:
+      CI: "1"
+      OCC_TEST_BROWSER_EXECUTABLE: /opt/google/chrome/chrome
+      OCC_CI_RUNTIME_ARTIFACT_SHA256: ${{ needs.runtime-artifact.outputs.archive-sha256 }}
+      OCC_CI_RUNTIME_ARTIFACT_SOURCE_SHA: ${{ needs.runtime-artifact.outputs.source-sha }}
+      OCC_CI_RUNTIME_ARTIFACT_RUN_ID: ${{ needs.runtime-artifact.outputs.run-id }}
+      OCC_CI_RUNTIME_ARTIFACT_ATTEMPT: ${{ needs.runtime-artifact.outputs.producer-attempt }}
+    steps:
+      - name: Reject reruns and artifacts outside this dispatch
+        env:
+          ARTIFACT_ID: ${{ needs.runtime-artifact.outputs.artifact-id }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ &&
+             "$OCC_CI_RUNTIME_ARTIFACT_SHA256" =~ ^[0-9a-f]{64}$ &&
+             "$OCC_CI_RUNTIME_ARTIFACT_SOURCE_SHA" == "$GITHUB_SHA" &&
+             "$OCC_CI_RUNTIME_ARTIFACT_RUN_ID" == "$GITHUB_RUN_ID" &&
+             "$OCC_CI_RUNTIME_ARTIFACT_ATTEMPT" == "$GITHUB_RUN_ATTEMPT" ]]
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-end2end
+        with:
+          artifact-id: ${{ needs.runtime-artifact.outputs.artifact-id }}
+          run-id: ${{ needs.runtime-artifact.outputs.run-id }}
+      - name: Prepare the matching image pair
+        id: pair
+        timeout-minutes: 35
+        env:
+          OCC_CI_RUNTIME_ARTIFACT_DIRECTORY: ${{ runner.temp }}/runtime-artifact
+        run: node scripts/ci/k3d-quickstart/images.ts
+      - name: Build the local installer
+        run: go build -trimpath -o bin/occ ./cmd/occ
+      - name: Verify the current PR merge and the labeler's team approval
+        if: github.event_name == 'pull_request'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/ci/end2end/pr-request.ts
+      # Name each secret explicitly. A missing input must stop staging on its own event.
+      - name: Stage the approved test accounts
+        id: accounts
+        env:
+          CODEX_PAT: ${{ github.event_name == 'workflow_dispatch' && secrets.OCE_QUICKSTART_CODEX_PAT || github.event_name == 'pull_request' && secrets.OCE_PR_QUICKSTART_CODEX_PAT || '' }}
+          SLACK_APP_TOKEN: ${{ github.event_name == 'workflow_dispatch' && secrets.SLACK_APP_TOKEN || github.event_name == 'pull_request' && secrets.OCE_PR_SLACK_APP_TOKEN || '' }}
+          SLACK_BOT_TOKEN: ${{ github.event_name == 'workflow_dispatch' && secrets.SLACK_BOT_TOKEN || github.event_name == 'pull_request' && secrets.OCE_PR_SLACK_BOT_TOKEN || '' }}
+          SLACK_SENDER_TOKEN: ${{ github.event_name == 'workflow_dispatch' && secrets.SLACK_SENDER_TOKEN || github.event_name == 'pull_request' && secrets.OCE_PR_SLACK_SENDER_TOKEN || '' }}
+          REPOSITORY_APP_KEY: ${{ github.event_name == 'workflow_dispatch' && secrets.OCE_FIRST_AGENT_GITHUB_APP_KEY || github.event_name == 'pull_request' && secrets.OCE_PR_FIRST_AGENT_GITHUB_APP_KEY || '' }}
+        run: bash scripts/ci/end2end/first-agent.sh stage
+      - name: Onboard one Agent and verify Slack, GitHub, Linear and recall
+        id: journey
+        timeout-minutes: 165
+        env:
+          OCC_TEST_QA_SLACK_CHANNEL_ID: ${{ github.event_name == 'workflow_dispatch' && vars.OCC_TEST_QA_SLACK_CHANNEL_ID || github.event_name == 'pull_request' && secrets.OCE_PR_QA_SLACK_CHANNEL_ID || '' }}
+          OCC_TEST_QA_CODEX_MODEL: ${{ vars[github.event_name == 'pull_request' && 'OCE_PR_QA_CODEX_MODEL' || 'OCC_TEST_QA_CODEX_MODEL'] }}
+          OCC_TEST_QA_CUSTOM_PERMISSION_PROFILES: ${{ vars[github.event_name == 'pull_request' && 'OCE_PR_QA_CUSTOM_PERMISSION_PROFILES' || 'OCC_TEST_QA_CUSTOM_PERMISSION_PROFILES'] }}
+          OCC_TEST_FIRST_AGENT_LINEAR_CONNECTED: ${{ vars[github.event_name == 'pull_request' && 'OCE_PR_FIRST_AGENT_LINEAR_CONNECTED' || 'OCC_TEST_FIRST_AGENT_LINEAR_CONNECTED'] }}
+          OCC_TEST_LINEAR_TEAM_ID: ${{ github.event_name == 'workflow_dispatch' && vars.OCC_TEST_LINEAR_TEAM_ID || github.event_name == 'pull_request' && secrets.OCE_PR_LINEAR_TEAM_ID || '' }}
+          OCE_FIRST_AGENT_GITHUB_APP_ID: ${{ github.event_name == 'workflow_dispatch' && vars.OCE_FIRST_AGENT_GITHUB_APP_ID || github.event_name == 'pull_request' && secrets.OCE_PR_FIRST_AGENT_GITHUB_APP_ID || '' }}
+          OCE_FIRST_AGENT_GITHUB_INSTALLATION_ID: ${{ github.event_name == 'workflow_dispatch' && vars.OCE_FIRST_AGENT_GITHUB_INSTALLATION_ID || github.event_name == 'pull_request' && secrets.OCE_PR_FIRST_AGENT_GITHUB_INSTALLATION_ID || '' }}
+          OCE_FIRST_AGENT_GITHUB_REPOSITORY: ${{ github.event_name == 'workflow_dispatch' && vars.OCE_FIRST_AGENT_GITHUB_REPOSITORY || github.event_name == 'pull_request' && secrets.OCE_PR_FIRST_AGENT_GITHUB_REPOSITORY || '' }}
+          OCE_FIRST_AGENT_GITHUB_DENIED_REPOSITORY: ${{ github.event_name == 'workflow_dispatch' && vars.OCE_FIRST_AGENT_GITHUB_DENIED_REPOSITORY || github.event_name == 'pull_request' && secrets.OCE_PR_FIRST_AGENT_GITHUB_DENIED_REPOSITORY || '' }}
+        run: node scripts/ci/end2end/first-agent-api.ts
+      - name: Check cluster removal, recover Slack threads and clear private inputs
+        id: cleanup
+        if: always() && steps.accounts.outcome != 'skipped' && steps.accounts.outcome != ''
+        timeout-minutes: 15
+        env:
+          OCC_TEST_QA_SLACK_CHANNEL_ID: ${{ github.event_name == 'workflow_dispatch' && vars.OCC_TEST_QA_SLACK_CHANNEL_ID || github.event_name == 'pull_request' && secrets.OCE_PR_QA_SLACK_CHANNEL_ID || '' }}
+        run: bash scripts/ci/end2end/first-agent.sh teardown
+      - name: Remove the run-owned image registry
+        id: registry
+        if: always() && steps.pair.outcome != 'skipped' && steps.pair.outcome != ''
+        run: bash scripts/ci/end2end/cleanup-registry.sh
+      - name: Verify First Agent evidence and cleanup
+        if: always()
+        env:
+          JOURNEY: ${{ steps.journey.outcome }}
+          CLEANUP: ${{ steps.cleanup.outcome }}
+          REGISTRY: ${{ steps.registry.outcome }}
+        run: node scripts/ci/end2end/first-agent-result.ts

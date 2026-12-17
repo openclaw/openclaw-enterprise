@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { validateExecutionAdmission } from "./revision-inputs.ts";
 import type { WorkOutcome } from "../metrics/index.ts";
 import type {
   AuditEvent,
@@ -10,10 +11,11 @@ import type {
 } from "@openclaw-enterprise/contracts";
 import {
   requireConfiguration,
-  sandboxNetworkGrantsWithinCeiling,
+  sandboxNetworkAuthorityRetained,
   validateSandboxNetworkGrants,
 } from "@openclaw-enterprise/contracts";
 import {
+  checkedSandboxPolicySnapshot,
   SandboxNetworkPolicyConflictError,
   SandboxRevisionUnsupportedError,
   WorkClaimLostError,
@@ -192,7 +194,8 @@ export async function reconcileSandboxPolicy(
         await fail("SANDBOX_POLICY_CEILING_UNAVAILABLE");
         return "permanent";
       }
-      if (!sandboxNetworkGrantsWithinCeiling(policy.additions, ceiling.rules)) {
+      const snapshot = policy.application.snapshot;
+      if (!sandboxNetworkAuthorityRetained(snapshot, ceiling.rules)) {
         await fail("SANDBOX_POLICY_CEILING_CHANGED");
         return "permanent";
       }
@@ -212,29 +215,30 @@ export async function reconcileSandboxPolicy(
         await fail("SANDBOX_POLICY_UNSUPPORTED");
         return "permanent";
       }
-      // A protected execution runs under its exact protected egress policy; applying an
-      // Agent policy to that Sandbox would replace it. OCC refuses the application first
-      // (finding 2053); this names the same rule for work queued before that refusal.
-      if (revision.executionAdmission.mode === "protected") {
+      // Recheck queued work before it can replace a credential deployment's frozen policy.
+      if (revision.credentialDeployment !== undefined) {
         await fail("SANDBOX_POLICY_PROTECTED_EXECUTION");
         return "permanent";
       }
       try {
+        validateExecutionAdmission(options.compute, revision);
         const { contribution } = options.configurations.resolve(
           "sandbox",
           driver.id,
           "agent",
           "sandbox-network-policy",
         );
-        validateSandboxNetworkGrants(policy.application.snapshot.additions);
-        requireConfiguration(contribution, { additions: policy.application.snapshot.additions });
+        validateSandboxNetworkGrants(snapshot.additions);
+        requireConfiguration(contribution, { additions: snapshot.additions });
         if (driver.admitNetworkPolicy === undefined) {
           throw new Error();
         }
-        driver.admitNetworkPolicy(
-          policy.application.snapshot.additions,
+        checkedSandboxPolicySnapshot(
+          driver,
+          snapshot.additions,
           policy.version,
-          policy.application.snapshot.defaults,
+          snapshot.defaults,
+          snapshot.publicOnlyAdditions && { publicOnlyAdditions: snapshot.publicOnlyAdditions },
         );
       } catch {
         await fail("SANDBOX_POLICY_VALIDATION_FAILED");

@@ -74,35 +74,45 @@ export function oauthCallback({ configured, redirectUri }: OAuthTemplate["curren
       "Configure the Installation’s public origin to get this template’s callback URL.",
     );
   }
-  const url = fixedValue(redirectUri);
+  return copyableOAuthField(
+    "Callback URL",
+    "Copy callback URL",
+    redirectUri,
+    "Register this exact URL as a redirect URI with your OAuth provider.",
+  ).row;
+}
+
+export function copyableOAuthField(label: string, copyLabel: string, value: string, help?: string) {
+  const control = fixedValue(value);
   const feedback = element("p", { className: "hint", role: "status", hidden: true });
   const copy = button(
     "Copy",
     async () => {
+      const text = control.value;
       try {
-        await navigator.clipboard.writeText(redirectUri);
-        feedback.textContent = "Callback URL copied.";
+        await navigator.clipboard.writeText(text);
+        feedback.textContent = label + " copied.";
       } catch {
-        if (!url.isConnected || !url.checkVisibility()) {
+        if (!control.isConnected || !control.checkVisibility() || control.value !== text) {
           return;
         }
-        url.focus();
-        url.select();
-        feedback.textContent = "Callback URL selected. Use your copy shortcut to copy it.";
+        control.focus();
+        control.select();
+        feedback.textContent = "Use your copy shortcut to copy the selected text.";
       }
-      feedback.hidden = false;
+      feedback.hidden = control.value !== text;
     },
-    { tone: "secondary", size: "sm", "aria-label": "Copy callback URL" },
+    { tone: "secondary", size: "sm", "aria-label": copyLabel },
   );
-  const row = field({
-    label: "Callback URL",
-    control: url,
-    className: "oauth-callback",
-    help: "Register this exact URL as a redirect URI with your OAuth provider.",
-  });
-  url.after(copy);
+  const row = field({ label, control, className: "oauth-callback", help });
+  control.after(copy);
   row.append(feedback);
-  return row;
+  function setValue(next: string) {
+    control.value = next;
+    feedback.hidden = true;
+    row.hidden = !next;
+  }
+  return { row, setValue };
 }
 
 /** GitHub provides the App signing key as a PEM file. Its contents are never shown in the Console. */

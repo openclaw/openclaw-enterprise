@@ -316,10 +316,7 @@ test(
         return `${requestPolicy.method} ${host}${requestPolicy.path}`;
       });
       assert.deepEqual(routes.toSorted(), expected.toSorted());
-      assert.equal(policy.injectionPolicies.length, 1);
-      const [injection] = policy.injectionPolicies;
-      assert.ok(injection);
-      assert.equal(injection.bindingRef, binding.bindingRef);
+      const injection = binding.injectionPolicy;
       assert.deepEqual(
         new Set(injection.allowedRequests),
         new Set(
@@ -347,10 +344,12 @@ test(
       assert.deepEqual([...discovery], [login]);
       discovery.clear();
       assertModelRequests(linked, id, [...expectedBase, ...hostedRequests]);
-      assert.deepEqual(
-        linked.credentialDeployment?.bindings,
-        revision.credentialDeployment?.bindings,
-      );
+      // Hosted tools extend the approved requests, not the model identity or its projection.
+      const { injectionPolicy: _base, ...originalBinding } =
+        revision.credentialDeployment!.bindings[0]!;
+      const { injectionPolicy: _hosted, ...linkedBinding } =
+        linked.credentialDeployment!.bindings[0]!;
+      assert.deepEqual(linkedBinding, originalBinding);
       assert.deepEqual(linked.sandboxPolicy?.defaults[artifactName], {
         name: artifactName,
         binaries,

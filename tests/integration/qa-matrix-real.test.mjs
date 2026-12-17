@@ -37,27 +37,6 @@ function agentChat(f) {
   ];
 }
 
-async function managedOpenClawPod(f, agent) {
-  const { managedHarnessPodSelector, assertManagedHarnessBinding } =
-    await import("../helpers/openshell-kubernetes-real.mjs");
-  // The managed workload keeps its identity across revisions. OCC identifies
-  // the active revision and the Sandbox identifies the worker that serves it.
-  const selector = managedHarnessPodSelector(agent.namespaceId, agent.id);
-  const pods = JSON.parse(await f.kubectl("get", "pods", "-A", "-l", selector, "-o", "json"));
-  const ready = pods.items.filter(
-    (pod) =>
-      !pod.metadata.deletionTimestamp &&
-      pod.status.conditions?.some(({ type, status }) => type === "Ready" && status === "True"),
-  );
-  assert.equal(ready.length, 1, "expected one Ready OpenShell worker");
-  const [pod] = ready;
-  const owner = pod.metadata.ownerReferences.find(({ kind }) => kind === "Sandbox");
-  assert.ok(owner?.name, "OpenShell must own the worker");
-  const sandbox = await f.resource("sandboxes.agents.x-k8s.io", owner.name, pod.metadata.namespace);
-  assertManagedHarnessBinding(pod.metadata.namespace, agent.revision, sandbox, pod);
-  return pod;
-}
-
 function configureModelProvider(values, dedicated) {
   // Dedicated OpenClaw accepts only openai/<model>. Use an explicit provider
   // reference for the same staged Source. Embedded execution can also rename it.
@@ -187,7 +166,21 @@ async function verifyGatewayStartupCredentials(f, agent, stopQaAgent) {
   );
   // OCC IAM delegates the authorized deployer's exact Source-use grant to the
   // Agent in the deployment transaction (RFC-0026).
-  const bindings = await f.api("GET", `${base}/iam/access-bindings`);
+  const bindings = await f.api(
+    "GET",
+    `${base}/iam/access-bindings?resourceKind=credential_source&resourceId=${source.id}`,
+  );
+  // The deployer also has bindings for this Agent, its Configuration and a different Source.
+  assert.ok(
+    bindings.every(
+      (binding) => binding.resourceKind === "credential_source" && binding.resourceId === source.id,
+    ),
+  );
+  const deployerRoles = await f.api("GET", `${base}/iam/roles?ids=${role.id}`);
+  assert.deepEqual(
+    deployerRoles.map(({ id }) => id),
+    [role.id],
+  );
   const granted = bindings.find(({ id }) => id === `binding_${agent.id}_${source.id}_operate`);
   assert.deepEqual(
     [granted?.subjectId, granted?.resourceKind, granted?.resourceId],
@@ -380,21 +373,33 @@ test(
       selection: selection.cells,
       executionFilters,
       concurrency,
-      exclusions: selection.scimStaging
-        ? selection.exclusions
-        : [
-            ...selection.exclusions,
-            ...(selection.linearRead
-              ? []
-              : ["OpenShell Linear READ requires the explicit openshell-linear-read scenario"]),
-            "Embedded OpenClaw Slack: unsupported",
-            "OpenClaw Codex-native approvals: not applicable",
-          ],
+      exclusions:
+        selection.scimStaging || selection.openshiftAdmission
+          ? selection.exclusions
+          : [
+              ...selection.exclusions,
+              ...(selection.linearRead
+                ? []
+                : ["OpenShell Linear READ requires the explicit openshell-linear-read scenario"]),
+              "Embedded OpenClaw Slack: unsupported",
+              "OpenClaw Codex-native approvals: not applicable",
+            ],
     });
     await save();
     context.diagnostic(`QA evidence: ${artifacts}`);
     for (const exclusion of selection.exclusions) {
       context.diagnostic(`Excluded: ${exclusion}`);
+    }
+    if (selection.openshiftAdmission) {
+      const { verifyQaOpenShiftAdmission } = await import("../helpers/qa-openshift-admission.ts");
+      await stage(
+        context,
+        selection.cells[0].cell,
+        "restricted-v2 Agent deployment and retained workspace",
+        () => verifyQaOpenShiftAdmission(selection.presets[0]),
+        "openshift-restricted-v2",
+      );
+      return;
     }
     if (selection.scimStaging) {
       const { verifyQaScimStaging } = await import("../helpers/qa-scim-staging.ts");
@@ -407,8 +412,26 @@ test(
       );
       return;
     }
-    const { createQaInstallation, prepareQaPluginCatalogs, createQaAgent, cleanupQaScenario } =
-      await import("../helpers/qa-installation.mjs");
+    if (selection.sandboxNetworkPolicy) {
+      const { verifySandboxNetworkPolicy } =
+        await import("../helpers/qa-sandbox-network-policy.ts");
+      const driver = process.env.OCC_TEST_QA_SANDBOX_DRIVER;
+      await stage(
+        context,
+        driver === "openshell" ? "kubernetes/Codex/OpenShell" : "kubernetes/Codex/StrandsBox",
+        "only admitted Agent traffic reaches a private test destination after redeployment",
+        () => verifySandboxNetworkPolicy(driver),
+        "sandbox-network-policy",
+      );
+      return;
+    }
+    const {
+      createQaInstallation,
+      prepareQaPluginCatalogs,
+      createQaAgent,
+      cleanupQaScenario,
+      managedQaHarnessPod,
+    } = await import("../helpers/qa-installation.mjs");
     const { protectedText } = await import("../helpers/qa-secrets.ts");
     const { createQaBrowser } = await import("../helpers/qa-browser.mjs");
     const { prepareQaRepository, verifyQaRepository, stopQaAgent } =
@@ -831,7 +854,7 @@ test(
                               dedicated ? "dedicated" : "embedded",
                             );
                             const native = dedicated
-                              ? await managedOpenClawPod(f, agent)
+                              ? await managedQaHarnessPod(f, agent)
                               : gateway.pod;
                             if (dedicated) {
                               assert.notEqual(native.metadata.uid, gateway.pod.metadata.uid);

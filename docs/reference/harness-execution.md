@@ -78,10 +78,8 @@ and use test credentials.
 Redeploy after replacing a startup key.
 
 With `runtime`, SSH Embedded OpenClaw uses operator-managed credentials and
-readiness excludes model probes. Kubernetes requires protected Dedicated
-Codex and a qualified Credential Proxy even without Sources or repositories.
-Deployment saves a plan with no inference route. Agent provisioning refuses
-this method.
+readiness excludes model probes. Kubernetes Compute refuses `runtime`
+authentication. Select a supported model credential for the Harness.
 
 ## Lifecycle
 
@@ -130,11 +128,9 @@ publishes ready endpoints. Use the
 ### Startup model checks
 
 On Kubernetes, the process that owns model access probes the primary model.
-OpenClaw disables tools and fallback. Ordinary dedicated Codex retries a
-transient failure once, at most 30 seconds per attempt within a 61-second
-budget including backoff. It does not retry rejected credentials or a protected
-profile with `providerTools: "none"`. A protected Codex execution with no
-inference route skips the probe and can serve its local app protocol.
+OpenClaw disables tools and fallback. Dedicated Codex retries a transient
+failure once, at most 30 seconds per attempt within a 61-second budget
+including backoff. It does not retry rejected credentials.
 
 Codex logs `codex.model_probe` with the attempt, duration, exit status, and
 final code, omitting tokens and raw provider output. Its default model
@@ -198,10 +194,16 @@ OpenClaw for unambiguous built-ins or no selection. OpenAI, Codex, custom
 and plugin-routed providers require `agentRuntime.id` (`openclaw` or `codex`).
 Codex accepts `codex`, or `openai` with the Codex WebSocket app-server plugin enabled.
 
-Catalog rows accept primary and fallback references or IDs. Alternatives require
-IDs without the provider prefix, such as `vendor/model`. Use the primary's provider.
-Set both models' `agentRuntime.id` to `codex` in `agents.defaults.models`.
-Include the alternative's exact reference in `agents.defaults.modelPolicy.allow` if set.
+Use a model ID such as `vendor/model` for a session alternative in the provider
+catalog. Set the primary and alternative to the same `agentRuntime.id`
+(`codex` or `openclaw`) in `agents.defaults.models`. OpenClaw also accepts an
+entry's model policies. When `modelPolicy.allow` is present, OCE's catalog
+check looks for each alternative's exact reference. A Gateway policy wildcard
+can match several IDs but does not identify which rows to deploy.
+
+Session choices share the primary's provider. Selecting an alternative does
+not configure automatic fallback. Dedicated OpenClaw checks the endpoint and
+metadata for each rendered row.
 
 On Kubernetes, a dedicated Codex Gateway with a workspace-node ID or binding
 path keeps `reasoning`, `thinkingLevelMap`, and

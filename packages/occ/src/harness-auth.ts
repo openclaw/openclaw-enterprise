@@ -1,6 +1,5 @@
 import type { DedicatedModelDelivery } from "./agent-credential-delivery.ts";
 import type { AgentCredentialAccess } from "./agent-credential-access.ts";
-import { isManagedTokenServiceSource } from "./credential-source-metadata.ts";
 import {
   startupCodexLogin,
   normalizeHarnessAuthBinding,
@@ -67,7 +66,7 @@ export function createHarnessAuthOperations(dependencies: HarnessAuthDependencie
       "lockCredentialSource" in sources
         ? await sources.lockCredentialSource(namespaceId, sourceId)
         : await sources.findCredentialSource(namespaceId, sourceId);
-    if (!isManagedTokenServiceSource(source) || source.state !== "ready") {
+    if (source === undefined || source.state !== "ready") {
       throw new ScopeViolationError(
         "The selected Harness requires a ready TokenService Source in this Namespace.",
       );
@@ -81,14 +80,14 @@ export function createHarnessAuthOperations(dependencies: HarnessAuthDependencie
     principalId: string,
     namespaceId: string,
     binding: HarnessAuthBinding | null,
-  ): Promise<void> {
+  ): Promise<Readonly<CredentialSource> | undefined> {
     if (binding === null || binding.method === "runtime") {
       return;
     }
     if (binding.method !== "credential_source") {
       throw new ResourceStateConflictError(ISSUED_ACCOUNT_SOURCE_REQUIRED);
     }
-    await authorizeModelSource(state, principalId, namespaceId, binding.sourceId);
+    return authorizeModelSource(state, principalId, namespaceId, binding.sourceId);
   }
 
   async function authorizeBoundHarnessAuth(
@@ -155,8 +154,6 @@ export function createHarnessAuthOperations(dependencies: HarnessAuthDependencie
     const identity = {
       method: "credential_source" as const,
       sourceId: source.id,
-      sourceType: source.type,
-      tokenServiceInstanceId: source.tokenServiceInstanceId,
     };
     if (delivery === "direct" || delivery === "interceptor") {
       const loginMode = startupCodexLogin(source, delivery);

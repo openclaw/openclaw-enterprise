@@ -80,19 +80,25 @@ Client with the key file. **Rotate** replaces the key and keeps the approved URL
    later, check **Assign this account to the Agent** and save the draft. This
    assignment alone grants no access through that account.
 4. Select repositories by name or ask the authorized editor to select them.
-   Check each [selection](../reference/console/repository-access.md) before saving.
-   New selections start at **Read/write Git** when available.
-   Use the same account and access for all selections. For **Read/write Git**,
-   the repositories must also have matching [pull request permissions](../reference/repository-credentials/access-levels.md#pull-request-creation).
+   Under **Selected repositories**, choose **Git access for all selected repositories**
+   and review the list before saving. See [selection limits and defaults](../reference/console/repository-access.md).
 5. Save the draft. If the Agent is running, select **Stop** and wait until it has
    no active revision. Select **Deploy new version**. If access changed, review
    the current choices. Remove obsolete selections and explicitly select any
    replacements. Verify Git access from the deployed Agent.
 
-If saving repository access reports that the GitHub account assignment changed
-(`409 RESOURCE_CONFLICT`), select **Reload draft**. Review the current assignment
-and choose repositories again before saving. The refused save leaves the current
-assignment and selection intact.
+For [API edits to saved assignments](../reference/api.md#patch-namespacesnamespaceidagentsagentid),
+copy `data.repositoryAssignmentVersion` from the reviewed draft to the top-level
+`expectedRepositoryAssignmentVersion`. Ordinary saves can omit it. Update or
+retire scripts that do. If grants still permit writes, a delayed save can
+replace **Read-only Git** with **Read/write Git**.
+
+Clearing the account requires its version and an Installation administrator.
+Coordinate first assignments because unassigned drafts lack this version.
+
+On an assignment conflict (`409 RESOURCE_CONFLICT`), select **Reload draft**
+or reread the Agent. Review the saved assignment and grants before rebuilding
+the rejected edit.
 
 To remove a grant, choose **No grant** for the Namespace and save. If GitHub
 is unavailable, open **Review saved access** first. Existing access can continue

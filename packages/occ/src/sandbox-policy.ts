@@ -1,34 +1,15 @@
 import { isDeepStrictEqual } from "node:util";
-import { bindRepositoryPolicyAuthorization } from "./repository-network-policy.ts";
 import {
   checkedSandboxPolicySnapshot,
   defaultDeploymentSandboxPolicy,
 } from "./sandbox-policy-admission.ts";
-
-function editableSandboxPolicy(
-  agent: Readonly<Agent> | undefined,
-  previous: Readonly<SandboxPolicy> | undefined,
-  expectedVersion: number,
-) {
-  if (agent?.status !== "active" || agent.sandboxPolicyEditing !== true) {
-    throw new ResourceStateConflictError("Policy editing is disabled for this Agent.");
-  }
-  if (
-    previous === undefined ||
-    previous.version !== expectedVersion ||
-    previous.application?.state === "pending"
-  ) {
-    throw new ResourceStateConflictError(
-      "The policy changed or an application is still pending. Reload before editing.",
-    );
-  }
-  return { agent, previous };
-}
-
 import {
-  type RepositoryNetworkGrant,
+  ANY_EXECUTABLE,
+  SandboxNetworkPolicyConfiguration,
+  SandboxNetworkRangeLimitError,
   assertExecutionAdmission,
   ConfigurationValidationError,
+  derivePublicOnlyAdditions,
   networkGrantAdmissionDetails,
   requireConfiguration,
   validateSandboxNetworkGrants,
@@ -51,11 +32,11 @@ import {
 import { immutableCopy } from "@openclaw-enterprise/utils";
 import type { DriverConfigurationRegistry } from "./configuration-registry.ts";
 import type { ControllerAuthority } from "./controller-authority.ts";
+import type { CredentialNetworkRestriction } from "./agent-deployment-admission.ts";
+import type { HarnessResolver } from "./agent-harness-topology.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
 import {
   DependencyUnavailableError,
-  ProtectedExecutionNetworkPolicyError,
-  LegacyRepositoryPolicyResetNotReadyError,
   ResourceStateConflictError,
   SandboxNetworkPolicyConflictError,
   ScopeViolationError,
@@ -64,7 +45,38 @@ import type { PlatformReadView } from "./ports/platform-read-view.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import { exactNamespace, lockNamespace } from "./resource-scope.ts";
 
+function editableSandboxPolicy(
+  agent: Readonly<Agent> | undefined,
+  previous: Readonly<SandboxPolicy> | undefined,
+  expectedVersion: number,
+) {
+  if (agent?.status !== "active" || agent.sandboxPolicyEditing !== true) {
+    throw new ResourceStateConflictError("Policy editing is disabled for this Agent.");
+  }
+  if (
+    previous === undefined ||
+    previous.version !== expectedVersion ||
+    previous.application?.state === "pending"
+  ) {
+    throw new ResourceStateConflictError(
+      "The policy changed or an application is still pending. Reload before editing.",
+    );
+  }
+  return { agent, previous };
+}
+
+export interface SandboxPolicyPreview {
+  readonly additions: readonly SandboxNetworkGrant[];
+  readonly restrictions: readonly CredentialNetworkRestriction[];
+}
+
 interface SandboxPolicyDependencies {
+  readonly reviewCredentialNetwork: (
+    state: PlatformReadView,
+    agent: Readonly<Agent>,
+    snapshot: SandboxPolicySnapshot,
+    resolveHarness: HarnessResolver | undefined,
+  ) => Promise<readonly CredentialNetworkRestriction[]>;
   readonly repositoryCeiling: (namespaceId: string) => RepositoryNetworkPolicyCeiling;
   readonly installationId: string;
   readonly ceilingSeed: readonly SandboxNetworkGrant[];
@@ -72,7 +84,7 @@ interface SandboxPolicyDependencies {
   readonly transactions: Pick<ControllerTransactions, "read" | "transact">;
   readonly authority: Pick<
     ControllerAuthority,
-    "authorize" | "authorizationDecision" | "holdAuthority" | "authorizationAuthority"
+    "authorize" | "authorizationDecision" | "holdAuthority" | "canRead"
   >;
   readonly record: (
     state: PlatformUnitOfWork,
@@ -98,8 +110,8 @@ function requireNetworkPolicyFacet(facet: SandboxFacet): void {
   }
 }
 
-export function unprotectedPolicyRevision(revision: Readonly<AgentRevision> | undefined): boolean {
-  if (revision?.executionAdmission?.mode !== "unprotected") {
+export function revisionAllowsPolicyEdits(revision: Readonly<AgentRevision> | undefined): boolean {
+  if (!revision || revision.credentialDeployment !== undefined) {
     return false;
   }
   try {
@@ -116,8 +128,7 @@ function policyResource(namespaceId: string, agentId: string): ResourceRef {
 
 export function createSandboxPolicyOperations(dependencies: SandboxPolicyDependencies) {
   const { read, transact } = dependencies.transactions;
-  const { authorize, authorizationDecision, authorizationAuthority, holdAuthority } =
-    dependencies.authority;
+  const { authorize, authorizationDecision, holdAuthority } = dependencies.authority;
 
   async function requireInstallationCeiling(state: PlatformReadView) {
     const ceiling = await state.installations.getSandboxNetworkPolicyCeiling();
@@ -316,6 +327,13 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
     }
   }
 
+  function canReadAgentSandboxPolicy(
+    principalId: string,
+    agent: Pick<Agent, "id" | "namespaceId">,
+  ) {
+    return dependencies.authority.canRead(principalId, policyResource(agent.namespaceId, agent.id));
+  }
+
   async function authorizePolicyRead(principalId: string, namespaceId: string, agentId: string) {
     await authorize(principalId, "read", { kind: "agent", id: agentId, namespaceId });
     await authorize(principalId, "read", policyResource(namespaceId, agentId));
@@ -373,7 +391,7 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
       policy.repositoryNetworkPolicy === undefined &&
       revision?.sandboxPolicy?.repositoryNetworkPolicy === undefined &&
       agent.desiredRuntimeState === "running" &&
-      unprotectedPolicyRevision(revision) &&
+      revisionAllowsPolicyEdits(revision) &&
       revision?.sandboxPolicy !== undefined &&
       revision.sandboxDriverId === driver.id;
     const href = `/namespaces/${encodeURIComponent(agent.namespaceId)}/agents/${encodeURIComponent(agent.id)}/sandbox-policy/${facet}`;
@@ -401,7 +419,8 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
     facet: SandboxFacet,
     expectedVersion: number,
     additions: unknown,
-  ): Promise<ConfigurationResult<{ readonly additions: readonly SandboxNetworkGrant[] }>> {
+    resolveHarness?: HarnessResolver,
+  ): Promise<ConfigurationResult<SandboxPolicyPreview>> {
     requireNetworkPolicyFacet(facet);
     await authorizePolicyEdit(principalId, namespaceId, agentId);
     requireNetworkPolicyAvailable();
@@ -409,40 +428,21 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
       async (state) => {
         await state.installations.holdSandboxNetworkPolicyCeiling("shared");
         await exactNamespace(state, namespaceId);
-        const agent = await state.agents.findAgent(namespaceId, agentId);
-        const previous = await state.sandboxPolicies.find(namespaceId, agentId);
-        if (agent?.status !== "active" || agent.sandboxPolicyEditing !== true) {
-          throw new ResourceStateConflictError("Policy editing is disabled for this Agent.");
-        }
-        if (
-          previous === undefined ||
-          previous.version !== expectedVersion ||
-          previous.application?.state === "pending"
-        ) {
-          throw new ResourceStateConflictError(
-            "The policy changed or an application is still pending. Reload before editing.",
-          );
-        }
+        const { agent, previous } = editableSandboxPolicy(
+          await state.agents.findAgent(namespaceId, agentId),
+          await state.sandboxPolicies.find(namespaceId, agentId),
+          expectedVersion,
+        );
         try {
-          const snapshot = admitAgentNetworkPolicy(
-            (await requireInstallationCeiling(state)).rules,
+          const data = await reviewNetworkEdit(
+            state,
+            principalId,
+            agent,
+            previous,
             additions,
-            expectedVersion + 1,
-            undefined,
-            {
-              repositoryCredentials: (agent.repositoryAccess?.repositories.length ?? 0) > 0,
-            },
+            resolveHarness,
           );
-          if (snapshot.additions.length > 0) {
-            const active =
-              agent.activeRevisionId === undefined
-                ? undefined
-                : await state.revisions.findRevision(namespaceId, agentId, agent.activeRevisionId);
-            if (active !== undefined && !unprotectedPolicyRevision(active)) {
-              throw new ProtectedExecutionNetworkPolicyError("save");
-            }
-          }
-          return { success: true, data: { additions: snapshot.additions } };
+          return { success: true, data };
         } catch (error) {
           if (error instanceof ResourceStateConflictError && error.details?.length) {
             return {
@@ -460,7 +460,7 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
   }
 
   const unreadableRevisionReason =
-    "This controller cannot read the active revision. Use a compatible controller and Worker to inspect or stop it. You can still clear saved grants.";
+    "This controller cannot read the active revision. Use a compatible controller and Worker to inspect or stop it.";
 
   async function activePolicyRevision(
     state: PlatformReadView,
@@ -474,8 +474,7 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
     if (!hasRepositoryPolicy) {
       return state.revisions.findRevision(namespaceId, id, activeRevisionId);
     }
-    // An older controller can still show and withdraw saved grants when it cannot
-    // decode the active revision. Never infer deployed settings from that payload.
+    // Keep saved grants readable without inferring settings from an unreadable revision.
     const revision = await state.revisions.findRevisionForBrowsing(
       namespaceId,
       id,
@@ -513,8 +512,6 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
           : (revision?.sandboxPolicy?.defaults ??
             driver?.admitNetworkPolicy?.([], policy.version).defaults ??
             null);
-      const storesRepositoryPolicy = state.sandboxPolicies.supportsRepositoryNetworkPolicy === true;
-      const canWithdraw = storesRepositoryPolicy && policy.repositoryNetworkPolicy !== undefined;
       return {
         policy,
         configuration: await policyConfigurationDescriptor(
@@ -526,12 +523,11 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
         ),
         editingEnabled: agent.sandboxPolicyEditing === true,
         protectedExecution:
-          revision === null ? null : revision !== undefined && !unprotectedPolicyRevision(revision),
+          revision === null ? null : revision !== undefined && !revisionAllowsPolicyEdits(revision),
         capability: revision === null ? null : (driver?.networkPolicy ?? null),
         ...(unavailableReason === undefined ? {} : { unavailableReason }),
         ceiling: (await requireInstallationCeiling(state)).rules,
         repositoryNetworkPolicyCeiling: dependencies.repositoryCeiling(namespaceId),
-        repositoryNetworkPolicySaveSupported: canWithdraw,
         defaults,
         // A fresh deploy carries the saved version into its Sandbox; no application is
         // requested for it (D773).
@@ -570,17 +566,8 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
         throw new ResourceStateConflictError("The Agent is unavailable for policy configuration.");
       }
       // Require Driver support when enabling edits. Turning them off stays available.
-      const unavailable = networkPolicyUnavailable();
-      if (enabled && unavailable !== undefined) {
-        // Only an authorized policy reader can distinguish withdrawal from an unavailable edit.
-        await authorize(principalId, "read", policyResource(namespaceId, agentId));
-        if (
-          state.sandboxPolicies.supportsRepositoryNetworkPolicy !== true ||
-          (await state.sandboxPolicies.find(namespaceId, agentId))?.repositoryNetworkPolicy ===
-            undefined
-        ) {
-          throw new ResourceStateConflictError(unavailable);
-        }
+      if (enabled) {
+        requireNetworkPolicyAvailable();
       }
       const updated = await state.agents.setSandboxPolicyEditing(namespaceId, agentId, enabled);
       if (updated === undefined) {
@@ -625,11 +612,21 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
       if (details.length > 0) {
         admissionMessage = details.some((detail) => detail.code === "OUTSIDE_CEILING")
           ? "The requested network policy exceeds the Installation delegation ceiling."
-          : "The selected Sandbox Driver does not support the requested wildcard or port range.";
+          : "The selected Sandbox Driver cannot enforce the requested network rule.";
         throw new ConfigurationValidationError(details as [ErrorDetail, ...ErrorDetail[]]);
       }
-      return checkedSandboxPolicySnapshot(driver, additions, version, defaults, scope);
+      const publicOnlyAdditions = derivePublicOnlyAdditions(additions, ceiling);
+      return checkedSandboxPolicySnapshot(
+        driver,
+        additions,
+        version,
+        defaults,
+        publicOnlyAdditions ? { ...scope, publicOnlyAdditions } : scope,
+      );
     } catch (error) {
+      if (error instanceof SandboxNetworkRangeLimitError) {
+        throw new SandboxNetworkPolicyConflictError(error.message, "/additions");
+      }
       if (error instanceof SandboxNetworkPolicyConflictError) {
         throw error;
       }
@@ -678,137 +675,155 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
     }
   }
 
+  // Editing policy never grants read access to the Agent's Configuration or attached Sources.
+  async function canReviewRequests(principalId: string, agent: Readonly<Agent>) {
+    const { namespaceId } = agent;
+    const targets: ResourceRef[] = [
+      { kind: "agent", namespaceId, id: agent.id },
+      { kind: "configuration", namespaceId, id: agent.configurationId },
+    ];
+    for (const { sourceId } of agent.credentialSources ?? []) {
+      targets.push({ kind: "credential_source", namespaceId, id: sourceId });
+    }
+    for (const target of targets) {
+      if (!(await authorizationDecision(principalId, "read", target)).decision.allowed) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  async function reviewNetworkEdit(
+    state: PlatformReadView,
+    principalId: string,
+    agent: Readonly<Agent>,
+    previous: Readonly<SandboxPolicy>,
+    input: unknown,
+    resolveHarness: HarnessResolver | undefined,
+  ): Promise<SandboxPolicyPreview> {
+    // Only caller input can omit the selector. Check plain JSON before accessing any fields.
+    let additions: readonly SandboxNetworkGrant[];
+    try {
+      const raw = requireConfiguration(SandboxNetworkPolicyConfiguration, { additions: input });
+      additions = raw.additions.map((grant) => ({ binary: ANY_EXECUTABLE, ...grant }));
+    } catch (error) {
+      if (error instanceof ConfigurationValidationError) {
+        throw new ResourceStateConflictError(
+          "The requested network policy is invalid.",
+          error.error.details,
+        );
+      }
+      throw error;
+    }
+    const snapshot = admitAgentNetworkPolicy(
+      (await requireInstallationCeiling(state)).rules,
+      additions,
+      previous.version + 1,
+      undefined,
+      { repositoryCredentials: (agent.repositoryAccess?.repositories.length ?? 0) > 0 },
+    );
+    if (!snapshot.additions.length) {
+      return { additions: snapshot.additions, restrictions: [] };
+    }
+    const active = await activePolicyRevision(
+      state,
+      agent,
+      previous.repositoryNetworkPolicy !== undefined,
+    );
+    if (active === null || (agent.activeRevisionId !== undefined && !active)) {
+      throw new ResourceStateConflictError(unreadableRevisionReason);
+    }
+    if (active) {
+      try {
+        assertExecutionAdmission(active);
+      } catch {
+        throw new ResourceStateConflictError(unreadableRevisionReason);
+      }
+    }
+    if (!agent.credentialSources?.length) {
+      return { additions: snapshot.additions, restrictions: [] };
+    }
+    const inspect = await canReviewRequests(principalId, agent);
+    try {
+      const restrictions = await dependencies.reviewCredentialNetwork(
+        state,
+        agent,
+        snapshot,
+        resolveHarness,
+      );
+      return {
+        additions: snapshot.additions,
+        restrictions: inspect
+          ? restrictions
+          : restrictions.map(({ host, port }) => ({ host, port, requests: [] })),
+      };
+    } catch (error) {
+      if (error instanceof ResourceStateConflictError && inspect && error.details?.length) {
+        throw error;
+      }
+      if (!(error instanceof ResourceStateConflictError || error instanceof ScopeViolationError)) {
+        throw error;
+      }
+      const message =
+        inspect && error instanceof ResourceStateConflictError
+          ? error.message
+          : "The requested additions conflict with the Agent's credential policy.";
+      throw new ResourceStateConflictError(message, [
+        { path: "/additions", code: "INVALID_VALUE", message },
+      ]);
+    }
+  }
+
   async function updateAgentSandboxPolicy(
     principalId: string,
     namespaceId: string,
     agentId: string,
     facet: SandboxFacet,
     expectedVersion: number,
-    additions: readonly SandboxNetworkGrant[],
-    repositoryNetworkPolicy?: readonly RepositoryNetworkGrant[],
-    resetLegacyRepositoryPolicy = false,
+    additions: unknown,
+    resolveHarness?: HarnessResolver,
   ): Promise<Readonly<SandboxPolicy>> {
     requireNetworkPolicyFacet(facet);
-    const target = { kind: "agent", id: agentId, namespaceId } as const;
-    const sandboxPolicy = policyResource(namespaceId, agentId);
-    const explicitList = repositoryNetworkPolicy !== undefined || resetLegacyRepositoryPolicy;
-    const save = async (state: PlatformUnitOfWork) => {
-      if (explicitList) {
-        await holdAuthority(state);
-      }
-      const authority = explicitList
-        ? bindRepositoryPolicyAuthorization(() => authorizationAuthority(principalId))
-        : undefined;
-      const [iam, decide] = authority?.inputs ?? [];
-      const authorizeEdit = async () => {
-        await authorize(principalId, "manage_policy", target, iam, decide);
-        await authorize(principalId, "update", sandboxPolicy, iam, decide);
-      };
-      await authorizeEdit();
-      if (explicitList && state.sandboxPolicies.supportsRepositoryNetworkPolicy !== true) {
-        throw new ResourceStateConflictError(
-          "Saving a repository network policy requires an Installation version that supports storing Agent repository grants.",
-          [{ path: "/repositoryNetworkPolicy", code: "INVALID_VALUE" }],
-        );
-      }
-      // Withdrawing all desired grants needs no Driver. Keep the capability refusal
-      // before the editing and version checks for ordinary network policy updates.
-      const clearsRepository =
-        Array.isArray(repositoryNetworkPolicy) && repositoryNetworkPolicy.length === 0;
-      const repositoryOnly = explicitList && Array.isArray(additions) && additions.length === 0;
-      const clearsAll = clearsRepository && repositoryOnly;
-      if (!repositoryOnly && !resetLegacyRepositoryPolicy) {
+    return transact(
+      async (state) => {
+        await authorizePolicyEdit(principalId, namespaceId, agentId);
         requireNetworkPolicyAvailable();
-      }
-      await state.installations.holdSandboxNetworkPolicyCeiling("shared");
-      await lockNamespace(state, namespaceId);
-      if (explicitList) {
-        await authorizeEdit();
-      }
-      const { agent, previous } = editableSandboxPolicy(
-        await state.agents.lockAgent(namespaceId, agentId),
-        await state.sandboxPolicies.find(namespaceId, agentId),
-        expectedVersion,
-      );
-      // Check read access before disclosing whether there is a saved repository policy.
-      if (clearsRepository || resetLegacyRepositoryPolicy) {
-        await authorize(principalId, "read", sandboxPolicy, iam, decide);
-      }
-      if (
-        resetLegacyRepositoryPolicy &&
-        (!clearsRepository ||
-          previous.repositoryNetworkPolicy?.length !== 0 ||
-          !isDeepStrictEqual(additions, previous.additions))
-      ) {
-        throw new ResourceStateConflictError(
-          "Reset requires a saved empty legacy repository policy and unchanged network additions.",
+        await state.installations.holdSandboxNetworkPolicyCeiling("shared");
+        await lockNamespace(state, namespaceId);
+        const { agent, previous } = editableSandboxPolicy(
+          await state.agents.lockAgent(namespaceId, agentId),
+          await state.sandboxPolicies.find(namespaceId, agentId),
+          expectedVersion,
         );
-      }
-      if (
-        resetLegacyRepositoryPolicy &&
-        (agent.desiredRuntimeState !== "stopped" ||
-          agent.activeRevisionId !== undefined ||
-          (agent.repositoryAccess?.repositories.length ?? 0) > 0)
-      ) {
-        throw new LegacyRepositoryPolicyResetNotReadyError();
-      }
-      // Omission retains the list. Withdrawal preserves an explicit deny-all record.
-      const withdrawal = clearsRepository && previous.repositoryNetworkPolicy !== undefined;
-      const edit = explicitList && !withdrawal;
-      const active =
-        !resetLegacyRepositoryPolicy && (edit || additions.length > 0)
-          ? await activePolicyRevision(state, agent, previous.repositoryNetworkPolicy !== undefined)
-          : undefined;
-      if (active === null) {
-        throw new ResourceStateConflictError(unreadableRevisionReason);
-      }
-      if (!resetLegacyRepositoryPolicy && (edit || additions.length > 0)) {
-        if (active !== undefined && !unprotectedPolicyRevision(active)) {
-          throw new ProtectedExecutionNetworkPolicyError(
-            repositoryNetworkPolicy === undefined ? "save" : "saveRepository",
-          );
+        const admitted = await reviewNetworkEdit(
+          state,
+          principalId,
+          agent,
+          previous,
+          additions,
+          resolveHarness,
+        );
+        const updated = await state.sandboxPolicies.save(
+          {
+            id: previous.id,
+            namespaceId,
+            agentId,
+            version: expectedVersion + 1,
+            additions: admitted.additions,
+            ...(previous.repositoryNetworkPolicy === undefined
+              ? {}
+              : { repositoryNetworkPolicy: previous.repositoryNetworkPolicy }),
+            ...(previous.applied === undefined ? {} : { applied: previous.applied }),
+          },
+          expectedVersion,
+        );
+        if (updated === undefined) {
+          throw new ResourceStateConflictError("The policy changed.");
         }
-        if (edit) {
-          throw new ResourceStateConflictError(
-            "This Installation allows only clearing an existing repository network policy.",
-          );
-        }
-      }
-      let repositoryGrants: readonly RepositoryNetworkGrant[] | undefined;
-      let admittedAdditions = previous.additions;
-      if (!resetLegacyRepositoryPolicy) {
-        repositoryGrants = withdrawal ? [] : previous.repositoryNetworkPolicy;
-        admittedAdditions = clearsAll
-          ? []
-          : admitAgentNetworkPolicy(
-              (await requireInstallationCeiling(state)).rules,
-              additions,
-              expectedVersion + 1,
-              undefined,
-              {
-                repositoryCredentials: (agent.repositoryAccess?.repositories.length ?? 0) > 0,
-              },
-            ).additions;
-      }
-      authority?.assertCurrent();
-      const updated = await state.sandboxPolicies.save(
-        {
-          id: previous.id,
-          namespaceId,
-          agentId,
-          version: expectedVersion + 1,
-          additions: admittedAdditions,
-          ...(repositoryGrants === undefined ? {} : { repositoryNetworkPolicy: repositoryGrants }),
-          ...(previous.applied === undefined ? {} : { applied: previous.applied }),
-        },
-        expectedVersion,
-      );
-      if (updated === undefined) {
-        throw new ResourceStateConflictError("The policy changed.");
-      }
-      return updated;
-    };
-    return transact(save, { readCommitted: true });
+        return updated;
+      },
+      { readCommitted: true },
+    );
   }
 
   async function applyAgentSandboxPolicy(
@@ -818,7 +833,8 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
     facet: SandboxFacet,
     expectedVersion: number,
     revisionId: string,
-    additions?: readonly SandboxNetworkGrant[],
+    additions?: unknown,
+    resolveHarness?: HarnessResolver,
   ): Promise<Readonly<SandboxPolicy>> {
     requireNetworkPolicyFacet(facet);
     const sandboxPolicy = await authorizePolicyEdit(principalId, namespaceId, agentId);
@@ -859,13 +875,9 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
             "The active revision has a repository network policy that is missing from the saved policy. Use a controller and Worker that support the active revision to stop the Agent and confirm its workload has stopped.",
           );
         }
-        // Qualified artifact snapshots do not make protected revisions eligible for live apply.
-        if (revision?.executionAdmission?.mode === "protected") {
-          throw new ProtectedExecutionNetworkPolicyError("apply");
-        }
         if (
           driver === undefined ||
-          !unprotectedPolicyRevision(revision) ||
+          !revisionAllowsPolicyEdits(revision) ||
           revision?.sandboxPolicy === undefined ||
           revision.sandboxDriverId !== driver.id ||
           driver.networkPolicy?.live !== true ||
@@ -886,6 +898,7 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
                 facet,
                 expectedVersion,
                 additions,
+                resolveHarness,
               );
         const snapshot = admitAgentNetworkPolicy(
           (await requireInstallationCeiling(state)).rules,
@@ -1085,6 +1098,7 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
     sandboxDriver,
     authorizeAgentSandboxPolicyWrite,
     validateAgentSandboxPolicy,
+    canReadAgentSandboxPolicy,
     getAgentSandboxPolicy,
     setAgentSandboxPolicyEditing,
     updateAgentSandboxPolicy,

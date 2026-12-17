@@ -37,7 +37,6 @@ export interface WorkspaceSetupRepository extends WorkspaceSetupReadRepository {
 }
 
 export interface SandboxPolicyReadRepository {
-  readonly supportsRepositoryNetworkPolicy?: true;
   find(namespaceId: string, agentId: string): Promise<Readonly<SandboxPolicy> | undefined>;
 }
 
@@ -82,6 +81,7 @@ export interface AgentRepository extends AgentReadRepository {
     gatewayManagedMode?: boolean,
     pluginDriver?: PluginDriverIdentity | null,
     networkProxy?: AgentNetworkProxy | null,
+    modelProviderId?: string | null,
   ): Promise<Readonly<Agent> | undefined>;
   compareAndSetActiveRevision(
     namespaceId: string,

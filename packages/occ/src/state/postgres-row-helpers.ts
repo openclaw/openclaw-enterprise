@@ -7,7 +7,6 @@ import {
   DependencyUnavailableError,
   EGRESS_REVISION_INSTALLED_CONFLICT,
   EGRESS_SANDBOX_INSTALLED_CONFLICT,
-  LegacyRepositoryPolicyResetNotReadyError,
   NAMESPACE_NAME_CONFLICT,
   PersistedStateInvalidError,
   PRESET_NAME_CONFLICT,
@@ -143,9 +142,6 @@ export function databaseError(error: unknown): Error {
   if (code === "23514" && constraint === "held_authentication_session_is_current") {
     return new CallerStateDeniedError("The assigning session is no longer current.");
   }
-  if (code === "23514" && constraint === "legacy_repository_policy_reset_not_ready") {
-    return new LegacyRepositoryPolicyResetNotReadyError();
-  }
   if (code === "23514" && constraint === "repository_session_admission_not_withdrawn") {
     return new RepositorySessionWithdrawnError();
   }
@@ -171,7 +167,7 @@ export function databaseError(error: unknown): Error {
     return new ScopeViolationError("The resource violates its exact platform ownership or state.");
   }
   if (queryAbandonedByClient(error)) {
-    return new DependencyUnavailableError("The platform persistence query timeout expired.");
+    return queryTimeoutFailure();
   }
   if (code === "55P03") {
     // A lock timeout is transient contention, retryable like a statement timeout (57014).
@@ -207,6 +203,10 @@ export function databaseError(error: unknown): Error {
  */
 export function queryAbandonedByClient(error: unknown): boolean {
   return error instanceof Error && !("code" in error) && error.message === "Query read timeout";
+}
+
+export function queryTimeoutFailure(): DependencyUnavailableError {
+  return new DependencyUnavailableError("The platform persistence query timeout expired.");
 }
 
 export function commitOutcomeUnknown(error: unknown): boolean {

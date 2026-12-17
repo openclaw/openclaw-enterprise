@@ -25,13 +25,11 @@ export async function verifyPostgresStateConformance(context: TestContext) {
   const sourceSnapshot = {
     method: "credential_source",
     sourceId: `cs_${randomUUID()}`,
-    credentialGatewayId: "credential-gateway",
-    sourceType: "codex-pat",
-    loginMode: "codex_pat",
+    startup: { delivery: "direct", loginMode: "codex_pat" },
   };
   for (const [snapshot, expected] of [
     [sourceSnapshot, true],
-    [{ ...sourceSnapshot, loginMode: "unsupported" }, false],
+    [{ ...sourceSnapshot, startup: { delivery: "direct", loginMode: "unsupported" } }, false],
     [{ ...sourceSnapshot, accessToken: "synthetic-forbidden-value" }, false],
   ] as const) {
     const result = await pool.query<Record<string, unknown>>(

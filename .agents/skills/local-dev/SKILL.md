@@ -33,6 +33,15 @@ boundary and request a design that moves the behavior to its Driver or Backend.
 Do not implement, commit or publish the violation. Resume only after the revised
 design resolves it and the user approves.
 
+## Keep one contract per Driver capability
+
+Before adding or changing a Driver, follow the
+[Driver development guide](../../../docs/contributing/driver-development.md#keep-one-contract-per-capability).
+Start with the same request across implementations. Reuse the API,
+configuration, defaults, validation and decision logic for shared features.
+Keep backend setup, translation and enforcement in the Driver. Report
+unsupported requests explicitly and preserve the contract's guarantees.
+
 ## Workflow
 
 1. Follow the caller through the current source and flow. Identify what the
@@ -78,8 +87,8 @@ design resolves it and the user approves.
 
 ## Name and group tests
 
-1. Choose one owner for each new test from the [scenario catalog](../../../scripts/ci/qa-scenarios.json).
-   Follow the [OCE capability map](../../../specs/rfcs/20261130-integration-test-strategy/capabilities.md#how-to-choose-a-path).
+1. Choose one owner for each new test from the [scenario taxonomy](../../../docs/testing/scenario-taxonomy.md).
+   Update it with the [scenario catalog](../../../scripts/ci/qa-scenarios.json) when a path changes.
    Use QA Matrix for a feature such as `agent/chat`. Use End2End for a complete
    use case across features, such as `first-agent/console`.
 2. Name the scenario `{topic}+/{scenario}`. Use one or more feature segments
