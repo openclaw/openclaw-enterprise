@@ -193,7 +193,7 @@ export async function validateSecretBindingsAvailable(
       await client.query(
         `SELECT id FROM occ.credential_sources
            WHERE namespace_id = $1 AND id = ANY($2::text[])
-             AND type = 'static' AND state = 'ready' AND owner_capability = 'token_service'
+             AND type = 'static' AND state = 'ready'
              AND ($3::text IS NULL OR token_service_instance_id = $3)
            ORDER BY id FOR SHARE`,
         [namespaceId, sourceIds, gatewayTokenServiceInstanceId ?? null],

@@ -1,10 +1,25 @@
 import type { CredentialRefreshStatus } from "./drivers/token-service/index.ts";
-import type {
-  CredentialReadLifetime,
-  EgressRef,
-  EgressSourceKey,
-} from "./drivers/credential-proxy/index.ts";
 import type { GitHubMetadataGrant } from "./prepared-github-egress.ts";
+
+/** Configuration generations never advance merely because Secret material rotates. */
+export interface EgressRef {
+  readonly id: string;
+  readonly generation: number;
+}
+
+export interface EgressSourceKey {
+  readonly installationId: string;
+  readonly namespaceId: string;
+  readonly source: EgressRef;
+  readonly backend: EgressRef;
+  readonly provider: EgressRef;
+}
+
+/** Cancellation and the absolute bound for one credential read. */
+export interface CredentialReadLifetime {
+  readonly signal: AbortSignal;
+  readonly deadlineAt: string;
+}
 
 /** Scope normalized by the issuer, always isolated to one dedicated execution's Agent. */
 export interface PreparedTokenGrant {

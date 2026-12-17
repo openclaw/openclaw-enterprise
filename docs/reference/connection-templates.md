@@ -70,13 +70,12 @@ removes the original store. Register again only after the reservation clears.
 
 Open **Credentials → Connection templates → Create connection template**.
 The editor opens blank. Enter settings or [import JSON](../guides/console/secrets.md#start-from-an-example-or-json).
-The Console offers plugin examples only when you open the editor from
+Plugin examples are available only from
 [plugin details or **Connect account**](../guides/topics/openclaw-plugins.md#select-a-plugin-and-account).
 
-Review the settings before saving. **Template availability** starts with
-the current readable Namespace. If there is none, choose availability.
-Choose **Installation-wide** to share across Namespaces. The authentication
-method (**Static Template** or **OAuth**) and availability are fixed after creation.
+**Template availability** defaults to the current readable Namespace, if any.
+Choose **Installation-wide** to share across Namespaces. You cannot change availability
+or authentication method (**Static Template** or **OAuth**) after creation.
 
 Select **Static Template** for a credential an operator supplies and replaces.
 Enter the **Template name** and add each allowed **Method**, **Host**, **Port**
@@ -84,9 +83,9 @@ and **Path** under **API destinations**. A terminal `/**` includes the path
 subtree. Choose **Create template**. Use **Edit** and **Save changes** to
 rename the Template or change destinations. Static Templates need no Client.
 
-New Installations start without a Google Template. To create one, use the
-[Google Workspace example](../guides/console/secrets.md#share-one-sign-in-across-google-mcp-servers).
-Existing Templates and connections keep their settings.
+New Installations have no Google Template. The
+[Google Workspace example](../guides/console/secrets.md#share-one-sign-in-across-google-mcp-servers)
+provides setup links and a copyable scope list without changing existing Templates or connections.
 
 For manual OAuth, select methods under **API destinations**. Leaving a row
 unchecked allows every method the plugin declares for that path, including

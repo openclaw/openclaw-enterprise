@@ -2086,7 +2086,6 @@ test("Suite Audit and Static Checks runs the audit and every check the lanes ski
     "bash scripts/ci/setup-tools.sh workflows",
     "actionlint .github/workflows/*.yml",
     "node scripts/ci/run-tests.ts audit",
-    ownershipCommand,
     ...skipped.flatMap(({ run }) =>
       run === "pnpm lint" ? ["pnpm lint --concurrency 2"] : present(run).split(" && "),
     ),
@@ -2106,7 +2105,30 @@ test("Suite Audit and Static Checks runs the audit and every check the lanes ski
   assert.ok(present(present(workflow.jobs["ci-required"]).needs).includes("static-checks"));
   // A synchronize event also has a "before" SHA. It names the previous PR
   // head, so using it would skip additions in earlier commits of this PR.
-  const audit = present(checks.find((step) => step.run === ownershipCommand));
+  const impact = present(workflow.jobs.impact);
+  const audit = present(impact.steps.find((step) => step.run === ownershipCommand));
+  assert.equal(audit.if, undefined, "ownership applies in every selection mode");
+  assert.equal(audit["continue-on-error"], undefined);
+  assert.equal(impact["continue-on-error"], undefined);
+  assert.equal(
+    staticChecks.steps.some((step) => step.run === ownershipCommand),
+    false,
+  );
+  const install = present(
+    impact.steps.find((step) => step.name === "Install ownership check dependencies"),
+  );
+  assert.equal(install.run, "pnpm install --frozen-lockfile --ignore-scripts");
+  assert.ok(impact.steps.indexOf(install) < impact.steps.indexOf(audit));
+  for (const name of [
+    "pr-safe",
+    "runtime-artifact",
+    "image-lanes",
+    "runtime-image-fixture",
+    "first-agent-smoke",
+  ]) {
+    const needs = present(present(workflow.jobs[name]).needs);
+    assert.ok([needs].flat().includes("impact"), `${name} waits for ownership validation`);
+  }
   const base = present(audit.env.BASE).replace(/^\$\{\{\s*|\s*\}\}$/g, "");
   const event = { before: "earlier", merge_group: { base_sha: "queue-base" } };
   for (const [event_name, expected] of [
@@ -2476,7 +2498,10 @@ function syntheticLanes(root: string, sha: string, group: string[], prefix: stri
   mkdirSync(join(root, "results"));
   const manifest: {
     version: number;
-    lanes: Record<string, { files: { path: string; expectedTests: string[] }[] }>;
+    lanes: Record<
+      string,
+      { files: { path: string; expectedTests: string[]; ownership: { scenario: string } }[] }
+    >;
     groups: { ci: string[] };
   } = { version: 1, lanes: {}, groups: { ci: group } };
   for (const lane of group) {
@@ -2485,7 +2510,11 @@ function syntheticLanes(root: string, sha: string, group: string[], prefix: stri
       join(root, path),
       `import test from "node:test"; test("case ${lane}", () => {});\n`,
     );
-    manifest.lanes[lane] = { files: [{ path, expectedTests: [`case ${lane}`] }] };
+    manifest.lanes[lane] = {
+      files: [
+        { path, expectedTests: [`case ${lane}`], ownership: { scenario: "tooling/select-tests" } },
+      ],
+    };
   }
   writeFileSync(join(root, "manifest.json"), JSON.stringify(manifest));
   const invoke = (args: string[], at = sha) =>
@@ -3003,7 +3032,8 @@ function laneManifest(
   paths: string[],
   env: NodeJS.ProcessEnv = { NODE_OPTIONS: "--max-old-space-size=4096" },
 ) {
-  return `${JSON.stringify({ env, files: paths.map((path) => ({ path })) }, null, 2)}\n`;
+  const files = paths.map((path) => ({ path, ownership: { scenario: "tooling/select-tests" } }));
+  return `${JSON.stringify({ env, files }, null, 2)}\n`;
 }
 
 function suiteFiles(
@@ -3671,19 +3701,30 @@ test("test-only selection is limited to pull request events", async (t) => {
   );
 });
 
-async function buildMatrix(t: TestContext, mode: string, lanes: string) {
+type MatrixInputs = { index?: object; table?: LaneRow[]; sha?: string };
+
+async function buildMatrix(t: TestContext, mode: string, lanes: string, inputs: MatrixInputs = {}) {
+  const path = "scripts/ci/test-suites.json";
+  // Only full mode needs the tag index. Narrow requests follow the trusted policy.
+  const files: Files = {};
+  if (mode === "full") {
+    files[path] = inputs.index ? JSON.stringify(inputs.index) : read(path);
+  }
+  const { repo, base } = await baseRepository(files, {});
   const output = join(temporaryDirectorySync(t, "ci-impact-matrix-"), "output");
   writeFileSync(output, "");
   const result = await run(
     "bash",
     ["-e", "-o", "pipefail", "-c", workflowBootstrap("      - id: matrix\n")],
     {
+      cwd: repo,
       env: {
         ...process.env,
+        GITHUB_SHA: inputs.sha ?? base,
         GITHUB_OUTPUT: output,
         SELECT_MODE: mode,
         SELECT_LANES: lanes,
-        LANE_TABLE: JSON.stringify(laneTable()),
+        LANE_TABLE: JSON.stringify(inputs.table ?? laneTable()),
       },
     },
   );
@@ -3777,6 +3818,32 @@ test("the lane matrix runs every lane in full mode and only selected lanes in te
     '["runtime-image-fixture"]',
     "[1]",
   ];
+  const index = jsonRecord(read("scripts/ci/test-suites.json"));
+  const tags = record(index.runTags);
+  const postgres = textArray(tags.postgres);
+  const groups = record(index.groups);
+  const withTags = (changes: object) => ({ ...index, runTags: { ...tags, ...changes } });
+  // Removing a required lane from both the group and the tags must not
+  // silently reduce coverage. The runner table provides an independent check.
+  const withoutPostgres = {
+    ...withTags({ postgres: ["full-integ"] }),
+    groups: { ...groups, ci: textArray(groups.ci).filter((lane) => lane !== "postgres") },
+  };
+  const invalidFull: [string, MatrixInputs][] = [
+    ["missing tag index", { index: { ...index, runTags: undefined } }],
+    ["missing opt-in entry", { index: withTags({ "dev-up-podman": undefined }) }],
+    ["missing fixture tag", { index: withTags({ "runtime-image-fixture": ["full-integ"] }) }],
+    ["unknown lane", { index: withTags({ unknown: [] }) }],
+    ["invalid tag", { index: withTags({ postgres: [...postgres, "other"] }) }],
+    ["repeated tag", { index: withTags({ postgres: [...postgres, "full-integ"] }) }],
+    ["missing full tag", { index: withTags({ postgres: ["require-on-every-merge"] }) }],
+    ["opt-in added on merge", { index: withTags({ "dev-up-podman": ["require-on-every-merge"] }) }],
+    ["private model omitted", { index: withTags({ "openshell-private-model": [] }) }],
+    ["private model on merge", { index: withTags({ "openshell-private-model": postgres }) }],
+    ["group and tag omission", { index: withoutPostgres }],
+    ["duplicate runner", { table: [...table, present(table[0])] }],
+    ["wrong source", { sha: "0".repeat(40) }],
+  ];
   await settle([
     ...valid.map(async ([mode, lanes, matrix, withFixture]) => {
       const result = await buildMatrix(t, mode, lanes);
@@ -3797,6 +3864,12 @@ test("the lane matrix runs every lane in full mode and only selected lanes in te
       const result = await buildMatrix(t, "tests", lanes);
       assert.notEqual(result.status, 0, lanes);
       assert.equal(result.matrix, undefined, lanes);
+    }),
+    ...invalidFull.map(async ([name, inputs]) => {
+      const result = await buildMatrix(t, "full", "", inputs);
+      assert.notEqual(result.status, 0, name);
+      assert.equal(result.matrix, undefined, name);
+      assert.equal(result.fixture, undefined, name);
     }),
   ]);
 });
@@ -4347,9 +4420,16 @@ test("full aggregate attributes lane coverage to its matrix and producer jobs", 
     ),
   ).run;
   const directory = temporaryDirectorySync(t, "full-shared-runtime-gate-");
+  const originalLanes = ["openshell-policy", "openshell-installers"];
+  const lanes = [
+    ...originalLanes,
+    "openshell-private-model-codex",
+    "openshell-private-model-openclaw",
+  ];
   const execute = (
     lane: string,
     updates: Record<string, { result: string; outputs?: Record<string, string> }>,
+    openShellLanes = lanes,
   ) => {
     const needs = Object.fromEntries(
       textArray(present(workflow.jobs["full-aggregate"]).needs).map((name) => [
@@ -4357,6 +4437,11 @@ test("full aggregate attributes lane coverage to its matrix and producer jobs", 
         { result: "success" },
       ]),
     );
+    if (lane === "all" || lane === "openshell") {
+      Object.assign(present(needs.preflight), {
+        outputs: { openshell_lanes: JSON.stringify(openShellLanes) },
+      });
+    }
     Object.assign(needs, updates);
     const result = spawnSync("bash", ["-e", "-c", present(script)], {
       encoding: "utf8",
@@ -4387,12 +4472,13 @@ test("full aggregate attributes lane coverage to its matrix and producer jobs", 
   }
   for (const selection of ["all", "openshell"]) {
     const output = execute(selection, { openshell: { result: "failure" } });
-    const lanes = ["openshell-policy", "openshell-installers"];
     assert.deepEqual(output.openshell, { result: "failure", lanes });
     for (const lane of lanes) {
       assert.equal(output[lane], undefined);
     }
   }
+  // Older release sources have no private model suite.
+  assert.deepEqual(execute("all", {}, originalLanes).openshell?.lanes, originalLanes);
   const imageFailure = execute("all", { "image-lanes-same-sha": { result: "failure" } });
   assert.equal(present(imageFailure["image-lanes-same-sha"]).result, "failure");
   assert.equal(present(imageFailure["pr-safe-same-sha"]).result, "success");

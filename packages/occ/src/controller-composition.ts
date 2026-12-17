@@ -54,6 +54,7 @@ import {
 } from "./controller-resource-values.ts";
 import { AgentRuntimeObservations } from "./agent-runtime-observations.ts";
 import { createPluginDiscovery } from "./plugin-discovery.ts";
+import { createModelProviderOperations } from "./model-provider-operations.ts";
 import { createPluginReleases } from "./plugin-releases.ts";
 import { deviceAuthorizationCipher } from "./device-authorization.ts";
 import { createDeviceAuthorizationFlow } from "./device-authorization-flow.ts";
@@ -477,7 +478,7 @@ function createCredentialServices({
       const source = await transactions.read((state) =>
         state.credentialSources.findCredentialSource(namespaceId, sourceId),
       );
-      if (source?.ownerCapability !== "token_service" || source.type !== "oauth2-refresh-token") {
+      if (source === undefined || source.type !== "oauth2-refresh-token") {
         throw new ScopeViolationError("The OAuth Source is unavailable.");
       }
       return driverOperation(
@@ -678,6 +679,7 @@ export function createControllerComposition(
     { record: workRecorder.record, requestAuditId: currentRequestAuditId },
   );
   const sandboxPolicyOperations = createSandboxPolicyOperations({
+    reviewCredentialNetwork: (...args) => deploymentRequests.reviewCredentialNetwork(...args),
     repositoryCeiling: (namespaceId) =>
       repositoryPolicy.namespaceRepositoryNetworkPolicyCeiling(namespaceId),
     installationId: admittedInstallation.id,
@@ -990,6 +992,7 @@ export function createControllerComposition(
     authorizeRecord: provisioningRequests.authorizeProvisioningRecord,
     bindCreator: iamPolicy.bindCreator,
     ensureAgentOperateGrants: agentCredentialAccess.ensureAgentOperateGrants,
+    auditAgentOperateGrant: agentCredentialAccess.auditAgentOperateGrant,
     backendId: (ref) => resolveAgentBackendId(backendMap, ref),
     repository: repositoryPolicy,
     hasConfigurationDriver: () => drivers.hasSelection("configuration"),
@@ -1115,6 +1118,11 @@ export function createControllerComposition(
     getInstallationDeploymentInventory,
     iamPolicy,
     installationCapabilityQueries,
+    modelProviders: createModelProviderOperations({
+      installationId: admittedInstallation.id,
+      authority,
+      transactions,
+    }),
     namespaces,
     observeNamespaceLifecycle,
     pendingOperations,

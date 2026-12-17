@@ -55,7 +55,6 @@ const revision = (refs: readonly string[], deadline: number): AgentRevision => (
   harnessAuth: { method: "runtime" },
   servicePrincipalId: "service-principal-material",
   createdAt: new Date(now).toISOString(),
-  executionAdmission: { version: 2, mode: "unprotected" },
   repositoryCredentials: {
     driver: { id: "repository-credentials", implementation: "repository-credentials" },
     deadlineWallMs: deadline,

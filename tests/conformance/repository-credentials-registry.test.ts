@@ -752,7 +752,6 @@ test("TokenService GitHub App Source scope drops unreachable permissions and tra
     name: "Shared GitHub",
     type: "github-app-installation" as const,
     credentialClientId: "ccr_00000000-0000-4000-8000-000000000001",
-    ownerCapability: "token_service" as const,
     tokenServiceInstanceId: "ts-instance",
     state: "ready" as const,
     scope: {
@@ -795,15 +794,10 @@ test("checks and statuses recognizer and renewal Source scope", () => {
   // Admission and rendering on both Sandboxes are in the OpenShell staged proxy scenario table.
   // GitHub's pagination links name the repository by numeric ID.
   assert.deepEqual(
-    githubCheckStatusReadRequests(
-      "repositories",
-      "1001",
-      { binary: "/**" },
-      {
-        checks: true,
-        statuses: true,
-      },
-    ).map((request) => request.requestPolicy),
+    githubCheckStatusReadRequests("repositories", "1001", {
+      checks: true,
+      statuses: true,
+    }).map((request) => request.requestPolicy),
     ["commits", "check-runs", "check-suites"].map((resource) => ({
       type: "http",
       method: "GET",
@@ -812,24 +806,20 @@ test("checks and statuses recognizer and renewal Source scope", () => {
   );
   assert.throws(
     () =>
-      githubCheckStatusReadRequests(
-        "repositories",
-        "acme/service",
-        { subject: "agent" },
-        { checks: true, statuses: false },
-      ),
+      githubCheckStatusReadRequests("repositories", "acme/service", {
+        checks: true,
+        statuses: false,
+      }),
     { name: "Error", message: "invalid-repository-registry" },
   );
   for (const [kind, target] of [
     ["repos", "acme/service"],
     ["repositories", "1001"],
   ] as const) {
-    for (const request of githubCheckStatusReadRequests(
-      kind,
-      target,
-      { subject: "agent" },
-      { checks: true, statuses: true },
-    )) {
+    for (const request of githubCheckStatusReadRequests(kind, target, {
+      checks: true,
+      statuses: true,
+    })) {
       assert.equal(isGitHubCheckStatusReadRequest(request), true);
     }
   }
@@ -838,7 +828,7 @@ test("checks and statuses recognizer and renewal Source scope", () => {
       for (const resource of ["commits", "check-runs", "check-suites"] as const) {
         assert.equal(
           isGitHubCheckStatusReadRequest({
-            subject: "agent",
+            binary: "/**",
             host: "api.github.com",
             ports: [{ from: 443, to: 443 }],
             requestPolicy: { type: "http", method, path: `${prefix}/${resource}/**` },
@@ -855,7 +845,7 @@ test("checks and statuses recognizer and renewal Source scope", () => {
   ]) {
     assert.equal(
       isGitHubCheckStatusReadRequest({
-        subject: "agent",
+        binary: "/**",
         host: "api.github.com",
         ports: [{ from: 443, to: 443 }],
         requestPolicy: { type: "http", method: "GET", path },
@@ -994,36 +984,32 @@ test("checks and statuses recognizer and renewal Source scope", () => {
 
 test("GitHub write subtree builder and recogniser round trip", () => {
   // Admission and rendering on both Sandboxes are in the shared write table tests.
-  for (const caller of [{ binary: "/**" }, { subject: "agent" }] as const) {
-    for (const family of ["issues", "pulls"] as const) {
-      const writes = githubRepositoryWriteRequests("Acme/App", family, caller);
-      assert.deepEqual(
-        writes.map(({ requestPolicy }) => `${requestPolicy?.method} ${requestPolicy?.path}`),
-        ["POST", "PATCH", "PUT", "DELETE"].map(
-          (method) => `${method} /repos/acme/app/${family}/**`,
-        ),
-      );
-      for (const request of writes) {
-        assert.equal(isGitHubRepositoryWriteRequest(request), true);
-      }
+  for (const family of ["issues", "pulls"] as const) {
+    const writes = githubRepositoryWriteRequests("Acme/App", family);
+    assert.deepEqual(
+      writes.map(({ requestPolicy }) => `${requestPolicy?.method} ${requestPolicy?.path}`),
+      ["POST", "PATCH", "PUT", "DELETE"].map((method) => `${method} /repos/acme/app/${family}/**`),
+    );
+    for (const request of writes) {
+      assert.equal(isGitHubRepositoryWriteRequest(request), true);
     }
-    for (const [method, path] of [
-      ["GET", "/repos/acme/app/issues/**"],
-      ["HEAD", "/repos/acme/app/pulls/**"],
-      ["POST", "/repos/Acme/App/issues/**"],
-      ["POST", "/repos/acme/app.git/pulls/**"],
-      ["PUT", "/repos/acme/app/contents/**"],
-      ["PUT", "/repositories/1001/pulls/**"],
-      ["POST", "/repos/acme/app/issues"],
-    ] as const) {
-      const request = {
-        ...caller,
-        host: "api.github.com",
-        ports: [{ from: 443, to: 443 }],
-        requestPolicy: { type: "http" as const, method, path },
-      };
-      assert.equal(isGitHubRepositoryWriteRequest(request), false, `${method} ${path}`);
-    }
+  }
+  for (const [method, path] of [
+    ["GET", "/repos/acme/app/issues/**"],
+    ["HEAD", "/repos/acme/app/pulls/**"],
+    ["POST", "/repos/Acme/App/issues/**"],
+    ["POST", "/repos/acme/app.git/pulls/**"],
+    ["PUT", "/repos/acme/app/contents/**"],
+    ["PUT", "/repositories/1001/pulls/**"],
+    ["POST", "/repos/acme/app/issues"],
+  ] as const) {
+    const request = {
+      binary: "/**",
+      host: "api.github.com",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http" as const, method, path },
+    };
+    assert.equal(isGitHubRepositoryWriteRequest(request), false, `${method} ${path}`);
   }
   assert.equal(
     isGitHubRepositoryWriteRequest({

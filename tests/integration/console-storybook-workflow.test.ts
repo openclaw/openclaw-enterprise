@@ -16,8 +16,10 @@ import {
   validateSandboxNetworkGrants,
 } from "../../packages/contracts/src/sandbox-policy.ts";
 import { ConfigurationValidationError } from "../../packages/contracts/src/configuration-definition.ts";
-import { SandboxPolicyValidateBody } from "../../packages/contracts/src/api/sandbox-policy.ts";
-import { ConfigurationValidationResponse } from "../../packages/contracts/src/api/driver-configurations.ts";
+import {
+  SandboxPolicyValidateBody,
+  SandboxPolicyValidateResponse,
+} from "../../packages/contracts/src/api/sandbox-policy.ts";
 import networkPolicySchema from "../../scripts/console-storybook/public/network-policy-schema.mts";
 import { createFixtureFetch } from "../../scripts/console-storybook/public/preview-rules.mts";
 
@@ -790,7 +792,7 @@ test("Storybook creation routes preserve persistence, recovery and malformed ter
         const result = await request(`${policyPath}/validate`, "POST", body);
         assert.equal(result.status, 200);
         const envelope = await result.json();
-        assert.equal(Check(ConfigurationValidationResponse, envelope), true);
+        assert.equal(Check(SandboxPolicyValidateResponse, envelope), true);
         assert.deepEqual(envelope, {
           data: { success: false, error: { details: [detail] } },
           meta: { requestId: id("req", 1) },
@@ -817,11 +819,11 @@ test("Storybook creation routes preserve persistence, recovery and malformed ter
         const result = await request(`${policyPath}/validate`, "POST", body);
         assert.equal(result.status, 200);
         const wire = await result.text();
-        assert.equal(Check(ConfigurationValidationResponse, JSON.parse(wire)), true);
+        assert.equal(Check(SandboxPolicyValidateResponse, JSON.parse(wire)), true);
         assert.equal(
           wire,
           JSON.stringify({
-            data: { success: true, data: { additions } },
+            data: { success: true, data: { additions, restrictions: [] } },
             meta: { requestId: id("req", 1) },
           }),
         );

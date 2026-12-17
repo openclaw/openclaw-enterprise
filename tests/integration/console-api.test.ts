@@ -59,6 +59,7 @@ import {
 import { SandboxPolicyViewResponse } from "../../packages/contracts/src/api/sandbox-policy.ts";
 import {
   AgentCallerPermissionsResponse,
+  AgentConfigurationSchemaResponse,
   NamespaceAgentCapabilitiesResponse,
   NamespaceCallerPermissionsResponse,
   NamespaceListResponse,
@@ -363,6 +364,71 @@ test("the Namespace Agent capabilities authorize before resolving the exact Name
   });
 });
 
+test("the Agent configuration schema describes the pinned OpenClaw runtime and needs Namespace read", async (t) => {
+  const fixture = await createConsoleAppFixture(t);
+  await fixture.bootstrap();
+  const alpha = await fixture.createNamespace("Schema alpha");
+  const beta = await fixture.createNamespace("Schema beta");
+  const schemaPath = (namespaceId: string) =>
+    `/namespaces/${namespaceId}/agents/configuration-schema`;
+  const reader = await fixture.createNamespaceMember("schema-reader", alpha.id, [
+    ["read", "namespace"],
+  ]);
+  const readerSession = await fixture.signIn(reader.credentials);
+
+  const { response, text: body } = await fixture.rawRequest("GET", schemaPath(alpha.id), {
+    headers: authenticatedHeaders(readerSession),
+  });
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  const served = checkedResponse(
+    fixture,
+    { status: response.status, body: JSON.parse(body) },
+    AgentConfigurationSchemaResponse,
+  ).data;
+  // The route serves the committed deploy/runtime/openclaw-config-schema.json. A changed pin
+  // without a regenerated file would describe another runtime, so it fails here.
+  const pinned: unknown = JSON.parse(
+    await readFile(new URL("../../deploy/runtime/openclaw-source.json", import.meta.url), "utf8"),
+  );
+  assert.ok(typeof pinned === "object" && pinned !== null && "commit" in pinned);
+  assert.equal(served.runtime.commit, pinned.commit);
+  // The whole native document: a closed root object whose settings include the ones OCC reads.
+  assert.equal(served.schema.type, "object");
+  assert.equal(served.schema.additionalProperties, false);
+  const settings = served.schema.properties;
+  assert.ok(typeof settings === "object" && settings !== null);
+  for (const setting of ["agents", "gateway", "models", "plugins"]) {
+    assert.ok(setting in settings, setting);
+  }
+  // Hints name settings by dotted path, with `*` for map keys.
+  assert.equal(typeof served.uiHints.gateway?.label, "string");
+  assert.ok(Object.keys(served.uiHints).some((path) => path.includes(".*.")));
+
+  // Namespace read on the exact Namespace is the whole requirement: another Namespace, Agent
+  // create without Namespace read, and no session are refused as the Namespace read is.
+  assertApiError(
+    await fixture.request("GET", schemaPath(beta.id), { session: readerSession }),
+    403,
+    "FORBIDDEN",
+  );
+  const creator = await fixture.createAccountWithPolicy("schema-creator", (principal) => {
+    grantRole(fixture.policy, principal.id, {
+      id: "schema-create-only",
+      namespaceId: alpha.id,
+      permissions: { agent: ["create"] },
+    });
+  });
+  const creatorSession = await fixture.signIn(creator.credentials);
+  for (const path of [schemaPath(alpha.id), `/namespaces/${alpha.id}`]) {
+    assertApiError(
+      await fixture.request("GET", path, { session: creatorSession }),
+      403,
+      "FORBIDDEN",
+    );
+  }
+  assert.equal((await fixture.request("GET", schemaPath(alpha.id), { session: null })).status, 401);
+});
+
 // The console reads this answer instead of probing GET /observability, whose refusal the API
 // audits, and gates Backends, Settings and the Access tab on it (findings 2620-2622). So it must
 // be the decision Installation-wide operations make, and not one inferred from a Namespace grant:
@@ -522,6 +588,7 @@ test("caller permission summaries report primary IAM decisions without authorizi
     configurationSecretsOperate: true,
     configurationSecretsOperateDeniedBindings: [],
     agentSourcesOperate: true,
+    deployGrantsSources: false,
     sandboxPolicyRead: true,
     readLogs: true,
   });
@@ -565,6 +632,7 @@ test("caller permission summaries report primary IAM decisions without authorizi
     configurationSecretsOperate: false,
     configurationSecretsOperateDeniedBindings: [],
     agentSourcesOperate: false,
+    deployGrantsSources: false,
     sandboxPolicyRead: false,
     readLogs: false,
   });
@@ -657,6 +725,27 @@ test("caller permission summaries report primary IAM decisions without authorizi
   const after = await fixture.request("GET", revisionsPath);
   assert.equal(after.status, 200);
   assert.deepEqual(after.data, before.data, "denied deployment created no revision");
+
+  // The direct policy grant above covers only the first Agent. For the previously
+  // unshared Agent, the policy read and its advice must agree on one exact Agent binding.
+  grantExact(
+    "agent-with-policy",
+    { agent: ["read"], sandbox_policy: ["read"] },
+    { kind: "agent", id: other.id },
+  );
+  const otherPath = `/namespaces/${namespace.id}/agents/${other.id}`;
+  const otherPolicy = await fixture.request("GET", `${otherPath}/sandbox-policy/networking`, {
+    session,
+  });
+  assert.equal(
+    checkedResponse(fixture, otherPolicy, SandboxPolicyViewResponse).data.policy.agentId,
+    other.id,
+  );
+  const otherSummary = await fixture.request("GET", `${otherPath}/permissions`, { session });
+  assert.equal(
+    checkedResponse(fixture, otherSummary, AgentCallerPermissionsResponse).data.sandboxPolicyRead,
+    true,
+  );
 });
 
 test("Configuration permission advice names each denied Source binding and matches save and deployment", async (t) => {

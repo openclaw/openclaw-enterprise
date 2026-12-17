@@ -73,21 +73,49 @@ A refused Codex PAT revision collects a bounded diagnostic before preserving the
 original failure. See [native permission diagnostics](openshell-permission-diagnostics.md)
 for requirement/grant comparisons, fallback-source observations and proof limits.
 
+## Private inference
+
+Run [Dedicated Codex and OpenClaw](../../scripts/ci/test-suites/openshell-private-model.json)
+in parallel against controlled HTTPS Responses servers. Each test has its
+own database and namespaces in the same disposable cluster. Use the
+[OpenShell test prerequisites](openshell.md#openshell) with a local controller
+build. Each test creates a synthetic key and needs no provider account.
+
+```sh
+(
+  set -e
+  run=$(mktemp -d)
+  trap 'node scripts/ci/cleanup.ts --state "$run/state.json"' EXIT
+  node scripts/ci/prepare.ts --lane openshell-private-model --state "$run/state.json"
+  node scripts/ci/run-tests.ts run openshell-private-model \
+    --state "$run/state.json" --results "$run/results.json"
+)
+```
+
+The server checks the injected key and a tool result over the Service’s
+private IPv4 address and DNS name on port 8443. Between those turns, a closed
+port blocks Codex startup and a certificate name mismatch blocks OpenClaw
+startup. Both must recover with the valid Service name. These tests do not
+check model quality or enforce TLS for arbitrary Sandbox clients.
+
 ## Outages
 
 The upstream outage case uses a dedicated Codex Agent, TokenService, and the
 OpenShell Credential Proxy. Supply `OPENAI_API_KEY` and `OCC_TEST_OPENAI_MODEL`.
 The case needs no GitHub or Codex PAT. It uses the OpenAI preset for the standard
 endpoint or a Namespace-scoped Static Template for an approved custom HTTPS
-endpoint with a DNS host and a base path ending in `/v1`. Native OpenClaw
-qualification remains separate.
+endpoint with a DNS hostname. Native OpenClaw qualification remains separate.
 
 After a successful Gateway shell turn, the test suspends the original provider
 Sandbox and waits for its Pod to disappear. Redeploying the active Agent must be
 refused. Stop retires the old Sandbox. The replacement must serve the same
 Workspace file. The supervisor trusts the Workspace Gateway CA for inspected
-node enrollment and the Git receiver CA for the relay. Redirecting the model
-hostname to a receiver with an untrusted certificate must fail the TLS handshake
+node enrollment and the Git receiver CA for the relay.
+
+Both model DNS overrides use private k3d peers outside the
+[protected cluster ranges](../reference/drivers/kubernetes-compute/configuration.md#network).
+Each peer forwards TCP to one test Pod without terminating TLS. For the first
+override, OpenShell must reach the receiver and reject its untrusted certificate
 without sending an HTTP request. The test restores DNS before checking the outages.
 
 - **Git upstream.** A local GitHub App issuer grants read access to one repository.

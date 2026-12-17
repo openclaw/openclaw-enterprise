@@ -1,7 +1,7 @@
 ---
 created: 2026-08-24
-updated: "2026-12-09 23:15"
-last_updated_session: "oidc-cleanup-20261209"
+updated: "2026-12-15 09:03"
+last_updated_session: "authoring-run/33136796-ecf1-41e8-962c-732412c2f291"
 ---
 
 # Bootstrap and human authentication flow
@@ -41,7 +41,7 @@ graph TD
     G --> P["Verify password or external identity"]
     P -->|SCIM enabled| S["Check admission and directory identity"]
     S --> Q
-    P -->|Other OIDC enrollment| T["Check admission and enroll"]
+    P -->|Other OIDC enrollment| T["Check admission, enroll and set mapped Group memberships"]
     T --> Q
     P -->|Other guarded login| Q["Recheck account, method and recovery eligibility before committing the session"]
     Q --> J["Release session cookie"]
@@ -293,13 +293,21 @@ explicit restoration. Directory accounts remain excluded.
 Otherwise, State rechecks references, disabled status and identity under the
 shared IAM lock. Only the inserting transaction accepts new methods for an
 older attempt. Account, `email_verified`, Principal, method and grants commit
-together. Existing accounts receive only missing memberships. Session issuance
-rechecks the proof.
+together. Failed admission or enrollment checks prevent membership writes.
+
+[`oidcEnrollmentPolicy`](../../apps/controller/src/auth/oidc-enrollment.ts) sorts rules. [`createPostgresControllerAuth`](../../apps/controller/src/auth/index.ts) checks exclusive Group ownership. State requires existing configured Groups.
+[`exchangeOidcSubject`](../../apps/controller/src/auth/oidc.ts) passes verified `iat`, matched and managed Groups through [`createHumanLogin`](../../apps/controller/src/auth/human-login.ts).
+
+After `lockUser`, `enrollExternal` reads `oidc_group_mapping_times.issued_at` per account and provider across subjects. Newer tokens advance it even without membership changes. Older tokens skip mapped changes. Ties permit only removals. Fixed assignments still apply.
+`addLocalGroupMemberships` adds grants. [`removeLocalGroupMemberships`](../../packages/occ/src/state/postgres-native-iam.ts) deletes unmatched mapped memberships and skips SCIM-linked Groups.
+Each change writes `authentication.group.enrol` or `authentication.group.unenrol`. Session issuance rechecks the proof after commit. Failure leaves memberships and audit events intact. See the
+[rules and limits](../reference/authentication/team-enrollment.md#map-claim-values-to-groups).
 
 ## Debugging and Verification
 
 - `tests/integration/postgres-auth-account-session.test.ts` covers provisioning
   races and uncertain commits in the `postgres-auth` lane.
+- `node --test tests/integration/postgres-oidc-group-mappings.test.ts` checks grants, removals, delayed callbacks and refusals through production sign-in and PostgreSQL with a fixture IdP.
 - `node --test tests/integration/postgres-oidc-enrollment.test.ts` exercises
   production authentication, PostgreSQL and IAM through the Agent API.
   OIDC and Compute fixtures leave provider registration and model execution unverified. `oidc-agent-chat` uses real Keycloak, a deployed
@@ -351,6 +359,12 @@ rechecks the proof.
 
 ## Changelog
 
+- 2026-12-15 09:03: Trace ordering across attached subjects. (authoring-run/33136796-ecf1-41e8-962c-732412c2f291 - b8068c020d802fb50cca0254cf3d40aafcc594b8)
+
+- 2026-12-14 23:54: Order mapped claims and distinguish session failure. (authoring-run/bbb8067e-727f-4e2e-85d7-1677c8c9b733 - 606e0e4a7be0f0dc16c2e7a41b3742383c66458b)
+
+- 2026-12-14 22:12: Trace OIDC group mapping at enrollment. (authoring-run/5770d02c-7033-4f24-8025-420e2e661671 - a11c7868583645006fdb0479cde3f31d4771136c)
+
 - 2026-12-09 23:15: Trace Helm multi-provider OIDC settings and literal dollar-sign escaping. (oidc-cleanup-20261209 - 1d89f589403)
 
 - 2026-12-09 22:47: Trace named OIDC routes, callback limits, audit and keyed attachment checks. (oidc-cleanup-20261209 - 12718f0be67)
@@ -389,17 +403,5 @@ rechecks the proof.
 - 2026-11-09 16:10: Trace startup policy resolution and the single external identity lookup. (authoring-run/17c43ed1-f4cd-439d-adb5-d2532f4e7755 - 65aa5bd78)
 
 - 2026-11-09 15:02: Trace OIDC admission, initial grants and native GitHub retirement in the accompanying changes. (authoring-run/fa345547-f102-4631-804e-25fc90a46621 - daecab29c452af39945f5526257288771a77bdfc)
-
-- 2026-11-06 19:16: Preserve team enrollment and host-only browser access; trace configured account memberships. (authoring-run/58e06c73-4f86-4a03-b654-b9af9a6429d1 - 491908448534fbcee539aac386180fbf9268d59b)
-
-- 2026-11-06 08:56: Document host-only GitHub native administration. (authoring-run/2205da1f-3410-4bcb-9697-f2bbb5ebc49a - 4d7abb4a7f48c9dddf19afe87bbedfa1807a5749)
-
-- 2026-11-06 02:07: Trace opt-in GitHub team enrollment and transactional identity creation. (authoring-run/8d231212-5a96-46b9-8dee-2eac79700e32 - 201eed939abe18e2d522f2b2ead5047626ade755)
-
-- 2026-11-04 11:22: Record durable password-only session revocation and storage failure handling. (authoring-run/d3b76aba-07fb-422b-b0fd-f5957926b7b8 - 0c7126dc16df1a01e2242e9bd35f9e742d6cee56)
-
-- 2026-10-15 18:55: Record verified GitHub identity and correlate matched sign-in attempts in audit. (authoring-run/b841a0a4-490b-486f-ab3c-2074d75f0ee6 - aad21c63837ef24f9f9bae152877812abe9b1abd)
-
-- 2026-10-10 20:56: Reject unstorable email before State reads while preserving denial audits and admission. (authoring-run/6a102658-a68a-460f-bb67-be99a2490d8d - f6526eed518b689cc99e70f2c8ad349c500e936d)
 
 [Bootstrap and human authentication documentation history](local-password-authentication/history.md) preserves older entries.

@@ -151,6 +151,10 @@ type AgentDetailScenario = {
   nativeAdminMode?: "chat";
 };
 
+// The Settings button of the Configuration tab's Settings | JSON switch. The account menu has a
+// Settings button too, so the label alone does not find it.
+const settingsView: StoryAction = { selector: ".configuration-view-switch button", click: true };
+
 export function createAgentDetailScenarios({
   draft,
   revision,
@@ -514,6 +518,137 @@ export function createAgentDetailScenarios({
     } satisfies Record<string, AgentDetailScenario>,
 
     configuration: {
+      configurationSettings: {
+        group: "Pages/Agent detail",
+        name: "Configuration Settings view",
+        path: `${draft}&tab=configuration`,
+        actions: [settingsView],
+        description:
+          "The Settings card shows the saved draft as a form generated from the OpenClaw runtime schema, beside its native JSON. Nothing can be changed until Edit Configuration.",
+        steps: [
+          "Read the header row: Settings, the settings search, and the Settings | JSON switch. Hover Settings in the switch to read the runtime commit the form was generated from.",
+          "The Section select lists the runtime's sections in its own order. It opens on Gateway, the first section that sets something; a dot marks Gateway and Agents. Choose another section: its settings show, with no Reset buttons.",
+          "Select the ? beside a setting to read its full help, its path, its default and its Documentation link. Select a row with a chevron to open its nested settings.",
+          "Select JSON, then View native Configuration: the same document shows as JSON. Select Edit Configuration: the editor opens in the JSON view, the view last chosen.",
+        ],
+        gap: "Simulated UI proof. The fixture serves the generated runtime schema file; it does not prove that OCC saves the document or that a runtime accepts it.",
+      },
+      configurationSettingsEditing: {
+        group: "Pages/Agent detail",
+        name: "Edit Configuration in the Settings view",
+        path: `${draft}&tab=configuration`,
+        actions: [click("Edit Configuration"), settingsView],
+        rules: [
+          {
+            method: "PATCH",
+            suffix: "/configurations/cfg_00000000-0000-4000-8000-000000000001",
+            delayMs: 600,
+          },
+        ],
+        description:
+          "Each change in the Settings view writes the Configuration JSON, and Save Configuration saves that document.",
+        steps: [
+          "Search for log level and choose Log Level in Logging. The Logging section opens with the row marked and its control focused.",
+          "Choose debug. The status reads Save or cancel these Configuration edits before deploying, a Reset button appears on the row, and Logging gains a dot in the Section select.",
+          "Select JSON: the document now holds logging.level. Change the value there, select Settings, and check that the row shows it.",
+          "Select Reset on the row: the setting and the emptied logging group leave the JSON. Change it again, then select Save Configuration and wait for Configuration saved.",
+          "Turn on Strict mode under Collaboration and safety, then choose Messages in the Section select: the staged value shows there too.",
+        ],
+        gap: "Simulated UI proof. The fixture serves the generated runtime schema file; it does not prove that OCC saves the document or that a runtime accepts it.",
+      },
+      configurationSettingsSearch: {
+        group: "Pages/Agent detail",
+        name: "Settings search with matches",
+        path: `${draft}&tab=configuration`,
+        actions: [
+          click("Edit Configuration"),
+          settingsView,
+          { selector: ".configuration-search-input", focus: true, value: "model fallback" },
+        ],
+        description:
+          "The search lists up to 20 settings whose name, path or help holds every word, with the section each one is in.",
+        steps: [
+          "Read the matches: each shows its name, its section, and the first sentence of its help. A match the draft sets ends with set.",
+          "Press Down and Up to move through the list, then Enter. The section opens on that setting. Press Escape instead to close the list and keep the page.",
+        ],
+        gap: "Simulated UI proof. The fixture serves the generated runtime schema file; it does not prove that OCC saves the document or that a runtime accepts it.",
+      },
+      configurationSettingsSearchEmpty: {
+        group: "Pages/Agent detail",
+        name: "Settings search with no match",
+        path: `${draft}&tab=configuration`,
+        actions: [
+          click("Edit Configuration"),
+          settingsView,
+          { selector: ".configuration-search-input", focus: true, value: "no such setting" },
+        ],
+        description: "A search that matches no setting says so and leaves the section in place.",
+        steps: [
+          "Read No settings match. under the search. The section below is unchanged. Clear the search: the line goes.",
+        ],
+        gap: "Simulated UI proof. The fixture serves the generated runtime schema file; it does not prove that OCC saves the document or that a runtime accepts it.",
+      },
+      configurationSettingsUnknownKeys: {
+        group: "Pages/Agent detail",
+        name: "Settings view with a key the schema does not have",
+        path: `${draft}&tab=configuration`,
+        deployed: true,
+        retiredSetting: true,
+        actions: [click("Edit Configuration"), settingsView],
+        description:
+          "The draft holds security.preset, which the pinned runtime's schema does not have. The form has no row for it, names it above the picker, and keeps it in the document.",
+        steps: [
+          "Read the line above the picker: 1 setting is not in this runtime's schema: security.preset. Edit it in JSON.",
+          "Change any setting, then select Open JSON. The JSON view opens with the editor focused; security.preset is still there beside your change.",
+          "Remove security.preset in the JSON and select Settings: the line is gone.",
+        ],
+        gap: "Simulated UI proof. The fixture serves the generated runtime schema file; it does not prove that OCC saves the document or that a runtime accepts it.",
+      },
+      configurationSettingsUnavailable: {
+        group: "Pages/Agent detail",
+        name: "Settings view unavailable, JSON editor still works",
+        path: `${draft}&tab=configuration`,
+        actions: [click("Edit Configuration"), settingsView],
+        rules: [
+          {
+            suffix: "/agents/configuration-schema",
+            status: 503,
+            code: "DEPENDENCY_UNAVAILABLE",
+          },
+        ],
+        description:
+          "The Console reads the runtime schema when a reader first selects Settings. Here that read fails: a line under the header row says so, and the JSON editor works as before.",
+        steps: [
+          "Read the line under the header row. The card still shows Configuration JSON, with JSON pressed in the switch and no settings search.",
+          "Select Settings again: the Console reads the schema again and the line stays. Change a value in the JSON, select Save Configuration, and wait for Configuration saved.",
+          "Reset the story, then compare Settings view refused: a 403 answer leaves the same line and the same JSON editor.",
+        ],
+        gap: "The failed read is simulated; the fixture does not call OCC.",
+      },
+      configurationSettingsRefused: {
+        group: "Pages/Agent detail",
+        name: "Settings view refused, JSON editor still works",
+        path: `${draft}&tab=configuration`,
+        actions: [click("Edit Configuration"), settingsView],
+        rules: [{ suffix: "/agents/configuration-schema", status: 403, code: "FORBIDDEN" }],
+        description:
+          "OCC refuses the runtime schema read that the press of Settings starts. A line under the header row says that the Console cannot read the schema, and the JSON editor stays.",
+        gap: "The refusal is simulated; the fixture does not call OCC's authorization.",
+      },
+      configurationSettingsMobile: {
+        group: "Pages/Agent detail",
+        name: "Settings view at 390px",
+        path: `${draft}&tab=configuration`,
+        mobile: true,
+        actions: [click("Edit Configuration"), settingsView],
+        description:
+          "On a phone the heading and the switch share one row, the search and the Section select each take the next, and each control sits under its setting's name.",
+        steps: [
+          "Check that nothing scrolls sideways. Choose another section in the Section select.",
+          "Change a switch and a select, open a row with a chevron, and select a ?. Each stays within the card.",
+        ],
+        gap: "Simulated UI proof. The fixture serves the generated runtime schema file; it does not prove that OCC saves the document or that a runtime accepts it.",
+      },
       harnessOverrides: {
         group: "Pages/Agent detail",
         name: "Harness destination override",
@@ -530,7 +665,7 @@ export function createAgentDetailScenarios({
         description:
           "Submit requested overrides and inspect the resolved settings after deployment.",
         steps: [
-          "Read the requested destination beside the deployment checklist. Open Harness destination, choose Override model provider, enter an authorized HTTPS /v1 endpoint, then deploy.",
+          "Read the requested destination beside the deployment checklist. Open Harness destination, choose Override model provider, enter an authorized HTTPS base URL, then deploy.",
           "In Configuration snapshot, expand View overrides and View settings. Compare the destinations in the two JSON documents.",
         ],
         gap: "Simulated UI proof only; source consent, persistence and inference routing require integration checks.",
@@ -894,6 +1029,7 @@ export function createAgentDetailScenarios({
               configurationSecretsOperate: true,
               configurationSecretsOperateDeniedBindings: [],
               agentSourcesOperate: true,
+              deployGrantsSources: true,
               sandboxPolicyRead: true,
               readLogs: true,
             } satisfies AgentPermissions,
@@ -1820,6 +1956,7 @@ export function createAgentDetailScenarios({
           configurationSecretsOperate: false,
           configurationSecretsOperateDeniedBindings: ["SLACK_APP_TOKEN", "SLACK_BOT_TOKEN"],
           agentSourcesOperate: false,
+          deployGrantsSources: true,
           sandboxPolicyRead: false,
         },
         description:
@@ -2094,7 +2231,8 @@ export function createAgentDetailScenarios({
           "An Installation administrator can review the Google OAuth example without leaving the Agent draft. This Namespace has no saved Templates.",
         steps: [
           "Clear Calendar and check that Enable required Google APIs lists only the Gmail and Drive APIs. Keep one scope per selected server.",
-          "Save the Template and check that the account dialog shows the missing OAuth client.",
+          "Copy the selected scopes. Check that the list contains just the two selected URLs, one per line. Inspect the Data Access and Clients links without changing Google settings.",
+          "Clear both servers to hide setup. Select Gmail and Drive again, then save the Template. The account dialog should show the missing OAuth client.",
         ],
         gap: "The preview simulates a compatible save and refresh. It does not register a client or contact Google.",
       },
@@ -3091,6 +3229,7 @@ export function createAgentDetailScenarios({
           configurationSecretsOperate: true,
           configurationSecretsOperateDeniedBindings: [],
           agentSourcesOperate: true,
+          deployGrantsSources: true,
           sandboxPolicyRead: false,
           readLogs: true,
         },
@@ -3122,6 +3261,7 @@ export function createAgentDetailScenarios({
           configurationSecretsOperate: true,
           configurationSecretsOperateDeniedBindings: [],
           agentSourcesOperate: false,
+          deployGrantsSources: true,
           sandboxPolicyRead: false,
           readLogs: true,
         },
@@ -3262,6 +3402,7 @@ export function createAgentDetailScenarios({
           configurationSecretsOperate: false,
           configurationSecretsOperateDeniedBindings: [],
           agentSourcesOperate: false,
+          deployGrantsSources: true,
           sandboxPolicyRead: false,
         },
         description:
@@ -3289,6 +3430,7 @@ export function createAgentDetailScenarios({
           configurationSecretsOperate: true,
           configurationSecretsOperateDeniedBindings: [],
           agentSourcesOperate: false,
+          deployGrantsSources: true,
           sandboxPolicyRead: false,
         },
         description:
@@ -3411,6 +3553,27 @@ export function createAgentDetailScenarios({
         ],
         gap: "This simulated failure proves Console presentation and navigation, not credential delivery.",
       },
+      // Issue 8792.
+      deploymentFailedGatewayConfiguration: {
+        group: "Pages/Agent detail",
+        name: "New version failed, invalid Gateway configuration",
+        path: candidateVersion,
+        deployed: true,
+        candidateDeploymentStatus: "failed",
+        candidateFailure: {
+          code: "INVALID_GATEWAY_CONFIGURATION",
+          message:
+            "This version's saved Configuration has a tools, skills or agents setting Compute cannot apply, so the controller did not retry. Fix the setting, then deploy a new version; a new deploy or the worker log names the setting.",
+        },
+        description:
+          "v7 failed because an already stored revision had a Gateway tools, skills or agents setting Compute cannot apply. OCC's step table routes this code to change, so recovery tells the operator to fix the setting without offering Deploy again.",
+        steps: [
+          "At 1440 and 390 wide, confirm INVALID_GATEWAY_CONFIGURATION and the saved-Configuration remedy appear without horizontal scrolling or appended generic logs advice.",
+          "Confirm the recovery block offers Open v7 Logs without Deploy again.",
+          "Select Open v7 Logs and confirm v7 remains selected as the Logs tab opens, with no deployment submitted.",
+        ],
+        gap: "The failure and logs are simulated; this story proves Console presentation and navigation, not live deployment refusal or worker logs.",
+      },
       deploymentFailedStoredInconsistent: {
         group: "Pages/Agent detail",
         name: "New version failed, stored records inconsistent",
@@ -3469,6 +3632,7 @@ export function createAgentDetailScenarios({
           configurationSecretsOperate: false,
           configurationSecretsOperateDeniedBindings: [],
           agentSourcesOperate: false,
+          deployGrantsSources: true,
           sandboxPolicyRead: false,
         },
         rules: [
@@ -4488,6 +4652,7 @@ export function createAgentDetailScenarios({
           configurationSecretsOperate: true,
           configurationSecretsOperateDeniedBindings: [],
           agentSourcesOperate: false,
+          deployGrantsSources: true,
           sandboxPolicyRead: true,
           readLogs: true,
         },
@@ -4523,6 +4688,7 @@ export function createAgentDetailScenarios({
               configurationSecretsOperate: true,
               configurationSecretsOperateDeniedBindings: [],
               agentSourcesOperate: false,
+              deployGrantsSources: true,
               sandboxPolicyRead: true,
               readLogs: true,
             },
@@ -4799,6 +4965,7 @@ export function createAgentDetailScenarios({
           configurationSecretsOperate: false,
           configurationSecretsOperateDeniedBindings: [],
           agentSourcesOperate: false,
+          deployGrantsSources: true,
           sandboxPolicyRead: false,
           readLogs: false,
         },
@@ -5003,6 +5170,7 @@ export function createAgentDetailRepositoryScenarios(
       "Another editor saves only acme/docs while you are changing the selected repositories on the same GitHub account.",
     steps: [
       "Keep the GitHub account assigned. Remove acme/docs, then select Save repository access.",
+      "Check that one Git access selector applies to all selected repositories. Removing a repository keeps Read-only Git selected.",
       "Read The GitHub account assignment changed. Reload this draft before saving. Check that Save is disabled. Select Reload draft and confirm only acme/docs is selected.",
       "Select Website (acme/site) again. Choose Read-only Git if needed, then select Save repository access. Confirm Repository access saved. and both selections.",
     ],

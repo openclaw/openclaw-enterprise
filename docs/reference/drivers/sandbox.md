@@ -211,7 +211,9 @@ node route without Kubernetes namespace or Pod selectors for its Sandboxes.
 
 ### Optional network policy operations
 
-`networkPolicy` declares `wildcards`, `portRanges`, and `live` support. Register
+`networkPolicy` declares `distinguishesExecutable`, `wildcards`, `portRanges`
+and `live`. Set `distinguishesExecutable: true` only if the Driver can restrict
+a grant by executable. Refuse unsupported selectors. Register
 `{ scope: "agent", key: "sandbox-network-policy" }` for `{ additions }` using the
 [shared definition contract](selection.md#configuration-definitions-and-discovery).
 OCC resolves it before admission. Reject invalid settings with `ConfigurationValidationError`, field paths in
@@ -227,24 +229,22 @@ rules. OCC passes it for a Dedicated Codex Agent without an enabled plugin,
 or with a managed Codex account (OAuth or PAT) and no hosted plugin requests.
 Repository admission checks the same scope.
 
-OCC can supply verified integration grants in `scope.deploymentGrants`. Each
-`SandboxDeploymentNetworkGrant` reuses the network grant fields, adds a typed HTTP
-constraint and names its credential `bindingRef`. A whole-Agent grant also sets
-`subject: "agent"` and `binary: "/**"`. This separate input permits at most 256
-grants to Driver-supported hostname patterns. Ordinary Agent additions retain their 16,384-grant limit and
-[restrictions on managed credentials](../sandbox-policies.md#authority-and-admission).
+For an exact name delegated through a [wildcard ceiling](../settings/installation-network-policy-ceiling.md),
+`scope.publicOnlyAdditions` lists each affected addition ID and port ranges.
+Keep this list unchanged in the snapshot. Enforce public addresses only
+on those ports or refuse admission.
 
-A supporting Driver validates the complete input and returns it unchanged in
-`snapshot.deploymentGrants`. OCC refuses omitted or expanded results. The Agent
-revision saves both the snapshot and corresponding allowed requests. The Sandbox
-must enforce the request constraints without credential injection, omit these
-routes while idle and remove them with their owning binding. A Driver that cannot
-enforce the subject, method or path must refuse admission. The SandboxPolicy API
-cannot supply deployment grants.
+OCC passes up to 256 verified `SandboxDeploymentNetworkGrant` entries in
+`scope.deploymentGrants`. Each adds an HTTP constraint and a `bindingRef`
+to a network grant. Every grant requires `binary`. Use `/**` for every
+process. Reject a grant if the Driver cannot enforce its selector, method,
+destination or path.
 
-OpenShell and Box admit one `*` per label, matching zero or more non-dot
-characters. Other globs fail. Ceilings require full containment; credential
-overlaps fail. Box refuses ordinary additions.
+Return the complete grants unchanged in `snapshot.deploymentGrants`.
+OCC rejects missing or expanded results. The revision saves the snapshot and
+allowed requests. Enforce these grants without injecting credentials. Omit them
+while idle and remove them with the binding. The SandboxPolicy API accepts
+only [ordinary additions](../sandbox-policies.md#network-rules).
 
 `observeNetworkPolicy(context, snapshot)` returns provider resource version,
 policy version, load state, and whether the complete policy matches.
@@ -349,9 +349,9 @@ Sandbox selection is optional. When selecting one, set these fields under
 | `configuration` | object | Required    | Settings validated by the selected implementation. No default; use `{}` only if its schema permits it.                                 |
 | `package`       | string | Optional    | Installed Driver package name. Omit for bundled OpenShell; see [package selection](selection.md#package-identity-and-factory-exports). |
 
-The base interface defines no common fields inside `configuration`; see the
-[OpenShell settings](openshell-sandbox.md#configuration) for that implementation.
-Both API and worker load these settings at startup; changes require a restart.
+OpenShell and Strands Box share the [network rule format](../sandbox-policies.md#network-rules)
+under `configuration.policy.networkPolicies`. Restart the API and Worker after
+changing startup settings.
 See [configuration validation and discovery](selection.md#configuration-definitions-and-discovery).
 
 Per-Agent network additions use the `sandbox-network-policy` configuration
@@ -385,6 +385,7 @@ inputs as Sandbox startup fields.
 
 - [OpenShell SandboxDriver](openshell-sandbox.md): bundled implementation
   with an `openshell` Backend and paired native Credential Proxy delivery.
+- [Strands Box](strands-box.md) for dedicated Codex, with a stock launcher or container receiver.
 - [Installed Sandbox packages](selection.md#select-the-installed-driver): operators
   can select a trusted registration in Installation YAML.
 

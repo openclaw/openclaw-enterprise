@@ -182,6 +182,7 @@ export function revision(driver, owner, agentId, number, mode = "dedicated") {
     configurationId = `cfg_${randomUUID()}`;
     configurationIds.set(identity, configurationId);
   }
+  const auth = harnessAuthentication.get(owner.id)(mode);
   const loggingLevel = number === 1 ? "info" : "debug";
   const candidate = {
     id: `rev_${randomUUID()}`,
@@ -201,9 +202,9 @@ export function revision(driver, owner, agentId, number, mode = "dedicated") {
       loggingLevel,
     ),
     harness: { id: mode === "embedded" ? "openclaw" : "codex", version: "1.0.0", mode },
-    harnessAuth: harnessAuthentication.get(owner.id)(mode).snapshot,
+    harnessAuth: auth.snapshot,
+    credentialSources: auth.credentialSources,
     compute: { id: driver.id, implementation: driver.implementation },
-    executionAdmission: { version: 2, mode: "unprotected" },
     servicePrincipalId: `service-agent-${agentId}`,
     createdAt: new Date().toISOString(),
   };

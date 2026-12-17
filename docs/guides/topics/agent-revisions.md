@@ -130,14 +130,15 @@ Select **Deploy new version**. If admission refuses the request, correct the
 settings or Source permissions and retry. Check the admitted revision for
 the resolved destination.
 
-To supply a new override with the CLI, create `harness-overrides.json` with the
-following contents.
+To supply a new override with the CLI, create `harness-overrides.json`.
+Enter the provider’s HTTPS base URL. For example, if Codex should send
+`POST /team/ai/responses`, use `/team/ai` as the base path.
 
 ```json
 {
   "modelProvider": {
     "protocol": "openai-responses",
-    "baseUrl": "https://evaluation.example.com/v1"
+    "baseUrl": "https://evaluation.example.com/team/ai"
   }
 }
 ```

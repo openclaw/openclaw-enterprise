@@ -33,6 +33,15 @@ boundary and request a design that moves the behavior to its Driver or Backend.
 Do not implement, commit or publish the violation. Resume only after the revised
 design resolves it and the user approves.
 
+## Keep one contract per Driver capability
+
+Before adding or changing a Driver, follow the
+[Driver development guide](../../../docs/contributing/driver-development.md#keep-one-contract-per-capability).
+Start with the same request across implementations. Reuse the API,
+configuration, defaults, validation and decision logic for shared features.
+Keep backend setup, translation and enforcement in the Driver. Report
+unsupported requests explicitly and preserve the contract's guarantees.
+
 ## Workflow
 
 1. Follow the caller through the current source and flow. Identify what the

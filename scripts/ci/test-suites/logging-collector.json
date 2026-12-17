@@ -26,23 +26,49 @@
         "native Collector exports OCC lifecycle, dependency and authentication warnings with bounded fields",
         "the Collector keeps exactly the code fields the OCC log sanitizer keeps",
         "native Collector exports OpenShell Git expiry and delivery events with the sanitizer's code fields"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "native Collector preserves Kubernetes identity after a dropped record sharing Pod metadata": "observability/read-controller-logs",
+          "native Collector keeps bounded runtime wrapper diagnostics from Gateway and Codex Pods": "agent/diagnose",
+          "the operational Collector excludes only export health among named OCC events": "observability/read-controller-logs",
+          "native Collector exports OCC lifecycle, dependency and authentication warnings with bounded fields": "observability/read-controller-logs",
+          "the Collector keeps exactly the code fields the OCC log sanitizer keeps": "observability/read-controller-logs",
+          "native Collector exports OpenShell Git expiry and delivery events with the sanitizer's code fields": "observability/read-controller-logs",
+          "the Collector exports bounded native-admin audit diagnostics": "observability/read-controller-logs",
+          "native Collector exports Codex turns, tool calls and plain app-server messages, not span noise": "observability/trace-turn",
+          "native Collector keeps argv credentials out of Codex bodies and exports Gateway startup failures": "agent/diagnose",
+          "native Collector keeps CRI records written before Kubernetes Pod metadata syncs": "observability/read-controller-logs"
+        }
+      }
     },
     {
       "path": "tests/integration/logging-collector-docker.test.ts",
       "expectedTests": [
         "native Collector filters actual Docker forwarding, binds transport identity, and survives exporter outage"
-      ]
+      ],
+      "ownership": {
+        "cases": {
+          "native Collector filters actual Docker forwarding, binds transport identity, and survives exporter outage": "observability/trace-turn",
+          "native Collector removes sensitive code values while preserving diagnostic context": "observability/read-controller-logs"
+        }
+      }
     },
     {
       "path": "tests/integration/ci-logging-collector.test.ts",
-      "expectedTests": ["prepareLogging backend receives real OTLP/HTTP logs and writes JSONL"]
+      "expectedTests": ["prepareLogging backend receives real OTLP/HTTP logs and writes JSONL"],
+      "ownership": {
+        "scenario": "observability/trace-turn"
+      }
     },
     {
       "path": "tests/integration/occ-metrics-monitoring.test.ts",
       "expectedTests": [
         "Prometheus remote write records real OCC traffic and Grafana provisions its dashboard"
-      ]
+      ],
+      "ownership": {
+        "scenario": "observability/dashboard"
+      }
     }
   ]
 }

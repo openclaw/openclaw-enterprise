@@ -1,3 +1,5 @@
+import { RevisionGatewayConfigurationError } from "../../apps/controller/src/drivers/compute/configuration-failure.ts";
+import { ConfigurationHarnessError } from "../../packages/occ/src/index.ts";
 import {
   isFixtureNetworkPolicy,
   type FixtureDeployment,
@@ -263,6 +265,102 @@ test("prepared Git leaves out the gh api publication skill", async () => {
   // The prepared sender opens drafts with oce-github, which the gh api skill never mentions.
   const gateway = parseRecord(preparedNativeDocument(f));
   assert.equal(gateway.skills, undefined);
+});
+
+test("prepared Git refuses malformed skills at admission while omitting the gh api skill", async () => {
+  const { f, prepare } = await preparedIngressFixture({
+    hostname: "git.credentials.svc.cluster.local",
+  });
+  for (const [skills, message] of [
+    [[], "Configuration setting skills must be an object."],
+    [
+      { load: { extraDirs: "/operator/skills" } },
+      "Configuration setting skills.load.extraDirs must be an array of strings.",
+    ],
+  ] as const) {
+    assert.throws(
+      () =>
+        f.driver.admitRevision({
+          ...f.revision,
+          configuration: { ...f.revision.configuration, skills },
+        }),
+      (error) => {
+        assert.ok(error instanceof ConfigurationHarnessError);
+        assert.ok(error instanceof RevisionGatewayConfigurationError);
+        assert.equal(error.code, "INVALID_GATEWAY_CONFIGURATION");
+        assert.equal(error.message, message);
+        return true;
+      },
+    );
+  }
+  const admission = f.driver.admitRevision(f.revision);
+  if (admission !== undefined) {
+    f.revision.compute.admission = admission;
+  }
+  await prepare();
+  const gateway = parseRecord(preparedNativeDocument(f));
+  assert.equal(gateway.skills, undefined);
+
+  // An already-admitted Dedicated Codex revision with malformed skills fails cleanly
+  // before touching repository material or ingress, even when the broker Service is absent.
+  for (const [skills, message] of [
+    [[], "Configuration setting skills must be an object."],
+    [
+      { load: { extraDirs: "/operator/skills" } },
+      "Configuration setting skills.load.extraDirs must be an array of strings.",
+    ],
+  ] as const) {
+    const stored = await preparedIngressFixture({});
+    stored.f.revision.configuration = {
+      ...stored.f.revision.configuration,
+      skills,
+    };
+    const expectedRefusal = (error: unknown) => {
+      assert.ok(error instanceof ConfigurationHarnessError);
+      assert.ok(error instanceof RevisionGatewayConfigurationError);
+      assert.equal(error.code, "INVALID_GATEWAY_CONFIGURATION");
+      assert.equal(error.message, message);
+      assert.deepEqual(stored.f.driver.describePrepareRevisionFailure(error), {
+        code: "INVALID_GATEWAY_CONFIGURATION",
+        stage: "prepare_revision",
+        errorClass: "RevisionGatewayConfigurationError",
+        message,
+      });
+      return true;
+    };
+    await assert.rejects(stored.prepare(), expectedRefusal);
+    assert.deepEqual(
+      stored.f.apiCalls,
+      [],
+      "prepared Git preparation must reject malformed stored skills before Kubernetes API calls",
+    );
+    await assert.rejects(
+      stored.f.driver.activateRevision(stored.f.revision, stored.f.context([runtimeBinding()])),
+      expectedRefusal,
+    );
+    assert.deepEqual(
+      stored.f.apiCalls,
+      [],
+      "prepared Git activation must reject malformed stored skills before Kubernetes API calls",
+    );
+  }
+
+  // Explicit extraDirs: null continues to be accepted at admission and preparation.
+  const legacy = await fixture("dedicated");
+  legacy.revision.configuration = {
+    ...legacy.revision.configuration,
+    skills: { load: { extraDirs: null } },
+  };
+  const legacyAdmission = legacy.driver.admitRevision(legacy.revision);
+  if (legacyAdmission !== undefined) {
+    legacy.revision.compute.admission = legacyAdmission;
+  }
+  await legacy.driver.prepareRevision(legacy.revision, legacy.context([runtimeBinding()]));
+  const legacyGateway = parseRecord(preparedNativeDocument(legacy));
+  const legacySkills = legacyGateway.skills as { load?: { extraDirs?: unknown } } | undefined;
+  assert.deepEqual(legacySkills?.load?.extraDirs, [
+    "/usr/local/lib/oce/skills/github-repository-rest",
+  ]);
 });
 
 test("prepared Git keeps reconciling a revision the previous worker prepared with the gh api skill", async () => {

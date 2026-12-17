@@ -26,11 +26,13 @@ import type {
 import { CodexPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
+import { refocus } from "./console-refocus-helpers.ts";
 import { responseTo } from "./console-action-helpers.ts";
 import {
   accessBindingPostRequests,
   apiRequests,
   CHANNEL_SECRETS_SAVED_DEPLOY,
+  memberWriteWithout,
   createSlackSourceConsoleFixture,
   detailUrl,
   expectNoText,
@@ -41,6 +43,7 @@ import {
   newPage,
   nonAuthWriteRequests,
   pathRequests,
+  revokeAdministratorGrant,
   recordFocusTrail,
   recordLayoutShifts,
   setSlackSelection,
@@ -181,8 +184,14 @@ type SlackAgent = Draft & {
   bot: CredentialSourceWire;
   enroll: Awaited<ReturnType<typeof createSlackSourceConsoleFixture>>["enroll"];
 };
-async function slackAgent(t: TestContext, name: string): Promise<SlackAgent> {
-  const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(t, name);
+async function slackAgent(
+  t: TestContext,
+  name: string,
+  stateOwnedIAM = false,
+): Promise<SlackAgent> {
+  const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(t, name, {
+    stateOwnedIAM,
+  });
   const app = (await enroll(`${name} app token`, "xapp")).source;
   const bot = (await enroll(`${name} bot token`)).source;
   const agent = await fixture.createAgent(namespace.id, name, slackValues(), {
@@ -1744,6 +1753,61 @@ for (const [c, generic] of configurationSaveCases.flatMap((c) => [
   });
 }
 
+test("a saved Slack Source receipt follows refreshed Deploy permission", async (t) => {
+  const { fixture, namespace, agent, enroll } = await slackAgent(t, "Slack deploy advice", true);
+  const replacement = (await enroll("Replacement bot token")).source;
+  const { page } = await newPage(t, fixture, { browser });
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"));
+  await page.getByLabel("Slack bot token", { exact: true }).selectOption(replacement.id);
+  await page.getByRole("button", { name: "Save channel credentials" }).click();
+  const receipt = page
+    .getByRole("status")
+    .filter({ hasText: "Channel credential bindings saved." });
+  await receipt.filter({ hasText: "Deployment grants this Agent access" }).waitFor();
+  // The binding stays saved when the caller loses Deploy while away from the window.
+  t.after(revokeAdministratorGrant(fixture, ["deploy", "agent"]));
+  await refocus(page);
+  await receipt
+    .filter({ hasText: "Ask someone who can deploy this Agent" })
+    .waitFor({ timeout: 5000 });
+  assert.equal(
+    await page.getByLabel("Slack bot token", { exact: true }).inputValue(),
+    replacement.id,
+  );
+});
+
+test("a member without Deploy gets a recovery step after saving a Slack Source", async (t) => {
+  const { fixture, namespace, agent, secondBot } = await slackAgentWithNewSources(
+    t,
+    "Member Slack",
+  );
+  const editor = await fixture.createNamespaceMember(
+    "channel-editor",
+    namespace.id,
+    memberWriteWithout(["deploy", "agent"]),
+  );
+  const { page } = await newPage(t, fixture, { browser });
+  const requests = apiRequests(page, fixture.origin);
+  await login(
+    page,
+    fixture,
+    detailUrl(fixture, namespace.id, agent.id, "draft", "credentials").href,
+    editor.credentials,
+  );
+  await page.getByLabel("Slack bot token", { exact: true }).selectOption(secondBot.id);
+  await page.getByRole("button", { name: "Save channel credentials" }).click();
+
+  // Native IAM reads a separate policy here. Neither the member nor deployment can give the
+  // Agent access, even though this editor can save the binding.
+  await page.getByText(CHANNEL_SECRETS_SAVED_DEPLOY, { exact: true }).waitFor();
+  assert.equal(accessBindingPostRequests(requests, namespace.id).length, 0);
+  const saved = await fixture.request(
+    "GET",
+    `/namespaces/${namespace.id}/configurations/${agent.configurationId}`,
+  );
+  assert.deepEqual(saved.data.secretBindings.SLACK_BOT_TOKEN, envBinding(secondBot));
+});
+
 // Deploy delivers saved bindings, so an unsaved Source choice blocks it until saved or discarded (finding 1640).
 test("an unsaved channel Source choice blocks Deploy new version until it is saved", async (t) => {
   const context = await slackAgent(t, "Unsaved Sources");
@@ -2533,4 +2597,21 @@ test("Edit current Configuration opens the editor of a kept draft it returns to"
   }
   await original.dispose();
   assert.deepEqual(nonAuthWriteRequests(requests), []);
+});
+
+test("an Edit Slack save receipt follows Deploy permission", async (t) => {
+  const { fixture, namespace, agent, enroll } = await slackAgent(t, "Edit Slack receipt", true);
+  const replacement = (await enroll("Replacement bot")).source;
+  const page = await openTab(t, fixture, namespace, agent, "channels");
+  await page.getByRole("button", { name: "Edit Slack", exact: true }).click();
+  const drawer = page.getByRole("dialog", { name: "Edit Slack" });
+  await drawer.getByLabel("Slack bot token", { exact: true }).selectOption(replacement.id);
+  await drawer.getByRole("button", { name: "Save configuration" }).click();
+  const receipt = page.getByRole("status").filter({ hasText: "Channels saved." });
+  await receipt.filter({ hasText: "Deployment grants this Agent access" }).waitFor();
+  t.after(revokeAdministratorGrant(fixture, ["deploy", "agent"]));
+  await refocus(page);
+  await receipt
+    .filter({ hasText: "Ask someone who can deploy this Agent" })
+    .waitFor({ timeout: 5000 });
 });

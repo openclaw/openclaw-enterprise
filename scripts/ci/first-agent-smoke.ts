@@ -26,6 +26,7 @@ import {
   readChannelProxyAddress,
 } from "./first-agent-smoke/channel-proxy.ts";
 import { buildImages, writeReleaseSelection } from "./first-agent-smoke/images.ts";
+import scenarios from "./first-agent-smoke/scenarios.json" with { type: "json" };
 import { createStepRecorder, log, workDirectory } from "./first-agent-smoke/process.ts";
 import {
   apiProcess,
@@ -135,6 +136,10 @@ async function readSmokeImageEnvironment(): Promise<NodeJS.ProcessEnv> {
   );
   return images;
 }
+
+// These flows share one Installation. Record completion only after the final
+// assertion for each flow, including checks outside the timed phases.
+const completed = new Set<string>();
 
 async function smoke() {
   const images = await readSmokeImageEnvironment();
@@ -309,6 +314,7 @@ async function smoke() {
     const retiredRevision = await smokeStep("reader-retirement", () =>
       proveRetirement(stack, codex, control, reader, proofResults, retirementNotices),
     );
+    completed.add(scenarios.reader);
     const workspaceBeforeStop = `<!-- First Agent Smoke before stop ${randomUUID()} -->\n`;
     await step("write and read Codex workspace before stop", () =>
       checkCodexWorkspaceFile(stack, codex.agent, workspaceBeforeStop, { write: true }),
@@ -386,6 +392,7 @@ async function smoke() {
       });
     });
     assert.deepEqual(await apiProcess(stack), servingApi, "the API restarted during enrollment");
+    completed.add(scenarios.deployment);
     const controlWorkspace = `<!-- First Agent Smoke channel proxy control ${randomUUID()} -->\n`;
     const controlWorkspaceDuringMove = `<!-- First Agent Smoke during peer move ${randomUUID()} -->\n`;
     await step("write and read the control Agent's workspace before channel setup", () =>
@@ -413,16 +420,23 @@ async function smoke() {
       );
       workspaceReads.assertComplete();
     });
+    completed.add(scenarios.channel);
   } catch (error) {
     await diagnostics(installed);
     throw error;
   }
 }
 
-async function summarize() {
+async function summarize(command: string | undefined) {
   const lines = ["| Step | Seconds | Result |", "| --- | ---: | --- |"];
   for (const { name, seconds, status } of timings) {
     lines.push(`| ${name} | ${seconds} | ${status} |`);
+  }
+  if (command === "run") {
+    lines.push("", "| Scenario | Result |", "| --- | --- |");
+    for (const path of Object.values(scenarios)) {
+      lines.push(`| ${path} | ${completed.has(path) ? "passed" : "incomplete"} |`);
+    }
   }
   for (const proof of proofResults) {
     lines.push("", `Public reader: ${proof}`);
@@ -465,6 +479,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       await buildImages(step, { preparedGit: command === "prepared-git-images" });
     } else if (command === "run") {
       await smoke();
+      assert.deepEqual(
+        completed,
+        new Set(Object.values(scenarios)),
+        "Missing First Agent Smoke result",
+      );
     } else {
       throw new Error(
         "Usage: node scripts/ci/first-agent-smoke.ts images|prepared-git-images|run|release-selection <file>",
@@ -477,7 +496,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   } finally {
     try {
       if (command !== "release-selection") {
-        await summarize();
+        await summarize(command);
       }
     } finally {
       if (command === "run" && process.env.GITHUB_ACTIONS === "true") {

@@ -57,7 +57,6 @@ test("Missing Sandbox repository capability refuses delivery before Worker sessi
     harnessAuth: { method: "runtime" },
     servicePrincipalId: "service-principal-repository",
     createdAt: "2026-08-18T00:00:00.000Z",
-    executionAdmission: { version: 2, mode: "unprotected" },
     sandboxDriverId: sandboxDriver.id,
     harness: { id: "codex", mode: "dedicated", version: "1", overrides: {}, configuration: {} },
     repositoryCredentials: { driver, bindings: [binding], deadlineWallMs: Date.now() + 600_000 },

@@ -729,11 +729,10 @@ for (const surface of ["list", "detail"]) {
         : page.locator(".agent-current-summary");
     await row.getByText("v1 · Failed", { exact: true }).waitFor();
     if (surface === "list") {
-      await row.getByText("Needs Agent delete", { exact: true }).waitFor();
-      assert.equal(
-        await row.getByRole("button", { name: `Delete ${agent.name}`, exact: true }).isDisabled(),
-        true,
-      );
+      await row
+        .getByRole("button", { name: `Delete ${agent.name}`, exact: true })
+        .waitFor({ state: "detached" });
+      assert.equal(await row.getByText("Needs Agent delete", { exact: true }).count(), 0);
     }
     assert.equal((await row.innerHTML()).includes(second.id), false);
     assert.equal(await row.getByText(/v2/).count(), 0);
@@ -2953,6 +2952,7 @@ test("Every failed deployment code has its own message and next step", async () 
       "INVALID_ACTIVE_REVISION",
       "INVALID_ADMITTED_REVISION",
       "INVALID_AGENT_PRINCIPAL",
+      "INVALID_GATEWAY_CONFIGURATION",
       "INVALID_HARNESS_AUTH",
       "INVALID_REPOSITORY_ATTEMPT_OWNER",
       "INVALID_REVISION_OWNER",

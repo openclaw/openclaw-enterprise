@@ -1292,7 +1292,8 @@ export async function prepareRetainedHarnessRevisions(
   };
   await db.app.query(
     `INSERT INTO occ.agent_revisions(id,namespace_id,agent_id,revision_number,admitted_spec,backend_id,admitted_at)
-     SELECT $1,namespace_id,agent_id,2,jsonb_set(admitted_spec,'{harness}',(admitted_spec->'harness') || $2::jsonb),backend_id,now()
+     SELECT $1,namespace_id,agent_id,2,
+            jsonb_set(admitted_spec - 'execution_admission','{harness}',(admitted_spec->'harness') || $2::jsonb),backend_id,now()
      FROM occ.agent_revisions WHERE id=$3`,
     [current, settings, revision],
   );

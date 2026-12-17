@@ -21,10 +21,16 @@
   ],
   "files": [
     {
-      "path": "tests/integration/plugin-driver-real.test.mjs"
+      "path": "tests/integration/plugin-driver-real.test.mjs",
+      "ownership": {
+        "scenario": "drivers/plugin/use-tool"
+      }
     },
     {
-      "path": "tests/integration/codex-plugin-startup-reads-real.test.ts"
+      "path": "tests/integration/codex-plugin-startup-reads-real.test.ts",
+      "ownership": {
+        "scenario": "drivers/plugin/use-tool"
+      }
     }
   ]
 }
