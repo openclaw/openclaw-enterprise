@@ -57,7 +57,25 @@ Add `platform` to the [registry](../../packages/contracts/src/drivers/index.ts).
 per unique ID. Registrations apply to new and existing Namespaces without
 setup. Reject new selections and deployments that reference missing IDs.
 
+The [PlatformManifestSchema](https://github.com/openclaw/openclaw-enterprise/blob/c94ed0277aaceeecfccc645a318cabdb520639af/packages/contracts/src/drivers/platform/index.ts#L52-L91) defines the manifest's fields and validation rules.
+The manifest requires `version: 1`. The `destinations`,
+`volumes`, `sidecars`, `initContainers`, and `gateway` fields are optional.
+
 ```ts
+type Frozen<T> = { readonly [K in keyof T]: Frozen<T[K]> };
+type PlatformManifest = Frozen<Type.Static<typeof PlatformManifestSchema>>;
+
+interface PlatformRevisionContext {
+  readonly agentId: string;
+  readonly revisionId: string;
+  readonly frozen: PlatformSnapshot;
+  readonly installationId: string;
+  readonly namespace: Readonly<Namespace>;
+  readonly registration: PlatformRegistration;
+  readonly settings: PlatformManifest;
+  readonly signal: AbortSignal;
+}
+
 interface GatewayContribution {
   readonly registrationId: string;
   readonly manifest: PlatformManifest;
@@ -72,7 +90,8 @@ interface PlatformDriver extends Driver {
 
 OpenClaw Control Plane (OCC) calls selected Drivers in Installation order.
 `prepareRevision` returns the registration ID and validated manifest from
-the frozen revision inputs. It performs no I/O and owns no resources.
+the [frozen revision snapshot](https://github.com/openclaw/openclaw-enterprise/blob/c94ed0277aaceeecfccc645a318cabdb520639af/packages/contracts/src/drivers/platform/index.ts#L118-L129).
+It performs no I/O and owns no resources.
 Retries produce the same contribution across Worker restarts.
 
 Compute owns Kubernetes writes. Use the same composition rules for preflight
@@ -423,6 +442,8 @@ delivery path. Record customer broker and Active Directory results separately.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-17 11:39 PST — Document the manifest and revision context types and link their source. (5b2451865)
 
 - 2026-12-15 16:06 PST — Make Gateway contributions declarative, keep cleanup in Compute and record registration IDs in audit events. (f5ee1aab0)
 
