@@ -1204,7 +1204,15 @@ export async function checkManagedLabeledSandboxAdoptedNamespace(): Promise<void
     },
     { phase: "SANDBOX_PHASE_READY" },
   );
-  gateway.sandboxes.set(sandboxName, stored);
+  // Store the Sandbox in a Workspace-scoped map: the shared fixture's getSandbox
+  // ignores the workspace argument, so a bare-name lookup cannot detect a namespace
+  // resolution regression. Scoping by workspace makes the pre-fix generated-name
+  // lookup miss this Sandbox and fail the test for the intended reason.
+  const workspaceScopedSandboxes = new Map<string, typeof stored>([
+    [`${adoptedNamespace}/${sandboxName}`, stored],
+  ]);
+  gateway.getSandbox = async ({ workspace, name }) =>
+    workspaceScopedSandboxes.get(`${workspace}/${name}`);
   gateway.workspaces.set(adoptedNamespace, {
     id: "workspace-adopted",
     name: adoptedNamespace,
