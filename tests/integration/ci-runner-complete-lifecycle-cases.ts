@@ -6,6 +6,7 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { isRecord } from "../../scripts/ci/records.ts";
 import {
   createRunnerFixture,
   laneArgs,
@@ -21,6 +22,7 @@ import {
   writeRunnerManifest,
 } from "../helpers/ci-runner-fixture.ts";
 import { writeK3dKubectl } from "../helpers/ci-runner-k3d-fixture.ts";
+import { parseRunnerRecord, runnerRecord, runnerRecords } from "./ci-runner-result-records.ts";
 
 const repositoryRoot = fileURLToPath(new URL("../../", import.meta.url));
 const runnerPath = join(repositoryRoot, "scripts/ci/run-tests.ts");
@@ -73,17 +75,8 @@ function parseJson(text: string): unknown {
   return JSON.parse(text);
 }
 
-function isJsonObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function isJsonArray(value: unknown): value is readonly unknown[] {
   return Array.isArray(value);
-}
-
-function jsonObject(value: unknown, label: string) {
-  assert.ok(isJsonObject(value), label);
-  return value;
 }
 
 function isProcessId(value: unknown): value is number {
@@ -91,7 +84,7 @@ function isProcessId(value: unknown): value is number {
 }
 
 function isPreparationProcess(value: unknown): value is PreparationProcess {
-  return isJsonObject(value) && isProcessId(value.pid) && value.pid > 1 && isProcessId(value.pgid);
+  return isRecord(value) && isProcessId(value.pid) && value.pid > 1 && isProcessId(value.pgid);
 }
 
 function isDetachedProcess(value: unknown): value is DetachedProcess {
@@ -107,32 +100,24 @@ function isDetachedProcess(value: unknown): value is DetachedProcess {
 
 // Read the artifact's structure here and assert the expected outcomes in each case.
 function completeResult(text: string) {
-  const result = jsonObject(parseJson(text), "expected a complete lifecycle result");
-  const lifecycle = jsonObject(result.lifecycle, "expected a lifecycle receipt");
-  const phases = jsonObject(lifecycle.phases, "expected lifecycle phases");
-  const files = result.files;
-  assert.ok(isJsonArray(files), "expected a result file list");
+  const result = parseRunnerRecord(text, "complete lifecycle result");
+  const lifecycle = runnerRecord(result.lifecycle, "lifecycle receipt");
+  const phases = runnerRecord(lifecycle.phases, "lifecycle phases");
   return {
     scope: result.scope,
     testName: result.testName,
-    counts: jsonObject(result.counts, "expected result counts"),
-    files,
+    counts: runnerRecord(result.counts, "result counts"),
+    files: runnerRecords(result.files, "result files"),
     lifecycle: {
       status: lifecycle.status,
       interrupted: lifecycle.interrupted,
       phases: {
-        prepare: jsonObject(phases.prepare, "expected a prepare phase"),
-        run: jsonObject(phases.run, "expected a run phase"),
-        cleanup: jsonObject(phases.cleanup, "expected a cleanup phase"),
+        prepare: runnerRecord(phases.prepare, "prepare phase"),
+        run: runnerRecord(phases.run, "run phase"),
+        cleanup: runnerRecord(phases.cleanup, "cleanup phase"),
       },
     },
   };
-}
-
-function resultTestNames(file: unknown) {
-  const tests = jsonObject(file, "expected the selected file result").tests;
-  assert.ok(isJsonArray(tests), "expected a test result list");
-  return tests.map((entry) => jsonObject(entry, "expected a test result").name);
 }
 
 // These programs own a small filesystem resource through the real lifecycle hooks.
@@ -496,14 +481,12 @@ export function registerCompleteLifecycleCases() {
         assert.equal(summary.lifecycle.phases.run.terminal, true);
         assert.equal(summary.lifecycle.phases.cleanup.status, "passed");
         assert.equal(summary.files.length, 2);
-        const files = summary.files.map((file) => jsonObject(file, "file result"));
-        assert.ok(files.every((file) => file.mode === schedule));
-        const refused = files.filter((file) => file.nodeExitCode === null);
+        assert.ok(summary.files.every((file) => file.mode === schedule));
+        const refused = summary.files.filter((file) => file.nodeExitCode === null);
         assert.equal(refused.length, schedule === "serial" ? 1 : 2);
         for (const file of refused) {
-          assert.ok(isJsonArray(file.issues));
           assert.deepEqual(
-            file.issues.map((issue) => jsonObject(issue, "file issue").code),
+            runnerRecords(file.issues, "file issues").map(({ code }) => code),
             ["lane-deadline"],
           );
         }
@@ -537,12 +520,10 @@ export function registerCompleteLifecycleCases() {
       assert.equal(summary.lifecycle.phases.run.terminal, true);
       assert.equal(summary.lifecycle.phases.cleanup.status, "passed");
       assert.equal(summary.files.length, 2);
-      for (const entry of summary.files) {
-        const file = jsonObject(entry, "refused file");
+      for (const file of summary.files) {
         assert.equal(file.nodeExitCode, null);
-        assert.ok(isJsonArray(file.issues));
         assert.deepEqual(
-          file.issues.map((issue) => jsonObject(issue, "file issue").code),
+          runnerRecords(file.issues, "file issues").map(({ code }) => code),
           ["lane-deadline"],
         );
       }
@@ -675,7 +656,11 @@ export function registerCompleteLifecycleCases() {
             assert.equal(summary.lifecycle.phases.cleanup.status, "passed");
             assert.equal(summary.counts.total, failure === null ? 1 : 0);
             if (failure === null) {
-              assert.deepEqual(resultTestNames(summary.files[0]), [name]);
+              const tests = runnerRecords(summary.files[0]?.tests, "test results");
+              assert.deepEqual(
+                tests.map((entry) => entry.name),
+                [name],
+              );
             }
             assert.deepEqual(
               (await readFile(fixture.trace, "utf8")).trim().split("\n"),
@@ -869,7 +854,7 @@ test(${JSON.stringify(name)}, () => writeFile("ran", "ran"));
             child.kill("SIGKILL");
           }, 15_000);
           child.on("message", (message: unknown) => {
-            if (isJsonObject(message) && message.type === "ci-lifecycle-result") {
+            if (isRecord(message) && message.type === "ci-lifecycle-result") {
               reply = message;
               child.send({ type: "ci-lifecycle-ack" });
             }
@@ -901,15 +886,11 @@ test(${JSON.stringify(name)}, () => writeFile("ran", "ran"));
             assert.equal(await readFile(marker, "utf8"), "ran");
             await assert.rejects(readFile(resultsPath), { code: "ENOENT" });
           } else {
-            const report = jsonObject(
-              parseJson(await readFile(resultsPath, "utf8")),
-              "run receipt",
-            );
+            const report = parseRunnerRecord(await readFile(resultsPath, "utf8"), "run receipt");
             assert.equal(report.sourceSha, runnerEnv().GITHUB_SHA);
             assert.deepEqual(report.files, []);
-            assert.ok(isJsonArray(report.issues));
             assert.deepEqual(
-              report.issues.map((entry) => jsonObject(entry, "selection issue").code),
+              runnerRecords(report.issues, "selection issues").map((entry) => entry.code),
               [issue],
             );
             assert.ok(stderr.includes(`run-tests: issue ${issue}`), stderr);
@@ -996,10 +977,7 @@ test(${JSON.stringify(name)}, () => writeFile("ran", "ran"));
       assert.equal(summary.lifecycle.phases.cleanup.status, "not-run");
       assert.equal(await readFile(fixture.trace, "utf8"), "prepare:start\n");
       assert.equal(await readFile(fixture.owned, "utf8"), "owned resource");
-      const state = jsonObject(
-        parseJson(await readFile(fixture.state, "utf8")),
-        "expected attempt state",
-      );
+      const state = parseRunnerRecord(await readFile(fixture.state, "utf8"), "attempt state");
       assert.equal(state.fixture, "owned");
     },
   );
@@ -1120,12 +1098,9 @@ test(${JSON.stringify(name)}, () => writeFile("ran", "ran"));
         await t.test(scenario, async (t) => {
           const fixture = await lifecycleFixture(t);
           const canonical = join(fixture.root, "scripts/ci/test-suites.json");
-          const alternate = jsonObject(
-            parseJson(await readFile(canonical, "utf8")),
-            "expected fixture manifest",
-          );
-          const lanes = jsonObject(alternate.lanes, "expected fixture manifest lanes");
-          const lifecycle = jsonObject(lanes.lifecycle, "expected the lifecycle lane");
+          const alternate = parseRunnerRecord(await readFile(canonical, "utf8"), "lane manifest");
+          const lanes = runnerRecord(alternate.lanes, "fixture manifest lanes");
+          const lifecycle = runnerRecord(lanes.lifecycle, "lifecycle lane");
           // Both definitions select the same real file, but supply different inputs.
           // Use normal lane selection (no --file) so an override reaches the run owner.
           lifecycle.env = { CI_RUNNER_MANIFEST_SELECTION: "alternate" };
@@ -1174,11 +1149,11 @@ test(${JSON.stringify(name)}, () => writeFile("ran", "ran"));
               ),
             );
             assert.equal(ordinary.status, 0, ordinary.stderr);
-            const summary = jsonObject(
-              parseJson(await readFile(join(fixture.root, "results/ordinary.json"), "utf8")),
-              "expected the ordinary run result",
+            const summary = parseRunnerRecord(
+              await readFile(join(fixture.root, "results/ordinary.json"), "utf8"),
+              "ordinary run result",
             );
-            const counts = jsonObject(summary.counts, "expected ordinary run counts");
+            const counts = runnerRecord(summary.counts, "ordinary run counts");
             assert.equal(counts.passed, 1);
           }
         });
@@ -1217,7 +1192,7 @@ test(${JSON.stringify(name)}, () => writeFile("ran", "ran"));
         winner.stderr(),
       );
       const state = await readFile(winner.state, "utf8");
-      assert.equal(jsonObject(parseJson(state), "expected winner state").version, 1);
+      assert.equal(parseRunnerRecord(state, "winner state").version, 1);
       assert.equal((await stat(winner.attempt)).mode & 0o777, 0o700);
       const owned = await readFile(winner.owned, "utf8");
       const sentinelPath = join(winner.attempt, "winner-sentinel");
@@ -1296,10 +1271,7 @@ test(${JSON.stringify(name)}, () => writeFile("ran", "ran"));
           assert.ok(await waitFor(() => fixture.exit() !== undefined, 2_000), fixture.stderr());
           assert.equal(await readFile(fixture.trace, "utf8"), "prepare:start\nprepare:end\nrun\n");
           assert.equal(await readFile(fixture.owned, "utf8"), "owned resource");
-          const state = jsonObject(
-            parseJson(await readFile(fixture.state, "utf8")),
-            "expected attempt state",
-          );
+          const state = parseRunnerRecord(await readFile(fixture.state, "utf8"), "attempt state");
           assert.equal(state.version, 1);
           if (cause === "deadline") {
             assert.deepEqual(fixture.exit(), { code: 1, signal: null }, fixture.stderr());

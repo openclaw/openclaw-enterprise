@@ -7,15 +7,16 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { isRecord } from "../../scripts/ci/records.ts";
 import type openShellLane from "../../scripts/ci/test-suites/openshell.json";
 import { loadTestSuites } from "../../scripts/ci/test-suites.ts";
 import {
   createRunnerFixture as fixture,
   laneArgs,
+  runnerArtifactPaths,
   runRunnerSync,
   writeRunnerManifest,
 } from "../helpers/ci-runner-fixture.ts";
+import { parseRunnerSummary, runnerRecord, runnerRecords } from "./ci-runner-result-records.ts";
 
 const repositoryRoot = fileURLToPath(new URL("../../", import.meta.url));
 const browserFile = "tests/integration/dev-up-openshell-k3d-real.test.mjs";
@@ -39,32 +40,23 @@ type FocusedSelection = {
     }
 );
 
-function jsonObject(value: unknown) {
-  assert.ok(isRecord(value), "expected a JSON object");
-  return value;
-}
-
-function jsonObjects(value: unknown): Record<string, unknown>[] {
-  assert.ok(Array.isArray(value) && value.every(isRecord), "expected an array of JSON objects");
-  return value;
-}
-
 async function readSummary(path: string) {
-  const summary = jsonObject(JSON.parse(await readFile(path, "utf8")));
-  return { ...summary, files: jsonObjects(summary.files), issues: jsonObjects(summary.issues) };
+  return parseRunnerSummary(await readFile(path, "utf8"));
 }
 
 function readSelectedOpenShellLane(name: string, view = "default") {
-  const suite = jsonObject(
+  const suite = runnerRecord(
     loadTestSuites(join(repositoryRoot, "scripts/ci/test-suites.json"), view),
+    "test suite",
   );
-  const lane = jsonObject(jsonObject(suite.lanes)[name]);
+  const lanes = runnerRecord(suite.lanes, "suite lanes");
+  const lane = runnerRecord(lanes[name], "selected OpenShell lane");
   const { requiredEnv } = lane;
   assert.ok(isStrings(requiredEnv));
   return {
     ...lane,
     requiredEnv,
-    files: jsonObjects(lane.files).map((entry) => {
+    files: runnerRecords(lane.files, "lane files").map((entry) => {
       const { path, expectedTests, requiredEnv } = entry;
       assert.ok(typeof path === "string");
       assert.ok(isStrings(expectedTests));
@@ -454,7 +446,7 @@ export function registerOpenShellAdmissionCases() {
       );
       assert.equal(result.status, 0, result.stderr);
       const receipt = await readSummary(resultsPath);
-      assert.equal(jsonObjects(receipt.files[0]?.tests)[0]?.status, "passed");
+      assert.equal(runnerRecords(receipt.files[0]?.tests, "file tests")[0]?.status, "passed");
     });
   }
 
@@ -565,10 +557,11 @@ export function registerOpenShellSelectionCases() {
         assert.notEqual(result.status, 0, "The fixture must stop before cluster setup");
         const summary = await readSummary(join(root, "results/browser.json"));
         const fileResult = summary.files[0];
-        const failure = jsonObjects(fileResult?.tests).find(({ status }) => status === "failed");
-        assert.ok(failure, JSON.stringify(summary));
+        const tests = runnerRecords(fileResult?.tests, "browser tests");
+        const failure = tests.find(({ status }) => status === "failed");
+        assert.ok(failure, "Expected a failed OpenShell browser test");
         assert.equal(failure.name, testName);
-        const message = jsonObject(failure.error).message;
+        const message = runnerRecord(failure.error, "browser test error").message;
         assert.ok(typeof message === "string");
         if (name === "custom") {
           assert.match(message, /The browser Agent requires the public OpenAI endpoint/);
@@ -689,7 +682,7 @@ test("receives selected model inputs", () => {
       );
       const summary = await readSummary(resultsPath);
       if (value.outcome === "unsupported-harness") {
-        assert.equal(result.status, 1, JSON.stringify(summary));
+        assert.equal(result.status, 1, "Expected the runner to reject the unsupported harness");
         assert.deepEqual(
           summary.issues.map(({ code, file }) => ({ code, file })),
           [{ code: "invalid-file-selection", file: value.file ?? scratch }],
@@ -719,7 +712,6 @@ test("receives selected model inputs", () => {
     const path = "tests/integration/sandbox-driver-openshell-scratch-k3d-real.test.ts";
     const file = lane.files.find((entry) => entry.path === path);
     assert.ok(file?.requiredEnv);
-    const resultsPath = join(root, "results/full.json");
     // These are the same exports left by a focused API-key run. A later full run
     // must retain its PAT policy coverage, even if the manifest contains one file.
     const env = {
@@ -730,6 +722,10 @@ test("receives selected model inputs", () => {
       OCC_TEST_OPENSHELL_MODEL_BASE_URL: "https://api.openai.com/v1",
     };
     for (const explicit of [false, true]) {
+      const { statePath, resultsPath } = runnerArtifactPaths(
+        root,
+        explicit ? "full-explicit" : "full-default",
+      );
       await writeFile(
         join(root, path),
         `import assert from "node:assert/strict";
@@ -750,10 +746,7 @@ test("full lane model inputs", () => {
           },
         },
       });
-      const result = runRunnerSync(
-        laneArgs(root, "openshell", "state/full.json", resultsPath),
-        env,
-      );
+      const result = runRunnerSync(laneArgs(root, "openshell", statePath, resultsPath), env);
       assert.equal(result.status, 0, result.stderr);
       const summary = await readSummary(resultsPath);
       assert.partialDeepStrictEqual(summary, { scope: "full", counts: { passed: 1 } });
