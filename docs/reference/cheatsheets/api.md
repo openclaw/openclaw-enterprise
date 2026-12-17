@@ -49,6 +49,7 @@
 
 ### Service API keys
 
+- [`listServiceKeys`](../api.md#get-apiauthservicekeys): List service API key metadata for a ServicePrincipal.
 - [`createServiceKey`](../api.md#post-apiauthservicekeys): Issue a service API key.
 - [`revokeServiceKey`](../api.md#delete-apiauthservicekeyskeyid): Revoke a service API key.
 

@@ -1674,6 +1674,28 @@ p {
   max-width: 720px;
 }
 
+.service-key-settings {
+  min-width: 0;
+}
+.service-key-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.service-key-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.service-key-list .hint {
+  margin-top: 0;
+}
+
 .scim-administration {
   margin-top: var(--space-6);
 }

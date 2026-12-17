@@ -67,6 +67,7 @@ const CONSOLE_ASSETS = new Map([
       "driver-configurations.mts",
       "network-policy-ceiling.mts",
       "scim-settings.mts",
+      "service-key-settings.mts",
       "view-lifetime.mts",
       "request-turns.mts",
       "navigation.mts",

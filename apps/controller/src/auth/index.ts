@@ -521,6 +521,10 @@ export interface ControllerAuth {
   ): Promise<void>;
   createServiceKey(input: ServiceKeyIssue): Promise<IssuedServiceKey>;
   getServiceKey(id: string): Promise<ServiceKey | undefined>;
+  listServiceKeys(
+    principal: Pick<ServicePrincipal, "id" | "namespaceId">,
+    cursor?: string,
+  ): Promise<{ keys: ServiceKey[]; nextCursor?: string }>;
   revokeServiceKey(key: ServiceKey): Promise<void>;
   readonly serviceKeyMutations?: {
     issue(input: ServiceKeyIssue, audit: ServiceKeyAudit): Promise<IssuedServiceKey>;
@@ -2037,6 +2041,38 @@ function controllerAuth(
         where: [{ field: "id", value: id }],
       });
       return key ? serviceKeyDetails(key, options.installationId) : undefined;
+    },
+    async listServiceKeys(principal, cursor) {
+      const pageSize = 50;
+      const context = await auth.$context;
+      // The development memory adapter sorts with localeCompare, but its gt uses JS string order.
+      const memoryCursor = database == null ? cursor : undefined;
+      const rows = await context.adapter.findMany<Parameters<typeof serviceKeyDetails>[0]>({
+        model: "apikey",
+        select: ["id", "configId", "referenceId", "metadata", "name", "expiresAt"],
+        where: [
+          { field: "configId", value: SERVICE_KEY_CONFIG },
+          { field: "referenceId", value: principal.id },
+          ...(cursor !== undefined && memoryCursor === undefined
+            ? [{ field: "id", operator: "gt" as const, value: cursor }]
+            : []),
+        ],
+        sortBy: { field: "id", direction: "asc" },
+        limit: memoryCursor === undefined ? pageSize + 1 : Number.MAX_SAFE_INTEGER,
+      });
+      const scanned =
+        memoryCursor === undefined
+          ? rows
+          : rows.filter((row) => row.id.localeCompare(memoryCursor) > 0);
+      const page = scanned.slice(0, pageSize);
+      const keys = page.flatMap((row) => {
+        const key = serviceKeyDetails(row, options.installationId);
+        return key && key.namespaceId === principal.namespaceId ? [key] : [];
+      });
+      return {
+        keys,
+        ...(scanned.length > pageSize ? { nextCursor: page[pageSize - 1]!.id } : {}),
+      };
     },
     async revokeServiceKey(key) {
       // Better Auth recommends direct storage deletion for server-managed
