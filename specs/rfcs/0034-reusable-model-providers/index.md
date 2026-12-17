@@ -72,12 +72,16 @@ Store the discovery choice on the Model Provider. Allow no metadata rows and a d
 
 #### Driver contracts
 
-Extend Compute's `discoverHarnessModels` input to accept a resolved provider base URL and a transient API key. Keep native discovery unchanged. For saved providers, let Dedicated OpenClaw apply its own defaults for omitted model limits and pricing. Preserve explicit overrides.
+Remove `discoverHarnessModels` from Compute. OCC lists models before deployment. Its HTTP client already makes the same request for Docker and Kubernetes, so Compute does not need the discovery key or a catalog lookup. Keep the existing built-in provider requests and responses.
+
+A model list can supply an ID without token limits or pricing. For Dedicated OpenClaw, let [OpenClaw apply its defaults](https://github.com/openclaw/openclaw/blob/bdc11ab2ebbeea4013b458ac6cdb1190ffc416ca/src/config/defaults.ts#L275-L306) when these fields are absent. This changes the [metadata requirement in RFC-0028](../0028-shared-model-provider.md#ownership-and-translation) for both saved providers and hand-authored Configurations. Compute still checks the endpoint and API format and preserves supplied overrides.
 
 ### Simplifications
 
 A single Installation key would give both teams the wrong inventory. Reuse TokenService and the existing discovery client. Do not add a proxy grant, a model synchronization job or another Agent catalog.
 
 ### Acceptance Criteria
+
+Verify built-in and saved provider discovery without a Compute lookup. Check that Dedicated OpenClaw accepts omitted limits and prices with or without a saved provider.
 
 Switch keys in Create Agent. Verify that old results cannot override the current selection. Test both modes, unavailable and empty catalogs, wrong or unauthorized Sources, and credentials echoed by an upstream. Deploy an explicitly selected model without another lookup. Verify that the model binding still permits only the inference request.
