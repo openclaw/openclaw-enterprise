@@ -1031,6 +1031,10 @@ async function composeInstallationConfiguration(
   loaded: { externalOwner?: InstalledDriver },
 ): Promise<InstallationRuntimeDrivers | undefined> {
   const environment = options.environment ?? process.env;
+  const workload = environment.OCC_AGENT_WORKLOAD;
+  if (workload !== undefined && options.mode !== "production") {
+    throw new Error("OCC_AGENT_WORKLOAD requires production mode.");
+  }
   if (environment.OCC_INSTALLATION_ID !== undefined) {
     throw new Error("OCC_INSTALLATION_ID is unsupported; the Installation is a singleton.");
   }
@@ -1996,18 +2000,10 @@ async function composeInstallationConfiguration(
       "Production Compute Drivers must implement activateRevision, deactivateRevision, and stopRevision.",
     );
   }
-  let agentWorkload: InstallationRuntimeDrivers["agentWorkload"];
-  if (environment.OCC_AGENT_WORKLOAD !== undefined) {
-    if (options.mode !== "production") {
-      throw new Error("Agent access tokens require an installed production runtime.");
-    }
-    agentWorkload = agentWorkloadSettings(
-      environment.OCC_AGENT_WORKLOAD,
-      options.processRole ?? "api",
-      computeDriver,
-      sandboxDriver,
-    );
-  }
+  const agentWorkload =
+    workload === undefined
+      ? undefined
+      : agentWorkloadSettings(workload, options.processRole ?? "api", computeDriver, sandboxDriver);
   const { repositoryPolicy: _repositoryPolicy, ...repositoryServices } = repositoryRuntime ?? {};
   return Object.freeze({
     ...(agentWorkload && { agentWorkload }),
