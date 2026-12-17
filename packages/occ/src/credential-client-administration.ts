@@ -5,6 +5,7 @@ import {
   type AuditEvent,
   type CredentialClient,
   type GitHubAppInstallation,
+  type JwtBearerClient,
   type OAuthClient,
   type TokenServiceDriver,
 } from "@openclaw-enterprise/contracts";
@@ -56,7 +57,7 @@ export type RotateCredentialClientInput =
 type ScopedClient =
   | Pick<OAuthClient, "kind" | "namespaceId" | "tokenEndpointAuthMethod">
   | { readonly kind: "github-app"; readonly namespaceId?: string | undefined }
-  | { readonly kind: "oauth2-signing"; readonly namespaceId: string };
+  | Pick<JwtBearerClient, "kind" | "namespaceId">;
 
 function clientScope(namespaceId?: string) {
   return namespaceId === undefined ? "installation" : "namespace";

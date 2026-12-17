@@ -678,6 +678,7 @@ export function openConnectionTemplateEditor(
     option("jwt_bearer", "JWT Bearer (service account)"),
   );
   grant.value = jwtVersion ? "jwt_bearer" : "authorization_code";
+  grant.disabled = version !== undefined;
   const grantField = field({ label: "Grant type", control: grant });
   const jwt = jwtBearerEditor(jwtVersion, markEdited);
   const mode = element(

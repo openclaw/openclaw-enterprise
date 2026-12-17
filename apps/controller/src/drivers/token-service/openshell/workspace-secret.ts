@@ -4,6 +4,7 @@ import type {
   CredentialClientRecoveryMode,
   CredentialClientSecretInstance,
   CredentialClientSecretRegistration,
+  JwtBearerClientSecretInstance,
   Namespace,
   OAuthClientSecretInstance,
 } from "@openclaw-enterprise/contracts";
@@ -22,11 +23,19 @@ import {
   type OpenShellGateway,
 } from "../../../backends/openshell/backend.ts";
 import {
+  JWT_BEARER_STRATEGY,
   OpenShellSecretCreateRefusedError,
+  type OpenShellProviderRefreshConfig,
   type OpenShellGatewayClient,
   type OpenShellSecretClient,
   type OpenShellWorkspaceSecret,
 } from "../../../backends/openshell/gateway-client.ts";
+import {
+  issueJwtBearerToken,
+  jwtBearerAuthority,
+  validateJwtBearerClient,
+  validateJwtBearerSettings,
+} from "../../../connections/jwt-bearer-issuer.ts";
 import type { GitHubSigningClient } from "../../../connections/github-app-issuer.ts";
 
 type ObservedSecret = { observedRef: Readonly<Record<string, string>> };
@@ -143,7 +152,33 @@ function checkedEndpoints(client: CredentialClientSecretRegistration) {
       "client_endpoints_invalid",
     );
   }
+  if (client.kind === "oauth2-signing") {
+    validateNativeJwtGrant(client);
+    if (urls.length !== 1 || urls[0] !== client.template.tokenUrl) {
+      throw new TokenServiceSourceInputError(
+        "The signing Client must approve only the Template token URL.",
+      );
+    }
+  }
   return urls;
+}
+
+/** The Gateway names this strategy after Google but uses the profile's exact token URL. */
+function validateNativeJwtGrant(client: JwtBearerClientSecretInstance) {
+  validateJwtBearerSettings(client);
+  const { template, issuer, subject } = client;
+  if (
+    template.audience !== template.tokenUrl ||
+    template.scopePlacement !== "jwt" ||
+    !template.scopes.length ||
+    client.keyId !== undefined ||
+    issuer.trim() !== issuer ||
+    subject?.trim() !== subject
+  ) {
+    throw new TokenServiceSourceInputError(
+      "OpenShell requires the token URL as audience, scopes in the JWT, no key ID and unpadded identity values.",
+    );
+  }
 }
 
 function registration(client: CredentialClientSecretInstance) {
@@ -179,7 +214,6 @@ export class OpenShellClientSecrets {
 
   private owner(client: CredentialClientSecretInstance) {
     if (
-      client.kind === "oauth2-signing" ||
       !client.namespaceId ||
       client.tokenServiceInstanceId !== this.options.tokenServiceInstanceId ||
       !client.id
@@ -207,7 +241,10 @@ export class OpenShellClientSecrets {
     }
     const placed = await this.options.workspaceFor(namespace, signal);
     await workspaceSecrets(placed.client, placed.workspace, signal);
-    this.operator(placed.workspace);
+    // The Gateway signs JWT grants without revealing the stored key to OCC.
+    if (client.kind !== "oauth2-signing") {
+      this.operator(placed.workspace);
+    }
     return {
       workspace: placed.workspace,
       workspaceId: placed.workspaceId,
@@ -248,6 +285,7 @@ export class OpenShellClientSecrets {
           JSON.stringify([
             client.tokenServiceInstanceId,
             client.kind === "github-app" ? client.appId : client.issuer,
+            ...(client.kind === "oauth2-signing" ? [jwtBearerAuthority(client)] : []),
           ]),
           48,
         ),
@@ -285,6 +323,9 @@ export class OpenShellClientSecrets {
     const endpoints = checkedEndpoints(client);
     if (client.backendRef || secretEndpointDigest(endpoints) !== registration(client).endpoints) {
       conflict();
+    }
+    if (client.kind === "oauth2-signing") {
+      validateJwtBearerClient(client, value);
     }
     // Rechecking the Workspace only reads metadata. A failure here proves this
     // attempt made no write. Keep all uncertainty once createSecret starts.
@@ -328,8 +369,33 @@ export class OpenShellClientSecrets {
     return placed.name;
   }
 
+  async jwtRefresh(client: JwtBearerClientSecretInstance, workspace: string, signal: AbortSignal) {
+    validateNativeJwtGrant(client);
+    const { template, issuer, subject } = client;
+    const name = await this.reference(client, workspace, template.tokenUrl, signal);
+    return {
+      strategy: JWT_BEARER_STRATEGY,
+      tokenUrl: template.tokenUrl,
+      scopes: template.scopes,
+      inputs: {
+        parameters: { client_email: issuer, ...(subject && { subject }) },
+        inlineSecrets: {},
+        workspaceSecretNames: { private_key: name },
+      },
+    } satisfies OpenShellProviderRefreshConfig;
+  }
+
   async rotate(client: CredentialClientSecretInstance, value: string, signal: AbortSignal) {
     const placed = await this.current(client, signal);
+    if (client.kind === "oauth2-signing") {
+      // Verify the submitted replacement before switching the shared Secret. The
+      // stored key never leaves the Gateway, including for automatic renewal.
+      validateNativeJwtGrant(client);
+      if (!placed.secret.allowedEndpoints.includes(client.template.tokenUrl)) {
+        conflict();
+      }
+      await issueJwtBearerToken(client, value, signal);
+    }
     const updated = requireMatchingSecret(
       placed,
       await placed.secrets.updateSecret(

@@ -14,6 +14,7 @@ import {
   type ErrorDetail,
   type GitHubAppInstallationCredentialSource,
   type JSONSchema,
+  type JwtBearerClientSecretInstance,
   type Namespace,
   type NamespaceLifecycleHooks,
   type OAuthAccountRef,
@@ -225,6 +226,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     }
     this.clientScopes = {
       "oauth2-public": ["installation", "namespace"],
+      "oauth2-signing": ["namespace"],
       ...(options.backend.client.hasOperatorCredentials && {
         oauth2: ["namespace"],
         "github-app": ["namespace"],
@@ -310,6 +312,41 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
   ) {
     requireClientSecret(secret);
     return this.clients.rotate(client, secret, signal);
+  }
+
+  /** The caller saves the Provider receipt before enabling independent Gateway renewal. */
+  jwtBearerProvider(
+    namespace: Readonly<Namespace>,
+    ref: CredentialSourceReference,
+    client: JwtBearerClientSecretInstance,
+  ) {
+    if (
+      namespace.id !== ref.namespaceId ||
+      client.namespaceId !== namespace.id ||
+      client.kind !== "oauth2-signing" ||
+      !isNonEmptyString(ref.id)
+    ) {
+      ownershipConflict();
+    }
+    const source = { id: ref.id, namespaceId: ref.namespaceId, type: "jwt_bearer" as const };
+    const saved = (receipt: ProviderIdentity) => ({
+      namespace,
+      source: { ...source, backendRef: receipt },
+      workspaceId: receipt.workspaceId,
+      providerId: receipt.providerId,
+    });
+    const refresh = (signal: AbortSignal) => (workspace: string) =>
+      this.clients.jwtRefresh(client, workspace, signal);
+    return {
+      create: <T>(save: (receipt: ProviderIdentity) => Promise<T>, signal: AbortSignal) =>
+        this.providers.create(namespace, { source, refreshFor: refresh(signal) }, save, signal),
+      configureRenewal: (receipt: ProviderIdentity, signal: AbortSignal) =>
+        this.providers.configureRenewal(saved(receipt), undefined, refresh(signal), signal),
+      forceRefresh: (receipt: ProviderIdentity, signal: AbortSignal) =>
+        this.providers.forceRefresh(saved(receipt), signal),
+      remove: (receipt: ProviderIdentity, signal: AbortSignal) =>
+        this.providers.remove(saved(receipt), signal),
+    };
   }
 
   signClientAssertion(client: GitHubSigningClient, signal: AbortSignal): Promise<string> {

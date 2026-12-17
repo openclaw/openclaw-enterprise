@@ -94,7 +94,7 @@ then atomically records consent, grants creator access and publishes `ready`.
 Browser consent grants exact Source access. Device login uses its configured role.
 Failed registrations remain unusable but removable.
 
-[OCC TokenService](../../apps/controller/src/connections/jwt-bearer-issuer.ts) exchanges signed JWT Bearer grants for expiring tokens. This operation does not create a Source.
+For [JWT Bearer](../reference/credential-sources.md#jwt-bearer-templates), [OCC](../../apps/controller/src/connections/jwt-bearer-issuer.ts) signs directly. [OpenShell](../../apps/controller/src/drivers/token-service/openshell/workspace-secret.ts) delegates signing and renewal to the Gateway by Workspace Secret reference. Neither enrolls a Source.
 
 #### Device authorization and configuration
 

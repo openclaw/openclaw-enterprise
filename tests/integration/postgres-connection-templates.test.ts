@@ -146,6 +146,13 @@ test(
     assert.equal(created.statusCode, 201, created.body);
     const { id } = created.json().data;
     const path = "/connection-templates/" + id;
+    // Editing cannot invalidate existing browser consents by changing the grant type.
+    const browser = await createManualDraft(inject);
+    const conversion = await inject("PATCH", "/connection-templates/" + browser, {
+      ...settings,
+      expectedVersion: 1,
+    });
+    assert.equal(conversion.statusCode, 409, conversion.body);
     const saved = (await inject("GET", path)).json().data.current;
     assert.deepEqual(saved, {
       ...settings,

@@ -35,6 +35,7 @@
       "path": "tests/integration/postgres-openshell-oauth-clients.test.ts",
       "ownership": {
         "cases": {
+          "OpenShell renews a non-Google JWT Bearer grant with a Workspace signing key": "drivers/token-service/renew",
           "OpenShell renews public OAuth grants in each Namespace without operator access or a Client Secret": "drivers/token-service/renew",
           "OpenShell renews confidential OAuth Template grants and reuses the registered Client secret": "drivers/token-service/renew",
           "OpenShell requires reconnection for delivery after the issuer rejects a refresh grant": "drivers/token-service/renew",
@@ -42,6 +43,7 @@
         }
       },
       "expectedTests": [
+        "OpenShell renews a non-Google JWT Bearer grant with a Workspace signing key",
         "OpenShell renews public OAuth grants in each Namespace without operator access or a Client Secret",
         "OpenShell renews confidential OAuth Template grants and reuses the registered Client secret",
         "OpenShell requires reconnection for delivery after the issuer rejects a refresh grant",

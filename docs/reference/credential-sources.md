@@ -58,13 +58,13 @@ deployment on the merged code and a genuine Codex PAT turn remain unverified. [C
 
 ### JWT Bearer templates
 
-Select **OAuth → JWT Bearer**. Set the token URL, audience, subject, scope placement,
-scopes and API destinations. **Use Google service account settings** fills the URL
-and audience, omits the subject and puts scopes in the signed JWT. You can edit
-these values. OCC saves the settings, not the preset.
+Select **OAuth → JWT Bearer**. The Google preset fills editable settings, not a provider identifier.
+You can save Templates but not yet register signing Clients or enroll Sources through the API.
 
-[OCC TokenService](../flows/credential-source-lifecycle.md#1-register-a-source) can exchange an RS256 assertion without separate client authentication.
-The API saves Templates but cannot yet register signing Clients or create Sources for Agents.
+[Driver support](../flows/credential-source-lifecycle.md#1-register-a-source):
+
+- **OCC:** Installation or Namespace Clients. Rotation replaces the RSA key. Changing its ID requires re-registration.
+- **OpenShell:** Namespace Workspace Secret. Gateway renewal requires the token URL as audience, scopes in the JWT and no key ID. The subject is optional.
 
 ### Codex account model requests
 

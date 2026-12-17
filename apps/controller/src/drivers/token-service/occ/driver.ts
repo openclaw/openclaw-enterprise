@@ -39,11 +39,12 @@ import {
   TokenServiceSourceInputError,
 } from "@openclaw-enterprise/occ";
 import type { PlatformReadView, PlatformStateStore } from "@openclaw-enterprise/occ";
-import { asRecord, isNonEmptyString, sha256Hex } from "@openclaw-enterprise/utils";
+import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 
 import { withoutMutationDeadline } from "../../../admission/mutation-deadline.ts";
 import {
   issueJwtBearerToken,
+  jwtBearerAuthority,
   validateJwtBearerClient,
 } from "../../../connections/jwt-bearer-issuer.ts";
 import {
@@ -219,7 +220,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     "oauth2-public": allClientScopes,
     oauth2: allClientScopes,
     "github-app": allClientScopes,
-    "oauth2-signing": Object.freeze(["namespace"] as const),
+    "oauth2-signing": allClientScopes,
   });
   readonly id: string;
   private readonly installationId: string;
@@ -339,24 +340,8 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
       purpose = "oauth_client";
       authority = client.issuer;
     } else if (kind === "oauth2-signing") {
-      // Different signing authority cannot retrieve the key, even with the same Client ID.
-      const { template } = client;
       purpose = "jwt_bearer_client";
-      authority = sha256Hex(
-        JSON.stringify([
-          client.issuer,
-          client.subject,
-          client.keyId,
-          template.templateId,
-          template.version,
-          template.subjectMode,
-          template.scopePlacement,
-          template.tokenUrl,
-          template.audience,
-          template.scopes,
-          template.destinations.map(({ host, port, path, methods }) => [host, port, path, methods]),
-        ]),
-      );
+      authority = jwtBearerAuthority(client);
     } else if (kind === "github-app" && parseGitHubNumericId(client.appId) !== undefined) {
       purpose = "github_app_client";
       authority = client.appId;
@@ -415,6 +400,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     const ref = this.clientSecretRef(client);
     this.assertClientSecret(secret);
     if (client.kind === "oauth2-signing") {
+      // This operation replaces the PEM only. A different key ID needs a new registration.
       // Check the saved approval before signing with the replacement key. An update
       // to an unknown registration must not send an assertion to its supplied URL.
       await withComputeAbortSignal(signal, () =>

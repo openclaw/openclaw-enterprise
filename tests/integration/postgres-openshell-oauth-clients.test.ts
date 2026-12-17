@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomUUID, verify } from "node:crypto";
 import test, { type TestContext } from "node:test";
 
 import {
@@ -13,6 +13,11 @@ import {
   DependencyUnavailableError,
 } from "../../packages/occ/src/index.ts";
 import { controlledOAuthIssuer, type ControlledTokenRequest } from "../helpers/oauth-issuer.ts";
+import {
+  sharedRsaKeyPair,
+  sharedRsaPrivateKeyPem,
+} from "../fixtures/repository-credentials/shared-keys.ts";
+import type { JwtBearerClientSecretInstance } from "../../packages/contracts/src/index.ts";
 import { createSourceWorkspace } from "../helpers/openshell-token-service.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import {
@@ -167,6 +172,137 @@ async function createFixture(t: TestContext, { operatorTls = true } = {}) {
 }
 
 type Fixture = Awaited<ReturnType<typeof createFixture>>;
+
+test(
+  "OpenShell renews a non-Google JWT Bearer grant with a Workspace signing key",
+  options,
+  async (t) => {
+    const { owner, state, namespaceId, controller, issuer, workspace, verifier, client, signal } =
+      await createFixture(t, { operatorTls: false });
+    const namespace = await state.read((view) => view.namespaces.findNamespace(namespaceId));
+    assert.ok(namespace);
+    // Exercise the Google preset's claim shape and an opaque issuer with a subject.
+    for (const subject of [undefined, "daily-summary"]) {
+      const template: JwtBearerClientSecretInstance["template"] = {
+        templateId: randomUUID(),
+        version: 1,
+        type: "oauth2",
+        mode: "manual",
+        grantType: "jwt_bearer",
+        tokenUrl: issuer.tokenUrl,
+        audience: issuer.tokenUrl,
+        scopePlacement: "jwt",
+        subjectMode: subject ? "client" : "omit",
+        scopes: ["reports.read", "reports.write"],
+        destinations: [
+          { host: "reports.example.test", port: 443, path: "/reports", methods: ["POST"] },
+        ],
+      };
+      const registration = {
+        kind: "oauth2-signing" as const,
+        id: randomUUID(),
+        namespaceId,
+        tokenServiceInstanceId: controller.currentTokenServiceInstanceId(),
+        issuer: subject ? "reporting-service" : "service@example.test",
+        ...(subject && { subject }),
+        template,
+        connectionTemplateId: template.templateId,
+        connectionTemplateVersion: template.version,
+        allowedTokenUrls: [issuer.tokenUrl],
+      };
+      const key = sharedRsaPrivateKeyPem("reporting").toString();
+      const prepare = (settings: typeof registration) =>
+        owner.prepareClientSecret(settings, key, signal, namespace);
+      // Don't silently change the approved claims to fit the Gateway.
+      await assert.rejects(
+        prepare({ ...registration, template: { ...template, audience: "urn:reports" } }),
+        /audience/,
+      );
+      await assert.rejects(
+        prepare({ ...registration, template: { ...template, scopePlacement: "form" } }),
+        /audience/,
+      );
+      const registrationRef = await prepare(registration);
+      const backendRef = await owner.registerClientSecret(
+        { ...registration, registrationRef },
+        key,
+        signal,
+      );
+      const signer = { ...registration, registrationRef, backendRef };
+      const ref = { kind: "credential_source" as const, namespaceId, id: "cs_" + randomUUID() };
+      const grant = owner.jwtBearerProvider(namespace, ref, signer);
+      const name = openShellProviderName(ref.id);
+      const output = openShellSourceCredentialEnvironment(ref.id);
+      let publicKey = sharedRsaKeyPair("reporting").publicKey;
+      const tokens = new Set<string>();
+      issuer.setTokenHandler(({ parameters }) => {
+        const [header, payload, signature] = (parameters.get("assertion") ?? "").split(".");
+        if (
+          parameters.get("grant_type") !== "urn:ietf:params:oauth:grant-type:jwt-bearer" ||
+          parameters.has("scope") ||
+          !payload ||
+          !signature ||
+          !verify(
+            "sha256",
+            Buffer.from(header + "." + payload),
+            publicKey,
+            Buffer.from(signature, "base64url"),
+          )
+        ) {
+          return Response.json({ error: "invalid_grant" }, { status: 400 });
+        }
+        const claims = JSON.parse(Buffer.from(payload, "base64url").toString());
+        if (
+          claims.iss !== signer.issuer ||
+          claims.sub !== subject ||
+          claims.aud !== issuer.tokenUrl ||
+          claims.scope !== "reports.read reports.write"
+        ) {
+          return Response.json({ error: "invalid_grant" }, { status: 400 });
+        }
+        const token = randomUUID();
+        tokens.add(token);
+        return Response.json({ access_token: token, token_type: "Bearer", expires_in: 3600 });
+      });
+      try {
+        const changed = owner.jwtBearerProvider(namespace, ref, {
+          ...signer,
+          issuer: "another-account",
+        });
+        await assert.rejects(
+          changed.create(async (receipt) => receipt, signal),
+          /no longer matches/,
+        );
+        const receipt = await grant.create(async (receipt) => receipt, signal);
+        try {
+          await grant.configureRenewal(receipt, signal);
+          const read = async () =>
+            (await verifier.getProviderCredential(workspace, name, output, signal)).value;
+          const initial = await read();
+          assert.ok(tokens.has(initial));
+          const replacement = sharedRsaPrivateKeyPem("replacement").toString();
+          await assert.rejects(owner.updateClientSecret(signer, replacement, signal), {
+            code: "grant_refused",
+          });
+          await grant.forceRefresh(receipt, signal);
+          const renewed = await read();
+          assert.ok(renewed !== initial && tokens.has(renewed));
+          publicKey = sharedRsaKeyPair("replacement").publicKey;
+          await owner.updateClientSecret(signer, replacement, signal);
+          // Force the Gateway, not the OCC verifier, to use the rotated key.
+          tokens.clear();
+          await grant.forceRefresh(receipt, signal);
+          assert.ok(tokens.has(await read()));
+        } finally {
+          await grant.remove(receipt, signal);
+        }
+        assert.equal(await client.getProvider(workspace, name, signal), undefined);
+      } finally {
+        await owner.removeClientSecret(signer, signal);
+      }
+    }
+  },
+);
 
 async function createTemplate({ inject, issuer }: Fixture, namespaceId?: string) {
   const template = await inject("POST", "/connection-templates", {

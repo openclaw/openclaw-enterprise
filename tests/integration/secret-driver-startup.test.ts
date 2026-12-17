@@ -226,7 +226,7 @@ test("TokenService startup checks the identity marker in the selected Secret Dri
     "oauth2-public": ["installation", "namespace"],
     oauth2: ["installation", "namespace"],
     "github-app": ["installation", "namespace"],
-    "oauth2-signing": ["namespace"],
+    "oauth2-signing": ["installation", "namespace"],
   });
   const client = {
     kind: "oauth2" as const,
@@ -399,7 +399,7 @@ test("JWT Bearer signs a new grant for each exchange at the approved TLS endpoin
       { host: "reports.example.test", port: 443, path: "/reports", methods: ["POST"] },
     ],
   } satisfies JwtBearerClientSecretInstance["template"];
-  const client: JwtBearerClientSecretInstance = {
+  const client = {
     id: randomUUID(),
     kind: "oauth2-signing",
     tokenServiceInstanceId: instanceId,
@@ -410,7 +410,7 @@ test("JWT Bearer signs a new grant for each exchange at the approved TLS endpoin
     keyId: "key-3",
     connectionTemplateId: template.templateId,
     connectionTemplateVersion: template.version,
-  };
+  } satisfies JwtBearerClientSecretInstance;
   const registration = { ...client, allowedTokenUrls: [template.tokenUrl] };
   await assert.rejects(
     owner.registerClientSecret({ ...registration, allowedTokenUrls: [] }, privateKey, t.signal),
@@ -523,7 +523,7 @@ test("JWT Bearer signs a new grant for each exchange at the approved TLS endpoin
   await assert.rejects(issue(), SecretBackendUnavailableError);
 
   // A different service can use the same claim settings as Google at its own HTTPS URL.
-  const { subject: _subject, ...signer } = client;
+  const { subject: _subject, keyId: _keyId, namespaceId, ...signer } = client;
   const service = {
     ...signer,
     id: randomUUID(),
@@ -545,6 +545,11 @@ test("JWT Bearer signs a new grant for each exchange at the approved TLS endpoin
     /Template approval/,
   );
   await owner.registerClientSecret(serviceRegistration, privateKey, t.signal);
+  // Installation custody cannot be reinterpreted as a Namespace registration.
+  await assert.rejects(
+    owner.issueJwtBearerToken({ ...service, namespaceId }, t.signal),
+    SecretBackendUnavailableError,
+  );
   provider.setTokenHandler(() => Response.json(tokens));
   await owner.issueJwtBearerToken(service, t.signal);
   const form = provider.requests.at(-1)!.parameters;

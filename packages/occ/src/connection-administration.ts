@@ -359,7 +359,12 @@ export function createConnectionAdministration({
   ) {
     // Resolve the exact authorized target and immutable authentication method before discovery.
     const template = await getConnectionTemplate(principalId, id);
-    if ("mode" in input && (template.current.mode === "static") !== (input.mode === "static")) {
+    if (
+      "mode" in input &&
+      ((template.current.mode === "static") !== (input.mode === "static") ||
+        (template.current.grantType === "jwt_bearer") !==
+          ("grantType" in input && input.grantType === "jwt_bearer"))
+    ) {
       throw new ResourceStateConflictError(
         "Create a new connection template to change its authentication method.",
       );

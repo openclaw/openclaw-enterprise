@@ -5,7 +5,7 @@ import {
   type JwtBearerClientSecretInstance,
 } from "@openclaw-enterprise/contracts";
 import { postOAuthGrant, ResourceStateConflictError } from "@openclaw-enterprise/occ";
-import { isNonEmptyString } from "@openclaw-enterprise/utils";
+import { isNonEmptyString, sha256Hex } from "@openclaw-enterprise/utils";
 
 import { fetchOAuthTokenEndpoint } from "./oauth-issuer.ts";
 
@@ -45,7 +45,27 @@ function signingKey(pem: string) {
   }
 }
 
-export function validateJwtBearerClient(client: JwtBearerClientSecretInstance, privateKey: string) {
+/** Bind both stores to the same approved identity, claims and destinations. */
+export function jwtBearerAuthority(client: JwtBearerClientSecretInstance) {
+  const { template } = client;
+  return sha256Hex(
+    JSON.stringify([
+      client.issuer,
+      client.subject,
+      client.keyId,
+      template.templateId,
+      template.version,
+      template.subjectMode,
+      template.scopePlacement,
+      template.tokenUrl,
+      template.audience,
+      template.scopes,
+      template.destinations.map(({ host, port, path, methods }) => [host, port, path, methods]),
+    ]),
+  );
+}
+
+export function validateJwtBearerSettings(client: JwtBearerClientSecretInstance) {
   const { template } = client;
   if (
     template.type !== "oauth2" ||
@@ -64,6 +84,10 @@ export function validateJwtBearerClient(client: JwtBearerClientSecretInstance, p
     throw new ResourceStateConflictError("Invalid JWT Bearer Template approval.");
   }
   validateOAuthUrl("tokenUrl", template.tokenUrl);
+}
+
+export function validateJwtBearerClient(client: JwtBearerClientSecretInstance, privateKey: string) {
+  validateJwtBearerSettings(client);
   return signingKey(privateKey);
 }
 

@@ -9,7 +9,7 @@ approve the Agent’s inference request, not OCC’s `GET /models`.
 For browser sign-in, [save the Template](#create-a-template), [register the callback](#register-the-callback)
 and register a compatible Client in OCC. Choose an Installation or Namespace Client at sign-in.
 
-[OAuth JWT Bearer](credential-sources.md#jwt-bearer-templates) uses no callback. You can save the Template but not yet enroll a Source.
+[OAuth JWT Bearer](credential-sources.md#jwt-bearer-templates) needs no callback. Source enrollment remains unavailable. Changing the OAuth grant type requires a new Template.
 
 ## Register a client
 
