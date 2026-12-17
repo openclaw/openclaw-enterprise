@@ -357,6 +357,7 @@ export function registerRetainedFleetPreflightTests(
       assert.doesNotMatch(error.stderr, /Agent "agt_test"/u);
       assert.ok(error.stderr.includes(`Inspect ${inventory} for the complete inventory.`));
       assert.match(error.stderr, /No additional OCC writer was stopped\./u);
+      assert.doesNotMatch(error.stderr, /omitted repositoryWorkerRestart/u);
       return true;
     });
     assert.deepEqual(await f.events(), []);
@@ -380,9 +381,14 @@ export function registerRetainedFleetPreflightTests(
       ],
     };
     for (const [name, response, expected] of [
-      ...(["original-worker-required", "unknown", "missing"] as const).map(
+      ...(["original-worker-required", "unknown"] as const).map(
         (disposition) => [disposition, restartInventory(disposition), unsafeDisposition] as const,
       ),
+      [
+        "missing",
+        restartInventory("missing"),
+        /Namespace "ns_test", Agent "agt_test", revision "rev_old": assessment-unavailable[\s\S]*installed API omitted repositoryWorkerRestart[\s\S]*does not identify the API version/u,
+      ],
       ["future-value", futureInventory, unsafeDisposition],
       ["denied", "denied", /cannot read the complete deployment inventory/u],
       ["empty output", "", /inventory is incomplete/u],
@@ -409,6 +415,32 @@ export function registerRetainedFleetPreflightTests(
         assertWritersUntouched(state);
       });
     }
+  });
+
+  test("rehearsal reports an omitted restart assessment before candidate checks", async (t) => {
+    const f = await fixture(t, {
+      controllerOnly: true,
+      inventoryResponses: [restartInventory("missing")],
+    });
+    await assert.rejects(f.run("--preflight-only"), (error: unknown) => {
+      assert.ok(error instanceof Error && "code" in error && "stderr" in error);
+      assert.equal(error.code, 1);
+      assert.ok(typeof error.stderr === "string");
+      assert.match(
+        error.stderr,
+        /assessment-unavailable[\s\S]*installed API omitted repositoryWorkerRestart[\s\S]*does not identify the API version/u,
+      );
+      assert.match(
+        error.stderr,
+        /Candidate startup and migration checks did not run because at least one restart assessment is unknown or missing/u,
+      );
+      assert.match(error.stderr, /No additional OCC writer was stopped\./u);
+      return true;
+    });
+    assert.deepEqual(await f.events(), []);
+    const state = await f.state();
+    assert.deepEqual(optionalField(state.preflight, "created") ?? [], []);
+    assertWritersUntouched(state);
   });
 
   test("repository restart preflight refreshes selections immediately before stopping writers", async (t) => {

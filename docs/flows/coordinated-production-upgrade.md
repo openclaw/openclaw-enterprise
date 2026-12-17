@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
-updated: 2026-12-16
-last_updated_session: authoring-run/bfeb1fad-badb-4bec-a9db-e41ded62f87e
+updated: 2026-12-17
+last_updated_session: authoring-run/c5cf2c40-e0a7-4d90-be97-6a8dc79d7882
 ---
 
 # Production image upgrade flow
@@ -130,8 +130,9 @@ StatefulSets matching the drain selector.
 `read_restart_inventory` requires complete authorized inventory without
 nonterminal deployments; running revisions need saved Harness settings and an
 accepted [restart assessment](../reference/repository-credentials/worker-replacement.md)
-(unknown assessments block rehearsal; standalone preflight records original-worker
-requirements). Runtime upgrades record replacements and check draft images,
+(omitted `repositoryWorkerRestart` is `assessment-unavailable` and names no API
+version; unknown assessments block rehearsal; standalone preflight records
+original-worker requirements). Runtime upgrades record replacements and check draft images,
 sizes, baseline versions and Namespace readiness, excluding stopped/deleting
 Agents and allowing pending repository cleanup.
 
@@ -409,9 +410,13 @@ requires no Agents or Secrets.
 
 ## Changelog
 
+- 2026-12-17 09:18: Retain the omission diagnostic and archive older entries. (authoring-run/c5cf2c40-e0a7-4d90-be97-6a8dc79d7882 - da95f5f74f6a288cc3f1d39086aecfe51d20fa47)
+
 - 2026-12-16 11:42: Defer SCC-set fields on the retained initializer Pod in admission mode. (authoring-run/bfeb1fad-badb-4bec-a9db-e41ded62f87e - 9a76b2ebe404bd8207512b5aaf765aecb60023c4)
 
 - 2026-12-14 13:32: Identify blocked deliveries and policy resets. (authoring-run/ef12d718-a611-455f-ac60-a0b127205b17 - 16cde93432)
+
+- 2026-12-12 16:16: Name omitted restart assessments. (authoring-run/cfc8978d-2f91-4a16-93b0-4e4df8cd4585 - 152d053f1a2d24a26969a2eae82c2d0ddfdbf0af)
 
 - 2026-12-11 19:39: Check retired Box grants. (authoring-run/fca778a8-408b-4a61-99b7-e040b25c14fd - cc6a0d8ce2bfd9bb81610db8b5ee51bebcd768c5)
 - 2026-12-10 23:34: Require an explicit hosted catalog candidate. (authoring-run/cdeec700-9410-4098-b67e-74adf604c345 - b6268ee4724a944258d84c0b56820c9b3fc6a3ea)
@@ -428,19 +433,5 @@ requires no Agents or Secrets.
 - 2026-12-07 11:08: Verify changed Installation bytes. (authoring-run/cf626f33-37da-4cc2-bd5e-11a3fa91bcd1 - d9d60aae1ecc605cc4bb458f97345f0f89b15ca6)
 
 - 2026-12-07 09:21: Keep the fleet read deadline and current recovery checks together. (authoring-run/642e8ef9-2aab-43b5-a799-41aaf0cc7d14 - 5dfd8a5771e3fda23b7dd586bca6d8a7fec51eb6)
-
-- 2026-12-07 04:16: Recheck pending Secret writes on resume. (authoring-run/4cbd28c6-10f3-468e-9d03-f7e3f7ee4253 - d20a42a4e5be5d9158037d42b58a820111a29b7c)
-
-- 2026-12-07 02:42: Verify both writers before completion. (authoring-run/0c893570-4707-4a65-b452-4b0c753de9bf - ff6135a9cb7a57753599d763a305df4b844fe512)
-
-- 2026-12-06 11:35: Trace the shared fleet deadline. (authoring-run/275e08e2-59f2-4dbf-8d0d-a0d32e0096b0 - 2101621165cbf746928e07ce0b195b7a63ec27ff)
-
-- 2026-12-06 03:04: Verify the deployment identity before saving a poll result. (authoring-run/53138a6b-663a-4686-8320-df5a0836f13e - 410ca7c18e41cc4a0ae7b9bfb615bbc27355f053)
-
-- 2026-12-05 00:00: Compare empty environment values as Kubernetes serializes them. (authoring-run/4effca0d-ab31-4bb9-aacc-26a6a096655a - 75de38be88c9c451b162e32906ebeaa245062f57)
-
-- 2026-12-04 14:58: Reuse the checked routing conversion in protected comparisons. (authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2 - f76f20ffbdbcb1d8567cfdfa300601158ee74efb)
-
-- 2026-12-04 04:42: Keep the legacy delivery check before shutdown. (authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832 - 645f15fb7aac940e796b84c6c0ed609d96cb7834)
 
 [History](coordinated-production-upgrade/history.md)
