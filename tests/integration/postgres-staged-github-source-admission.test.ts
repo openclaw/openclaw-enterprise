@@ -98,6 +98,7 @@ import { workspaceGatewayClient } from "./sandbox-workspace-gateway-fixture.ts";
 
 import {
   deploymentPermissions,
+  liveDeploymentPermissions,
   settleNamespaceWork,
   namespaceMember,
   deployWithTemporaryOperate,
@@ -2536,6 +2537,11 @@ function openShellGitCase(mode: "configured" | "live") {
           JSON.stringify(value),
         ],
       );
+    const repositoryPermissions = [
+      ["update", "sandbox_policy", "deploy-first", /SandboxPolicy update/],
+      ["read", "sandbox_policy", "deploy", /SandboxPolicy read/],
+      ["manage_policy", "agent", "deploy", /Agent manage_policy/],
+    ] as const;
     const agents: string[] = [];
     let gitSourceId: string | undefined;
     for (const access of ["write", "read"] as const) {
@@ -2585,7 +2591,6 @@ function openShellGitCase(mode: "configured" | "live") {
       const path = `${base}/agents/${agent.id}/sandbox-policy/networking`;
       const current = await request("GET", path);
       assert.equal(current.statusCode, 200, current.body);
-      assert.equal(current.json().data.policy.repositoryNetworkPolicy, undefined);
       if (agents.length === 0) {
         // The ordinary Console draft has no manually authored model network rule.
         assert.deepEqual(current.json().data.policy.additions, []);
@@ -2618,6 +2623,33 @@ function openShellGitCase(mode: "configured" | "live") {
             .json()
             .data.every(({ type }: { type: string }) => type !== "github-app-installation"),
         );
+        // Git selected on the Agent requires policy authority before OCC can mint
+        // a token, even when the operator has not saved any network additions.
+        for (const [action, kind, route, permission] of repositoryPermissions) {
+          const { headers } = await namespaceMember(
+            { app, pool, inject, namespaceId },
+            `Git deployer without ${kind} ${action}`,
+            liveDeploymentPermissions.filter(
+              (grant) => grant.resourceKind !== kind || grant.action !== action,
+            ),
+          );
+          const refused = await app.inject({
+            method: "POST",
+            url: `${base}/agents/${agent.id}/${route}`,
+            headers,
+            payload:
+              route === "deploy-first"
+                ? {
+                    key: randomUUID(),
+                    expectedConfigurationId: config.json().data.id,
+                    expectedGeneration: config.json().data.generation,
+                  }
+                : {},
+          });
+          assert.equal(refused.statusCode, 403, refused.body);
+          assert.match(refused.json().error.message, permission);
+          assert.equal(github.issuesOfTokens.length, issueCountBeforeSave);
+        }
         const denied = await app.inject({
           method: "POST",
           url: `${base}/agents/${agent.id}/deploy`,
@@ -2945,20 +2977,13 @@ function openShellGitCase(mode: "configured" | "live") {
     assert.equal(github.issuesOfTokens.length, mintsBeforeDeniedSelection);
     assert.equal(new Set(agents).size, 2);
 
-    const modelDraft = {
+    const modelOnly = await request("POST", `${base}/agents`, {
       name: `Existing model Agent ${randomUUID()}`,
       configurationId: config.json().data.id,
       executionMode: "dedicated",
       harnessAuth: { method: "credential_source", sourceId: modelSource.id },
       credentialSources: [{ sourceId: modelSource.id }],
-    };
-    const retiredDraft = await request("POST", `${base}/agents`, {
-      ...modelDraft,
-      repositoryNetworkPolicy: [],
     });
-    assert.equal(retiredDraft.statusCode, 400, retiredDraft.body);
-    assert.equal(retiredDraft.json().error.code, "INVALID_REQUEST");
-    const modelOnly = await request("POST", `${base}/agents`, modelDraft);
     assert.equal(modelOnly.statusCode, 201, modelOnly.body);
     const agentId = modelOnly.json().data.id;
     const agentPath = `${base}/agents/${agentId}`;
@@ -3033,7 +3058,6 @@ function openShellGitCase(mode: "configured" | "live") {
     const view = await request("GET", existingPolicyPath);
     assert.equal(view.statusCode, 200, view.body);
     assert.deepEqual(view.json().data.policy.additions, [modelGrant]);
-    assert.equal(view.json().data.policy.repositoryNetworkPolicy, undefined);
     const newGrants = repositories.map(({ repository }, index) => ({
       repository,
       access: index === 0 ? "write" : "read",
@@ -3308,31 +3332,35 @@ function openShellGitCase(mode: "configured" | "live") {
     assert.ok(creatorCredential.credential);
     assert.ok(creatorCredential.expiresAt);
 
-    // Deny a separate Agent so the peer stays eligible for the later Provider check.
-    // Reuse the writer scope here so the later read-only pair must mint its own token.
-    const deniedAgent = await request("POST", `${base}/agents`, {
-      name: `Git authorization race ${randomUUID()}`,
-      configurationId: config.json().data.id,
-      executionMode: "dedicated",
-      harnessAuth: { method: "credential_source", sourceId: modelSource.id },
-      credentialSources: [{ sourceId: modelSource.id }],
-      repositoryAccess: selected("read", "write"),
-    });
-    assert.equal(deniedAgent.statusCode, 201, deniedAgent.body);
-    const deniedAgentId = deniedAgent.json().data.id;
-    const deniedDeployment = await request("POST", `${base}/agents/${deniedAgentId}/deploy`, {});
-    assert.equal(deniedDeployment.statusCode, 202, deniedDeployment.body);
-    const { deniedRevision, deniedPolicy } = await state.read(async (view) => ({
-      deniedRevision: await view.revisions.findRevision(
-        namespaceId,
-        deniedAgentId,
-        deniedDeployment.json().data.id,
-      ),
-      deniedPolicy: await view.sandboxPolicies.find(namespaceId, deniedAgentId),
-    }));
-    assert.ok(deniedRevision && isNativeStagedRepositoryRevision(deniedRevision));
-    assert.ok(deniedPolicy);
-    const deniedWorkKey = `agent_revision:${deniedRevision.id}:reconcile`;
+    // Revoke one authority per Agent after admission. Use the same writer scope
+    // so the read-only pair below must still mint its own token.
+    const deniedDeployments = [];
+    for (const [action, kind] of repositoryPermissions) {
+      const deniedAgent = await request("POST", `${base}/agents`, {
+        name: `Git authorization race ${action} ${randomUUID()}`,
+        configurationId: config.json().data.id,
+        executionMode: "dedicated",
+        harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+        credentialSources: [{ sourceId: modelSource.id }],
+        repositoryAccess: selected("read", "write"),
+      });
+      assert.equal(deniedAgent.statusCode, 201, deniedAgent.body);
+      const id: string = deniedAgent.json().data.id;
+      const deployed = await request("POST", `${base}/agents/${id}/deploy`, {});
+      assert.equal(deployed.statusCode, 202, deployed.body);
+      const { revision, policy } = await state.read(async (view) => ({
+        revision: await view.revisions.findRevision(namespaceId, id, deployed.json().data.id),
+        policy: await view.sandboxPolicies.find(namespaceId, id),
+      }));
+      assert.ok(revision && isNativeStagedRepositoryRevision(revision));
+      assert.ok(policy);
+      deniedDeployments.push({
+        agentId: id,
+        key: `agent_revision:${revision.id}:reconcile`,
+        action,
+        resource: { kind, namespaceId, id: kind === "agent" ? id : policy.id },
+      });
+    }
 
     // Run the actual Worker against the real admission and queue. Control only the Compute
     // workload boundary, since this fixture does not start a Gateway or Sandbox.
@@ -3437,6 +3465,8 @@ function openShellGitCase(mode: "configured" | "live") {
       );
       assert.equal(workerSession?.isolation, "repeatable read");
 
+      const [firstDenial] = deniedDeployments;
+      assert.ok(firstDenial);
       // PostgreSQL can take a Repeatable Read snapshot before the writer commits. The Worker
       // must reauthorize with the committed policy before handing the revision to Compute.
       const writer = await pool.connect();
@@ -3449,7 +3479,7 @@ function openShellGitCase(mode: "configured" | "live") {
           ["occ:iam-configuration"],
         );
         assert.ok(writerSession);
-        await resumeDeployment(deniedWorkKey);
+        await resumeDeployment(firstDenial.key);
         await worker.start();
         await waitFor("Worker waits on the IAM policy writer", async () => {
           const result = await pool.query(
@@ -3460,29 +3490,47 @@ function openShellGitCase(mode: "configured" | "live") {
           );
           return result.rowCount === 1 || undefined;
         });
-        assert.equal((await work(deniedWorkKey))?.state, "claimed");
-        await writer.query(
-          `INSERT INTO occ.iam_restrictions
-            (id, namespace_id, action, resource_kind, resource_id, effect)
-            VALUES ($1, $2, 'update', 'sandbox_policy', $3, 'deny')`,
-          [`restriction-${randomUUID()}`, namespaceId, deniedPolicy.id],
-        );
+        assert.equal((await work(firstDenial.key))?.state, "claimed");
+        for (const { action, resource } of deniedDeployments) {
+          await writer.query(
+            `INSERT INTO occ.iam_restrictions
+              (id, namespace_id, action, resource_kind, resource_id, effect)
+              VALUES ($1, $2, $3, $4, $5, 'deny')`,
+            [`restriction-${randomUUID()}`, namespaceId, action, resource.kind, resource.id],
+          );
+        }
         await writer.query("COMMIT");
       } finally {
         await writer.query("ROLLBACK").finally(() => writer.release());
       }
-      const deniedBeforePreparation = await waitFor("the native revision is denied", async () => {
-        const result = await work(deniedWorkKey);
-        return result?.state === "failed_permanent" ? result : undefined;
-      });
-      assert.equal(deniedBeforePreparation.reasonCode, "AUTHORIZATION_DENIED");
+      for (const { agentId, key, action, resource } of deniedDeployments) {
+        if (key !== firstDenial.key) {
+          await resumeDeployment(key);
+        }
+        const failure = await waitFor(`Worker refuses revoked ${action}`, async () => {
+          const result = await work(key);
+          return result?.state === "failed_permanent" ? result : undefined;
+        });
+        assert.equal(failure.reasonCode, "AUTHORIZATION_DENIED");
+        assert.equal(
+          (await state.read((view) => view.agents.findAgent(namespaceId, agentId)))
+            ?.activeRevisionId,
+          undefined,
+        );
+        const denied = await waitFor("Worker authorization audit", async () => {
+          const result = await pool.query(
+            `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
+             FROM occ.audit_events WHERE resource_id=$1 AND kind='authorization_denial'`,
+            [agentId],
+          );
+          return result.rows.length ? result.rows : undefined;
+        });
+        assert.deepEqual(denied, [
+          { authorization: { principalId: principal.id, action, resource } },
+        ]);
+      }
       assert.equal(prepare.mock.callCount(), 0);
       assert.equal(activate.mock.callCount(), 0);
-      assert.equal(
-        (await state.read((view) => view.agents.findAgent(namespaceId, deniedAgentId)))
-          ?.activeRevisionId,
-        undefined,
-      );
 
       await resumeDeployment(workKey);
       await succeed(workKey);
@@ -3524,6 +3572,26 @@ function openShellGitCase(mode: "configured" | "live") {
       assert.equal(pendingWork.rowCount, 1);
       assert.ok(pendingWork.rows[0]!.idempotency_key.startsWith(maintenancePrefix));
       assert.equal(withdraw.mock.callCount(), 0);
+
+      // Both live apply paths must preserve Git routes derived at deployment.
+      // In particular, a refused save-and-apply must not clear the saved model rule.
+      const network = await request("GET", existingPolicyPath);
+      assert.equal(network.statusCode, 200, network.body);
+      const { configuration, policy: savedPolicy } = network.json().data;
+      assert.equal(configuration.actions.save.available, true);
+      assert.equal(configuration.actions.apply.available, false);
+      for (const change of [{}, { additions: [] }]) {
+        const applied = await request("POST", `${existingPolicyPath}/apply`, {
+          revisionId: agedRevision.id,
+          expectedVersion: savedPolicy.version,
+          ...change,
+        });
+        assert.equal(applied.statusCode, 409, applied.body);
+        assert.equal(applied.json().error.code, "RESOURCE_CONFLICT");
+      }
+      const unchanged = await request("GET", existingPolicyPath);
+      assert.equal(unchanged.statusCode, 200, unchanged.body);
+      assert.deepEqual(unchanged.json().data.policy, savedPolicy);
 
       // Removing Repository access from the Agent still withdraws the exact Git Source delivery.
       const cleared = await request("PATCH", agentPath, {

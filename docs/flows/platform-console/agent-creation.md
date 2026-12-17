@@ -1,7 +1,7 @@
 ---
 created: 2026-10-20
 updated: 2026-12-17
-last_updated_session: authoring-run/75931e4d-87bc-4be2-a0f7-f0fe3d50ea07
+last_updated_session: authoring-run/4211d8eb-45c9-4ae9-b086-2aba8668a6c3
 ---
 
 # Console Agent creation
@@ -148,8 +148,8 @@ Native Git uses its GitHub App Client and repository grants independently of
 [Per-repository access](../../guides/topics/agent-sandbox-policy.md#set-github-access-before-the-first-deployment)
 defaults to delegated limits. Add a repository to **Save Agent draft**.
 **Create Agent** warns when you skip available repositories. Select them
-in the draft before deployment to request access. Agent creation accepts
-`repositoryAccess` and rejects a separate `repositoryNetworkPolicy`.
+in the draft before deployment to request access. The Console saves these choices in
+`repositoryAccess`.
 
 Guided provisioning requires Dedicated support and a ready Namespace. It accepts
 a selected or fixed Preset model Source and Configuration bindings. Binding a Plugin
@@ -229,10 +229,7 @@ the response includes `nativeAdmin` and the form offers **Enable browser chat**.
 access checks. A failed permission read adds **Retry permission check**, which
 rereads only that answer. A retry that refuses create shows the refusal a fresh load shows,
 without the form. Failed Agent writes retain Configuration ID
-and lock JSON/Harness for explicit reuse. First legacy GitHub drafts with saved grants
-require **Review saved GitHub access**; failed or unconfirmed review blocks deployment
-until review succeeds or the draft is reloaded and checked. Deployment rejects
-a stale policy version with `409`. Automatic GitHub App access skips this review. Writes never retry automatically; drafts save no version and start no runtime.
+and lock JSON/Harness for explicit reuse. Writes never retry automatically; drafts save no version and start no runtime.
 
 `agents/harness-auth.mjs` edits bindings and shows
 [Credential Source identities](credential-sources.md),
@@ -260,6 +257,7 @@ Switching methods hides that feedback without changing the lookup or saved choic
 
 ## Changelog
 
+- 2026-12-17 23:40: Remove the separate repository policy review before deployment. (authoring-run/4211d8eb-45c9-4ae9-b086-2aba8668a6c3 - f20897d66e18902b7a3c40992f2158f769be7ea7)
 - 2026-12-17 19:31: Trace model lookup in OCC. (authoring-run/75931e4d-87bc-4be2-a0f7-f0fe3d50ea07 - 211ac0b8321dea31c0534ef95c3d87302aad26fb)
 - 2026-12-16 11:23: Trace adding a provider before choosing its models and default. (authoring-run/2d546e68-2ce6-4639-91fc-91997c9781c5 - 296f1f205e)
 - 2026-12-16 00:59: Trace model discovery after Source selection. (authoring-run/46423dec-5bd5-493a-afd7-0d630b9364d5 - 623c10cd610c076886fc5076b44753ed5d72a080)
