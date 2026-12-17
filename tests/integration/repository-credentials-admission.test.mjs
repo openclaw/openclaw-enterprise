@@ -1275,7 +1275,6 @@ async function policyWorkerPass({
       findRevision: async () => ({
         id: application.revisionId,
         sandboxDriverId: "sandbox",
-        executionAdmission: { version: 2, mode: "unprotected" },
         compute: { id: "compute", implementation: "kubernetes" },
         repositoryCredentials: {},
       }),

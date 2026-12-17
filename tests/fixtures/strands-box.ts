@@ -2,19 +2,34 @@ import assert from "node:assert/strict";
 import { createConnection } from "node:net";
 import { join } from "node:path";
 import { addAbortSignal } from "node:stream";
+import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import { githubRepositoryGitRequests } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import type { strandsBoxResources } from "../../apps/controller/src/drivers/sandbox/strands-box/resources.ts";
 import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
 import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts";
-import type { OpenClawConfigurationDocument } from "../../packages/contracts/src/index.ts";
+import {
+  admitRepositoryNetworkPolicy,
+  type DeploymentRequestMatch,
+  type OpenClawConfigurationDocument,
+} from "../../packages/contracts/src/index.ts";
 import { agentRuntimeConfiguration } from "../../packages/occ/src/agent-harness-topology.ts";
 import { containerProgram } from "../conformance/kubernetes-workload-program-cases.ts";
 import type { CleanupRegistrar } from "../helpers/cleanup-registrar.ts";
 import { strandsBoxOptions as selection } from "../helpers/installation-driver-configuration.ts";
 import { socketDirectory } from "../helpers/socket-directory.ts";
-import { apiKeyAuth, gatewayRouting } from "../helpers/kubernetes-routed-scenarios.mjs";
+import { apiKeyAuth, gatewayRouting, tenant } from "../helpers/kubernetes-routed-scenarios.mjs";
 import { providerEndpointFixture } from "./kubernetes-provider-endpoint.mjs";
 
 export { selection };
+
+export const boxCluster = {
+  authentication: { mode: "inCluster" },
+  routing: gatewayRouting,
+  dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
+  excludedCidrs: ["10.42.0.0/16", "10.43.0.0/16", "192.0.2.10/32"],
+} as const;
+
+export const managedBoxSelection = { ...boxCluster, managed: true } as const;
 
 type Context = Parameters<typeof strandsBoxResources>[0];
 type RevisionIdentity = Pick<
@@ -32,6 +47,27 @@ export async function preparedHarness(
   return (await preparedHarnessFixture(undefined, undefined, { delivery })).context;
 }
 
+/** Capture Compute's handoff without creating a workload. The selected Box
+ * Driver admits the revision's actual network rules before Compute prepares it. */
+export function boxEndpointFixture(
+  box: StrandsBoxSandboxDriver,
+  settings: Parameters<typeof providerEndpointFixture>[0] = {},
+) {
+  const fixture = providerEndpointFixture({
+    ...settings,
+    revisionOverrides: {
+      ...settings.revisionOverrides,
+      sandboxDriverId: box.id,
+      sandboxPolicy: box.admitNetworkPolicy([], 1),
+    },
+  });
+  Object.assign(fixture.sandbox, { id: box.id, implementation: box.implementation });
+  Object.assign(fixture.revision.compute, {
+    admission: fixture.driver.admitRevision(fixture.revision),
+  });
+  return fixture;
+}
+
 /** Prepares a Strands revision, optionally admitting a custom Configuration through `configureWith`. */
 export async function preparedHarnessFixture(
   configuration?: OpenClawConfigurationDocument,
@@ -46,7 +82,13 @@ export async function preparedHarnessFixture(
 ) {
   // Capture the real Compute-generated launch description, including the
   // distinct model and transport keys in one revision-owned Secret.
-  const fixture = providerEndpointFixture({
+  const box =
+    configureWith ??
+    new StrandsBoxSandboxDriver(
+      selection(delivery === "interceptor" ? kubernetesNamespaceName(tenant.id) : undefined),
+      { ...boxCluster, id: "sandbox-provider" },
+    );
+  const fixture = boxEndpointFixture(box, {
     servicePrincipalCredentials: { mode: "disabled" },
     revisionOverrides: {
       ...identity,
@@ -54,22 +96,21 @@ export async function preparedHarnessFixture(
       harnessAuth: { ...apiKeyAuth, startup: { delivery, loginMode: "api_key" } },
     },
   });
-  if (configuration !== undefined && configureWith !== undefined) {
+  if (configuration !== undefined) {
     // Admit the Configuration as the Agent workflow does, through the Sandbox Driver.
     Object.assign(fixture.revision, {
       configuration: agentRuntimeConfiguration(
         configuration,
         fixture.revision.harness,
         fixture.driver,
-        configureWith,
+        box,
         "info",
       ).values,
     });
+    Object.assign(fixture.revision.compute, {
+      admission: fixture.driver.admitRevision(fixture.revision),
+    });
   }
-  Object.assign(fixture.sandbox, { implementation: "strands-box" });
-  Object.assign(fixture.revision.compute, {
-    admission: fixture.driver.admitRevision(fixture.revision),
-  });
   await fixture.prepare();
   fixture.setGatewayServing();
   fixture.setSetupAvailable(true);
@@ -78,7 +119,81 @@ export async function preparedHarnessFixture(
   return { context: fixture.provisions[0]! as Context, objects: fixture.objects };
 }
 
-export async function stagedStockFixture(
+export function stockGitAccess(
+  revision: Context["revision"],
+  sourceId: string,
+  {
+    access,
+    api = [],
+    publicRequests = [],
+  }: {
+    access: "read" | "write";
+    api?: readonly DeploymentRequestMatch[];
+    publicRequests?: readonly DeploymentRequestMatch[];
+  },
+) {
+  const grants = [{ repository: "acme/app", access }];
+  const requests = [...githubRepositoryGitRequests(grants), ...api];
+  const deployment = revision.credentialDeployment!;
+  const sources = revision.credentialSources!;
+  return {
+    credentialSources: [
+      ...sources,
+      {
+        sourceId,
+        sourceType: "github-app-installation",
+        tokenServiceInstanceId: sources[0]!.tokenServiceInstanceId,
+      },
+    ],
+    credentialDeployment: {
+      ...deployment,
+      networkAccessPolicy: {
+        allowed: [...deployment.networkAccessPolicy.allowed, ...requests, ...publicRequests],
+      },
+      bindings: [
+        ...deployment.bindings,
+        {
+          bindingRef: "repository",
+          sourceRef: {
+            kind: "credential_source" as const,
+            namespaceId: revision.namespaceId,
+            id: sourceId,
+          },
+          consumer: { kind: "repository" as const },
+          projection: { environment: "GITHUB_TOKEN" },
+          injectionPolicy: {
+            allowedRequests: requests.map((request) => ({
+              ...request,
+              presentation: { header: "authorization" },
+            })),
+          },
+        },
+      ],
+    },
+    sandboxPolicy: {
+      ...revision.sandboxPolicy!,
+      repositoryNetworkPolicy: admitRepositoryNetworkPolicy(grants, grants)!,
+    },
+    repositoryCredentials: {
+      authorization: "credential_source" as const,
+      driver: { id: "repo", implementation: "github" },
+      bindings: [
+        {
+          backendId: "github-backend",
+          repositoryRef: "app",
+          profile: "github-repository" as const,
+          grant: {
+            providerInstanceId: "github-provider",
+            repositoryId: "1001",
+            grantId: "grant-1",
+          },
+        },
+      ],
+    },
+  };
+}
+
+export async function stockDeploymentCandidate(
   issuer?: {
     instanceId: string;
     registerSource: (namespace: Context["namespace"]) => Promise<string>;
@@ -95,20 +210,18 @@ export async function stagedStockFixture(
     ? await issuer.registerSource(context.namespace)
     : "cs_11111111-1111-4111-8111-111111111111";
   const driverId = "strands-test";
-  const options = selection();
-  const stagedOptions = {
-    ...options,
-    kubernetes: {
-      ...options.kubernetes,
-      stockLauncher: { namespace: context.namespace.name },
-    },
-  };
+  const stagedOptions = selection(context.namespace.name);
+  const sandbox = new StrandsBoxSandboxDriver(stagedOptions, {
+    ...managedBoxSelection,
+    id: driverId,
+    sandboxNetworkPolicyDefaults: [],
+  });
   const route = {
     host: "api.openai.com",
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http" as const, method: "POST", path: "/v1/responses" },
   };
-  const allowed = [{ ...route, subject: "agent" as const }];
+  const allowed = [{ ...route, binary: "/**" }];
   const deployment: NonNullable<Context["revision"]["credentialDeployment"]> = {
     driver: { id: driverId, implementation: "strands-box", configurationId: "a".repeat(64) },
     proxyDriverId: driverId,
@@ -118,48 +231,63 @@ export async function stagedStockFixture(
         sourceRef: { kind: "credential_source", id: sourceId, namespaceId },
         consumer: { kind: "model", providerId: "codex" },
         projection: { environment: "OPENAI_API_KEY" },
+        injectionPolicy: {
+          allowedRequests: allowed.map((request) => ({
+            ...request,
+            presentation: { header: "authorization" },
+          })),
+        },
       },
     ],
     networkAccessPolicy: { allowed },
-    injectionPolicies: [
-      {
-        bindingRef: "model",
-        allowedRequests: allowed.map((request) => ({
-          ...request,
-          presentation: { header: "authorization" },
-        })),
-      },
-    ],
   };
   const revision = {
     ...context.revision,
     compute: { ...context.revision.compute },
-    executionAdmission: { version: 8, mode: "standalone" },
     sandboxDriverId: driverId,
-    sandboxPolicy: {
-      driverId,
-      implementation: "strands-box",
-      version: 1,
-      defaults: {},
-      additions: [],
-    },
+    sandboxPolicy: sandbox.admitNetworkPolicy([], 1),
+    credentialSources: [
+      { sourceId, sourceType: "static", tokenServiceInstanceId: issuer?.instanceId ?? "issuer" },
+    ],
     harnessAuth: {
       method: "credential_source",
-      sourceType: "static",
       sourceId,
-      tokenServiceInstanceId: issuer?.instanceId ?? "issuer",
     },
     credentialDeployment: deployment,
   } satisfies Context["revision"];
+  return {
+    stagedOptions,
+    context,
+    route,
+    allowed,
+    deployment,
+    sourceId,
+    configurationId,
+    sandbox,
+    revision,
+  };
+}
+
+export async function stagedStockFixture(
+  issuer?: {
+    instanceId: string;
+    registerSource: (namespace: Context["namespace"]) => Promise<string>;
+  },
+  identity?: RevisionIdentity,
+) {
+  const {
+    stagedOptions,
+    context,
+    route,
+    allowed,
+    deployment,
+    sourceId,
+    configurationId,
+    sandbox,
+    revision,
+  } = await stockDeploymentCandidate(issuer, identity);
   // Capture Compute's actual staged transport delivery and launch requirements.
-  // Unprotected inputs can carry a different kind of credential projection.
-  const sandbox = new StrandsBoxSandboxDriver(stagedOptions, {
-    managed: true,
-    id: driverId,
-    authentication: { mode: "inCluster" },
-    routing: gatewayRouting,
-    dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
-  });
+  // Direct startup inputs can carry a different kind of credential projection.
   const proxy = new StrandsBoxCredentialProxyDriver(sandbox);
   const fixture = providerEndpointFixture({
     sandboxDriver: sandbox,

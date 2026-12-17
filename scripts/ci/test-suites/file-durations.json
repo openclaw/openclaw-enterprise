@@ -266,7 +266,6 @@
     "tests/integration/docker-compute-token-retry.test.ts": 36500,
     "tests/integration/driver-plugin-installation.test.ts": 5500,
     "tests/integration/egress-connected-preflight.test.ts": 12600,
-    "tests/integration/egress-custody-observer.test.ts": 500,
     "tests/integration/eks-address-inventory.test.ts": 2700,
     "tests/integration/first-agent-sandbox-policy.test.ts": 2900,
     "tests/integration/first-agent-startup.test.ts": 25200,

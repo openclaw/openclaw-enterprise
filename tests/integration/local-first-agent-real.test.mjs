@@ -1479,6 +1479,19 @@ test(
     const base = `/namespaces/${first.namespaceId}`;
     const agentPath = `${base}/agents/${first.identity.agentId}`;
     if (selectedSandboxDriver === "openshell") {
+      // The successful model turn uses the approved Source. It must not enable
+      // editing or leave a broad transport grant on this fresh Agent.
+      const network = await requestLocalApi(
+        first.origin,
+        serviceKey,
+        "GET",
+        `${agentPath}/sandbox-policy/networking`,
+      );
+      assert.equal(network.editingEnabled, false);
+      assert.deepEqual(network.policy.additions, []);
+      if (stack.ownsInstallation) {
+        assert.deepEqual(network.ceiling, []);
+      }
       const kube = { stateDirectory, cluster: recorded.cluster, env };
       const deployments = await readKubernetesJson(
         kube,

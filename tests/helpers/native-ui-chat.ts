@@ -80,23 +80,18 @@ function terminalAssistantSessionMessage(frameText: string, marker: string, prom
 
 function findFrame(
   frames: readonly CapturedFrame[],
-  start: number,
   matches: (frame: Record<string, unknown>) => boolean,
 ) {
   // Parse the complete slice so malformed JSON still fails after an earlier match.
-  return frames
-    .slice(start)
-    .map(parseFrame)
-    .find((value): value is Record<string, unknown> => {
-      const frame = frameRecord(value);
-      return frame !== undefined && matches(frame);
-    });
+  return frames.map(parseFrame).find((value): value is Record<string, unknown> => {
+    const frame = frameRecord(value);
+    return frame !== undefined && matches(frame);
+  });
 }
 
-function chatRequest(frames: readonly CapturedFrame[], start: number, prompt: string) {
+function chatRequest(frames: readonly CapturedFrame[], prompt: string) {
   return findFrame(
     frames,
-    start,
     (frame) =>
       frame.type === "req" &&
       frame.method === "chat.send" &&
@@ -104,8 +99,8 @@ function chatRequest(frames: readonly CapturedFrame[], start: number, prompt: st
   );
 }
 
-function responseTo(frames: readonly CapturedFrame[], start: number, requestId: unknown) {
-  return findFrame(frames, start, (frame) => frame.type === "res" && frame.id === requestId);
+function responseTo(frames: readonly CapturedFrame[], requestId: unknown) {
+  return findFrame(frames, (frame) => frame.type === "res" && frame.id === requestId);
 }
 
 export async function submitChatTurnWithAssistantProof<Frame extends CapturedFrame>(
@@ -206,6 +201,57 @@ export function chatSessionUrl(href: string): string {
   return url.href;
 }
 
+export function chatStopAcknowledged(
+  sent: readonly CapturedFrame[],
+  received: readonly CapturedFrame[],
+  sessionKey: string,
+  runId: string,
+) {
+  const abort = findFrame(sent, (frame) => {
+    const params = record(frame.params);
+    if (
+      frame.type !== "req" ||
+      params?.userInitiated !== true ||
+      typeof frame.id !== "string" ||
+      !frame.id
+    ) {
+      return false;
+    }
+    if (frame.method === "chat.abort") {
+      return params.sessionKey === sessionKey && params.runId === runId;
+    }
+    return (
+      frame.method === "sessions.abort" &&
+      params.key === sessionKey &&
+      (params.runId === undefined || params.runId === runId)
+    );
+  });
+  if (!abort) {
+    return undefined;
+  }
+  const stopped = responseTo(received, abort.id);
+  if (!stopped) {
+    return undefined;
+  }
+
+  // The stock UI can stop the whole session. Its acknowledgement must identify
+  // the admitted run even when the request omitted the run ID.
+  const result = record(stopped.payload);
+  assert.ok(stopped.ok === true && result?.ok === true, "the Gateway rejected Stop");
+  if (abort.method === "sessions.abort") {
+    assert.ok(
+      result.status === "aborted" && result.abortedRunId === runId,
+      "session Stop did not abort the streaming run",
+    );
+  } else {
+    assert.ok(
+      result.aborted === true && Array.isArray(result.runIds) && result.runIds.includes(runId),
+      "chat Stop did not abort the streaming run",
+    );
+  }
+  return true;
+}
+
 /** Exercise live streaming, Stop, and persisted-session recovery through the stock UI. */
 export async function assertChatStreamStopAndResume({
   page,
@@ -219,7 +265,7 @@ export async function assertChatStreamStopAndResume({
   initialReply: SocketFrame;
   initialMarker: string;
   receivedFrames: readonly SocketFrame[];
-  sentFrames: readonly CapturedFrame[];
+  sentFrames: readonly SocketFrame[];
   waitFor: Poll;
 }) {
   const sessionKey = record(frameRecord(parseFrame(initialReply))?.payload)?.sessionKey;
@@ -227,6 +273,8 @@ export async function assertChatStreamStopAndResume({
   const composer = page.locator(".agent-chat__input textarea").first();
   await composer.waitFor({ state: "visible", timeout: 60_000 });
   const sessionUrl = chatSessionUrl(page.url());
+  const onChatSocket = (frames: readonly SocketFrame[], start: number) =>
+    frames.slice(start).filter((frame) => frame.socket === initialReply.socket);
   const firstReceived = receivedFrames.length;
   const firstSent = sentFrames.length;
   // This finite reply gives Stop time to act without allowing an unbounded model run.
@@ -235,18 +283,20 @@ export async function assertChatStreamStopAndResume({
   await composer.fill(prompt);
   await page.getByRole("button", { name: "Send message", exact: true }).click();
   const sent = await waitFor("the stock UI's streaming chat request", () =>
-    chatRequest(sentFrames, firstSent, prompt),
+    chatRequest(onChatSocket(sentFrames, firstSent), prompt),
   );
   assert.equal(record(sent.params)?.sessionKey, sessionKey);
   const accepted = await waitFor("the streaming chat admission", () =>
-    responseTo(receivedFrames, firstReceived, sent.id),
+    responseTo(onChatSocket(receivedFrames, firstReceived), sent.id),
   );
   assert.equal(accepted.ok, true, JSON.stringify(accepted.error));
   const runId = record(accepted.payload)?.runId;
-  assert.ok(typeof runId === "string", "streaming chat admission did not include a run ID");
-  const runEvents = () =>
-    receivedFrames
-      .slice(firstReceived)
+  assert.ok(
+    typeof runId === "string" && runId.length > 0,
+    "streaming chat admission did not include a run ID",
+  );
+  const runEvents = (start = firstReceived) =>
+    onChatSocket(receivedFrames, start)
       .map(parseFrame)
       .flatMap((value) => {
         const frame = frameRecord(value);
@@ -272,25 +322,19 @@ export async function assertChatStreamStopAndResume({
     false,
     "the bounded model reply must still be active when Stop is pressed",
   );
+  const stopSent = sentFrames.length;
+  const stopReceived = receivedFrames.length;
   await page.getByRole("button", { name: "Stop", exact: true }).click();
-  const abort = await waitFor("the stock UI's exact-run Stop request", () =>
-    findFrame(sentFrames, firstSent, (frame) => {
-      if (
-        frame.type !== "req" ||
-        (frame.method !== "chat.abort" && frame.method !== "sessions.abort")
-      ) {
-        return false;
-      }
-      const params = record(frame.params);
-      return (params?.sessionKey ?? params?.key) === sessionKey && params?.runId === runId;
-    }),
+  await waitFor("the stock UI's Stop acknowledgement for the streaming run", () =>
+    chatStopAcknowledged(
+      onChatSocket(sentFrames, stopSent),
+      onChatSocket(receivedFrames, stopReceived),
+      sessionKey,
+      runId,
+    ),
   );
-  const stopped = await waitFor("Stop acknowledgement", () =>
-    responseTo(receivedFrames, firstReceived, abort.id),
-  );
-  assert.equal(stopped.ok, true, JSON.stringify(stopped.error));
   await waitFor("the same model run's aborted event", () =>
-    runEvents().find((payload) => payload.state === "aborted"),
+    runEvents(stopReceived).find((payload) => payload.state === "aborted"),
   );
   await page.getByRole("button", { name: "Stop", exact: true }).waitFor({ state: "hidden" });
 
@@ -331,7 +375,7 @@ export async function assertChatStreamStopAndResume({
   await composer.fill(resumePrompt);
   await page.getByRole("button", { name: "Send message", exact: true }).click();
   const resumedRequest = await waitFor("a follow-up in the persisted conversation", () =>
-    chatRequest(sentFrames, resumeSent, resumePrompt),
+    chatRequest(sentFrames.slice(resumeSent), resumePrompt),
   );
   assert.equal(record(resumedRequest.params)?.sessionKey, sessionKey);
   const resumedReply = await waitFor("a real assistant reply after reconnecting", () =>

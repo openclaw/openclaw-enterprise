@@ -40,13 +40,22 @@ test("Advisory paths require the selected outcomes and cleanup from the same job
     file = matrixFile,
     fileOverrides: Record<string, unknown> = {},
   ) {
-    let lane = file === matrixFile ? "qa-matrix" : "dev-up-k3d";
+    let lane: "qa-matrix" | "dev-up-k3d" | "openshell" | "gateway-routing" =
+      file === matrixFile ? "qa-matrix" : "dev-up-k3d";
     if (file.endsWith("openshell-k3d-real.test.mjs")) {
       lane = "openshell";
     } else if (file.endsWith("oidc-agent-chat-k3d-real.test.ts")) {
       lane = "gateway-routing";
     }
     const podman = file === matrixFile && matrix.OCC_TEST_QA_PRESET === "OpenClaw";
+    // Each fixture uses the first job in its family. The schedule request
+    // shares the runtime image with an OpenShell job.
+    const jobs = {
+      "qa-matrix": podman ? "podman" : "qa",
+      openshell: "openshell",
+      "gateway-routing": "oidc-agent-chat",
+      "dev-up-k3d": "local-installation",
+    };
     const counts = { total: names.length, passed: names.length, failed: 0, skipped: 0, todo: 0 };
     const passed = { status: "passed", counts, cleanup: { status: "passed" }, issues: [] };
     const result = {
@@ -84,6 +93,9 @@ test("Advisory paths require the selected outcomes and cleanup from the same job
         GITHUB_SHA: sha,
         GITHUB_RUN_ID: "12",
         GITHUB_RUN_ATTEMPT: "3",
+        GITHUB_JOB: jobs[lane],
+        CI_ADVISORY_INDEX: "0",
+        CI_SHARED_RUNTIME: String(lane === "gateway-routing"),
         CI_SELECTED_LANE: lane,
         CI_SELECTED_TEST_FILE: podman ? "" : file,
         CI_ADVISORY_PATHS: paths,

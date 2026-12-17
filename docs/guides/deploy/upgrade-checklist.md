@@ -15,15 +15,15 @@ have no supported in-place upgrade command.
       dependencies, and required Kubernetes assets.
 - [ ] Before preflight, review [Worker access to the OpenShell operator key](../../reference/credential-sources/openshell.md#supply-the-gateway-credentials)
       if you set `backend.openshell.operatorSecretName`.
-- [ ] Review [public Git reads](../../reference/repository-credentials/public-git-reads.md)
-      for OpenShell and Strands Box. Operator `github.com:443` rules stay intact.
-      Agent `github.com:443` grants or direct Templates fail on next deploy:
-      remove, narrow, or opt out. OpenClaw needs the matching runtime image.
-      Managed Strands Box with `github.com:443` needs the matching Box runtime
-      image rolled with or before the controller so public clones do not send
-      managed Git headers. To opt out, freeze deployments, upgrade the
-      controller, then [apply](production-installation-changes.md) top-level
-      `sandboxNetworkPolicyDefaults: []` first.
+- [ ] Review [network rules](../../reference/sandbox-policies.md#network-rules),
+      including private DNS answers, Box defaults and [repository metadata](../../reference/repository-credentials/access-levels.md#public-repository-metadata)
+      for every Sandbox process. If preflight blocks replacement, stop affected Agents
+      and finish cleanup with the original Worker. Preserve history. Deploy fresh revisions.
+- [ ] Check [public Git reads](../../reference/repository-credentials/public-git-reads.md).
+      Remove conflicting Agent grants or Templates, or [set](production-installation-changes.md)
+      `sandboxNetworkPolicyDefaults: []` before resuming deployments.
+      Keep matching OpenClaw and Box images. Update Box with or before
+      the controller to prevent managed headers on public clones.
 - [ ] Verify the image ships every `/app/deploy/presets/` file in `presets.files`.
       Missing files block preflight; remove them and restart separately before
       upgrading (saved Presets remain).

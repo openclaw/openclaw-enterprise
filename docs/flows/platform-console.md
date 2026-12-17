@@ -214,17 +214,17 @@ Agent and Source requests use the selected readable Namespace; OCC filters exact
 `GET /backends` requires Installation `administer`; missing wiring or dependencies return errors.
 The [Credential Source flow](platform-console/credential-sources.md) traces discovery and registration.
 
-On **Credential clients**, `credential-clients.mts` refreshes the list when
-registration or rotation succeeds or the outcome is uncertain. Canceling
-registration keeps the current list. The Console confirms rotation from the
-response status because an approval change can alter the token URLs while the
-dialog is open. If the reply is lost when registering a GitHub App through
-discovery, `oauth-client-registration.mts` looks up the registration ID.
+`credential-clients.mts` refreshes **Credential clients** after successful or
+uncertain registration or rotation. Canceling registration keeps the list.
+The Console confirms rotation from the response status because approval
+changes can alter token URLs during the dialog. If discovery-based GitHub App
+registration loses its reply, `oauth-client-registration.mts` looks up the
+registration ID.
 
-After revalidation or Back, `console.mts:loadPage` restores the Namespace search
-for the current session. The search filters readable names and IDs locally.
+After revalidation or Back, `console.mts:loadPage` restores the session's
+Namespace search, which filters readable names and IDs locally.
 `focusInShownView` restores selection or row focus unless focus moved.
-**Refresh** clears the search.
+**Refresh** clears search.
 
 [`namespaces.mts:renderNamespaces`](../guides/console/create-namespace.md) validates names.
 `OpenClawController.createNamespace` authorizes `POST /namespaces` and queues
@@ -241,17 +241,21 @@ search toolbar disappears, the result receives focus. A 403 signals lost access.
 Failed or invalid reads close confirmation. For **Status unknown**,
 [**Refresh status**](../guides/console/delete-namespace.md) restores confirmed actions.
 
-Agents, Credentials and Create Agent read Namespace permissions. False `agents.create` or an Agent-refusing
-[Namespace status](../reference/namespaces.md#lifecycle) explains why, rechecking on return; failed reads keep creation open.
-Refused `GET /installation` saves only drafts. `agents/collection.mts` polls provisioning Namespaces;
-omission disables Create (`NAMESPACE_MISSING`), clears rows and feedback, closes
-confirmations, and ends polling. Its note replaces empty states. Late outcomes are
-generic, without replay; 401 expires the session. Focus: Search. Failed reads retry.
+Agents, Credentials and Create Agent recheck Namespace permissions on return.
+`agents/collection.mts:renderAgentList` hides **Create Agent** on false
+`agents.create`. Failed reads leave it available. The form explains refusals.
+[Namespace status](../reference/namespaces.md#lifecycle) has separate messages.
+Refused `GET /installation` allows drafts only.
+
+The list polls provisioning Namespaces and retries failed reads. Omission
+(`NAMESPACE_MISSING`) disables Create, clears rows and feedback, closes
+confirmations, stops polling, focuses Search, and replaces empty states.
+Late outcomes are generic without replay. A 401 expires the session.
 
 `model-providers.mts` shows administrators the Installation catalog.
 The sidebar and [Create Agent](platform-console/agent-creation.md) share
 `agents/named-provider-choices.mts:usableProviders`. OCC checks Namespace
-`agent:create` and Template approval for each destination.
+`agent:create` and Template approval per destination.
 
 ### 4–6. Edit the Agent and access runtime files
 
@@ -386,6 +390,7 @@ gateway startup and file availability.
 ## Changelog
 
 - 2026-12-14 19:47: Trace provider browsing. (authoring-run/0c0739d3-9b5b-4012-8052-64090d2628ee - b89a93775ee3d01231633432fcde2607a315b4fd)
+- 2026-12-14 17:24: Hide Create Agent on the Agents list when Namespace permissions deny Agent creation. (authoring-run/bb7ee233-be35-4111-b658-1ac48840106a - 28f2b9445edccdeeb99935aa9af383278308670d)
 - 2026-12-11 16:11: Trace the console root redirect. (authoring-run/693e3e57-744f-4bb9-9e3e-f27ca6da091c - 5d6557934dc87680893882cd266088085cdbc3ec)
 - 2026-12-11 01:48: Trace Client rotation and recovery after a lost registration reply. (authoring-run/ec034774-297a-408d-afc7-f574ad81d74a - 3db1e6e04ed8b4e1f3d4792da295e3f191b3504e)
 - 2026-12-05 05:42: Describe Source selection and permission checks in the Agent editor. (authoring-run/4f6c8999-e011-45e6-b783-bd3bf0d624ad - 4ee79c7f25f88d07c9a93c39a3d19b718457c843)

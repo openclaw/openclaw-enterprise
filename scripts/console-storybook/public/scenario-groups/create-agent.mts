@@ -120,6 +120,11 @@ const oauthForm: StoryAction[] = [
 ];
 
 const startOAuthLogin: StoryAction[] = [...oauthForm, click("Sign in with OAuth")];
+// The Configuration tab with Settings pressed in its Settings | JSON switch.
+const configurationSettingsView: StoryAction[] = [
+  tab("configuration"),
+  { selector: ".configuration-view-switch button", click: true },
+];
 
 const oauthNamespaceId = "ns_00000000-0000-4000-8000-000000000001";
 const savedCodexOAuthId = "cs_00000000-0000-4000-8000-000000000026";
@@ -400,6 +405,38 @@ const providerForm = {
 } as const;
 
 export const createAgentFormScenarios = {
+  addModelProviderOnCreate: {
+    ...providerForm,
+    name: "Add a model provider in Create Agent",
+    initialCredentialSources: [
+      {
+        ...previewTemplateSource,
+        name: "Team inference key",
+        connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000025",
+      },
+      ...previewModelSources,
+    ],
+    description:
+      "Register an endpoint and choose the Namespace key without leaving the Agent draft.",
+    steps: [
+      "Select Add model provider. Enter a name and https://10.42.0.12:8443/v1.",
+      "Select OpenAI Chat Completions. Check the request preview and select Team gateway's template.",
+      "Add a model ID, context window, maximum output tokens and all four costs. Save the provider.",
+      "Check that the provider is selected and Dedicated OpenClaw is the Harness. Choose a matching key and check the model you added.",
+    ],
+  },
+  addModelProviderTemplatesUnavailable: {
+    ...providerForm,
+    name: "Retry loading model provider templates",
+    description: "The first read of Connection Templates fails. The Agent draft stays editable.",
+    rules: [
+      { path: "/connection-templates", status: 503, code: "DEPENDENCY_UNAVAILABLE", once: true },
+    ],
+    steps: [
+      "Select Add model provider. Read the retry message below the button.",
+      "Select Add model provider again. The editor opens and the Agent name stays in the draft.",
+    ],
+  },
   createSavedProvider: {
     ...providerForm,
     name: "Saved provider with a Namespace key",
@@ -411,9 +448,33 @@ export const createAgentFormScenarios = {
       { selector: "#agent-model-credential", value: researchCredential.id },
     ],
     steps: [
-      "For Research inference, switch from Codex to OpenClaw. Choose another offered model. In Configuration, check the selected model and return to Basics.",
+      "For Research inference, switch from Codex to OpenClaw. Check another model, set it as the default and inspect both IDs in Configuration. Return to Basics.",
       "Select Team gateway. Check that only OpenClaw is available, the previous credential is cleared and only compatible models are offered.",
     ],
+  },
+  createMultipleModels: {
+    ...providerForm,
+    name: "Two models with a new default",
+    description: "The Agent can select either model. New sessions start with qwen3-coder.",
+    actions: [
+      ...providerForm.actions,
+      { selector: "#model-provider", value: researchProvider },
+      { selector: "#agent-model-credential", value: researchCredential.id },
+      { selector: 'input[aria-label="Use qwen3-coder"]', click: true },
+      { selector: 'input[aria-label="Default qwen3-coder"]', click: true },
+    ],
+    steps: ["Check qwen3-32b. Switch the default with the arrow keys and uncheck another model."],
+  },
+  createBuiltInModels: {
+    ...providerForm,
+    name: "Choose multiple built-in models",
+    description: "Switch from a single model to the checklist without losing the selected model.",
+    actions: [
+      ...providerForm.actions,
+      { selector: "#agent-model", value: "gpt-6-sol" },
+      click("Choose multiple models"),
+    ],
+    steps: ["Check another model. Select Use only the default model to return to one choice."],
   },
   createSavedProviderMissingKey: {
     ...providerForm,
@@ -654,6 +715,23 @@ export const createAgentFormScenarios = {
       "Read the error under the editor: A number is too large or too small to save. Use a number closer to zero. Check that Configuration JSON has focus, its exact text is unchanged, and neither an Agent nor a Configuration is written.",
       "If the form shows a model list, select Enter model ID manually. Change Model ID and leave the field. Check that the range error focuses Configuration JSON and the rejected draft is not rewritten. Restore the original Model ID, change only 1e400 to 2, and select Create Agent. Inspect the created Agent's Configuration for [1,2,3]. All saves and deployment state in this story are simulated.",
     ],
+  },
+  createConfigurationSettings: {
+    group: "Pages/Create Agent",
+    name: "Configuration in the Settings view",
+    path: create,
+    actions: [...provisionableForm, ...configurationSettingsView],
+    description:
+      "The Configuration tab shows the form's Configuration JSON as the Settings view of the Agent page. Each change writes the JSON that Create Agent sends.",
+    steps: [
+      "Read the header row: the settings search and the Settings | JSON switch. Search for log level, choose the match, and select debug.",
+      "Press Enter in a text setting such as Ack Reaction Emoji in Messages. The setting changes and no Agent is created.",
+      "Select JSON and check logging.level. Select Settings, then Reset template, and confirm. The Settings view stays and the Log Level row has no Reset button.",
+      "On Basics, change Model ID. Return to Configuration and check the model in the Agents section.",
+      "Select JSON, add a comma after the opening brace, and select Settings. The error under Configuration JSON says to correct the JSON first.",
+      "In the 390px story, check that nothing scrolls sideways, each control sits under its setting's name, and the action row stays under the form.",
+    ],
+    gap: "Simulated UI proof. The fixture serves the generated runtime schema file; it does not prove that OCC creates the Agent or that a runtime accepts the document.",
   },
   createInvalidPluginSelections: {
     group: "Pages/Create Agent",
@@ -2118,7 +2196,7 @@ export const createAgentProvisioningScenarios = {
     description:
       "The Research assistant Preset supplies the model credential. With repositories selected, save a draft. Clear both to see the warning before deployment.",
     steps: [
-      "Check that application allows only Read-only Git and tooling starts at Read/write Git. Read the hint about public metadata and pull requests.",
+      "Check that application allows only Read-only Git and tooling starts at Read/write Git. Check that both levels allow the whole Agent to read public metadata without credentials. Pull requests require separate approval.",
       "Choose Repository automation as the GitHub App Client. Check that Save Agent draft becomes available, but leave the form open.",
       "Change tooling to Read-only Git. Remove it and select Undo. Check that it returns with Read-only Git.",
       "Uncheck both repositories. Read the warning beside Create Agent. Switch to Access profiles and back, then reselect application. Save Agent draft returns and the warning disappears.",

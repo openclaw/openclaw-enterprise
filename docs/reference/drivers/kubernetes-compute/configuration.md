@@ -92,11 +92,27 @@ for label constraints, egress rules, and source-address verification.
 | `network.dns`                          | peer         | Required    | Cluster DNS namespace and Pod labels.                                                                                                      |
 | `network.gatewayPort`                  | integer      | Required    | `1`–`65535`; cannot use runtime-status port `18791`. Sandbox routing also reserves the next port.                                          |
 | `network.gatewayTrustedProxyCidrs`     | string array | Required    | Nonempty proxy socket-source CIDRs; all-source ranges are rejected.                                                                        |
+| `network.excludedCidrs`                | string array | Optional    | Protected cluster ranges for the bundled Strands Box and OpenShell Sandboxes. See requirements below.                                      |
 | `network.gatewayClients`               | peer array   | Optional    | Nonempty without `gatewayRouting`; must be omitted with private routing.                                                                   |
 | `network.pluginStatusProxySourceCidrs` | string array | Optional    | API-server Pod-proxy sources, preferably `/32` or `/128`. Omission adds no diagnostics ingress.                                            |
 | `network.repositoryCredentials`        | object       | Optional    | Broker peer plus `port` (`1`–`65535`). Omission adds no broker peer rule.                                                                  |
 | `network.publicGithubRead`             | object       | Optional    | Reader peer plus IPv4 ClusterIP `address`; single-cluster only. No reader rule by default.                                                 |
 | `network.providerHarness`              | object       | Optional    | Revision-specific `namespace` route for the same cluster, or a fixed peer with an IP address. A port is required. No route set by default. |
+
+Bundled Kubernetes Compute requires the cluster inventory with either bundled
+Sandbox. OpenShell TokenService alone does not require it.
+For `network.excludedCidrs`, list the installation's actual Pod, Service and
+node ranges, including public node addresses. Use 1–128 unique canonical CIDRs.
+Omit `/0` ranges and use IPv4 notation for IPv4 addresses. Compute does not
+discover these ranges. When [managed channel egress](channel-egress.md#configuration)
+is enabled, both settings must contain the same CIDRs. OpenShell uses
+`runtime.channelEgress.excludedCidrs` if `network.excludedCidrs` is absent.
+
+Compute saves a digest of the sorted exclusions at deployment admission.
+The Worker refuses first launch and recovery under different exclusions.
+Changing only their order has no effect. Stop and cleanup remain available.
+Before changing them, retire dependent workloads with the original Worker.
+Deploy new versions after [reviewing the rules](../sandbox.md#optional-network-policy-operations).
 
 For a same-cluster, revision-specific Harness Pod, set `mode: namespace` and
 `port` (`1`–`65535`). For a fixed peer, set `namespace`, `podLabels`, IP

@@ -398,14 +398,21 @@ async function openAgent(consolePage: Page, origin: string, sessionKey?: string)
   return { page, send };
 }
 
+function selectedAgent() {
+  const { agent, revision } = process.env;
+  assert.ok(agent && revision);
+  return { agent, revision };
+}
+
 async function main() {
   stage = "initialize";
   browser = undefined;
   try {
     const phase = process.argv[2];
-    assert.ok(phase === "onboard" || phase === "final");
-    const { RUN_DIR, CONSOLE_ORIGIN, agent, namespace, revision } = process.env;
-    assert.ok(RUN_DIR && CONSOLE_ORIGIN && agent && namespace && revision);
+    assert.ok(phase === "bootstrap" || phase === "onboard" || phase === "final");
+    const { RUN_DIR, CONSOLE_ORIGIN, namespace } = process.env;
+    assert.ok(RUN_DIR && CONSOLE_ORIGIN && namespace);
+    const target = phase === "bootstrap" ? undefined : selectedAgent();
     const stateDir = join(RUN_DIR, "k3d-state");
     const historyFile = join(RUN_DIR, "browser-conversation.json");
     const state: unknown = JSON.parse(readFileSync(join(stateDir, "state.json"), "utf8"));
@@ -451,6 +458,15 @@ async function main() {
     ]);
     assert.equal(login.status(), 200);
     await owner.getByLabel("Password", { exact: true }).waitFor({ state: "hidden" });
+    if (!target) {
+      stage = "open the empty Agents page";
+      const agents = new URL("/console/agents", origin);
+      agents.searchParams.set("namespace", namespace);
+      await owner.goto(agents.href);
+      await owner.getByRole("heading", { name: "No Agents yet", exact: true }).waitFor();
+      return;
+    }
+    const { agent, revision } = target;
     stage = "resolve the running revision";
     const detail = new URL(`/console/agents/${agent}`, origin);
     detail.search = new URLSearchParams({ namespace, revision, tab: "workspace" }).toString();

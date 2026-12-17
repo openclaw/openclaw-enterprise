@@ -194,10 +194,16 @@ OpenClaw for unambiguous built-ins or no selection. OpenAI, Codex, custom
 and plugin-routed providers require `agentRuntime.id` (`openclaw` or `codex`).
 Codex accepts `codex`, or `openai` with the Codex WebSocket app-server plugin enabled.
 
-Catalog rows accept primary and fallback references or IDs. Alternatives require
-IDs without the provider prefix, such as `vendor/model`. Use the primary's provider.
-Set both models' `agentRuntime.id` to `codex` in `agents.defaults.models`.
-Include the alternative's exact reference in `agents.defaults.modelPolicy.allow` if set.
+Use a model ID such as `vendor/model` for a session alternative in the provider
+catalog. Set the primary and alternative to the same `agentRuntime.id`
+(`codex` or `openclaw`) in `agents.defaults.models`. OpenClaw also accepts an
+entry's model policies. When `modelPolicy.allow` is present, OCE's catalog
+check looks for each alternative's exact reference. A Gateway policy wildcard
+can match several IDs but does not identify which rows to deploy.
+
+Session choices share the primary's provider. Selecting an alternative does
+not configure automatic fallback. Dedicated OpenClaw checks the endpoint and
+metadata for each rendered row.
 
 On Kubernetes, a dedicated Codex Gateway with a workspace-node ID or binding
 path keeps `reasoning`, `thinkingLevelMap`, and

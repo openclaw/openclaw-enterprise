@@ -15,9 +15,12 @@ import type {
   ComputeDriver,
   Namespace,
 } from "../../packages/contracts/src/index.ts";
+import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
 import {
   createPostgresPool,
+  OpenClawController,
   PostgresMetricsSnapshot,
+  PostgresPlatformState,
   type PlatformMetricsSnapshot,
   type PostgresClient,
 } from "../../packages/occ/src/index.ts";
@@ -40,8 +43,11 @@ const setupConsoleMetrics: (
 
 type QueuedRevision = Pick<AgentRevision, "id"> & { idempotencyKey: string };
 type WorkerMetricsFixture = {
+  observerPool: pg.Pool;
+  actor: { id: string };
   compute: ComputeDriver;
   agent(): Promise<Readonly<Agent>>;
+  activeRevision(owner: Readonly<Agent>): Promise<string | null>;
   revision(agent: Readonly<Agent>, revision: number): Promise<QueuedRevision>;
   work(revision: QueuedRevision): Promise<unknown>;
   start(
@@ -355,6 +361,86 @@ test(
     // A real closed database pool must fail the whole scrape rather than emit old counts.
     await closePool();
     assert.equal((await scrape(metricsUrl)).status, 503);
+  },
+);
+
+test(
+  "worker inventory counts a skipped Agent stop until both requests settle",
+  requiresPostgres,
+  async (t) => {
+    const fixture = await setupWorkerMetrics(t);
+    const { observerPool, actor } = fixture;
+    const state = new PostgresPlatformState(observerPool);
+    const installation = await state.loadInstallation();
+    assert.ok(installation);
+    const controller = new OpenClawController(installation, { state });
+    const iam = new NativeIAMDriver(state);
+    controller.registerDriver(iam);
+    controller.selectDriver("iam", iam.id);
+    const snapshot = new PostgresMetricsSnapshot(observerPool);
+    const metrics = createOccMetrics("worker", () => snapshot.collect());
+    const listener = await startMetricsListener(metrics, { host: "127.0.0.1", port: 0 });
+    t.after(() => listener.close());
+    async function inventory() {
+      const { status, body } = await scrape(`${listener.url}/metrics`);
+      assert.equal(status, 200);
+      const count = (lifecycle_state: string) =>
+        sample(body, "occ_agents", { lifecycle_state, service: "worker" });
+      return { stopping: count("stopping"), stopped: count("stopped") };
+    }
+    const owner = await fixture.agent();
+    const candidate = await fixture.revision(owner, 1);
+    const compute = {
+      ...fixture.compute,
+      activationOrder: "beforeCommit",
+      async preflight() {},
+      async activateRevision() {},
+    } satisfies ComputeDriver;
+    await fixture.start(compute);
+    await fixture.work(candidate);
+    assert.equal(await fixture.activeRevision(owner), candidate.id);
+    await fixture.stop();
+    const before = await inventory();
+    await controller.stopAgent(actor.id, owner.namespaceId, owner.id);
+    await controller.stopAgent(actor.id, owner.namespaceId, owner.id);
+
+    // A worker skips locked queue rows. Hold the older request so the repeated
+    // stop finishes first without relying on a retry delay or worker timing.
+    const stops = await observerPool.query<{ idempotency_key: string }>(
+      `SELECT idempotency_key FROM occ.controller_work
+       WHERE agent_id = $1 AND agent_target = 'stopped' ORDER BY created_at, idempotency_key`,
+      [owner.id],
+    );
+    assert.equal(stops.rowCount, 2);
+    const first = { id: owner.id, idempotencyKey: stops.rows[0]!.idempotency_key };
+    const second = { id: owner.id, idempotencyKey: stops.rows[1]!.idempotency_key };
+    const replacement = await setupWorkerMetrics(t);
+    const locker = await observerPool.connect();
+    let during: typeof before;
+    try {
+      await locker.query("BEGIN");
+      const locked = await locker.query(
+        "SELECT state FROM occ.controller_work WHERE idempotency_key = $1 FOR UPDATE",
+        [first.idempotencyKey],
+      );
+      assert.deepEqual(locked.rows, [{ state: "queued" }]);
+      await replacement.start(compute);
+      await fixture.work(second);
+      assert.equal(await fixture.activeRevision(owner), null);
+      during = await inventory();
+    } finally {
+      try {
+        await locker.query("ROLLBACK");
+      } finally {
+        locker.release(true);
+      }
+    }
+    await fixture.work(first);
+
+    // With the active pointer cleared, only the older request kept the Agent
+    // in stopping at scrape time. Once both finish it must count as stopped.
+    assert.deepEqual(during, { stopping: before.stopping + 1, stopped: before.stopped });
+    assert.deepEqual(await inventory(), { stopping: before.stopping, stopped: before.stopped + 1 });
   },
 );
 

@@ -31,6 +31,7 @@
         "API metrics follow real authenticated routes and keep replica registries isolated",
         "metrics settings reject exposed development binds and disabled stray settings",
         "worker inventory reflects PostgreSQL activation and redeployment without replica multiplication",
+        "worker inventory counts a skipped Agent stop until both requests settle",
         "real table contention fails overlapping scrapes and recovers",
         "API metrics expose bounded chat interruption counters and omit them from worker registries"
       ]
@@ -229,8 +230,8 @@
           "Slack Source provisioning refuses a Source deleted during custody before provider use": "drivers/channel/deliver",
           "Slack Source deployment fences embedded topology and changed Configuration": "drivers/channel/deliver",
           "manual Agent push fully preflights deployed Source authority and recovers a stale serving copy": "credentials/manage-source",
-          "standalone activation commits the prepared revision and delivers an active Source PATCH": "credentials/manage-source",
-          "standalone activation refuses a source grant removed during preparation": "credentials/manage-source",
+          "staged activation commits the prepared revision and delivers an active Source PATCH": "credentials/manage-source",
+          "staged activation refuses a source grant removed during preparation": "credentials/manage-source",
           "the Worker activates an eligible OAuth grant but refuses expired custody without renewing it": "credentials/manage-source",
           "the Worker denies reuse of a staged Gateway credential after Source authority is revoked": "credentials/start-gateway",
           "the Worker permanently refuses Gateway credentials that exceed one Kubernetes Secret": "credentials/start-gateway",
@@ -246,7 +247,7 @@
           "the Worker retains failed-preparation cleanup while an abandoned Gateway Source revision cannot be read": "credentials/start-gateway",
           "Worker contract keeps a published revision active on maintenance credential failure when the Credential Proxy does not require runtime retirement": "drivers/credential-proxy/authorize",
           "Worker fails closed before prepareRevision on retained maintenance with a non-retiring Proxy and substitute ComputeDriver": "drivers/credential-proxy/authorize",
-          "standalone predecessor replacement stops and retires an earlier revision after Sandbox Driver reconfiguration": "agent/deploy"
+          "staged predecessor replacement stops and retires an earlier revision after Sandbox Driver reconfiguration": "agent/deploy"
         }
       },
       "expectedTests": [
@@ -261,8 +262,8 @@
         "Slack Source provisioning refuses a Source deleted during custody before provider use",
         "Slack Source deployment fences embedded topology and changed Configuration",
         "manual Agent push fully preflights deployed Source authority and recovers a stale serving copy",
-        "standalone activation commits the prepared revision and delivers an active Source PATCH",
-        "standalone activation refuses a source grant removed during preparation",
+        "staged activation commits the prepared revision and delivers an active Source PATCH",
+        "staged activation refuses a source grant removed during preparation",
         "the Worker activates an eligible OAuth grant but refuses expired custody without renewing it",
         "the Worker denies reuse of a staged Gateway credential after Source authority is revoked",
         "the Worker permanently refuses Gateway credentials that exceed one Kubernetes Secret",

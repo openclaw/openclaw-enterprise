@@ -7,7 +7,9 @@ import type { AgentNetworkProxy } from "./agent-network-proxy.ts";
 import type { HarnessAuthBindingSchema } from "./api/common.ts";
 import type { ConnectionEndpoint } from "./connection-templates.ts";
 import type { CredentialClient } from "./credential-clients.ts";
+import type { DeploymentRequestMatch } from "./credential-deployment.ts";
 import type { DeploymentPolicy } from "./deployment-policy.ts";
+import { validateMatches } from "./deployment-request-match.ts";
 import {
   PluginReleaseSchema,
   type PluginRelease,
@@ -19,7 +21,6 @@ import type {
   RepositoryWorkerRestartDisposition,
 } from "./drivers/compute/index.ts";
 import type { DriverCapability, DriverRegistrationRef } from "./drivers/index.ts";
-import type { ExecutionAdmission } from "./drivers/credential-proxy/index.ts";
 import type { CredentialRefreshStatus } from "./drivers/token-service/index.ts";
 
 export type { NetworkDestinationRule } from "./network-destination.ts";
@@ -34,23 +35,16 @@ export {
 } from "./network-destination.ts";
 
 export type {
-  EgressRef,
-  EgressSourceKey,
-  ExecutionAdmission,
-  CredentialReadLifetime,
-  EgressExecution,
-  RepositoryGitDeliveryProfile,
-  StaticMaterialEvidence,
-  EgressMaterialEvidence,
-  EgressSelectionEvidence,
-  NoMaterialSelection,
+  ExecutionAdmissionRevision,
   CredentialUpdateNotification,
   CredentialUpdateRecipient,
   CredentialProxyDriver,
   CredentialDeploymentContext,
 } from "./drivers/credential-proxy/index.ts";
-export type { AcceptedEgressAssociation, AuthorizedSend } from "./credential-proxy-exchange.ts";
 export type {
+  EgressRef,
+  EgressSourceKey,
+  CredentialReadLifetime,
   PreparedTokenGrant,
   PreparedTokenSource,
   PreparedTokenSelection,
@@ -107,8 +101,11 @@ export { SandboxPolicyDecisionSchema, validSandboxPolicyDecision } from "./sandb
 import type { SandboxPolicySnapshot } from "./sandbox-policy.ts";
 
 export type {
+  PublicOnlyAddition,
+  SandboxNetworkEndpoint,
   SandboxNetworkGrant,
   SandboxNetworkPolicyDefault,
+  SandboxNetworkPolicyRule,
   SandboxPolicy,
   SandboxPolicySnapshot,
   SandboxPolicyApplication,
@@ -117,14 +114,27 @@ export type {
   SandboxPolicyRecommendations,
 } from "./sandbox-policy.ts";
 export {
+  ANY_EXECUTABLE,
   SandboxNetworkGrantSchema,
   SandboxNetworkGrantsSchema,
+  SandboxNetworkPoliciesSchema,
   SandboxNetworkPolicyConfiguration,
+  isSandboxNetworkPolicyBinaries,
+  sandboxNetworkPolicyBinaries,
   parseSandboxNetworkPolicyDefaults,
   requireNoSandboxNetworkPolicyDefaults,
   validateSandboxNetworkGrants,
   createSandboxNetworkGrantChecker,
+  mergedPortRanges,
 } from "./sandbox-policy.ts";
+export {
+  derivePublicOnlyAdditions,
+  SandboxNetworkRangeLimitError,
+  sandboxNetworkAuthorityRetained,
+  splitSandboxNetworkAdditions,
+  validatePublicOnlyAdditions,
+  type ScopedSandboxNetworkGrant,
+} from "./sandbox-network-authority.ts";
 export {
   maxRepositoryNetworkGrants,
   parseRepositoryApiLimits,
@@ -241,6 +251,7 @@ export {
 } from "./logging.ts";
 
 export type {
+  RepositoryGitDeliveryProfile,
   RepositoryExecutionIdentity,
   RepositoryAccess,
   AdmittedRepositoryBinding,
@@ -528,34 +539,7 @@ export interface CredentialSourceReference extends ResourceRef {
 /** Login modes a Harness can use when its model credential arrives from a source. */
 export type CredentialSourceLoginMode = "api_key" | "codex_pat" | "chatgptAuthTokens";
 
-export interface CredentialSourceFieldSpec {
-  readonly name: string;
-  readonly required: boolean;
-  readonly description?: string;
-  /**
-   * The issuer may replace this value each time the gateway uses it (a rotating OAuth2 refresh
-   * token), so the gateway's copy can be newer than the Secret that supplied it. An update must
-   * reference a different Secret for the field; re-sending the recorded one would be stale.
-   */
-  readonly issuerRotated?: boolean;
-}
-
-/** One entry in a Credential Gateway implementation's catalog. */
-export interface CredentialSourceType {
-  /** Device login defers the first mint to the selected Credential Refresh Driver. */
-  readonly deviceAuthorization?: { readonly harnessId: string };
-  readonly type: string;
-  readonly config: readonly CredentialSourceFieldSpec[];
-  readonly secrets: readonly CredentialSourceFieldSpec[];
-  /** `refresh` types need the Backend's Credential Refresh Driver to mint their tokens. */
-  readonly rotation: "none" | "external" | "refresh";
-  readonly harnessAuth?: {
-    readonly modelProvider: string;
-    readonly loginMode: CredentialSourceLoginMode;
-  };
-}
-
-/** `registering` is recorded before the gateway write, so an uncertain outcome stays visible. */
+/** A Source stays visible while TokenService finishes registration or deletion. */
 export type CredentialSourceState = "registering" | "ready" | "deleting";
 
 interface OAuthSourceConsentBase {
@@ -592,7 +576,6 @@ interface TokenServiceCredentialSource {
   readonly id: string;
   readonly namespaceId: string;
   readonly name: string;
-  readonly ownerCapability: "token_service";
   readonly tokenServiceInstanceId: string;
   /** Private, nonsecret reference interpreted by the selected TokenService. */
   readonly backendRef?: Readonly<Record<string, string>>;
@@ -650,25 +633,6 @@ export interface GitHubAppInstallationCredentialSource extends TokenServiceCrede
 /** The selected TokenService creates and owns managed Sources. */
 export type CredentialSource =
   StaticCredentialSource | OAuthCredentialSource | GitHubAppInstallationCredentialSource;
-
-/** Historical Gateway and Proxy shapes used by revision contracts. */
-export interface LegacyCredentialSource {
-  readonly ownerCapability: "credential_gateway" | "credential_proxy";
-  readonly driverId: string;
-  readonly id: string;
-  readonly namespaceId: string;
-  readonly name: string;
-  readonly type: string;
-  readonly config: Readonly<Record<string, string>>;
-  readonly secrets: Readonly<Record<string, HistoricalSecretReference>>;
-  readonly state: CredentialSourceState;
-  readonly createdAt: string;
-}
-
-/** Revision readers can encounter older owner shapes. The live catalog stores CredentialSource. */
-export type StoredCredentialSource = CredentialSource | LegacyCredentialSource;
-
-export type CredentialSourceOwnerCapability = CredentialSource["ownerCapability"];
 
 interface OAuthIssuerMetadata {
   readonly issuer: string;
@@ -777,80 +741,31 @@ export interface AgentCredentialSourceBinding {
   readonly environment?: string;
 }
 
-type CredentialSourceIdentity = {
+/** Private admission metadata frozen once for each Source selected by a revision. */
+export interface CredentialSourceSnapshot {
   readonly sourceId: string;
   readonly sourceType: string;
-};
-
-type GatewaySourceSnapshot = CredentialSourceIdentity & {
-  readonly credentialGatewayId: string;
-  readonly credentialProxyId?: never;
-  readonly tokenServiceInstanceId?: never;
-  readonly connectionTemplate?: never;
-};
-
-type ProxySourceSnapshot = CredentialSourceIdentity & {
-  readonly credentialProxyId: string;
-  readonly credentialGatewayId?: never;
-  readonly tokenServiceInstanceId?: never;
-  readonly connectionTemplate?: never;
-};
-
-type TokenServiceSourceSnapshot = CredentialSourceIdentity & {
   readonly tokenServiceInstanceId: string;
-  /** The Template version used to admit this Source for a Plugin. */
   readonly connectionTemplate?: { readonly id: string; readonly version: number };
-  readonly credentialGatewayId?: never;
-  readonly credentialProxyId?: never;
-};
-
-/** Private admission metadata for a credential Source frozen into a revision. */
-export type CredentialSourceSnapshot =
-  GatewaySourceSnapshot | ProxySourceSnapshot | TokenServiceSourceSnapshot;
-
-/** Match the source owner recorded at admission, including for pre-Proxy Gateway snapshots. */
-export function credentialSourceMatchesSnapshot(
-  source: StoredCredentialSource,
-  snapshot: CredentialSourceSnapshot | undefined,
-): boolean {
-  if (!snapshot || source.id !== snapshot.sourceId || source.type !== snapshot.sourceType) {
-    return false;
-  }
-  switch (source.ownerCapability) {
-    case "token_service":
-      return (
-        snapshot.credentialGatewayId === undefined &&
-        snapshot.credentialProxyId === undefined &&
-        source.tokenServiceInstanceId !== undefined &&
-        snapshot.tokenServiceInstanceId === source.tokenServiceInstanceId
-      );
-    case "credential_gateway":
-      return (
-        snapshot.tokenServiceInstanceId === undefined &&
-        snapshot.credentialProxyId === undefined &&
-        snapshot.credentialGatewayId === source.driverId
-      );
-    case "credential_proxy":
-      return (
-        snapshot.tokenServiceInstanceId === undefined &&
-        snapshot.credentialGatewayId === undefined &&
-        snapshot.credentialProxyId === source.driverId
-      );
-    default:
-      return false;
-  }
 }
 
-/** Withdrawal also supports revisions whose Harness source predates the separate source list. */
+export function credentialSourceMatchesSnapshot(
+  source: CredentialSource,
+  snapshot: CredentialSourceSnapshot | undefined,
+): boolean {
+  return (
+    snapshot !== undefined &&
+    source.id === snapshot.sourceId &&
+    source.type === snapshot.sourceType &&
+    source.tokenServiceInstanceId === snapshot.tokenServiceInstanceId
+  );
+}
+
 export function revisionCredentialSourceSnapshot(
-  revision: AgentRevision,
+  revision: Pick<AgentRevision, "credentialSources">,
   sourceId: string,
 ): CredentialSourceSnapshot | undefined {
-  const listed = revision.credentialSources?.find((snapshot) => snapshot.sourceId === sourceId);
-  const auth = revision.harnessAuth;
-  return (
-    listed ?? (auth.method === "credential_source" && auth.sourceId === sourceId ? auth : undefined)
-  );
+  return revision.credentialSources?.find((snapshot) => snapshot.sourceId === sourceId);
 }
 
 export type HarnessAuthBinding = Readonly<Static<typeof HarnessAuthBindingSchema>>;
@@ -878,19 +793,9 @@ type ServiceAccountAuthSnapshot = {
   };
 };
 
-type GatewayAuthSnapshot = CredentialSourceIdentity & {
+type ModelAuthSnapshot = {
   readonly method: "credential_source";
-  readonly credentialGatewayId: string;
-  readonly loginMode: CredentialSourceLoginMode;
-  readonly tokenServiceInstanceId?: never;
-  readonly startup?: never;
-};
-
-type TokenServiceAuthSnapshot = CredentialSourceIdentity & {
-  readonly method: "credential_source";
-  readonly tokenServiceInstanceId: string;
-  readonly credentialGatewayId?: never;
-  readonly loginMode?: never;
+  readonly sourceId: string;
   /** Only Dedicated Codex startup needs a pinned recipient and native login. */
   readonly startup?: {
     readonly delivery: "direct" | "interceptor";
@@ -900,17 +805,10 @@ type TokenServiceAuthSnapshot = CredentialSourceIdentity & {
 
 /** Private admission metadata. Public APIs expose only HarnessAuthBinding. */
 export type HarnessAuthSnapshot =
-  RuntimeAuthSnapshot | ServiceAccountAuthSnapshot | GatewayAuthSnapshot | TokenServiceAuthSnapshot;
+  RuntimeAuthSnapshot | ServiceAccountAuthSnapshot | ModelAuthSnapshot;
 
-type ResolvedGatewayAuth = GatewayAuthSnapshot & {
-  readonly source: Readonly<LegacyCredentialSource>;
-};
-
-type ResolvedTokenServiceAuth = TokenServiceAuthSnapshot & { readonly source?: never };
-
-/** Authoritative delivery references, resolved again at dispatch; never secret values. */
-export type ResolvedHarnessAuth =
-  ResolvedGatewayAuth | ResolvedTokenServiceAuth | RuntimeAuthSnapshot | ServiceAccountAuthSnapshot;
+/** Authoritative references, resolved again at dispatch; never secret values. */
+export type ResolvedHarnessAuth = HarnessAuthSnapshot;
 
 export type PluginReviewer = "human" | "auto";
 
@@ -1079,6 +977,11 @@ export function managedCatalogEntries(releases: readonly PluginCatalogRelease[],
 }
 
 export interface PluginRevisionState {
+  /** Each Plugin keeps its own approval even when the Sandbox receives one shared request. */
+  readonly publicNetworkRequests?: readonly {
+    readonly pluginId: string;
+    readonly request: DeploymentRequestMatch;
+  }[];
   /** Compact metadata only. Full skill content stays in the immutable Namespace release. */
   readonly importedReleases?: PluginReleaseMap;
   readonly driver: PluginDriverIdentity;
@@ -1139,6 +1042,14 @@ const pluginRevision = Type.Object(
     driver: PluginDriverIdentitySchema,
     plugins: PluginDesiredStateSchema,
     importedReleases: Type.Optional(Type.Record(Type.String(), PluginReleaseSchema)),
+    publicNetworkRequests: Type.Optional(
+      Type.Array(
+        Type.Object(
+          { pluginId: Type.String({ minLength: 1 }), request: Type.Unknown() },
+          { additionalProperties: false },
+        ),
+      ),
+    ),
   },
   { additionalProperties: false },
 );
@@ -1150,7 +1061,20 @@ export function validPluginRevisionState(value: unknown): value is PluginRevisio
   if (!Check(PLUGIN_SCHEMA_REFS, pluginRevision, value)) {
     return false;
   }
-  const { driver, plugins, importedReleases = {} } = value as PluginRevisionState;
+  const {
+    driver,
+    plugins,
+    publicNetworkRequests = [],
+    importedReleases = {},
+  } = value as PluginRevisionState;
+  if (
+    publicNetworkRequests.some(
+      ({ pluginId, request }) =>
+        plugins[pluginId]?.enabled !== true || validateMatches([request], "").length > 0,
+    )
+  ) {
+    return false;
+  }
   if (!isNonEmptyString(driver.id) || !isNonEmptyString(driver.implementation)) {
     return false;
   }
@@ -1385,7 +1309,6 @@ export interface AgentRevision extends Scope {
   readonly networkProxy?: AgentNetworkProxy;
   /** Private selected owner for this revision's upstream proxy Source. */
   readonly networkProxyTokenServiceInstanceId?: string;
-  readonly executionAdmission: ExecutionAdmission;
   /** Immutable staged credential and network authority for this revision's selected Proxy. */
   readonly credentialDeployment?: DeploymentPolicy & {
     readonly driver: DriverRegistrationRef;
@@ -1469,7 +1392,6 @@ export type AgentRevisionRead =
 export function freezeAgentRevision(revision: AgentRevision): Readonly<AgentRevision> {
   return Object.freeze({
     ...revision,
-    executionAdmission: immutableCopy(revision.executionAdmission),
     ...(revision.credentialDeployment === undefined
       ? {}
       : { credentialDeployment: immutableCopy(revision.credentialDeployment) }),
@@ -2071,12 +1993,14 @@ export type {
 } from "./drivers/token-service/index.ts";
 
 export {
-  ANY_EXECUTABLE,
   credentialHeader,
+  executablesOverlap,
   injectionRequestMatch,
   intersectCredentialRequests,
+  intersectPorts,
   requestCovered,
   validateInjectionRules,
+  validateMatches,
 } from "./deployment-request-match.ts";
 
 export {

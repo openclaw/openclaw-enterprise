@@ -361,7 +361,7 @@ type ScratchVolume = NonNullable<
 >[number];
 type HarnessOwner = { namespaceId: string; agentId: string; revisionId: string };
 type LoginMode = "api_key" | "codex_pat" | "chatgptAuthTokens";
-type WorkspaceNode = "none" | "setup-file" | "native";
+type WorkspaceNode = "none" | "setup-file";
 type HarnessRender = (
   loginMode: LoginMode,
   node: WorkspaceNode,
@@ -397,7 +397,7 @@ export async function checkDedicatedHarnessClaim(
   nodeName: string,
 ) {
   for (const loginMode of ["api_key", "codex_pat", "chatgptAuthTokens"] as const) {
-    for (const node of ["none", "setup-file", "native"] as const) {
+    for (const node of ["none", "setup-file"] as const) {
       for (const initialSetup of [false, true]) {
         await t.test(`${loginMode} ${node} setup=${initialSetup}`, () => {
           const pod = renderedPod(render(loginMode, node, initialSetup).pod);

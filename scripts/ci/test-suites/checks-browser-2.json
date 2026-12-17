@@ -67,7 +67,7 @@
           "Agent creation saves native models for dedicated and embedded harnesses": "agent/switch-model",
           "Create Agent offers browser chat only on an enabled installation and submits an explicit opt-in": "agent/open-native-admin",
           "Create Agent binds a saved provider to a matching Namespace credential": "agent/switch-model",
-          "Create Agent offers Dedicated OpenClaw for a saved Chat Completions provider on port 8443": "agent/switch-model"
+          "Create Agent registers a Chat Completions provider with a custom base path and saves selected models": "agent/switch-model"
         }
       }
     },
@@ -389,7 +389,8 @@
           "a refused direct grant stays distinct from an unanswered grant on the current page": "drivers/iam/grant-access",
           "generated: tests/browser/console-direct-credential-sources.test.ts :: `an interrupted grant body preserves a received ${status} while an unreadable success stays unconfirmed`": "drivers/iam/grant-access",
           "a direct API credential save with an unknown outcome holds the page until Reload": "credentials/manage-source",
-          "a member Direct API save receipt follows Deploy permission": "drivers/iam/grant-access"
+          "a member Direct API save receipt follows Deploy permission": "drivers/iam/grant-access",
+          "Agent network review shows the approved requests on protected ports and saves both ports for deployment": "network/enforce-egress"
         }
       }
     },
@@ -597,7 +598,7 @@
           "generated: tests/browser/console-refocus-focus.test.ts :: `Agents list refocus keeps the reader's place on ${column} when ${change}`": "console/navigate",
           "generated: tests/browser/console-refocus-focus.test.ts :: `Agents list refocus after a replacement deployment when the reader ${movement}`": "console/navigate",
           "refocusing the Agents list after a row read failed keeps the reader's place": "console/navigate",
-          "refocusing an Agents list that rebuilds keeps focus on the row's icon": "console/navigate",
+          "refocusing an Agents list after a grant restores Delete and keeps focus on the Agent link": "drivers/iam/grant-access",
           "refocusing a rebuilt Agents list whose focused Stop is gone focuses the row's name": "console/navigate",
           "refocusing after a refused row's Agent was deleted elsewhere drops the refusal": "console/navigate",
           "refocusing the Agents list restores focus on sidebar and header controls": "console/navigate",
@@ -727,7 +728,7 @@
       "ownership": {
         "cases": {
           "a reader's disabled Deploy and authentication controls name their reasons": "agent/deploy",
-          "a reader reaches the list and Slack token controls they cannot use, and why": "drivers/channel/deliver",
+          "a reader sees an Agents list without actions and can reach disabled Slack token controls": "drivers/iam/grant-access",
           "an appointed administrator without Namespace action grants gets neutral access checks": "drivers/iam/grant-access",
           "Configure Slack on an embedded Agent is described by the execution mode": "drivers/channel/deliver",
           "the Namespace selector names no missing reason on a page without the no-Namespace panel": "console/navigate",
