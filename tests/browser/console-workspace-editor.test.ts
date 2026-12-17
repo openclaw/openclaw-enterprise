@@ -119,11 +119,13 @@ test("live workspace drafts survive navigation, stay Agent-scoped, and clear on 
     namespace.id,
     "Workspace draft owner",
     nativeValues("workspace"),
+    { workspaceFiles: true },
   );
   const other = await fixture.createAgent(
     namespace.id,
     "Other workspace Agent",
     nativeValues("other"),
+    { workspaceFiles: true },
   );
   const active = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
   await fixture.seedActiveAgentRevision(namespace.id, other.id);
@@ -488,7 +490,9 @@ async function openWorkspaceVersions(
   const fixture = await createConsoleAppFixture(t, { publicOrigin: true, workspaceFilesAccess });
   await fixture.bootstrap();
   const namespace = await fixture.createNamespace(name, { ready: true });
-  const agent = await fixture.createAgent(namespace.id, name, nativeValues("reread"));
+  const agent = await fixture.createAgent(namespace.id, name, nativeValues("reread"), {
+    workspaceFiles: true,
+  });
   const first = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
   const firstRevision = checkedWorkspaceRevision(first.revision);
   const versions = [firstRevision];
@@ -1199,6 +1203,7 @@ async function unreachableWorkspace(t: TestContext, marker: string) {
     namespace.id,
     `Unreachable ${marker} Agent`,
     nativeValues(marker),
+    { workspaceFiles: true },
   );
   const active = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
   const filePath = (name: string) =>
@@ -1545,6 +1550,7 @@ test("explicit missing-file readback settles an uncertain workspace create witho
     namespace.id,
     "Missing file Agent",
     nativeValues("missing"),
+    { workspaceFiles: true },
   );
   const active = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
   const path = `/namespaces/${namespace.id}/agents/${agent.id}/workspace/files/USER.md`;

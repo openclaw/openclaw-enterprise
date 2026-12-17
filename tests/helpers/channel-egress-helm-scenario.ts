@@ -21,6 +21,7 @@ import {
   kubernetesHash,
 } from "./kubernetes-real.ts";
 import { createNativeTopologyConfiguration } from "./topology-launch-configuration.ts";
+import { WORKSPACE_DEFAULTS, WORKSPACE_DEFAULTS_ID } from "../../packages/contracts/src/index.ts";
 import { slackApi } from "./slack-web-api.ts";
 import { verifySlackChannelAccess, verifySingleSlackDelivery } from "./slack-delivery.ts";
 import { gatewaySlackEvidence } from "./slack-native-evidence.ts";
@@ -650,6 +651,9 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
         configurationId: channelFreeConfiguration.id,
         executionMode: "dedicated",
         ...modelBinding,
+        // The continuity write below needs a durable workspace setup record.
+        initialWorkspaceFiles: { ...WORKSPACE_DEFAULTS },
+        workspaceDefaultsId: WORKSPACE_DEFAULTS_ID,
       },
       201,
     );

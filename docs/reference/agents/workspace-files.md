@@ -69,6 +69,15 @@ matches the configured public origin and, when supplied, `Sec-Fetch-Site` set to
 `same-origin`. Scoped service API keys are exempt from these checks. The Agent
 must have a selected version and a reachable gateway.
 
+A `PUT` also requires a durable workspace setup record, which creation with
+`initialWorkspaceFiles` supplies. An Agent created without initial files has no
+record, so its workspace is re-initialized with the stock files when the runtime
+is recreated; a live write would be silently lost. OCC therefore refuses the
+write with `409 RESOURCE_CONFLICT` before contacting the runtime. Create the
+Agent with initial workspace files, or use an Agent with durable workspace
+storage. `GET` still returns the file the runtime currently serves. The refusal
+and its audit-free outcome never include file content.
+
 Embedded OpenClaw sole rosters follow the Gateway-announced default ID.
 Other rosters retain the explicit main target; dedicated deployment requires it.
 
@@ -89,15 +98,15 @@ enough for 16 KiB written entirely in six-byte JSON escapes.
 Success returns `200`. A successful `PUT` reports `size` in UTF-8 bytes and
 records the Agent, file name, and outcome in the audit log.
 
-| Error                        | Meaning                                              |
-| ---------------------------- | ---------------------------------------------------- |
-| `400 INVALID_REQUEST`        | Invalid file name or content.                        |
-| `404 NOT_FOUND`              | The requested Agent or file was not found.           |
-| `409 AGENT_DELETING`         | The Agent is being deleted.                          |
-| `409 RESOURCE_CONFLICT`      | The Agent is stopping, or has no running version.    |
-| `413 PAYLOAD_TOO_LARGE`      | The request body exceeds 97 KiB.                     |
-| `503 DEPENDENCY_UNAVAILABLE` | Workspace access is unavailable.                     |
-| `503 UNKNOWN_OUTCOME`        | OCC could not confirm the write or its audit record. |
+| Error                        | Meaning                                                                                          |
+| ---------------------------- | ------------------------------------------------------------------------------------------------ |
+| `400 INVALID_REQUEST`        | Invalid file name or content.                                                                    |
+| `404 NOT_FOUND`              | The requested Agent or file was not found.                                                       |
+| `409 AGENT_DELETING`         | The Agent is being deleted.                                                                      |
+| `409 RESOURCE_CONFLICT`      | The Agent is stopping, has no running version, or has no durable workspace setup (a `PUT` only). |
+| `413 PAYLOAD_TOO_LARGE`      | The request body exceeds 97 KiB.                                                                 |
+| `503 DEPENDENCY_UNAVAILABLE` | Workspace access is unavailable.                                                                 |
+| `503 UNKNOWN_OUTCOME`        | OCC could not confirm the write or its audit record.                                             |
 
 After `UNKNOWN_OUTCOME`, read the current file before deciding whether to submit
 another write.

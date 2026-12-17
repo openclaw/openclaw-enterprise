@@ -2577,6 +2577,9 @@ export async function createCodexAgent(
   modelCredential: string,
 ): Promise<CodexAdmission> {
   const base = `/namespaces/${stack.namespaceId}`;
+  // Load lazily so the image-build entrypoint does not require the workspace package graph.
+  const { WORKSPACE_DEFAULTS, WORKSPACE_DEFAULTS_ID } =
+    await import("../../../packages/contracts/src/workspace-defaults.ts");
   const configurationValues: unknown = createHarnessConfiguration("codex", defaultAgentModel);
   const values = configurationValues as CodexValues;
   if (reader) {
@@ -2611,6 +2614,10 @@ export async function createCodexAgent(
     executionMode: "dedicated",
     harnessAuth: { method: "credential_source", sourceId },
     credentialSources: [{ sourceId }],
+    // The smoke writes and re-reads this workspace across stop and start, which needs a
+    // durable workspace setup record; the Console create path submits the same stock files.
+    initialWorkspaceFiles: { ...WORKSPACE_DEFAULTS },
+    workspaceDefaultsId: WORKSPACE_DEFAULTS_ID,
   });
   const agentId = wireField(created, "id") as string;
   await Promise.all([

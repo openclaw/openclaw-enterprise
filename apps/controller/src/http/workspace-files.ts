@@ -16,6 +16,10 @@ import type { RequestOperation, ResourceHandler, ResourceHandlers } from "./type
 const WORKSPACE_FILE_CONTENT_LIMIT = 16 * 1024;
 // 16 KiB of content may need six bytes per UTF-8 byte in JSON (`\u0001`), plus `{"content":""}`.
 export const WORKSPACE_FILE_BODY_LIMIT = 6 * WORKSPACE_FILE_CONTENT_LIMIT + 1024;
+// A live write is only durable when the Agent has a workspace setup record: a redeploy
+// re-initializes stock files for an Agent created without initial workspace files.
+const NO_DURABLE_WORKSPACE_SETUP_MESSAGE =
+  "This Agent has no durable workspace setup, so a workspace file write would not survive a redeploy. Create the Agent with initial workspace files, or use an Agent with durable workspace storage.";
 
 interface WorkspaceFileHandlerOptions {
   readonly access: ControllerWorkspaceFilesAccess | undefined;
@@ -154,7 +158,7 @@ export function createWorkspaceFileHandlers(
       if (signal.aborted) {
         throw dependencyUnavailable();
       }
-      const { agent, revision } = await withWorkspaceFileRequestSignal(
+      const { agent, revision, workspaceSetupPresent } = await withWorkspaceFileRequestSignal(
         signal,
         writing
           ? controller.getOperableActiveAgentRevision(context.actorId, namespaceId, agentId)
@@ -203,6 +207,12 @@ export function createWorkspaceFileHandlers(
 
       const writeBody = body as UpdateWorkspaceFileBody;
       validateWorkspaceFileBody(writeBody);
+      // Refuse before the runtime: a write OCC cannot make durable would report success
+      // and then be replaced by stock files on the next Sandbox recreate. The refusal
+      // names no file content and records no file outcome, because no write happened.
+      if (!workspaceSetupPresent) {
+        throw failure(409, "RESOURCE_CONFLICT", NO_DURABLE_WORKSPACE_SETUP_MESSAGE);
+      }
       const target = { kind: "agent" as const, id: agent.id, namespaceId: agent.namespaceId };
       const appendWriteAudit = async (
         reasonCode?: WorkspaceFileWriteFailure,

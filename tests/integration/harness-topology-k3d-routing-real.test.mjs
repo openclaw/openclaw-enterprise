@@ -28,6 +28,8 @@ test(
         workspaceGateway: true,
         sandboxPreview: true,
         publicGithubRead: true,
+        // The OCC file writes below need a durable workspace setup record.
+        workspaceFiles: true,
       });
       const connection = await topology.workspaceGateway.connect(topology);
       // Trusted-proxy routing must retain password-authenticated direct loopback access.

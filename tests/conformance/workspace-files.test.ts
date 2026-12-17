@@ -4,7 +4,11 @@ import { createServer } from "node:https";
 import { createRequire } from "node:module";
 import test, { type TestContext } from "node:test";
 import { getCACertificates, setDefaultCACertificates } from "node:tls";
-import type { Permission } from "../../packages/contracts/src/index.ts";
+import {
+  WORKSPACE_DEFAULTS,
+  WORKSPACE_DEFAULTS_ID,
+  type Permission,
+} from "../../packages/contracts/src/index.ts";
 import { validateNativeIAMState } from "../../packages/iam/src/index.ts";
 import { OpenClawController } from "../../packages/occ/src/index.ts";
 import {
@@ -207,12 +211,17 @@ async function createNamespace(fixture: Fixture, name: string) {
 }
 
 // `stage` is how far the Agent gets: "draft" (created, never deployed), "starting" (deploy
-// accepted, no version active yet) or "active" (the default).
+// accepted, no version active yet) or "active" (the default). `durableWorkspace` submits the
+// four stock files the Console create path always sends, so the Agent has a workspace setup
+// record; a live file write to an Agent without one is refused by design (#8887).
 async function createAgent(
   fixture: Fixture,
   namespace: { id: string },
   name: string,
-  { stage = "active" }: { stage?: "draft" | "starting" | "active" } = {},
+  {
+    stage = "active",
+    durableWorkspace = false,
+  }: { stage?: "draft" | "starting" | "active"; durableWorkspace?: boolean } = {},
 ) {
   const configuration = await request(fixture.app, `/namespaces/${namespace.id}/configurations`, {
     body: { kind: "agent", values: {} },
@@ -223,6 +232,9 @@ async function createAgent(
       name,
       configurationId: resourceOf(configuration).id,
       harnessAuth: { method: "runtime" },
+      ...(durableWorkspace
+        ? { initialWorkspaceFiles: WORKSPACE_DEFAULTS, workspaceDefaultsId: WORKSPACE_DEFAULTS_ID }
+        : {}),
     },
   });
   assert.equal(created.response.status, 201);
@@ -289,8 +301,12 @@ test("Agent workspace file routes read and replace fixed files through the selec
   };
   const fixture = await createFixture({ workspaceFilesAccess });
   const namespace = await createNamespace(fixture, "Workspace file tenant");
-  const first = await createAgent(fixture, namespace, "First workspace Agent");
-  const second = await createAgent(fixture, namespace, "Second workspace Agent");
+  const first = await createAgent(fixture, namespace, "First workspace Agent", {
+    durableWorkspace: true,
+  });
+  const second = await createAgent(fixture, namespace, "Second workspace Agent", {
+    durableWorkspace: true,
+  });
 
   const read = await request(
     fixture.app,
@@ -347,6 +363,40 @@ test("Agent workspace file routes read and replace fixed files through the selec
   );
   assert.equal(JSON.stringify(audits).includes("content from"), false);
   assert.equal(JSON.stringify(audits).includes("new soul"), false);
+});
+
+test("Agent workspace file PUT refuses an Agent with no durable workspace setup", async () => {
+  const writes: ControllerWorkspaceFileWriteRequest[] = [];
+  const workspaceFilesAccess: ControllerWorkspaceFilesAccess = {
+    async read(read) {
+      return {
+        status: "ok",
+        file: { name: read.filename, content: `content from ${read.revision.agentId}\n` },
+      };
+    },
+    async write(write) {
+      writes.push(write);
+      return { status: "ok", file: { name: write.filename, size: write.content.length } };
+    },
+  };
+  const fixture = await createFixture({ workspaceFilesAccess });
+  const namespace = await createNamespace(fixture, "No workspace setup tenant");
+  // Created without initial workspace files, so nothing would persist the edit across a redeploy.
+  const { agent } = await createAgent(fixture, namespace, "No workspace setup Agent");
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}/workspace/files/USER.md`;
+
+  // Reads stay available: the live file is still what the runtime serves now.
+  const read = await request(fixture.app, path);
+  assert.equal(read.response.status, 200);
+
+  const refused = await put(fixture.app, path, { content: "lost on redeploy\n" });
+  assert.equal(refused.response.status, 409);
+  assert.equal(errorOf(refused).code, "RESOURCE_CONFLICT");
+  assert.match(String(errorOf(refused).message), /no durable workspace setup/);
+  // The refusal reaches neither the runtime nor the audit sink, and repeats no content.
+  assert.deepEqual(writes, []);
+  assert.deepEqual(fileAudits(fixture), []);
+  assert.equal(JSON.stringify(refused.payload).includes("lost on redeploy"), false);
 });
 
 test("Agent workspace file routes enforce read and operate permissions separately", async (context) => {
@@ -606,7 +656,9 @@ test("Agent workspace file PUT admits 16 KiB of content in any JSON encoding", a
     },
   });
   const namespace = await createNamespace(fixture, "Encoded content tenant");
-  const { agent } = await createAgent(fixture, namespace, "Encoded content Agent");
+  const { agent } = await createAgent(fixture, namespace, "Encoded content Agent", {
+    durableWorkspace: true,
+  });
   const path = `/namespaces/${namespace.id}/agents/${agent.id}/workspace/files/USER.md`;
   const escape = (character: string) =>
     `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`;
@@ -652,7 +704,9 @@ test("Agent workspace file routes map provider file states without leaking conte
     },
   });
   const namespace = await createNamespace(fixture, "Provider state tenant");
-  const { agent } = await createAgent(fixture, namespace, "Provider state Agent");
+  const { agent } = await createAgent(fixture, namespace, "Provider state Agent", {
+    durableWorkspace: true,
+  });
 
   const missing = await request(
     fixture.app,
@@ -872,7 +926,9 @@ test("Agent workspace file writes report confirmed success during an audit outag
   };
   const fixture = await createFixture({ workspaceFilesAccess });
   const namespace = await createNamespace(fixture, "Unaudited write tenant");
-  const { agent } = await createAgent(fixture, namespace, "Unaudited write Agent");
+  const { agent } = await createAgent(fixture, namespace, "Unaudited write Agent", {
+    durableWorkspace: true,
+  });
   const append = fixture.auditSink.append.bind(fixture.auditSink);
   const restore = replaceForCase(context, fixture.auditSink, "append", async (event) => {
     if (event.action === "openclaw.agents.workspace.files.write") {
@@ -915,7 +971,9 @@ test("Agent workspace file unknown outcomes stay bounded when audit persistence 
     workspaceFileRequestTimeoutMs: 20,
   });
   const namespace = await createNamespace(fixture, "Unknown write tenant");
-  const { agent } = await createAgent(fixture, namespace, "Unknown write Agent");
+  const { agent } = await createAgent(fixture, namespace, "Unknown write Agent", {
+    durableWorkspace: true,
+  });
   const append = fixture.auditSink.append.bind(fixture.auditSink);
   const release = Promise.withResolvers<void>();
   context.after(() => release.resolve());
@@ -1008,6 +1066,7 @@ test("Agent workspace file requests are bounded before and during provider acces
     providerAccess,
     providerNamespace,
     "Provider deadline Agent",
+    { durableWorkspace: true },
   );
 
   const appendAfterTimeout = providerAccess.auditSink.append.bind(providerAccess.auditSink);
@@ -1064,7 +1123,9 @@ test(
       },
     });
     const namespace = await createNamespace(fixture, "Early disconnect tenant");
-    const { agent } = await createAgent(fixture, namespace, "Early disconnect Agent");
+    const { agent } = await createAgent(fixture, namespace, "Early disconnect Agent", {
+      durableWorkspace: true,
+    });
     const path = `/namespaces/${namespace.id}/agents/${agent.id}/workspace/files/USER.md`;
     const body = { content: "connected write\n" };
     const { promise: lookupEntered, resolve: enteredLookup } = Promise.withResolvers<void>();

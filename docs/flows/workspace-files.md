@@ -1,7 +1,7 @@
 ---
 created: 2026-08-31
-updated: 2026-12-09
-last_updated_session: authoring-run/36e3bcd7-c778-42dc-8f70-15ffab503b4f
+updated: 2026-12-17
+last_updated_session: authoring-run/c5afca55-17e7-4954-94b6-33a81391e219
 ---
 
 # Agent Workspace Files Flow
@@ -133,8 +133,7 @@ metadata.
 
 Failed or never-deployed Agents retain pending inputs. Agent deletion removes
 the setup record through `packages/occ/src/agent-termination.ts:deleteAgent`; Driver
-cleanup owns runtime storage. No public endpoint reads or updates setup, and
-live edits after activation do not update it.
+cleanup owns runtime storage. No public endpoint reads or updates setup.
 
 ### 4. Composition configures private access
 
@@ -157,7 +156,10 @@ session or scoped service API key. Native Agent credentials are rejected.
 Both session requests undergo [browser checks](../reference/agents/workspace-files.md#live-file-access).
 OCC resolves the selected AgentRevision before Compute endpoint resolution. After that grant, an
 Agent with no running version (stopped, never deployed, or still activating)
-gets `409 RESOURCE_CONFLICT` naming the Agent and the next step.
+gets `409 RESOURCE_CONFLICT` naming the Agent.
+
+`getAuthorizedActiveAgentRevision` reports whether `workspaceSetups` exists;
+`PUT` refuses an Agent without one.
 
 The [live file contract](../reference/agents.md#live-file-access) defines names, `PUT` bodies and size limits.
 The deadline and disconnect signal cover admission and native access.

@@ -234,6 +234,10 @@ First deployment applies them once; pending inputs have no read/update API. See
 
 `GET` and `PUT` on `/namespaces/:namespaceId/agents/:agentId/workspace/files/:name`
 read (Agent `read`) or replace (Agent `operate`) one file in the live workspace.
+A `PUT` also requires the Agent to have a durable workspace setup record, which
+creation with `initialWorkspaceFiles` supplies. Without one, a redeploy
+re-initializes the stock files, so the write would be lost: OCC refuses it with
+`409 RESOURCE_CONFLICT` before contacting the runtime. `GET` is unaffected.
 See [live file access](agents/workspace-files.md#live-file-access).
 
 ## HTTP chat

@@ -6,11 +6,13 @@ import { createWorkspaceFilesAccess } from "../../../apps/controller/src/composi
 import type { ControllerWorkspaceFileReadRequest } from "../../../apps/controller/src/gateway/contracts.ts";
 import { createNativeWorkspaceFilesAccess } from "../../../apps/controller/src/gateway/workspace-files-client.ts";
 import { RevisionId } from "../../../packages/contracts/src/api/common.ts";
-import type {
-  HarnessExecutionMode,
-  Permission,
-  OpenClawConfigurationDocument,
-  OpenClawConfigurationValue,
+import {
+  WORKSPACE_DEFAULTS,
+  WORKSPACE_DEFAULTS_ID,
+  type HarnessExecutionMode,
+  type Permission,
+  type OpenClawConfigurationDocument,
+  type OpenClawConfigurationValue,
 } from "../../../packages/contracts/src/index.ts";
 import { createDevelopmentComputeDriver } from "../../helpers/development.ts";
 import {
@@ -150,6 +152,9 @@ const admitRevision = async (
       executionMode,
       configurationId: resourceId(configuration.payload.data),
       harnessAuth: { method: "runtime" },
+      // The probe's live file write needs a durable workspace setup record.
+      initialWorkspaceFiles: { ...WORKSPACE_DEFAULTS },
+      workspaceDefaultsId: WORKSPACE_DEFAULTS_ID,
     },
   });
   assert.equal(created.response.status, 201);
