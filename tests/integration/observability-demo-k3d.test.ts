@@ -26,7 +26,7 @@ type FailureDiagnostics = {
 };
 
 test(
-  "demo Helm stack ingests fixture metrics and OTLP logs through Grafana",
+  "demo Helm stack ingests fixture metrics, logs, and traces through Grafana",
   {
     skip:
       process.env.OCC_TEST_OBSERVABILITY_DEMO === "1"
@@ -57,6 +57,22 @@ test(
         `/loki/api/v1/query_range?query=${encodeURIComponent(expression)}&since=5m`,
       );
       return rows.some(({ values }) => values.some(([, line]) => line === marker));
+    });
+    // The approved fixture Pod supplies a forged Agent ID and content. The real
+    // receiver must identify the sender and remove content before Tempo stores it.
+    const traceId = await demo.exportFixtureTrace();
+    await demo.waitFor("OTLP trace through Grafana's Tempo connection", async () => {
+      const trace = await demo.grafana(
+        `/api/datasources/proxy/uid/oce-tempo/api/traces/${traceId}`,
+      );
+      if (trace.status !== 200) {
+        return false;
+      }
+      assert.ok(trace.text);
+      assert.ok(trace.text.includes(demo.agentId));
+      assert.match(trace.text, /openclaw\.run/);
+      assert.doesNotMatch(trace.text, /forged-agent|trace-content-sentinel|trace-error-sentinel/);
+      return true;
     });
     for (const uid of ["occ-observability", "occ-development", "occ-logs"]) {
       const response = await demo.grafana(`/api/dashboards/uid/${uid}`);

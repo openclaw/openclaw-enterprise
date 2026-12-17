@@ -36,6 +36,11 @@ logging:
     tmp:
       sizeLimit: 64Mi
 
+tracing:
+  # Public CA ConfigMap in the release namespace, with a ca.crt key.
+  # Enable tracing in the trusted Installation YAML.
+  caConfigMap: ""
+
 installation:
   # For the experimental Argo CD workflow only. Omit for occ and Helm releases.
   # Set phase in the site values. Pin installationId in the Application.

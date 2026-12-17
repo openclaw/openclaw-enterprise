@@ -5,7 +5,7 @@ ARG NODE_BASE_IMAGE=docker.io/library/node:24.22.1-bookworm@sha256:6449e19d8184d
 ARG NODE_RUNTIME_BASE_IMAGE=docker.io/library/node:24.22.1-bookworm-slim@sha256:55fb5f5a527ea2c5c4a95f963e48ef90aa38c7b346054fdc8ee9957a2b55d205
 # The OpenClaw plugins the runtime builds and ships; scripts/build-runtime-assets.ts selects and
 # records the same list (OPENCLAW_PLUGINS).
-ARG OPENCLAW_PLUGINS=codex,slack,msteams
+ARG OPENCLAW_PLUGINS=codex,slack,msteams,diagnostics-otel
 # Each base is an earlier stage or an image that meets the requirements in
 # docs/guides/deploy/image-bases.md. Only the Debian stages and curl-packages run Debian package tools.
 # Build a new stage on node-build-base, node-runtime-base or ${RUNTIME_BASE}.

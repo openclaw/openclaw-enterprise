@@ -1,0 +1,91 @@
+---
+created: 2026-12-16
+updated: 2026-12-16
+last_updated_session: authoring-run/bd54e1cb-ea68-45f9-9aaf-ebd51030f3ce
+---
+
+# Agent turn tracing flow
+
+## Overview
+
+When an Installation operator enables tracing, Kubernetes Compute prepares the
+Dedicated Codex Gateway with native OpenTelemetry diagnostics. The approved
+Collector assigns workload identity and forwards selected span metadata to the
+operator's trace backend.
+
+## Entry Points
+
+- Trigger. The operator applies trusted Installation configuration and deploys a
+  Dedicated Codex Agent through the normal authorized workflow.
+- `apps/controller/src/composition/installation-config.ts:loadStartupConfigurationSnapshot`
+- `apps/controller/src/drivers/compute/kubernetes/index.ts:prepareRevision`
+- `deploy/helm/openclaw-observability-demo/files/trace-collector.yaml:1`
+
+## Flow
+
+```mermaid
+graph TD
+  A["Authorized Agent deployment"] --> B["Read Installation tracing settings"]
+  B --> C{"Tracing enabled for Gateway?"}
+  C -->|"Yes"| D["Save receiver and sampling in the revision ConfigMap"]
+  C -->|"No"| E["Start Gateway without managed export"]
+  D --> F["Grant exact Collector egress and start Gateway"]
+  F --> G["Export sampled turn spans over HTTPS"]
+  G --> H{"Collector identifies Gateway Pod?"}
+  H -->|"Yes"| I["Filter span metadata and forward to backend"]
+  H -->|"No"| J["Discard the spans"]
+```
+
+## Execution Trace
+
+### 1. Load the operator's settings
+
+`apps/controller/src/composition/installation-config.ts:traceConfiguration`
+validates the opt-in, sampling fraction, and receiver. For private trust, the
+chart mounts the named public CA ConfigMap into the API and worker. Composition
+loads the CA and injects the destination into bundled Kubernetes Compute.
+
+### 2. Prepare the Gateway revision
+
+`apps/controller/src/drivers/compute/kubernetes/index.ts:gatewayTraceSnapshot`
+copies settings and any public CA into the revision's immutable Gateway
+ConfigMap. Kubernetes Compute counts these fields when it checks the ConfigMap
+size during admission and preparation. A retry reads the saved receiver and
+sampling fraction. `gatewayTraceDocument` applies the native extension settings.
+`writeGatewayDeployment` reconciles the NetworkPolicy for this revision's
+Gateway and mounts the public CA when needed. When the Gateway uses a channel
+proxy, the receiver's exact host and port bypass that proxy so the Collector
+can identify the sending Pod. Kubernetes removes the policy when revision retirement
+deletes its owning ConfigMap.
+
+### 3. Export and attribute a sampled turn
+
+`deploy/helm/openclaw-observability-demo/files/trace-collector.yaml:1`
+
+The pinned Gateway extension sends OTLP/HTTP to the Service DNS name. The
+[Collector profile](../../deploy/helm/openclaw-observability-demo/files/trace-collector.yaml)
+clears caller-supplied resource attributes, associates the direct connection
+with a Gateway Pod, and copies the platform's Namespace, Agent, and revision
+labels. It drops unidentified spans and restricts forwarded span names and
+attributes. The Collector queues eligible spans and retries within its delivery
+limits. The backend owns storage, retention, and reader access.
+
+## Debugging and Verification
+
+Check the [Agent tracing procedure](../guides/observability/agent-tracing.md#verify-or-disable-export)
+for receiver reachability, sampled turns, and backend queries. The
+[demo integration test](../../tests/integration/observability-demo-k3d.test.ts)
+uses synthetic OTLP from an admitted fixture Pod to check the Collector filter
+and Grafana's Tempo data source.
+
+## Related docs
+
+- [Agent tracing settings and setup](../guides/observability/agent-tracing.md)
+- [Try Agent traces in the demo](../guides/observability/demo.md#try-agent-traces)
+- [Common operational logging](common-logging.md)
+
+## Manual Notes
+
+## Changelog
+
+- 2026-12-16 18:07: Documented revision-scoped Gateway tracing and Collector export. (authoring-run/bd54e1cb-ea68-45f9-9aaf-ebd51030f3ce - f95e8a9fb519)

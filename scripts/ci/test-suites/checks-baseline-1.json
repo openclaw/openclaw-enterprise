@@ -1949,6 +1949,7 @@
       "path": "tests/integration/configuration-startup.test.mjs",
       "expectedTests": [
         "closed Installation limits Compute and Configuration to its operator-bound Namespace",
+        "Installation startup enables traces only with an approved private receiver",
         "Vault Secret Driver startup selects private custody and redacts authentication"
       ],
       "ownership": {

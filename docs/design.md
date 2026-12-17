@@ -41,8 +41,8 @@ The planned Tool Gateway and Agent Identity components are distinct from the
 per-Agent OpenClaw gateways, ServicePrincipals, and Kubernetes identities that
 exist today. The Sandbox boundary depends on the selected Compute and Sandbox
 Drivers. The shared context layer will cover knowledge retrieval and grounding,
-session history, and long-term memory. Metrics, logs, and audit evidence cover
-implemented paths today; application tracing remains planned. See
+session history, and long-term memory. The platform provides metrics, logs,
+audit evidence, and opt-in Gateway traces for Kubernetes Dedicated Codex Agents. See
 [observability](guides/observability.md) for current signal coverage. Coverage of
 planned services will depend on their implementation.
 

@@ -74,6 +74,13 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       volumes:
+        {{- with $.Values.tracing.caConfigMap }}
+        - name: trace-ca
+          configMap:
+            name: {{ . | quote }}
+            items:
+              - {key: ca.crt, path: ca.crt}
+        {{- end }}
         {{- if $.Values.vaultPrivateStore.enabled }}
         - name: vault-identity
           projected:
@@ -395,6 +402,10 @@ spec:
             {{- end }}
             - name: NODE_ENV
               value: production
+            {{- with $.Values.tracing.caConfigMap }}
+            - name: OCC_TRACE_CA_CONFIG_MAP
+              value: {{ . | quote }}
+            {{- end }}
             - name: OCC_CONTROL_PLANE_AUDIT_ENABLED
               value: {{ ternary "true" "false" $.Values.controlPlaneAudit.enabled | quote }}
             {{- if eq $component "api" }}
@@ -571,6 +582,11 @@ spec:
               value: {{ include "openclaw.positiveSafeInteger" (dict "name" "worker.convergenceTimeoutMs" "value" $.Values.worker.convergenceTimeoutMs) | quote }}
             {{- end }}
           volumeMounts:
+            {{- if $.Values.tracing.caConfigMap }}
+            - name: trace-ca
+              mountPath: /etc/openclaw/trace-ca
+              readOnly: true
+            {{- end }}
             {{- if $.Values.vaultPrivateStore.enabled }}
             - name: vault-identity
               mountPath: /var/run/secrets/vault

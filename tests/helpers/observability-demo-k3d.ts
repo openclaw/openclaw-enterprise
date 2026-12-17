@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 import type { Browser } from "playwright";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { run as runCommand } from "../fixtures/repository-credentials/process.ts";
+import { certificateAuthority, signedLeaf } from "./certificates.ts";
 import {
   createKubernetesClient,
   createRealKubernetesFixture,
@@ -85,12 +86,16 @@ export async function installObservabilityDemo(t: TestContext) {
     prometheus: importedImage("OCC_TEST_OBSERVABILITY_PROMETHEUS_IMAGE"),
     grafana: importedImage("OCC_TEST_OBSERVABILITY_GRAFANA_IMAGE"),
     loki: importedImage("OCC_TEST_OBSERVABILITY_LOKI_IMAGE"),
+    tempo: importedImage("OCC_TEST_OBSERVABILITY_TEMPO_IMAGE"),
+    traceCollector: importedImage("OCC_TEST_OBSERVABILITY_COLLECTOR_IMAGE"),
   };
   const suffix = randomBytes(6).toString("hex");
   const sources = `demo-sources-${suffix}`;
   const monitoring = `demo-monitor-${suffix}`;
   const release = `demo-${suffix}`;
   const sourceRelease = `fixture-${suffix}`;
+  const traceHost = `${release}-trace-collector.${monitoring}.svc`;
+  const agentId = `fixture-agent-${suffix}`;
   const directory = await mkdtemp(join(tmpdir(), "oce-demo-smoke-"));
   const artifacts = join(process.env.RUNNER_TEMP ?? directory, "observability-demo");
   let browser: Browser | undefined;
@@ -186,6 +191,15 @@ export async function installObservabilityDemo(t: TestContext) {
           "app.kubernetes.io/name": "openclaw-enterprise",
           "app.kubernetes.io/instance": sourceRelease,
           "app.kubernetes.io/component": component,
+          ...(component === "collector"
+            ? {
+                "openclaw.dev/workload-role": "gateway",
+                "openclaw.dev/trace-export": "enabled",
+                "openclaw.dev/namespace": sources,
+                "openclaw.dev/agent": agentId,
+                "openclaw.dev/revision": `fixture-revision-${suffix}`,
+              }
+            : {}),
         },
       },
       spec: {
@@ -229,12 +243,35 @@ export async function installObservabilityDemo(t: TestContext) {
     metadata: { name: "grafana-admin", namespace: monitoring },
     stringData: { password },
   });
+  const traceCa = await certificateAuthority(directory, {
+    caName: "Observability demo trace fixture",
+  });
+  const receiver = await signedLeaf(directory, traceCa, {
+    name: "trace-receiver",
+    commonName: traceHost,
+    subjectAltName: `DNS:${traceHost}`,
+  });
+  const traceRoot = await readFile(traceCa.caPath, "utf8");
+  await apply({
+    apiVersion: "v1",
+    kind: "Secret",
+    metadata: { name: "trace-receiver", namespace: monitoring },
+    type: "kubernetes.io/tls",
+    stringData: { "tls.crt": receiver.cert, "tls.key": receiver.key },
+  });
   const endpoints: unknown = await kubernetes.resource("endpoints", "kubernetes", "default");
   const endpoint = readEndpoint(endpoints);
   const values = {
-    images: { prometheus: images.prometheus, grafana: images.grafana, loki: images.loki },
+    images: {
+      prometheus: images.prometheus,
+      grafana: images.grafana,
+      loki: images.loki,
+      tempo: images.tempo,
+      traceCollector: images.traceCollector,
+    },
     occ: { namespace: sources, release: sourceRelease, metricsPort: 9464 },
     cluster: { cidrs: [`${endpoint.ip}/32`], port: endpoint.port },
+    tracing: { enabled: true, gatewayNamespace: sources, tlsSecretName: "trace-receiver" },
     grafana: {
       adminSecretName: "grafana-admin",
       clients: [{ namespace: sources, podLabels: { "app.kubernetes.io/component": "collector" } }],
@@ -255,7 +292,12 @@ export async function installObservabilityDemo(t: TestContext) {
     "--timeout",
     "300s",
   );
-  const request = async (url: string, options: RequestInit = {}): Promise<HttpResult> => {
+  const request = async (
+    url: string,
+    options: RequestInit = {},
+    ca?: string,
+    pod = "collector",
+  ): Promise<HttpResult> => {
     const stdout = await run(
       "kubectl",
       kubectlArguments(selection, [
@@ -263,19 +305,21 @@ export async function installObservabilityDemo(t: TestContext) {
         sources,
         "exec",
         "-i",
-        "collector",
+        pod,
         "--",
         "node",
         "--input-type=module",
         "-e",
         `
       import fs from 'node:fs';
-      const {url,options}=JSON.parse(fs.readFileSync(0,'utf8'));
+      import tls from 'node:tls';
+      const {url,options,ca}=JSON.parse(fs.readFileSync(0,'utf8'));
+      if (ca) tls.setDefaultCACertificates([...tls.getCACertificates('default'), ca]);
       try { const r=await fetch(url,{...options,signal:AbortSignal.timeout(10000)}); console.log(JSON.stringify({status:r.status,text:await r.text()})); }
       catch { console.log(JSON.stringify({status:0})); }
     `,
       ]),
-      { input: JSON.stringify({ url, options }) },
+      { input: JSON.stringify({ url, options, ca }) },
     );
     const result = asRecord(JSON.parse(stdout));
     const status = result?.status;
@@ -288,6 +332,47 @@ export async function installObservabilityDemo(t: TestContext) {
     request(`http://${release}-grafana.${monitoring}.svc:3000${path}`, {
       headers: { authorization },
     });
+  async function exportFixtureTrace(): Promise<string> {
+    const traceId = randomBytes(16).toString("hex");
+    const timestamp = BigInt(Date.now()) * 1_000_000n;
+    const url = `https://${traceHost}:4318/v1/traces`;
+    const options = {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        resourceSpans: [
+          {
+            resource: {
+              attributes: [{ key: "openclaw.agent.id", value: { stringValue: "forged-agent" } }],
+            },
+            scopeSpans: [
+              {
+                spans: [
+                  {
+                    traceId,
+                    spanId: randomBytes(8).toString("hex"),
+                    name: "openclaw.run",
+                    startTimeUnixNano: String(timestamp - 100_000_000n),
+                    endTimeUnixNano: String(timestamp),
+                    attributes: [
+                      { key: "input.value", value: { stringValue: "trace-content-sentinel" } },
+                    ],
+                    status: { code: 2, message: "trace-error-sentinel" },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+    };
+    const response = await request(url, options, traceRoot);
+    assert.equal(response.status, 200, "the fixture Gateway can deliver over verified TLS");
+    // A Pod in the same Namespace with the same receiver trust still needs the Gateway labels.
+    const unrelated = await request(url, options, traceRoot, "worker");
+    assert.equal(unrelated.status, 0, "the receiver must deny a Pod without the Gateway labels");
+    return traceId;
+  }
   async function query(source: "prometheus", path: string): Promise<PrometheusSample[]>;
   async function query(source: "loki", path: string): Promise<LokiStream[]>;
   async function query(source: "prometheus" | "loki", path: string) {
@@ -306,6 +391,8 @@ export async function installObservabilityDemo(t: TestContext) {
   return {
     waitFor,
     grafana,
+    exportFixtureTrace,
+    agentId,
     artifacts,
     async openBrowser() {
       // Reuse the native loopback-only forward and its bounded process cleanup.
