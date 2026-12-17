@@ -4,54 +4,32 @@ implementation_status: Not implemented
 author: miguelbranco80
 ---
 
-# Support more Harnesses with one Agent lifecycle
+# Supporting additional agent harnesses in OpenClaw Enterprise
 
-- **ID** RFC-20261217-agent-runtime-hosts
-- **Created** 2026-12-17
-- **Related** [Harness execution](../../docs/reference/harness-execution.md) and [Agent HTTP chat](0040-agent-chat-completions.md)
+## The problem
 
-## Summary
+Suppose you maintain a coding agent that runs tools and keeps its own
+conversation history. A team wants to deploy it alongside its OpenClaw
+Agents and give coworkers access through OpenClaw Enterprise (OCE).
 
-Make it possible to add a Harness to OpenClaw Enterprise (OCE) whether
-it uses the OpenClaw Gateway or manages conversations through another host.
-Operators deploy, chat with and stop Agents through the same APIs. Each
-Agent keeps its own identity and permissions when it changes Harnesses.
+You could teach OCE to recognize your agent and start it on Kubernetes
+and still get stuck on the first message. **OCE looks for an OpenClaw
+Gateway.** Your agent already has a server. How do you get the message
+to that server?
 
-Extend the existing Harness resolver to approve three choices together.
-Save the result on each Agent revision.
+OCE lets operators choose which program runs the tools. We propose
+letting them choose which program manages the conversation, too. OCE
+would continue to manage each Agent's identity, permissions and deployment.
 
-| Choice         | Question it answers                                                     |
-| -------------- | ----------------------------------------------------------------------- |
-| Harness        | What calls the model and runs tools?                                    |
-| Runtime host   | What accepts turns, manages conversations and handles interrupted work? |
-| Execution mode | Where does the Harness run?                                             |
+## How a message gets to an Agent today
 
-A contributor can add a Harness to a compatible host or supply another host
-for a Harness. Which additional Harnesses to ship remains a separate decision.
+Send “Find the failing test” through [Agent HTTP chat](../../docs/reference/agent-http-chat.md).
+OCE checks that you can use this Agent and forwards your message to its
+Gateway. The Gateway opens a session and passes the work to a **Harness**,
+the code that calls the model and runs tools.
 
-## Motivation
-
-OCE already separates some of these choices. OpenClaw can run its Harness
-inside the Gateway or in a dedicated worker. The Gateway can also dispatch
-turns to a different Harness. In each case it manages sessions.
-
-This assumption extends beyond the [Harness resolver](../../packages/occ/src/agent-harness-topology.ts).
-[Deployment admission](../../packages/occ/src/agent-deployment-admission.ts)
-reads native settings, [Compute](../../packages/contracts/src/drivers/compute/index.ts)
-declares runtime credential requirements for the whole Driver, and
-[Kubernetes chat routing](../../apps/controller/src/drivers/compute/kubernetes/index.ts)
-looks for a Gateway. Adding a Harness ID alone leaves these decisions unchanged.
-
-## Proposal
-
-The OpenClaw Control Plane (OCC) decides who can deploy or use an Agent.
-Compute manages resources. The host translates an authorized operation into
-the protocol its Harness understands. A host can share a process with the
-Harness or call it through an adapter. A host that serves HTTP chat needs
-an authenticated endpoint even when it runs no Gateway.
-
-The solid arrow shows the existing deployment lifecycle. Dashed arrows show
-how chat and workload management would reach the selected host.
+The [three current arrangements](../../docs/reference/harness-execution.md#supported-topology)
+all start the same way. Each message follows one branch.
 
 ```mermaid
 ---
@@ -65,179 +43,188 @@ config:
     edgeLabelBackground: "#FFFFFF"
   flowchart:
     curve: linear
-    nodeSpacing: 36
-    rankSpacing: 36
-    padding: 14
+    nodeSpacing: 22
+    rankSpacing: 30
+    padding: 12
 ---
 flowchart TB
-  OCC["<b>Control plane</b><br/>Admit and authorize"]
-  Compute["<b>Compute Driver</b><br/>Manage workloads"]
-  Host["<b>Runtime host</b><br/>Manage conversations"]
-  Harness["<b>Harness</b><br/>Call models and tools"]
-  OCC -->|reconcile revision| Compute
-  OCC -.->|authorized chat| Host
-  Compute -.->|start and stop| Host
-  Host -.->|dispatch turn| Harness
-  classDef control fill:#EDF2F7,stroke:#879AB0,color:#25364A,stroke-width:1px
-  classDef existing fill:#EBF3F0,stroke:#7F9D93,color:#2B4038,stroke-width:1px
-  classDef proposed fill:#F3F4F6,stroke:#98A2AE,color:#44505F,stroke-width:1px,stroke-dasharray:4 4
-  class OCC control
-  class Compute existing
-  class Host,Harness proposed
+  Chat["<b>OCE chat API</b><br/>Checks your access"]
+  Gateway["<b>OpenClaw Gateway</b><br/>Manages the conversation"]
+  Local["<b>OpenClaw</b><br/>Inside the Gateway"]
+  Worker["<b>OpenClaw</b><br/>Separate worker<br/>(experimental)"]
+  Codex["<b>Codex</b><br/>Separate app-server"]
+  Chat -->|forwards the message| Gateway
+  Gateway -->|embedded| Local
+  Gateway -->|dedicated| Worker
+  Gateway -->|dedicated| Codex
+  classDef api fill:#EDF2F7,stroke:#879AB0,color:#25364A,stroke-width:1px
+  classDef session fill:#F7F1E5,stroke:#B3A078,color:#514532,stroke-width:1px
+  classDef harness fill:#EBF3F0,stroke:#7F9D93,color:#2B4038,stroke-width:1px
+  class Chat api
+  class Gateway session
+  class Local,Worker,Codex harness
   linkStyle default stroke:#8B949E,stroke-width:1px
 ```
 
-### What a contributor supplies
+Now send “Run it again” in the same conversation. Choosing `dedicated`
+changes where the test runs. Choosing `codex` changes which program runs
+it. In all three cases the Gateway receives the follow-up and knows
+which session to continue.
 
-| Contribution               | Supply                                                                                                                  | Reuse                                                                                          |
-| -------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| New Harness, existing host | Model and tool requirements, launch settings and a binding to the host's turn protocol                                  | The host's sessions, chat endpoint and recovery behavior                                       |
-| New host                   | A settings reader, authenticated operation handlers and a description of the processes, identities and storage it needs | Existing Harness bindings where compatible, OCC authorization and Compute's workload lifecycle |
+You can see this assumption in two places. OCE [reads OpenClaw settings](../../packages/occ/src/agent-deployment-admission.ts)
+when it prepares an Agent. The [Kubernetes Driver](../../apps/controller/src/drivers/compute/kubernetes/index.ts)
+consults Gateway settings to find the chat endpoint. A contributor who
+needs a different arrangement has to change both paths.
 
-Register supported combinations in the Installation. An integration that
-fits an existing workload type needs no new Compute Driver. Adding it should
-leave the shared deployment worker, HTTP relay and Stop logic unchanged.
-New resource types still require Driver support for observation and release.
+## What would another Harness need?
 
-### From Configuration to a running Agent
+These examples illustrate two design choices. Neither commits OCE to
+shipping a particular integration.
 
-1. OCC selects the reader by Configuration kind and requested host. Only the
-   OpenClaw reader applies Gateway defaults. The reader validates the draft
-   and returns the requested host, Harness and model policy.
-2. The [resolver](../../apps/controller/src/composition/production-harness.ts)
-   takes `(hostId, harnessId, mode)` and returns approved host and Harness
-   versions or rejects the combination. Compute and any Sandbox check
-   placement. OCC reads transformed settings again and rejects changes
-   to the approved selection or model policy.
-3. OCC saves the selection, versions, resolved launch inputs, supported
-   operations and storage policy with the revision. The [worker](../../apps/controller/src/worker.ts)
-   rechecks authority and the pinned implementation before stopping a
-   predecessor and before activation. A missing version or changed image
-   blocks launch. A new default cannot redirect a saved revision.
+### Standalone Codex — who receives the follow-up?
 
-### Two examples that test the boundary
+Suppose we want Codex to manage the conversation directly. We still need
+a server that OCE can reach. A small adapter could accept authenticated
+chat requests, map each OCE conversation to a Codex thread and talk to a
+local Codex app-server over standard input and output.
 
-**Standalone Codex tests whether the same Harness can use two hosts.**
-Today's `agentRuntime.id: codex` keeps the OpenClaw Gateway. An independent
-host could map conversations to Codex threads and call the app-server over
-standard input and output. Its authenticated adapter and app-server could
-share one workload. Both paths use Harness ID `codex` and mode `dedicated`.
-Only the OpenClaw path needs Gateway credentials.
+“Run it again” now goes to the adapter. It finds the thread and asks
+Codex to continue. The adapter and Codex can run in one workload without
+an OpenClaw process or Gateway credentials.
 
-**Pi Durable tests who owns recovery.** A host using Pi Durable could
-reopen a submission after its server restarts. Compute verifies the retained
-store's identity and excludes a second writer. OCC rechecks access. The
-host can return an already committed result without another model call
-or determine whether interrupted work can resume.
+Both arrangements use the same Harness in the same execution mode.
+What changed is **who owns the conversation**. We call that program
+the _host_. Here it could be the Gateway or the adapter. A Harness with
+its own server can do both jobs.
 
-The HTTP chat `user` label selects a conversation. Retrying a submission
-needs a separate stable ID. If a tool writes before its result is saved,
-the receiver must deduplicate the effect or the host must report uncertainty.
-A durable submission API and history transfer are separate decisions.
+### Pi Durable — what if the server restarts?
 
-### Replacement and Stop
+A Harness such as Pi Durable can keep a record of work across restarts.
+Imagine it saves the test result, then the server restarts before you
+receive the reply. If the host can identify that exact request, it could
+return the saved result without calling the model again.
 
-OCC distinguishes permission to deploy a new revision from permission to
-keep serving a specific revision. If a replacement fails validation, the
-authorized predecessor can continue serving even when new deployments of
-its host are forbidden.
+What if the Agent opened a ticket for the failure and crashed before
+saving the ticket number? Repeating the action could open a second ticket.
+The host needs a way to check the first attempt with the ticket service
+or tell you that the outcome is uncertain.
 
-For an exclusive replacement, withdraw the route before stopping the old
-writer. If quota then blocks startup, chat returns `503` even if
-`activeRevisionId` still names the predecessor. The worker retries the same
-deployment. Only a ready successor can take over the route.
+OCE can restart a workload, reconnect the correct storage and check that
+you still have access. **The host decides what it can safely resume.**
+Recovering a specific request would need a stable request ID. Today's
+chat `user` label identifies a conversation. Two identical messages can be
+two deliberate requests, so OCE must never resend a turn automatically.
 
-Compute must be able to release resources after the operator removes the
-host registration. Verify ownership against the saved resource identities.
-If ownership is uncertain, report incomplete cleanup. Stop succeeds only
-after the workload has gone. Retain data according to the saved policy.
+## What a contributor would implement
+
+A Harness that works with the Gateway can reuse its chat endpoint and
+sessions. The contributor supplies the code to start the Harness and
+pass it a message. A Harness that manages conversations itself can expose
+its own endpoint or use an adapter.
+
+Both examples lead to three interfaces.
+
+| What OCE needs to know        | What the integration provides                                                                                         | What OCE does                                                                |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| What did the operator choose? | A settings reader that identifies the host, Harness and model.                                                        | Checks permissions and whether the combination can run in the selected mode. |
+| What needs to run?            | A list of programs, their credential and storage needs, and a readiness check.                                        | Starts the workload, checks readiness and releases resources on Stop.        |
+| Where should a message go?    | An authenticated chat endpoint that handles follow-ups and streams replies. The host defines what survives a restart. | Checks access, forwards the message and records the outcome.                 |
+
+For a workload OCE already knows how to manage, adding another Harness
+should leave the shared deployment worker, chat route and Stop logic
+unchanged. A chat integration can omit Gateway administration, browser
+access and automations.
 
 ## Interface changes
 
 ### APIs
 
-Add a distinct [Configuration](../../docs/reference/configuration.md) kind,
-`agent-runtime`. Its values request `host`, `harness` and `model` by logical
-ID. Reject unknown combinations, extra fields and caller-supplied launch
-instructions. Existing `kind: "agent"` documents select the OpenClaw host.
-An unknown host must never fall back to OpenClaw. PATCH retains the kind.
-Revision reads expose the host and supported operations.
+The [Harness resolver](../../packages/occ/src/agent-harness-topology.ts)
+currently checks a Harness ID and execution mode. Add the host ID as an
+input. In the Codex example, the Harness stays `codex` and the mode stays
+`dedicated`. Changing the host selects the Gateway or the adapter. The
+resolver returns approved versions for that combination or refuses it.
 
-Preserve [HTTP chat](../../docs/reference/agent-http-chat.md), including JSON,
-streaming, conversation scoping, deadlines, audit and access rechecks. Hosts
-must authenticate requests for the selected revision. OCC withholds caller
-credentials and never retries a turn automatically. After authorization,
-return `501` for unsupported operations such as Gateway administration and
-`503` for an unavailable workload.
+Existing [Configurations](../../docs/reference/configuration.md) keep the
+OpenClaw host, including those with `agentRuntime.id: codex`. Add a new kind,
+`agent-runtime`, for choosing the host, Harness and model by ID. Only the
+OpenClaw reader applies Gateway defaults. Reject unknown IDs, changes to
+the selection during Sandbox setup and user-supplied commands, endpoints
+or mounts in the new format.
+
+Keep `POST /agents/:agentId/chat`. OCE strips caller credentials. The host
+must authenticate OCE and verify the request targets its own deployment. After
+authorization, distinguish an unsupported operation (`501`) from an
+unavailable workload (`503`).
 
 ### IAM
 
-Keep exact-Agent `deploy`, Configuration `read`, model Source checks and
-exact-Agent `operate` for chat. The Installation operator must allow the
-combination for the Namespace, Agent and service principal. Sharing a
-Configuration grants no execution rights. Apply [development mode](../../docs/reference/agents/deployment.md#development-mode)
-rules. Check host requirements before manual or automatic credential
-provisioning, including before the first deployment. Preserve direct and
-managed model delivery policies.
+Keep the existing [deployment permissions](../../docs/reference/harness-execution.md#iam)
+and require `operate` on the Agent for chat. Sharing a Configuration grants
+no permission to run its programs. Check the Agent's service principal
+and model access before deployment. Check whether the host needs Gateway
+credentials even when an operator requests them manually.
 
 ### Database entities
 
-Extend [`configurations`](../../docs/reference/cheatsheets/database-entities.md#configurations)
-with the new kind. Save the resolved host alongside the Harness in
+An Agent revision records what OCE agreed to deploy. Extend
+[`configurations`](../../docs/reference/cheatsheets/database-entities.md#configurations)
+with the new kind. Save the chosen host and Harness versions, launch settings,
+supported operations and storage policy in
 [`agent_revisions.admitted_spec`](../../docs/reference/cheatsheets/database-entities.md#agent_revisions).
-Store mutable grants separately. Record resource identities as Compute
-creates resources so interrupted creation can be reconciled.
+A new default must never redirect a running Agent. Operators can forbid
+new deployments while allowing a specific revision to keep serving.
 
 ### Driver contracts
 
 The [Configuration Driver](../../docs/reference/drivers/configuration.md)
-preserves and validates each format. Resolve `requiresAgentRuntimeCredentials`
-per approved combination. Keep `getChatCompletionsEndpoint` scoped to the
-revision. Reuse Compute preparation, activation, observation, Stop and
-retirement. Drivers reject combinations they cannot manage.
+preserves the document kind. The [Compute Driver](../../packages/contracts/src/drivers/compute/index.ts)
+determines credential needs per deployment and resolves the chat endpoint
+from the saved revision. It records the identities of resources it creates
+so it can release them even after the operator removes an integration.
+
+Before replacing an Agent, the deployment worker checks permissions and
+verifies that the approved programs are available. If startup then fails, the
+database may still name the old version even though nothing is running.
+OCE must check readiness before routing chat.
 
 ## Simplifications
 
-Keeping the Gateway mandatory works for Harnesses that accept its session
-model. A Compute Driver per Harness would duplicate placement and cleanup.
-Resolving the host once keeps Gateway defaults and session handling local
-to the OpenClaw integration. No public plugin SDK is required.
+Keeping the Gateway mandatory would mean tracking the same conversation
+twice when a Harness already manages its own sessions. Giving each Harness
+a separate Compute Driver would duplicate deployment and cleanup code.
+Let each integration reuse the parts it needs.
 
 ## Acceptance Criteria
 
-Verify with an installed Kubernetes controller, worker, PostgreSQL, real
-workload identities, a disposable model Source and a live provider.
+Use a Kubernetes installation with PostgreSQL, real workload identities
+and a live model provider. Verify through the Agent API.
 
-- **AC-1 — Extensibility.** Run two Harnesses under one host and one of
-  those Harnesses under a second host. Use the same deploy, chat and Stop
-  APIs. Verify JSON, streaming, isolated conversations, workload identities
-  and credential delivery. Preserve [existing recovery](../../docs/flows/harness-restart-recovery.md).
-- **AC-2 — Authorization.** Reject an unapproved pairing before creating
-  credentials or workloads. Revoke access during a stream. Verify the stream
-  closes and a new request fails. An authorized caller gets `501` for
-  unsupported operations without a request reaching the workload.
-- **AC-3 — Replacement.** Reject a changed image before drain and verify
-  chat still works. Exhaust quota after drain, observe `503`, restore capacity
-  and verify the same deployment recovers. Retry cleanup of the predecessor
-  and confirm the successor still serves.
-- **AC-4 — Release.** Remove host registration and request Stop. Verify the
-  Deployment and Pods disappear. A worker unable to verify ownership must
-  leave cleanup pending.
-- **AC-5 — Recovery.** For a host that advertises recovery, replace the Pod
-  and reopen a committed submission under current authority. Verify no
-  extra model call and reject a different volume with the same name.
+- **AC-1 — Add a Harness.** Run two Harnesses through one host, then run
+  one of them through a second host. Send a message and a follow-up.
+  Verify conversation continuity, streaming, credential delivery and
+  [existing OpenClaw recovery](../../docs/flows/harness-restart-recovery.md).
+- **AC-2 — Enforce access.** Refuse an unapproved combination before
+  creating credentials or workloads. Revoke access during a stream and
+  verify that it closes and the next request fails.
+- **AC-3 — Replace an Agent.** Reject an invalid replacement and keep the
+  current version serving while authorized. In a second deployment,
+  block startup with a quota after the old version stops. Verify `503`
+  until capacity returns and the same deployment succeeds.
+- **AC-4 — Stop an Agent.** Remove the integration and request Stop. Verify
+  the Deployment and Pods disappear. Retrying cleanup of an older revision
+  must leave its replacement running.
+- **AC-5 — Recover a result.** For an integration that promises recovery,
+  restart its server and retrieve a committed result without another model
+  call. Reject a different storage volume with the same name.
 
-## Delivery and verification
+## How to start
 
-These criteria require implementation and live verification. First isolate
-the existing settings reader and express current combinations through the
-resolver. Require every eligible worker to understand release before enabling
-new writes. Keep incompatible workers out while affected revisions or jobs
-remain. The next step after agreement is an implementation plan for AC-1
-through AC-5.
+First put the three current arrangements behind these interfaces. Keep
+their settings and behavior unchanged. Then try a second host. Before
+saving a new kind of revision, ensure every worker that can receive a Stop
+request knows how to release its resources.
 
-## Open question
-
-Should Installation maintainers manage per-Agent grants through Installation
-configuration or an audited control plane API? Either must allow revocation
-without editing a revision or losing the ability to stop it.
+Installation maintainers still need to decide how operators grant or withdraw
+permission to use a host for one Agent. The acceptance criteria above need
+implementation and live verification.
