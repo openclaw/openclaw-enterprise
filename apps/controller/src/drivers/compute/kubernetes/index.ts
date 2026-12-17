@@ -13810,28 +13810,22 @@ export class KubernetesComputeDriver implements ComputeDriver {
       }
       // An expired setup may already have been redeemed before readiness
       // recorded its device. Re-minting would drop that completion, so record
-      // the device from the old setup first. An expired or unknown setup can no
-      // longer be observed; treat that as no receipt so the re-mint below runs
-      // instead of failing preparation on every pass (#8886).
-      let observed: Pick<NodeSetupObservation, "deviceId"> | undefined;
-      if (receiptDeviceId !== undefined) {
-        observed = { deviceId: receiptDeviceId };
-      } else if (existing !== undefined && !paired) {
-        try {
-          observed = await enrollment.observeSetup(
-            url,
-            required(decode(existing.data?.setupId), "Workspace node setup ID"),
-            this.operationSignal(),
-          );
-        } catch (error) {
-          // A cancelled pass keeps its own reason; only an expired setup's
-          // unobservable receipt falls through to the re-mint.
-          if (!expired || this.operationSignal().aborted) {
-            throw error;
-          }
-          observed = undefined;
-        }
-      }
+      // the device from the old setup first. Only a server-confirmed absence
+      // re-mints below: the Gateway answers a successful empty status for an
+      // unknown or expired setup, so absence arrives as `undefined` rather than
+      // an error. Observation errors (a timeout, a cancelled pass, a malformed
+      // answer) are preserved, because replacing the setup could drop a
+      // redeemed-but-unrecorded completion (#8886).
+      const observed =
+        receiptDeviceId !== undefined
+          ? { deviceId: receiptDeviceId }
+          : existing !== undefined && !paired
+            ? await enrollment.observeSetup(
+                url,
+                required(decode(existing.data?.setupId), "Workspace node setup ID"),
+                this.operationSignal(),
+              )
+            : undefined;
       if (existing !== undefined && observed !== undefined) {
         const confirmation = await this.confirmWorkspaceNodeSetup(
           revision,
