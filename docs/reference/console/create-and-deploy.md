@@ -36,7 +36,7 @@ as the reason Dedicated OpenClaw is disabled.
 
    Other managed Credential Proxies accept matching model presets or supported Codex sign-in. The older interceptor accepts a plain API key Source. Direct Codex supports static API keys and imported `codex-pat` Sources. Where direct delivery is enabled, Embedded accepts only static Sources, including static Template Sources.
 
-   For a [saved provider](../drivers/kubernetes-compute/model-provider.md#saved-model-providers) on OpenShell, select a Dedicated Harness and a Namespace key from its Template. Discovery refreshes on key changes, keeping matching selections. Check models and select a **Default** before removing the previous default.
+   Installation administrators can **Add model provider** on **Basics**. For a [saved provider](../drivers/kubernetes-compute/model-provider.md#saved-model-providers) on OpenShell, select a Dedicated Harness and a Namespace key from its Template. Discovery refreshes on key changes, keeping matching selections. Check models and select a **Default** before removing the previous default.
 
    No matches? Check the key and provider list. On outage, **Retry model discovery**, enter IDs for **All discovered models**, or use the configured **Specific models**. On denial, check access or switch keys.
 
@@ -64,7 +64,7 @@ as the reason Dedicated OpenClaw is disabled.
    other Gateway bindings. **Cancel** discards selections but keeps new Sources.
    To change tokens later, open the Agent's **Credentials** tab.
    See [Gateway channel proxy](../../guides/deploy/channel-egress.md#select-an-agent-proxy).
-7. Optionally edit **Plugins**, **Configuration**, or **Workspace files**. Presets prefill
+7. Optionally edit **Plugins**, **Workspace files**, or **Configuration** (JSON or [Settings](../../guides/console/configuration-plugins-and-files.md#change-a-setting-in-the-settings-view)). Presets prefill
    overrides. Omitted files use OpenClaw defaults. Clear a field to submit an empty file.
    The browser submits LF newlines. See [initial contents](../agents.md#initial-contents-at-creation) for limits.
 8. If creation deploys the Agent, **Development mode** starts off. Select it for

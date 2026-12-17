@@ -151,6 +151,7 @@ try {
       error.code === "MIGRATION_LEGACY_HARNESS_BINDINGS" ||
       error.code === "MIGRATION_REGISTRATION_PENDING" ||
       error.code === "MIGRATION_SANDBOX_NETWORK_POLICY_PENDING" ||
+      error.code === "MIGRATION_CREDENTIAL_BINDING_UPGRADE" ||
       error.code === "MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING")
   ) {
     code = error.code;

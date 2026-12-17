@@ -380,6 +380,7 @@
         "managed Box deploys a guided Agent with its model grant and retires delivery on Stop",
         "the ARM64 receiver delivers the selected model only with development enabled",
         "the stock interceptor receives the selected model with development off",
+        "stock Box refreshes private HTTPS destinations alongside the public model on port 443",
         "two Agents share a protected Source and retain independent deployment and withdrawal"
       ],
       "ownership": {
@@ -388,6 +389,7 @@
           "managed Box deploys a guided Agent with its model grant and retires delivery on Stop": "drivers/sandbox/strands-box/serve-model",
           "the ARM64 receiver delivers the selected model only with development enabled": "drivers/sandbox/strands-box/serve-model",
           "the stock interceptor receives the selected model with development off": "drivers/sandbox/strands-box/serve-model",
+          "stock Box refreshes private HTTPS destinations alongside the public model on port 443": "drivers/sandbox/strands-box/enforce-policy",
           "two Agents share a protected Source and retain independent deployment and withdrawal": "drivers/sandbox/strands-box/enforce-policy",
           "Box deployment refuses excessive public-only ranges after the ceiling changes": "network/enforce-egress",
           "managed Box refuses projected service credentials before creating a revision": "drivers/sandbox/strands-box/enforce-policy"

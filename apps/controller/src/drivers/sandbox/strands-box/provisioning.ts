@@ -59,6 +59,7 @@ import {
   strandsBoxService,
   strandsBoxStaticNetworkPolicySpec,
   STRANDS_STATUS_PORT,
+  type StrandsBoxEndpointEgressRule,
   type StrandsBoxGateway,
 } from "./resources.ts";
 
@@ -106,20 +107,16 @@ function admittedDestinations(
   ];
 }
 
-type PrivateDestination = {
-  readonly cidr: string;
-  readonly port: number;
-  readonly endPort: number;
-};
-
 async function networkEndpointEgress(params: PolicyRefreshParams, context: ExecutionContext) {
   const { options, excludedCidrs } = params;
   const { blocked, publicExclusions } = destinationLimits(excludedCidrs);
   const ipv4 = publicExclusions.filter((cidr) => !cidr.includes(":"));
   const ipv6 = publicExclusions.filter((cidr) => cidr.includes(":"));
-  const fixed = new Map<string, ReturnType<typeof strandsBoxEndpointEgress>>();
-  const candidates = new Map<string, PrivateDestination>();
-  const names = new Map<string, { ports: Destination["ports"][number][]; answers: Set<string> }>();
+  const fixed = new Map<string, StrandsBoxEndpointEgressRule>();
+  // Each private address and port applies to the whole Pod. Box still checks
+  // the requested host and denies private answers on public-only routes.
+  const pins = new Map<string, StrandsBoxEndpointEgressRule>();
+  const names = new Map<string, Destination["ports"][number][]>();
   const literals = new Set<string>();
   for (const { host, ports, publicOnly } of admittedDestinations(
     context.revision,
@@ -135,7 +132,7 @@ async function networkEndpointEgress(params: PolicyRefreshParams, context: Execu
         const cidr = `${host}/${isIP(host) === 4 ? 32 : 128}`;
         if (isPrivateAddress(host)) {
           literals.add(`${cidr}:${key}`);
-          candidates.set(`${cidr}:${key}`, { cidr, port, endPort });
+          pins.set(`${cidr}:${key}`, strandsBoxEndpointEgress({ cidr, port, endPort }));
         } else {
           fixed.set(`${host}:${key}`, strandsBoxEndpointEgress({ cidr, port, endPort }));
         }
@@ -150,17 +147,17 @@ async function networkEndpointEgress(params: PolicyRefreshParams, context: Execu
         strandsBoxEndpointEgress({ cidr: "::/0", except: ipv6, port, endPort }),
       );
       if (!publicOnly && !host.includes("*")) {
-        const name = names.get(host) ?? { ports: [], answers: new Set<string>() };
-        name.ports.push({ from: port, to: endPort });
-        names.set(host, name);
+        const ranges = names.get(host) ?? [];
+        ranges.push({ from: port, to: endPort });
+        names.set(host, ranges);
       }
     }
   }
   const exactPorts = new Set<string>();
-  for (const [host, { ports, answers }] of names) {
+  for (const [host, ports] of names) {
     context.signal.throwIfAborted();
-    // An unavailable name loses its private pins. Public traffic still needs
-    // the Box gateway's independent hostname and pinned-address decisions.
+    // An unavailable name contributes no pins. Other names and literals
+    // can still require the same address and port.
     const addresses = await lookup(host, { all: true }).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOTFOUND" || error.code === "EAI_AGAIN") {
         return [];
@@ -176,36 +173,13 @@ async function networkEndpointEgress(params: PolicyRefreshParams, context: Execu
           continue;
         }
         const cidr = `${address}/${family === 4 ? 32 : 128}`;
-        answers.add(cidr);
-        candidates.set(`${cidr}:${key}`, { cidr, port, endPort });
+        pins.set(`${cidr}:${key}`, strandsBoxEndpointEgress({ cidr, port, endPort }));
       }
     }
   }
-  // NetworkPolicies combine by IP and port. A private pin would also admit
-  // another exact name after a DNS change. Install it only when every name
-  // that could use it independently resolved to this address on that port.
-  const pins = [...candidates.entries()]
-    .sort(([a], [b]) => a.localeCompare(b))
-    .filter(([, { cidr, port, endPort }]) => {
-      for (const { ports, answers } of names.values()) {
-        if (!answers.has(cidr) && ports.some(({ from, to }) => from <= endPort && port <= to)) {
-          return false;
-        }
-      }
-      return true;
-    })
-    .map(([, pin]) => strandsBoxEndpointEgress(pin));
   return {
     fixed: [...fixed.values()],
-    pins,
-    requireEnforceable() {
-      if (pins.length !== candidates.size) {
-        throw new SandboxRevisionUnsupportedError(
-          "SANDBOX_HARNESS_UNSUPPORTED",
-          "Strands Box cannot isolate different private DNS answers on overlapping ports. Use separate ports or remove the conflicting destination.",
-        );
-      }
-    },
+    pins: [...pins].sort(([a], [b]) => a.localeCompare(b)).map(([, rule]) => rule),
     acceptsOldPin(rule: unknown) {
       const peer = asRecord(rule)?.to;
       const cidr = asRecord(asRecord(Array.isArray(peer) && peer[0])?.ipBlock)?.cidr;
@@ -426,8 +400,6 @@ export async function refreshRetainedPolicy(
     ...networkPolicy,
     egress: [...networkPolicy.egress, ...endpoints.fixed, ...endpoints.pins],
   });
-  // Withdraw stale permissions before surfacing an incompatible DNS change.
-  endpoints.requireEnforceable();
 }
 
 // An existing revision may predate the diagnostic Service. Its immutable setup
@@ -581,7 +553,6 @@ export async function provisionHarnessResources(
   const transportHash = await transportVerifier(context);
   const gateway = await resolveGatewayRoute(context);
   const endpoints = await networkEndpointEgress(params, context);
-  endpoints.requireEnforceable();
   const endpointEgress = [...endpoints.fixed, ...endpoints.pins];
   const resolvedPolicy = {
     ...networkPolicy,

@@ -2503,7 +2503,7 @@ test("Create Agent binds a saved provider to a matching Namespace credential", a
   assert.equal(await page.getByText("Harness destination", { exact: true }).isVisible(), false);
 });
 
-test("Create Agent offers Dedicated OpenClaw for a saved Chat Completions provider on port 8443", async (t) => {
+test("Create Agent registers a Chat Completions provider with a custom base path and saves selected models", async (t) => {
   let inventory: string[] | undefined;
   const { fixture, namespace } = await createProxyModelFixture(t, "Private inference", {
     defaultPresets: [defaultCodexPreset],
@@ -2519,33 +2519,62 @@ test("Create Agent offers Dedicated OpenClaw for a saved Chat Completions provid
     body: {
       displayName: "Private inference",
       mode: "static",
-      destinations: [{ method: "POST", host, port: 8443, path: "/v1/chat/completions" }],
+      destinations: [
+        { method: "POST", host, port: 8443, path: "/team/inference/chat/completions" },
+      ],
     },
   });
   assert.equal(template.status, 201, JSON.stringify(template.body));
-  const provider = await fixture.request("POST", "/model-providers", {
-    body: {
-      displayName: "Private chat",
-      baseUrl: `https://${host}:8443/v1`,
-      protocol: "openai-completions",
-      connectionTemplateId: template.data.id,
-      discovery: "specific",
-      defaultModelId: "unlisted",
-      models: [{ id: "unlisted" }, { id: "custom-chat" }],
+  const credential = await fixture.request(
+    "POST",
+    `/namespaces/${namespace.id}/credential-sources`,
+    {
+      body: {
+        name: "Private inference credential",
+        type: "static",
+        connectionTemplateId: template.data.id,
+        secret: "test-inference-key",
+      },
     },
-  });
-  assert.equal(provider.status, 201, JSON.stringify(provider.body));
+  );
+  assert.equal(credential.status, 201, JSON.stringify(credential.body));
 
   const { page } = await newPage(t, fixture);
   await routeInstallationWithoutProvisioning(page, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await useDefaultPreset(page);
   await page.getByLabel("Agent name").fill("Chat assistant");
-  const providers = page.getByLabel("Provider", { exact: true });
-  assert.equal(await providers.getByRole("option", { name: "Private chat" }).isEnabled(), true);
-  await providers.selectOption(provider.data.id);
+  const add = page.getByRole("button", { name: "Add model provider", exact: true });
+  await add.click();
+  const editor = page.getByRole("dialog", { name: "Add model provider" });
+  await editor.getByRole("button", { name: "Cancel", exact: true }).click();
+  await add.click();
+  await editor.getByLabel("Provider name").fill("Private chat");
+  await editor.getByLabel("API format").selectOption("openai-completions");
+  await editor.getByLabel("Inference base URL").fill(`https://${host}:8443/team/inference`);
+  await editor
+    .getByText(`POST https://${host}:8443/team/inference/chat/completions`, { exact: true })
+    .waitFor();
+  await editor.getByLabel("Connection template").selectOption(template.data.id);
+  await editor.getByRole("radio", { name: "Specific models" }).check();
+  await editor.getByLabel("Model ID", { exact: true }).fill("unlisted");
+  for (const id of ["custom-chat", "custom-chat-large"]) {
+    await editor.getByRole("button", { name: "Add model", exact: true }).click();
+    await editor.getByLabel("Model ID", { exact: true }).last().fill(id);
+  }
+  await editor.getByLabel("Default model", { exact: true }).selectOption("unlisted");
+  await editor.getByRole("button", { name: "Save provider", exact: true }).click();
+  await page.getByText("Model provider saved. Choose a matching Model credential.").waitFor();
+  assert.equal(await page.getByLabel("Agent name").inputValue(), "Chat assistant");
   assert.equal(await page.getByLabel("Harness", { exact: true }).inputValue(), "openclaw");
-  const sourceId = await enterModelCredential(page, "test-inference-key");
+  const providerId = await page.getByLabel("Provider", { exact: true }).inputValue();
+  const provider = await fixture.request("GET", `/model-providers/${providerId}`);
+  assert.equal(provider.status, 200, JSON.stringify(provider.body));
+  assert.equal(provider.data.baseUrl, `https://${host}:8443/team/inference`);
+  assert.equal(provider.data.protocol, "openai-completions");
+  assert.equal(provider.data.connectionTemplateId, template.data.id);
+  const sourceId = credential.data.id;
+  await page.getByLabel("Model credential", { exact: true }).selectOption(sourceId);
   // An outage offers the configured list. A successful but empty intersection must not.
   const models = page.getByRole("table", { name: "Models offered by this provider" });
   const unlisted = models.getByRole("checkbox", { name: "Use unlisted" });
@@ -2557,23 +2586,31 @@ test("Create Agent offers Dedicated OpenClaw for a saved Chat Completions provid
   await page.getByText(/This credential lists no matching models/).waitFor();
   assert.equal(await models.isVisible(), false);
 
-  // Recovery must remove the old choice. The newly listed model has no metadata overrides.
-  inventory = ["not-configured", "custom-chat"];
+  // Recovery must remove the old choice. Neither listed model needs metadata overrides.
+  inventory = ["not-configured", "custom-chat", "custom-chat-large"];
   await retry.click();
-  const custom = models.getByRole("checkbox", { name: "Use custom-chat" });
+  const custom = models.getByRole("checkbox", { name: "Use custom-chat", exact: true });
   await custom.waitFor();
   assert.equal(await models.getByRole("checkbox", { checked: true }).count(), 0);
   await custom.check();
-  assert.equal(await models.getByRole("checkbox").count(), 1);
+  assert.equal(await models.getByRole("checkbox").count(), 2);
+  await models.getByRole("checkbox", { name: "Use custom-chat-large" }).check();
+  await models.getByRole("radio", { name: "Default custom-chat-large" }).check();
   const agent = await createAgentThroughForm(page, fixture, namespace.id);
   assert.equal(agent.executionMode, "dedicated");
-  assert.equal(agent.modelProviderId, provider.data.id);
+  assert.equal(agent.modelProviderId, providerId);
   assert.deepEqual(agent.harnessAuth, { method: "credential_source", sourceId });
   const configuration = await fixture.request(
     "GET",
     `/namespaces/${namespace.id}/configurations/${agent.configurationId}`,
   );
-  assert.equal(configuration.data.values.agents.defaults.model, "openai/custom-chat");
+  assert.equal(configuration.data.values.agents.defaults.model, "openai/custom-chat-large");
+  assert.deepEqual(
+    new Set(
+      configuration.data.values.models.providers.openai.models.map(({ id }: { id: string }) => id),
+    ),
+    new Set(["custom-chat", "custom-chat-large"]),
+  );
 });
 
 test("Agent creation saves native models for dedicated and embedded harnesses", async (t) => {

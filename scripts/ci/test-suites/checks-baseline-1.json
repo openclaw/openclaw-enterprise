@@ -933,6 +933,7 @@
         "cases": {
           "the retried Gateway must converge to one Ready Pod on the expected binding": "drivers/channel/change-proxy",
           "all serving Gateway endpoints must target the observed Pod": "drivers/channel/change-proxy",
+          "a Ready endpoint rechecks a Gateway listed before IP assignment": "network/enforce-egress",
           "a deleting Ready Pod still counts against the retried Gateway limit": "drivers/channel/change-proxy",
           "missing and ambiguous Gateway evidence stays separate from confirmed observations": "drivers/channel/change-proxy",
           "a Gateway CONNECT probe reports fixed progress and requires a successful exec": "drivers/channel/change-proxy",
@@ -2053,7 +2054,8 @@
           "deploy refuses empty and nonempty saved repository policies without native delivery": "drivers/repo/git-access",
           "public Agent revisions return the selected binding without private credential resolution metadata": "credentials/manage-source",
           "native browser access accepts operate while administer answers remain exact": "agent/open-native-admin",
-          "an IAM failure on any caller permission decision fails the whole answer instead of reading as a denial": "drivers/iam/grant-access"
+          "an IAM failure on any caller permission decision fails the whole answer instead of reading as a denial": "drivers/iam/grant-access",
+          "the Agent configuration schema describes the pinned OpenClaw runtime and needs Namespace read": "drivers/configuration/apply"
         }
       }
     },
