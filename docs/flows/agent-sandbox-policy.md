@@ -1,7 +1,7 @@
 ---
 created: 2026-10-15
 updated: "2026-12-16"
-last_updated_session: "authoring-run/49bc282a-a88c-4afd-8f9a-f994de77ca5a"
+last_updated_session: "authoring-run/e16aa9e1-7ead-4c76-9238-666d537bb857"
 ---
 
 # Agent sandbox policy flow
@@ -203,23 +203,20 @@ verifies the current policy against the replacement revision's baseline before
 composing managed Git routes. OpenClaw workers use the Supervisor CA for
 inspected GitHub reads, even without a Git credential.
 
-For a saved repository policy and a bound Channel Secret,
-`packages/occ/src/deployment-channels.ts:startDeploymentValidation` checks
-deployment admission before handing the Secret to the Channel provider.
-Preview shares the Channel handoff transaction. Both handoff and final
-admission (`admitPreparedDeployment`) use Read Committed and lock the ceiling
-before the Namespace. IAM sees changes committed during the wait, even on
-connections that default to Repeatable Read.
-Dependency failures return retryable `503 DEPENDENCY_UNAVAILABLE`. Incompatible
-Compute returns `409 RESOURCE_CONFLICT` with recovery instructions. Credential
-failures use the Channel response. IAM denials return `403 FORBIDDEN`.
+For saved repository grants, `packages/occ/src/deployment-channels.ts:startDeploymentValidation`
+checks admission before Channel Secret handoff. Preview shares that transaction.
+Both preview and `admitPreparedDeployment` use Read Committed and lock the ceiling
+before the Namespace so IAM sees changes committed during the wait.
+Dependencies return retryable 503, incompatible Compute 409, IAM denials 403
+and credential failures the Channel response.
 
-`applyAgentSandboxPolicy` checks Agent `manage_policy` and SandboxPolicy
-`update` and `read` before disclosing saved additions. It requires the exact
-active revision and a supporting Driver. One transaction saves supplied
-changes, records the pending application and queues work. Omitting additions
-keeps the saved policy version. Provider readback confirms enforcement.
-CLI `--file` sends checked JSON.
+`applyAgentSandboxPolicy` requires the exact active revision and a supporting
+Driver. Repository delivery requires deployment. With staged credentials,
+`activationComplete` requires deployment success: before then, a retry can
+restore the original policy. OCC rechecks Plugin authority.
+`sandboxPolicyForLiveEdit` compiles additions against the running bindings,
+not the draft. One transaction saves supplied changes, records the pending
+application and queues work. Omitting additions keeps the saved version.
 
 ### 3. Reconcile provider effects
 
@@ -230,20 +227,21 @@ binding, deployment grant or authorized metadata GET. A metadata grant
 cannot replace a Plugin's exact authority.
 
 `apps/controller/src/worker/sandbox-policy.ts:reconcileSandboxPolicy` locks the
-same lifecycle owners and rechecks current authority, ceiling, Driver identity,
-and Compute placement. `sandboxNetworkAuthorityRetained` requires exact ceiling coverage
-for ports that allow private answers. A broader ceiling cannot expand a
-pending request. The Worker rechecks Driver admission, records the provider
-version and reuses it with the operation ID. The claim lease bounds reads
-and writes. Transaction failure rolls back the pass.
+same owners and rechecks authority, Plugin requests, Driver admission and
+Compute placement. Pending withdrawals block live writes.
+`sandboxNetworkAuthorityRetained` requires exact ceiling coverage for private
+answers. The Worker pins the provider version to the operation ID. The claim
+lease bounds reads and writes.
 
 `apps/controller/src/drivers/sandbox/openshell/driver.ts` checks ownership and
-preserves static policy and generated access. Before `UpdateConfig`, a changed
-resource version with a different policy fails as `SANDBOX_POLICY_PROVIDER_FAILED`.
-After a refused write, the Worker reads status again and confirms its lease.
-The same version and policy check applies to this read.
-Only a loaded active match counts as `applied`. Loading can continue until
-the deadline. Shutdown during readback rolls back the pass for recovery.
+preserves static policy and generated access. OpenShell keeps credential rule
+names stable when it replaces ordinary grants. Withdrawal removes the binding's
+routes from the loaded policy, not from the original revision or the latest draft.
+Before `UpdateConfig` and on readback after refusal, an unexpected version
+and policy fail as `SANDBOX_POLICY_PROVIDER_FAILED`. The Worker rechecks its
+lease. Only an active, loaded match counts as `applied`. Loading can continue
+until the deadline. Shutdown rolls back readback for recovery.
+
 When abandoned claims exhaust retries, `failAbandonedSandboxPolicies` records
 the queue and application failures together in `transactWithQueue`. [Audit delivery](audit-ledger.md)
 follows commit. Failure preserves the last confirmed evidence and cannot
@@ -354,6 +352,8 @@ credentialed hosts, ports and paths before persistence.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-16 20:29: Trace live edits after activation and withdrawal of credential routes. (authoring-run/e16aa9e1-7ead-4c76-9238-666d537bb857 - 7f9e5c3039)
 
 - 2026-12-16 18:56: Reject unaccounted Plugin requests during recovery. (authoring-run/49bc282a-a88c-4afd-8f9a-f994de77ca5a - e469955bd12108e10744f592e8cb0dca6be15e05)
 

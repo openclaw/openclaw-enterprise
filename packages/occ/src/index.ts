@@ -492,6 +492,7 @@ export type { SandboxPolicyPreview } from "./sandbox-policy.ts";
 export { checkedSandboxPolicySnapshot } from "./sandbox-policy-admission.ts";
 export {
   effectiveSandboxAdditions,
+  sandboxPolicyForLiveEdit,
   pluginNetworkAuthorityRetained,
 } from "./agent-deployment-admission.ts";
 export type {
