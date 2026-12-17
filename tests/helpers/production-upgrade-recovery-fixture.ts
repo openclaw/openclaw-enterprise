@@ -988,10 +988,15 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
         // Rewrites the candidate database URL the Pod receives, such as its scheme or port.
         databaseUrl?: (url: string) => string,
         fixtureFiles?: readonly string[],
+        generatedAt?: number,
       ) => {
+        // Age the Job before the Pod runs, without advancing the Pod's own timers.
         const { stdout } = await execute(
           process.execPath,
           [
+            ...(generatedAt === undefined
+              ? []
+              : [`--import=data:text/javascript,Date.now=()=>${generatedAt}`]),
             "scripts/upgrade-startup-preflight.ts",
             action,
             join(evidence, "preflight-rendered.jsonl"),

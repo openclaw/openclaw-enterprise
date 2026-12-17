@@ -39,7 +39,52 @@ const draftRefusal = "Agent draft refused:";
 // Kubernetes refuses a Secret whose values exceed 1 MiB in total.
 const secretLimitBytes = 1024 * 1024;
 
-const identityCheck = `
+// A stopped Agent may still need first setup. Only a full API Job loads the
+// selected image's contracts. A matching on-disk marker can make a stale pin
+// harmless, so report it separately from the mandatory Installation check.
+const workspaceCheck = (timeoutSeconds: number) => `
+  if (process.env.${componentVariable} === "api") {
+    let result = "unavailable";
+    const expected = contracts.WORKSPACE_DEFAULTS_ID;
+    // With synchronized clocks, generation precedes both Job and Pod start.
+    // Allow 5s for four queries and another 5s for clock skew, exit and Job completion.
+    const jobAgeMs = Date.now() - ${Date.now()};
+    if (typeof expected === "string" && /^[a-f0-9]{64}$/.test(expected) &&
+        jobAgeMs >= 0 && jobAgeMs + 10000 < ${timeoutSeconds * 1000} &&
+        performance.now() - identityStart < 8000) {
+      // The mandatory read and rollback succeeded. Bound each of the four
+      // optional round trips locally too: a server timeout cannot detect a lost reply.
+      identityClient.off("error", identityFailure);
+      let disconnected = false;
+      identityClient.on("error", () => { disconnected = true; });
+      const query = (text) => identityClient.query({ text, query_timeout: 1250 });
+      try {
+        await query("BEGIN READ ONLY");
+        await query("SET LOCAL statement_timeout = '1s'");
+        // The pin is exactly 64 hex characters. Check both sides of the provisioning
+        // handoff in one snapshot without returning any workspace content.
+        const { rows } = await query(
+          "SELECT CASE WHEN EXISTS (SELECT FROM occ.workspace_setups " +
+          "WHERE NOT completed AND defaults_id <> '" + expected + "') OR EXISTS (" +
+          "SELECT FROM occ.agent_provisioning_work WHERE agent_id IS NULL " +
+          "AND completed_phase = 'admitted' AND status IN ('queued', 'running', 'failed') " +
+          "AND plan->>'workspaceDefaultsId' <> '" + expected + "' " +
+          "AND jsonb_typeof(plan->'initialWorkspaceFiles') = 'object' " +
+          "AND plan->'initialWorkspaceFiles' <> '{}'::jsonb) " +
+          "THEN 'mismatch' ELSE 'clear' END AS workspace_defaults",
+        );
+        await query("ROLLBACK");
+        const status = rows[0]?.workspace_defaults;
+        if (!disconnected && rows.length === 1 && (status === "mismatch" || status === "clear")) result = status;
+      } catch {
+        // Discard the client below, including any open read-only transaction. Never log database errors.
+      }
+    }
+    process.stdout.write("workspace-defaults-" + result + "\\n");
+  }
+`;
+
+const identityCheck = (advisory = "") => `
 // Use the candidate's connection owner, including its TLS and credential handling.
 // This module predates the upgrade helper. Do not bootstrap or construct State:
 // this check must also work before the candidate's migrations have been applied.
@@ -87,7 +132,7 @@ try {
     throw new Error();
   }
   await identityClient.query("ROLLBACK");
-  identityClient.release(true);
+${advisory}  identityClient.release(true);
   identityClient = undefined;
   await identityPool.end();
 } catch {
@@ -104,7 +149,7 @@ clearTimeout(identityDeadline);
 // preflight, which reads the Kubernetes version and Namespaces with the Pod's
 // service account; it refuses, for example, single-cluster split-layout storage.
 // Other Compute Drivers keep the load-only check.
-const startupCheck = `
+const startupCheck = (timeoutSeconds: number) => `
 if (process.env.${componentVariable} === "api") {
   try {
     const { humanLoginConfiguration } = await import("/app/apps/controller/src/auth/index.ts");
@@ -292,7 +337,8 @@ if (process.env.${draftsVariable} !== undefined) {
     process.stdout.write("agent-draft-check-unavailable\\n");
   }
 }
-${identityCheck}
+const identityStart = performance.now();
+${identityCheck(workspaceCheck(timeoutSeconds))}
 process.stdout.write("installation-startup-ready\\n");
 `;
 
@@ -1031,7 +1077,7 @@ function job(
     storedInstallationPath,
     withDrafts,
   ]: JobArguments,
-  check = startupCheck,
+  check = startupCheck(timeoutSeconds),
 ): JobManifest {
   if (component === "migration") {
     return migrationJob(renderedPath, name, namespace, release, image, timeoutSeconds);
@@ -1521,7 +1567,7 @@ function run(command: Command): string | number {
       return JSON.stringify(
         job(
           command.input,
-          identityCheck + 'process.stdout.write("installation-startup-ready\\n");',
+          identityCheck() + 'process.stdout.write("installation-startup-ready\\n");',
         ),
       );
     case "child":
