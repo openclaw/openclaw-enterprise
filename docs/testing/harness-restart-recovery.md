@@ -32,7 +32,8 @@ eligible turn must keep the session ID and show one restart continuation, one
 final answer, and one workspace write without a second user message.
 
 A separate case kills the Gateway process while its wrapper stays alive.
-The direct Codex chat has no saved requester for recovery. The test requires
+The Gateway does not save the requester when it accepts this direct Codex chat.
+The crash prevents the Gateway from saving it at shutdown. The test requires
 one refusal that identifies the missing sign-in, the same session ID, one
 original input, one workspace write, and no continuation or final answer.
 A fresh turn in another session must succeed.
