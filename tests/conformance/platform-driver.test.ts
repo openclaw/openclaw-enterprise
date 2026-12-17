@@ -1,3 +1,4 @@
+import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 import { workspaceSetupFixture } from "../helpers/kubernetes-workspace-setup.ts";
 import { channelEgressOptions, slackChannelDrivers } from "../helpers/channel-egress.ts";
 import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
@@ -170,15 +171,31 @@ test("both configuration readers reject credentials in decoded nested values", a
       { mode: 0o600 },
     );
   };
-  for (const space of ["\t", "\n"]) {
-    write("Bearer" + space + "synthetic");
+  for (const value of [
+    "Bearer\tsynthetic",
+    "Bearer\nsynthetic",
+    "Authorization: Basic " + Buffer.from("reader:synthetic").toString("base64"),
+    syntheticCredentialUrl({
+      username: "reader",
+      password: "synthetic",
+      host: "broker.example.test",
+    }),
+    "--password=synthetic",
+  ]) {
+    write(value);
     await assert.rejects(loadStartup(), /must not contain a plaintext credential/);
     assert.throws(loadManifest, /Cannot load Platform manifest for reports/);
   }
-  const benign = "first line\nsecond line";
-  write(benign);
-  await loadStartup();
-  assert.deepEqual(loadManifest().manifest.sidecars?.[0]?.args, [benign]);
+  for (const benign of [
+    "first line\nsecond line",
+    "--password-file=/run/identity/password",
+    "/run/identity/token",
+    "https://broker.example.test:8443/v1/token?user=reader@example.test",
+  ]) {
+    write(benign);
+    await loadStartup();
+    assert.deepEqual(loadManifest().manifest.sidecars?.[0]?.args, [benign]);
+  }
 });
 
 test("Compute refuses reserved Gateway variables before replacement", () => {

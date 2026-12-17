@@ -107,6 +107,10 @@ platformPolicy:
   configMaps: [report-settings]
 ```
 
+Keep credentials out of manifests. OCC rejects literal Basic authorization
+headers, password arguments such as `--password=value` and URLs containing
+a password. Use file paths for approved inputs.
+
 Create the immutable ConfigMap in the Agent's Gateway namespace. Use this
 data-only manifest.
 
@@ -183,7 +187,9 @@ Worker can still repair that predecessor after the candidate fails.
 After deployment succeeds, removing `deploy` or disabling the deployer's
 account does not stop the Agent. The Worker repairs that active revision
 from its saved inputs. A selected revision can still be activating. Until
-deployment succeeds, its deployer must remain authorized.
+deployment succeeds, its deployer must remain authorized. If the original
+deployment exhausts recovery after publication, the Worker retires that
+failed candidate. This rule also applies to detach.
 
 Resource and credential permissions remain independent. For revisions with
 bound credentials the Worker rechecks grants during maintenance. Confirmed
