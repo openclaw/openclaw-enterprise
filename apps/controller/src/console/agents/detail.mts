@@ -3092,6 +3092,11 @@ export async function renderAgentDetail(
       formerCurrent.add(currentRevisionId);
     }
     const revisionChanged = freshAgent.activeRevisionId !== currentRevisionId;
+    const confirmedDeployment =
+      afterSuccess &&
+      !selectionConfirmedAfterSuccess &&
+      freshAgent.activeRevisionId === activityRevisionId &&
+      freshAgent.desiredRuntimeState === "running";
     if (revisionChanged || afterSuccess) {
       selectionConfirmedAfterSuccess = afterSuccess;
     }
@@ -3131,7 +3136,9 @@ export async function renderAgentDetail(
           void renderTab();
         }
       }
-      // Native admin access depends on the serving version, so a finished deployment rereads it.
+    }
+    // Compute can publish the browser route after the version is already selected.
+    if (servingChanged || confirmedDeployment) {
       nativeAdmin.refresh();
     }
     if (revisionResult) {

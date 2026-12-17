@@ -779,6 +779,63 @@ for (const [from, to] of [
   });
 }
 
+test("Open Agent UI recovers when the selected version finishes activation", async (t) => {
+  const { DEPLOYMENT_POLL_MS } = await importConsoleModule("agents/deployment-evidence.mjs");
+  const access = { routePublished: true, successorSelected: false };
+  const { fixture, namespace, agent, current, next, page, record, summary } =
+    await deployingVersion(t, "Browser route activation", {
+      beforeLogin: (page, { namespace, agent, current, next }) =>
+        page.route(`**/namespaces/${namespace.id}/agents/${agent.id}/native-admin`, (route) => {
+          if (!access.routePublished) {
+            return route.fulfill(UNAVAILABLE);
+          }
+          const host = `${agent.id}.agents.example.test`;
+          return route.fulfill({
+            json: {
+              data: {
+                status: "available",
+                mode: "admin",
+                host,
+                origin: `https://${host}`,
+                activeRevisionId: access.successorSelected ? next.id : current.id,
+                url: `https://${host}/`,
+              },
+              meta: { requestId: "req_test_native_activation" },
+            },
+          });
+        }),
+    });
+  const launch = page.getByRole("link", { name: "Open Agent UI", exact: true });
+  await launch.waitFor();
+  await showDeploymentTab(page);
+
+  // The worker can select v2 while its browser route is unpublished and deployment is running.
+  access.routePublished = false;
+  access.successorSelected = true;
+  await fixture.activateRevision(namespace.id, agent.id, next.id, current.id);
+  await page.getByRole("button", { name: "Refresh deployment", exact: true }).click();
+  await page
+    .getByText("Service unavailable. The read could not be completed. Try again.")
+    .waitFor();
+  await summary.getByText("v2 · In progress", { exact: true }).waitFor();
+  assert.match(await summary.innerText(), /Selected for service\s+v2/);
+  assert.equal(await launch.count(), 0);
+  assert.equal(
+    await page
+      .getByRole("button", { name: "Open Agent UI", exact: true })
+      .getAttribute("aria-disabled"),
+    "true",
+  );
+
+  // Completion changes the deployment outcome while the selected version stays v2.
+  access.routePublished = true;
+  record.status = "succeeded";
+  await page.clock.runFor(DEPLOYMENT_POLL_MS);
+  await summary.getByText("v2 · Completed", { exact: true }).waitFor();
+  await launch.waitFor({ timeout: 3000 });
+  assert.equal(await launch.getAttribute("href"), `https://${agent.id}.agents.example.test/`);
+});
+
 // A Configuration tab parked while the deployment fails shows Failed when it comes back: a failed
 // version that never became current is not history (finding 2403).
 test("A deploying version's parked Configuration tab says Failed once the deployment fails", async (t) => {

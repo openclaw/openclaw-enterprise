@@ -153,11 +153,13 @@ ring, including its bottom edge, is visible. Repeat at 390 px.
     hover. **View admitted native configuration** is dark and underlined, not
     accent, and still opens the JSON. In **Components / Dialogs / Plugins
     (wide)**, **Access and credential setup** looks the same.
-15. Open **Components / Native admin / Refreshing access**. Tab to **Refresh
-    access** and press Enter. While it reads (1.5 s) it keeps focus. Repeat and
-    press Tab during the read: focus stays where you moved it. On **Available
-    once a deployment completes**, focus the unavailable **Open Agent UI**
-    before the poll lands: the live link that replaces it keeps focus.
+15. In **Components / Native admin / Refreshing access**, press Enter on
+    **Refresh access**. Focus stays during the 1.5-second read. Repeat and press
+    Tab during the read. Focus stays where you moved it. In **Available once a
+    deployment completes**, focus the unavailable **Open Agent UI**. The live
+    link keeps focus when the poll completes. In **Browser route ready after
+    version selection**, wait for v7 to show **Completed**, then open
+    **Open Agent UI** without reloading.
 
 16. Open **Pages / Create Agent / OpenAI with Codex harness** at 1280 x 800.
     The form is taller than the window. **Cancel**, **Start over** and

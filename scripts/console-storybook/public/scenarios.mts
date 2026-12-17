@@ -1841,6 +1841,24 @@ const authoredScenarios = {
     ],
     gap: "The deployment, its activation and native admin access are simulated.",
   } satisfies LocalScenario,
+  nativeAvailableAfterActivation: {
+    group: "Components/Native admin",
+    name: "Browser route ready after version selection",
+    path: `${candidateVersion}&tab=deployment`,
+    deployed: true,
+    candidateDeploymentStatus: "running",
+    candidateSelected: true,
+    candidateActivates: true,
+    nativeAdmin: "available",
+    rules: [{ suffix: "/native-admin", once: true, status: 503, code: "DEPENDENCY_UNAVAILABLE" }],
+    description:
+      "v7 is already selected while its browser route is unavailable. When deployment completes, the Console checks browser access again for v7.",
+    steps: [
+      "Check that v7 is selected while deployment is in progress and Open Agent UI is unavailable.",
+      "Wait for v7 to show Completed. Open Agent UI appears without a page reload. Select it to open the Agent UI fixture in a new tab.",
+    ],
+    gap: "The deployment and browser route are simulated.",
+  } satisfies LocalScenario,
   ...agentDetailScenarios.layout,
   workspaceLoading: {
     group: "Components/Workspace",
