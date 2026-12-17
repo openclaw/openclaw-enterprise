@@ -504,7 +504,7 @@ function continuingMaintenanceSql(
       FOR NO KEY UPDATE OF namespace
     ), continuing_agents AS MATERIALIZED (
       SELECT agent.namespace_id, agent.id, agent.active_revision_id, agent.desired_runtime_state,
-             agent.platform_state, agent.predecessor_replacement
+             agent.platform_state
       FROM occ.agents AS agent
       WHERE (agent.namespace_id, agent.id) IN (
         SELECT namespace_id, agent_id FROM continuing_sources
@@ -791,29 +791,9 @@ const FAIL_EXHAUSTED_NAMESPACES_SQL = `
     RETURNING namespace.id
   )`;
 
-// The claim can expire before an exclusive handoff, including a detach with
-// no resources of its own. Save proof from the same locked Agent as recovery.
-// A later deployment may retarget the handoff before maintenance observes it.
-const RECOVERED_BEFORE_PLATFORM_STOP = `EXISTS (
-    SELECT 1 FROM continuing_agents AS owner
-    JOIN occ.agent_revisions AS prior ON prior.namespace_id=owner.namespace_id
-      AND prior.agent_id=owner.id AND prior.id=owner.active_revision_id
-    JOIN occ.agent_revisions AS candidate ON candidate.namespace_id=owner.namespace_id
-      AND candidate.agent_id=owner.id AND candidate.id=transitioned.revision_id
-    WHERE transitioned.state='failed_permanent'
-      AND transitioned.idempotency_key='agent_revision:' || candidate.id || ':reconcile'
-      AND owner.namespace_id=transitioned.namespace_id AND owner.id=transitioned.agent_id
-      AND (prior.platform <> '[]'::jsonb OR candidate.platform <> '[]'::jsonb)
-      AND candidate.admitted_spec #>> '{harness,mode}' = 'dedicated'
-      AND owner.predecessor_replacement->>'phase' = 'pre-stop'
-      AND owner.predecessor_replacement->>'predecessorRevisionId' = prior.id
-      AND owner.predecessor_replacement->>'candidateRevisionId' = candidate.id
-  )`;
-
 /** Persist only the work progress that revision recovery requires. Audit delivery is separate. */
 const recordProgressCteSql = ({
   filter = "",
-  recovery = false,
   reasonCode = "$4::text",
   details = "'{}'::jsonb",
   action = "'reconcile'",
@@ -821,12 +801,7 @@ const recordProgressCteSql = ({
 } = {}) => `progress AS (
   INSERT INTO occ.controller_work_progress (id, work_id, occurred_at, reason_code, outcome, refusal, candidate_not_started, candidate_stopped, stop_yielded)
   SELECT 'prg_' || gen_random_uuid()::text, transitioned.idempotency_key, clock_timestamp(), ${reasonCode}, ${outcome},
-    (${details})->>'refusal',
-    ${
-      recovery
-        ? RECOVERED_BEFORE_PLATFORM_STOP
-        : `COALESCE((${details})->'candidateNotStarted' = 'true'::jsonb, false)`
-    },
+    (${details})->>'refusal', COALESCE((${details})->'candidateNotStarted' = 'true'::jsonb, false),
     COALESCE((${details})->'candidateStopped' = 'true'::jsonb, false),
     COALESCE((${details})->'stopYielded' = 'true'::jsonb, false)
   FROM transitioned WHERE transitioned.revision_id IS NOT NULL AND ${action} = 'reconcile' ${filter}
@@ -2062,7 +2037,6 @@ export class PostgresWorkQueue {
                      )}
                      ${SETTLE_PROVISIONING_FAILURE_SQL}
                      ${recordProgressCteSql({
-                       recovery: true,
                        reasonCode: `CASE WHEN transitioned.idempotency_key IN (SELECT idempotency_key FROM recovering_activations)
                           THEN '${ACTIVE_REVISION_RECOVERY}'
                           WHEN transitioned.idempotency_key IN (SELECT idempotency_key FROM recovering_predecessor_stops)
@@ -2132,7 +2106,6 @@ export class PostgresWorkQueue {
                      )}
                      ${SETTLE_PROVISIONING_FAILURE_SQL}
                      ${recordProgressCteSql({
-                       recovery: true,
                        reasonCode: `CASE WHEN transitioned.state = 'queued' THEN '${PREDECESSOR_STOP_RECOVERY}'
                           WHEN transitioned.idempotency_key IN (SELECT idempotency_key FROM withdrawn_staged_activations)
                           THEN 'CREDENTIAL_WITHDRAWN' ELSE $4::text END`,
@@ -2246,7 +2219,6 @@ export class PostgresWorkQueue {
        ${transferRepositoryCleanupSql(CONTINUING_MAINTENANCE_SOURCE_SQL, "true")}
        ${SETTLE_PROVISIONING_FAILURE_SQL}
        ${recordProgressCteSql({
-         recovery: true,
          reasonCode: `CASE WHEN transitioned.idempotency_key IN (SELECT idempotency_key FROM recovering_activations)
             THEN '${ACTIVE_REVISION_RECOVERY}'
             WHEN transitioned.idempotency_key IN (SELECT idempotency_key FROM recovering_predecessor_stops)
@@ -2304,7 +2276,6 @@ export class PostgresWorkQueue {
        ${transferRepositoryCleanupSql(CONTINUING_MAINTENANCE_SOURCE_SQL, "true")}
        ${SETTLE_PROVISIONING_FAILURE_SQL}
        ${recordProgressCteSql({
-         recovery: true,
          reasonCode: `CASE WHEN transitioned.state = 'queued' THEN '${PREDECESSOR_STOP_RECOVERY}' ELSE $4::text END`,
        })}
        SELECT transitioned.*, progress.reason_code AS progress_reason, progress.refusal AS progress_refusal,

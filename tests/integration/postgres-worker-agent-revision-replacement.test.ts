@@ -11,11 +11,13 @@ import test, { after, type TestContext, type TestOptions } from "node:test";
 import type { Agent, ComputeDriver } from "../../packages/contracts/src/index.ts";
 import {
   ActivationPendingError,
+  PostgresMetricsSnapshot,
   SandboxGatewayUnavailableError,
   SandboxRevisionUnsupportedError,
   type ControllerWorkState,
   type DeploymentStatusResult,
 } from "../../packages/occ/src/index.ts";
+import { createOccMetrics } from "../../apps/controller/src/metrics/index.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
@@ -95,7 +97,7 @@ const {
 }: {
   setup(
     context: Pick<TestContext, "after">,
-    options?: Pick<SetupOptions, "leaseDurationMs" | "maxAttempts" | "repoDriver">,
+    options?: Pick<SetupOptions, "leaseDurationMs" | "maxAttempts" | "repoDriver" | "metrics">,
   ): Promise<ReplacementFixture>;
   cleanup: FixtureFactory["cleanup"];
   revisionTest(
@@ -1719,17 +1721,30 @@ for (const phase of [
   "unpublished candidate superseded",
   "lease lost before stop",
   "detach lease lost before stop",
+  "retargeted replacement lease lost",
+  "retargeted detach lease lost",
   "lost activation recovery",
   "failed recovery completion",
   "lost detach recovery",
   "Stop before publication",
+  "delete before publication",
   "superseded before preflight failure",
 ] as const) {
   test(`Platform replacement and cleanup: ${phase}`, requiresPostgres, async (t) => {
+    const pendingTeardown =
+      phase === "Stop before publication" || phase === "delete before publication";
     const failedCompletion = phase === "failed recovery completion";
     const lostActivation =
       failedCompletion || phase === "lost activation recovery" || phase === "lost detach recovery";
-    const fixture = await setup(t, { maxAttempts: lostActivation ? 1 : 2 });
+    const metrics = lostActivation
+      ? createOccMetrics("worker", () =>
+          new PostgresMetricsSnapshot(fixture.observerPool).collect(),
+        )
+      : undefined;
+    const fixture = await setup(t, {
+      maxAttempts: lostActivation ? 1 : 2,
+      ...(metrics && { metrics }),
+    });
     const owner = await fixture.agent("platform-detach", { executionMode: "dedicated" });
     const { controller, namespace, actor } = fixture;
     const target = { namespaceId: namespace.id, agentId: owner.id };
@@ -1760,7 +1775,7 @@ for (const phase of [
     controller.installPlatformDrivers([registration, replacement]);
     const driver = countingExclusiveCompute(fixture, {
       ready: (revision) =>
-        phase !== "Stop before publication" &&
+        !pendingTeardown &&
         (phase !== "unpublished candidate superseded" || revision.revision !== 2),
       onPrepare(revision) {
         if (phase === "failed before publication" && revision.revision === 2) {
@@ -1874,17 +1889,29 @@ for (const phase of [
       ]);
     };
     await start();
-    if (phase === "Stop before publication") {
+    if (pendingTeardown) {
       await waitFor("first Gateway waiting for readiness", async () =>
         driver.running.has(first.id) ? true : undefined,
       );
       await fixture.stop();
       assert.equal(await activeRevisionId(fixture, owner), null);
-      // Let a different operator's Stop drain the unready workload first.
-      // Neither the original claim nor a repeat Stop may reattribute it.
+      // A newer, unstarted admission cannot hide the unready workload.
+      // A different operator owns teardown even when the deployment runs later.
+      const newer = await deploy([]);
+      await deferWork(fixture.observerPool, newer.idempotencyKey);
       const operator = `operator-${randomUUID()}`;
       await fixture.copyActorGrants(operator, { withoutActions: ["deploy"] });
       await deferWork(fixture.observerPool, first.idempotencyKey);
+      if (phase === "delete before publication") {
+        await controller.deleteAgent(operator, namespace.id, owner.id);
+        await start();
+        await waitFor("unpublished Agent deletion", async () =>
+          (await fixture.currentAgent(owner)) === undefined ? true : undefined,
+        );
+        assert.equal(driver.running.has(first.id), false);
+        await checkCleanup(first, registration.id, operator);
+        return;
+      }
       await controller.stopAgent(operator, namespace.id, owner.id);
       await start();
       await waitFor(
@@ -1898,19 +1925,34 @@ for (const phase of [
     }
     await fixture.work(first, "succeeded");
     await fixture.stop();
-    if (phase === "lease lost before stop" || phase === "detach lease lost before stop") {
-      // The last deployment claim expires with the exact pre-stop handoff
-      // intact. Releasing the candidate must allow the serving Agent to repair.
-      const detach = phase === "detach lease lost before stop";
+    const retargeted =
+      phase === "retargeted replacement lease lost" || phase === "retargeted detach lease lost";
+    if (
+      retargeted ||
+      phase === "lease lost before stop" ||
+      phase === "detach lease lost before stop"
+    ) {
+      // Admission can retarget the serving revision's handoff while the Worker
+      // is offline. Expire the middle claim before the last candidate runs.
+      const detach =
+        phase === "detach lease lost before stop" || phase === "retargeted detach lease lost";
       const candidate = await deploy(detach ? [] : [replacement.id]);
+      const latest = retargeted ? await deploy([replacement.id]) : undefined;
+      if (latest) {
+        await deferWork(fixture.observerPool, latest.idempotencyKey);
+      }
       const claim = required(await recovery.claim(), "unpublished replacement");
       assert.equal(claim.idempotencyKey, candidate.idempotencyKey);
       await fixture.expireClaim(claim, claim.claimToken);
       assert.equal((await recovery.recoverStale()).failedPermanent, 1);
       const before = driver.preparations(first);
-      await start();
+      await start([registration]);
       if (!detach) {
         await checkCleanup(candidate, replacement.id);
+      }
+      if (latest) {
+        // A missing registration rejects the newest deployment before stop.
+        await waitForWorkStateDue(fixture, latest, "failed_permanent");
       }
       const repair = await enqueueMaintenance(fixture, owner, first);
       await fixture.work(repair, "succeeded");
@@ -1960,6 +2002,12 @@ for (const phase of [
       if (!detach) {
         await checkCleanup(candidate, replacement.id);
       }
+      // The deployment failed, but the subsequent release completed.
+      await fixture.stop();
+      assert.match(
+        await required(metrics, "recovery metrics").exposition(),
+        /occ_reconciliation_attempts_total\{[^\n]*work_kind="agent_credential_withdrawal"[^\n]*outcome="success"[^\n]*\} 1(?:\n|$)/,
+      );
       return;
     }
     if (phase === "superseded before preflight failure") {
@@ -2059,6 +2107,15 @@ for (const phase of [
       assert.equal(reachedPublication, false);
       assert.equal(await activeRevisionId(fixture, owner), first.id);
       assert.ok(driver.count(first) > 0);
+      // The pointer still names the predecessor, but the handoff already
+      // reached stopping. Failed deployment must not resurrect it.
+      const repairs = driver.preparations(first);
+      const tick = await enqueueMaintenance(fixture, owner, first);
+      const pass = await waitFor("maintenance after confirmed stop", () =>
+        fixture.state.read((view) => view.operations.findWorkAttempt(tick.idempotencyKey)),
+      );
+      assert.equal(pass.code, "SUCCESSOR_EXECUTION_ADMISSION_UNAVAILABLE");
+      assert.equal(driver.preparations(first), repairs);
       await checkCleanup();
       await fixture.stop();
       const next = await deploy([]);

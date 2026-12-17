@@ -160,11 +160,12 @@ and frozen IDs on deployment. `servingPlatformRevision` requires
 a matching active revision and a successful deployment record. Publishing
 the pointer can precede activation. The original claim still checks
 `deploy`. A pending detach also checks the caller before stopping the
-Gateway. `beforePlatformStop` uses the exact predecessor and candidate in
-the durable `pre-stop` record. If registration or ConfigMap checks exhaust
-retries, `commitRevisionTransition` checks that record under the Agent lock.
-It saves `candidateNotStarted` with the terminal failure so maintenance can
-repair the serving revision. A `stopping` record still prevents repair.
+Gateway. `beforePlatformStop` checks the exact handoff for an admission refusal.
+For repair, `runtimeSuccessor` checks the active owner and current `pre-stop`
+target. A replacement can change that target while the Worker is offline.
+If the latest deployment fails, the same boundary covers failed exclusive
+candidates between the serving revision and that target. A `stopping` record
+still prevents repair.
 
 `commitRevisionTransition` saves `publishedDetach` with the new active
 pointer. A retry can then recognize the pending detach even though its
@@ -202,9 +203,8 @@ after the remaining resources. The worker settles deletion only from the resulti
 Worker `recordPlatformWithdrawal` queues release on confirmed withdrawal or
 terminal candidate failure.
 
-`packages/occ/src/state/postgres-work-queue.ts:recoverStale` saves the same
-pre-stop proof for a lost final claim, including a detach. A published
-deployment gets one recovery attempt. If that attempt fails, the original
+`packages/occ/src/state/postgres-work-queue.ts:recoverStale` gives a published
+deployment one recovery attempt after loss of its final claim. If that attempt fails, the original
 deployment transfers cleanup even if the pointer still names it.
 `releasePlatform` closes credentials and stops the exact revision.
 Compute deletes its copies and NetworkPolicy.
@@ -216,8 +216,9 @@ repeat if that candidate fails and the predecessor pointer remains.
 `completeSupersededRevision` confirms that an unpublished exclusive candidate
 has stopped. The claim records cleanup and the stop evidence together.
 `runtimeSuccessor` can then resume repair if the newer replacement failed
-before handoff. `finalizeAgentStop` attributes cleanup of the pending
-candidate to the Stop operator. Rechecking history adds no cleanup events.
+before handoff. `auditPlatformTeardown` checks the active revision and batches
+lookups for newer pending deployments during Stop and deletion. It attributes cleanup to the operator
+before deletion removes the Work. Rechecking history adds no events.
 See [Platform Driver verification](../testing/ci.md#platform-driver).
 
 ## Debugging and Verification
@@ -249,6 +250,8 @@ See [Platform Driver verification](../testing/ci.md#platform-driver).
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-16 16:24: Trace retargeted replacements and cleanup during Agent deletion. (01a2585b-a432-7670-aa3f-b280ae628f9e - f5eaae4a4)
 
 - 2026-12-16 16:13: Trace failed Platform activation recovery, repair and pending Stop. (01a2585b-a432-7670-aa3f-b280ae628f9e - c9adfec9a)
 

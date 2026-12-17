@@ -1140,7 +1140,7 @@ function revisionStartupSourceIds(
 }
 
 interface AgentDeletionDispatchResult extends DispatchResult {
-  readonly retiredActive?: Readonly<AgentRevision> | undefined;
+  readonly retiredRevisions?: readonly Readonly<AgentRevision>[];
   readonly delayMs?: number;
   readonly abandonedProvisioningEffect?: {
     readonly workId: string;
@@ -3021,6 +3021,7 @@ export class ControllerWorker {
       if (revision === null) {
         requireClaimRenewal(await this.queue.heartbeat(claim));
         await this.queue.complete(claim, { code: "AGENT_DELETED" });
+        this.passOutcome = "success";
         return;
       }
       // A published detach has no registrations. The recorded withdrawal
@@ -3046,11 +3047,13 @@ export class ControllerWorker {
         await this.appendPlatformCleanup(unit, claim, revision);
         await queue.complete(claim, { code: "PLATFORM_WITHDRAWN" });
       });
+      this.passOutcome = "success";
     } catch (error) {
       if (error instanceof WorkClaimLostError) {
         throw error;
       }
       await this.queue.defer(claim, { code: "PLATFORM_RELEASE_PENDING" }, { delayMs: 5000 });
+      this.passOutcome = "pending";
     }
   }
 
@@ -4789,6 +4792,45 @@ export class ControllerWorker {
     );
   }
 
+  // Use the already drained revisions. A later, unstarted admission can
+  // hide a pending Gateway. Deletion must collect evidence before removing Work.
+  private async auditPlatformTeardown(
+    unit: PlatformUnitOfWork,
+    claim: ClaimedWork,
+    agent: Readonly<Agent>,
+    revisions: readonly Readonly<AgentRevision>[],
+  ) {
+    if (!revisions.some((r) => r.platform?.length)) {
+      return;
+    }
+    const saved = await unit.agents.platformState(agent.namespaceId, agent.id);
+    const auditedThrough = revisions.find((r) => r.id === saved.auditedStop)?.revision ?? 0;
+    const active = revisions.find((r) => r.id === agent.activeRevisionId);
+    if (active && active.revision > auditedThrough) {
+      await this.appendPlatformCleanup(unit, claim, active, "active-stop");
+    }
+    // Skip prior stops and terminal history. Check progress only for pending
+    // claims. An admission that has never run cannot have placed a workload.
+    const boundary = Math.max(auditedThrough, active?.revision ?? 0);
+    const candidates = revisions.filter((r) => r.platform?.length && r.revision > boundary);
+    const key = (r: AgentRevision) => `agent_revision:${r.id}:reconcile`;
+    const deployments = await unit.operations.findWorkByKeys(candidates.map(key));
+    for (const candidate of candidates) {
+      const work = deployments.get(key(candidate));
+      if (!matchesRevisionDeployment(work, candidate)) {
+        continue;
+      }
+      if (
+        (work.reasonCode === "REVISION_STOPPED" &&
+          work.completedAt &&
+          work.completedAt >= claim.createdAt) ||
+        (work.state === "queued" && (await unit.operations.findWorkAttempt(work.idempotencyKey)))
+      ) {
+        await this.appendPlatformCleanup(unit, claim, candidate, "active-stop");
+      }
+    }
+  }
+
   // Record the owning transition, never the sweep over historical revisions.
   private async appendPlatformCleanup(
     unit: PlatformUnitOfWork,
@@ -4987,7 +5029,7 @@ export class ControllerWorker {
       result = {
         outcome: "success",
         code: "AGENT_DELETED",
-        retiredActive: revisions.find((r) => r.id === agent.activeRevisionId),
+        retiredRevisions: revisions,
         ...(abandonedProvisioningEffect === undefined ? {} : { abandonedProvisioningEffect }),
       };
     } catch (error) {
@@ -5037,9 +5079,11 @@ export class ControllerWorker {
           // Committed only with the finalizer's claim check in this transaction.
           await unit.provisioning.settleEffect(abandoned.workId, abandoned.receipt);
         }
-        if (result.retiredActive?.platform?.length) {
-          await this.lockClaimAgent(unit, claim);
-          await this.appendPlatformCleanup(unit, claim, result.retiredActive, "active-stop");
+        if (result.retiredRevisions?.some((r) => r.platform?.length)) {
+          const agent = await this.lockClaimAgent(unit, claim);
+          if (agent) {
+            await this.auditPlatformTeardown(unit, claim, agent, result.retiredRevisions);
+          }
         }
         const completed = await queue.completeAgentDeletion(
           claim,
@@ -5112,28 +5156,13 @@ export class ControllerWorker {
           // Namespace lock. Settle every stopped revision under the Namespace and Agent locks
           // (with a Read Committed snapshot) before clearing the active revision pointer.
           await settleWithdrawals?.(unit, claim);
-          const active = stoppedRevisions.find((r) => r.id === agent.activeRevisionId);
+          await this.auditPlatformTeardown(unit, claim, agent, stoppedRevisions);
           if (observed.revisionId !== undefined && agent.activeRevisionId === observed.revisionId) {
-            await this.appendPlatformCleanup(unit, claim, active, "active-stop");
             await unit.agents.compareAndClearActiveRevision(
               claim.namespaceId,
               agent.id,
               observed.revisionId,
             );
-          }
-          // The newest candidate may have a live Gateway before publication.
-          // Stop owns this evidence even when the original claim observed Stop
-          // first. Do not audit the sweep of older terminal revisions.
-          const latest = stoppedRevisions.at(-1);
-          if (latest?.platform?.length && latest.revision > (active?.revision ?? 0)) {
-            const key = `agent_revision:${latest.id}:reconcile`;
-            const deployment = await unit.operations.findWork(key);
-            if (
-              deployment?.reasonCode === "REVISION_STOPPED" ||
-              (deployment?.state === "queued" && (await unit.operations.findWorkAttempt(key)))
-            ) {
-              await this.appendPlatformCleanup(unit, claim, latest, "active-stop");
-            }
           }
         }
       }
@@ -7111,12 +7140,7 @@ export class ControllerWorker {
     );
   }
 
-  private async beforePlatformStop(
-    claim: ClaimedWork,
-    agent: Agent,
-    revision: AgentRevision,
-    view?: PlatformReadView,
-  ) {
+  private async beforePlatformStop(claim: ClaimedWork, agent: Agent, revision: AgentRevision) {
     if (
       !isCandidateDeployment(claim) ||
       !agent.activeRevisionId ||
@@ -7125,11 +7149,11 @@ export class ControllerWorker {
     ) {
       return false;
     }
-    // Deferral loses the first-claim marker. An exclusive candidate cannot
-    // prepare before the durable transition to stopping, which never reverses.
-    const read = (state: PlatformReadView) =>
-      state.agents.findPredecessorReplacement(agent.namespaceId, agent.id);
-    const replacement = await (view ? read(view) : this.state.read(read));
+    // Only the exact target may skip its own refusal stop. Repair separately
+    // checks the entire range covered by a retargeted handoff.
+    const replacement = await this.state.read((view) =>
+      view.agents.findPredecessorReplacement(agent.namespaceId, agent.id),
+    );
     return (
       replacement?.phase === "pre-stop" &&
       replacement.predecessorRevisionId === agent.activeRevisionId &&
@@ -9008,11 +9032,6 @@ export class ControllerWorker {
             candidate &&
             (await this.platformCandidate(unit, candidate.agent, candidate.revision))
           ) {
-            // A missing registration or changed pin can exhaust retries outside
-            // admission. Preserve proof before a later deployment retargets it.
-            if (await this.beforePlatformStop(claim, candidate.agent, candidate.revision, unit)) {
-              resolved = { ...resolved, candidateNotStarted: true };
-            }
             await this.recordPlatformWithdrawal(unit, claim, candidate.revision);
           }
         }
@@ -9908,6 +9927,33 @@ export class ControllerWorker {
         : undefined;
       const predecessorStopping =
         replacement?.predecessorRevisionId === revision.id && replacement.phase === "stopping";
+      // Admission can move A's target from B to C while the Worker is down.
+      // It cannot reset stopping to pre-stop for the same predecessor. Check
+      // the live pointer and the current target before trusting that boundary.
+      const preStop =
+        replacement?.phase === "pre-stop" &&
+        replacement.predecessorRevisionId === revision.id &&
+        replacement.candidateRevisionId === newest.id &&
+        (revision.platform?.length || newest.platformDrivers?.length);
+      const target = preStop
+        ? await view.revisions.findRevision(namespaceId, agentId, newest.id)
+        : undefined;
+      if (preStop) {
+        const owner = await view.agents.findAgent(namespaceId, agentId);
+        if (
+          owner?.activeRevisionId !== revision.id ||
+          owner.desiredRuntimeState !== "running" ||
+          owner.status !== "active" ||
+          owner.servicePrincipalId !== revision.servicePrincipalId ||
+          !target ||
+          target.servicePrincipalId !== owner.servicePrincipalId ||
+          target.compute.id !== this.compute.id ||
+          target.compute.implementation !== this.compute.implementation ||
+          !this.compute.requiresStoppedPredecessors?.(target)
+        ) {
+          return { kind: "blocked" };
+        }
+      }
       let legacyExclusive: Readonly<AgentRevision> | undefined;
       let legacyHeld: Readonly<AgentRevision> | undefined;
       for (const entry of later) {
@@ -9924,13 +9970,16 @@ export class ControllerWorker {
         ) {
           continue;
         }
-        const candidate = await view.revisions.findRevision(namespaceId, agentId, entry.id);
+        const candidate =
+          target?.id === entry.id
+            ? target
+            : await view.revisions.findRevision(namespaceId, agentId, entry.id);
         if (
           candidate === undefined ||
           candidate.compute.id !== this.compute.id ||
           candidate.compute.implementation !== this.compute.implementation
         ) {
-          if (requireRetired) {
+          if (requireRetired || preStop) {
             return { kind: "blocked" };
           }
           continue;
@@ -9962,23 +10011,28 @@ export class ControllerWorker {
             continue;
           }
         }
-        // Two replacements can be admitted before either starts. Ignore the
-        // superseded one only when its own stop completed and the newest
-        // handoff has never crossed this predecessor's stop boundary.
         if (
-          active &&
+          target &&
           exclusive &&
           (revision.platform?.length || candidate.platform?.length) &&
-          replacement?.phase === "pre-stop" &&
-          replacement.predecessorRevisionId === revision.id &&
-          replacement.candidateRevisionId === newest.id &&
-          candidate.id !== newest.id &&
-          deployment?.state === "succeeded" &&
-          deployment.reasonCode === "REVISION_SUPERSEDED"
+          candidate.servicePrincipalId === revision.servicePrincipalId &&
+          candidate.revision > revision.revision &&
+          candidate.revision <= target.revision
         ) {
-          const attempt = await view.operations.findWorkAttempt(deployment.idempotencyKey);
-          if (attempt?.code === deployment.reasonCode && attempt.candidateStopped) {
+          // A failed exclusive deployment could not have started before this
+          // handoff. Supersession also needs the candidate's own stop evidence.
+          if (deployment?.state === "failed_permanent" && !held) {
             continue;
+          }
+          if (
+            candidate.id !== target.id &&
+            deployment?.state === "succeeded" &&
+            deployment.reasonCode === "REVISION_SUPERSEDED"
+          ) {
+            const attempt = await view.operations.findWorkAttempt(deployment.idempotencyKey);
+            if (attempt?.code === deployment.reasonCode && attempt.candidateStopped) {
+              continue;
+            }
           }
         }
         if (!predecessorStopping && deployment?.state === "failed_permanent") {
