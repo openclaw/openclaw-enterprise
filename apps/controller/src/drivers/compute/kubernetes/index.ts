@@ -149,6 +149,7 @@ import type {
   ErrorDetail,
   AgentDeploymentDiagnostics,
   AgentRevision,
+  AgentWorkloadIdentity,
   AgentNetworkProxy,
   HarnessExecutionMode,
   SandboxHarnessObservation,
@@ -3912,6 +3913,74 @@ function gatewayDocumentBeforeLanBind(
 export class KubernetesComputeDriver implements ComputeDriver {
   readonly discoverHarnessModels = discoverHarnessModels;
 
+  /** Direct calls only. A selected Sandbox must verify its own execution. */
+  readonly workloadIdentity: AgentWorkloadIdentity = {
+    verifyExecution: ({ revision, installationId, trustDomain, signal }) =>
+      withComputeAbortSignal(signal, async () => {
+        if (revision.sandboxDriverId !== undefined || revision.harness.mode !== "dedicated") {
+          return;
+        }
+        const namespace = await this.ownedRuntimeNamespace(revision);
+        if (!namespace) {
+          return;
+        }
+        const deployment = await this.getOwned(
+          "Deployment",
+          this.harnessWorkloadName(revision),
+          namespace,
+          this.harnessOwnership(revision),
+        );
+        if (
+          !deployment?.metadata.uid ||
+          deployment.metadata.deletionTimestamp ||
+          !this.deploymentRolledOut(deployment)
+        ) {
+          return;
+        }
+        const pod = await this.privateStatusPod(revision, namespace, "agent", true);
+        const metadata = asRecord(pod?.metadata);
+        const uid = metadata?.uid;
+        const refs = metadata?.ownerReferences;
+        const owner = Array.isArray(refs) && refs.length === 1 ? asRecord(refs[0]) : undefined;
+        if (
+          !isNonEmptyString(uid) ||
+          owner?.apiVersion !== "apps/v1" ||
+          owner.kind !== "ReplicaSet" ||
+          owner.controller !== true ||
+          !isNonEmptyString(owner.uid) ||
+          !isNonEmptyString(owner.name) ||
+          asRecord(pod?.spec)?.serviceAccountName !== `agent-${sha256Hex(revision.agentId, 12)}`
+        ) {
+          return;
+        }
+        const { apps } = await this.clients(namespace.plane);
+        const name = owner.name;
+        const rs = await this.request(() =>
+          apps.readNamespacedReplicaSet({ name, namespace: namespace.name }),
+        );
+        const controllers = rs.metadata?.ownerReferences;
+        const controller = controllers?.length === 1 ? controllers[0] : undefined;
+        if (
+          rs.metadata?.uid !== owner.uid ||
+          rs.metadata.deletionTimestamp ||
+          controller?.controller !== true ||
+          controller.apiVersion !== "apps/v1" ||
+          controller.kind !== "Deployment" ||
+          controller.name !== deployment.metadata.name ||
+          controller.uid !== deployment.metadata.uid
+        ) {
+          return;
+        }
+        // SPIRE registration must constrain issuance to this Pod UID. A recreated Pod
+        // with identical labels and ServiceAccount cannot use its predecessor's subject.
+        return {
+          assignmentId: uid,
+          instanceId: uid,
+          workloadSpiffeId: `spiffe://${trustDomain}/occ/${installationId}/pod/${uid}`,
+        };
+      }),
+  };
+
   requiresStoppedPredecessors(revision: AgentRevision): boolean {
     return revision.harness.mode === "dedicated";
   }
@@ -7181,7 +7250,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
             return "unknown";
           }
         }
-        const namespace = await this.ownedRepositoryNamespace(revision);
+        const namespace = await this.ownedRuntimeNamespace(revision);
         return namespace !== undefined && !signal.aborted ? "not-applicable" : "unknown";
       });
     } catch {
@@ -7310,7 +7379,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
   private async observePreparedNativeRuntime(
     revision: Readonly<AgentRevision>,
   ): Promise<SandboxHarnessObservation> {
-    const namespace = await this.ownedRepositoryNamespace(revision);
+    const namespace = await this.ownedRuntimeNamespace(revision);
     const enrollment = this.nodeEnrollment;
     const endpoint = this.getGatewayEndpoint(revision);
     if (namespace === undefined || enrollment === undefined || endpoint === undefined) {
@@ -7399,7 +7468,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
   }
 
   /** Existing placement and ownership are prerequisites even when no Git grant is present. */
-  private async ownedRepositoryNamespace(revision: Readonly<AgentRevision>) {
+  private async ownedRuntimeNamespace(revision: Readonly<AgentRevision>) {
     const { name, external } = await this.resolveNamespace(revision.namespaceId);
     const namespace = await this.getNamespace(name);
     if (!namespace) {

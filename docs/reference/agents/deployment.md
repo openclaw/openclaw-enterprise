@@ -10,12 +10,17 @@ can read `servicePrincipalId` and grant exact access, including administrative
 actions. Namespace scope and Restrictions apply. Clients cannot replace the
 principal or assume a sibling's identity.
 
-[Kubernetes Compute](../drivers/kubernetes-compute.md) separates the Gateway
-and Dedicated Codex ServiceAccounts. Only Codex receives the short-lived,
-audience-scoped workload identity token required in production. Embedded
-OpenClaw shares the Gateway identity and model key. OCC token verification,
-identity exchange and ServicePrincipal authentication through the API remain
-deferred.
+When [Kubernetes Compute](../drivers/kubernetes-compute.md) manages a dedicated
+Codex pod directly, it separates the Gateway and Codex ServiceAccounts and
+projects a short-lived, audience-scoped token into the Codex pod. Embedded
+OpenClaw shares the Gateway identity and model key. OCC does not accept the
+projected token as an API credential.
+
+With [Agent access tokens](../authentication/agent-workloads.md) enabled,
+the worker asks the selected Driver to verify the execution. An enrolled
+workload can exchange its JWT-SVID for an OCC token directly or through
+an authorized proxy or broker. Its principal still needs a grant to read
+the Agent resource.
 
 To use a PAT issued for a same-Namespace [ServiceAccount](../service-accounts.md#version-snapshots-and-credential-delivery),
 bind its Credential Source through `harnessAuth`. Model authentication is

@@ -239,6 +239,19 @@ export function registerStartupYamlInputCases({
       await loadInstallationConfiguration({ mode: "development", environment: {} }),
       undefined,
     );
+    const driverFile = await fixture(t);
+    for (const processRole of ["api", "worker"] as const) {
+      for (const OCC_CONFIG_PATH of [undefined, driverFile]) {
+        await assert.rejects(
+          loadInstallationConfiguration({
+            mode: "development",
+            processRole,
+            environment: { OCC_CONFIG_PATH, OCC_AGENT_WORKLOAD: "{}" },
+          }),
+          /OCC_AGENT_WORKLOAD requires production mode/,
+        );
+      }
+    }
     // Unusable paths and unparsable files get fixed messages that never echo the path or the
     // filesystem or parser error.
     const invalidYaml = await fixture(t);

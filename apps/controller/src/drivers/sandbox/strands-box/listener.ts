@@ -27,6 +27,7 @@ import {
   OWNER,
   read,
   REVISION,
+  type RevisionScope,
   revisionLabels,
 } from "./ownership.ts";
 import type { Readiness } from "./release.ts";
@@ -209,7 +210,11 @@ export function pinnedListener(
   };
 }
 
-export async function livePod(driverId: string, context: ExecutionContext, uid: string) {
+export async function livePod(
+  driverId: string,
+  context: RevisionScope & Pick<ExecutionContext, "signal" | "kubernetes">,
+  uid: string,
+) {
   const ref = harnessResourceRef(driverId, context);
   const metadata = { name: ref.resourceName, namespace: ref.namespaceName };
   const items = await listRevisionResources(
@@ -419,6 +424,16 @@ export async function observeHarnessState(
   observerClient: () => Promise<KubernetesObjectApi>,
   context: SandboxLogContext,
 ): Promise<SandboxHarnessObservation> {
+  const result = await observeExecution(driverId, observerClient, context);
+  return result.state === "running" ? { state: "running" } : result;
+}
+
+export async function observeExecution(
+  driverId: string,
+  observerClient: () => Promise<KubernetesObjectApi>,
+  context: RevisionScope & Pick<SandboxLogContext, "signal">,
+  verifyOwner = false,
+): Promise<SandboxHarnessObservation & { podUid?: string }> {
   const ref = harnessResourceRef(driverId, context);
   const { signal } = context;
   const labels = revisionLabels(driverId, context);
@@ -456,7 +471,13 @@ export async function observeHarnessState(
     }
     // Endpoint discovery verified the controller chain before recording the
     // immutable UIDs. A replacement with identical labels has a different UID.
-    const pods = await listRevisionResources(client, "Pod", context.namespace.name, labels, signal);
+    const pods = verifyOwner
+      ? [
+          await withComputeAbortSignal(signal, () =>
+            livePod(driverId, { ...context, kubernetes: client }, pin.deploymentUid),
+          ),
+        ]
+      : await listRevisionResources(client, "Pod", context.namespace.name, labels, signal);
     if (pods.some((pod) => !isPodUid(pod?.metadata?.uid))) {
       return { state: "unknown" };
     }
@@ -498,7 +519,9 @@ export async function observeHarnessState(
     if (asRecord(ready[0])?.status !== "True") {
       return { state: "starting" };
     }
-    return execution === "running" ? { state: "running" } : { state: "unknown" };
+    return execution === "running"
+      ? { state: "running", podUid: pin.podUid }
+      : { state: "unknown" };
   } catch {
     signal.throwIfAborted();
     return { state: "unknown" };

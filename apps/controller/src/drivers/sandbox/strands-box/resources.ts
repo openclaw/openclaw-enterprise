@@ -19,7 +19,13 @@ import {
 } from "../../compute/workspace-setup-runtime.ts";
 import { nodeProgramArguments } from "../../compute/node-program.ts";
 import { resolverEgress } from "../../kubernetes/network-policy.ts";
-import { boxConfigFiles, ordinaryPermits } from "./config.ts";
+import {
+  boxConfigFiles,
+  ordinaryPermits,
+  METADATA_DIRECTORY,
+  METADATA_SOCKET,
+  metadataCurlPolicy,
+} from "./config.ts";
 import { executionGrants } from "./network.ts";
 import {
   compileStockRoutes,
@@ -236,6 +242,12 @@ export function strandsBoxResourceInputs(
   return { stock, networkPolicy, excludedCidrs };
 }
 
+export interface AgentMetadataCaller {
+  readonly origin: string;
+  readonly trustDomain: string;
+  readonly requireBinding: boolean;
+}
+
 /** Prepared revision inputs drive projections; Box config contains no Secret values. */
 export function strandsBoxResources(
   context: SandboxHarnessContext,
@@ -247,6 +259,7 @@ export function strandsBoxResources(
   gateway: StrandsBoxGateway | undefined,
   { stock, networkPolicy, excludedCidrs }: ReturnType<typeof strandsBoxResourceInputs>,
   endpointEgress: readonly StrandsBoxEndpointEgressRule[],
+  caller?: AgentMetadataCaller,
 ): readonly KubernetesObject[] {
   const r = context.requirements;
   const library = libraryPath(
@@ -606,7 +619,22 @@ export function strandsBoxResources(
   if (!r.workspaceMounts.some((mount) => mount.mountPath === workspace && !mount.readOnly)) {
     refuse();
   }
+  const agentMetadata = stock &&
+    caller && {
+      ...caller,
+      namespaceId: context.namespace.id,
+      agentId: context.revision.agentId,
+    };
+  const metadataSocket = { name: "agent-metadata", mountPath: METADATA_DIRECTORY };
+  if (agentMetadata) {
+    volumes.push({ name: metadataSocket.name, emptyDir: { medium: "Memory", sizeLimit: "1Mi" } });
+    mounts.push({ ...metadataSocket, readOnly: true });
+    read.push(metadataSocket.mountPath);
+    environment.OCE_AGENT_METADATA_SOCKET = METADATA_SOCKET;
+    volumes.push({ name: "workload-api", csi: { driver: "csi.spiffe.io", readOnly: true } });
+  }
   const manifest = {
+    ...(agentMetadata && { agentMetadata }),
     port,
     transportHash,
     ...(stock && { stockTransport: true }),
@@ -633,12 +661,19 @@ export function strandsBoxResources(
           context.revision.credentialSources,
           publicGitReads,
           defaults,
+          !!agentMetadata,
         ).routes
-      : [responsesRoute(), ...ordinaryPermits(defaults).map((policy) => ({ policy, egress: "" }))];
+      : [
+          responsesRoute(),
+          ...ordinaryPermits(defaults).map((policy) => ({ policy, egress: "" })),
+          ...(agentMetadata ? [{ policy: metadataCurlPolicy, egress: "" }] : []),
+        ];
   const extraExec = [
     ...(hasGit ? ["/usr/bin/git", "/usr/lib/git-core"] : []),
     ...(hasRepository ? ["/usr/local/bin/gh"] : []),
-    ...(hasRepository || hasDirectApi || (stock && hasOrdinary) ? ["/usr/bin/curl"] : []),
+    ...(agentMetadata || hasRepository || hasDirectApi || (stock && hasOrdinary)
+      ? ["/usr/bin/curl"]
+      : []),
   ];
   const agentEnv: Record<string, string> | undefined = hasGit
     ? {
@@ -897,6 +932,9 @@ mv -T preparing image`,
           ],
           env: [{ name: "HOME", value: "/home/node" }],
           volumeMounts: [
+            ...(agentMetadata
+              ? [metadataSocket, { name: "workload-api", mountPath: "/run/spiffe", readOnly: true }]
+              : []),
             ...(stock
               ? [
                   {

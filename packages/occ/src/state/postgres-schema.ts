@@ -457,6 +457,35 @@ export const agents = occSchema.table(
   ],
 );
 
+export const agentWorkloadAssignments = occSchema.table(
+  "agent_workload_assignments",
+  {
+    id: uuid("id").primaryKey(),
+    installationId: text("installation_id")
+      .notNull()
+      .references(() => installation.id),
+    agentId: text("agent_id")
+      .notNull()
+      .references(() => agents.id, { onDelete: "cascade" }),
+    revisionId: text("revision_id").notNull(),
+    driverId: text("driver_id").notNull(),
+    instanceId: text("instance_id").notNull(),
+    workloadSpiffeId: text("workload_spiffe_id").notNull(),
+    providerSpiffeId: text("provider_spiffe_id"),
+    proxySpiffeId: text("proxy_spiffe_id"),
+    brokerSpiffeId: text("broker_spiffe_id"),
+    retired: boolean("retired").notNull().default(false),
+  },
+  (table) => [
+    uniqueIndex("agent_workload_current")
+      .on(table.agentId)
+      .where(sql`NOT ${table.retired}`),
+    uniqueIndex("agent_workload_subject")
+      .on(table.workloadSpiffeId)
+      .where(sql`NOT ${table.retired}`),
+  ],
+);
+
 export const workspaceSetups = occSchema.table(
   "workspace_setups",
   {

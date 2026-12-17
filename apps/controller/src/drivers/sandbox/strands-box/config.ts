@@ -330,12 +330,22 @@ export function httpDestinations(matches: readonly DeploymentRequestMatch[]): st
     .map(({ destination }) => destination);
 }
 
+export const METADATA_DIRECTORY = "/run/strands-metadata";
+export const METADATA_SOCKET = `${METADATA_DIRECTORY}/agent.sock`;
+// Box shell commands run in their own network namespace. Permit this exact
+// socket read without granting general curl execution or another egress route.
+const metadataCommand = `/usr/bin/curl -q -si --noproxy localhost --unix-socket ${METADATA_SOCKET} http://localhost/agent`;
+export const metadataCurlPolicy = `@id("agent_metadata")
+permit (principal, action == Box::Action::"shell:spawn", resource)
+when { context.input.program_path == "/usr/bin/curl" && context.input.arg_count == 7 && context.input.command == ${JSON.stringify(metadataCommand)} };`;
+
 /** Compile all admitted whole-Agent routes into Cedar permits, Box egress blocks, and descriptors. */
 export function compileStockRoutes(
   policy: DeploymentPolicy,
   credentialSources?: readonly CredentialSourceSnapshot[],
   publicGitReads = false,
   ordinary: readonly Destination[] = [],
+  agentMetadata = false,
 ): {
   readonly routes: readonly {
     readonly policy: string;
@@ -606,6 +616,9 @@ export function compileStockRoutes(
     );
   }
 
+  if (agentMetadata && !hasRepository && !hasDirectApi && !ordinary.length) {
+    policies.push(metadataCurlPolicy);
+  }
   const usesCredsd = descriptors.some((descriptor) => (descriptor.credsd?.length ?? 0) > 0);
   const routes = policies.map((item, idx) => ({
     policy: item,
@@ -622,8 +635,15 @@ export function compileStockPolicy(
   publicGitReads = false,
   ordinary: readonly Destination[] = [],
   excludedCidrs: readonly string[] = [],
+  agentMetadata = false,
 ): string {
-  const { routes } = compileStockRoutes(policy, credentialSources, publicGitReads, ordinary);
+  const { routes } = compileStockRoutes(
+    policy,
+    credentialSources,
+    publicGitReads,
+    ordinary,
+    agentMetadata,
+  );
   return workspacePolicy(
     routes.map((route) => route.policy),
     workspace,

@@ -375,6 +375,11 @@ export {
 } from "./state/human-authentication-maintenance.ts";
 export { RetiredRevisionError } from "./state/postgres-revisions.ts";
 export { createPostgresPool } from "./state/postgres-pool.ts";
+export {
+  postgresAgentWorkloads,
+  type WorkloadAgent,
+  type WorkloadAssignment,
+} from "./state/postgres-agent-workloads.ts";
 export type {
   AuditOtlpClaim,
   AuditOtlpClaimItem,

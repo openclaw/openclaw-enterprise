@@ -1,7 +1,7 @@
 # Optional provider layer on a matching OCE runtime. The artifact context has
 # three reviewed Box binaries and bridge/*.mjs from this checkout.
 ARG OCE_RUNTIME_IMAGE
-FROM ${OCE_RUNTIME_IMAGE}
+FROM ${OCE_RUNTIME_IMAGE} AS companion
 ARG STRANDS_BOX_SOURCE_REVISION
 USER root
 # Compute's projected identity is opened at /var/run. Box requires grants to
@@ -14,3 +14,9 @@ COPY --chmod=0444 bridge/*.mjs /opt/oce/strands-box/
 RUN chmod 0555 /opt/oce/strands-box
 LABEL org.strands-box.source-revision=$STRANDS_BOX_SOURCE_REVISION
 USER node
+
+# Opt in only when the operator supplies a verified SPIRE Workload API client.
+FROM companion AS agent-identity
+COPY --chmod=0555 spire-agent /opt/oce/strands-box/spire-agent
+
+FROM companion AS default

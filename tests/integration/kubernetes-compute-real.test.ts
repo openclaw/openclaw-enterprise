@@ -1,3 +1,4 @@
+import { agentWorkloadSettings } from "../../apps/controller/src/composition/agent-workload.ts";
 import { channelEgressOptions } from "../helpers/channel-egress.ts";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
@@ -469,9 +470,17 @@ test(
     }: { convergenceTimeoutMs?: number; gatewayTrustedProxyCidrs?: string[] } = {}) {
       const workerPool = new pg.Pool({ connectionString: databaseUrl, max: 6 });
       lifecycle.workerPool = workerPool;
+      const drivers = await loadDrivers(true, gatewayTrustedProxyCidrs);
       const worker = createControllerWorker({
         pool: workerPool,
-        drivers: await loadDrivers(true, gatewayTrustedProxyCidrs),
+        drivers: {
+          ...drivers,
+          agentWorkload: agentWorkloadSettings(
+            JSON.stringify({ origin: "https://occ.test", trustDomain: "agents.test" }),
+            "worker",
+            drivers.computeDriver,
+          ),
+        },
         pollIntervalMs: 25,
         leaseDurationMs: 30_000,
         maxAttempts: 20,
@@ -1114,6 +1123,23 @@ test(
         }
         if (executionMode === "dedicated") {
           const deployment = await resource("deployment", revisionName(candidate), placement);
+          // The worker must enroll the Harness Pod. Its Gateway has the same Agent
+          // and revision labels but must not become the direct caller.
+          const enrollment = await waitFor("native Agent identity", async () => {
+            const { rows } = await observerPool.query(
+              "SELECT id,installation_id,workload_spiffe_id FROM occ.agent_workload_assignments WHERE agent_id=$1 AND revision_id=$2 AND NOT retired",
+              [agent.id, candidate.id],
+            );
+            return rows[0];
+          });
+          const pod = (await resources("pods", placement)).find(
+            (p) => p.metadata.uid === enrollment.id,
+          );
+          assert.equal(pod?.metadata.labels?.["openclaw.dev/workload-role"], "agent");
+          assert.equal(
+            enrollment.workload_spiffe_id,
+            `spiffe://agents.test/occ/${enrollment.installation_id}/pod/${enrollment.id}`,
+          );
           assert.equal(deployment.spec.template.spec.serviceAccountName, agentName(agent.id));
           if (agent.gatewaySource !== undefined) {
             assert.deepEqual(Object.keys(candidate.secretBindings ?? {}), ["GATEWAY_SENTINEL"]);

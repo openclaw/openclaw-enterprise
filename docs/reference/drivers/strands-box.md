@@ -271,6 +271,9 @@ it for cleanup. Rotate or revoke retired keys. Use a fresh Agent and key.
 Omit `stockLauncher` for the receiver. Its processes can read the key.
 Select development mode on each deployment and redeploy to use a replacement.
 
+The companion can [read the active revision](../authentication/agent-workloads.md#stock-strands-box)
+for the harness. Grant the ServicePrincipal `read` on its Agent.
+
 ### Use a managed OpenAI Source
 
 [Retire managed revisions with the original API and Worker](../../guides/integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair)

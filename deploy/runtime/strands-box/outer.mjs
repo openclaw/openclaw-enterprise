@@ -1,5 +1,6 @@
 import { readFileSync, unlinkSync } from "node:fs";
 import { spawn } from "node:child_process";
+import { agentMetadata } from "./agent-metadata.mjs";
 import { nativeStatus } from "./status.mjs";
 import { readWorkspaceOutcome, serveHarness } from "./supervisor.mjs";
 
@@ -56,6 +57,10 @@ if (shutdown.signal.aborted) {
           stdio: ["pipe", "pipe", "inherit"],
           env: { HOME: "/home/node", PATH: process.env.PATH, EXPERIMENTAL_LINUX_SUPPORT: "TRUE" },
         });
+  const closeMetadata =
+    stockControl && manifest.agentMetadata
+      ? agentMetadata(manifest.agentMetadata, tls.cert)
+      : undefined;
   ({ stop } = serveHarness(manifest, {
     tls,
     probePath,
@@ -63,6 +68,7 @@ if (shutdown.signal.aborted) {
     writer: stockControl ?? box?.stdin,
     status: () => nativeStatus(probePath, startupFailure),
     terminate() {
+      closeMetadata?.();
       if (stockControl) {
         stockControl.destroy();
         process.exitCode = shutdown.signal.aborted ? 0 : 1;
