@@ -53,8 +53,10 @@ type PreflightInput = {
 
 const lanes = new Set<string | undefined>(fullIntegrationLanes);
 const repository = "openclaw/openclaw-enterprise";
-const approvalEnvironment = "integration-main-approval";
-const approvalEnvironmentId = 26285522718;
+const approvalPolicies = {
+  "integration-main-approval": { id: 26285522718, branch: "main" },
+  "integration-end2end-pr": { id: 31046782019, branch: "refs/pull/*/merge" },
+} as const;
 const approvedTeamId = 19674117;
 const credentialedLanes = new Set<FullIntegrationLane>([
   "qa-matrix",
@@ -133,7 +135,12 @@ function array(value: unknown): value is unknown[] {
   return Array.isArray(value);
 }
 
-function assertMainOnlyPolicy(environmentName: string, environment: unknown, policies: unknown) {
+function assertBranchPolicy(
+  environmentName: string,
+  environment: unknown,
+  policies: unknown,
+  branch: string,
+) {
   if (field(environment, "can_admins_bypass") !== false) {
     throw new Error(`Protected environment ${environmentName} must disable administrator bypass.`);
   }
@@ -142,16 +149,20 @@ function assertMainOnlyPolicy(environmentName: string, environment: unknown, pol
     optionalField(policy, "custom_branch_policies") !== true ||
     optionalField(policy, "protected_branches") !== false
   ) {
-    throw new Error(`Protected environment ${environmentName} must use custom main-only policy.`);
+    throw new Error(
+      `Protected environment ${environmentName} must use custom ${branch}-only policy.`,
+    );
   }
   const branches = optionalField(policies, "branch_policies") ?? [];
   if (
     optionalField(policies, "total_count") !== 1 ||
     field(branches, "length") !== 1 ||
-    optionalField(field(branches, 0), "name") !== "main" ||
+    optionalField(field(branches, 0), "name") !== branch ||
     optionalField(field(branches, 0), "type") !== "branch"
   ) {
-    throw new Error(`Protected environment ${environmentName} must allow only the main branch.`);
+    throw new Error(
+      `Protected environment ${environmentName} must allow only the ${branch} branch.`,
+    );
   }
 }
 
@@ -168,7 +179,7 @@ export function validateEnvironmentPolicy(
   if (Number(field(optionalField(reviewers, "reviewers") ?? [], "length")) > 0) {
     throw new Error(`Protected environment ${environmentName} must not require reviewers.`);
   }
-  assertMainOnlyPolicy(environmentName, environment, policies);
+  assertBranchPolicy(environmentName, environment, policies, "main");
 }
 
 function positiveId(value: string | undefined) {
@@ -192,7 +203,12 @@ function hasApprovedTeam(rule: unknown) {
   );
 }
 
-async function validateManualApproval(env: NodeJS.ProcessEnv, github: GithubReader) {
+export async function validateTeamApproval(
+  env: NodeJS.ProcessEnv,
+  github: GithubReader,
+  approvalEnvironment: keyof typeof approvalPolicies,
+) {
+  const { id: approvalEnvironmentId, branch } = approvalPolicies[approvalEnvironment];
   if (
     !positiveId(env.GITHUB_ACTOR_ID) ||
     !positiveId(env.GITHUB_RUN_ID) ||
@@ -207,7 +223,7 @@ async function validateManualApproval(env: NodeJS.ProcessEnv, github: GithubRead
   const read = (path: string) => github({ repository, token: env.GITHUB_TOKEN, path });
   const environment = await read(`/environments/${approvalEnvironment}`);
   const policies = await read(`/environments/${approvalEnvironment}/deployment-branch-policies`);
-  assertMainOnlyPolicy(approvalEnvironment, environment, policies);
+  assertBranchPolicy(approvalEnvironment, environment, policies, branch);
   const protectionRules = field(environment, "protection_rules");
   if (protectionRules != null && !array(protectionRules)) {
     throw new TypeError("environment.protection_rules?.filter is not a function");
@@ -350,6 +366,9 @@ async function fetchGithubJson(
   }
 }
 
+export const readIntegrationMetadata: GithubReader = (request) =>
+  fetchGithubJson(request, { stage: "approval" }, { available: false });
+
 export async function validateFullIntegrationPreflight(
   input: PreflightInput = {},
 ): Promise<PreflightResult> {
@@ -403,7 +422,7 @@ async function evaluatePreflight(
   }
   const required = environmentsForLane(selected);
   if (env.GITHUB_EVENT_NAME === "workflow_dispatch") {
-    await validateManualApproval(env, github);
+    await validateTeamApproval(env, github, "integration-main-approval");
   }
   for (const environmentName of required) {
     progress.stage = "environment-policy";
