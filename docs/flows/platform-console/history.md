@@ -8,8 +8,19 @@ This record preserves the dated changes to the platform console request flow. Se
 
 ## Changelog
 
+- 2026-11-30 12:10: Document keyboard history return. (authoring-run/b2e838fe-e625-4fad-b121-235bcf871838 - 4add1388c3127b82dc4ff92ab00b534d5bf3c1dc)
+
+- 2026-11-29 08:11: Document version link focus. (authoring-run/caf2e7e6-e008-4417-b8e5-7bbb23f265b2 - 40401c2e9283f2d14cb1c9d4705a68e83109dcd3)
+- 2026-11-25 21:19: Blocked repository navigation. (authoring-run/dadb5e9f-d65b-4fae-8fe3-20232e7d6f5c - 2fece6e5c56d39aa228648a166e4d4e6cbc664e9)
+- 2026-11-25 11:30: Trace Namespace Source discovery and write-only registration in Console. (authoring-run/b55a110d-b732-438a-9cbf-aa5480016db9 - 105ffee9962176cf42fc7cfe013b8b94831435db)
+
+- 2026-11-25 08:48: Trace runtime status on return to Logs. (authoring-run/dfe9b6d4-0759-4dc0-8ad6-0df4fe70c747 - 1238aef6d77aa4544bfabfd80215ef1ea7414f2d)
+
+- 2026-11-25 02:20: Trace failed replacement refresh. (authoring-run/edcfef1d-bfa1-402e-bb5b-bf1e12d2fe12 - cdd3ab41242cce4734163c6edc4abe115fd90f83)
+
 - 2026-11-24 10:55: Trace Secret consumer return. (authoring-run/98a91bb0-a61e-44aa-99a8-48df79e1e388 - acd247bba5b03788840efc5f0d1dda7b7fe0c63d)
 
+- 2026-11-24 04:34: Document deployment inputs. (authoring-run/c18adb53-c759-42e0-a930-ff768e9075d0 - 8975a292b01b6ddbf7c01be8b3f70878085a772d)
 - 2026-11-22 11:39: Trace Namespace cleanup and keyboard focus. (authoring-run/7befa996-8a20-4b54-9c7c-5d7d18dd0095 - 5768ebdac724be812904dba59ae1c31f749f6bec)
 
 - 2026-11-22 11:28: Clarify Namespace list results. (authoring-run/d86bdf09-8b77-410f-8646-4feb7a9071cf - 5aa97a22d8d7d1ed8ca31a18d9892ad0313e24c6)
@@ -60,7 +71,7 @@ This record preserves the dated changes to the platform console request flow. Se
 - 2026-10-21 22:22: Connect console themes to API startup and the shared shell. (authoring-run/634a754f-a79e-4aac-94fe-0646caf6a287 - 2c9e7f6c4)
 - 2026-10-20 15:53: Add Namespace Secret management and uncertain-write recovery in the accompanying console change. (authoring-run/9b10a6df-a6ce-4d38-859d-480a59d95cf0 - e8185dac8)
 - 2026-10-20 14:55: Add startup-loaded console themes and public asset confinement with accompanying source changes. (authoring-run/485ab8a9-4293-44df-a85f-f8f051b74bf8 - e8185dac805b737363c7178d3068b310a53a7c24)
-- 2026-10-20 05:00: Move the Create Agent form trace to [Agent creation](platform-console/agent-creation.md). (docs-split-1020)
+- 2026-10-20 05:00: Move the Create Agent form trace to [Agent creation](agent-creation.md). (docs-split-1020)
 - 2026-10-19 15:16: Namespace creation and recovery. (authoring-run/e988d724-dd95-4e63-a711-5fd44393f211 - 141515257737cccdb75137fabbeec707915856af)
 - 2026-10-24 22:05: Say that a Secret value textarea saves CRLF line endings as LF. (fix-backlog-1024b)
 - 2026-10-20 08:40: Create Agent sends no IAM grant a session knows is refused; a failed permission read offers Retry permission check. (fix-1020c)

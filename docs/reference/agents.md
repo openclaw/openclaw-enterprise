@@ -15,7 +15,7 @@ Creation saves the identity and exact Namespace-owned Configuration with `active
 
 Operations beneath `/namespaces/:namespaceId/agents` return `201` for creation,
 `200` for reads/updates, and `202` for deployment, stop, or deletion. Deployment
-returns the saved `AgentRevision`. Stop sets
+returns the saved `AgentRevision`. For an active Agent, Stop sets
 `desiredRuntimeState` to `stopped`. Lists require each Agent's exact `read`.
 See [API schemas, envelopes, and permissions](api.md).
 
@@ -109,8 +109,8 @@ unspecified. Held failures end deployment early:
 `RUNTIME_AUTHENTICATION_FAILED` (startup authentication failed), `RUNTIME_CPU_STARVED`, `RUNTIME_MODEL_PROBE_TIMEOUT`,
 `RUNTIME_MODEL_PROBE_FAILED`, `RUNTIME_LOGIN_FAILED`, `RUNTIME_STARTUP_FAILED`,
 `RUNTIME_STATE_LOCK_UNVERIFIED` (check `gateway-state-lock`), or
-`WORKSPACE_SETUP_REFUSED`; fix and redeploy. A dedicated gateway that refuses its
-own CLI fails with
+`WORKSPACE_SETUP_REFUSED`; fix and redeploy. A permanent authentication refusal from the
+dedicated Gateway fails activation with
 [`AGENT_GATEWAY_UNAUTHORIZED`](agents/deployment.md#pending-deployment-progress). `RUNTIME_MODEL_PROBE_FAILED` adds
 [`runtimeFailure`](agents/deployment.md#model-check-failure-cause). Success can include [plugin warnings](agent-plugins.md#lifecycle)
 with a closed code and `pluginId`.
@@ -186,7 +186,7 @@ bindings and requests that never created an Agent, see
 
 For managed Dedicated execution, select a compatible Sandbox and Credential Proxy.
 
-Replacing a revision from or to managed credential delivery currently returns `409` before queueing. Complete Stop before deploying again. See [implementation status](credential-sources.md#implementation-status).
+Complete Stop if `409` refuses to replace an active staged managed-credential revision or to replace an active revision with a staged managed credential. See [implementation status](credential-sources.md#implementation-status).
 
 For SSH embedded OpenClaw, use `{ "method": "runtime" }`. The operator supplies
 credentials in the protected host environment file; OCC neither reads nor
@@ -211,12 +211,13 @@ such as `codex-plugin:linear@openai-curated-remote`. Omission at creation enable
 plugins. PATCH omission preserves the saved plugin map, `{}` clears every desired
 plugin, and a nonempty map replaces the entire desired plugin set.
 
-Create/update validates only structural shape. Catalog membership, native
-identity resolution, and approval-policy support are checked when deployment
-starts the version; unsupported selections fail that startup without partially
-mutating the Agent. AgentRevision snapshots retain the requested plugin IDs and
-policy. See [Agent plugins](agent-plugins.md) for field semantics
-and the selected-only runtime contract.
+Before saving plugin selections, OCC asks the Plugin Driver to validate
+their policies. An incompatible Configuration can prevent the save.
+An Agent revision records the requested plugin IDs and policies.
+
+A successful save does not guarantee that a plugin will run. See
+[Agent plugin startup](agent-plugins.md#lifecycle) for installation warnings
+and failures that prevent a version from serving.
 
 ## Workspace files
 
@@ -267,16 +268,21 @@ A failed or deleting Namespace rejects new Agents.
 
 ## Identity and deployment
 
-Each Agent has one stable service principal and runs embedded OpenClaw or
-dedicated Codex. A deployment request takes no body: it snapshots the saved
-draft, and a worker starts it asynchronously. See
+Each Agent has one stable service principal. The deployment request accepts an
+optional body. OCC snapshots the saved draft, and a worker starts the workload
+asynchronously. See
 [Agent identity and deployment](agents/deployment.md) for permissions,
 snapshot fields, and activation guarantees.
 
-An authorized bodyless `POST /namespaces/:namespaceId/agents/:agentId/stop`
-sets desired state to `stopped`. The worker removes execution and routing, then
-clears `activeRevisionId`; version history, credentials, and persistent state
-remain. Cleanup includes failed candidate resources and interrupted predecessor
+A bodyless `POST /namespaces/:namespaceId/agents/:agentId/stop` requires
+exact Agent `operate`. Check `data.status` in the `202` response.
+For `active`, OCC queues Stop. For `deleting`, unguarded Stop queues no work.
+Guarded Stop returns `409` during deletion.
+
+After execution and routing stop, the Worker clears the matching
+`activeRevisionId` if the desired state remains `stopped`. Stop retains
+history, saved Agent credentials and persistent state.
+Cleanup includes failed candidate resources and interrupted predecessor
 retirement owned by the current Compute. An unguarded retry can stop a newer
 deployment. To resume the Agent, deploy a new version. Old versions cannot be
 restarted. The new deployment may
@@ -404,6 +410,8 @@ Credential Proxy delivers managed model credentials. Direct model delivery into 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-15 03:15 — Distinguish Stop during deletion from queued shutdown. (authoring-run/8385b1a5-0d99-4302-9b26-5c22a33b2487 - 2045b64290ef1b771bd5530ed88b718d414086b0)
 
 - 2026-12-14: Removed access to settings saved under the retired `protected` mode. (NOT_IN_SPEC)
 

@@ -1,11 +1,12 @@
 # Platform console
 
 Open `/console/` on your OCC address to manage Agents, supported Slack settings,
-workspace files, and credentials. Authorized operators can also open an Agent's
-[native admin UI](#open-the-native-admin-ui). The console has no rollback, live
-runtime health, or browser chat through OCE.
-Open [Model providers](drivers/kubernetes-compute/model-provider.md#saved-model-providers)
-in the sidebar to browse models before you create an Agent.
+workspace files and Credential Sources. Diagnostics show runtime observations.
+To confirm a model reply, send a message through the Agent's
+[native browser UI](#open-the-native-admin-ui) if you have access.
+The Console cannot roll back deployments.
+Browse [Model providers](drivers/kubernetes-compute/model-provider.md#saved-model-providers)
+in the sidebar before creation.
 Installation administrators manage [directory provisioning (SCIM)](../guides/deploy/scim-users.md) in **Settings**.
 
 See [Create and deploy Agents](console/create-and-deploy.md) or
@@ -14,18 +15,21 @@ runtime checks belong to the [deployment guide](../guides/deploy.md).
 
 ## Start and sign in
 
-If the Console says it could not load, click **Reload page** to try the same
-address again. If it stays on the loading screen without that button, use your
-browser's Reload command. The Console does not automatically reload the page.
+If loading fails, select **Reload page** to retry the same address.
+If loading stalls without that button, reload in your browser.
+The Console never reloads automatically.
 
-Enter your provisioned account email and password, then select **Sign in**. Public
-signup, single sign-on, and self-service password recovery are unavailable; ask
-your administrator for an account or password reset. A wrong email or password
-always gets the same message. Other sign-in failures say what to do: wait the
-time shown after too many attempts, try again shortly when sign-in is unavailable,
-or open the console from its configured address when the API refuses the
-browser origin. For your own
-Installation, see the
+For [external sign-in](authentication/external-sign-in.md), select **Continue with Google**
+or your OpenID Connect provider’s button. [Team enrollment](authentication/team-enrollment.md)
+can create accounts at sign-in. If your provider uses SCIM, your administrator
+must provision your account first.
+
+For password sign-in, enter your email and password and choose **Sign in**.
+In recovery-only mode, passwords work only for the designated account.
+Select **Recovery sign-in** to reveal the form.
+Public signup and self-service resets are unavailable. Ask your administrator.
+Wrong credentials give the same error. Observe retry delays or try later during
+outages. For origin errors, use the configured Console address. See the
 [quickstart](../guides/quickstart.md#open-the-platform-console) or
 [deployment guide](../guides/deploy.md#open-the-platform-console).
 
@@ -72,12 +76,10 @@ match. Down Arrow focuses the first name. Up and Down browse, Enter opens, and
 Escape returns to search. Escape there clears the query. Agent headers show
 **Agent details** until an authorized read supplies the name.
 
-The Agents list hides **Create Agent** when Namespace permissions deny Agent
-`create`. It hides Stop or Delete when Agent permissions deny that action. If
-the server refuses a submitted action for access, the list shows its reason
-and request ID, then checks permissions again. The control remains visible
-unless the check denies it. The Actions column appears when a displayed row
-has a control.
+Namespace denial of Agent `create` hides **Create Agent**. Agent permissions can
+hide Stop or Delete. After an access refusal, the list shows the reason and
+request ID. Controls stay visible unless a recheck denies access. The Actions column appears when a visible
+row has controls.
 
 When you return to **Search Agents**, a 5xx response without `Retry-After`
 hides rows and moves focus from search to **Retry**. Press Enter to retry.
@@ -175,8 +177,11 @@ Select **Stop Agent** or its row icon to review the effect. Check the Agent name
 and ID before confirming Stop or Delete. Stop requires exact Agent `operate`. It requests shutdown while
 retaining version history, credentials, gateway state, and workspace files.
 
-An accepted request means shutdown was queued; the list row shows **Stop
-requested**. **Refresh stop status** rereads the Agent's desired state and
+If Stop returns a deleting Agent, it queues no work. The row shows **Deleting**.
+For an active Agent, the row shows **Stop requested** only when the desired
+state is `stopped` and a version remains selected.
+
+**Refresh stop status** rereads the Agent's desired state and
 selected version without probing the runtime. After Stop, **Request Stop
 again** confirms a new stop intent, even without a selected version, but not
 when you can read no version, as before a first deploy (the list then shows no
