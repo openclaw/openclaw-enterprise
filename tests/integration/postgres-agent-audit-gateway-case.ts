@@ -118,7 +118,7 @@ export async function startListener(t: TestContext, app: App) {
 }
 
 export function credential(
-  revision: AgentRevision,
+  revision: Pick<AgentRevision, "namespaceId" | "agentId" | "id">,
   runtimeSource: "openclaw" | "codex" = "openclaw",
 ) {
   const token = randomBytes(32).toString("base64url");

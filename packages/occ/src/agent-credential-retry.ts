@@ -13,7 +13,6 @@ import { isNonEmptyString } from "@openclaw-enterprise/utils";
 
 import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
-import { isManagedTokenServiceSource } from "./credential-source-metadata.ts";
 import {
   AgentDeletingError,
   DependencyUnavailableError,
@@ -165,7 +164,7 @@ export function createAgentCredentialRetry(dependencies: RetryDependencies) {
           );
           const source = await state.credentialSources.lockCredentialSource(namespace.id, id);
           if (
-            !isManagedTokenServiceSource(source) ||
+            source === undefined ||
             source.state !== "ready" ||
             !credentialSourceMatchesSnapshot(source, snapshot)
           ) {

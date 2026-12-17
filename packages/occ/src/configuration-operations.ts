@@ -659,11 +659,7 @@ export function createConfigurationOperations(deps: ConfigurationOperationsDepen
           "The Credential Source does not belong to the exact Namespace.",
         );
       }
-      if (
-        selected.ownerCapability !== "token_service" ||
-        selected.type !== "static" ||
-        selected.state !== "ready"
-      ) {
+      if (selected.type !== "static" || selected.state !== "ready") {
         throw new ResourceStateConflictError(
           "Gateway bindings require a ready static TokenService Credential Source.",
         );

@@ -119,6 +119,7 @@
       "needsBrowser": false,
       "expectedTests": ["OpenShell model and tool upstream outages fail closed"],
       "requiredEnv": [
+        "OCC_DOCKER_RUNTIME_IMAGE",
         "OCC_TEST_KUBERNETES_KUBECONFIG",
         "OCC_TEST_KUBERNETES_CONTEXT",
         "OCC_TEST_KUBERNETES_GATEWAY_IMAGE",

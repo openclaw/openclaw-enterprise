@@ -17,6 +17,7 @@ import { loadInstallationConfiguration } from "../../apps/controller/src/composi
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
+import { openShellEndpointAddresses } from "../../apps/controller/src/drivers/sandbox/openshell/endpoint-addresses.ts";
 import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { runNamespaceGatewayTurn } from "../helpers/namespace-gateway-turn.ts";
 import { boundedTeardown } from "../helpers/bounded-teardown.ts";
@@ -38,6 +39,7 @@ import {
 } from "../helpers/openshell-sandbox-workflows.mjs";
 
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
+import { realClusterExclusions } from "../helpers/kubernetes-real.ts";
 import { redactedQaTail } from "../helpers/qa-secrets.ts";
 import { jsonLineDestination } from "../helpers/json-lines.ts";
 import { waitFor } from "../helpers/wait-for.ts";
@@ -142,6 +144,8 @@ test(
       return pods.map(observedPod);
     };
     const kubeconfig = await fixture.validateOpenShellPrerequisites();
+    const excludedCidrs = await realClusterExclusions(fixture.kubectl);
+    const sandboxAddresses = openShellEndpointAddresses(excludedCidrs);
     const { AuthorizationV1Api, KubeConfig } = await import(
       require.resolve("@kubernetes/client-node")
     );
@@ -265,6 +269,7 @@ test(
     });
     const configuration = createOpenShellTokenServiceInstallationConfiguration({
       authentication: identity.authentication,
+      excludedCidrs,
       platformNamespace,
       cluster: env.OCC_TEST_KUBERNETES_CONTEXT,
       gatewayImage: env.OCC_TEST_KUBERNETES_GATEWAY_IMAGE,
@@ -411,7 +416,7 @@ test(
         pending = fixture
           .startOpenShellGatewayPortForward(namespace)
           .then((forward) => ({
-            client: new GrpcOpenShellGatewayClient({ endpoint: forward.url }),
+            client: new GrpcOpenShellGatewayClient({ endpoint: forward.url, sandboxAddresses }),
             hasExited: forward.hasExited,
             stop: forward.stop,
           }))
@@ -459,7 +464,7 @@ test(
         mode: "production",
         environment: { ...environment, OCC_CONFIG_PATH: forApi ? apiStartupPath : startupPath },
         createOpenShellBackend(definition) {
-          const client = new OpenShellGateway(definition.configuration);
+          const client = new OpenShellGateway(definition.configuration, { sandboxAddresses });
           return {
             id: definition.id,
             drivers: definition.drivers,

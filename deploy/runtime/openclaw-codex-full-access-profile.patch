@@ -1,8 +1,8 @@
 diff --git a/extensions/codex/src/app-server/client.ts b/extensions/codex/src/app-server/client.ts
-index 7778ff0ce..2f6ae9f20 100644
+index 5bbc373..646c170 100644
 --- a/extensions/codex/src/app-server/client.ts
 +++ b/extensions/codex/src/app-server/client.ts
-@@ -360,7 +360,103 @@ export class CodexAppServerClient {
+@@ -338,7 +338,103 @@ export class CodexAppServerClient {
          ),
        );
      }
@@ -108,23 +108,23 @@ index 7778ff0ce..2f6ae9f20 100644
  
    private async requestWithOverloadRetry<T>(
 diff --git a/extensions/codex/src/app-server/config-contracts.ts b/extensions/codex/src/app-server/config-contracts.ts
-index 02cfae6d6..bdc60ef11 100644
+index e255258..30c5831 100644
 --- a/extensions/codex/src/app-server/config-contracts.ts
 +++ b/extensions/codex/src/app-server/config-contracts.ts
-@@ -95,6 +95,8 @@ export type CodexAppServerRuntimeOptions = {
+@@ -90,6 +90,8 @@ export type CodexAppServerRuntimeOptions = {
    approvalPolicy: CodexAppServerEffectiveApprovalPolicy;
    sandbox: CodexSandboxMode;
    approvalsReviewer: CodexApprovalsReviewer;
 +  /** Selected only by a provider that supplies the outer sandbox boundary. */
 +  providerPermissionProfile?: ":danger-full-access";
-   /** Prepared boundary for an explicit session permission mode. */
    sessionRoot?: string;
    serviceTier?: CodexServiceTier | null;
+   enableUltrafast?: boolean;
 diff --git a/extensions/codex/src/app-server/config-options.ts b/extensions/codex/src/app-server/config-options.ts
-index 0bd748221..17cf6494e 100644
+index a2a54b9..ed4aefb 100644
 --- a/extensions/codex/src/app-server/config-options.ts
 +++ b/extensions/codex/src/app-server/config-options.ts
-@@ -322,6 +322,9 @@ export function createCodexAppServerConfig({
+@@ -310,6 +310,9 @@ export function createCodexAppServerConfig({
        requestTimeoutMs: resolveCodexAppServerRequestTimeoutMs(pluginConfig),
        approvalPolicy: forcedPolicy?.approvalPolicy ?? approvalPolicy,
        sandbox: resolvedSandbox,
@@ -135,10 +135,10 @@ index 0bd748221..17cf6494e 100644
          forcedPolicy?.approvalsReviewer ??
          explicitApprovalsReviewer ??
 diff --git a/extensions/codex/src/app-server/side-question.ts b/extensions/codex/src/app-server/side-question.ts
-index a925cef58..186bc49d7 100644
+index 2916809..0b0e5c0 100644
 --- a/extensions/codex/src/app-server/side-question.ts
 +++ b/extensions/codex/src/app-server/side-question.ts
-@@ -135,6 +135,7 @@ import {
+@@ -136,6 +136,7 @@ import {
    CodexThreadPolicyHandoffError,
    refreshCodexThreadPolicy,
  } from "./thread-policy.js";
@@ -156,7 +156,7 @@ index a925cef58..186bc49d7 100644
                          ...(serviceTier ? { serviceTier } : {}),
                          config: await buildCodexSideForkThreadConfig({
                            webSearchThreadConfig: webSearchPlan.threadConfig,
-@@ -912,7 +916,12 @@ export async function runCodexAppServerSideQuestion(
+@@ -909,7 +913,12 @@ export async function runCodexAppServerSideQuestion(
                            nativeToolSurfaceEnabled,
                          ),
                        }
@@ -171,10 +171,10 @@ index a925cef58..186bc49d7 100644
                    ...(usesSupervisionConnection
                      ? {}
 diff --git a/extensions/codex/src/app-server/thread-requests.ts b/extensions/codex/src/app-server/thread-requests.ts
-index 6ea69a84d..7f533eb59 100644
+index 2e34b45..d69f2e6 100644
 --- a/extensions/codex/src/app-server/thread-requests.ts
 +++ b/extensions/codex/src/app-server/thread-requests.ts
-@@ -781,10 +781,21 @@ export function resolveCodexThreadApprovalsReviewer(
+@@ -775,10 +775,21 @@ export function resolveCodexThreadApprovalsReviewer(
  }
  
  export function codexThreadSandboxOrPermissions(
@@ -200,11 +200,11 @@ index 6ea69a84d..7f533eb59 100644
    return { sandbox: appServer.sandbox };
  }
 diff --git a/extensions/codex/src/app-server/turn-params.ts b/extensions/codex/src/app-server/turn-params.ts
-index 192534d96..fd02d0451 100644
+index 116e433..1886662 100644
 --- a/extensions/codex/src/app-server/turn-params.ts
 +++ b/extensions/codex/src/app-server/turn-params.ts
-@@ -117,7 +117,15 @@ export async function buildTurnStartParams(
-     // Catalog collaboration stays native; parent-local context exists only at inference egress.
+@@ -115,7 +115,15 @@ export async function buildTurnStartParams(
+   if (collaborationMode && options.parentLocalEgress) {
      collaborationMode.settings.developer_instructions = null;
    }
 -  const useThreadPermissionProfile = options.appServer.networkProxy && !options.sandboxPolicy;
@@ -218,9 +218,9 @@ index 192534d96..fd02d0451 100644
 +      ? options.appServer.providerPermissionProfile
 +      : undefined;
    const currentSender = params.trigger === "user" ? readCodexCurrentSender(params) : undefined;
-   // Codex emits only changed values and cannot retract omitted fragments from model history.
-   // Always send the current calendar so warm threads see sender changes, rollover and removed overrides.
-@@ -183,17 +191,19 @@ export async function buildTurnStartParams(
+   const additionalContext: NonNullable<CodexTurnStartParams["additionalContext"]> = {
+     ...buildCodexTemporalAdditionalContext(params, {
+@@ -181,17 +189,19 @@ export async function buildTurnStartParams(
        : {}),
      approvalPolicy: options.appServer.approvalPolicy,
      approvalsReviewer: options.appServer.approvalsReviewer,

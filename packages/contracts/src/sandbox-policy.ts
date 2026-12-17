@@ -1,7 +1,8 @@
 import { validHostPattern, hostPatternCovered, isLabelGlob } from "./host-pattern.ts";
 import type { SandboxDeploymentNetworkGrant } from "./sandbox-deployment-network.ts";
 import { types } from "node:util";
-import { immutableCopy } from "@openclaw-enterprise/utils";
+import { isIPv4 } from "node:net";
+import { asRecord, immutableCopy, isNonEmptyString } from "@openclaw-enterprise/utils";
 import type { SandboxDriver, SandboxNetworkPolicyScope } from "./drivers/sandbox/index.ts";
 import {
   admitRepositoryNetworkPolicy,
@@ -19,6 +20,9 @@ import type { DeploymentRequestMatch } from "./credential-deployment.ts";
 import type { OpenClawConfigurationDocument } from "./index.ts";
 
 export type SandboxNetworkPolicyDefault = "github-public-git";
+
+/** Match every process in one Agent's sandbox. */
+export const ANY_EXECUTABLE = "/**";
 
 const defaultsPath = "/sandboxNetworkPolicyDefaults";
 
@@ -84,20 +88,89 @@ export function requireNoSandboxNetworkPolicyDefaults(
   }
 }
 
+const executable = Type.String({
+  title: "Executable path",
+  description:
+    "Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox.",
+  minLength: 2,
+  maxLength: 512,
+  pattern: "^/[^\\s\\x00-\\x1f\\x7f]+$",
+});
+
+const networkEndpoint = Type.Object(
+  {
+    host: Type.String({ minLength: 1, writeOnly: true }),
+    ports: Type.Immutable(
+      Type.Array(Type.Integer({ minimum: 1, maximum: 65535 }), { minItems: 1 }),
+    ),
+    protocol: Type.Optional(Type.String()),
+    tls: Type.Optional(Type.Enum(["skip", "terminate"])),
+    enforcement: Type.Optional(Type.Enum(["enforce", "audit"])),
+    access: Type.Optional(Type.Enum(["read_only", "read_write", "full"])),
+  },
+  { additionalProperties: false },
+);
+export type SandboxNetworkEndpoint = Readonly<Type.Static<typeof networkEndpoint>>;
+
+const networkBinaries = Type.Immutable(
+  Type.Array(Type.Object({ path: executable }, { additionalProperties: false }), { minItems: 1 }),
+);
+
+/** Installation defaults. Each Driver must reject options that it cannot enforce. */
+export const SandboxNetworkPoliciesSchema = Type.Array(
+  Type.Object(
+    {
+      name: Type.String({ pattern: "\\S" }),
+      binaries: Type.Optional(networkBinaries),
+      endpoints: Type.Immutable(Type.Array(networkEndpoint)),
+    },
+    { additionalProperties: false },
+  ),
+);
+export type SandboxNetworkPolicyRule = Readonly<
+  Type.Static<typeof SandboxNetworkPoliciesSchema.items>
+>;
+
+function normalizedExecutable(binary: string): boolean {
+  return binary
+    .split("/")
+    .every((part, index) => index === 0 || (part !== "" && part !== "." && part !== ".."));
+}
+
+/** Comparing two unchecked records must never give a missing or retired selector authority. */
+export function hasExecutableSelector(rule: Pick<SandboxNetworkGrant, "binary">): boolean {
+  return (
+    !("subject" in rule) && Check(executable, rule.binary) && normalizedExecutable(rule.binary)
+  );
+}
+
+/** Frozen Driver defaults must already contain at least one explicit selector. */
+export function isSandboxNetworkPolicyBinaries(
+  binaries: unknown,
+): binaries is NonNullable<SandboxNetworkPolicyRule["binaries"]> {
+  return (
+    Check(networkBinaries, binaries) && binaries.every(({ path }) => normalizedExecutable(path))
+  );
+}
+
+export function sandboxNetworkPolicyBinaries(rule: SandboxNetworkPolicyRule) {
+  const { binaries = [{ path: ANY_EXECUTABLE }] } = rule;
+  if (!isSandboxNetworkPolicyBinaries(binaries)) {
+    throw new Error("Network policies require normalized absolute executable paths or patterns.");
+  }
+  return binaries;
+}
+
+const maxRangesPerGrant = 16;
+
 export const SandboxNetworkGrantSchema = Type.Object(
   {
     id: Type.String({ title: "Rule ID", pattern: "^[a-z][a-z0-9-]{0,47}$" }),
-    binary: Type.String({
-      title: "Executable path",
-      description: "Absolute path of the executable receiving access.",
-      minLength: 2,
-      maxLength: 512,
-      pattern: "^/[^\\s\\x00-\\x1f]+$",
-    }),
+    binary: executable,
     host: Type.String({
       title: "Destination hostname",
       description:
-        "DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied.",
+        "Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver.",
       minLength: 1,
       maxLength: 253,
       pattern: "^[a-z0-9*.-]+$",
@@ -110,19 +183,36 @@ export const SandboxNetworkGrantSchema = Type.Object(
         },
         { additionalProperties: false },
       ),
-      { title: "Port ranges", minItems: 1, maxItems: 16 },
+      { title: "Port ranges", minItems: 1, maxItems: maxRangesPerGrant },
     ),
   },
   { additionalProperties: false },
 );
 
-export const SandboxNetworkGrantsSchema = Type.Array(SandboxNetworkGrantSchema, {
+const grantList = {
   title: "Network rules",
   maxItems: 16_384,
-});
+};
+export const MAX_SANDBOX_POLICY_PORT_RANGES = grantList.maxItems * maxRangesPerGrant;
+export const SandboxNetworkGrantsSchema = Type.Array(SandboxNetworkGrantSchema, grantList);
 export type SandboxNetworkGrant = Type.Static<typeof SandboxNetworkGrantSchema>;
 
-/** The defaults are an opaque, nonsecret Driver snapshot. OCC never interprets provider syntax. */
+/** An exact addition's ports that only a DNS wildcard in the ceiling authorized. */
+export interface PublicOnlyAddition {
+  readonly id: string;
+  readonly ports: readonly Readonly<SandboxNetworkGrant["ports"][number]>[];
+}
+
+/** Only Agent input permits omission. Ceilings and snapshots always have an explicit selector. */
+export const SandboxNetworkAdditionsSchema = Type.Array(
+  Type.Object(
+    { ...SandboxNetworkGrantSchema.properties, binary: Type.Optional(executable) },
+    { additionalProperties: false },
+  ),
+  grantList,
+);
+
+/** The Driver owns the nonsecret defaults and the native protocol settings. */
 export interface SandboxPolicySnapshot {
   readonly deploymentGrants?: readonly SandboxDeploymentNetworkGrant[];
   readonly driverId: string;
@@ -130,7 +220,53 @@ export interface SandboxPolicySnapshot {
   readonly version: number;
   readonly defaults: Readonly<OpenClawConfigurationDocument>;
   readonly additions: readonly SandboxNetworkGrant[];
+  readonly publicOnlyAdditions?: readonly PublicOnlyAddition[];
   readonly repositoryNetworkPolicy?: RepositoryNetworkPolicy;
+}
+
+// The persisted implementation identifies the shared networkPolicies format.
+// Other Drivers own their opaque defaults, including any similarly named fields.
+const namedNetworkPolicyFormats = new Map([
+  ["openshell", { distinguishesExecutable: true }],
+  ["strands-box", { distinguishesExecutable: false }],
+]);
+
+export function validSandboxPolicySelectors(snapshot: SandboxPolicySnapshot): boolean {
+  const defaults = asRecord(snapshot?.defaults);
+  if (!defaults || !isNonEmptyString(snapshot.implementation)) {
+    return false;
+  }
+  const format = namedNetworkPolicyFormats.get(snapshot.implementation);
+  if (!format) {
+    return true;
+  }
+  const supports = (binary: string) => format.distinguishesExecutable || binary === ANY_EXECUTABLE;
+  if (
+    snapshot.additions.some((grant) => !supports(grant.binary)) ||
+    snapshot.deploymentGrants?.some((grant) => !supports(grant.binary))
+  ) {
+    return false;
+  }
+  return Object.entries(defaults).every(([name, value]) => {
+    const rule = asRecord(value);
+    return (
+      rule?.name === name &&
+      !("subject" in rule) &&
+      !("binary" in rule) &&
+      isSandboxNetworkPolicyBinaries(rule.binaries) &&
+      rule.binaries.every(({ path }) => supports(path)) &&
+      Array.isArray(rule.endpoints) &&
+      rule.endpoints.every((entry) => {
+        const endpoint = asRecord(entry);
+        return (
+          endpoint !== undefined &&
+          !("subject" in endpoint) &&
+          !("binary" in endpoint) &&
+          !("binaries" in endpoint)
+        );
+      })
+    );
+  });
 }
 
 function isIntrinsicPrototype(
@@ -227,7 +363,9 @@ export function admitSandboxRepositoryNetworkPolicy(
       const result: SandboxPolicySnapshot["defaults"] = Reflect.apply(admit, driver, [
         policy,
         network,
-        scope,
+        network.publicOnlyAdditions
+          ? { ...scope, publicOnlyAdditions: network.publicOnlyAdditions }
+          : scope,
       ]);
       if (types.isPromise(result)) {
         // Observe rejected native Promises across realms without reading the Driver's then method.
@@ -313,7 +451,7 @@ export function validateSandboxNetworkGrants(
   inputPath = "/additions",
 ): asserts value is readonly SandboxNetworkGrant[] {
   try {
-    requireConfiguration(SandboxNetworkPolicyConfiguration, { additions: value });
+    requireConfiguration(storedNetworkPolicy, { additions: value });
   } catch (error) {
     if (!(error instanceof ConfigurationValidationError) || inputPath === "/additions") {
       throw error;
@@ -330,7 +468,7 @@ export function validateSandboxNetworkGrants(
 }
 
 const NetworkPolicyConfigurationSchema = Type.Object(
-  { additions: SandboxNetworkGrantsSchema },
+  { additions: SandboxNetworkAdditionsSchema },
   { additionalProperties: false },
 );
 
@@ -353,11 +491,32 @@ export const SandboxNetworkPolicyConfiguration = Object.freeze({
         });
       }
       ids.add(grant.id);
-      details.push(...networkMatchDetails(grant, path));
+      details.push(...networkMatchDetails({ binary: ANY_EXECUTABLE, ...grant }, path));
     });
     return details;
   },
 });
+
+const storedNetworkPolicy = {
+  configurationSchema: {
+    ...Type.Object({ additions: SandboxNetworkGrantsSchema }, { additionalProperties: false }),
+  },
+  validateConfiguration: SandboxNetworkPolicyConfiguration.validateConfiguration,
+};
+
+/** Join adjacent or overlapping inclusive ranges without mutating the caller's grants. */
+export function mergedPortRanges(ports: PublicOnlyAddition["ports"]): SandboxNetworkGrant["ports"] {
+  const result: SandboxNetworkGrant["ports"] = [];
+  for (const { from, to } of [...ports].sort((a, b) => a.from - b.from)) {
+    const previous = result.at(-1);
+    if (previous && from <= previous.to + 1) {
+      previous.to = Math.max(previous.to, to);
+    } else {
+      result.push({ from, to });
+    }
+  }
+  return result;
+}
 
 /** Snapshot a validated ceiling once; each lookup visits only its exact and single-label hosts. */
 export function createSandboxNetworkGrantChecker(
@@ -368,6 +527,9 @@ export function createSandboxNetworkGrantChecker(
     Map<string, Pick<SandboxNetworkGrant, "binary" | "host" | "ports">>
   >();
   for (const grant of ceiling) {
+    if (!hasExecutableSelector(grant)) {
+      return () => false;
+    }
     let hosts = binaries.get(grant.binary);
     if (hosts === undefined) {
       hosts = new Map();
@@ -378,23 +540,14 @@ export function createSandboxNetworkGrantChecker(
       entry = { binary: grant.binary, host: grant.host, ports: [] };
       hosts.set(grant.host, entry);
     }
-    entry.ports.push(...grant.ports.map(({ from, to }) => ({ from, to })));
+    entry.ports.push(...grant.ports);
   }
   let cacheIntervalLimit = 0;
   // Combine duplicate and adjacent ranges once, including grants with different rule IDs.
   for (const hosts of binaries.values()) {
     for (const entry of hosts.values()) {
-      const merged: SandboxNetworkGrant["ports"] = [];
-      for (const range of entry.ports.sort((a, b) => a.from - b.from)) {
-        const previous = merged.at(-1);
-        if (previous !== undefined && range.from <= previous.to + 1) {
-          previous.to = Math.max(previous.to, range.to);
-        } else {
-          merged.push(range);
-        }
-      }
-      entry.ports = merged;
-      cacheIntervalLimit += merged.length;
+      entry.ports = mergedPortRanges(entry.ports);
+      cacheIntervalLimit += entry.ports.length;
     }
   }
   const patternBinaries = new Set(
@@ -408,6 +561,7 @@ export function createSandboxNetworkGrantChecker(
   let cachedIntervals = 0;
   return (grant) => {
     if (
+      !hasExecutableSelector(grant) ||
       !isLabelGlob(grant.host) ||
       grant.ports.length === 0 ||
       grant.ports.some(({ from, to }) => from > to)
@@ -436,7 +590,8 @@ export function createSandboxNetworkGrantChecker(
       });
     }
     const dot = grant.host.indexOf(".");
-    const wildcard = dot > 0 ? hosts?.get(`*${grant.host.slice(dot)}`) : undefined;
+    const wildcard =
+      dot > 0 && !isIPv4(grant.host) ? hosts?.get(`*${grant.host.slice(dot)}`) : undefined;
     if (exact === undefined && wildcard === undefined) {
       return false;
     }
@@ -449,18 +604,7 @@ export function createSandboxNetworkGrantChecker(
     }
     if (ranges === undefined) {
       // Compile a missing union; it contains at most all ceiling intervals.
-      const merged: { from: number; to: number }[] = [];
-      for (const range of [...(exact?.ports ?? []), ...(wildcard?.ports ?? [])].sort(
-        (a, b) => a.from - b.from,
-      )) {
-        const previous = merged.at(-1);
-        if (previous !== undefined && range.from <= previous.to + 1) {
-          previous.to = Math.max(previous.to, range.to);
-        } else {
-          merged.push({ ...range });
-        }
-      }
-      ranges = merged;
+      ranges = mergedPortRanges([...(exact?.ports ?? []), ...(wildcard?.ports ?? [])]);
       // Bound total retained intervals, not just keys: many exact hosts can share
       // a large wildcard set. Evict oldest unions before retaining another copy.
       while (cachedIntervals + ranges.length > cacheIntervalLimit) {
@@ -497,12 +641,7 @@ export function validDnsHost(host: string): boolean {
 
 export function networkMatchDetails(grant: DeploymentRequestMatch, path: string): ErrorDetail[] {
   const details: ErrorDetail[] = [];
-  if (
-    grant.subject !== "agent" &&
-    grant.binary
-      .split("/")
-      .some((part, i) => i > 0 && (part === "" || part === "." || part === ".."))
-  ) {
+  if (!normalizedExecutable(grant.binary)) {
     details.push({
       path: `${path}/binary`,
       code: "INVALID_VALUE",

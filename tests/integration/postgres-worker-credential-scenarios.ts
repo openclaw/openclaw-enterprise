@@ -323,12 +323,14 @@ export async function reportGatewayReady(
   transport: ReturnType<typeof createDedicatedDeployKubernetesFixture>,
 ) {
   const clients = (await Reflect.get(compute, "apiClients")) as typeof transport.clients;
-  const patchDeployment = clients.apps.patchNamespacedDeployment!;
-  clients.apps.patchNamespacedDeployment = async (input) => {
-    const deployment = await patchDeployment(input);
-    transport.markReady(input.body.metadata.name);
-    return deployment;
-  };
+  for (const method of ["createNamespacedDeployment", "patchNamespacedDeployment"] as const) {
+    const write = clients.apps[method]!;
+    clients.apps[method] = async (input) => {
+      const deployment = await write(input);
+      transport.markReady(input.body.metadata.name);
+      return deployment;
+    };
+  }
   clients.discovery.listNamespacedEndpointSlice = async (query?: { labelSelector?: string }) => {
     assert.ok(query?.labelSelector);
     return readyServiceEndpointSliceList(query.labelSelector.split("=")[1]!);

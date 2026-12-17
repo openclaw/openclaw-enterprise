@@ -329,7 +329,6 @@ test(
       configurationKind: "agent",
       configurationGeneration: 1,
       configuration: admitLoggingConfiguration(configuration, "info"),
-      executionAdmission: { version: 2, mode: "unprotected" },
       gatewayManagedMode: false,
       harness: {
         id: "openclaw",
@@ -487,7 +486,6 @@ test(
       configurationKind: "agent",
       configurationGeneration: 1,
       configuration,
-      executionAdmission: { version: 2, mode: "unprotected" },
       gatewayManagedMode: false,
       harness: {
         id: "openclaw",

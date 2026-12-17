@@ -345,7 +345,8 @@ export async function checkAuditCapturePolicy(
           "SELECT original_status FROM occ.audit_content_descriptors WHERE event_id=$1",
           [id],
         )
-      ).rows[0]?.original_status === "unavailable",
+      ).rows[0]?.original_status === "unavailable" &&
+      state.auditDelivery.health().queuedEvents === 0,
   );
   await state.captureObserver.start(controller.installation.id);
   try {

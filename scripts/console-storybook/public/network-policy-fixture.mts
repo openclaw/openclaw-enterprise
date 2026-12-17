@@ -25,24 +25,12 @@ type NetworkPolicyScenario = {
   policyAdminDenied?: boolean;
 };
 
-function isFixtureRepositoryGrant(value: unknown, choice: RepositoryNetworkGrant) {
-  return (
-    value !== null &&
-    typeof value === "object" &&
-    "repository" in value &&
-    value.repository === choice.repository &&
-    "access" in value &&
-    value.access === choice.access
-  );
-}
-
 type FixturePolicy = {
   id: string;
   namespaceId: string;
   agentId: unknown;
   version: number;
   additions: SandboxPolicy["additions"];
-  repositoryNetworkPolicy?: readonly RepositoryNetworkGrant[];
   applied?: {
     -readonly [K in keyof NonNullable<SandboxPolicy["applied"]>]: NonNullable<
       SandboxPolicy["applied"]
@@ -153,9 +141,10 @@ export function createNetworkPolicyFixture(
     namespaceId: string;
     createdAt: string;
     candidateRevisionId: string;
-    seedAgent: () => { id: unknown; activeRevisionId?: unknown };
+    seedAgent: () => { id: unknown };
   },
 ) {
+  const box = scenario.policyState === "box";
   const policyGrant = {
     id: scenario.policyState === "unicode" ? "unicode-tool" : "python-web",
     binary:
@@ -167,35 +156,26 @@ export function createNetworkPolicyFixture(
   };
   let policyPolls = 0;
   let policyReads = 0;
-  const repositoryEditor = scenario.policyState === "repositoryEditor";
-  let simulateRepositoryConflict = scenario.policyState === "repositoryEditorConcurrent";
-  const blockedByDefault = scenario.policyState === "repositoryPermissionsLimited";
-  const permissions = scenario.policyState === "repositoryPermissions" || blockedByDefault;
-  const deployedPermissions = permissions && scenario.deployed === true;
-  let policyEditing = permissions ? deployedPermissions : scenario.policyState !== "disabled";
-  const canEditRepositoryGrants = repositoryEditor || simulateRepositoryConflict || permissions;
-  const unreadableRevision = scenario.policyState === "repositoryRecovery";
-  const repositoryReset = scenario.policyState === "repositoryReset";
-  const repositoryLimits = scenario.policyState === "repositoryLimits" || canEditRepositoryGrants;
-  const protectedExecution = scenario.policyState === "protected" || repositoryLimits;
-  const mixedCeiling: readonly RepositoryNetworkGrant[] = repositoryLimits
+  let policyEditing = scenario.policyState !== "disabled";
+  const repositoryLimits = scenario.policyState === "repositoryLimits";
+  const managedModel = scenario.policyState === "protected" || box;
+  const protectedExecution = managedModel || repositoryLimits;
+  const repositoryCeiling: readonly RepositoryNetworkGrant[] = repositoryLimits
     ? [
         { repository: "example/application", access: "read" },
         { repository: "example/tooling", access: "write" },
       ]
     : [];
-  const repositoryCeiling = permissions
-    ? [{ repository: "example/application", access: "write" } as const]
-    : mixedCeiling;
-  const repositoryChoices = canEditRepositoryGrants
-    ? [
-        ...repositoryCeiling,
-        ...repositoryCeiling.map(({ repository }) => ({ repository, access: "read" as const })),
-      ]
-    : [];
   const initialAdditions =
     scenario.policyState === "protected"
-      ? [policyGrant]
+      ? [
+          {
+            id: "model-service",
+            binary: "/**",
+            host: "api.openai.com",
+            ports: [{ from: 443, to: 443 }],
+          },
+        ]
       : Array.from({ length: scenario.policyRuleCount ?? 0 }, (_, index) => ({
           ...structuredClone(policyGrant),
           id: `explicit-${index + 1}`,
@@ -207,19 +187,6 @@ export function createNetworkPolicyFixture(
     agentId: seedAgent().id,
     version: 1,
     additions: initialAdditions,
-    ...(deployedPermissions
-      ? {
-          repositoryNetworkPolicy: blockedByDefault
-            ? repositoryCeiling.map((grant) => ({
-                ...grant,
-                apiLimits: { default: "none", issues: "write", pull_requests: "write" } as const,
-              }))
-            : repositoryCeiling,
-        }
-      : {}),
-    ...(scenario.policyState === "protected" || unreadableRevision || repositoryReset
-      ? { repositoryNetworkPolicy: [{ repository: "example/application", access: "read" }] }
-      : {}),
   };
   if (scenario.policyRuleCount) {
     sandboxPolicy.applied = {
@@ -299,9 +266,16 @@ export function createNetworkPolicyFixture(
         read: { method: "GET", href: policyPath, available: true },
         validate: { method: "POST", href: `${policyPath}/validate`, available: policyEditing },
         save: { method: "PUT", href: policyPath, available: policyEditing },
-        apply: { method: "POST", href: `${policyPath}/apply`, available: policyEditing },
+        apply: {
+          method: "POST",
+          href: `${policyPath}/apply`,
+          available: policyEditing && !protectedExecution,
+        },
       },
     };
+    if (managedModel) {
+      policyDescriptor.implementation = box ? "strands-box" : "openshell";
+    }
     if (scenario.policyState === "alternate") {
       policyDescriptor.implementation = "another-sandbox-driver";
       policyDescriptor.configurationSchema = structuredClone(networkPolicySchema);
@@ -370,7 +344,32 @@ export function createNetworkPolicyFixture(
           "The preview requires an integer policy version and additions, with no extra fields.",
         );
       }
-      return response(checkNetworkAdditions(body.additions));
+      const checked = checkNetworkAdditions(body.additions);
+      if (!checked.success) {
+        return response(checked);
+      }
+      const restricted =
+        managedModel &&
+        checked.data.additions.some(
+          (rule) =>
+            rule.host === "api.openai.com" &&
+            rule.ports.some(({ from, to }) => from <= 443 && to >= 443),
+        );
+      return response({
+        success: true,
+        data: {
+          additions: checked.data.additions,
+          restrictions: restricted
+            ? [
+                {
+                  host: "api.openai.com",
+                  port: 443,
+                  requests: [{ method: "POST", path: "/v1/responses" }],
+                },
+              ]
+            : [],
+        },
+      });
     }
     if (scenario.policyState && suffix === "/sandbox-policy/networking" && method === "GET") {
       if (scenario.policyState === "ownerDenied") {
@@ -399,62 +398,35 @@ export function createNetworkPolicyFixture(
         policy: sandboxPolicy,
         configuration: policyDescriptor,
         editingEnabled: policyEditing,
-        protectedExecution: unreadableRevision ? null : protectedExecution,
-        ...(repositoryLimits || protectedExecution || unreadableRevision || repositoryReset
-          ? {
-              repositoryNetworkPolicyCeiling: repositoryCeiling,
-              ...(permissions
-                ? {
-                    repositoryApiMaxima: [
-                      {
-                        repository: "example/application",
-                        access: "write",
-                        issues: blockedByDefault ? "read" : "write",
-                        pull_requests: "write",
-                      },
-                    ],
-                  }
-                : {}),
-              repositoryNetworkPolicySaveSupported:
-                canEditRepositoryGrants || sandboxPolicy.repositoryNetworkPolicy !== undefined,
-            }
-          : {}),
+        protectedExecution,
+        repositoryNetworkPolicyCeiling: repositoryCeiling,
         ceiling: policyCeiling,
         defaults:
-          scenario.policyState === "unsupported" || unreadableRevision
+          scenario.policyState === "unsupported"
             ? null
-            : {
-                networkPolicies: [
-                  {
-                    name: "python-default",
-                    binaries: [{ path: policyGrant.binary }],
-                    endpoints: [{ host: "example.com", ports: [443], tls: "skip" }],
-                  },
-                ],
-              },
+            : box
+              ? { networkPolicies: [] }
+              : {
+                  networkPolicies: [
+                    {
+                      name: "python-default",
+                      binaries: [{ path: policyGrant.binary }],
+                      endpoints: [{ host: "example.com", ports: [443], tls: "skip" }],
+                    },
+                  ],
+                },
         // The candidate version was deployed with policy v1; later saves need an application
         // (D773).
-        ...(scenario.policyState === "unsupported" ||
-        scenario.policyState === "protected" ||
-        (canEditRepositoryGrants && !deployedPermissions) ||
-        unreadableRevision
+        ...(scenario.policyState === "unsupported"
           ? {}
           : {
-              defaultsRevisionId: deployedPermissions
-                ? seedAgent().activeRevisionId
-                : candidateRevisionId,
+              defaultsRevisionId: candidateRevisionId,
               deployedPolicyVersion: 1,
             }),
         capability:
-          scenario.policyState === "unsupported" || unreadableRevision
+          scenario.policyState === "unsupported"
             ? null
-            : { live: true, wildcards: true, portRanges: true },
-        ...(unreadableRevision
-          ? {
-              unavailableReason:
-                "This controller cannot read the active revision. Use a compatible controller and Worker to inspect or stop it. You can still clear saved grants.",
-            }
-          : {}),
+            : { live: !box, wildcards: true, portRanges: true, distinguishesExecutable: !box },
         // The API names why per-Agent network policy is unavailable (D774).
         ...(scenario.policyState === "unsupported"
           ? {
@@ -508,76 +480,26 @@ export function createNetworkPolicyFixture(
           "The preview requires network additions with string identities and numeric port ranges.",
         );
       }
-      const explicit = "repositoryNetworkPolicy" in body;
-      if (protectedExecution && body.additions.length > 0) {
+      if (Object.keys(body).some((key) => key !== "additions" && key !== "expectedVersion")) {
         return error(
-          409,
-          "SANDBOX_POLICY_PROTECTED_EXECUTION",
-          "Protected execution applies to this Agent: the Credential Proxy routes alone govern its egress, so network policy additions are refused; only an empty policy can be saved.",
+          400,
+          "INVALID_REQUEST",
+          "Only network additions and the expected version are accepted.",
         );
-      }
-      const savedGrants = sandboxPolicy.repositoryNetworkPolicy;
-      if (simulateRepositoryConflict && explicit && savedGrants?.length === 2) {
-        // Simulate a second editor removing the application grant before this save.
-        simulateRepositoryConflict = false;
-        sandboxPolicy = {
-          ...sandboxPolicy,
-          version: sandboxPolicy.version + 1,
-          repositoryNetworkPolicy: savedGrants.filter(
-            ({ repository }) => repository !== "example/application",
-          ),
-        };
-        return error(409, "RESOURCE_STATE_CONFLICT", "Reload before editing.");
       }
       if (!("expectedVersion" in body) || body.expectedVersion !== sandboxPolicy.version) {
         return error(409, "RESOURCE_STATE_CONFLICT");
       }
-      const requested = explicit ? body.repositoryNetworkPolicy : undefined;
-      if (explicit && (!Array.isArray(requested) || body.additions.length > 0)) {
-        return error(409, "RESOURCE_CONFLICT");
-      }
-      const choices = Array.isArray(requested)
-        ? requested.map((grant: unknown) => {
-            const approved = repositoryChoices.find((choice) =>
-              isFixtureRepositoryGrant(grant, choice),
-            );
-            // Preserve API limits from the Console for the next policy read.
-            return approved && typeof grant === "object" ? { ...grant, ...approved } : undefined;
-          })
-        : undefined;
-      if (
-        (choices?.length === 0 &&
-          !canEditRepositoryGrants &&
-          sandboxPolicy.repositoryNetworkPolicy === undefined) ||
-        (repositoryEditor && choices?.length === 1) ||
-        choices?.some((choice) => choice === undefined)
-      ) {
-        return error(409, "RESOURCE_CONFLICT", "Repository access is unavailable for this Agent.");
-      }
-      const grants = choices?.filter((choice) => choice !== undefined);
       sandboxPolicy = {
         ...sandboxPolicy,
         version: sandboxPolicy.version + 1,
         additions: body.additions,
-        ...(grants === undefined ? {} : { repositoryNetworkPolicy: grants }),
       };
       delete sandboxPolicy.application;
-      if (
-        repositoryReset &&
-        "resetLegacyRepositoryPolicy" in body &&
-        body.resetLegacyRepositoryPolicy === true &&
-        savedGrants?.length === 0 &&
-        grants?.length === 0
-      ) {
-        delete sandboxPolicy.repositoryNetworkPolicy;
-      }
-      const { repositoryNetworkPolicy: _preservedGrants, ...ordinaryPolicy } = sandboxPolicy;
       return response(
         scenario.policyState === "unconfirmedSave"
-          ? { ...ordinaryPolicy, additions: [] }
-          : explicit
-            ? sandboxPolicy
-            : ordinaryPolicy,
+          ? { ...sandboxPolicy, additions: [] }
+          : sandboxPolicy,
       );
     }
     if (
@@ -645,7 +567,7 @@ export function createNetworkPolicyFixture(
       return response({
         recommendations:
           scenario.policySuggestions ??
-          (scenario.policyState === "empty"
+          (box || scenario.policyState === "empty"
             ? []
             : [
                 {
@@ -708,7 +630,7 @@ export function createNetworkPolicyFixture(
         stream,
         observedAt: createdAt,
         records:
-          scenario.policyState === "empty" || url.searchParams.has("cursor")
+          box || scenario.policyState === "empty" || url.searchParams.has("cursor")
             ? []
             : [
                 ...(scenario.policyState === "gap"

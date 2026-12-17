@@ -78,7 +78,7 @@ export interface ChannelSectionOptions {
   copy?: SectionCopy;
   // Why Disable would be refused before any request; the button is shown disabled with it.
   disableRefusal?: string | null;
-  savedNotice?: string;
+  savedNotice?: string | Text;
   onSave(values: ChannelValues, secrets: BindingUpdate): Promise<void>;
   onStateChange?(status: SaveState): void;
   onReload?(): void;

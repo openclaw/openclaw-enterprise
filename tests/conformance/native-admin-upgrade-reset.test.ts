@@ -101,7 +101,6 @@ function registerAccess({
         development: true,
         revision: 1,
         backendId: null,
-        executionAdmission: { version: 2, mode: "unprotected" },
         configurationId,
         configurationKind: "agent",
         configurationGeneration: 1,

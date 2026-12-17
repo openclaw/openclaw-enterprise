@@ -29,6 +29,7 @@ import type {
 } from "../helpers/installation-driver-configuration.ts";
 import { settled as waitForSiblings } from "../helpers/child-processes.ts";
 import { installedDriverPackage } from "../helpers/installed-driver-package.ts";
+import { startupDiagnostic } from "../helpers/startup-diagnostic.ts";
 import { setEnvironment } from "../helpers/environment.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
@@ -103,7 +104,6 @@ type RepositoryFixture = (context: TestContext) => Promise<{
   configuration: RepositoryInstallation;
 }>;
 
-type StartupEvent = "startup-error" | "worker.startup-error";
 type StartupResult = Awaited<ReturnType<StartupProcesses["boot"]>>;
 type ChatGPTInputSettings = {
   -readonly [K in keyof BackendConfiguration]: BackendConfiguration[K];
@@ -123,28 +123,6 @@ type ChatGPTServiceAccountInput = { id: string; configuration: { backendId?: str
 const workspaceId = "f7f33107-5fb9-4ee1-8922-3eae76b5b5a0";
 const keyPath = "/tmp/nonexistent-occ-chatgpt-admin-key";
 const unavailableDatabase = "postgresql://127.0.0.1:1/occ";
-
-export function startupDiagnostic(
-  stderr: string,
-  event: StartupEvent,
-): { code: string; details: unknown; reason: unknown } {
-  const lines = stderr
-    .trim()
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => {
-      const value: unknown = JSON.parse(line);
-      const record = asRecord(value);
-      assert.ok(record, "startup log must contain JSON records");
-      return record;
-    });
-  const diagnostic = lines.find((line) => line.event === event);
-  assert.ok(
-    diagnostic && typeof diagnostic.code === "string",
-    `startup log must include a code for ${event}`,
-  );
-  return { code: diagnostic.code, details: diagnostic.details, reason: diagnostic.reason };
-}
 
 function isSignal(value: unknown): value is NodeJS.Signals {
   return typeof value === "string" && Object.hasOwn(constants.signals, value);
