@@ -69,6 +69,7 @@ to isolate access.
    ```json
    {
      "displayName": "Team operations",
+     "grantType": "authorization_code",
      "mode": "mcp_discovery",
      "issuer": "https://identity.example.com",
      "mcpServers": [

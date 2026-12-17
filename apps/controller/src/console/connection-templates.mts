@@ -964,6 +964,7 @@ export function openConnectionTemplateEditor(
       : {
           displayName: name.value.trim(),
           ...(!template && { namespaceId: availabilityNamespace(scope) }),
+          grantType: "authorization_code",
           ...(oauthVersion?.mode === "mcp_discovery" && { expectedVersion: oauthVersion.version }),
           authorizationParameters,
           ...(mode.value === "manual"
@@ -1074,7 +1075,10 @@ export function openConnectionTemplateEditor(
         });
         return;
       }
-      const oauth = draft && draft.mode !== "static" && !("grantType" in draft) ? draft : undefined;
+      const oauth =
+        draft && "grantType" in draft && draft.grantType === "authorization_code"
+          ? draft
+          : undefined;
       const provider = oauth?.mode === "manual" ? oauth : undefined;
       name.value = draft?.displayName ?? "";
       authentication.value = draft?.mode === "static" ? "static" : "oauth";

@@ -272,6 +272,7 @@ test("qualifyAssociatedTemplate uses the direct label for an unconfigured OAuth 
   const now = new Date().toISOString();
   const baseVersion = {
     templateId,
+    grantType: "authorization_code" as const,
     mode: "manual" as const,
     issuer: "https://auth.partner.example",
     authorizationUrl: "https://auth.partner.example/authorize",

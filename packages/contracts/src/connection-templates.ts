@@ -47,10 +47,10 @@ interface OAuthTemplateBase {
   readonly destinations: readonly ConnectionEndpoint[];
 }
 
-/** Browser consent is the default grant for manual and discovered OAuth Templates. */
+/** The grant selects browser consent; mode records how the endpoints were configured. */
 export interface ConnectionTemplateValues extends OAuthTemplateBase {
   readonly type?: "oauth2";
-  readonly grantType?: "authorization_code";
+  readonly grantType: "authorization_code";
   readonly mode: "manual" | "mcp_discovery";
   readonly issuer: string;
   readonly authorizationUrl: string;
@@ -84,6 +84,7 @@ export interface JwtBearerTemplateValues extends OAuthTemplateBase {
 export type OAuthTemplateSettings = ConnectionTemplateValues | JwtBearerTemplateValues;
 
 export interface StaticKeyTemplateValues {
+  readonly grantType?: never;
   readonly mode: "static";
   readonly destinations: readonly StaticKeyDestination[];
 }

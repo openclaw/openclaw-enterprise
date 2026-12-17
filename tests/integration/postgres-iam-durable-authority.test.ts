@@ -464,6 +464,7 @@ test(
         await f.inject("POST", "/connection-templates", {
           namespaceId,
           displayName: "Durable authority fixture",
+          grantType: "authorization_code",
           mode: "manual",
           issuer,
           authorizationUrl: issuer + "/authorize",

@@ -28,6 +28,7 @@ let installation: Installation;
 const inventedValue = () => "private-test-value-" + randomUUID();
 const manual = {
   displayName: "Private registration",
+  grantType: "authorization_code",
   mode: "manual",
   issuer: "https://accounts.example.test",
   authorizationUrl: "https://accounts.example.test/authorize",

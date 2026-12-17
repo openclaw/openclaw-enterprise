@@ -629,6 +629,7 @@ test(
     const template = await inject("POST", "/connection-templates", {
       namespaceId,
       displayName: "OAuth authorization",
+      grantType: "authorization_code",
       mode: "manual",
       ...oauthEndpoints,
       scopes: [],

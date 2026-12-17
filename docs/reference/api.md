@@ -2821,6 +2821,7 @@ List all Installation-wide and Namespace-scoped connection templates
 | `data[].current.destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
 | `data[].current.destinations[].path` | `string` | Yes | — |
 | `data[].current.destinations[].port` | `integer` | Yes | — |
+| `data[].current.grantType` | `"authorization_code"` | Yes | — |
 | `data[].current.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data[].current.mcp` | `object` | No | — |
 | `data[].current.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
@@ -2913,6 +2914,7 @@ Example response
             "port": 443
           }
         ],
+        "grantType": "authorization_code",
         "issuer": "https://accounts.example.com",
         "mode": "manual",
         "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
@@ -2988,7 +2990,7 @@ Create an Installation-wide or Namespace-scoped connection template
 | `tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `type` | `"oauth2"` | Yes | — |
 
-**`mode: "manual"`**
+**`grantType: "authorization_code"`**
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
@@ -3000,6 +3002,7 @@ Create an Installation-wide or Namespace-scoped connection template
 | `destinations[].path` | `string` | No | min length: 1; max length: 512; pattern: `^/` |
 | `destinations[].port` | `integer` | No | minimum: 1; maximum: 65535 |
 | `displayName` | `string` | Yes | min length: 1; max length: 200 |
+| `grantType` | `"authorization_code"` | Yes | — |
 | `issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `mode` | `"manual"` | Yes | — |
 | `namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
@@ -3008,24 +3011,26 @@ Create an Installation-wide or Namespace-scoped connection template
 | `tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `useSharedCallback` | `boolean` | No | default: false; Use /oauth/callback. Every authorization response, including errors, must then include an iss parameter that exactly matches the issuer. By default OCC derives the callback from the issuer, authorization URL and token URL. |
 
-**`mode: "mcp_discovery"`**
+**`grantType: "authorization_code"`**
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `authorizationParameters` | `object<string, string>` | No | max properties: 32 |
 | `displayName` | `string` | Yes | min length: 1; max length: 200 |
+| `grantType` | `"authorization_code"` | Yes | — |
 | `issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `mode` | `"mcp_discovery"` | Yes | — |
 | `namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
 | `serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 
-**`mode: "mcp_discovery"`**
+**`grantType: "authorization_code"`**
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `authorizationParameters` | `object<string, string>` | No | max properties: 32 |
 | `displayName` | `string` | Yes | min length: 1; max length: 200 |
+| `grantType` | `"authorization_code"` | Yes | — |
 | `issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `mcpServers` | `array<object>` | Yes | min items: 2; max items: 16; The Installation administrator approves these MCP servers to share an OAuth grant. A selected scope includes every server that lists it. Each selected server can receive the token with all granted scopes. |
 | `mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
@@ -3045,6 +3050,7 @@ Example request
     }
   ],
   "displayName": "Example account",
+  "grantType": "authorization_code",
   "issuer": "https://accounts.example.com",
   "mode": "manual",
   "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
@@ -3087,6 +3093,7 @@ Example request
 | `data.current.destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
 | `data.current.destinations[].path` | `string` | Yes | — |
 | `data.current.destinations[].port` | `integer` | Yes | — |
+| `data.current.grantType` | `"authorization_code"` | Yes | — |
 | `data.current.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.mcp` | `object` | No | — |
 | `data.current.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
@@ -3168,6 +3175,7 @@ Example response
           "port": 443
         }
       ],
+      "grantType": "authorization_code",
       "issuer": "https://accounts.example.com",
       "mode": "manual",
       "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
@@ -3367,6 +3375,7 @@ Get one connection template
 | `data.current.destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
 | `data.current.destinations[].path` | `string` | Yes | — |
 | `data.current.destinations[].port` | `integer` | Yes | — |
+| `data.current.grantType` | `"authorization_code"` | Yes | — |
 | `data.current.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.mcp` | `object` | No | — |
 | `data.current.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
@@ -3448,6 +3457,7 @@ Example response
           "port": 443
         }
       ],
+      "grantType": "authorization_code",
       "issuer": "https://accounts.example.com",
       "mode": "manual",
       "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
@@ -3533,7 +3543,7 @@ Rename a connection template or create a version with updated settings
 | `displayName` | `string` | No | min length: 1; max length: 200 |
 | `mode` | `"static"` | Yes | — |
 
-**`mode: "manual"`**
+**`grantType: "authorization_code"`**
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
@@ -3546,6 +3556,7 @@ Rename a connection template or create a version with updated settings
 | `destinations[].port` | `integer` | No | minimum: 1; maximum: 65535 |
 | `displayName` | `string` | No | min length: 1; max length: 200 |
 | `expectedVersion` | `integer` | No | minimum: 1 |
+| `grantType` | `"authorization_code"` | Yes | — |
 | `issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `mode` | `"manual"` | Yes | — |
 | `revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
@@ -3553,25 +3564,27 @@ Rename a connection template or create a version with updated settings
 | `tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `useSharedCallback` | `boolean` | No | default: false; Use /oauth/callback. Every authorization response, including errors, must then include an iss parameter that exactly matches the issuer. By default OCC derives the callback from the issuer, authorization URL and token URL. |
 
-**`mode: "mcp_discovery"`**
+**`grantType: "authorization_code"`**
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `authorizationParameters` | `object<string, string>` | No | max properties: 32 |
 | `displayName` | `string` | No | min length: 1; max length: 200 |
 | `expectedVersion` | `integer` | No | minimum: 1 |
+| `grantType` | `"authorization_code"` | Yes | — |
 | `issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `mode` | `"mcp_discovery"` | Yes | — |
 | `scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
 | `serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 
-**`mode: "mcp_discovery"`**
+**`grantType: "authorization_code"`**
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `authorizationParameters` | `object<string, string>` | No | max properties: 32 |
 | `displayName` | `string` | No | min length: 1; max length: 200 |
 | `expectedVersion` | `integer` | Yes | minimum: 1 |
+| `grantType` | `"authorization_code"` | Yes | — |
 | `issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `mcpServers` | `array<object>` | Yes | min items: 2; max items: 16; The Installation administrator approves these MCP servers to share an OAuth grant. A selected scope includes every server that lists it. Each selected server can receive the token with all granted scopes. |
 | `mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
@@ -3617,6 +3630,7 @@ Example request
 | `data.current.destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
 | `data.current.destinations[].path` | `string` | Yes | — |
 | `data.current.destinations[].port` | `integer` | Yes | — |
+| `data.current.grantType` | `"authorization_code"` | Yes | — |
 | `data.current.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.mcp` | `object` | No | — |
 | `data.current.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
@@ -3698,6 +3712,7 @@ Example response
           "port": 443
         }
       ],
+      "grantType": "authorization_code",
       "issuer": "https://accounts.example.com",
       "mode": "manual",
       "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
@@ -4620,6 +4635,7 @@ List connection templates available in this Namespace
 | `data[].current.destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
 | `data[].current.destinations[].path` | `string` | Yes | — |
 | `data[].current.destinations[].port` | `integer` | Yes | — |
+| `data[].current.grantType` | `"authorization_code"` | Yes | — |
 | `data[].current.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data[].current.mcp` | `object` | No | — |
 | `data[].current.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
@@ -4712,6 +4728,7 @@ Example response
             "port": 443
           }
         ],
+        "grantType": "authorization_code",
         "issuer": "https://accounts.example.com",
         "mode": "manual",
         "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",

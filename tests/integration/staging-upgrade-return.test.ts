@@ -228,6 +228,7 @@ const templateRow = {
   current: {
     templateId,
     version: 1,
+    grantType: "authorization_code",
     mode: "manual",
     destinations: [templateDestination],
   },
@@ -241,6 +242,7 @@ test("in-place template probe uses the candidate manual POST and verifies both r
       if (method === "POST") {
         assert.ok(body && "destinations" in body && "namespaceId" in body);
         assert.equal(body.namespaceId, templateNamespace);
+        assert.ok("grantType" in body && body.grantType === "authorization_code");
         assert.deepEqual(body.destinations, [templateDestination]);
       }
       return method === "GET" && path === "/connection-templates" ? [templateRow] : templateRow;
@@ -264,10 +266,13 @@ test("only the older closed manual destination contract permits omitting the tem
   const manual = branches.find(
     (branch) =>
       branch.properties.mode.const === "manual" &&
-      branch.required.includes("issuer") &&
-      branch.required.includes("authorizationUrl"),
+      "grantType" in branch.properties &&
+      branch.properties.grantType?.const === "authorization_code",
   );
   assert.ok(manual?.properties.destinations);
+  // Rehearse the published contract before grantType became mandatory.
+  Reflect.deleteProperty(manual.properties, "grantType");
+  manual.required.splice(manual.required.indexOf("grantType"), 1);
   const item = manual.properties.destinations.items;
   const methods = item.properties.methods;
   // The current response schema still mentions methods. Only the manual create

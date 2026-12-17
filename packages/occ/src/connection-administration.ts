@@ -22,12 +22,14 @@ import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import { lockNamespace } from "./resource-scope.ts";
 
 interface OAuthTemplateSettings {
+  readonly grantType: "authorization_code";
   readonly scopes: readonly string[];
   readonly authorizationParameters?: Readonly<Record<string, string>>;
 }
 type TemplateInput =
   | StaticKeyTemplateValues
   | {
+      readonly grantType: "authorization_code";
       readonly mode: "mcp_discovery";
       readonly issuer: string;
       readonly authorizationParameters?: Readonly<Record<string, string>>;
@@ -88,6 +90,7 @@ async function effectiveConnectionTemplate(
     return sharedMcpTemplate(input, discover);
   }
   const settings = {
+    grantType: input.grantType,
     configured: true,
     scopes: [...input.scopes],
     authorizationParameters: input.authorizationParameters ?? {},
@@ -184,6 +187,7 @@ async function sharedMcpTemplate(
     rows.map(async (row) => {
       const values = await effectiveConnectionTemplate(
         {
+          grantType: input.grantType,
           mode: input.mode,
           issuer: input.issuer,
           serverUrl: row.serverUrl,

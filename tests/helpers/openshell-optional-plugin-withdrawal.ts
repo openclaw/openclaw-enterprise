@@ -432,6 +432,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
   };
   const templateSettings = {
     displayName: "Graph account",
+    grantType: "authorization_code",
     mode: "manual",
     issuer: "https://login.microsoftonline.com/consumers/v2.0",
     authorizationUrl: "https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize",

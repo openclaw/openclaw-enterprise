@@ -1647,6 +1647,7 @@
             "minItems": 1,
             "type": "array"
           },
+          "grantType": { "const": "authorization_code", "type": "string" },
           "issuer": { "maxLength": 2048, "pattern": "^https://[^\\s/]", "type": "string" },
           "mcp": {
             "additionalProperties": false,
@@ -1787,6 +1788,7 @@
           "templateId",
           "version",
           "createdAt",
+          "grantType",
           "mode",
           "issuer",
           "authorizationUrl",
@@ -15886,6 +15888,7 @@
                             "destinations": [
                               { "host": "api.example.com", "path": "/profile", "port": 443 }
                             ],
+                            "grantType": "authorization_code",
                             "issuer": "https://accounts.example.com",
                             "mode": "manual",
                             "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
@@ -16005,6 +16008,7 @@
                       { "host": "api.example.com", "path": "/profile", "port": 443 }
                     ],
                     "displayName": "Example account",
+                    "grantType": "authorization_code",
                     "issuer": "https://accounts.example.com",
                     "mode": "manual",
                     "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
@@ -16194,6 +16198,7 @@
                         "type": "array"
                       },
                       "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
+                      "grantType": { "const": "authorization_code", "type": "string" },
                       "issuer": {
                         "maxLength": 2048,
                         "pattern": "^https://[^\\s/]",
@@ -16233,6 +16238,7 @@
                     },
                     "required": [
                       "displayName",
+                      "grantType",
                       "scopes",
                       "mode",
                       "issuer",
@@ -16251,6 +16257,7 @@
                         "type": "object"
                       },
                       "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
+                      "grantType": { "const": "authorization_code", "type": "string" },
                       "issuer": {
                         "maxLength": 2048,
                         "pattern": "^https://[^\\s/]",
@@ -16278,7 +16285,14 @@
                         "type": "string"
                       }
                     },
-                    "required": ["displayName", "scopes", "mode", "serverUrl", "issuer"],
+                    "required": [
+                      "displayName",
+                      "grantType",
+                      "scopes",
+                      "mode",
+                      "serverUrl",
+                      "issuer"
+                    ],
                     "type": "object"
                   },
                   {
@@ -16290,6 +16304,7 @@
                         "type": "object"
                       },
                       "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
+                      "grantType": { "const": "authorization_code", "type": "string" },
                       "issuer": {
                         "maxLength": 2048,
                         "pattern": "^https://[^\\s/]",
@@ -16330,7 +16345,7 @@
                         "type": "string"
                       }
                     },
-                    "required": ["displayName", "mode", "issuer", "mcpServers"],
+                    "required": ["displayName", "grantType", "mode", "issuer", "mcpServers"],
                     "type": "object"
                   }
                 ]
@@ -16357,6 +16372,7 @@
                           "destinations": [
                             { "host": "api.example.com", "path": "/profile", "port": 443 }
                           ],
+                          "grantType": "authorization_code",
                           "issuer": "https://accounts.example.com",
                           "mode": "manual",
                           "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
@@ -16873,6 +16889,7 @@
                           "destinations": [
                             { "host": "api.example.com", "path": "/profile", "port": 443 }
                           ],
+                          "grantType": "authorization_code",
                           "issuer": "https://accounts.example.com",
                           "mode": "manual",
                           "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
@@ -17187,6 +17204,7 @@
                       },
                       "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
                       "expectedVersion": { "minimum": 1, "type": "integer" },
+                      "grantType": { "const": "authorization_code", "type": "string" },
                       "issuer": {
                         "maxLength": 2048,
                         "pattern": "^https://[^\\s/]",
@@ -17221,6 +17239,7 @@
                       }
                     },
                     "required": [
+                      "grantType",
                       "scopes",
                       "mode",
                       "issuer",
@@ -17240,6 +17259,7 @@
                       },
                       "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
                       "expectedVersion": { "minimum": 1, "type": "integer" },
+                      "grantType": { "const": "authorization_code", "type": "string" },
                       "issuer": {
                         "maxLength": 2048,
                         "pattern": "^https://[^\\s/]",
@@ -17263,7 +17283,7 @@
                         "type": "string"
                       }
                     },
-                    "required": ["scopes", "mode", "serverUrl", "issuer"],
+                    "required": ["grantType", "scopes", "mode", "serverUrl", "issuer"],
                     "type": "object"
                   },
                   {
@@ -17276,6 +17296,7 @@
                       },
                       "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
                       "expectedVersion": { "minimum": 1, "type": "integer" },
+                      "grantType": { "const": "authorization_code", "type": "string" },
                       "issuer": {
                         "maxLength": 2048,
                         "pattern": "^https://[^\\s/]",
@@ -17312,7 +17333,7 @@
                       },
                       "mode": { "const": "mcp_discovery", "type": "string" }
                     },
-                    "required": ["mode", "issuer", "mcpServers", "expectedVersion"],
+                    "required": ["grantType", "mode", "issuer", "mcpServers", "expectedVersion"],
                     "type": "object"
                   }
                 ]
@@ -17339,6 +17360,7 @@
                           "destinations": [
                             { "host": "api.example.com", "path": "/profile", "port": 443 }
                           ],
+                          "grantType": "authorization_code",
                           "issuer": "https://accounts.example.com",
                           "mode": "manual",
                           "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
@@ -52468,6 +52490,7 @@
                             "destinations": [
                               { "host": "api.example.com", "path": "/profile", "port": 443 }
                             ],
+                            "grantType": "authorization_code",
                             "issuer": "https://accounts.example.com",
                             "mode": "manual",
                             "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",

@@ -74,13 +74,17 @@ export function templateDraftProblem(value: unknown): string | undefined {
   if (mode !== "manual" && mode !== "mcp_discovery" && mode !== "static") {
     return "Set mode to manual, mcp_discovery or static.";
   }
+  if (mode !== "static" && value.grantType !== "authorization_code") {
+    return "Set grantType to authorization_code for browser OAuth.";
+  }
   if (mode === "mcp_discovery" && "mcpServers" in value) {
     const { mcpServers, ...common } = value;
     if (
       !Array.isArray(mcpServers) ||
       mcpServers.length < 2 ||
       Object.keys(common).some(
-        (key) => !["displayName", "mode", "issuer", "authorizationParameters"].includes(key),
+        (key) =>
+          !["displayName", "mode", "grantType", "issuer", "authorizationParameters"].includes(key),
       )
     ) {
       return "Use an MCP template with at least two servers and no extra fields.";
@@ -108,7 +112,7 @@ export function templateDraftProblem(value: unknown): string | undefined {
   }
   const fields = ["displayName", "mode"];
   if (mode !== "static") {
-    fields.push("scopes", "issuer", "authorizationParameters");
+    fields.push("grantType", "scopes", "issuer", "authorizationParameters");
   }
   if (mode === "manual") {
     fields.push("authorizationUrl", "tokenUrl", "revocationUrl", "useSharedCallback");

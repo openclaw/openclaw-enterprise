@@ -2,11 +2,11 @@ import type { ConnectionTemplate } from "@openclaw-enterprise/contracts";
 import { button, element, field, patchChildren } from "./dom.mjs";
 
 export type OAuthTemplate = ConnectionTemplate & {
-  readonly current: Extract<ConnectionTemplate["current"], { mode: "manual" | "mcp_discovery" }>;
+  readonly current: Extract<ConnectionTemplate["current"], { grantType: "authorization_code" }>;
 };
 
 export function isOAuthTemplate(template: ConnectionTemplate): template is OAuthTemplate {
-  return template.current.mode === "manual" || template.current.mode === "mcp_discovery";
+  return template.current.grantType === "authorization_code";
 }
 
 export function consentSetupProblem(template: OAuthTemplate) {

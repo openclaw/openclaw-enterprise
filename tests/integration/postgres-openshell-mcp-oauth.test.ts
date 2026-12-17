@@ -158,6 +158,7 @@ test(
     const template = await inject("POST", "/connection-templates", {
       namespaceId,
       displayName: "MCP",
+      grantType: "authorization_code",
       mode: "mcp_discovery",
       serverUrl: slack.url,
       issuer,

@@ -1934,6 +1934,7 @@ test(
             current: {
               templateId: linearTemplateId,
               version: 1,
+              grantType: "authorization_code",
               mode: "manual",
               issuer: linearIssuer,
               authorizationUrl: `${linearIssuer}/authorize`,

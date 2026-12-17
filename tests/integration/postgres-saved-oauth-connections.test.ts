@@ -120,6 +120,7 @@ test(
     const { app, adminAccount, controller, pool, state } = f.context;
     const destinations = [{ host: "api.scope.test", port: 443, path: "/resource" }];
     const settings = {
+      grantType: "authorization_code",
       mode: "manual",
       issuer: localIssuer,
       authorizationUrl: controlled.authorizationUrl,
@@ -718,6 +719,7 @@ test(
       { host: "files.connections.test", port: 443, path: "/exports/**" },
     ];
     const manualConfig = {
+      grantType: "authorization_code",
       mode: "manual",
       issuer,
       authorizationUrl: `${issuer}/protocol/openid-connect/auth`,
@@ -837,6 +839,7 @@ test(
     }
     const mcpConfig = {
       displayName: "Scope selection",
+      grantType: "authorization_code",
       mode: "mcp_discovery",
       issuer,
       serverUrl,

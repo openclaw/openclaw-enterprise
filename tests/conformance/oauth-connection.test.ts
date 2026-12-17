@@ -383,6 +383,7 @@ test("a stalled OAuth delivery notification aborts at the bounded delivery timeo
       current: {
         templateId,
         version: 1,
+        grantType: "authorization_code",
         mode: "manual",
         issuer: issuer.issuer,
         authorizationUrl: `${issuer.issuer}/authorize`,
@@ -546,6 +547,7 @@ test("OAuthAccountTokens bounds non-cooperative Box renewalAuthorizer, fences la
       current: {
         templateId,
         version: 1,
+        grantType: "authorization_code",
         mode: "manual",
         issuer: issuer.issuer,
         authorizationUrl: `${issuer.issuer}/authorize`,

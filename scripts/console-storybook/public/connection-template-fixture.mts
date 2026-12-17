@@ -160,6 +160,7 @@ export function createConnectionTemplateFixture(
           current: {
             templateId,
             version: 1,
+            grantType: "authorization_code",
             mode: "mcp_discovery",
             ...discoveredSettings,
             scopes: pluginConsent ? [] : ["messages.read"],
@@ -209,6 +210,7 @@ export function createConnectionTemplateFixture(
     current: {
       templateId: googleTemplateId,
       version: 1,
+      grantType: "authorization_code",
       mode: "manual",
       configured: false,
       useSharedCallback: false,
@@ -238,6 +240,7 @@ export function createConnectionTemplateFixture(
       current: {
         templateId,
         version: 1,
+        grantType: "authorization_code",
         mode: "manual",
         issuer,
         authorizationUrl: observed.authorizationUrl,
@@ -320,6 +323,7 @@ export function createConnectionTemplateFixture(
         version: 1,
         createdAt,
         ...savedSettings({
+          grantType: "authorization_code",
           mode: "mcp_discovery",
           authorizationParameters: { access_type: "offline", prompt: "consent", hd: "example.com" },
           mcpServers: Object.entries(scopes).map(([id, offered]) => ({
@@ -366,6 +370,7 @@ export function createConnectionTemplateFixture(
         current: {
           templateId: id,
           version: 1,
+          grantType: "authorization_code",
           mode: "manual",
           ...endpoints,
           ...callbackSettings(false, endpoints.issuer),

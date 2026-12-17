@@ -243,6 +243,7 @@ test("Credentials imports custom MCP servers and checks their issuer during disc
     await editor.getByLabel("Template JSON").fill(
       JSON.stringify({
         displayName: "Reports",
+        grantType: "authorization_code",
         mode: "mcp_discovery",
         issuer,
         mcpServers: [
@@ -440,6 +441,7 @@ test("expanding an unlimited MCP template requires an explicit scope per server"
     body: {
       displayName: "Unlimited mail",
       namespaceId: namespace.id,
+      grantType: "authorization_code",
       mode: "mcp_discovery",
       serverUrl: gmail,
       issuer,
@@ -469,7 +471,12 @@ test("expanding an unlimited MCP template requires an explicit scope per server"
 
 test("a stale single-server edit cannot restore scopes another administrator removed", async (t) => {
   const { fixture, namespace, gmail, issuer, scope, scopes } = await googleWorkspaceFixture(t);
-  const provider = { mode: "mcp_discovery", issuer, serverUrl: gmail };
+  const provider = {
+    grantType: "authorization_code",
+    mode: "mcp_discovery",
+    issuer,
+    serverUrl: gmail,
+  };
   const template = await fixture.request("POST", "/connection-templates", {
     body: {
       ...provider,
@@ -529,6 +536,7 @@ async function workspaceConsentFixture(t: TestContext, { overlapping = true } = 
   }
   const template = await fixture.request("POST", "/connection-templates", {
     body: {
+      grantType: "authorization_code",
       mode: "mcp_discovery",
       namespaceId: namespace.id,
       displayName: "Mail and events",
@@ -574,6 +582,7 @@ test("Credentials cannot authorize a new recipient added to a shared scope after
   scopes.set(drive, [shared]);
   const changed = await fixture.request("PATCH", "/connection-templates/" + templateId, {
     body: {
+      grantType: "authorization_code",
       mode: "mcp_discovery",
       issuer,
       expectedVersion: 1,
@@ -1511,6 +1520,7 @@ test("A Namespace publisher can import without Agents, then an Agent owner can s
             id: host,
             displayName: host,
             current: {
+              grantType: "authorization_code",
               mode: "mcp_discovery",
               issuer: "https://login.example.com/",
               configured: true,
@@ -1544,6 +1554,7 @@ test("A Namespace publisher can import without Agents, then an Agent owner can s
     await editor.getByLabel("Template JSON").fill(
       JSON.stringify({
         displayName: "Shared reports",
+        grantType: "authorization_code",
         mode: "mcp_discovery",
         issuer: "https://accounts.example.com",
         ...settings,
@@ -4939,6 +4950,7 @@ async function savedReconnectBrowser(
     namespaceId: namespace.id,
     displayName: "Controlled OAuth template",
     current: {
+      grantType: "authorization_code",
       mode: "mcp_discovery",
       issuer: issuers[0],
       configured: true,
@@ -7667,6 +7679,7 @@ test("Microsoft Graph offers tenant-specific Templates that permit a Graph reque
   function settings(audience: string) {
     const base = "https://login.microsoftonline.com/" + audience;
     return {
+      grantType: "authorization_code",
       mode: "manual",
       scopes: ["https://graph.microsoft.com/Mail.Read", "offline_access"],
       issuer: base + "/v2.0",

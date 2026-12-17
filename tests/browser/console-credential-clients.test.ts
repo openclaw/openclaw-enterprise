@@ -128,6 +128,7 @@ async function clientConsoleFixture(
 // A manually imported Template can contain several paths on a single host.
 const googleExample = {
   displayName: "Google OAuth",
+  grantType: "authorization_code",
   mode: "manual",
   issuer: "https://accounts.google.com",
   authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
@@ -568,6 +569,7 @@ test("editing a manual OAuth template in Console preserves saved destination HTT
     body: {
       displayName: "Read-only API",
       namespaceId: namespace.id,
+      grantType: "authorization_code",
       mode: "manual",
       issuer: "https://identity.example.test",
       authorizationUrl: "https://identity.example.test/authorize",
@@ -876,6 +878,7 @@ test("a manual OAuth template with methods on only some destinations reads as no
   await form.getByRole("button", { name: "Import JSON" }).click();
   const draft = {
     displayName: "Partial API",
+    grantType: "authorization_code",
     mode: "manual",
     authorizationParameters: { custom_hint: "report " },
     issuer: "https://identity.example.test",

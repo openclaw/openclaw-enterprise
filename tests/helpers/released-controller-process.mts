@@ -323,6 +323,7 @@ try {
         payload: {
           namespaceId: input.namespaceId,
           displayName: "Compatibility",
+          grantType: "authorization_code",
           mode: "manual",
           issuer,
           authorizationUrl: issuer + "/authorize",

@@ -64,6 +64,7 @@ function versionFromRow(row: Row): OAuthConnectionTemplateVersion {
     invalid();
   }
   const version: OAuthConnectionTemplateVersion = {
+    grantType: "authorization_code",
     templateId: text(row, "template_id"),
     version: integer(row, "version"),
     mode: row.mode === "manual" || row.mode === "mcp_discovery" ? row.mode : invalid(),

@@ -1,5 +1,6 @@
 {
   "displayName": "Google Workspace",
+  "grantType": "authorization_code",
   "mode": "mcp_discovery",
   "issuer": "https://accounts.google.com",
   "authorizationParameters": {
