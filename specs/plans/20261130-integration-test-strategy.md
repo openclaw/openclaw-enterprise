@@ -5,7 +5,7 @@ rfc: ../rfcs/20261130-integration-test-strategy/index.md
 # Move OCE tests to QA Matrix and End2End
 
 - **ID** RFC-20261130-integration-test-strategy
-- **Delivery status** PRs 1–12 and three follow-ups merged. PR 13 adds First Agent by Console. PR 14 is planned. See the [delivery record](#delivery-record).
+- **Delivery status** PRs 1–13 and three follow-ups merged. PR 14 is in progress. See the [delivery record](#delivery-record).
 - **Owners** CI maintainers own selection. Feature and release maintainers verify results.
 - **Authority** [Proposed test strategy](../rfcs/20261130-integration-test-strategy/index.md)
 - **Original inventory** [main at d5575b5efeec7568d6e58985eb1410d4711bd882](https://github.com/openclaw/openclaw-enterprise/commit/d5575b5efeec7568d6e58985eb1410d4711bd882)
@@ -167,7 +167,7 @@ No request means no extra tests. Keep this action disabled during migration.
   - [ ] On protected `main`, verify [Slack, GitHub and Linear](../rfcs/20261130-integration-test-strategy/end2end.md#first-agent)
     on the same Agent. Check denial, the combined reply, recall and cleanup
     after success and partial failure.
-- [ ] **[PR 13](https://github.com/openclaw/openclaw-enterprise/pull/8882) — In review.** [First Agent by Console](../../docs/testing/ci.md#run-first-agent).
+- [ ] **[PR 13](https://github.com/openclaw/openclaw-enterprise/pull/8882) — Merged. Environment swap pending.** [First Agent by Console](../../docs/testing/ci.md#run-first-agent).
   - [x] Reuse the installation, Slack queue, service checks and cleanup.
     Keep quickstart callers and existing selections. Require the same OCE team
     approval for `e2e-first-agent-console` as for the API label.
@@ -179,12 +179,16 @@ No request means no extra tests. Keep this action disabled during migration.
   - [ ] Verify the [environment swap](../rfcs/20261130-integration-test-strategy/end2end.md#swap-an-environment)
     on a prepared Kubernetes target. Standalone bootstrap lacks OpenShell,
     browser routing and channel egress. Reject it for First Agent.
-- [ ] **PR 14 — Planned. Switch Full Integration and release callers.**
-  Combine `full-integ` selections from both workflows in the approved run.
-  Match today's scheduled, focused, manual and release selections. Keep
-  image-only and recovery rules. Rehearse a [release from an older commit](../rfcs/20261130-integration-test-strategy/merge.md#check-both-workflow-transitions).
-  Replace the aggregate and consumers together. Retire old executors only
-  after equivalent coverage and cleanup. New journeys need explicit selection.
+- [ ] **PR 14 — In progress. Switch Full Integration and release callers.**
+  - [x] Select [QA Matrix and End2End](../../docs/testing/ci/full-integration.md#scenarios)
+    by `full-integ`. Preserve all 13 focused requests, shared setup, teardown,
+    queues and selectors. Keep new journeys opt-in.
+  - [x] Check both owners in the same aggregate. Keep its name and source,
+    run and attempt checks for release, promotion and recovery. Preserve image-only selection.
+  - [ ] Before switching on `main`, verify equivalent coverage and cleanup.
+    Rehearse an approved [release from an older commit](../rfcs/20261130-integration-test-strategy/merge.md#check-both-workflow-transitions).
+    Record both commits, image digests and results. Keep the existing executor
+    until the comparison passes.
 
 ## Verification
 
@@ -294,6 +298,8 @@ Stages 4 and 5 remain open until the applicable verification passes.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-17 12:15 — Record the Console merge and Full Integration switch criteria. (authoring-run/af035b19-61e6-4ab1-a763-24344b032ac3 - 9a37eea1cc32b8af866cb717dff5b294b3afd842)
 
 - 2026-12-17 10:21 PST — Recorded the bootstrap and Console results. (authoring-run/178777a6-6e09-4acf-83f5-95c43ac39797 - c4abc9ea7d6493fb229cf73bb25fad9bcf806e12)
 - 2026-12-15 16:13 PST — Added the API journey and its live verification requirements. (authoring-run/4f9edb6a-5591-41d5-98b7-b335da157637 - cb136a806b07efea0ac5fb5120b84a1497a4863d)

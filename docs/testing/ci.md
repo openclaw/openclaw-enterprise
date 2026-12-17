@@ -77,7 +77,8 @@ ordinary CI or hosted advisory jobs. See [its prerequisites](sandbox-github-acti
 Ordinary CI in `full` mode does not start Full Integration. These separate
 workflows have their own triggers.
 
-- [Full Integration](ci/full-integration.md#trigger) includes live model and Slack tests.
+- [Full Integration](ci/full-integration.md#trigger) selects `full-integ` cases from
+  [QA Matrix and End2End](ci/full-integration.md#scenarios), including live model and Slack tests.
   A schedule checks `main` every 15 minutes.
   A scheduled run can start only for the current commit without verified full coverage.
   It must start at least 60 minutes after the previous full run started and 15 minutes
@@ -92,7 +93,7 @@ workflows have their own triggers.
   records the original scenario assignments.
 - [Observability Demo](ci/observability-demo.md) runs for relevant PR and `main`
   changes, merge groups and manual dispatches.
-- End2End runs [one bootstrap](#run-a-bootstrap-check) or [one First Agent journey](#run-first-agent)
+- Direct End2End requests run [one bootstrap](#run-a-bootstrap-check) or [one First Agent journey](#run-first-agent)
   on an approved manual request. Only the First Agent journeys accept reviewed PR labels.
 - [Local k3d Quickstart](ci/k3d-quickstart.md) runs manually on protected `main`
   or on a designated development-branch push that matches the reviewed commit.

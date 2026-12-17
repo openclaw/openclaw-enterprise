@@ -1,7 +1,7 @@
 ---
 created: 2026-09-04
-updated: "2026-12-16 17:50"
-last_updated_session: "authoring-run/42ad0cd3-f646-4247-badc-392bf6073fe1"
+updated: "2026-12-17 12:15"
+last_updated_session: "authoring-run/af035b19-61e6-4ab1-a763-24344b032ac3"
 ---
 
 # GitHub Actions testing flow
@@ -44,8 +44,9 @@ graph TD
   P -->|scheduled tick skips admission| D["Finish without suite jobs"]
   P -->|eligible| V["Acquire execution lock and revalidate"]
   V -->|scheduled recheck skips admission| D
-  V -->|eligible| E["Protected test jobs"]
-  V -->|all or dev-up-k3d| U["Credential-free installation job"]
+  V -->|eligible| QF["Select full-integ cases"]
+  QF -->|feature tests| E["QA Matrix jobs"]
+  QF -->|installed Skipper Git| U["End2End job"]
   U --> T
   P -->|missing protection| X["Failed check"]
   V -->|missing protection| X
@@ -106,30 +107,28 @@ and parents. `scripts/ci/qa-advisory.mjs:planAdvisory` groups [paths](../testing
 before credential setup. `scripts/ci/qa-matrix-jobs.mjs:advisoryJobs` groups jobs by setup and image.
 `selectedAdvisoryJob` checks positions before and after execution.
 
-`.github/workflows/full-integration-execution.yml:jobs`,
-`scripts/ci/full-integration-preflight.ts:validateFullIntegrationPreflight`
-
+`.github/workflows/qa-matrix-full.yml:jobs` calls
+`scripts/ci/full-integration-preflight.ts:validateFullIntegrationPreflight`.
 [Scheduled admission](../testing/ci/full-integration.md#trigger) rechecks
 `github.sha`, cadence and receipts under lock. Cooldown skips coverage lookup.
 `readUnmarkedClock` excludes explicit live targets.
-`scripts/ci/full-integration-schedule-history.ts` validates workflow IDs before
-filtering. Each attempt page requires valid, unique job IDs.
+`full-integration-schedule-history.ts` validates workflow IDs before filtering
+and unique job IDs per attempt page.
 
 Scheduled GETs share one 502/503/504 retry unless `Retry-After` or zero quota
 prevents it. Admission and coverage share one short-list recheck (limit 100).
 Both require complete lists, nondecreasing totals and unchanged eligible
-artifact IDs, runs, SHAs and timestamps.
-Matching short pages can only justify skipping. Preflight rechecks the newest
-scheduled admission and verifies a running lane step or completed work in
-cooldown. Job timestamps cannot exceed run completion. Only skipped jobs can reverse them. Partial history never proves
-eligibility.
-“Scheduled preflight diagnostic” shows stage and allowlisted HTTP codes.
+artifact IDs, runs, SHAs and timestamps. Matching short pages justify only skips.
+Preflight rechecks the newest admission and verifies running steps or completed
+work in cooldown. Job timestamps cannot exceed run completion. Only skipped jobs
+can reverse them. “Scheduled preflight diagnostic” shows stage and allowlisted HTTP codes.
 Retries require [fresh approval](../testing/ci/configuration.md#environments).
-Slack Live permits one job per repository. Local Kubernetes Installation and Skipper Git each allow one per branch.
 
-Full Integration runs independently. After preflight, installation QA and
-Slack Live can overlap on `main`. With `source_sha`, both queue on Slack Live.
-Cancellation prevents starts. [Aggregation](../testing/ci/full-integration.md#scenarios) requires both selected results.
+`scripts/ci/full-integration-plan.ts:fullIntegrationJobs` assigns each lane
+to one job for [execution and aggregation](../testing/ci/full-integration.md#scenarios).
+`end2end-full.yml` runs Skipper Git. Skipper and Local Kubernetes Installation
+each allow one job per branch. Slack Live allows one per repository.
+Installation QA shares that queue only with `source_sha`.
 
 Migration and application suites use separate PostgreSQL servers. Kubernetes fixtures
 own clusters and databases, check bridge netfilter before k3d and verify NetworkPolicy.
@@ -146,8 +145,9 @@ and [First Agent Smoke](../testing/ci/first-agent-smoke.md).
 `scripts/ci/first-agent-smoke/images.ts:buildImages` labels the registry and awaits both builds.
 `first-agent-smoke.ts:smoke` records three outcomes per installation.
 
-[run-ci-lane](../../.github/actions/run-ci-lane/action.yml) validates CI, Advisory and demo requests, runs tests and uploads sanitized results.
-Callers supply source, credentials, environment and timeout. Tests reserve five minutes.
+[run-ci-lane](../../.github/actions/run-ci-lane/action.yml) validates selections,
+runs tests and uploads sanitized results. Callers supply source, credentials,
+environment and timeout. Tests reserve five minutes.
 
 PR merge-ref and main dependency caches exclude results and credential-bearing state. Protected jobs never promote PR artifacts.
 
@@ -303,6 +303,8 @@ awaits an approved resource ledger.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-17 12:15: Trace Full Integration routing. (authoring-run/af035b19-61e6-4ab1-a763-24344b032ac3 - 9a37eea1cc32b8af866cb717dff5b294b3afd842)
 
 - 2026-12-16 17:50: Trace Console checks. (authoring-run/42ad0cd3-f646-4247-badc-392bf6073fe1 - 612cd9dacca6f896e5d43abd53eb879dd31aec05)
 

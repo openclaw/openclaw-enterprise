@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { runInNewContext } from "node:vm";
 
-import { fullIntegrationOpenShellLanes } from "../../scripts/ci/openshell-full-integration.ts";
+import { fullIntegrationJobs } from "../../scripts/ci/full-integration-plan.ts";
 import { array, present, record, text } from "./full-integration-json-fixture.ts";
 
 const kubernetes: unknown = createRequire(
@@ -73,10 +73,21 @@ export async function readLaneAction(name = "run-ci-lane") {
   return steps;
 }
 
-const suites = record(createRequire(import.meta.url)("../../scripts/ci/test-suites.json"));
-export const openShellOutputs = {
-  openshell_lanes: JSON.stringify(fullIntegrationOpenShellLanes(record(suites.lanes))),
-};
+export function selectedJobOutputs(selection: string, historical = false) {
+  const read = createRequire(import.meta.url);
+  const suites = structuredClone(record(read("../../scripts/ci/test-suites.json")));
+  if (historical) {
+    // This source predates tags, Keycloak on k3d and both private model partitions.
+    delete suites.runTags;
+    const lanes = record(suites.lanes);
+    delete lanes["keycloak-oidc-k3d"];
+    delete lanes["openshell-private-model"];
+    const groups = record(suites.groups);
+    groups.full = array(groups.full).filter((lane) => lane !== "keycloak-oidc-k3d");
+  }
+  const rows: unknown = read("../../scripts/ci/full-integration-lanes.json");
+  return { jobs: JSON.stringify(fullIntegrationJobs(suites, rows, selection, historical)) };
+}
 
 export function jobStateProgram(workflow: string) {
   const step = present(workflow.split("- name: Write selected job state")[1]);

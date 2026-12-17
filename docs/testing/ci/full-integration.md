@@ -34,8 +34,25 @@ runs do not count toward scheduled coverage.
 
 ## Scenarios
 
-Dispatch Preflight checks environment policy. Each selected lane runs in
-this attempt. Full Integration Aggregate requires all selected results.
+Dispatch Preflight checks environment policy. For `all`, the
+[planner](../../../scripts/ci/full-integration-plan.ts) selects `full-integ`
+from the approved source. It rejects a difference from that source's `full`
+group before setup. A focused request keeps only the requested caller.
+The `openshell` caller can select several jobs. Logging Collector shares
+the full matrix and has a separate job for a focused request.
+
+[QA Matrix](../../../.github/workflows/qa-matrix-full.yml) runs the selected
+feature tests. It calls [End2End](../../../.github/workflows/end2end-full.yml)
+only for `repository/withdraw-during-fetch`. That job gets read access to
+repository contents and no inherited secrets. Bootstrap and First Agent
+keep their [own requests](../ci.md#when-do-separate-integration-workflows-run).
+
+Each job keeps its shared setup and cleanup. Full Integration Aggregate
+requires every selected result in this attempt and checks each job's status.
+A release from [before run tags](https://github.com/openclaw/openclaw-enterprise/pull/8814)
+uses the approved commit's original group, helpers and selectors.
+The workflow and aggregate stay at the trusted workflow commit.
+
 After preflight, the Shipped Installation QA Matrix and Slack Live can run in
 parallel on ordinary `main` runs. Release QA shares the Slack Live queue, which
 prevents overlap with Slack Live and serializes Slack jobs across runs.
@@ -200,7 +217,6 @@ caches and preparation within each job still apply.
 ## Files
 
 - [Full Integration workflow](../../../.github/workflows/full-integration.yml): events, approval, preflight, and execution queue admission.
-- [Execution workflow](../../../.github/workflows/full-integration-execution.yml): same-commit revalidation, selectable lanes, dependencies, and aggregate.
 - [Dispatch preflight](../../../scripts/ci/full-integration-preflight.ts): lane and environment policy.
 - [Suite index](../../../scripts/ci/test-suites.json): group membership; exact manifests are linked in Scenarios.
 - [Test runner](../../../scripts/ci/run-tests.ts): expected-case and result checks.
