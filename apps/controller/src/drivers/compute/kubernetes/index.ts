@@ -13810,17 +13810,28 @@ export class KubernetesComputeDriver implements ComputeDriver {
       }
       // An expired setup may already have been redeemed before readiness
       // recorded its device. Re-minting would drop that completion, so record
-      // the device from the old setup first.
-      const observed =
-        receiptDeviceId !== undefined
-          ? { deviceId: receiptDeviceId }
-          : existing !== undefined && !paired
-            ? await enrollment.observeSetup(
-                url,
-                required(decode(existing.data?.setupId), "Workspace node setup ID"),
-                this.operationSignal(),
-              )
-            : undefined;
+      // the device from the old setup first. An expired or unknown setup can no
+      // longer be observed; treat that as no receipt so the re-mint below runs
+      // instead of failing preparation on every pass (#8886).
+      let observed: Pick<NodeSetupObservation, "deviceId"> | undefined;
+      if (receiptDeviceId !== undefined) {
+        observed = { deviceId: receiptDeviceId };
+      } else if (existing !== undefined && !paired) {
+        try {
+          observed = await enrollment.observeSetup(
+            url,
+            required(decode(existing.data?.setupId), "Workspace node setup ID"),
+            this.operationSignal(),
+          );
+        } catch (error) {
+          // A cancelled pass keeps its own reason; only an expired setup's
+          // unobservable receipt falls through to the re-mint.
+          if (!expired || this.operationSignal().aborted) {
+            throw error;
+          }
+          observed = undefined;
+        }
+      }
       if (existing !== undefined && observed !== undefined) {
         const confirmation = await this.confirmWorkspaceNodeSetup(
           revision,
@@ -14264,11 +14275,15 @@ export class KubernetesComputeDriver implements ComputeDriver {
     if (observation === undefined) {
       // No completion is visible: the setup was never redeemed, or its
       // completion aged out of native status retention. Preparation renews an
-      // expired setup; readiness does not.
+      // expired setup; readiness does not, so an expiry still visible here is a
+      // terminal, named failure instead of a retry loop (#8886).
       // TODO(workspace-node-enrollment): reconcile a completion missed beyond
-      // native status retention before enabling this path in published images.
+      // native status retention before treating this expiry as terminal.
       if (Number(read("expiresAtMs")) <= Date.now()) {
-        throw new Error("Workspace node setup expired without an observed enrollment.");
+        throw new ActivationFailedError(
+          "WORKSPACE_NODE_SETUP_EXPIRED",
+          "The workspace node pairing code expired before the runtime enrolled.",
+        );
       }
       recordWorkspaceNodeObservation("no confirmed device");
       return false;

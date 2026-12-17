@@ -1092,7 +1092,8 @@ export class ActivationPendingError extends Error {
 export type ActivationFailedCode =
   | "AGENT_GATEWAY_UNAUTHORIZED"
   | "RUNTIME_CODEX_PERMISSION_POLICY_INCOMPATIBLE"
-  | "RUNTIME_CODEX_REQUIREMENTS_TOO_LARGE";
+  | "RUNTIME_CODEX_REQUIREMENTS_TOO_LARGE"
+  | "WORKSPACE_NODE_SETUP_EXPIRED";
 
 const CODEX_PERMISSION_DENIALS = [
   "sandbox-mode-denied",

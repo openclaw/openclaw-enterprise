@@ -101,6 +101,7 @@ export const DEPLOYMENT_FAILURE_STEPS: Readonly<Record<string, DeploymentFailure
     PLUGIN_DRIVER_MISMATCH: "change",
     SECRET_DRIVER_MISMATCH: "change",
     SERVICE_ACCOUNT_BACKEND_MISMATCH: "change",
+    WORKSPACE_NODE_SETUP_EXPIRED: "change",
     WORKSPACE_SETUP_REFUSED: "change",
     WORKSPACE_SETUP_UNSUPPORTED: "change",
   });

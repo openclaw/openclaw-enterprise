@@ -167,9 +167,13 @@ pairing replacement clears proof; live approval requires reauthentication.
 Grants stay unchanged. Readiness records the revision.
 
 After OCC retains the receipt, missing status cannot trigger fresh credentials.
-If its first reconciliation follows Gateway's 20-minute receipt retention,
-preparation can renew expired setup without recovering the prior receipt; this
-remains a limitation. Unconfirmed possession after expiry requires recovery below.
+Preparation renews an expired unpaired setup: it records a device the Gateway
+still reports, and otherwise mints a fresh code and replaces the Secret.
+Readiness never renews; an expiry it still sees fails the revision permanently
+with `WORKSPACE_NODE_SETUP_EXPIRED`. If its first reconciliation follows
+Gateway's 20-minute receipt retention, preparation renews without recovering the
+prior receipt; this remains a limitation. Unconfirmed possession after expiry
+requires recovery below.
 
 Endpoint changes require successful credential retirement and preserve identity.
 Exact-device resume uses saved endpoint and Cloudflare Access settings without
@@ -202,7 +206,7 @@ snapshot.
 OpenShell accepts
 expired setup only from the same owned Secret with a recorded device; native
 code validates token, identity, scope and pin. Unpaired expired setup waits
-for Gateway before provider provisioning.
+for Gateway before provider provisioning; preparation then renews it.
 
 For pairing loss or unconfirmed credential possession after setup expiry,
 [stop the Agent](../../agents/deployment.md#stop-and-resume) and wait for shutdown.
