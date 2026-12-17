@@ -188,17 +188,11 @@ reconnecting token-only. `src/gateway/server-methods/nodes.read.ts` reports
 current session and pairing generation. Promotion requires true; live
 approval invalidates proof and forces reauthentication.
 
-Preparation renews an expired setup before the workload starts. It records a
-redeemed device first when the Gateway still remembers it; when the Gateway can
-no longer observe the setup (expired, or aged out of its 20-minute receipt
-retention), preparation mints a fresh code and replaces the Secret, keeping the
-Agent identity and workspace. Readiness does not renew an expiry it still sees:
-activation fails permanently with `WORKSPACE_NODE_SETUP_EXPIRED`, and the
+Preparation renews an expired setup before start: it records a redeemed device
+when remembered, or mints a fresh code and replaces the Secret. A still-expired
+setup fails with `WORKSPACE_NODE_SETUP_EXPIRED`; the
 [Harness storage](../reference/drivers/kubernetes-compute/storage-and-credentials.md#harness-storage)
-recovery removes the expired node Secret before a new deploy. Recovering a
-receipt lost beyond the Gateway's retention remains a limitation. Native
-provisioning requires Sandbox; an expired unpaired setup waits for its Gateway
-before preparation renews it.
+recovery removes the expired Secret.
 
 - Before pairing, the Gateway admits the seven workspace and file commands,
   subject to explicit denies. `addNodeEnrollmentState` preserves
