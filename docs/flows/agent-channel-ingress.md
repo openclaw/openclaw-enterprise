@@ -1,7 +1,7 @@
 ---
 created: "2026-10-06"
-updated: "2026-12-16"
-last_updated_session: "authoring-run/4323c6c7-913b-40d3-96f5-b51051adfeab"
+updated: 2026-12-16
+last_updated_session: authoring-run/c9cc5bcd-8195-4379-93cc-ecaa06067f15
 ---
 
 # Agent channel callback flow
@@ -109,7 +109,7 @@ methods and paths have no callback route. See
 
 ### 3. Authenticate and process the activity
 
-The [pinned native monitor](https://github.com/openclaw/openclaw/blob/779f305ee1e9edfaad4152e807ba914631960df9/extensions/msteams/src/monitor.ts)
+The [pinned native monitor](https://github.com/openclaw/openclaw/blob/bdc11ab2ebbeea4013b458ac6cdb1190ffc416ca/extensions/msteams/src/monitor.ts)
 `extensions/msteams/src/monitor.ts:monitorMSTeamsProvider` registers
 `/api/messages` with plugin authentication. Its Express adapter and
 Microsoft Teams SDK reject unauthenticated activities before Agent execution.
@@ -118,7 +118,7 @@ sends the response using its admitted app credentials through provider egress.
 
 ### 4. Fetch remote attachment bytes
 
-The [pinned native attachment downloader](https://github.com/openclaw/openclaw/blob/779f305ee1e9edfaad4152e807ba914631960df9/extensions/msteams/src/attachments/download.ts)
+The [pinned native attachment downloader](https://github.com/openclaw/openclaw/blob/bdc11ab2ebbeea4013b458ac6cdb1190ffc416ca/extensions/msteams/src/attachments/download.ts)
 `extensions/msteams/src/attachments/download.ts:downloadMSTeamsAttachments` retains its media-host admission,
 redirect and authentication-header policy. Its guarded fetch uses the Gateway's
 managed Envoy listener. `apps/controller/src/drivers/channel/teams.ts:TeamsChannelDriver.enableRouting`
@@ -162,6 +162,8 @@ by the serving revision.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-16 18:16: Update the Teams monitor and attachment references to the current runtime. (authoring-run/c9cc5bcd-8195-4379-93cc-ecaa06067f15 - bd580b05899a31fc989aea58db6d6707bd42f302)
 
 - 2026-12-16 07:29: Explain why the Driver rejects sender name matching. (authoring-run/4323c6c7-913b-40d3-96f5-b51051adfeab - eff3cc7730d21c1b70efa0837152b5db93168c67)
 

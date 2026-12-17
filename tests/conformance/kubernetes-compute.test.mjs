@@ -5841,7 +5841,7 @@ test("channel Gateways route only provider traffic through the process-wide chan
           namespace,
           images: { runtime: "gateway:local", workspaceSetup: driver.options.images.gateway },
           serviceAccountName: "teams-gateway",
-          role: "gateway",
+          program: { kind: "gateway" },
           environment: {},
           loggingLevel: "info",
           configuration: driver.gatewayConfiguration(routedRevision(driver), undefined, namespace),

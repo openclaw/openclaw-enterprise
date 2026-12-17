@@ -1,7 +1,7 @@
 ---
 created: 2026-09-27
 updated: 2026-12-16
-last_updated_session: authoring-run/9f1074c9-f75c-4bd3-9834-d32aabc870f1
+last_updated_session: authoring-run/c9cc5bcd-8195-4379-93cc-ecaa06067f15
 ---
 
 # Agent Channel Directory Lookup Flow
@@ -202,8 +202,9 @@ same people. Opening personal messages also separates channel access and
 keeps the existing channel senders.
 It also saves the optional SharePoint site ID in native
 `channels.msteams.sharePointSiteId`; clearing the field removes that key.
-Saving this setting performs no provider request or permission grant; see
-[outgoing channel files](../guides/integrations/teams.md#configure-outgoing-channel-files).
+The field controls the native upload destination. SharePoint enforces the
+[read-only site grant](../guides/integrations/teams.md#keep-channel-files-read-only).
+Clearing the field cannot revoke write access.
 
 ## Debugging and Verification
 
@@ -239,6 +240,8 @@ Saving this setting performs no provider request or permission grant; see
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-16 18:16: Clarify who enforces read-only SharePoint access. (authoring-run/c9cc5bcd-8195-4379-93cc-ecaa06067f15 - bd580b05899a31fc989aea58db6d6707bd42f302)
 
 - 2026-12-16 18:07: Explain which Teams access and tool rules require the Configuration API. (authoring-run/9f1074c9-f75c-4bd3-9834-d32aabc870f1 - 0066dc764e70d754d3f9f8c376ce3f03574590ef)
 

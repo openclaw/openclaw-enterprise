@@ -167,11 +167,11 @@ Directory lookup has these limits:
 - A name does not prove bot installation, message visibility or successful
   posting.
 
-Channel file downloads from the Team's SharePoint site are qualified with a
-site-scoped `Sites.Selected` read grant. Document sends into a standard channel
-are qualified with a site-scoped `Sites.Selected` write grant. OneDrive chat
-attachments, document sends into group chats and private or shared channels,
-SSO and Teams approval workflows are not qualified.
+The supported setup gives the app [read access only](../../guides/integrations/teams.md#keep-channel-files-read-only)
+on the Team's SharePoint site. SharePoint enforces this grant. The Driver
+does not revoke existing permissions. Channel document uploads are outside
+the supported scope. OneDrive chat attachments, document sends into group
+chats, SSO and Teams approval workflows are not qualified.
 [Teams verification](../../testing/teams.md) lists the live checks.
 
 ## Troubleshooting

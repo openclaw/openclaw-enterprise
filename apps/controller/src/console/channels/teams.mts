@@ -424,16 +424,16 @@ function appendFields(body: HTMLFormElement, config: TeamsConfig, context: Chann
         team.requireMention ??
         config.requireMention) !== false,
     ),
-    element("h2", {}, "Files sent by the Agent"),
+    element("h2", {}, "SharePoint access"),
     field(
       "SharePoint site ID",
       input("msteams-sharepoint-site-id", config.sharePointSiteId ?? ""),
-      "Optional. Leave empty to send documents into standard channels through the Team's own site. Required for group chats and for private or shared channels. Use the Graph site ID: hostname,site-collection-UUID,site-UUID. Personal-message file consent does not need this setting.",
+      "Leave this blank for read-only access. This field sets the native upload destination. Clearing it does not revoke write access.",
     ),
     element(
       "p",
       { className: "hint" },
-      "Files are stored in OpenClawShared in the default document library of this site, or of the Team's site when the field is empty. The Microsoft app needs write access to that site. Channel uploads create view links usable by people in your organization who obtain the link, including people outside the Team. Selecting a site does not grant permissions or configure network access.",
+      "Grant the Microsoft app read access only on the Team’s site. Remove any write grants in Microsoft. With write access, the plugin can upload documents and create links that people outside the Team can open within your organization.",
     ),
     element("h2", {}, "Personal messages"),
     field("Personal-message policy", dmPolicy),

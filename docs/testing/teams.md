@@ -132,14 +132,11 @@ Microsoft request for successful delivery.
     storage and redirect hosts, and an unapproved host is refused. Check an
     inline image, a channel file with a `Sites.Selected` read grant on the Team's
     site, and a OneDrive file from a personal or group chat.
-11. For outgoing documents, grant the app `write` on the disposable Team's
-    SharePoint site and leave the site ID empty. Send a document into a
-    permitted standard channel and check its bytes, destination folder and
-    organization-scoped sharing. Save that site's ID, deploy and repeat. Without
-    the grant, or with the ID of a site the app cannot write to, the bot reports
-    the failed upload and text still works. A group-chat send without
-    chat-member access fails instead of broadening sharing. A read-only
-    destination check does not prove upload or sharing.
+11. Verify that the app has only a `read` grant on the selected site and no
+    broader write permissions. Leave **SharePoint site ID** blank. Request a
+    document upload in a standard channel. Check that SharePoint refuses the
+    write, no new file or sharing link appears, and a text reply still works.
+    Repeat with the site ID set to confirm that it cannot grant write access.
 
 Run the callback steps through a public hostname with a trusted certificate on
 the shared public Envoy listener. A tunnel in front of Envoy proves callback

@@ -89,44 +89,25 @@ a legacy webhook listener, and app or tenant IDs that are not literal GUIDs. See
 flatten multiple Teams or wildcard access rules; see
 [advanced channel shapes](../../reference/console/versions-and-channel-drafts.md).
 
-## Configure outgoing channel files
+## Keep channel files read-only
 
-In a standard channel, the Agent can send documents with no setting here. The
-native plugin reads the channel type, finds the Team's SharePoint site and
-uploads to `OpenClawShared` in that site's default document library. The app
-needs:
+Use a dedicated Microsoft app. For channel file downloads, grant
+`Sites.Selected` and ask a SharePoint or Global Administrator to give the app
+[read access](https://learn.microsoft.com/en-us/graph/permissions-selected-overview)
+only on the Team's site. Remove any broader file or site permissions that give
+the app write access. Verify the app's effective permissions in Microsoft.
 
-- Team owner consent to `ChannelSettings.Read.Group` in that Team.
-- Microsoft Graph `Sites.Selected`, and a
-  [`write` site permission](https://learn.microsoft.com/en-us/graph/api/site-post-permissions?view=graph-rest-1.0)
-  for the Team's site from a SharePoint or Global Administrator.
+Leave **SharePoint site ID** blank. This field sets the native upload
+destination (`channels.msteams.sharePointSiteId`). Clearing it lets the plugin
+find a standard channel's site automatically. It does not revoke permissions.
+If the app can write, the [native plugin](https://github.com/openclaw/openclaw/blob/bdc11ab2ebbeea4013b458ac6cdb1190ffc416ca/extensions/msteams/src/graph-upload.ts)
+can create an [organization link](https://learn.microsoft.com/en-us/graph/api/driveitem-createlink?view=graph-rest-1.0#scope-types).
+Anyone signed in to your organization who gets the link can open the file,
+including people outside the Team.
 
-Without the `write` permission, the bot reports the failed upload in the thread
-and text messages still work.
-
-The plugin does not find a site for group chats or for private or shared
-channels. To send documents there, or to store the files from every Team in one
-site, enter the optional **SharePoint site ID** under **Files sent by the
-Agent**. Use the canonical Graph ID, such as
-`example.sharepoint.com,site-collection-UUID,site-UUID`, not a Team ID or a site
-URL. The plugin then uploads to that site only and does not fall back to the
-Team's site, so the app needs the `write` permission there. Group-chat sharing
-also needs a supported chat-member read grant.
-
-OCE saves the field as native `channels.msteams.sharePointSiteId`; the
-Configuration API and `occ configuration update` use the same setting. Clearing
-the field removes it. Existing advanced settings remain intact. OCE does not
-grant these permissions or open network destinations when this field is saved.
-
-For channel files, the native plugin creates organization-scoped view links:
-people signed into the organization who obtain the link can access the file,
-including people outside the Team. Group chats use links for the resolved chat
-members; existing site/library permissions still apply. These are native
-[upload and sharing semantics](https://github.com/openclaw/openclaw/blob/779f305ee1e9edfaad4152e807ba914631960df9/extensions/msteams/src/graph-upload.ts),
-not additional restrictions enforced by the editor.
-
-Text messaging and personal-chat file consent do not use a SharePoint site.
-Channel and group-chat images use the native inline path when no site ID is set.
+With read access only, the bot cannot upload a channel document. Text replies,
+inline images and personal-chat file consent still work without site write access.
+See [attachment downloads](#prepare-attachment-downloads) for the network settings.
 
 ## Prepare attachment downloads
 
@@ -137,11 +118,6 @@ bot read channel messages in that Team, including messages without a mention.
 Set `channels.msteams.graphMediaFallback` to `true` to recover media through
 Graph when the callback does not provide a downloadable attachment.
 [Microsoft Graph documents the scope for Teams-hosted images](https://learn.microsoft.com/en-us/graph/api/chatmessagehostedcontent-get?view=graph-rest-1.0).
-
-Channel files live in the Team's SharePoint site. Grant the app
-`Sites.Selected`, and have a SharePoint or Global Administrator add a
-[`read` site permission](https://learn.microsoft.com/en-us/graph/api/site-post-permissions?view=graph-rest-1.0)
-for that site. `Files.Read.All` also works but reads every file in the tenant.
 
 For a controlled trial, review the actual attachment and redirect hostnames
 without recording signed URLs. Set the required hosts in the Installation's
