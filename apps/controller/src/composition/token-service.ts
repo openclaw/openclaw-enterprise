@@ -549,6 +549,7 @@ export async function installTokenServiceDriver(
                     tokenServiceInstanceId: instanceId,
                   },
                   signal,
+                  credentialSources,
                 )) !== version
               ) {
                 return false;

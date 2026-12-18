@@ -713,13 +713,16 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
   async currentSourceVersion(
     source: TokenServiceSourceInstance,
     signal: AbortSignal,
+    repository?: PlatformReadView["credentialSources"],
   ): Promise<string> {
     signal.throwIfAborted();
     const ref = this.ownedRef(source);
+    const findSource = (sources: PlatformReadView["credentialSources"]) =>
+      sources.findCredentialSource(ref.namespaceId, ref.id);
     const found = this.ownedSource(
-      await this.state.read(({ credentialSources }) =>
-        credentialSources.findCredentialSource(ref.namespaceId, ref.id),
-      ),
+      repository
+        ? await findSource(repository)
+        : await this.state.read(({ credentialSources }) => findSource(credentialSources)),
     );
     if (found?.state !== "ready") {
       throw new ResourceStateConflictError("The credential source is unavailable.");

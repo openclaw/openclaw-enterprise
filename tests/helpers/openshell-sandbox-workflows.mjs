@@ -4527,7 +4527,7 @@ async function assertDuplicateReconciliationDoesNotDuplicateOpenShell(topology, 
   const refused = await topology.request("POST", path + "/deploy");
   assert.equal(refused.status, 409, JSON.stringify(refused.error));
   assert.equal(refused.error.code, "RESOURCE_CONFLICT");
-  assert.match(refused.error.message, /Complete Stop before deploying again/);
+  assert.match(refused.error.message, /select Stop Agent in Danger zone/);
   const original = await topology.request("GET", path);
   assert.equal(original.status, 200);
   assert.deepEqual(await revisions(), before, "Rejected replacement must not admit a revision.");

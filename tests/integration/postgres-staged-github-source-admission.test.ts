@@ -122,7 +122,7 @@ test(
 );
 
 test(
-  "a repository token Agent deploys with Git-only grants and an installed-copy record",
+  "repository token admission freezes Git-only grants and records a potential Provider copy",
   { skip: databaseUrl ? false : "Set OCC_TEST_DATABASE_URL to a migrated PostgreSQL fixture." },
   openShellGitCase("token"),
 );
@@ -3245,7 +3245,8 @@ function openShellGitCase(mode: "configured" | "live" | "token") {
     assert.equal(active.json().data.activeRevisionId, firstId);
     const live = await request("POST", `${agentPath}/deploy`, {});
     assert.equal(live.statusCode, 409, live.body);
-    assert.match(live.body, /Complete Stop before deploying again/);
+    assert.equal(live.json().error.code, "RESOURCE_CONFLICT");
+    assert.match(live.json().error.message, /select Stop Agent in Danger zone/);
     assert.equal(
       github.issuesOfTokens.length,
       issueCountBeforeSave + 1,
