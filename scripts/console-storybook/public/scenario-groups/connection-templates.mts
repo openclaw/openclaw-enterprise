@@ -13,7 +13,7 @@ const manageApp: StoryAction[] = [
 const openTemplate = [click("Create connection template")];
 const discoverMcp = [
   ...openTemplate,
-  { selector: "#connection-template-mode", value: "mcp_discovery" },
+  { selector: "#connection-template-oauth-setup", value: "mcp_discovery" },
   { selector: "#connection-template-server", value: "https://mcp.example.com/mcp" },
   click("Discover OAuth settings"),
 ];

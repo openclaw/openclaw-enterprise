@@ -146,6 +146,9 @@ export const UpdateConnectionTemplateBody = Type.Union([
     { ...strict, title: "OAuth with multiple MCP servers" },
   ),
 ]);
+export type CreateConnectionTemplateInput = Type.Static<typeof CreateConnectionTemplateBody>;
+export type UpdateConnectionTemplateInput = Type.Static<typeof UpdateConnectionTemplateBody>;
+
 export const ConnectionTemplateParams = Type.Object(
   { connectionTemplateId: ConnectionTemplateId },
   strict,

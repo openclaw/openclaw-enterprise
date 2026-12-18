@@ -23,7 +23,6 @@ import {
   validateOnSubmit,
 } from "./dom.mjs";
 import {
-  inferenceKeyDestination,
   inferenceTemplateDestination,
   modelProviderRequestApproved,
   normalizeInferenceBaseUrl,
@@ -610,12 +609,15 @@ export function openModelProviderEditor(
     if (baseUrl.value) {
       try {
         const current = route();
-        const destination = inferenceKeyDestination(current.baseUrl, current.protocol);
+        const destination = inferenceTemplateDestination(current.baseUrl, current.protocol);
         preview.replaceChildren(
           element(
             "code",
             {},
-            destination.method + " " + new URL(current.baseUrl).origin + destination.path,
+            destination.methods.join(", ") +
+              " " +
+              new URL(current.baseUrl).origin +
+              destination.path,
           ),
         );
         matching.push(...templates.filter((t) => modelProviderRequestApproved(current, t.current)));

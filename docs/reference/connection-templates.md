@@ -21,8 +21,9 @@ use the same client.
 
 To enter the settings yourself, open **Credentials → Credential clients →
 Register client** and select **OAuth 2.0**.
-Enter the availability, issuer, provider-issued client ID, authentication method
-and at least one allowed HTTPS token URL (`allowedTokenUrls` in the API). Check
+Enter the availability, issuer, provider-issued client ID, client authentication
+method (`tokenEndpointAuthMethod`) and at least one allowed HTTPS token URL
+(`allowedTokenUrls` in the API). Check
 these URLs against the provider's instructions. OCC requires an exact match
 for exchange and renewal setup, including the path and query. Use the URL as the
 HTTP client sends it, with a lowercase host, no default port and no dot segments.
@@ -78,8 +79,9 @@ Plugin examples are available only from
 [plugin details or **Connect account**](../guides/topics/openclaw-plugins.md#select-a-plugin-and-account).
 
 **Template availability** defaults to the current readable Namespace, if any.
-Choose **Installation-wide** to share across Namespaces. You cannot change availability
-or authentication method (**Static Template** or **OAuth**) after creation.
+Choose **Installation-wide** to share across Namespaces.
+**Authentication method** sets `mode`: **Static Template** (`static`) or **OAuth**
+(`oauth`). You cannot change availability or `mode` after creation.
 
 Select **Static Template** for a credential an operator supplies and replaces.
 Under **API destinations**, enter each host, port and path once. Select the
@@ -112,8 +114,9 @@ even with **No template limit**.
 There is no scope-count limit. The Source records the actual grant. Shared
 Templates require an exact scope match at sign-in. Refresh cannot add scopes.
 
-Send `POST /connection-templates` with a name, a `mode` and
-the destinations where Agents may use the credential. For example:
+Send `POST /connection-templates` with `displayName` and `mode`. Include
+`destinations` for static keys and manual OAuth. OCC derives them for MCP.
+For example:
 
 ```json
 {
@@ -132,7 +135,8 @@ Choose `mode`:
   `methods` list. Each method counts as one request. OCC rejects dot segments,
   query strings and wildcards other than a terminal `/**`. Approved paths allow
   any query string.
-- `oauth`: Choose `oauthMetadata.setup` as follows.
+- `oauth`: **OAuth configuration** sets `oauthMetadata.setup` to `manual` or
+  `mcp_discovery`.
 
 For `manual`, set the issuer, authorization and token URLs, optional revocation URL
 and scopes under `oauthMetadata`. Verify these HTTPS endpoints, which can

@@ -1,10 +1,9 @@
 import type {
-  CreateConnectionTemplateBody,
+  CreateConnectionTemplateInput,
   StandardHttpMethod,
 } from "@openclaw-enterprise/contracts";
-import type { Static } from "typebox";
 
-export type TemplateDraft = Static<typeof CreateConnectionTemplateBody>;
+export type TemplateDraft = CreateConnectionTemplateInput;
 export type SharedMcpDraft = Extract<TemplateDraft, { oauthMetadata: { mcpServers: unknown } }>;
 export function isSharedMcpDraft(draft: TemplateDraft): draft is SharedMcpDraft {
   return draft.mode === "oauth" && "mcpServers" in draft.oauthMetadata;

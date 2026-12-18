@@ -556,7 +556,7 @@ export function openConnectionTemplateEditor(
   mode.value = version?.mode ?? "oauth";
   const oauthSetup = element(
     "select",
-    { id: "connection-template-mode" },
+    { id: "connection-template-oauth-setup" },
     option("manual", "Enter OAuth details manually"),
     option("mcp_discovery", "Discover from an MCP server URL"),
   );

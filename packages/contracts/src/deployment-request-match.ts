@@ -144,7 +144,7 @@ export function intersectCredentialRequests(
       if (
         destination.methods !== undefined &&
         (rule.requestPolicy?.type !== "http" ||
-          !destination.methods.some((method) => method === rule.requestPolicy?.method))
+          !destination.methods.includes(rule.requestPolicy.method))
       ) {
         continue;
       }
