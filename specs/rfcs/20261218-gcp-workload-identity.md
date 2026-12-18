@@ -22,13 +22,23 @@ ServiceAccount `roles/iam.workloadIdentityUser` on each approved Google service
 account. Each target account needs its own Vertex AI permissions. Neither
 the Worker nor the Agent needs impersonation grants.
 
-OCC TokenService uses [Google's authentication library](https://docs.cloud.google.com/nodejs/docs/reference/google-auth-library/latest)
-and Application Default Credentials in both environments:
+OCC TokenService uses [Google's authentication library](https://docs.cloud.google.com/nodejs/docs/reference/google-auth-library/latest).
+Before issuing or renewing a token, it must verify that Application Default
+Credentials use the Installation's configured federation source. If the source
+is missing or does not match, fail without using node or other credentials.
 
 - **[Google Kubernetes Engine (GKE)](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/workload-identity):**
-  With WIF enabled, the GKE metadata server exchanges the API Pod's Kubernetes
-  identity for a federated token. No extra Helm setting or fixed service
-  account annotation is needed.
+  The GKE metadata server exchanges the API Pod's Kubernetes identity for
+  a federated token. On Standard clusters, schedule the API Pod only on
+  [node pools with the GKE metadata server](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/workload-identity).
+  Set `iam.gke.io/gke-metadata-server-enabled: "true"` under
+  `controlPlane.nodeSelector`. Omit that selector on Autopilot.
+
+  In a shared pool, Google IAM can treat [identically named ServiceAccounts](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/workload-identity#identity_sameness)
+  in the same namespace on different clusters as one principal. Restrict each
+  impersonation grant to the Installation's cluster with an IAM condition or
+  use a separate pool. OCC permissions cannot restrict a Google IAM grant.
+
 - **[Self-managed Kubernetes](https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-kubernetes):**
   The operator selects a Google workload identity pool provider that trusts
   the cluster's OpenID Connect issuer. To enable WIF, set one Helm value:
@@ -124,7 +134,11 @@ identity access, verify issuance, then retire the API identity's grants.
   Verify Vertex AI inference as the selected account before and after
   renewal on the same running revision.
 - **AC-2:** Reject creation by a non-admin, unauthorized Source use and
-  impersonation of an ungranted account. Verify no fallback to another identity.
+  impersonation of an ungranted account. With the federation source missing
+  or misconfigured, verify that issuance and renewal fail even if the node
+  identity could impersonate the target. On GKE, verify that the same
+  namespace and ServiceAccount name in another cluster sharing the pool
+  cannot impersonate the target.
 - **AC-3:** Verify the Harness has neither the workload JWT nor the access
   token. Confirm an unapproved path receives no credential. Withdraw the
   binding and verify further inference fails without restarting the Agent.

@@ -3,8 +3,9 @@
 Installation administrators manage Static and OAuth Templates for an Installation
 or Namespace under **Credentials → Connection templates**.
 
-For [model discovery](drivers/kubernetes-compute/model-provider.md#saved-model-providers),
-approve the Agent’s inference request, not OCC’s `GET /models`.
+[Saved Model Providers](drivers/kubernetes-compute/model-provider.md#saved-model-providers)
+require Installation-wide Static or manual OAuth Templates. Approve the inference
+`POST`, not discovery’s `GET`.
 
 For OAuth, [save the Template](#create-a-template), [register the callback](#register-the-callback)
 with the provider and register a compatible Client in OCC. At sign-in, select

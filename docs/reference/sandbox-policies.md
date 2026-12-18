@@ -88,7 +88,7 @@ these restrictions.
 Disabling editing preserves additions and admitted work.
 Revocation requires an explicit policy change or Agent shutdown.
 If the Driver lacks per-Agent network policy support, enabling editing returns
-HTTP 409 even if the Agent has a saved repository list. You can still disable
+HTTP 409. You can still disable
 editing. When the Installation selects no Sandbox Driver,
 validate, save and apply return the same 409 right after authorization. Policy GET
 then returns `capability: null` and the cause in `unavailableReason`.
@@ -98,11 +98,6 @@ Policy GET reports `capability.distinguishesExecutable`. If false, only
 `configuration.actions.apply.available` for the current Agent. When
 `protectedExecution: true`, deploy instead. Nonempty edits fail for an unreadable
 active revision or unsupported draft bindings. Authorized editors can still clear additions.
-
-If the controller cannot read the active revision of an Agent with saved
-repository grants, GET returns the saved policy with `protectedExecution`,
-`capability` and `defaults` set to `null`. See `unavailableReason`.
-Use a compatible controller and Worker to inspect or stop the workload and confirm retirement.
 
 ## Installation ceiling
 
@@ -246,10 +241,9 @@ ceiling grants nothing. Policy reads return the Namespace’s approved subset.
 Select the GitHub App Client and per-repository access in the Agent's
 `repositoryAccess`. OCC resolves a Git Source for the approved repositories
 and derives the [Git and API routes](repository-credentials/access-levels.md)
-for the Agent revision. Deployment
-returns `409 RESOURCE_CONFLICT` if the Agent also has a
-[separately saved repository policy](#separately-saved-repository-grants),
-including an empty list.
+for the Agent revision. You cannot edit these grants as network additions.
+If the running revision has managed repository access, save network additions
+for the next deployment. Live application returns HTTP 409.
 
 Native Git requires a supported TokenService model Source, a dedicated Harness
 and a compatible [Sandbox and Credential Proxy](repository-credentials/access-levels.md#native-git-delivery).
@@ -258,24 +252,6 @@ or execution mode. Complete Stop before replacing an active managed
 revision. OCC checks the new scope and current approvals at deployment.
 Clear the Agent's repository selections to request withdrawal on its running
 revision. [GitHub App setup](../guides/repository-credentials.md#set-github-app-access-for-an-openshell-agent)
-
-### Separately saved repository grants
-
-With Agent and SandboxPolicy `read`, GET returns the saved
-`repositoryNetworkPolicy` if present and the `repositoryNetworkPolicyCeiling`.
-The list is read-only. Agent creation and Sandbox policy PUT reject
-`repositoryNetworkPolicy` as an unknown field. PUT also rejects
-`resetLegacyRepositoryPolicy`. Saving network additions preserves the list.
-Live application fails if the saved policy or active revision contains a list,
-even an empty one.
-
-The [upgrade](../guides/deploy/production-upgrade-credentials.md) removes
-the list only for Agents with a retired `protected` revision. It leaves
-other Agents, including drafts that have never run, unchanged.
-
-When a Channel needs a bound Secret, OCC checks the saved repository policy
-and the caller's Secret access before handing the value to the Channel Driver.
-It rechecks deployment admission before creating the revision.
 
 ## Denials and recommendations
 

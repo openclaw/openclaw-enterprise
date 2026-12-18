@@ -263,6 +263,7 @@ export function installationControllerOptions(
   | "iamConfiguration"
   | "nativeWorkerSupport"
   | "modelCredentialSourcePresets"
+  | "supportsSavedModelProviders"
   | "agentModelGrant"
   | "modelCredentialPreset"
   | "repositoryCredentialAdmission"
@@ -283,6 +284,8 @@ export function installationControllerOptions(
   return {
     dedicatedModelDelivery,
     modelCredentialSourcePresets,
+    // Proxy delivery alone does not imply support for a Template-defined model route.
+    supportsSavedModelProviders: pair?.kind === "openshell",
     modelCredentialPreset: resolveModelCredentialPreset,
     repositoryCredentialAdmission: (input) => {
       if (!pair || input.sandbox !== pair.sandbox) {
