@@ -16,21 +16,20 @@ New RFCs use `yyyymmdd-title`. Numeric RFCs retain their names and links.
 
 Rows show `implementation_status` and owner. `status` records the design decision.
 
-- ✅ **Implemented** means the code delivers the agreed scope. Later phases can
-  have their own RFCs. Check the notes for limits on runtime verification.
-- 🟡 **Partially implemented** means some of the proposed behavior is available.
-  The notes identify what remains.
-- ❌ **Not implemented** means the proposed capability is absent from `main`.
+- ✅ **Implemented:** Agreed scope delivered. See notes for verification limits.
+- 🟡 **Partially implemented:** See notes for remaining work.
+- ❌ **Not implemented:** Absent from `main`.
 
 The original audit covered [`6dd5e6c3075a`](https://github.com/openclaw/openclaw-enterprise/commit/6dd5e6c3075acfb8ab74fd3f098b2708b5f115cc)
 on 2026-10-05. The Credential Design 1.0 and related Plugin entries reflect [`0cfe064cb`](https://github.com/openclaw/openclaw-enterprise/commit/0cfe064cb7dfe28d83d4c6c2c1737021cc1a827a).
 The [Source consolidation plan](plans/20261126-credential-source-consolidation.md#public-secret-retirement)
 records the removal of public Namespace Secrets and the remaining runtime checks.
 
-**✅ 45 implemented · 🟡 28 partially implemented · ❌ 14 not implemented.**
+**✅ 45 implemented · 🟡 28 partially implemented · ❌ 15 not implemented.**
 
 | RFC                                                                                                                                                      | Status | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Author                                                   |
 | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| [RFC-20261218-gcp-workload-identity](rfcs/20261218-gcp-workload-identity.md) | ❌ | Keyless Vertex AI access through OCC TokenService. | [@stevenlee-oai](https://github.com/stevenlee-oai) |
 | [RFC-20261217-codex-native-sandbox-iron: Codex Native Sandbox and Iron Credential Proxy](rfcs/20261217-codex-native-sandbox-iron.md) | ❌ | [Implementation and joint qualification](plans/20261217-codex-native-sandbox-iron.md) proposed. | [@stevenlee-oai](https://github.com/stevenlee-oai) |
 | [RFC-20261215-shared-sandbox-network-policy](rfcs/20261215-shared-sandbox-network-policy.md) | ✅ | [Network policy](../docs/reference/sandbox-policies.md) ([#8805](https://github.com/openclaw/openclaw-enterprise/pull/8805)) and [Box shared ports](../docs/reference/drivers/strands-box.md#private-addresses-on-shared-ports) ([#8867](https://github.com/openclaw/openclaw-enterprise/pull/8867)). [Verification limits](rfcs/20261215-shared-sandbox-network-policy.md#delivery-and-verification). | [@kevinlin-openai](https://github.com/kevinlin-openai) |
 | [RFC-20261214-oidc-group-claim-mapping](rfcs/20261214-oidc-group-claim-mapping.md) | ✅ | Provider [`groupMappings`](../docs/reference/authentication/team-enrollment.md#map-claim-values-to-groups) set memberships at OIDC sign-in ([#8815](https://github.com/openclaw/openclaw-enterprise/pull/8815)). Fixture IdP proof only. | [@EmilienM](https://github.com/EmilienM) |

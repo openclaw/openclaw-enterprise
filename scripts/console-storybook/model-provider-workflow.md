@@ -58,16 +58,19 @@ Reopen the provider and change **API format** to **OpenAI Chat Completions**.
 Check that the path changes to `/team/ai/chat/completions` and that the previous
 Template no longer matches.
 
-Edit **Research OAuth**. The matching Connection Templates include **Research
-sign-in · OAuth account** and **Research inference API · API key**.
-Open **Pages/Create Agent → Saved provider with an OAuth account**. Choose
-**Connect account…** and select **Research client**. Check that the dialog
-has no API key field. Cancel before sign-in. Choose **Research account** and
-check the model list. The preview simulates a connected account and discovery.
+Edit **Research inference**. Select both templates, save and reopen. Both
+should stay checked. Clear both and verify that you cannot save.
+
+In **Pages/Create Agent → Saved provider with a key and an account**, switch
+from **Research key · 32B only** to **Research account** in **Model credential**.
+Three models replace one. Choose **Add new credential…**, **Research sign-in**
+and **Research client**. Cancel before sign-in.
 In **Connect model account denied**, check that the permission error prevents
 sign-in.
+In **Pages/Agent detail → Change provider authentication**, replace the draft key
+with **Research account**.
 
-In **Proxy without saved model providers**, check that **Research OAuth** and
+In **Proxy without saved model providers**, check that **Research shared** and
 **Add model provider** are unavailable. For the built-in **OpenAI** provider,
 check that you can still select **Research model** as the API key credential.
 

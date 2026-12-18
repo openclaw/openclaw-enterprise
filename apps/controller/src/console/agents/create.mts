@@ -51,8 +51,7 @@ import {
   STARTUP_MODEL_DESTINATION_HINT,
   EMBEDDED_SOURCE_HINT,
   configuredHarnessId,
-  connectModelAccount,
-  providerAuthLabel,
+  addProviderCredential,
   credentialSourceOperateDenial,
   modelCredentialSourceSelection,
   modelCredentialPolicy,
@@ -3954,11 +3953,9 @@ function renderAgentForm(
     }
     nativeProvider.disabled ||= hasBoundModelCredential;
     authMethod.disabled ||= named;
-    apiKeyOption.textContent = provider
-      ? providerAuthLabel(provider)
-      : nativeProvider.value === "anthropic"
-        ? "Anthropic API key"
-        : "OpenAI API key";
+    authMethodField.hidden = named;
+    apiKeyOption.textContent =
+      nativeProvider.value === "anthropic" ? "Anthropic API key" : "OpenAI API key";
     patOption.hidden = harness.value !== "codex";
     patOption.disabled = harness.value !== "codex" || dedicatedModelDelivery() === "interceptor";
     oauthOption.hidden = harness.value !== "codex";
@@ -3968,11 +3965,7 @@ function renderAgentForm(
     const refusal = modelDeliveryRefusal();
     const unconfirmed =
       usesModelSourcePicker() && !usesOAuth && context.drafts.get(enrollmentKey) === true;
-    const newCredential =
-      provider?.credentialType === "oauth2-refresh-token"
-        ? "Connect account…"
-        : "Add new credential…";
-    modelSourcePicker.setAddNewLabel(usesOAuth ? "Sign in with OAuth" : newCredential);
+    modelSourcePicker.setAddNewLabel(usesOAuth ? "Sign in with OAuth" : "Add new credential…");
     modelSourcePicker.setAddNewDisabled(
       Boolean(savedConfiguration || notReady || refusal) ||
         !policy.available ||
@@ -4232,17 +4225,21 @@ function renderAgentForm(
 
   function openModelCredentialDialog() {
     const provider = providers.selected();
-    if (provider?.credentialType === "oauth2-refresh-token") {
-      void connectModelAccount(context, provider, modelSourcePicker);
-      return;
+    if (provider) {
+      void addProviderCredential(context, provider, modelSourcePicker, openKeyDialog);
+    } else {
+      openKeyDialog();
     }
+  }
+
+  function openKeyDialog(connectionTemplateId?: string) {
     const policy = selectedModelPolicy();
     const agentName = name.value.trim();
     const method = authMethod.value;
     openStaticCredentialSourceDialog(context, {
       anchor: modelSourcePicker.control,
       preset: policy.preset,
-      connectionTemplateId: providers.selected()?.connectionTemplateId,
+      connectionTemplateId,
       initialName: agentName && `${Array.from(agentName).slice(0, 150).join("")} model credential`,
       isCurrent: () =>
         !notReady &&

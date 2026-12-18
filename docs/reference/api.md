@@ -6072,8 +6072,7 @@ List Installation model providers
 | --- | --- | --- | --- |
 | `data` | `array<Model Provider>` | Yes | — |
 | `data[].baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation. |
-| `data[].connectionTemplateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`; Installation-wide static or manual OAuth Connection Template that approves the inference POST. |
-| `data[].credentialType` | `"static" or "oauth2-refresh-token"` | Yes | Type of Credential Source required by the provider’s Connection Template. |
+| `data[].connectionTemplateIds` | `array<string>` | Yes | min items: 1; unique items: true; Installation Connection Templates for inference. The Namespace catalog includes only Templates that approve the inference POST. |
 | `data[].defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Preferred model if available. List this ID unless discovery is set to 'all'. |
 | `data[].discovery` | `"all" or "specific"` | No | Show all discovered models or only those in the configured list. Omit to use the list without discovery. |
 | `data[].displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -6109,8 +6108,9 @@ Example response
   "data": [
     {
       "baseUrl": "https://inference.example.com/v1",
-      "connectionTemplateId": "ctp_223e4567-e89b-42d3-a456-426614174000",
-      "credentialType": "static",
+      "connectionTemplateIds": [
+        "ctp_223e4567-e89b-42d3-a456-426614174000"
+      ],
       "defaultModelId": "research-model",
       "displayName": "Research inference",
       "id": "mpr_123e4567-e89b-42d3-a456-426614174000",
@@ -6152,7 +6152,7 @@ Create an Installation model provider
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation. |
-| `connectionTemplateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`; Installation-wide static or manual OAuth Connection Template that approves the inference POST. |
+| `connectionTemplateIds` | `array<string>` | Yes | min items: 1; unique items: true; Installation Connection Templates for inference. The Namespace catalog includes only Templates that approve the inference POST. |
 | `defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Preferred model if available. List this ID unless discovery is set to 'all'. |
 | `discovery` | `"all" or "specific"` | No | Show all discovered models or only those in the configured list. Omit to use the list without discovery. |
 | `displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -6172,7 +6172,9 @@ Example request
 ```json
 {
   "baseUrl": "https://inference.example.com/v1",
-  "connectionTemplateId": "ctp_223e4567-e89b-42d3-a456-426614174000",
+  "connectionTemplateIds": [
+    "ctp_223e4567-e89b-42d3-a456-426614174000"
+  ],
   "defaultModelId": "research-model",
   "displayName": "Research inference",
   "models": [
@@ -6205,8 +6207,7 @@ Example request
 | --- | --- | --- | --- |
 | `data` | `Model Provider` | Yes | — |
 | `data.baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation. |
-| `data.connectionTemplateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`; Installation-wide static or manual OAuth Connection Template that approves the inference POST. |
-| `data.credentialType` | `"static" or "oauth2-refresh-token"` | Yes | Type of Credential Source required by the provider’s Connection Template. |
+| `data.connectionTemplateIds` | `array<string>` | Yes | min items: 1; unique items: true; Installation Connection Templates for inference. The Namespace catalog includes only Templates that approve the inference POST. |
 | `data.defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Preferred model if available. List this ID unless discovery is set to 'all'. |
 | `data.discovery` | `"all" or "specific"` | No | Show all discovered models or only those in the configured list. Omit to use the list without discovery. |
 | `data.displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -6231,8 +6232,9 @@ Example response
 {
   "data": {
     "baseUrl": "https://inference.example.com/v1",
-    "connectionTemplateId": "ctp_223e4567-e89b-42d3-a456-426614174000",
-    "credentialType": "static",
+    "connectionTemplateIds": [
+      "ctp_223e4567-e89b-42d3-a456-426614174000"
+    ],
     "defaultModelId": "research-model",
     "displayName": "Research inference",
     "id": "mpr_123e4567-e89b-42d3-a456-426614174000",
@@ -6288,8 +6290,7 @@ Read a model provider
 | --- | --- | --- | --- |
 | `data` | `Model Provider` | Yes | — |
 | `data.baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation. |
-| `data.connectionTemplateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`; Installation-wide static or manual OAuth Connection Template that approves the inference POST. |
-| `data.credentialType` | `"static" or "oauth2-refresh-token"` | Yes | Type of Credential Source required by the provider’s Connection Template. |
+| `data.connectionTemplateIds` | `array<string>` | Yes | min items: 1; unique items: true; Installation Connection Templates for inference. The Namespace catalog includes only Templates that approve the inference POST. |
 | `data.defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Preferred model if available. List this ID unless discovery is set to 'all'. |
 | `data.discovery` | `"all" or "specific"` | No | Show all discovered models or only those in the configured list. Omit to use the list without discovery. |
 | `data.displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -6314,8 +6315,9 @@ Example response
 {
   "data": {
     "baseUrl": "https://inference.example.com/v1",
-    "connectionTemplateId": "ctp_223e4567-e89b-42d3-a456-426614174000",
-    "credentialType": "static",
+    "connectionTemplateIds": [
+      "ctp_223e4567-e89b-42d3-a456-426614174000"
+    ],
     "defaultModelId": "research-model",
     "displayName": "Research inference",
     "id": "mpr_123e4567-e89b-42d3-a456-426614174000",
@@ -6362,7 +6364,7 @@ Replace model provider settings if the saved fingerprint matches
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation. |
-| `connectionTemplateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`; Installation-wide static or manual OAuth Connection Template that approves the inference POST. |
+| `connectionTemplateIds` | `array<string>` | Yes | min items: 1; unique items: true; Installation Connection Templates for inference. The Namespace catalog includes only Templates that approve the inference POST. |
 | `defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Preferred model if available. List this ID unless discovery is set to 'all'. |
 | `discovery` | `"all" or "specific"` | No | Show all discovered models or only those in the configured list. Omit to use the list without discovery. |
 | `displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -6383,7 +6385,9 @@ Example request
 ```json
 {
   "baseUrl": "https://inference.example.com/v1",
-  "connectionTemplateId": "ctp_223e4567-e89b-42d3-a456-426614174000",
+  "connectionTemplateIds": [
+    "ctp_223e4567-e89b-42d3-a456-426614174000"
+  ],
   "defaultModelId": "research-model",
   "displayName": "Research inference",
   "expectedSettingsFingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -6417,8 +6421,7 @@ Example request
 | --- | --- | --- | --- |
 | `data` | `Model Provider` | Yes | — |
 | `data.baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation. |
-| `data.connectionTemplateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`; Installation-wide static or manual OAuth Connection Template that approves the inference POST. |
-| `data.credentialType` | `"static" or "oauth2-refresh-token"` | Yes | Type of Credential Source required by the provider’s Connection Template. |
+| `data.connectionTemplateIds` | `array<string>` | Yes | min items: 1; unique items: true; Installation Connection Templates for inference. The Namespace catalog includes only Templates that approve the inference POST. |
 | `data.defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Preferred model if available. List this ID unless discovery is set to 'all'. |
 | `data.discovery` | `"all" or "specific"` | No | Show all discovered models or only those in the configured list. Omit to use the list without discovery. |
 | `data.displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -6443,8 +6446,9 @@ Example response
 {
   "data": {
     "baseUrl": "https://inference.example.com/v1",
-    "connectionTemplateId": "ctp_223e4567-e89b-42d3-a456-426614174000",
-    "credentialType": "static",
+    "connectionTemplateIds": [
+      "ctp_223e4567-e89b-42d3-a456-426614174000"
+    ],
     "defaultModelId": "research-model",
     "displayName": "Research inference",
     "id": "mpr_123e4567-e89b-42d3-a456-426614174000",
@@ -6500,8 +6504,7 @@ List the model providers available when creating an Agent
 | --- | --- | --- | --- |
 | `data` | `array<Model Provider>` | Yes | — |
 | `data[].baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation. |
-| `data[].connectionTemplateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`; Installation-wide static or manual OAuth Connection Template that approves the inference POST. |
-| `data[].credentialType` | `"static" or "oauth2-refresh-token"` | Yes | Type of Credential Source required by the provider’s Connection Template. |
+| `data[].connectionTemplateIds` | `array<string>` | Yes | min items: 1; unique items: true; Installation Connection Templates for inference. The Namespace catalog includes only Templates that approve the inference POST. |
 | `data[].defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Preferred model if available. List this ID unless discovery is set to 'all'. |
 | `data[].discovery` | `"all" or "specific"` | No | Show all discovered models or only those in the configured list. Omit to use the list without discovery. |
 | `data[].displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -6537,8 +6540,9 @@ Example response
   "data": [
     {
       "baseUrl": "https://inference.example.com/v1",
-      "connectionTemplateId": "ctp_223e4567-e89b-42d3-a456-426614174000",
-      "credentialType": "static",
+      "connectionTemplateIds": [
+        "ctp_223e4567-e89b-42d3-a456-426614174000"
+      ],
       "defaultModelId": "research-model",
       "displayName": "Research inference",
       "id": "mpr_123e4567-e89b-42d3-a456-426614174000",

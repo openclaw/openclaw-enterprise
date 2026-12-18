@@ -1931,6 +1931,7 @@ test(
       [153, "prePlatformDrivers"],
       [154, "preOAuthModelProviders"],
       [155, "preRetireSavedRepositoryPolicy"],
+      [156, "preModelProviderTemplates"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3990,6 +3991,7 @@ test(
       [153, "prePlatformDrivers"],
       [154, "preOAuthModelProviders"],
       [155, "preRetireSavedRepositoryPolicy"],
+      [156, "preModelProviderTemplates"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -4419,8 +4421,11 @@ test(
         };
         if (history === "preOAuthSourcePublication") {
           await assertOAuthSourcePublicationUpgrade(db, namespaceId, upgrade);
-        } else if (history === "preOAuthModelProviders") {
-          // Replacing the Template foreign key must preserve an existing static catalog.
+        } else if (
+          history === "preOAuthModelProviders" ||
+          history === "preModelProviderTemplates"
+        ) {
+          // Moving the Template reference must preserve the catalog and its exact credential link.
           const providerId = `mpr_${randomUUID()}`;
           const before = await db.app.query(
             `WITH template AS (
@@ -4438,9 +4443,11 @@ test(
             [`ctp_${randomUUID()}`, providerId],
           );
           await upgrade();
-          const after = await db.app.query("SELECT * FROM occ.model_providers WHERE id=$1", [
-            providerId,
-          ]);
+          const after = await db.app.query(
+            `SELECT p.*, t.connection_template_id FROM occ.model_providers p
+             JOIN occ.model_provider_templates t ON t.model_provider_id = p.id WHERE p.id = $1`,
+            [providerId],
+          );
           assert.deepEqual(after.rows, before.rows);
         } else if (!beforeTemplates && !beforeNetwork) {
           await upgrade();
@@ -6824,6 +6831,7 @@ test(
       [153, "prePlatformDrivers"],
       [154, "preOAuthModelProviders"],
       [155, "preRetireSavedRepositoryPolicy"],
+      [156, "preModelProviderTemplates"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7074,6 +7082,7 @@ test(
       [153, "prePlatformDrivers"],
       [154, "preOAuthModelProviders"],
       [155, "preRetireSavedRepositoryPolicy"],
+      [156, "preModelProviderTemplates"],
     ]) {
       assert.ok(Object.hasOwn(catalogs, history), `Missing catalog for ${history}`);
       histories.set(prefix, history);
@@ -7927,6 +7936,7 @@ test(
       [153, "prePlatformDrivers"],
       [154, "preOAuthModelProviders"],
       [155, "preRetireSavedRepositoryPolicy"],
+      [156, "preModelProviderTemplates"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -8128,7 +8138,8 @@ test(
           history === "preAdminSelectedMcpRecipients" ||
           history === "preModelProviderBasePaths" ||
           history === "preModelProviderDiscovery" ||
-          history === "preRetireSavedRepositoryPolicy"
+          history === "preRetireSavedRepositoryPolicy" ||
+          history === "preModelProviderTemplates"
         ) {
           // Fail after the only ALTER to verify rollback of the new column or replaced constraint.
           rollbackEvent = "ddl_command_end";
