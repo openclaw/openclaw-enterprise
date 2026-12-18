@@ -321,6 +321,7 @@
           "an older exclusive version with repository credentials superseded by a refused newer exclusive version closes its sessions before its own stop": "drivers/repo/manage-session",
           "a pre-stop record does not reprepare the predecessor with changed Driver configuration": "agent/deploy",
           "a pre-stop replaceability refusal certifies the never-started candidate and keeps predecessor maintenance": "agent/deploy",
+          "a replaceability refusal keeps never-started evidence across an older revision's sweep": "agent/deploy",
           "new admission cannot revive a legacy predecessor after its replacement stopped it": "agent/deploy",
           "exclusive replacement stops each predecessor once across pending passes and maintenance": "agent/deploy",
           "a Sandbox gateway outage during an exclusive predecessor's stop waits, then the redeploy activates": "agent/deploy",

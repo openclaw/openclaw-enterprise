@@ -3186,10 +3186,13 @@ export class ControllerWorker {
         if ((await queue.heartbeat(claim)) === undefined) {
           throw new WorkClaimLostError();
         }
-        this.untouchedCandidate = undefined;
         if (agent?.activeRevisionId !== previous.id || claim.revisionId === undefined) {
+          // An inactive predecessor records nothing here: its sweep must not spend the
+          // untouched-candidate evidence that a later predecessor's pre-stop refusal
+          // still needs to certify the candidate never started.
           return;
         }
+        this.untouchedCandidate = undefined;
         // Waiting for the Agent lock can outlive the earlier grant. Include
         // detach, where only the serving predecessor has Platform inputs.
         if (replacement) {
