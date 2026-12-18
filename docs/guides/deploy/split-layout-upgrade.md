@@ -16,88 +16,119 @@ Choose the procedure that your installed release supports.
   workspace files and plan a manual restore before you delete anything. The
   current helper cannot read the old bundle or convert Namespace Secrets.
 
+Before either procedure, settle any [immutable Box startup Secret recovery](production-installation-changes.md).
+Keep the worker stopped if abandoning an API-only bind. Do not start discard
+while the worker must stay stopped.
+
 ## Adopt in place
 
-Each `oce-gateways-<hash>` namespace becomes its tenant's namespace. OCC's database is not changed, so IDs, Namespace names,
-versions, credential records, chat history and Harness
-workspaces all stay. The old namespace's workspace and embedded Gateway claims
-move into it by PersistentVolume rebind, and its Agent Secrets are copied.
+Adoption keeps OCC records, IDs, credentials, chats and workspaces. Each
+`oce-gateways-<hash>` namespace becomes its tenant's namespace. The helper
+rebinds workspace and embedded Gateway volumes there and copies Agent Secrets.
 
-In a three-tenant test, the moves took about 20 seconds and the old API started
-again in about 20 more; each helper release then stopped the API for about 20
-seconds. `apply` also waits for the old Pods to stop, up to 5.5 minutes for a
-Gateway that is not ready, so stop such Agents first. Dedicated Gateways keep
-serving until they are deployed again; Harnesses and embedded Gateways are down
-from `apply` until then. Run the commands from that layout upgrade checkout. Use Node.js in the range specified by `engines.node` in
-`package.json` (`>=24.22.1 <26 || >=26.12.1`). Use a `kubectl` identity with
-cluster-admin access. Select the cluster with `--context` or `--kubeconfig`.
+Use the compatible checkout's Node.js version (`engines.node`) and the same
+approved administrator `kubectl` context throughout. If OCC runs outside
+`openclaw-system`, pass `--occ-namespace` with its name. Protect plans and
+archives in private, encrypted storage (`0700` directories).
 
-1. Plan. This only reads:
+Record the approved Namespace IDs. The examples use two. Set `NS_A` and
+`NS_B` to those distinct IDs. Adapt all four commands together. Repeat
+`--namespace-id` once per approved ID on every plan, apply, revert and
+finalize, including retries. The plan file does not constrain later commands.
+Without a filter, revert and finalize select every journal. The filter never limits
+discard. OCC downtime affects the whole Installation.
 
-   ```bash
-   node scripts/split-layout-adopt.ts plan --out /secure/occ/adopt-plan.json
-   ```
+Stop unready Agents first. Dedicated Gateways can keep serving. Harnesses
+and embedded Gateways stop until redeployment. Allow five minutes plus the
+longest Pod termination grace period for claim release.
 
-   It lists, per tenant, the claims, Secrets and routes to move and the Agents
-   that run. It exits `2` and names the problem when a tenant can't be adopted:
-   an existing namespace selected with `existingNamespace`, an object OCE did
-   not create in the old namespace, a name taken in the new one, or a missing
-   [tenant RoleBinding](production-agents.md#grant-tenant-rolebindings) in the
-   `oce-gateways-*` namespace. Grant the bindings there, move or delete foreign
-   objects (`--drop-resource <resource>`, as the refusal names it, deletes a
-   kind you checked is disposable), or use the fallback below for that tenant
-   (`--namespace-id` selects tenants). Codex OAuth sign-ins are bound to the
-   old claim, so plan refuses those Agents unless you pass
-   `--accept-oauth-reconnect`. Their deploy in step 5 then fails until someone
-   connects again, and the new sign-in clears the Agent's Codex home, including
-   its earlier sessions; the export fallback loses those too.
-
-2. Back up the volumes the plan lists with your storage's snapshot or backup
-   tool. The script does not back them up.
-3. Adopt. This stops OCC's API and worker and the old namespace's workloads,
-   moves everything, then starts the old API again for the upgrade helper. The
-   worker stays stopped:
+1. Plan without changing the cluster.
 
    ```bash
-   node scripts/split-layout-adopt.ts apply --archive /secure/occ/adopt --yes
+   node scripts/split-layout-adopt.ts plan \
+     --namespace-id "${NS_A:?}" --namespace-id "${NS_B:?}" --out /secure/occ/adopt-plan.json
    ```
 
-   It records each step on the `oce-gateways-*` namespace, so running it again
-   after any failure continues. Until step 4 starts the new release,
-   the following command restores the old layout and restarts OCC.
+   Match every ID against planned or journaled tenants. Inspect existing
+   journals even if the plan reports adoption. Review claims, Secrets, routes
+   and running Agents. Exit `2` reports refusals such as `existingNamespace`,
+   foreign objects, name collisions or missing
+   [tenant RoleBindings](production-agents.md#grant-tenant-rolebindings).
+   Grant required bindings in `oce-gateways-*`. Move foreign objects or
+   approve losing the entire resource kind at finalization before using
+   `--drop-resource <resource>`.
+
+   A moved claim has a new UID. For affected Codex OAuth Agents, obtain
+   approval for a fresh sign-in and loss of the previous Codex home and
+   sessions before adding
+   `--accept-oauth-reconnect` to both `plan` and `apply`. Reconnect before
+   redeploying.
+
+2. Follow the [upgrade checklist](upgrade-checklist.md#record-the-starting-state).
+   Drain writes. Back up all volumes, including those listed. Save each tenant's route
+   definitions separately. Keep the workspace setup marker for the same Agent.
+   Verify every backup. Resolve refusals and repeat the complete plan before
+   adopting. Repeat any approved `--drop-resource` options on `apply`.
+3. For the first apply, use a fresh archive. The helper stops the API, worker
+   and old tenant workloads, moves resources and restarts only the old API.
 
    ```bash
-   node scripts/split-layout-adopt.ts revert --archive /secure/occ/adopt --yes
+   node scripts/split-layout-adopt.ts apply \
+     --namespace-id "${NS_A:?}" --namespace-id "${NS_B:?}" --archive /secure/occ/adopt --yes
    ```
 
-   With `--namespace-id`, revert restores only those tenants and
-   restarts the old API; the worker stays stopped until the rest are reverted
-   or the new release starts. Keep the archive directory: it holds the old
-   routes. Adopt every tenant before the upgrade: once the controller runs
-   other images, `apply` refuses.
+   After any failure or interruption, stop. Reconcile journals, live resources,
+   writer replicas and archived routes with Operations before continuing.
+   Resume `applying` with `apply` and `reverting` with `revert`. Use the
+   **original archive at its recorded absolute path** for both. Keep the
+   same IDs and approvals. Stop on discrepancies.
 
-   `apply` returns once the old API serves. Use it only for the upgrade
-   helper: requests that touch an adopted tenant's Secrets, Configurations or
-   Gateways fail with an ownership error until the new release starts, and
-   Agent deploys wait for the new worker.
+   Verify each journal says `applied`. Use the old API only for the upgrade
+   helper. Adopted tenants' Secret, Configuration and Gateway requests fail
+   ownership checks. Deployments await the new worker.
+
+   **To undo a completed adoption before upgrading**, match every selected ID
+   to its journal. Check both controller images against the recorded images
+   and the archived routes against saved definitions. Stop on any mismatch.
+
+   ```bash
+   node scripts/split-layout-adopt.ts revert \
+     --namespace-id "${NS_A:?}" --namespace-id "${NS_B:?}" --archive /secure/occ/adopt --yes
+   ```
+
+   Check every restored route, claim, workload and reclaim policy. Unmatched
+   IDs can succeed without changes. While journals remain, the worker stays
+   stopped. Reverting the last journal restores recorded replica counts.
+   Verify both deployments before resuming service. Keep the archive.
 
 4. [Upgrade the control plane](production-upgrade.md#upgrade-the-control-plane)
-   and the runtime as usual.
-5. Deploy each Agent `apply` listed as running (`occ agent deploy <id>`) that is
-   not running yet, and check it. Add `--development` if required. A Gateway from the 2026-09-28 release
-   migrates its agent database at its first start, about 15 seconds longer.
-6. Delete the old namespaces. After this there is no way back:
+   only after verifying adoption of **every** split-layout tenant.
+   Verify required hooks, migrations and authenticated API recovery before
+   upgrading runtimes.
+5. Reconcile [uncertain deployments](production-upgrade-recovery.md#resume-an-unfinished-prepared-upgrade)
+   before retrying. Verify a failed revision's journal entry and obtain
+   replacement approval. The `apply` summary includes **all** journals.
+   Match previously running Agents to approved records before deploying
+   those still stopped (`occ agent deploy <id>`). Add `--development` if
+   required. Verify startup, database migration and access.
+6. Verify each old namespace and obtain approval for irreversible deletion.
 
    ```bash
-   node scripts/split-layout-adopt.ts finalize --yes
+   node scripts/split-layout-adopt.ts finalize \
+     --namespace-id "${NS_A:?}" --namespace-id "${NS_B:?}" --yes
    ```
 
-   It refuses while the controller still runs the images `apply` recorded,
-   and while the old namespace holds anything that would be lost with it.
+   The helper checks controller images, remaining claims, unexpected resources
+   and moved claim bindings. It can delete some namespaces before failing.
+   Confirm each deletion and journal removal. Keep backups.
 
 ## Export and re-create
 
-Use this procedure only after the controller retires Namespace Secrets. The helper
+**Discard targets every bundled tenant.** Even with `--skip`, discard can
+delete the named Namespace. Use that flag only on import.
+Stop if any exported Namespace must survive. Revert prior adoptions
+with Operations and verify the original layout, API and worker before export.
+Both controllers must have retired Namespace Secrets. The helper
 exports a `v2` bundle with metadata for ready static Credential Sources. Supply
 each value again from your own records. OCC does not export stored values.
 If a tenant has other Sources, or owns a Client or Connection Template, use
@@ -106,16 +137,14 @@ in place.
 
 Each restored Namespace gets a new name and ID. The helper restores Sources,
 Configurations used by Agents, Presets, Roles, access bindings, service accounts
-and Agents. It can deploy the Agents that were running. You can restore their
-Harness workspaces from the copies you make below.
+and Agents. Keep Agents stopped until you verify their data.
 
 You must account for the following losses before you discard a tenant.
 
-- chat history and other Gateway state (the copy keeps the transcripts for
-  reference; loading them into the new Gateway is untested);
-- Agent revision history and bindings to old versions;
-- group, Installation-wide and resource-less bindings (re-create them by hand);
-- issued service-account credentials and Agent runtime credentials;
+- chat history and Gateway state (keep transcripts offline for reference).
+- Agent revision history and bindings to old versions.
+- group, Installation-wide and resource-less bindings (re-create them by hand).
+- issued service-account credentials and Agent runtime credentials.
 - the old IDs and Namespace names, so update anything outside OCE that uses them.
 
 Accounts, Installation service keys and the audit history stay in the database.
@@ -124,43 +153,65 @@ Before you discard a Namespace, check for issued ServiceAccount credentials.
 Deleting an account revokes its token. Plan to
 [restore those Namespaces manually](#restore-agents-with-legacy-serviceaccount-pats).
 
-Run the current helper with administrator access to the old controller
+Run the helper against the old controller for export and discard. Switch to
+the new controller for import. Use administrator access
 (`OCC_URL`, `OCC_SERVICE_KEY_FILE`, `OCC_CA_BUNDLE`) and `kubectl` access to the
-cluster. Protect all copies and input files. They contain Configurations,
+cluster. Encrypt and restrict access to all copies and inputs. They contain Configurations,
 workspace files, transcripts or credentials.
 
-1. Export every Namespace from the old release:
+Before maintenance, rehearse [backup and recovery](upgrade-checklist.md#record-the-starting-state)
+in isolation with production traffic blocked. Record desired and actual Agent
+states. Preserve pending [workspace inputs](../../reference/agents/workspace-files.md#initial-contents-at-creation)
+from the original submissions. Export cannot recover undeployed edits.
+Check pending setups and provisioning requests against candidate defaults.
+Stop if you cannot recover required inputs.
+
+Pause user, automation and Agent writes. Drain queued and in-flight work
+before export. Keep Configurations, tenant data and volumes idle through
+discard. Retain the old API, worker and storage access for recovery and deletion.
+Keep replacement tenants closed to users and automation until verified.
+
+1. Export all visible Namespaces to a fresh private file. Verify every Namespace
+   and Agent ID and check each Agent's `unreadWorkspaceFiles`.
 
    ```bash
    node scripts/split-layout-tenants.ts export --out /secure/occ/tenants.json
    ```
 
-   If a successful API response is malformed, lacks required restoration fields,
-   or reports unreadable saved Agent settings, export
-   exits nonzero without writing a bundle. Restore the API response path and
-   rerun export, then check its Namespace inventory before continuing.
+   Invalid tenant inventory, missing required restoration fields or unreadable
+   saved Agent settings stop export before it writes a bundle. Correct the API
+   response and rerun export. A malformed workspace-file response, even HTTP
+   200, can instead leave a bundle with the file marked unread. Check
+   `unreadWorkspaceFiles` for every Agent and recover missing files before
+   approving deletion.
 
-   It reads `AGENTS.md`, `SOUL.md`, `IDENTITY.md` and `USER.md` only where
+   Export reads `AGENTS.md`, `SOUL.md`, `IDENTITY.md` and `USER.md` only where
    [workspace routing](workspace-routing.md) is configured and the Agent runs.
-   Step 2 copies the whole workspace instead.
+   These files cannot replace a backup.
 
-2. Copy each running Agent's Harness workspace and Gateway state:
+2. For every bundled Agent, including stopped dedicated and embedded Agents,
+   match the Installation, cluster, Namespace and Agent IDs to actual mounts,
+   claim UIDs, volumes and reclaim policies. Verify the deployed image's
+   [Gateway and Harness storage](../../reference/drivers/kubernetes-compute/storage-and-credentials.md#gateway-storage).
+   Inventory Gateway and Harness storage separately. Back up complete volumes,
+   including the workspace, Agent directory, node identity, paired state and
+   client databases, worktrees, worktree sources, Skill Library and media.
+   Include Gateway sessions, dedicated Harness sessions and generated images.
+   Preserve database bindings and setup markers.
+   Capture PostgreSQL and Configuration storage consistently with those volumes.
+   Use private storage outside the deletion targets. Record each backup
+   version or digest and preserve the originals. Reject partial or uncertain
+   copies. Keep diagnostics private. For streams, require producer success and
+   matching byte counts and SHA-256 digests at both ends.
 
-   ```bash
-   ARCHIVE=/secure/occ/tenant-archive
-   mkdir -m 700 -p "$ARCHIVE"
-   kubectl get pods -A -l openclaw.dev/agent --field-selector status.phase=Running -o jsonpath='{range .items[*]}{.metadata.namespace} {.metadata.name} {.metadata.labels.openclaw\.dev/workload-role} {.metadata.labels.openclaw\.dev/agent}{"\n"}{end}' |
-   while read -r ns pod role agent; do
-     case $role in
-       gateway) paths='.openclaw/state .openclaw/agents/main/agent .openclaw/media .openclaw/agents/main/sessions' ;;
-       agent) paths='workspace .codex/generated_images' ;;
-       *) continue ;;
-     esac
-     kubectl -n "$ns" exec "$pod" -c "$role" -- tar -C /home/node --ignore-failed-read \
-       --exclude=codex-home --exclude='.oce-workspace-setup.*' -cf - $paths \
-       >"$ARCHIVE/$agent-$role.tar" </dev/null || echo "failed: $agent $role"
-   done
-   ```
+   Restore each backup to a fresh isolated destination. Verify the exact backup
+   used. For every volume and separate capture, compare the entire idle
+   source and restore in both directions, including hidden and nested paths,
+   types, contents, link targets, ownership, modes and executable bits.
+   Stop on missing or extra entries,
+   differences or uncertainty. Verify runtime-user access. Rehearse the
+   new-ID restore in step 7 separately. Stop unless you can prepare each
+   destination and verify its storage allocation before its Agent runs.
 
 3. List the values you must supply. Before deleting any tenant, put every value
    in a `0600` file such as `/secure/occ/source-values.json`. Use the old Namespace
@@ -170,31 +221,38 @@ workspace files, transcripts or credentials.
    jq '.namespaces[] | {name, sources: [.credentialSources[].name]}' /secure/occ/tenants.json
    ```
 
-4. Delete the tenants on the old release. The command refuses ambiguous source
-   IDs that the import map cannot represent, preserving those resources for manual
-   restoration. It also refuses if a Namespace gained an Agent or Source after the export, or if the export could not read an
-   Agent's workspace files; once step 2 has the copy, add
-   `--allow-unread-workspace-files`:
+4. Have Operations compare each Namespace's `occ.configurations` IDs with
+   the bundle. Export omits Configurations no Agent references. They can
+   block deletion after Agents are gone. Preserve them separately and agree
+   on deletion and recovery with their owners before proceeding.
+
+   Obtain approval for the entire deletion list and recovery plan from
+   Operations and the tenant owners.
+   Discard rejects ambiguous IDs and new Agents or Sources but cannot detect
+   later edits. If writes resumed, repeat export, backup and verification.
+   For unread files, recover and repeat steps 1–3 or add
+   `--allow-unread-workspace-files` only after verifying a separate copy
+   for each affected Agent. Stop before discard if any backup, restore,
+   identity or approval remains uncertain.
 
    ```bash
-   node scripts/split-layout-tenants.ts discard --bundle /secure/occ/tenants.json \
-     --yes --allow-unread-workspace-files
-   kubectl get namespaces -l openclaw.dev/gateway-namespace
+   node scripts/split-layout-tenants.ts discard --bundle /secure/occ/tenants.json --yes
    ```
 
-   Continue when no `oce-gateways-*` namespace is left. A Configuration that no
-   Agent uses is not exported and blocks its Namespace's delete; the error says
-   how to find and delete it. Then run `discard` again.
+   Discard can stop partway through. On failure or uncertainty, keep writes
+   paused. Preserve backups and the bundle. Reconcile each ID and remaining
+   resource with Operations before retrying. Confirm deletion in OCC and
+   [check the cluster layout](../../reference/drivers/kubernetes-compute/split-layout-installations.md)
+   before upgrading.
 
 5. [Upgrade the control plane](production-upgrade.md#upgrade-the-control-plane)
-   and the runtime as usual.
-6. Re-create the tenants under new Namespace names. `--skip` leaves out a
-   Namespace you no longer need, such as an unused `default`:
+   and runtime. Verify required hooks, migrations and sign-in before import.
+6. Import under new Namespace names. Use `--skip OLD_NAME` for manual recovery.
 
    ```bash
    node scripts/split-layout-tenants.ts import --bundle /secure/occ/tenants.json \
      --source-values /secure/occ/source-values.json --map /secure/occ/tenant-ids.json \
-     --rename team-a=team-a-2 --skip default
+     --rename team-a=team-a-2 --no-deploy
    ```
 
    Import checks the destination controller on each run, including when you
@@ -203,59 +261,64 @@ workspace files, transcripts or credentials.
    the first requested Namespace to run the check. A failed check can leave that
    Namespace empty. Import stops before it saves the ID map or copies tenant data.
 
-   Give each selected source Namespace a distinct target name. Import refuses
-   overlapping `--rename` targets or two selected sources that resolve to one
-   Namespace through saved IDs or existing names, before it changes the target
-   or saves the map. A skipped source without a saved destination reserves
-   nothing; a saved destination stays reserved even while its source is skipped.
-   Choose separate targets or skip a source; review an old conflicting map and
-   any already imported resources before retrying. Malformed saved IDs and duplicate
-   source Namespace IDs, including skipped sources, are refused before any API request.
-   Import also refuses source IDs shared by different resource kinds or
-   Namespaces, including skipped sources: its flat map cannot keep their destinations separate. Preserve the
-   export and restore those colliding resources manually; do not alter IDs in the bundle.
+   Assign distinct target names. Before changing targets or saving the map,
+   import refuses overlapping `--rename` targets and sources resolving to one
+   Namespace through saved IDs or names. Skipped sources reserve only saved
+   destinations. Review conflicts and imported resources before retrying.
+   Before any API request, import rejects malformed saved IDs, duplicate
+   source Namespace IDs and IDs shared across resource kinds or Namespaces,
+   including skipped sources. The flat map cannot separate collisions.
+   Preserve the export and restore colliding resources manually. Never edit
+   bundle IDs.
 
-   Automatic import leaves [development mode](../../reference/agents/deployment.md#development-mode)
-   off. Use `--no-deploy` to skip all deployments. Review each restored Agent
-   that needs this mode, then run `occ agent deploy NEW_ID --development`.
+   Keep `--no-deploy` on every run. Verify reused Agents and saved mappings.
+   Import can reuse a matching name without reapplying the initial files.
 
    Import creates the Namespaces and exits `3` while they are `provisioning`.
    [Grant tenant RoleBindings](production-agents.md#grant-tenant-rolebindings)
-   for each one, then run the same command again. The ID map records every old
-   and new ID. If a Source already exists without a saved mapping, the importer
+   for each one, then run the same command again. Check saved IDs against
+   live resources. If a Source already exists without a saved mapping, the importer
    stops. Verify the exact Source you enrolled and record its new ID under the
    original ID in the map's `ids` object before retrying. A matching name alone
    cannot establish which value the Source holds.
 
    If a write's response has an unexpected status, resource identity,
-   or success/error envelope, reconcile that write before resuming; it may already have committed. Redirects are refused: correct `OCC_URL` instead of replaying a write through a redirect. Failed or deleting Namespaces require
-   lifecycle recovery, not another RoleBinding wait. Exit `4` lists failed
-   deployments and access bindings the importer could not re-create. The ID map
-   omits those bindings, so each rerun lists them again and exits `4`, also
-   after you re-create them by hand. Exit `0` does not restore bindings to old
-   Agent revisions; the import only logs them.
+   or success/error envelope, reconcile it before resuming. The write may
+   have committed. Correct `OCC_URL` after a redirect. Recover failed or deleting
+   Namespaces before retrying. Exit `4` reports failed deployments or access
+   bindings. Even with `--no-deploy`, unsupported bindings can cause exit `4`
+   after manual restoration. Verify actual access on exit `0` too. Import
+   logs and skips bindings to old Agent revisions.
 
    The importer remaps direct ServiceAccount references in Presets it creates.
    It leaves existing mapped Presets unchanged. Review those references before
    reuse. See the [tenant restore flow](../../flows/tenant-restore.md).
 
-7. Put each Harness workspace back once the new Agent's Harness Pod runs:
+7. Match old and new Namespace and Agent IDs using the map or manual records.
+   Verify destination ownership, allocated claims and mounts as in step 2.
+   Stop on missing or ambiguous matches. Record each backup and destination pair.
+   Keep writers stopped. Save destination changes separately before restoring.
 
-   ```bash
-   for tarball in "$ARCHIVE"/*-agent.tar; do
-     old=$(basename "$tarball" -agent.tar)
-     new=$(jq -r --arg old "$old" '.ids[$old] // empty' /secure/occ/tenant-ids.json)
-     [ -n "$new" ] || { echo "skipped: $old was not imported"; continue; }
-     read -r ns pod < <(kubectl get pods -A --field-selector status.phase=Running \
-       -l "openclaw.dev/agent=$new,openclaw.dev/workload-role=agent" \
-       -o jsonpath='{.items[0].metadata.namespace} {.items[0].metadata.name}')
-     [ -n "${pod:-}" ] || { echo "skipped: $new has no running Harness"; continue; }
-     kubectl -n "$ns" exec -i "$pod" -c agent -- tar -C /home/node --no-overwrite-dir -xf - <"$tarball" \
-       && echo "restored $old -> $new" || echo "failed: $old -> $new"
-   done
-   ```
+   **For a new Agent only**, prepare a separate copy of the workspace data.
+   Remove the old workspace root's `.oce-workspace-setup.json` from that copy,
+   even for a whole-volume backup. Keep any existing destination marker. Setup
+   checks identity even when contents match. Preserve the original marker
+   for same-ID restarts. Keep old Gateway databases, credentials and device
+   identities offline. Do not attach the old volume to the new Agent.
 
-8. Check the Agents (`occ agent list`) and resolve any failed deployments.
+   Compare user edits with the initial files staged when import creates an Agent.
+   Stop on conflicts or an uncertain prior setup. Preserve both versions and
+   agree on recovery with the owner and Operations before setup. Never
+   overwrite edits to force setup.
+   Restore only approved data. Repeat step 2's comparison against the reviewed
+   copy, accounting for destination-owned paths. Verify every separate restore.
+   Keep writers stopped and reconcile uncertain results before retrying.
+
+8. Reissue credentials, verify access and return Agents to their recorded
+   states. Automatic deployment leaves [development mode](../../reference/agents/deployment.md#development-mode)
+   off. Review each Agent before using `occ agent deploy NEW_ID --development`.
+   Check rollout readiness, workspace edits, sign-in and required plugin
+   approvals before reopening traffic.
 
 ### Restore Agents with legacy ServiceAccount PATs
 
@@ -267,6 +330,5 @@ manually. For a historical export, restore from your saved records.
 In the target Namespace, [issue a fresh ServiceAccount PAT](../../reference/service-accounts.md#account-and-credential-lifecycle).
 Update each binding to use the returned `data.credentialSourceId` when you
 [create the Dedicated Codex Agent through the API](deploy-first-agent.md#2-create-the-configuration-and-agent).
-Follow the guide to grant Source access and deploy. Record the new Agent ID to
-match its workspace archive. Remove direct ServiceAccount selections from any
-imported Presets you plan to reuse.
+Grant Source access and record the new IDs for step 7. Defer deployment until
+step 8. Remove direct ServiceAccount selections from imported Presets before reuse.
