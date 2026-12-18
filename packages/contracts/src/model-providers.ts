@@ -57,17 +57,22 @@ export interface ModelProviderSettings {
   readonly discovery?: "all" | "specific";
   readonly models: readonly ModelProviderModel[];
   readonly defaultModelId?: string;
-  readonly connectionTemplateId: string;
+  readonly connectionTemplateIds: readonly string[];
 }
 
 export interface ModelProvider extends ModelProviderSettings {
   readonly id: string;
 }
 
-/** The API includes a fingerprint of the saved settings for conditional replacement. */
-export interface ModelProviderView extends ModelProvider {
-  /** Derived from the referenced Template, not a separate provider setting. */
+export interface ModelProviderAuthenticationOption {
+  readonly connectionTemplateId: string;
   readonly credentialType: "static" | "oauth2-refresh-token";
+  readonly displayName?: string;
+}
+
+/** OCC resolves Template IDs into the caller's available authentication options. */
+export interface ModelProviderView extends Omit<ModelProvider, "connectionTemplateIds"> {
+  readonly authenticationOptions: readonly ModelProviderAuthenticationOption[];
   readonly settingsFingerprint: string;
 }
 

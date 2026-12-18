@@ -2327,6 +2327,14 @@ test("Create Agent connects a saved provider account and discovers models with i
     },
   });
   assert.equal(template.status, 201, JSON.stringify(template.body));
+  const keyTemplate = await fixture.request("POST", "/connection-templates", {
+    body: {
+      displayName: "Research key",
+      mode: "static",
+      destinations: [{ method: "POST", host, port: 443, path: "/team/responses" }],
+    },
+  });
+  assert.equal(keyTemplate.status, 201, JSON.stringify(keyTemplate.body));
   const client = await fixture.request("POST", "/credential-clients", {
     body: { ...account.client, namespaceId: namespace.id },
   });
@@ -2338,7 +2346,11 @@ test("Create Agent connects a saved provider account and discovers models with i
   });
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
     assert.equal(url, `https://${host}/team/models`);
-    assert.equal(new Headers(init.headers).get("authorization"), "Bearer " + account.access);
+    const auth = new Headers(init.headers).get("authorization");
+    if (auth === "Bearer test-research-key") {
+      return Response.json({ data: [{ id: "key-only" }] });
+    }
+    assert.equal(auth, "Bearer " + account.access);
     return Response.json({ data: [{ id: "research-chat" }] });
   });
   await routeInstallationWithoutProvisioning(page, fixture);
@@ -2350,14 +2362,23 @@ test("Create Agent connects a saved provider account and discovers models with i
   await editor.getByLabel("Provider name").fill("Research");
   await editor.getByLabel("Inference base URL").fill(`https://${host}/team`);
   await editor.getByText(`POST https://${host}/team/responses`).waitFor();
-  await editor
-    .getByLabel("Connection template")
-    .selectOption({ label: "Research sign-in · OAuth account" });
+  await editor.getByRole("checkbox", { name: "Research sign-in · OAuth account" }).check();
+  await editor.getByRole("checkbox", { name: "Research key · API key" }).check();
   await editor.getByRole("button", { name: "Save provider" }).click();
   await page.getByText("Model provider saved. Choose a matching Model credential.").waitFor();
   const provider = page.getByLabel("Provider", { exact: true });
   const id = await provider.inputValue();
+  const method = page.getByLabel("Authentication method", { exact: true });
   const credential = page.getByLabel("Model credential", { exact: true });
+  assert.equal(await method.inputValue(), "");
+  await method.selectOption(keyTemplate.data.id);
+  const keyId = await enterModelCredential(page, "test-research-key");
+  const keyOnly = page.getByRole("checkbox", { name: "Use key-only" });
+  await keyOnly.waitFor();
+  // Changing methods must clear the key, its models, and the inline enrollment action.
+  await method.selectOption(template.data.id);
+  assert.equal(await credential.inputValue(), "");
+  assert.equal(await keyOnly.isVisible(), false);
   assert.deepEqual(await credential.locator("option").allTextContents(), [
     "Choose a saved credential",
     "Connect account…",
@@ -2379,6 +2400,7 @@ test("Create Agent connects a saved provider account and discovers models with i
     false,
   );
   await provider.selectOption(id);
+  await method.selectOption(template.data.id);
   const restoreCreate = revokeAdministratorGrant(fixture, ["create", "credential_source"]);
   await credential.selectOption("new");
   await dialog.getByText(createDenied("CredentialSource", namespace.id)).waitFor();
@@ -2393,12 +2415,40 @@ test("Create Agent connects a saved provider account and discovers models with i
   assert.equal(issuer.requests.length, 1);
   await page.waitForURL((url) => url.pathname === `/console/agents/${agent.id}`);
   await page.getByRole("tab", { name: "Credentials", exact: true }).click();
-  await page.getByText("Research · OAuth account", { exact: true }).waitFor();
+  await page.getByText("Research", { exact: true }).waitFor();
+  await credential.waitFor();
+  assert.equal(await method.inputValue(), template.data.id);
   assert.equal(await credential.inputValue(), sourceId);
   await credential.selectOption("new");
   await dialog.getByLabel("Credential Client").waitFor();
   await dialog.getByRole("button", { name: "Cancel" }).click();
   assert.equal(await credential.inputValue(), sourceId);
+  await method.selectOption(keyTemplate.data.id);
+  assert.equal(await credential.inputValue(), "");
+  await credential.selectOption(keyId);
+
+  // The administrator withdraws key access while the replacement is still a draft.
+  await page.getByRole("link", { name: "Namespaces", exact: true }).click();
+  await page.getByRole("heading", { name: "Namespaces", exact: true }).waitFor();
+  const path = `/model-providers/${id}`;
+  const saved = await fixture.request("GET", path);
+  const updated = await fixture.request("PUT", path, {
+    body: {
+      displayName: "Research",
+      baseUrl: `https://${host}/team`,
+      protocol: "openai-responses",
+      discovery: "all",
+      models: [],
+      expectedSettingsFingerprint: saved.data.settingsFingerprint,
+      connectionTemplateIds: [template.data.id],
+    },
+  });
+  assert.equal(updated.status, 200, JSON.stringify(updated.body));
+  await page.goBack();
+  await page.getByText("Research · OAuth account", { exact: true }).waitFor();
+  assert.equal(await credential.inputValue(), "");
+  await credential.selectOption("new");
+  await dialog.getByLabel("Credential Client").waitFor();
 });
 
 test("Create Agent binds a saved provider to a matching Namespace credential", async (t) => {
@@ -2414,14 +2464,18 @@ test("Create Agent binds a saved provider to a matching Namespace credential", a
     return Response.json({ data: ids.map((id) => ({ id })) });
   });
   const host = "inference.example.com";
-  const template = await fixture.request("POST", "/connection-templates", {
-    body: {
-      displayName: "Research inference",
-      mode: "static",
-      destinations: [{ method: "POST", host, port: 443, path: "/v1/responses" }],
-    },
-  });
+  const createTemplate = () =>
+    fixture.request("POST", "/connection-templates", {
+      body: {
+        displayName: "Research inference",
+        mode: "static",
+        destinations: [{ method: "POST", host, port: 443, path: "/v1/responses" }],
+      },
+    });
+  const template = await createTemplate();
+  const alternate = await createTemplate();
   assert.equal(template.status, 201, JSON.stringify(template.body));
+  assert.equal(alternate.status, 201, JSON.stringify(alternate.body));
   const provider = await fixture.request("POST", "/model-providers", {
     body: {
       displayName: "Research inference",
@@ -2430,7 +2484,7 @@ test("Create Agent binds a saved provider to a matching Namespace credential", a
       discovery: "all",
       defaultModelId: "qwen3-8b",
       models: [],
-      connectionTemplateId: template.data.id,
+      connectionTemplateIds: [template.data.id, alternate.data.id],
     },
   });
   assert.equal(provider.status, 201, JSON.stringify(provider.body));
@@ -2452,6 +2506,9 @@ test("Create Agent binds a saved provider to a matching Namespace credential", a
   await page.getByLabel("Agent name").fill("Research assistant");
   const providers = page.getByLabel("Provider", { exact: true });
   await providers.selectOption(provider.data.id);
+  const method = page.getByLabel("Authentication method", { exact: true });
+  const primary = { label: `API key (Bearer) · Research inference · ${template.data.id}` };
+  await method.selectOption(primary);
   const models = page.getByRole("table", { name: "Models offered by this provider" });
   const lookup = `/namespaces/${namespace.id}/agents/models`;
   const requests = apiRequests(page, fixture.origin);
@@ -2518,6 +2575,7 @@ test("Create Agent binds a saved provider to a matching Namespace credential", a
     false,
   );
   await providers.selectOption(provider.data.id);
+  await method.selectOption(primary);
   await credential.selectOption(sourceId);
   const small = models.getByRole("checkbox", { name: "Use qwen3-8b" });
   const coder = models.getByRole("checkbox", { name: "Use qwen3-coder" });
@@ -2571,6 +2629,14 @@ test("Create Agent binds a saved provider to a matching Namespace credential", a
   await submitCreateAgent(page, fixture, namespace.id, { status: 409 });
   await page.getByLabel("Agent name").fill("Renamed assistant");
   const lookups = pathRequests(requests, "POST", lookup).length;
+  await method.selectOption(alternate.data.id);
+  assert.equal(await credential.inputValue(), "");
+  assert.equal(
+    (await optionValues(credential)).some(({ value }) => value === sourceId),
+    false,
+  );
+  assert.ok(await coderDefault.isChecked());
+  await method.selectOption(primary);
   await credential.selectOption(other.data.id);
   assert.ok(await small.isDisabled());
   assert.ok(await coderDefault.isChecked());
@@ -2650,7 +2716,7 @@ test("Create Agent registers a Chat Completions provider with a custom base path
   await editor
     .getByText(`POST https://${host}:8443/team/inference/chat/completions`, { exact: true })
     .waitFor();
-  await editor.getByLabel("Connection template").selectOption(template.data.id);
+  await editor.locator(`input[type=checkbox][value="${template.data.id}"]`).check();
   await editor.getByRole("radio", { name: "Specific models" }).check();
   await editor.getByLabel("Model ID", { exact: true }).fill("unlisted");
   for (const id of ["custom-chat", "custom-chat-large"]) {
@@ -2667,7 +2733,7 @@ test("Create Agent registers a Chat Completions provider with a custom base path
   assert.equal(provider.status, 200, JSON.stringify(provider.body));
   assert.equal(provider.data.baseUrl, `https://${host}:8443/team/inference`);
   assert.equal(provider.data.protocol, "openai-completions");
-  assert.equal(provider.data.connectionTemplateId, template.data.id);
+  assert.equal(provider.data.authenticationOptions[0].connectionTemplateId, template.data.id);
   const sourceId = credential.data.id;
   await page.getByLabel("Model credential", { exact: true }).selectOption(sourceId);
   // An outage offers the configured list. A successful but empty intersection must not.

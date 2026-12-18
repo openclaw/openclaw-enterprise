@@ -172,7 +172,7 @@ async function boxFixture(t: TestContext, guidedProvisioning: boolean) {
       displayName: "Research OAuth",
       baseUrl: "https://" + host,
       protocol: "openai-responses",
-      connectionTemplateId: template.data.id,
+      connectionTemplateIds: [template.data.id],
       models: [{ id: "research" }],
     },
   });

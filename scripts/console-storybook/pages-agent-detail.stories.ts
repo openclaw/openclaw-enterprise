@@ -410,6 +410,7 @@ export const Sharing = { ...story("agentSharing") };
 export const SharingRequiredFields = { ...story("agentSharingRequiredFields") };
 export const PluginsRequiredFields = { ...story("agentPluginsRequiredFields") };
 export const AuthenticationRequiredFields = { ...story("agentAuthenticationRequiredFields") };
+export const AgentProviderMethod = story("agentProviderMethod");
 export const WorkspaceRequiredFields = { ...story("agentWorkspaceRequiredFields") };
 export const SharingGranted = { ...story("agentSharingGranted") };
 export const SharingReadFailed = story("agentSharingReadFailed");

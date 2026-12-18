@@ -487,6 +487,20 @@ export const createAgentFormScenarios = {
       "Switch to Research inference. Check that the account clears and the picker offers API keys instead.",
     ],
   },
+  createMultipleProviderMethods: {
+    ...providerForm,
+    name: "One provider with multiple authentication methods",
+    initialCredentialSources: [previewResearchAccount, ...providerForm.initialCredentialSources],
+    actions: [
+      ...providerForm.actions,
+      { selector: "#model-provider", value: "mpr_00000000-0000-4000-8000-000000000028" },
+    ],
+    description: "Select a key or an OAuth account for the same provider.",
+    steps: [
+      "Choose API key (Bearer) and Research key · 32B only. Check that only Qwen3 32B appears.",
+      "Switch to OAuth account. Check that the key and model list clear. Choose Research account to see all three models.",
+    ],
+  },
   createOAuthModelProviderDenied: {
     ...oauthProviderForm,
     name: "Connect model account denied",

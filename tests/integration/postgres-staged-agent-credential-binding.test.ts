@@ -7070,7 +7070,7 @@ test(
             discovery: "specific",
             baseUrl: `https://${host}`,
             protocol: "openai-responses",
-            connectionTemplateId: template.id,
+            connectionTemplateIds: [template.id],
             models: ["custom-chat", "vendor/fast", "unselected"].map((id) => ({
               id,
               name: `Internal ${id}`,
@@ -7357,7 +7357,7 @@ test(
       );
 
       await t.test(
-        "connected model providers preserve consent and route only inference across token renewal",
+        "a shared provider uses only the selected key or OAuth account across renewal and Template edits",
         async (scenario) => {
           const clientSecret = randomUUID();
           material.push(modelLogin.access, modelLogin.renewed, modelLogin.refresh, clientSecret);
@@ -7398,7 +7398,7 @@ test(
             displayName: "Team Codex",
             protocol: "openai-responses",
             baseUrl: `https://${host}:${port}/team`,
-            connectionTemplateId: template.id,
+            connectionTemplateIds: [template.id],
             discovery: "all",
             models: [],
           };
@@ -7423,6 +7423,32 @@ test(
           await expectInvalidDraft({ harnessAuth: { method: "api_key" } });
           await expectInvalidDraft({ modelProviderId: undefined });
 
+          const keys = await createTemplate("Team keys", undefined, [
+            post(host, port, "/team/responses"),
+            post(host, port, "/other/responses"),
+          ]);
+          const apiKey = await createStaticSource("Team key", { connectionTemplateId: keys.id });
+          const shared = await request(
+            "PUT",
+            "/model-providers/" + provider.id,
+            {
+              ...settings,
+              connectionTemplateIds: [template.id, keys.id],
+              expectedSettingsFingerprint: provider.settingsFingerprint,
+            },
+            200,
+          );
+          await request(
+            "POST",
+            base + "/agents/validate",
+            {
+              ...selection,
+              configuration,
+              harnessAuth: { method: "api_key" },
+            },
+            204,
+          );
+
           let expected = modelLogin.access;
           const calls: string[] = [];
           scenario.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
@@ -7434,12 +7460,16 @@ test(
             request("POST", base + "/agents/models", lookup, status);
           await discover(200);
           const saved = await create(base + "/configurations", configuration);
-          const agent = await create(base + "/agents", {
-            ...selection,
-            configurationId: saved.id,
-            credentialSources: [{ sourceId }],
-            name: "Connected Codex",
-          });
+          const createAgent = (name: string, id: string) =>
+            create(base + "/agents", {
+              ...selection,
+              harnessAuth: { method: "credential_source", sourceId: id },
+              configurationId: saved.id,
+              credentialSources: [{ sourceId: id }],
+              name,
+            });
+          const agent = await createAgent("Connected Codex", sourceId);
+          const keyed = await createAgent("Keyed Codex", apiKey.id);
           await request("PATCH", base + "/agents/" + agent.id, { modelProviderId: null }, 409);
 
           // The original grant permits the subtree. Narrow the current Template to
@@ -7475,16 +7505,22 @@ test(
           await updateTemplate(["/other/responses"]);
           await discover(409);
           await assertRefused(agent.id, {});
+          // Losing OAuth approval cannot block a still-approved key or substitute it for the account.
+          assert.deepEqual((await deploy(keyed.id)).credentialSources, [
+            sourceSnapshot(apiKey.id, keys.id, 1),
+          ]);
           await request(
             "PUT",
             "/model-providers/" + provider.id,
             {
               ...settings,
               baseUrl: `https://${host}:${port}/other`,
-              expectedSettingsFingerprint: provider.settingsFingerprint,
+              expectedSettingsFingerprint: shared.settingsFingerprint,
             },
             200,
           );
+          // The key still approves the new route, but the provider no longer lists its Template.
+          await request("POST", base + "/agents/models", { ...lookup, sourceId: apiKey.id }, 409);
           await discover(409);
           await expectInvalidDraft();
           await assertRefused(

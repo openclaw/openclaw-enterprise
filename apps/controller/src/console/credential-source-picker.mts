@@ -67,6 +67,7 @@ export function createCredentialSourcePicker<Criteria>(
     loadOnFocus?: boolean;
     listLabel?: string;
     eligible(source: CredentialSourceSummary, criteria: Criteria | undefined): boolean;
+    onCurrentSource?(source: CredentialSourceSummary): void;
     listStatus(hasEligible: boolean, criteria: Criteria | undefined): string;
     listFailure(cause: unknown): string;
     // Return false for a choice that stays in the picker, such as OAuth sign-in.
@@ -196,6 +197,12 @@ export function createCredentialSourcePicker<Criteria>(
       });
       listError = undefined;
       loaded = true;
+      if (options.onCurrentSource && selected && selected.id === currentId) {
+        const current = sources.find((source) => source.id === currentId);
+        if (current) {
+          options.onCurrentSource(current);
+        }
+      }
       if (selected && !knownSelection()) {
         const accepted = acceptedSelection();
         if (!wasLoaded || accepted?.id !== selected.id) {
@@ -368,11 +375,13 @@ export function createStaticCredentialSourcePicker<Criteria = never>(
     criteria?: Criteria;
     selection?: {
       eligible(source: CredentialSourceSummary, criteria: Criteria | undefined): boolean;
+      onCurrentSource?(source: CredentialSourceSummary): void;
       listStatus(hasEligible: boolean, criteria: Criteria | undefined): string;
       listFailure(cause: unknown): string;
     };
     enrollmentPreset?(): "openai" | "codex-pat" | undefined;
-    connectionTemplateId?: string;
+    connectionTemplateId?: string | undefined;
+    alternateEnrollment?(): { label: string; onCreate(): void } | undefined;
     enrollmentAllowed?(): boolean;
     onChange(source: CredentialSourceReference | null): void;
     onPending(pending: boolean): void;
@@ -391,7 +400,9 @@ export function createStaticCredentialSourcePicker<Criteria = never>(
     listStatus: (hasEligible, criteria) => {
       if (options.selection) {
         const status = selection.listStatus(hasEligible, criteria);
-        return !hasEligible && (options.enrollmentAllowed?.() ?? true)
+        return !hasEligible &&
+          !options.alternateEnrollment?.() &&
+          (options.enrollmentAllowed?.() ?? true)
           ? `${status} Select Add new credential… to create one here.`
           : status;
       }
@@ -416,14 +427,23 @@ export function createStaticCredentialSourcePicker<Criteria = never>(
   const feedback = element("p", { className: "hint", role: "status" });
   picker.field.append(feedback);
   function renderEnrollment() {
+    const alternate = options.alternateEnrollment?.();
+    picker.setAddNewLabel(alternate?.label ?? "Add new credential…");
     picker.setAddNewDisabled(
-      unresolvedName !== undefined || options.enrollmentAllowed?.() === false,
+      (!alternate && unresolvedName !== undefined) || options.enrollmentAllowed?.() === false,
     );
-    if (unresolvedName !== undefined) {
+    if (alternate) {
+      feedback.textContent = "";
+    } else if (unresolvedName !== undefined) {
       feedback.textContent = `The credential save for "${unresolvedName}" could not be confirmed. Check Credential Sources and the credential owner, then reload this page before creating another Source.`;
     }
   }
   function openCreate() {
+    const alternate = options.alternateEnrollment?.();
+    if (alternate) {
+      alternate.onCreate();
+      return;
+    }
     const preset = options.enrollmentPreset?.();
     openStaticCredentialSourceDialog(context, {
       anchor: picker.control,

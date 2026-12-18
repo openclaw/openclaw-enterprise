@@ -450,7 +450,21 @@ export function createConnectionTemplateFixture(
       },
     );
   }
-  const providers = new Map<string, Record<string, unknown>>();
+  type Provider = Record<string, unknown> & { connectionTemplateIds: string[] };
+  const providers = new Map<string, Provider>();
+  function providerView({ connectionTemplateIds, ...provider }: Provider, admin: boolean) {
+    const authenticationOptions = connectionTemplateIds.map((connectionTemplateId) => {
+      const template = templates.find((t) => t.id === connectionTemplateId);
+      const current = template?.current;
+      return {
+        connectionTemplateId,
+        credentialType:
+          isRecord(current) && current.mode === "manual" ? "oauth2-refresh-token" : "static",
+        ...(admin && { displayName: template?.displayName }),
+      };
+    });
+    return { ...provider, authenticationOptions };
+  }
   if (mode === "model-providers") {
     const port = 8443;
     const { consent } = previewResearchAccount;
@@ -507,8 +521,7 @@ export function createConnectionTemplateFixture(
       providers.set(id, {
         id,
         displayName,
-        connectionTemplateId,
-        credentialType: oauth ? previewResearchAccount.type : "static",
+        connectionTemplateIds: [connectionTemplateId],
         baseUrl: `https://${host}:${port}/v1`,
         protocol: method === "responses" ? "openai-responses" : "openai-completions",
         discovery: method === "responses" ? "all" : "specific",
@@ -522,6 +535,17 @@ export function createConnectionTemplateFixture(
         settingsFingerprint: suffix.repeat(32),
       });
     }
+    const shared = "mpr_00000000-0000-4000-8000-000000000028";
+    providers.set(shared, {
+      ...providers.get("mpr_00000000-0000-4000-8000-000000000024"),
+      id: shared,
+      displayName: "Research shared",
+      connectionTemplateIds: [
+        "ctp_00000000-0000-4000-8000-000000000024",
+        "ctp_00000000-0000-4000-8000-000000000027",
+      ],
+      settingsFingerprint: "28".repeat(32),
+    });
   }
   return (
     path: string,
@@ -533,7 +557,9 @@ export function createConnectionTemplateFixture(
       method === "GET" &&
       (path === "/model-providers" || path === `/namespaces/${namespaceId}/model-providers`)
     ) {
-      return response([...providers.values()]);
+      return response(
+        [...providers.values()].map((p) => providerView(p, path === "/model-providers")),
+      );
     }
     if (
       path === `/namespaces/${namespaceId}/agents/models` &&
@@ -558,23 +584,24 @@ export function createConnectionTemplateFixture(
         (path.startsWith("/model-providers/") && method === "PUT"))
     ) {
       const id = method === "POST" ? nextId("mpr") : path.split("/")[2]!;
-      const { expectedSettingsFingerprint, ...settings } = body;
+      const { expectedSettingsFingerprint, connectionTemplateIds, ...settings } = body;
+      if (!Array.isArray(connectionTemplateIds) || connectionTemplateIds.length === 0) {
+        return error(400, "INVALID_REQUEST", "Choose a connection template.");
+      }
       if (
         method === "PUT" &&
         expectedSettingsFingerprint !== providers.get(id)?.settingsFingerprint
       ) {
         return error(409);
       }
-      const current = templates.find((t) => t.id === settings.connectionTemplateId)?.current;
       const saved = {
         id,
         ...settings,
-        credentialType:
-          isRecord(current) && current.mode === "manual" ? "oauth2-refresh-token" : "static",
+        connectionTemplateIds,
         settingsFingerprint: crypto.randomUUID().replaceAll("-", "").repeat(2),
       };
       providers.set(id, saved);
-      return response(saved, method === "POST" ? 201 : 200);
+      return response(providerView(saved, true), method === "POST" ? 201 : 200);
     }
     if (path === "/connection-templates" && method === "GET") {
       return response(templates);

@@ -1,7 +1,7 @@
 ---
 created: 2026-10-20
 updated: 2026-12-18
-last_updated_session: authoring-run/a802a331-c31b-4b98-9497-096865ff9f2e
+last_updated_session: authoring-run/7e913446-3610-477f-aff5-98deffc6bc52
 ---
 
 # Console Agent creation
@@ -75,13 +75,12 @@ Credential or Harness changes clear incompatible choices and pending discovery.
 
 ### 2. Choose a model and starter Configuration
 
-Create Agent and the credential editor offer saved providers only when
-`installation-capabilities.ts:readModelCapabilities` reports `savedModelProviders`.
-Proxy delivery alone is insufficient.
+Create Agent and the credential editor require
+`installation-capabilities.ts:readModelCapabilities` to report `savedModelProviders`.
 
 `create.mts:addModelProvider` opens the editor for Installation administrators.
 After save, `namedProviderChoices` reloads the Namespace catalog and selects
-the provider if a compatible Harness exists.
+the provider if a compatible Harness exists. `providerAuthOptions` offers one choice per approved Template.
 
 `create.mts:updateModelConfiguration` preserves `plugins.allow` and
 `plugins.deny`. Missing or empty allowlists remain unrestricted. Dedicated
@@ -166,8 +165,8 @@ Retrying after a failed job returns `409` uses a new ID.
 
 Preflight and save send `modelProviderId`. [OCC resolves the models and endpoint at admission](../harness-execution-topology.md#1-freeze-gateway-and-harness-settings).
 
-**Model credential** lists readable, ready Namespace Sources. Saved providers
-match Template ID and Source type. For manual OAuth,
+**Model credential** lists readable, ready Namespace Sources matching the
+chosen Template ID and type. For manual OAuth,
 [`harness-auth.mts`](../../../apps/controller/src/console/agents/harness-auth.mts)
 offers browser consent and selects the returned Source. Other Sources follow
 [delivery profile rules](../../reference/credential-sources/managed-static.md#console).
@@ -264,6 +263,7 @@ Switching methods hides that feedback without changing the lookup or saved choic
 
 ## Changelog
 
+- 2026-12-18 07:21: Trace Template selection before credential lookup. (authoring-run/7e913446-3610-477f-aff5-98deffc6bc52 - 6a093985fca32cfebd22da37421e32d89dfde66d)
 - 2026-12-18 02:10: Check saved provider support before account enrollment. (authoring-run/a802a331-c31b-4b98-9497-096865ff9f2e - 667ecd6141a776f297e9cd083e2a487f124cb0ce)
 - 2026-12-17 23:40: Remove the separate repository policy review before deployment. (authoring-run/4211d8eb-45c9-4ae9-b086-2aba8668a6c3 - f20897d66e18902b7a3c40992f2158f769be7ea7)
 - 2026-12-17 22:28: Trace account selection for a saved Model Provider. (authoring-run/25cfba32-f5c4-4473-90c2-6b331e3bdb26 - 0086c25c9a736f3f147373cc498689c2171b68d3)
