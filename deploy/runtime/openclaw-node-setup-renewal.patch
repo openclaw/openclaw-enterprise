@@ -76,25 +76,22 @@ index fec0582d9ef1bd65311b57e3f9e48f6d4d5e154c..daa60f2208ae5d09be59ae6d2384b079
  paired Gateway, without sending the local Gateway's password on restart.
  
 diff --git a/docs/plugins/sdk-runtime/gateway-and-nodes.md b/docs/plugins/sdk-runtime/gateway-and-nodes.md
-index 9adaf16cd38234c54591fcfcff522668067d97ce..20eb3ce0e470a16ceb5f7804a8f91fdbe612f00b 100644
+index 9c87c40fd50052ba49bb02fbc9decb92e94e6a04..2d6f2dfa2b02073754ca76ea227aac911c4894c8 100644
 --- a/docs/plugins/sdk-runtime/gateway-and-nodes.md
 +++ b/docs/plugins/sdk-runtime/gateway-and-nodes.md
-@@ -646,8 +646,14 @@ applicable policy also requires fresh publication admission.
-     Shared preparation callbacks run once per node registry initialization, not
-     per invocation or reconnect. Optional providers should retain a known
-     unavailable state on expected preparation failure and let `isAvailable`
--    withhold their commands; throwing aborts node startup. Use `watchAvailability`
--    for later availability changes and `onDisconnect` for execution cleanup.
-+    withhold their commands; throwing aborts node startup. A successful preparation
-+    may return an idempotent teardown callback for its acquired resources. Core
-+    awaits it on startup rollback and shutdown, after active work and watchers
-+    settle. A failing preparation must release its own partial acquisitions;
-+    cleanup failures are reported alongside the original startup error.
-+    Use `watchAvailability` for later availability changes and `onDisconnect`
-+    for execution cleanup.
+@@ -536,7 +536,13 @@ admission.
+     node host awaits it once, before connecting to the Gateway; plugin
+     registration stays synchronous. On an expected failure, keep an unavailable
+     state and let `isAvailable` hide the commands; throwing aborts node startup.
++    A successful preparation may return an idempotent teardown callback for
++    its acquired resources. Core awaits it on startup rollback and shutdown,
++    after active work and watchers settle. A failing preparation must release
++    its own partial acquisitions; cleanup failures are reported alongside the
++    original startup error.
+     Use `watchAvailability` for later changes and `onDisconnect` for cleanup.
 +    Shared watcher callbacks are acquired once for the selected command set.
-     The cleanup callback returned by `watchAvailability` may return a promise.
-     Node shutdown awaits that callback and reports cleanup failures.
+     The cleanup callback returned by `watchAvailability` may return a promise,
+     which node shutdown awaits.
  
 diff --git a/node-host-launcher.mjs b/node-host-launcher.mjs
 index e827ce64b39e9648499570f9d2702e25d69a80ba..6e272477d0fb248f48d071c04c5cccfdcab29927 100644
