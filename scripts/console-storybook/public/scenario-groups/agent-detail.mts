@@ -104,6 +104,8 @@ type AgentDetailScenario = {
   slack?: true;
   agentPermissionSummary?: PermissionSnapshot;
   harnessId?: "openclaw";
+  anthropicPreset?: true;
+  openclawExecutionModes?: ["dedicated"];
   credentialSources?: AgentCredentialSourceBinding[];
   configurationChangedElsewhere?: { values: OpenClawConfigurationDocument };
   policyState?: "disabled";
@@ -698,6 +700,30 @@ export function createAgentDetailScenarios({
           "Select Development mode, deploy and check that the saved version shows Development mode on. Open the draft again. Development mode starts unchecked.",
         ],
         gap: "This is simulated UI proof; deployment admission and runtime delivery are separate checks.",
+      },
+      harnessAnthropicDestination: {
+        group: "Pages/Agent detail",
+        name: "Anthropic Messages destination",
+        path: draft,
+        auth: "api-source",
+        harnessId: "openclaw",
+        anthropicPreset: true,
+        openclawExecutionModes: ["dedicated"],
+        dedicatedModelDelivery: "proxy",
+        initialCredentialSources: [
+          {
+            ...previewModelSources[0],
+            name: "Anthropic key",
+            config: { provider_preset: "anthropic" },
+          },
+          previewModelSources[1],
+        ],
+        description:
+          "The draft shows the fixed Anthropic destination and offers no OpenAI endpoint override.",
+        steps: [
+          "Open Credentials. Check that the model credential list shows the Anthropic key but not the OpenAI key.",
+          "Select API key under Authentication source. Choose Add new credential… and check that the form selects the Anthropic API key preset.",
+        ],
       },
       harnessEmbeddedDestination: {
         group: "Pages/Agent detail",

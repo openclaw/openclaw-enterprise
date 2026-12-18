@@ -46,7 +46,11 @@ function readModelCapabilities(
   const deviceAuthorization =
     typeof owner?.startDeviceAuthorization === "function" &&
     typeof owner.pollDeviceAuthorization === "function";
+  const modelCredentialSourcePresets = dependencies.modelCredentialSourcePresets();
   const delivery = {
+    ...(modelCredentialSourcePresets?.length
+      ? { modelCredentialSourcePresets: [...modelCredentialSourcePresets] }
+      : {}),
     ...(dedicatedModelDelivery && { dedicatedModelDelivery }),
     ...(dedicatedModelDelivery === "proxy" &&
       dependencies.supportsSavedModelProviders && { savedModelProviders: true as const }),
@@ -107,13 +111,11 @@ async function readInstallationCapabilities(
         ];
       }),
   );
-  const modelCredentialSourcePresets = dependencies.modelCredentialSourcePresets();
   return {
     ...declared,
     ...delivery,
     openclaw: { ...openclaw, ...delivery.openclaw },
     ...(nativeWorkers && { nativeWorkers: { support: nativeWorkers } }),
-    ...(modelCredentialSourcePresets?.length ? { modelCredentialSourcePresets } : {}),
     ...(catalogs.length > 0 ? { pluginCatalogs: catalogs } : {}),
   };
 }

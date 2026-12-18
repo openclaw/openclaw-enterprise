@@ -276,10 +276,13 @@ export function installationControllerOptions(
   const installation = drivers?.installation;
   const pair = drivers?.nativeCredentialDelivery;
   const tokenService = installation?.drivers.token_service?.implementation;
+  const presets = ["openai", "codex-pat"] as const;
+  const supportedPresets =
+    pair?.kind === "openshell" ? ([...presets, "anthropic"] as const) : presets;
   const modelCredentialSourcePresets =
     tokenService === OCCTokenServiceDriver.implementation ||
     tokenService === OpenShellTokenServiceDriver.implementation
-      ? (["openai", "codex-pat"] as const)
+      ? supportedPresets
       : undefined;
   return {
     dedicatedModelDelivery,

@@ -21,7 +21,7 @@ import {
   requestFailure,
   responseFields,
 } from "../api-client.mjs";
-import { readCredentialSourceMetadata } from "../credential-source-metadata.mjs";
+import { isModelPreset, readCredentialSourceMetadata } from "../credential-source-metadata.mjs";
 import type { AgentRecheck, ConsolePageContext, LeaveGuard } from "../page-context.mjs";
 import { renderAgentDriverConfigurations } from "../driver-configurations.mjs";
 import {
@@ -65,6 +65,7 @@ import {
   configuredModel,
   credentialSourceOperateDenial,
   createHarnessAuthFields,
+  modelSourceProvider,
   STARTUP_MODEL_DESTINATION_HINT,
   harnessAuthDescription,
   type ModelDeliveryCapabilities,
@@ -222,11 +223,15 @@ function isEditorModelDelivery(value: unknown): value is NonNullable<Permissions
       (key) =>
         ![
           "dedicatedModelDelivery",
+          "modelCredentialSourcePresets",
           "savedModelProviders",
           "deviceAuthorization",
           "openclaw",
         ].includes(key),
     ) ||
+    (fields.modelCredentialSourcePresets !== undefined &&
+      (!Array.isArray(fields.modelCredentialSourcePresets) ||
+        !fields.modelCredentialSourcePresets.every(isModelPreset))) ||
     (fields.savedModelProviders !== undefined && fields.savedModelProviders !== true) ||
     (fields.deviceAuthorization !== undefined && fields.deviceAuthorization !== true) ||
     (fields.dedicatedModelDelivery !== undefined &&
@@ -4232,6 +4237,8 @@ export async function renderAgentDetail(
     const executionMode = agent.executionMode;
     const embeddedStartup =
       executionMode === "embedded" && configuredHarnessId(values) === "openclaw";
+    const fixedAnthropic = () =>
+      modelSourceProvider(values, configuredHarnessId(values), executionMode) === "anthropic";
     const harnessSourceId =
       !agent.modelProviderId &&
       agent.harnessAuth?.method === "credential_source" &&
@@ -4702,7 +4709,8 @@ export async function renderAgentDetail(
     const missingGrantAtDeploy = () =>
       modelGrantMissing && callerPermissions?.deployGrantsSources === false;
     function updateDeployControls() {
-      harnessControls.hidden = Boolean(agent.modelProviderId) || callerPermissions?.deploy !== true;
+      harnessControls.hidden =
+        Boolean(agent.modelProviderId) || fixedAnthropic() || callerPermissions?.deploy !== true;
       harnessControls.toggleAttribute("inert", deployPending || sourceDestinationChecking);
       const channelCredentialsBusy = Boolean(credentials?.mutationPending());
       authenticationForm?.toggleAttribute(
@@ -5075,6 +5083,9 @@ export async function renderAgentDetail(
       ),
     );
     function requestedHarnessOverrides(): Record<string, unknown> {
+      if (fixedAnthropic()) {
+        return {};
+      }
       if (harnessChoice.value === "retain") {
         const overrides = retainedHarnessRevision?.harness.overrides;
         if (overrides === undefined) {
@@ -5098,6 +5109,9 @@ export async function renderAgentDetail(
     function requestedDestination(): string {
       if (agent.modelProviderId) {
         return `Use saved model provider · ${agent.modelProviderId}`;
+      }
+      if (fixedAnthropic()) {
+        return "Use Anthropic Messages at api.anthropic.com.";
       }
       if (harnessChoice.value === "custom") {
         return providerUrl.value

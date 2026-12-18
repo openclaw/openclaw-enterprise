@@ -4923,7 +4923,7 @@ Get the singleton Installation
 | `data.capabilities.agentProvisioning.executionModes` | `array<"embedded" or "dedicated">` | Yes | min items: 1; max items: 2 |
 | `data.capabilities.dedicatedModelDelivery` | `"direct" or "interceptor" or "proxy"` | No | — |
 | `data.capabilities.deviceAuthorization` | `true` | No | — |
-| `data.capabilities.modelCredentialSourcePresets` | `array<"openai" or "codex-pat">` | No | — |
+| `data.capabilities.modelCredentialSourcePresets` | `array<"openai" or "codex-pat" or "anthropic">` | No | — |
 | `data.capabilities.nativeAdmin` | `true` | No | — |
 | `data.capabilities.nativeWorkers` | `object` | No | Present only when dedicated native OpenClaw can be admitted, and says where its native worker support comes from. |
 | `data.capabilities.nativeWorkers.support` | `"pinned-runtime" or "custom-image"` | Yes | — |
@@ -5569,7 +5569,7 @@ Example request
 | `data.capabilities.agentProvisioning.executionModes` | `array<"embedded" or "dedicated">` | Yes | min items: 1; max items: 2 |
 | `data.capabilities.dedicatedModelDelivery` | `"direct" or "interceptor" or "proxy"` | No | — |
 | `data.capabilities.deviceAuthorization` | `true` | No | — |
-| `data.capabilities.modelCredentialSourcePresets` | `array<"openai" or "codex-pat">` | No | — |
+| `data.capabilities.modelCredentialSourcePresets` | `array<"openai" or "codex-pat" or "anthropic">` | No | — |
 | `data.capabilities.nativeAdmin` | `true` | No | — |
 | `data.capabilities.nativeWorkers` | `object` | No | Present only when dedicated native OpenClaw can be admitted, and says where its native worker support comes from. |
 | `data.capabilities.nativeWorkers.support` | `"pinned-runtime" or "custom-image"` | Yes | — |
@@ -7450,7 +7450,7 @@ Report the Installation capabilities that Agent creation in this Namespace needs
 | `data.capabilities.agentProvisioning.executionModes` | `array<"embedded" or "dedicated">` | Yes | min items: 1; max items: 2 |
 | `data.capabilities.dedicatedModelDelivery` | `"direct" or "interceptor" or "proxy"` | No | — |
 | `data.capabilities.deviceAuthorization` | `true` | No | — |
-| `data.capabilities.modelCredentialSourcePresets` | `array<"openai" or "codex-pat">` | No | — |
+| `data.capabilities.modelCredentialSourcePresets` | `array<"openai" or "codex-pat" or "anthropic">` | No | — |
 | `data.capabilities.nativeAdmin` | `true` | No | — |
 | `data.capabilities.nativeWorkers` | `object` | No | Present only when dedicated native OpenClaw can be admitted, and says where its native worker support comes from. |
 | `data.capabilities.nativeWorkers.support` | `"pinned-runtime" or "custom-image"` | Yes | — |
@@ -12456,6 +12456,7 @@ Report advisory primary IAM permissions on a readable Agent, not authorization f
 | `data.modelDelivery` | `object` | No | Current model delivery options for callers who can update or deploy this Agent. Each Source operation and deployment still requires authorization. |
 | `data.modelDelivery.dedicatedModelDelivery` | `"direct" or "interceptor" or "proxy"` | No | — |
 | `data.modelDelivery.deviceAuthorization` | `true` | No | — |
+| `data.modelDelivery.modelCredentialSourcePresets` | `array<"openai" or "codex-pat" or "anthropic">` | No | — |
 | `data.modelDelivery.openclaw` | `object` | No | — |
 | `data.modelDelivery.openclaw.embeddedModelSources` | `true` | No | The selected Compute and TokenService can deliver static model Credential Sources to embedded OpenClaw. |
 | `data.modelDelivery.openclaw.executionModes` | `array<"embedded" or "dedicated">` | Yes | max items: 2; unique items: true; The OpenClaw execution modes this Installation's Sandbox Driver and runtime let an Agent deploy. Agent save refuses Embedded with a selected Sandbox Driver, and Dedicated when the Sandbox Driver's settings refuse it (settingRefusals); it saves Dedicated without a Sandbox Driver that can provision it, which deploy refuses. Empty when no mode can deploy: a selected Sandbox Driver refuses Embedded execution, Dedicated needs one that can provision dedicated OpenClaw with settings that allow it, and a selected Sandbox Driver that is unavailable admits neither. |
@@ -16019,7 +16020,7 @@ Register a managed static Source. If you supply connectionTemplateId, OCC valida
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `config` | `object<string, string>` | No | max properties: 32; Non-secret configuration. provider_preset selects an approved model operation: openai or codex-pat. |
+| `config` | `object<string, string>` | No | max properties: 32; Non-secret configuration. provider_preset selects an approved model operation: openai, codex-pat or anthropic. |
 | `connectionTemplateId` | `string` | No | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `name` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
 | `secret` | `string` | Yes | min length: 1; max length: 65536; pattern: `^[^\u0000]*$`; Opaque credential value. |
@@ -16248,7 +16249,7 @@ Update a Source through its recorded owner
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `config` | `object<string, string>` | No | max properties: 32; Non-secret configuration. provider_preset selects an approved model operation: openai or codex-pat. |
+| `config` | `object<string, string>` | No | max properties: 32; Non-secret configuration. provider_preset selects an approved model operation: openai, codex-pat or anthropic. |
 | `secret` | `string` | No | min length: 1; max length: 65536; pattern: `^[^\u0000]*$`; Opaque credential value. |
 
 Example request

@@ -154,10 +154,12 @@ export function stagedManagedRelease(
     plugin,
     namespaceId = tenant.id,
     harnessId = "openclaw",
+    modelPreset = "openai",
   }: {
     plugin?: { id: string; deployment: PluginDeploymentDescription };
     namespaceId?: string;
     harnessId?: "openclaw" | "codex";
+    modelPreset?: "openai" | "anthropic";
   } = {},
 ): {
   context: ComputeRevisionContext;
@@ -193,19 +195,26 @@ export function stagedManagedRelease(
     sourceId: modelSourceId,
   } as const;
   const sourceRef = (id: string) => ({ kind: "credential_source", id, namespaceId }) as const;
+  const anthropic = modelPreset === "anthropic";
   const modelRoute: DeploymentRequestMatch = {
     binary: ANY_EXECUTABLE,
-    host: "api.openai.com",
+    host: anthropic ? "api.anthropic.com" : "api.openai.com",
     ports: [{ from: 443, to: 443 }],
-    requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
+    requestPolicy: {
+      type: "http",
+      method: "POST",
+      path: anthropic ? "/v1/messages" : "/v1/responses",
+    },
   };
   const model: DeploymentCredentialBinding = {
     bindingRef: "model",
     sourceRef: sourceRef(modelSourceId),
-    consumer: { kind: "model", providerId: harnessId === "codex" ? "codex" : "openai" },
-    projection: { environment: "OPENAI_API_KEY" },
+    consumer: { kind: "model", providerId: harnessId === "codex" ? "codex" : modelPreset },
+    projection: { environment: anthropic ? "ANTHROPIC_API_KEY" : "OPENAI_API_KEY" },
     injectionPolicy: {
-      allowedRequests: [{ ...modelRoute, presentation: { header: "authorization" } }],
+      allowedRequests: [
+        { ...modelRoute, presentation: { header: anthropic ? "x-api-key" : "authorization" } },
+      ],
     },
   };
   const custody = {
@@ -218,9 +227,9 @@ export function stagedManagedRelease(
     {
       ...custody,
       id: modelSourceId,
-      name: "OpenAI API key",
+      name: "Model API key",
       type: "static",
-      config: { provider_preset: "openai" },
+      config: { provider_preset: modelPreset },
     },
   ];
   const bindings: DeploymentCredentialBinding[] = [model];

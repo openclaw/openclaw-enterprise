@@ -27,6 +27,14 @@ export async function enterModelCredential(page: Page, value: string) {
   return sourceId;
 }
 
+export async function selectEmbeddedExecution(page: Page) {
+  const mode = page.getByLabel("Execution mode");
+  if (!(await mode.isVisible())) {
+    await page.locator(".launch-runtime > summary").click();
+  }
+  await mode.selectOption("embedded");
+}
+
 export async function enterManualModel(page: Page, apiKey: string, modelId = "gpt-4.1") {
   await enterModelCredential(page, apiKey);
   await enterModelId(page, modelId);

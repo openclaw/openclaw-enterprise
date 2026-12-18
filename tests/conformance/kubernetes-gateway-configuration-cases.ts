@@ -24,7 +24,7 @@ import { twoClusterOptions } from "./kubernetes-gateway-routing-cases.ts";
 import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { codexGatewayModelConfiguration } from "../../apps/controller/src/drivers/compute/codex-model-configuration.ts";
 import { managedGatewayConfiguration } from "../../apps/controller/src/drivers/compute/gateway-tool-policy.ts";
-import { nativeOpenAiModelSelections } from "../../apps/controller/src/drivers/native-openai-catalog.ts";
+import { nativeModelSelections } from "../../apps/controller/src/drivers/native-model-catalog.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import {
   KUBERNETES_GATEWAY_PASSWORD_REFUSAL,
@@ -1547,8 +1547,8 @@ export async function checkGatewaySnapshotSize(t: TestContext) {
         { id: "openai-compatible/gpt-dup", name: "dup-first" },
       ]);
 
-      // nativeOpenAiModelSelections preserves trimmed matching and ascending catalog index order.
-      const selections = nativeOpenAiModelSelections({
+      // nativeModelSelections preserves trimmed matching and ascending catalog index order.
+      const selections = nativeModelSelections({
         agents: {
           defaults: {
             model: {

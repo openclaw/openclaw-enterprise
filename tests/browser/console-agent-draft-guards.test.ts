@@ -2786,7 +2786,7 @@ test("a Namespace member enrolls a TokenService model credential before saving a
   const data = record(record(await answer.json()).data);
   const capabilities = record(data.capabilities);
   assert.equal(capabilities.agentProvisioning, undefined);
-  assert.deepEqual(capabilities.modelCredentialSourcePresets, ["openai", "codex-pat"]);
+  assert.deepEqual(capabilities.modelCredentialSourcePresets, ["openai", "codex-pat", "anthropic"]);
   // The same credential field offers Source enrollment to the Namespace-scoped member.
   const credential = page.getByLabel("Model credential", { exact: true });
   assert.equal(await credential.isVisible(), true);

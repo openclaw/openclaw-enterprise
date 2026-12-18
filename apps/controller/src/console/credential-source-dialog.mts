@@ -9,6 +9,8 @@ import {
 } from "./credential-consent.mjs";
 import { namedDenial, requestFailure, responseFields } from "./api-client.mjs";
 import {
+  isModelPreset,
+  modelPresetLabels,
   readCredentialSourceMetadata,
   type CredentialSourceSummary,
 } from "./credential-source-metadata.mjs";
@@ -30,7 +32,7 @@ type Context = Pick<NamespacePageContext, "request" | "isCurrent" | "onExpired">
 
 type StaticSourceOptions = {
   anchor: HTMLSelectElement;
-  preset?: "openai" | "codex-pat" | undefined;
+  preset?: CredentialSourceSummary["modelPreset"];
   connectionTemplateId?: string | undefined;
   initialName?: string | undefined;
   deliveryHint?: string | HTMLElement;
@@ -146,8 +148,9 @@ export function createSourceForm(
     element(
       "optgroup",
       { label: "Built-in presets" },
-      element("option", { value: "model:openai" }, "OpenAI API key"),
-      element("option", { value: "model:codex-pat" }, "Codex PAT"),
+      ...Object.entries(modelPresetLabels).map(([id, label]) =>
+        element("option", { value: `model:${id}` }, label),
+      ),
       element("option", { value: "builtin:codex-oauth" }, "Codex OAuth"),
       element("option", { value: "plain" }, "Static credential"),
     ),
@@ -239,6 +242,15 @@ export function createSourceForm(
     submit.disabled = pending || submissionBlocked || disabled;
   }
   function showStatic(templateId?: string) {
+    if (!picker && choice.value === "model:anthropic") {
+      details.append(
+        element(
+          "p",
+          { className: "hint" },
+          "Model requests with this preset require Dedicated OpenClaw with OpenShell. To change the preset later, create a new Source.",
+        ),
+      );
+    }
     details.append(staticFields);
     if (templateId) {
       details.append(
@@ -260,12 +272,8 @@ export function createSourceForm(
     ) {
       return;
     }
-    const preset =
-      choice.value === "model:openai"
-        ? "openai"
-        : choice.value === "model:codex-pat"
-          ? "codex-pat"
-          : undefined;
+    const id = choice.value.startsWith("model:") ? choice.value.slice("model:".length) : undefined;
+    const preset = isModelPreset(id) ? id : undefined;
     if ((!preset && !templateId && choice.value !== "plain") || !validateFields([name, value])) {
       return;
     }

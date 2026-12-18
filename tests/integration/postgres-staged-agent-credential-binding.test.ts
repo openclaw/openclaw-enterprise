@@ -7052,6 +7052,63 @@ test(
         requestPolicy: { type: "http", method: "POST", path },
       });
 
+      await t.test("Anthropic binds only the Messages request to the API key header", async () => {
+        const source = await createStaticSource("Anthropic key", {
+          config: { provider_preset: "anthropic" },
+        });
+        // A metadata-only edit cannot change the header of a stored OpenShell profile.
+        await request(
+          "PATCH",
+          `${base}/credential-sources/${source.id}`,
+          {
+            config: { provider_preset: "openai" },
+          },
+          409,
+        );
+        const id = "claude-sonnet-4-6";
+        const model = `anthropic/${id}`;
+        const config = await request(
+          "POST",
+          `${base}/configurations`,
+          {
+            kind: "agent",
+            values: {
+              agents: {
+                defaults: { model, models: { [model]: { agentRuntime: { id: "openclaw" } } } },
+              },
+              models: {
+                providers: {
+                  anthropic: {
+                    api: "anthropic-messages",
+                    baseUrl: "https://api.anthropic.com",
+                    models: [{ id, name: id }],
+                  },
+                },
+              },
+            },
+          },
+          201,
+        );
+        const agent = await createDedicatedAgent(`Anthropic ${randomUUID()}`, {
+          configurationId: config.id,
+          sourceId: source.id,
+        });
+        const revision = await deploy(agent.id);
+        const route = modelRequest(ANY_EXECUTABLE, "api.anthropic.com", 443, "/v1/messages");
+        assert.deepEqual(revision.credentialDeployment?.networkAccessPolicy.allowed, [route]);
+        assert.deepEqual(revision.credentialDeployment?.bindings, [
+          {
+            bindingRef: "model",
+            sourceRef: { kind: "credential_source", namespaceId, id: source.id },
+            consumer: { kind: "model", providerId: "anthropic" },
+            projection: { environment: "ANTHROPIC_API_KEY" },
+            injectionPolicy: {
+              allowedRequests: [{ ...route, presentation: { header: "x-api-key" } }],
+            },
+          },
+        ]);
+      });
+
       await t.test(
         "named providers resolve a Namespace key into a frozen model route",
         async (scenario) => {

@@ -169,6 +169,15 @@ export function createHarnessAuthOperations(dependencies: HarnessAuthDependencie
         startup: { delivery, loginMode },
       });
     }
+    if (
+      harness.mode === "embedded" &&
+      source.type === "static" &&
+      source.config.provider_preset === "anthropic"
+    ) {
+      throw new ResourceStateConflictError(
+        "The Anthropic preset requires Dedicated OpenClaw with a Credential Proxy.",
+      );
+    }
     if (harness.mode === "embedded" && source.type !== "static") {
       throw new ResourceStateConflictError(
         "Embedded OpenClaw requires a static TokenService Source.",

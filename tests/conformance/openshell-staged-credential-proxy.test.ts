@@ -25,6 +25,7 @@ import test, { type TestContext } from "node:test";
 import {
   OpenShellGateway,
   openShellProviderName,
+  type OpenShellCredentialHeader,
 } from "../../apps/controller/src/backends/openshell/backend.ts";
 import { resolveModelCredentialPreset } from "../../apps/controller/src/composition/model-credential-presets.ts";
 
@@ -266,6 +267,7 @@ async function fixture(
   };
   const sandboxes = [sandbox];
   const state = {
+    sourceHeader: "authorization" as OpenShellCredentialHeader,
     profile: undefined as Wire | undefined,
     provider: undefined as Provider | undefined,
     additionalProfiles: new Map<string, Wire>(),
@@ -943,7 +945,7 @@ async function fixture(
   const proxy = createProxy("occ/token-service");
   proxy.bindSourceNamespaceResolver(async (sourceRef) => {
     assert.equal(sourceRef.namespaceId, namespace.id);
-    return placedNamespace;
+    return { namespace: placedNamespace, headerName: state.sourceHeader };
   });
   // Exercise the admitted runtime provider key separately from the catalog ModelProvider ID.
   // This controlled Gateway fixture does not qualify a real Agent or native enforcement.
@@ -2155,9 +2157,18 @@ test("staged OpenShell Proxy attaches and detaches an authoritative Provider wit
         id,
         resourceVersion: "3",
         profileVersion: "1",
+        headerName: f.state.sourceHeader,
       };
     },
   );
+  // Refuse a Source enrolled for another header before attaching its Provider.
+  f.state.sourceHeader = "x-api-key";
+  await assert.rejects(
+    proxy.configureDeployment(f.context, { ...configuration, bindings: [f.suppliedBinding] }),
+    DependencyUnavailableError,
+  );
+  assert.deepEqual(f.sandbox.spec.providers, []);
+  f.state.sourceHeader = "authorization";
   await proxy.configureDeployment(f.context, {
     ...configuration,
     bindings: [f.suppliedBinding],
@@ -2252,6 +2263,7 @@ async function verifyNativePatPolicy(t: TestContext, hostedPlugin: boolean) {
     id,
     resourceVersion: "3",
     profileVersion: "1",
+    headerName: "authorization",
   }));
   const prepared = await proxy.configureDeployment(context, {
     ...configuration,
@@ -2331,7 +2343,10 @@ test("OpenShell Source notification refuses a version that differs from resolved
 test("OpenShell Source notification rejects a mismatched Source Namespace placement", async (t) => {
   const f = await fixture(t);
   const proxy = f.createProxy("occ/token-service");
-  proxy.bindSourceNamespaceResolver(async () => ({ ...namespace, id: "other-namespace" }));
+  proxy.bindSourceNamespaceResolver(async () => ({
+    namespace: { ...namespace, id: "other-namespace" },
+    headerName: "authorization",
+  }));
 
   // Placement must resolve the same canonical Namespace as the Source before any custody read
   // or Gateway mutation; the selected Proxy cannot treat another ready Namespace as equivalent.
@@ -2423,7 +2438,10 @@ test("OpenShell Source notification fails closed when sourceRevisionResolver is 
   await f.configure();
   f.observeServing();
   const unboundProxy = f.createProxy("occ/token-service");
-  unboundProxy.bindSourceNamespaceResolver(async () => namespace);
+  unboundProxy.bindSourceNamespaceResolver(async () => ({
+    namespace,
+    headerName: "authorization",
+  }));
   unboundProxy.bindSourceVersionResolver(async () => "source-v2");
   let resolved = 0;
   await assert.rejects(
@@ -2443,7 +2461,44 @@ test("OpenShell Source notification fails closed when sourceRevisionResolver is 
 
 test("OpenShell Source notification updates an attached Sandbox before its first activation", async (t) => {
   const f = await fixture(t);
-  await f.configure();
+  f.state.sourceHeader = "x-api-key";
+  const messages = {
+    ...request,
+    binary: ANY_EXECUTABLE,
+    host: "api.anthropic.com",
+    requestPolicy: { ...request.requestPolicy, path: "/v1/messages" },
+  };
+  const revision = {
+    ...f.context.revision,
+    harness: {
+      id: "openclaw",
+      version: "1",
+      mode: "dedicated",
+      configuration: {},
+      overrides: {},
+    } as const,
+    credentialDeployment: {
+      ...f.context.revision.credentialDeployment,
+      networkAccessPolicy: { allowed: [messages] },
+      bindings: [
+        {
+          ...binding,
+          consumer: { kind: "model", providerId: "anthropic" } as const,
+          projection: { environment: "ANTHROPIC_API_KEY" },
+          injectionPolicy: {
+            allowedRequests: [{ ...messages, presentation: { header: "X-Api-Key" } }],
+          },
+        },
+      ],
+    },
+  };
+  await f.proxy.configureDeployment(
+    { ...f.context, revision },
+    { ...configuration, bindings: [f.suppliedBinding] },
+  );
+  const credential = (f.state.profile!.credentials as Wire[])[0]!;
+  assert.equal(credential.header_name, "x-api-key");
+  assert.equal(credential.auth_style, "header");
   // The target has never been activated: Gateway admission is still pending and no supervisor
   // can report READY yet. The idle target still receives its own UPDATE mutation receipt.
   f.sandbox.status = {
@@ -2452,8 +2507,16 @@ test("OpenShell Source notification updates an attached Sandbox before its first
     configuration_admission: { instance_id: randomUUID(), state: 1, policy_version: 1 },
   };
   f.setResolvedCredential("synthetic-material-v2", "source-v2");
+  // Even a valid Bearer profile is wrong for this Source.
+  Object.assign(credential, { header_name: "authorization", auth_style: "bearer" });
+  await assert.rejects(f.notify("source-v2"), DependencyUnavailableError);
+  assert.equal(f.state.updates.length, 0);
+  Object.assign(credential, { header_name: "x-api-key", auth_style: "header" });
   await f.notify("source-v2");
 
+  assert.deepEqual(record(f.state.updates[0]?.provider).credentials, {
+    ANTHROPIC_API_KEY: "synthetic-material-v2",
+  });
   assert.equal(f.state.updates.length, 1);
   assert.equal(f.state.statusReads.length, 0);
 });
@@ -4236,7 +4299,10 @@ for (const publicReads of [true, false]) {
       publicReads,
     );
     const { sandbox, proxy } = managedDelivery(f, f.proxy.id);
-    proxy.bindSourceNamespaceResolver(async () => context.namespace);
+    proxy.bindSourceNamespaceResolver(async () => ({
+      namespace: context.namespace,
+      headerName: "authorization",
+    }));
     proxy.bindSourceVersionResolver(async () => f.sourceVersions.get(repository.sourceRef.id)!);
     proxy.bindSourceRevisionResolver(async () => ({
       revision: context.revision,
@@ -4345,6 +4411,7 @@ async function nativeRepositoryDelivery(t: TestContext, publicReads = false) {
       workspaceId: "workspace-id",
       resourceVersion: metadata.resource_version,
       profileVersion: "1",
+      headerName: "authorization",
     };
   });
   assert.ok(f.state.policyStatus);
@@ -6259,6 +6326,7 @@ test("staged OpenShell Proxy attaches a natively held Source's own Provider for 
           id,
           resourceVersion: "3",
           profileVersion: "1",
+          headerName: "authorization",
         };
       });
       await proxy.configureDeployment(context, {

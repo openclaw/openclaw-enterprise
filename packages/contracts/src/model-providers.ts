@@ -12,7 +12,7 @@ const inferenceOperations = {
 
 export type InferenceProtocol = keyof typeof inferenceOperations;
 
-const sourceProviderPresetIds = ["openai", "codex-pat"] as const;
+const sourceProviderPresetIds = ["openai", "codex-pat", "anthropic"] as const;
 
 /** An approved provider preset that OCC can associate with a credential source. */
 export type SourceProviderPresetId = (typeof sourceProviderPresetIds)[number];

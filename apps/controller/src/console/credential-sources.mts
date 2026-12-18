@@ -1,6 +1,7 @@
 import type { ConnectionTemplate, Namespace } from "@openclaw-enterprise/contracts";
 import { requestFailure, responseFields } from "./api-client.mjs";
 import {
+  modelPresetLabels,
   readCredentialSourceMetadata,
   type CredentialSourceSummary,
 } from "./credential-source-metadata.mjs";
@@ -56,7 +57,7 @@ function sourceOrigin(source: InventorySource) {
     return "—";
   }
   if (source.modelPreset) {
-    return source.modelPreset === "openai" ? "OpenAI API key" : "Codex PAT";
+    return modelPresetLabels[source.modelPreset];
   }
   if (source.oauthConsentKind === "builtin_codex") {
     return "Codex OAuth";

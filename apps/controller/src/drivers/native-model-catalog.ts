@@ -2,12 +2,12 @@ import { modelCatalogChoices } from "@openclaw-enterprise/occ";
 import { asRecord, splitModelRef } from "@openclaw-enterprise/utils";
 
 /** A model reference a Dedicated OpenClaw Configuration selects, split at its first slash. */
-export interface NativeOpenAiModelSelection {
+export interface NativeModelSelection {
   /** The model reference as written. */
   readonly reference: string;
   readonly provider: string;
   readonly id: string | undefined;
-  /** The `models.providers.openai.models` entries whose trimmed id is the model ID or reference. */
+  /** The provider catalog entries whose trimmed id is the model ID or reference. */
   readonly matches: readonly {
     readonly entry: Readonly<Record<string, unknown>>;
     readonly index: number;
@@ -19,9 +19,9 @@ export interface NativeOpenAiModelSelection {
  * checks the destinations of the same entries it renders for the native worker.
  * Undefined when a selection is not a nonblank string.
  */
-export function nativeOpenAiModelSelections(
+export function nativeModelSelections(
   configuration: Readonly<Record<string, unknown>>,
-): readonly NativeOpenAiModelSelection[] | undefined {
+): readonly NativeModelSelection[] | undefined {
   const agents = asRecord(configuration.agents);
   const selections = [
     asRecord(agents?.defaults)?.model,
@@ -45,7 +45,14 @@ export function nativeOpenAiModelSelections(
     readonly entry: Readonly<Record<string, unknown>>;
     readonly index: number;
   };
-  const catalog = asRecord(asRecord(asRecord(configuration.models)?.providers)?.openai)?.models;
+  const primary = references[0];
+  if (typeof primary !== "string") {
+    return [];
+  }
+  const providerId = splitModelRef(primary).provider;
+  const catalog = asRecord(
+    asRecord(asRecord(configuration.models)?.providers)?.[providerId],
+  )?.models;
   const byTrimmedId = new Map<string, IndexedCatalogEntry[]>();
   if (Array.isArray(catalog)) {
     for (let index = 0; index < catalog.length; index += 1) {
@@ -67,8 +74,9 @@ export function nativeOpenAiModelSelections(
   const choices = modelCatalogChoices(agents);
   for (const id of byTrimmedId.keys()) {
     // A full primary or fallback reference is already claimed by that selection.
-    if (!selected.has(id) && choices.get(`openai/${id}`)?.runtime === "openclaw") {
-      selected.add(`openai/${id}`);
+    const reference = `${providerId}/${id}`;
+    if (!selected.has(id) && choices.get(reference)?.runtime === "openclaw") {
+      selected.add(reference);
     }
   }
   return [...selected].map((reference) => {

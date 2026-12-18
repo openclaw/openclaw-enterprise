@@ -1,4 +1,4 @@
-import { nativeOpenAiModelSelections } from "../native-openai-catalog.ts";
+import { nativeModelSelections } from "../native-model-catalog.ts";
 import type {
   ResolvedModelProvider,
   OpenClawConfigurationDocument,
@@ -105,7 +105,7 @@ export function renderKubernetesModelProvider(
   const settings = normalizeHarnessSettings({
     modelProvider: { baseUrl: provider.baseUrl, protocol: provider.protocol },
   });
-  const primary = nativeOpenAiModelSelections(configuration)?.[0];
+  const primary = nativeModelSelections(configuration)?.[0];
   if (
     !primary ||
     (primary.provider !== "openai" && !(harness.id === "codex" && primary.provider === "codex"))
@@ -179,7 +179,7 @@ export function modelProviderConfiguration(
   }
   const models = asRecord(configuration.models);
   const providers = asRecord(models?.providers);
-  const selections = nativeOpenAiModelSelections(configuration);
+  const selections = nativeModelSelections(configuration);
   if (harness.id === "openclaw" && selections?.[0]?.provider !== "openai") {
     return configuration;
   }

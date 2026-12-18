@@ -2,8 +2,19 @@ import type {
   CredentialSource,
   CredentialSourceReference,
   CredentialSourceState,
+  SourceProviderPresetId,
 } from "@openclaw-enterprise/contracts";
 import { responseFields } from "./api-client.mjs";
+
+export const modelPresetLabels: Record<SourceProviderPresetId, string> = {
+  openai: "OpenAI API key",
+  anthropic: "Anthropic API key",
+  "codex-pat": "Codex PAT",
+};
+
+export function isModelPreset(value: unknown): value is SourceProviderPresetId {
+  return typeof value === "string" && Object.hasOwn(modelPresetLabels, value);
+}
 
 export type CredentialSourceSummary = {
   id: string;
@@ -14,7 +25,7 @@ export type CredentialSourceSummary = {
   createdAt: string;
   ref: CredentialSourceReference;
   connectionTemplateId?: string;
-  modelPreset?: "openai" | "codex-pat";
+  modelPreset?: SourceProviderPresetId;
   oauthConsentKind?: "builtin_codex" | "connection_template";
   oauthIssuer?: string;
   reconnectRequired?: true;
@@ -79,7 +90,7 @@ export function readCredentialSourceMetadata(
     ...(typeof data.connectionTemplateId === "string"
       ? { connectionTemplateId: data.connectionTemplateId }
       : {}),
-    ...(preset === "openai" || preset === "codex-pat" ? { modelPreset: preset } : {}),
+    ...(isModelPreset(preset) ? { modelPreset: preset } : {}),
     ...(consentKind === "builtin_codex" || consentKind === "connection_template"
       ? { oauthConsentKind: consentKind }
       : {}),

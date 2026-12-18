@@ -78,6 +78,10 @@ Configuration JSON.
 | **Operator-managed credentials** | Use credentials configured by the runtime operator.                                                              |
 | **ChatGPT service account**      | Select an already issued account in the Namespace.                                                               |
 
+For **Anthropic**, choose Dedicated **OpenClaw** and select or create an
+[Anthropic API key](../../reference/credential-sources/managed-static.md#anthropic-api-key).
+A plain static key does not carry this approval.
+
 The selected delivery profile determines compatibility. A managed Proxy requires its matching model preset or supported OAuth login. The older interceptor accepts only a plain static API key Source.
 
 For direct Codex and Embedded OpenClaw, select [Development mode](../../reference/agents/deployment.md#development-mode) each time you deploy. Direct Codex supports static API keys and imported `codex-pat` Sources. Embedded OpenClaw accepts static API keys, including approved static Template Sources. It rejects PATs and renewable credentials. Its Gateway and tools can read the key directly, so Template routes cannot restrict its use.

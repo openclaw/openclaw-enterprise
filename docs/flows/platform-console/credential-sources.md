@@ -1,7 +1,7 @@
 ---
 created: 2026-11-25
-updated: 2026-12-10
-last_updated_session: authoring-run/60329860-9d80-4706-9de8-dcbf76b589c3
+updated: 2026-12-18
+last_updated_session: authoring-run/58db71ca-8fae-4d1c-965f-221fc38571c4
 ---
 
 # Console Credential Source discovery and creation
@@ -62,7 +62,14 @@ The dialog lists built-in OpenAI API key, Codex PAT, Codex OAuth, and plain stat
 or a plain static credential. These pickers need no Template discovery.
 Cancel discards the value and keeps the previous selection.
 
-For a static choice, Console sends the name and write-only value to the Source POST route, then clears the value field. OpenAI and Codex PAT include their approved model preset; a static Template includes its Template ID; plain static includes neither. The API checks Source `create`, Template availability when selected, and TokenService support. Console verifies the returned public identity, state, preset, and Template association, then selects the new Source in the calling picker. On the Credentials page, `credential-sources.mts:refreshCreated` refreshes the inventory instead. A confirmed Source may still be unreadable. A denied or uncertain result blocks resubmission; a `409` can occur after custody begins. Refresh checks the inventory, and an absent Source requires operator inspection before retry.
+For **Anthropic**, `harness-auth.mts:modelCredentialPolicy` checks the
+advertised preset and Proxy delivery. Create Agent selects Dedicated OpenClaw.
+At deployment, [OCC composition](../../../apps/controller/src/composition/model-credential-presets.ts)
+binds the Source to [Messages](../../reference/credential-sources/managed-static.md#anthropic-api-key).
+OpenShell uses the `x-api-key` profile at enrollment for native custody or
+when the Proxy pushes an OCC-held key. It never falls back to Bearer delivery.
+
+For a static choice, Console sends the name and write-only value to the Source POST route, then clears the value field. OpenAI, Anthropic and Codex PAT include their approved model preset; a static Template includes its Template ID; plain static includes neither. The API checks Source `create`, Template availability when selected, and TokenService support. Console verifies the returned public identity, state, preset, and Template association, then selects the new Source in the calling picker. On the Credentials page, `credential-sources.mts:refreshCreated` refreshes the inventory instead. A confirmed Source may still be unreadable. A denied or uncertain result blocks resubmission; a `409` can occur after custody begins. Refresh checks the inventory, and an absent Source requires operator inspection before retry.
 
 ### 4. Complete Template OAuth consent
 
@@ -106,6 +113,7 @@ The next owner is [Agent creation](agent-creation.md), which lists compatible sa
 
 ## Changelog
 
+- 2026-12-18 19:36: Trace Anthropic Source enrollment and delivery. (authoring-run/58db71ca-8fae-4d1c-965f-221fc38571c4 - 4aa53620347a06f21b361243c7f980b55b63a559)
 - 2026-12-10 16:38: Document the shared create dialog and caller-specific result. (authoring-run/60329860-9d80-4706-9de8-dcbf76b589c3 - 066513055089a6f5f3123afedfd881fd00e3934d)
 - 2026-12-04 23:33: Describe the Source collection as the Credentials inventory. (authoring-run/bb321b99-dc14-445a-b6d1-6f09838da4ba - aaf482fc9c7fca05a96a50d53f22b18891680724)
 

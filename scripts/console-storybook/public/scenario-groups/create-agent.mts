@@ -711,7 +711,6 @@ export const createAgentFormScenarios = {
     group: "Pages/Create Agent",
     name: "OpenAI with Codex harness",
     path: create,
-    modelCredentialSourcePresets: ["openai", "codex-pat"],
     dedicatedModelDelivery: "proxy",
     actions: form,
     description:
@@ -3169,19 +3168,27 @@ export const createAgentProvisioningScenarios = {
     group: "Pages/Create Agent",
     name: "Anthropic with OpenClaw harness",
     path: create,
-    openclawExecutionModes: ["embedded"],
-    embeddedModelSources: true,
-    actions: [
-      ...form,
-      { selector: "#model-provider", value: "anthropic" },
-      ...createModelCredential("storybook-anthropic-key"),
-    ],
+    openclawExecutionModes: ["dedicated"],
+    dedicatedModelDelivery: "proxy",
+    actions: [...form, { selector: "#model-provider", value: "anthropic" }],
     description:
-      "Anthropic offers only the OpenClaw harness, with Embedded execution. Authentication method stays clickable with Anthropic API key as its only option. Its fixed model list is available before credential entry and starts without a selection.",
+      "Anthropic selects Dedicated OpenClaw. The Credential Proxy supplies the key for Anthropic Messages requests.",
     steps: [
-      "Open Authentication method and select Anthropic API key. It remains clickable even though it is the only available method.",
-      "Confirm the selected Credential Source remains selected when the authentication method is unchanged.",
+      "Choose Add new credential… under Model credential. Check that the preset is Anthropic API key.",
+      "Enter a Source name and a dummy key. Select Create Source and choose a Claude model.",
+      "Check Configuration JSON for the anthropic/ model and anthropic-messages API. Change the provider to OpenAI. The form clears the Anthropic credential.",
     ],
+  },
+  createAnthropicUnavailable: {
+    group: "Pages/Create Agent",
+    name: "Anthropic delivery unavailable",
+    path: create,
+    openclawExecutionModes: ["dedicated"],
+    modelCredentialSourcePresets: ["openai", "codex-pat"],
+    dedicatedModelDelivery: "proxy",
+    actions: [...form, { selector: "#model-provider", value: "anthropic" }],
+    description:
+      "The Installation offers Dedicated OpenClaw but cannot deliver Anthropic API keys. The form explains why, disables enrollment and keeps Dedicated selected.",
   },
   createCodexPat: {
     group: "Pages/Create Agent",

@@ -38,6 +38,30 @@ export const resolveModelCredentialPreset: NonNullable<
     return undefined;
   }
   const selected = splitModelRef(primary);
+  if (presetId === "anthropic") {
+    if (
+      harness.id !== "openclaw" ||
+      harness.mode !== "dedicated" ||
+      selected.provider !== "anthropic" ||
+      !selected.id?.trim() ||
+      Object.hasOwn(harness.overrides ?? {}, "modelProvider")
+    ) {
+      return undefined;
+    }
+    return {
+      providerId: selected.provider,
+      destinations: [
+        {
+          method: "POST",
+          host: "api.anthropic.com",
+          port: 443,
+          path: "/v1/messages",
+          presentation: { header: "x-api-key" },
+        },
+      ],
+      projection: { environment: "ANTHROPIC_API_KEY" },
+    };
+  }
   if (presetId === "builtin_codex" || presetId === "codex-pat") {
     if (
       harness.id !== "codex" ||

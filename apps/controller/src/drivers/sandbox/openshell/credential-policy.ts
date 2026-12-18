@@ -17,7 +17,10 @@ import {
 } from "@openclaw-enterprise/contracts";
 import { asRecord, numericLastLabel, sha256Hex } from "@openclaw-enterprise/utils";
 
-import { openShellProviderName } from "../../../backends/openshell/backend.ts";
+import {
+  openShellProviderName,
+  type OpenShellCredentialHeader,
+} from "../../../backends/openshell/backend.ts";
 import { CODEX_HOSTED_PLUGIN_API } from "../../plugin/hosted-catalog.ts";
 import {
   deploymentForRevision,
@@ -100,6 +103,20 @@ type MutableCredentialRoute =
 
 export function openShellProjectedCredentialProviderName(sourceId: string, environment: string) {
   return `${openShellProviderName(sourceId)}-${sha256Hex(environment, 24)}`;
+}
+
+/** OpenShell applies one header to every request for a Provider credential. */
+export function openShellBindingHeader(
+  binding: DeploymentCredentialBinding,
+): OpenShellCredentialHeader {
+  const header =
+    binding.consumer.kind === "model" && binding.consumer.providerId === "anthropic"
+      ? "x-api-key"
+      : "authorization";
+  if (!bindingUsesHeader(binding, header)) {
+    credentialPolicyFailure();
+  }
+  return header;
 }
 
 export function openShellBindingProviderName(
@@ -407,13 +424,12 @@ export function compileOpenShellCredentialPolicy(
         environment.length > DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH) ||
       (binding.consumer.kind === "repository" && environment !== "GITHUB_TOKEN") ||
       validateInjectionRules(requests, "").length !== 0 ||
-      // Both enrolled and pushed Providers currently have an Authorization-only profile.
-      !bindingUsesHeader(binding, "authorization") ||
       !/^[A-Z][A-Z0-9_]*$/.test(environment) ||
       environments.has(environment)
     ) {
       credentialPolicyFailure();
     }
+    openShellBindingHeader(binding);
     bindingRefs.add(binding.bindingRef);
     environments.add(environment);
     const provider = openShellBindingProviderName(binding, nativeSourceOwner);

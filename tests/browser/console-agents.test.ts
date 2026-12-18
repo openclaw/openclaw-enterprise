@@ -3,6 +3,7 @@ import { repositoryAccessSelections } from "../../packages/contracts/src/index.t
 
 import {
   enterModelCredential,
+  selectEmbeddedExecution,
   enterManualModel,
   enterModelId,
   openAdvancedSettings,
@@ -2172,6 +2173,7 @@ test("Agent creation preserves unrelated edited JSON across model changes and re
     },
   );
   await page.getByLabel("Provider", { exact: true }).selectOption("anthropic");
+  await selectEmbeddedExecution(page);
   await page.getByLabel("Agent name").fill("Template Anthropic credential");
   await enterManualModel(page, "anthropic-template-key", "claude-template-model");
   const anthropicTemplate = JSON.parse(await configuration.inputValue());
@@ -2266,6 +2268,7 @@ test("Agent creation blocks an incompatible fallback after changing provider unt
   await openCreateTab(page, "basics");
   await page.getByLabel("Provider", { exact: true }).selectOption("anthropic");
   assert.equal(await page.getByLabel("Model credential", { exact: true }).inputValue(), "");
+  await selectEmbeddedExecution(page);
   await page.getByLabel("Model credential", { exact: true }).selectOption(anthropic.id);
   await enterModelId(page, "claude-sonnet-4-6");
   assert.deepEqual(JSON.parse(await configuration.inputValue()).agents.defaults.model, {
@@ -2817,8 +2820,10 @@ test("Create Agent registers a Chat Completions provider with a custom base path
 });
 
 test("Agent creation saves native models for dedicated and embedded harnesses", async (t) => {
+  // Native IAM reads the Console's Agent grant for the Anthropic deployment below.
   const dedicated = await createProxyModelFixture(t, "Dedicated starter models", {
     defaultPresets: [defaultCodexPreset],
+    stateOwnedIAM: true,
   });
   const embeddedFixture = await createConsoleAppFixture(t);
   await embeddedFixture.bootstrap();
@@ -2839,6 +2844,7 @@ test("Agent creation saves native models for dedicated and embedded harnesses", 
   for (const [mode, provider, harness, selectedModel] of [
     ["dedicated", "codex", "codex", "gpt-6-astra"],
     ["dedicated", "openai", "openclaw", "gpt-5.6-sol"],
+    ["dedicated", "anthropic", "openclaw", "claude-sonnet-4-6"],
     ["embedded", "openai", "openclaw", "gpt-5.6-luna"],
   ] as const) {
     const { fixture, namespace } = mode === "dedicated" ? dedicated : embedded;
@@ -2846,8 +2852,13 @@ test("Agent creation saves native models for dedicated and embedded harnesses", 
     await page.goto(`${fixture.origin}/console/agents/new?namespace=${namespace.id}`);
     await page.getByRole("heading", { name: "Create Agent" }).waitFor();
     await useDefaultPreset(page);
-    await page.getByLabel("Harness", { exact: true }).selectOption(harness);
-    if (harness === "openclaw" && mode === "dedicated") {
+    if (provider === "anthropic") {
+      await page.getByLabel("Provider", { exact: true }).selectOption(provider);
+      assert.equal(await page.getByLabel("Execution mode").inputValue(), "dedicated");
+    } else {
+      await page.getByLabel("Harness", { exact: true }).selectOption(harness);
+    }
+    if (provider === "openai" && mode === "dedicated") {
       await page.locator(".launch-runtime:not([open]) > summary").click();
       await page.getByLabel("Execution mode").selectOption(mode);
     }
@@ -2860,7 +2871,7 @@ test("Agent creation saves native models for dedicated and embedded harnesses", 
       await nativeHarnessWarning.isVisible(),
       harness === "openclaw" && mode === "dedicated",
     );
-    if (harness === "openclaw" && mode === "dedicated") {
+    if (provider === "openai" && mode === "dedicated") {
       await page.screenshot({
         path: join(artifacts, "agent-create-native-harness.png"),
         fullPage: true,
@@ -2903,7 +2914,49 @@ test("Agent creation saves native models for dedicated and embedded harnesses", 
     assert.equal(configuration.data.values.models.providers[provider].models.length, 1);
     assert.equal(savedModel.id, selectedModel);
     assert.equal(savedModel.name, selectedModel);
-    if (harness === "openclaw" && mode === "dedicated") {
+    if (provider === "anthropic") {
+      const source = await fixture.request(
+        "GET",
+        `/namespaces/${namespace.id}/credential-sources/${agent.harnessAuth.sourceId}`,
+      );
+      assert.deepEqual(source.data.config, { provider_preset: "anthropic" });
+      assert.equal(configuration.data.values.models.providers.anthropic.api, "anthropic-messages");
+      await page.waitForURL((url) => url.pathname === `/console/agents/${agent.id}`);
+      await page
+        .getByText("Use Anthropic Messages at api.anthropic.com.", { exact: true })
+        .waitFor();
+      assert.equal(await page.getByText("Harness destination", { exact: true }).isVisible(), false);
+      await page.getByRole("tab", { name: "Credentials", exact: true }).click();
+      await page.getByLabel("Authentication source", { exact: true }).selectOption("api_key");
+      const picker = page.getByLabel("Model credential", { exact: true });
+      // The Namespace already has two OpenAI keys. Neither is an Anthropic replacement.
+      await page
+        .locator("#harness-auth-existing-source-status")
+        .filter({ hasText: "Listing confirms read access" })
+        .waitFor();
+      assert.deepEqual(
+        (await optionValues(picker)).map(({ value }) => value).filter((id) => id.startsWith("cs_")),
+        [agent.harnessAuth.sourceId],
+      );
+      await picker.selectOption("new");
+      assert.equal(await page.locator("#credential-source-choice").inputValue(), "model:anthropic");
+      await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
+      await page
+        .getByLabel("Authentication source", { exact: true })
+        .selectOption("credential_source");
+      const deployed = page.waitForResponse(
+        (response) =>
+          response.url().endsWith(`/agents/${agent.id}/deploy`) &&
+          response.request().method() === "POST",
+      );
+      await page.getByRole("button", { name: "Deploy new version" }).click();
+      const response = await deployed;
+      assert.equal(response.status(), 202, await response.text());
+      assert.deepEqual(response.request().postDataJSON(), {
+        development: false,
+        harnessOverrides: {},
+      });
+    } else if (provider === "openai" && mode === "dedicated") {
       assert.equal(savedModel.cost.input, 0);
     }
   }

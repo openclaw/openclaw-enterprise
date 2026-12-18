@@ -373,7 +373,8 @@ Template edits to running Agents. This design keeps each revision’s approved r
   [optional Plugin Source withdrawal](worker-credential-configuration.md#amendment-continue-without-a-withdrawn-optional-plugin-source),
   [Gateway startup credentials](../20261125-gateway-startup-credentials.md),
   [credential headers for approved requests](generic-credential-presentations.md),
-  [proposed Anthropic preset for Dedicated OpenClaw](anthropic-model-preset.md).
+  [Anthropic preset for Dedicated OpenClaw](anthropic-model-preset.md) and its
+  [current delivery behavior](../../../docs/reference/credential-sources/managed-static.md#anthropic-api-key).
 - **Codex and Plugins.** [Codex device login and account projection](codex-device-login.md),
   [hosted plugin request authority](hosted-plugin-requests.md),
   [PAT and ServiceAccount implementation](https://github.com/openclaw/openclaw-enterprise/pull/7224).

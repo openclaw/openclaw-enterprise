@@ -2,6 +2,7 @@
 
 import {
   enterModelCredential,
+  selectEmbeddedExecution,
   enterManualModel,
   openAdvancedSettings,
   openCreateTab,
@@ -1800,7 +1801,10 @@ test("Agent creation offers mainline Anthropic models before credentials and sav
   await credential.waitFor();
   assert.equal(await credential.inputValue(), "");
   assert.equal(await page.getByRole("link", { name: "OpenAI admin", exact: true }).count(), 0);
-  assert.equal(await page.getByLabel("Execution mode").inputValue(), "embedded");
+  // Without a Proxy, a plain key is available only after explicitly choosing Embedded.
+  assert.equal(await page.getByLabel("Execution mode").inputValue(), "dedicated");
+  assert.equal(await credential.locator('option[value="new"]').isDisabled(), true);
+  await selectEmbeddedExecution(page);
   assert.equal(
     await page.getByLabel("Authentication method", { exact: true }).inputValue(),
     "api_key",
@@ -1815,7 +1819,7 @@ test("Agent creation offers mainline Anthropic models before credentials and sav
   );
   await authMethod.selectOption("api_key");
   assert.equal(await credential.inputValue(), "");
-  assert.equal(await page.getByLabel("Execution mode").isDisabled(), true);
+  assert.equal(await page.getByLabel("Execution mode").inputValue(), "embedded");
   assert.equal(await page.getByLabel("Authentication source").count(), 0);
   assert.equal(await page.getByLabel("Model", { exact: true }).isVisible(), true);
   assert.equal(await page.getByLabel("Model ID", { exact: true }).isVisible(), false);
@@ -2348,6 +2352,7 @@ for (const width of [1440, 390]) {
     // In Embedded mode, Disable makes Edit unavailable. The updated status takes focus instead.
     await openCreateTab(page, "basics");
     await provider.selectOption("anthropic");
+    await selectEmbeddedExecution(page);
     assert.equal(await mode.inputValue(), "embedded");
     const embedded = await readValues();
     const channels = { ...record(embedded.channels), slack: { ...slack, enabled: true } };

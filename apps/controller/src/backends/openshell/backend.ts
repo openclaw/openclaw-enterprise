@@ -1,8 +1,11 @@
-import type {
-  Backend,
-  Namespace,
-  OpenShellBackendDefinition,
-  OpenShellBackendConfiguration,
+import {
+  SOURCE_PROVIDER_PRESET_CONFIG_KEY,
+  type Backend,
+  type CredentialSource,
+  type Namespace,
+  type OpenShellBackendDefinition,
+  type OpenShellBackendConfiguration,
+  type StaticCredentialSource,
 } from "@openclaw-enterprise/contracts";
 import { asRecord, isNonEmptyString, publicCaBundle, sha256Hex } from "@openclaw-enterprise/utils";
 import { readFileSync } from "node:fs";
@@ -330,16 +333,30 @@ export function isOpenShellProviderName(value: string): boolean {
   return OCC_PROVIDER_NAME.test(value);
 }
 
-export function openShellBearerProfile({
+export type OpenShellCredentialHeader = "authorization" | "x-api-key";
+
+/** Native enrollment and pushed rotation have a Source, not a deployment binding. */
+export function openShellSourceHeader(
+  source: CredentialSource | Omit<StaticCredentialSource, "createdAt">,
+): OpenShellCredentialHeader {
+  return source.type === "static" &&
+    source.config[SOURCE_PROVIDER_PRESET_CONFIG_KEY] === "anthropic"
+    ? "x-api-key"
+    : "authorization";
+}
+
+export function openShellCredentialProfile({
   id,
   displayName,
   environment,
+  headerName,
   annotations,
   refresh,
 }: {
   readonly id: string;
   readonly displayName: string;
   readonly environment: string;
+  readonly headerName: OpenShellCredentialHeader;
   readonly annotations: Readonly<Record<string, string>>;
   readonly refresh?: OpenShellProfileCredentialRefresh;
 }): OpenShellProviderProfile {
@@ -352,8 +369,8 @@ export function openShellBearerProfile({
         name: environment,
         envVars: [environment],
         required: true,
-        authStyle: "bearer",
-        headerName: "authorization",
+        authStyle: headerName === "x-api-key" ? "header" : "bearer",
+        headerName,
         // Gateway renewal already preserves the placeholder. OpenShell rejects
         // stablePlaceholder on credentials with Gateway-managed refresh.
         ...(refresh ? { refresh } : { stablePlaceholder: true }),
@@ -367,8 +384,8 @@ export function openShellBearerProfile({
   };
 }
 
-/** Read the version if the Gateway stored the expected stable-placeholder Bearer profile. */
-export function openShellStaticBearerProfileVersion(
+/** Read the version if the Gateway stored the expected stable-placeholder profile. */
+export function openShellStaticProfileVersion(
   stored: OpenShellStoredProviderProfile | undefined,
   expected: OpenShellProviderProfile,
 ): string | undefined {

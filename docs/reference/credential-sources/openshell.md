@@ -129,8 +129,9 @@ read all accessible Workspace Secrets, including long-lived GitHub App keys.
 [Register a static Source](managed-static.md#register-a-source) with a nonempty
 credential of at most 8,192 UTF-8 bytes. Omit NUL, CR and LF characters.
 
-For Sandbox delivery, each approved request must use the Provider's
-`Authorization` header. The client chooses the prefix. A Sandbox can bind the
+For Sandbox delivery, [Anthropic](managed-static.md#anthropic-api-key) uses
+`x-api-key`. Other presets use `Authorization` with a client-supplied prefix.
+A Sandbox can bind the
 Source only once because the Provider supplies one placeholder. The Sandbox
 maps it to the binding's environment at launch.
 

@@ -20,9 +20,10 @@ import {
   MANAGED_BY,
   MANAGED_BY_LABEL,
   SOURCE_ID_LABEL,
-  openShellBearerProfile,
+  openShellCredentialProfile,
   openShellProviderName,
-  openShellStaticBearerProfileVersion,
+  openShellStaticProfileVersion,
+  type OpenShellCredentialHeader,
 } from "../../../backends/openshell/backend.ts";
 import {
   OpenShellProviderAlreadyExistsError,
@@ -38,6 +39,7 @@ import {
 } from "../../sandbox/openshell/policy.ts";
 import { statusCode } from "../../../backends/openshell/gateway-errors.ts";
 import {
+  openShellBindingHeader,
   openShellCredentialProviderName,
   openShellCredentialMethodLimits,
   openShellNetworksOverlappingCredentialPath,
@@ -96,6 +98,7 @@ function profileFor(binding: DeploymentCredentialBinding): OpenShellProviderProf
     binding.sourceRef,
     binding.projection.environment,
     openShellCredentialProviderName(binding),
+    openShellBindingHeader(binding),
   );
 }
 
@@ -103,11 +106,13 @@ function profileForSource(
   sourceRef: CredentialSourceReference,
   environment: string,
   name: string,
+  headerName: OpenShellCredentialHeader,
 ): OpenShellProviderProfile {
-  return openShellBearerProfile({
+  return openShellCredentialProfile({
     id: name,
     displayName: "OCC credential delivery",
     environment,
+    headerName,
     annotations: deliveryOwnership(sourceRef),
   });
 }
@@ -116,7 +121,7 @@ function checkProfile(
   stored: OpenShellStoredProviderProfile | undefined,
   expected: OpenShellProviderProfile,
 ): string {
-  return openShellStaticBearerProfileVersion(stored, expected) ?? refuse();
+  return openShellStaticProfileVersion(stored, expected) ?? refuse();
 }
 
 function ownsDeliveryProvider(
@@ -405,6 +410,7 @@ export async function updateOccTokenServiceProviderCopy(
     readonly workspace: string;
     readonly sourceRef: CredentialSourceReference;
     readonly name: string;
+    readonly headerName: OpenShellCredentialHeader;
     readonly version?: string;
     readonly resolveCredential: () => Promise<ResolvedCredential>;
     readonly signal: AbortSignal;
@@ -447,7 +453,10 @@ export async function updateOccTokenServiceProviderCopy(
   ) {
     refuse();
   }
-  const profileVersion = checkProfile(stored, profileForSource(sourceRef, environment, name));
+  const profileVersion = checkProfile(
+    stored,
+    profileForSource(sourceRef, environment, name, input.headerName),
+  );
   const current = checkProvider(existing, sourceRef, name, workspace, owner.id, profileVersion);
   const resolved = await input.resolveCredential();
   signal.throwIfAborted();

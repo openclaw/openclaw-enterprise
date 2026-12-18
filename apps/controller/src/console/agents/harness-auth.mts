@@ -83,6 +83,7 @@ export type ModelDeliveryCapabilities = InstallationCapabilities;
 export type ModelSourcePurpose =
   | ModelProviderView
   | "openai"
+  | "anthropic"
   | "codex-pat"
   | "builtin_codex"
   | "embedded"
@@ -96,9 +97,15 @@ type ModelCredentialMethod = "api_key" | "codex_pat" | "oauth";
 /** Console selection and enrollment follow the Installation-selected model delivery profile. */
 export function modelCredentialPolicy(
   executionMode: string | undefined,
-  delivery: ModelDeliveryCapabilities["dedicatedModelDelivery"],
+  capabilities: ModelDeliveryCapabilities | undefined,
   method: ModelCredentialMethod,
-): { purpose: ModelSourcePurpose; preset: "openai" | "codex-pat" | undefined; available: boolean } {
+  provider?: string,
+): {
+  purpose: ModelSourcePurpose;
+  preset: CredentialSourceSummary["modelPreset"];
+  available: boolean;
+} {
+  const delivery = capabilities?.dedicatedModelDelivery;
   if (method === "oauth") {
     return {
       purpose: "builtin_codex",
@@ -108,6 +115,15 @@ export function modelCredentialPolicy(
   }
   if (executionMode === "embedded") {
     return { purpose: "embedded", preset: undefined, available: method === "api_key" };
+  }
+  if (provider === "anthropic") {
+    return {
+      purpose: "anthropic",
+      preset: "anthropic",
+      available:
+        delivery === "proxy" &&
+        capabilities?.modelCredentialSourcePresets?.includes("anthropic") === true,
+    };
   }
   if (method === "codex_pat") {
     return {
@@ -135,6 +151,9 @@ export const CODEX_SOURCE_DESTINATION_HINT =
 export const STARTUP_MODEL_DESTINATION_HINT =
   "Startup API keys use the Installation-configured provider destination. Codex PATs use their fixed destination. Model provider overrides are unavailable.";
 
+export const ANTHROPIC_DELIVERY_UNAVAILABLE =
+  "This Installation cannot deliver Anthropic API keys to Dedicated OpenClaw. Ask an administrator to configure a compatible Credential Proxy.";
+
 export const EMBEDDED_SOURCE_HINT =
   "Embedded OpenClaw is a testing mode. The Gateway and its tools can read and use the model key directly. Updating the Credential Source requires a managed redeploy.";
 
@@ -143,7 +162,7 @@ export function modelSourceProvider(
   configuration: unknown,
   harnessId: string | undefined,
   executionMode: string | undefined,
-): "openai" | "codex" | undefined {
+): "openai" | "anthropic" | "codex" | undefined {
   if (executionMode !== "dedicated") {
     return undefined;
   }
@@ -153,6 +172,11 @@ export function modelSourceProvider(
   const primary = typeof selection === "string" ? selection : responseFields(selection).primary;
   const providerId = typeof primary === "string" ? primary.split("/", 1)[0] : undefined;
   if (harnessId === "codex" && (providerId === "codex" || providerId === "openai")) {
+    return providerId;
+  }
+  // Anthropic has no destination override. Deployment validates the route on each
+  // selected catalog row, which may supply its own api and baseUrl.
+  if (harnessId === "openclaw" && providerId === "anthropic") {
     return providerId;
   }
   const provider = responseFields(
@@ -198,6 +222,9 @@ export const modelCredentialSourceSelection = {
         (source.type === "static" ||
           (source.oauthConsentKind === "connection_template" && !source.reconnectRequired))
       );
+    }
+    if (source.modelPreset === "anthropic" || purpose === "anthropic") {
+      return source.type === "static" && source.modelPreset === purpose;
     }
     if (purpose === "embedded") {
       return source.type === "static" && source.modelPreset !== "codex-pat";
@@ -456,15 +483,31 @@ export function createHarnessAuthFields(
   const embedded = harnessId === "openclaw" && options.executionMode === "embedded";
   const delivery = options.capabilities?.dedicatedModelDelivery;
   const startupDelivery = delivery === "direct" || delivery === "interceptor";
+  const apiKeyPolicy = modelCredentialPolicy(
+    options.executionMode,
+    options.capabilities,
+    "api_key",
+    providerId,
+  );
+  const selectedPolicy = () =>
+    method.value === "codex_pat"
+      ? modelCredentialPolicy(options.executionMode, options.capabilities, "codex_pat")
+      : apiKeyPolicy;
   const placementUnavailable =
     embedded &&
     options.capabilities !== undefined &&
-    options.capabilities.openclaw?.embeddedModelSources !== true;
+    options.capabilities.openclaw?.embeddedModelSources !== true
+      ? "This Installation does not support Embedded model credential delivery."
+      : providerId === "anthropic" && !apiKeyPolicy.available
+        ? ANTHROPIC_DELIVERY_UNAVAILABLE
+        : undefined;
   let initialPurpose: ModelSourcePurpose | undefined;
   if (options.modelProvider) {
     initialPurpose = options.modelProvider;
   } else if (embedded) {
     initialPurpose = "embedded";
+  } else if (providerId === "anthropic") {
+    initialPurpose = providerId;
   } else if (delivery === "interceptor") {
     initialPurpose = "interceptor-api-key";
   } else if (delivery === "direct") {
@@ -539,7 +582,6 @@ export function createHarnessAuthFields(
         options.capabilities?.openclaw?.executionModes.some(
           (mode) => mode === options.executionMode,
         ) === true);
-    const selectedMethod = method.value === "codex_pat" ? "codex_pat" : "api_key";
     return (
       !disabled &&
       openClawModeOffered &&
@@ -548,7 +590,7 @@ export function createHarnessAuthFields(
       (named
         ? Boolean(options.modelProvider) && delivery === "proxy"
         : method.value === "api_key" || method.value === "codex_pat") &&
-      modelCredentialPolicy(options.executionMode, delivery, selectedMethod).available
+      selectedPolicy().available
     );
   };
   const pickerOptions = {
@@ -574,14 +616,7 @@ export function createHarnessAuthFields(
         void addProviderCredential(context, provider, sourcePicker, createKey);
       },
     }),
-    enrollmentPreset: () =>
-      named
-        ? undefined
-        : modelCredentialPolicy(
-            options.executionMode,
-            delivery,
-            method.value === "codex_pat" ? "codex_pat" : "api_key",
-          ).preset,
+    enrollmentPreset: () => (named ? undefined : selectedPolicy().preset),
     onPending: (pending) => options.onEnrollmentPending?.(pending),
   });
   const oauthLogin = createDeviceLogin({
@@ -668,8 +703,7 @@ export function createHarnessAuthFields(
       currentSourceHint.textContent =
         "The saved model provider is unavailable. The current credential is preserved. Ask an administrator to check the provider before replacing it.";
     } else if (placementUnavailable) {
-      currentSourceHint.textContent =
-        "This Installation does not support Embedded model credential delivery.";
+      currentSourceHint.textContent = placementUnavailable;
     } else if (embedded) {
       currentSourceHint.textContent = `${EMBEDDED_SOURCE_HINT} Saving changes the draft; deployment checks Source delivery.`;
     } else if (directApiKey || directPat) {
@@ -692,16 +726,12 @@ export function createHarnessAuthFields(
         : "If this Agent has an active revision, complete Stop before deploying this managed Source.";
     }
     codexSourceHint.hidden = named || method.value !== "credential_source" || harnessId !== "codex";
-    const purpose =
-      directApiKey || directPat
-        ? modelCredentialPolicy(
-            options.executionMode,
-            delivery,
-            directPat ? "codex_pat" : "api_key",
-          ).purpose
-        : initialPurpose;
+    const purpose = directApiKey || directPat ? selectedPolicy().purpose : initialPurpose;
     sourcePicker.setActive(picksSource && (directApiKey || directPat || sourceCompatible), purpose);
-    sourcePicker.setDisabled(disabled || placementUnavailable, disabled ? disabledReason : null);
+    sourcePicker.setDisabled(
+      disabled || !!placementUnavailable,
+      disabled ? disabledReason : currentSourceHint,
+    );
     sourcePicker.refreshEnrollment();
     accountField.hidden = method.value !== "service_account";
     if (usesOAuth) {
@@ -731,7 +761,7 @@ export function createHarnessAuthFields(
       setUnavailable(method, value, reason);
       sourcePicker.setDisabled(
         value ||
-          placementUnavailable ||
+          !!placementUnavailable ||
           !["api_key", "codex_pat", "credential_source"].includes(method.value),
         disabledReason,
       );
