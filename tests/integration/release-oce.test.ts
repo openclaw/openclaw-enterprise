@@ -388,7 +388,7 @@ test("only approved publish runs can enter the shared lock and move aliases afte
   );
 
   const integration = present(release.jobs.integration);
-  assert.equal(integration.uses, "./.github/workflows/full-integration-execution.yml");
+  assert.equal(integration.uses, "./.github/workflows/qa-matrix-full.yml");
   assert.equal(record(integration.with).lane, "all");
   assert.equal(record(integration.with).source_sha, "${{ inputs.source_sha }}");
   assert.equal(release.jobs.approve?.environment, "integration-main-approval");

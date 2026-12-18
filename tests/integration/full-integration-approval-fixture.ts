@@ -68,3 +68,107 @@ export function approvalApi(
     return responses[path];
   };
 }
+
+// Both PR workflows must verify the original merge and the same team review.
+export function prApprovalFixture(labelName = "full-integ") {
+  const repo = { full_name: mainRun.GITHUB_REPOSITORY };
+  const pr = {
+    number: 42,
+    state: "open",
+    draft: false,
+    user: { type: "User" },
+    head: { repo, sha: "b".repeat(40) },
+    base: { repo, ref: "main", sha: "c".repeat(40) },
+  };
+  const ref = "refs/pull/42/merge";
+  const sha = "a".repeat(40);
+  const full = labelName === "full-integ";
+  const caller = full ? "full-integration" : "end2end";
+  const github = {
+    event_name: "pull_request",
+    run_attempt: "1",
+    run_id: mainRun.GITHUB_RUN_ID,
+    repository: repo.full_name,
+    ref,
+    ref_type: "branch",
+    sha,
+    workflow: full ? "Full Integration" : "End2End",
+    workflow_ref: `${repo.full_name}/.github/workflows/${caller}.yml@${ref}`,
+    workflow_sha: sha,
+    event: {
+      action: "labeled",
+      label: { name: labelName },
+      pull_request: pr,
+      sender: approvalReview.user,
+    },
+  };
+  const runEnv = {
+    ...mainRun,
+    GITHUB_EVENT_NAME: github.event_name,
+    GITHUB_REF: ref,
+    GITHUB_SHA: sha,
+    GITHUB_WORKFLOW_REF: github.workflow_ref,
+    GITHUB_WORKFLOW_SHA: sha,
+  };
+  const identity = { id: 31046782019, name: "integration-end2end-pr" };
+  const envPath = "/environments/" + identity.name;
+  const environment = { ...approvalEnvironment, ...identity };
+  const current = { ...pr, merge_commit_sha: sha, labels: [github.event.label] };
+  const review = { ...approvalReview, environments: [identity] };
+  const approvals = "/actions/runs/123/approvals";
+  const policies = envPath + "/deployment-branch-policies";
+  const merge = "/git/commits/" + sha;
+  const responses = {
+    [envPath]: environment,
+    [policies]: {
+      total_count: 1,
+      branch_policies: [{ type: "branch", name: "refs/pull/*/merge" }],
+    },
+    [approvals]: [review],
+    [merge]: { parents: [{ sha: pr.base.sha }, { sha: pr.head.sha }] },
+    "/pulls/42": current,
+  };
+  const reader = (override: Record<string, unknown> = {}) =>
+    approvalApi({ ...responses, ...override });
+  // A different reviewer, policy, label or revision invalidates approval while the job waits.
+  const rejected = [
+    { [merge]: { parents: [{ sha: pr.head.sha }, { sha: pr.base.sha }] } },
+    { [envPath]: { ...environment, can_admins_bypass: true } },
+    {
+      [envPath]: {
+        ...environment,
+        protection_rules: [
+          {
+            ...environment.protection_rules[0],
+            reviewers: [{ type: "Team", reviewer: { id: 1 } }],
+          },
+        ],
+      },
+    },
+    { [policies]: { total_count: 1, branch_policies: [{ type: "branch", name: "*" }] } },
+    { [approvals]: [approvalReview] },
+    { [approvals]: [{ ...review, user: { ...review.user, id: 1 } }] },
+    ...[
+      { state: "closed" },
+      { draft: true },
+      { labels: [] },
+      { merge_commit_sha: pr.head.sha },
+      { head: pr.base },
+      { base: pr.head },
+    ].map((change) => ({ "/pulls/42": { ...current, ...change } })),
+  ];
+  return { github, runEnv, reader, current, rejected, responses };
+}
+
+/** Replay the PR metadata at the CLI's HTTP boundary, with no external requests. */
+export function prMetadataReplay(responses: Record<string, unknown>) {
+  const stub = `
+    const responses = ${JSON.stringify(responses)};
+    globalThis.fetch = async (url) => {
+      const path = url.slice("https://api.github.com/repos/${mainRun.GITHUB_REPOSITORY}".length);
+      if (!Object.hasOwn(responses, path)) throw new Error("Unexpected metadata request.");
+      return Response.json(responses[path]);
+    };
+  `;
+  return "data:text/javascript," + encodeURIComponent(stub);
+}
