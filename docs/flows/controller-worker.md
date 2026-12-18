@@ -229,8 +229,8 @@ the worker invokes neither independently.
 
 `withClaimHeartbeat()` renews before effects and every third of the lease. Lease
 loss, heartbeat failure or shutdown aborts Compute. Stale tokens cannot publish.
-Unanswered renewals cannot extend leases. In-flight requests can complete.
-Health updates do not delay renewal. Health failure does not prove lease loss.
+PostgreSQL can renew before replying. Queued heartbeats skip abandoned claims.
+Health updates never delay renewal or establish claim loss.
 
 [Kubernetes Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts)
 and [Docker](docker-compose-development.md) own infrastructure and Sandbox dispatch.
@@ -434,6 +434,8 @@ runtime on failure). So does a deployment whose predecessor stop yielded
 
 - 2026-12-17 23:40: Clarify which repository grants require permission checks at dispatch. (authoring-run/4211d8eb-45c9-4ae9-b086-2aba8668a6c3 - f20897d66e18902b7a3c40992f2158f769be7ea7)
 - 2026-12-16 00:53: Count unfinished stops. (authoring-run/f9585022-ec97-4655-89a6-574d56b5765e - a59dd81c5d51c654d5a7c8ced28e92a264073156)
+
+- 2026-12-16 00:00: Stop queued renewals after local claim loss. (authoring-run/47abe630-f95c-4e39-b357-6727b0b6a0bf - 0169974da6eda40d0518caca1c1d45633e8e9013)
 
 - 2026-12-14 13:23: Check current native Git authority. (authoring-run/ef12d718-a611-455f-ac60-a0b127205b17 - 16cde93432)
 
