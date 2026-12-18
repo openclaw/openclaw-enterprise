@@ -10,11 +10,6 @@ revision before deploying. OCC derives the Git rules from those choices.
 Clear the selections to withdraw managed Git access. Network policy may
 still allow public Git reads.
 
-A [separately saved repository policy](../../reference/sandbox-policies.md#separately-saved-repository-grants)
-is read-only. Even an empty list blocks native Git deployment. The
-[upgrade from protected execution](../deploy/production-upgrade-credentials.md)
-removes these lists only for Agents with a retired `protected` revision.
-
 ## Network denials
 
 Open an Agent in the OCE console, select its running version, and choose
@@ -230,7 +225,5 @@ Git** for clone and fetch. Choose **Read/write Git** when the Agent needs push
 access. Review the [metadata GET and other API permissions](../../reference/repository-credentials/access-levels.md#public-repository-metadata) that accompany each selection.
 
 Choose **Save Agent draft**. Review the selections in **Repositories**, then
-deploy. OCC checks current approval at deployment. If an older draft asks
-you to **Review saved GitHub access**, confirm its saved list before the
-first deployment. If the policy version has changed, reload the draft and
-review the list again. [GitHub App setup](../repository-credentials.md#set-github-app-access-for-an-openshell-agent)
+deploy. OCC checks current approval at deployment.
+[GitHub App setup](../repository-credentials.md#set-github-app-access-for-an-openshell-agent)

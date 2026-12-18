@@ -2986,8 +2986,7 @@ export const sandboxPolicies = occSchema.table(
       .onUpdate("restrict"),
     check(
       "sandbox_policies_document_valid",
-      sql`occ.sandbox_policy_is_valid(${table.document} - 'repositoryNetworkPolicy', ${table.id}, ${table.namespaceId}, ${table.agentId}, ${table.version})
-        AND (NOT (${table.document} ? 'repositoryNetworkPolicy') OR occ.sandbox_repository_grants_are_valid(${table.document}->'repositoryNetworkPolicy'))`,
+      sql`occ.sandbox_policy_is_valid(${table.document}, ${table.id}, ${table.namespaceId}, ${table.agentId}, ${table.version})`,
     ),
   ],
 );
@@ -3183,8 +3182,8 @@ export const connectionTemplates = occSchema.table(
     displayName: collatedText("display_name").notNull(),
     currentVersion: integer("current_version").notNull(),
     staticKey: boolean("static_key").notNull().default(false),
-    installationStaticTemplateId: text("installation_static_template_id")
-      .generatedAlwaysAs(sql`CASE WHEN namespace_id IS NULL AND static_key THEN id END`)
+    installationTemplateId: text("installation_template_id")
+      .generatedAlwaysAs(sql`CASE WHEN namespace_id IS NULL THEN id END`)
       .unique(),
     currentOAuthVersion: integer("current_oauth_version").generatedAlwaysAs(
       sql`CASE WHEN NOT static_key THEN current_version END`,
@@ -3234,7 +3233,7 @@ export const modelProviders = occSchema.table(
     defaultModelId: text("default_model_id"),
     connectionTemplateId: text("connection_template_id")
       .notNull()
-      .references(() => connectionTemplates.installationStaticTemplateId, { onDelete: "restrict" }),
+      .references(() => connectionTemplates.installationTemplateId, { onDelete: "restrict" }),
   },
   (table): PgTableExtraConfigValue[] => [
     check("model_providers_id_check", sql`${table.id} ~ ${identifierPatterns.modelProvider}`),

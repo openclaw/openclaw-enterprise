@@ -382,6 +382,8 @@ export interface InstallationCapabilities {
   readonly deviceAuthorization?: true;
   /** Placement selected by the Installation. Admission checks each Agent and Source. */
   readonly dedicatedModelDelivery?: "direct" | "interceptor" | "proxy";
+  /** The selected delivery profile can use a saved Model Provider for inference. */
+  readonly savedModelProviders?: true;
   /** Model presets that enroll credentials through the selected TokenService and native delivery. */
   readonly modelCredentialSourcePresets?: readonly import("./model-providers.ts").SourceProviderPresetId[];
   /** Plugin catalogs by Harness. */

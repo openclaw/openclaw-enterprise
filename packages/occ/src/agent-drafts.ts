@@ -10,7 +10,6 @@ import {
   storedSecretBindings,
   rejectCrossNamespaceSecretSources,
 } from "./configuration-operations.ts";
-import { providerTemplateApproved } from "./model-provider-operations.ts";
 import {
   isName,
   type PlannedModelAuth,
@@ -46,7 +45,6 @@ import {
 } from "./agent-credential-access.ts";
 import {
   GATEWAY_MANAGED_MODE_UNSUPPORTED,
-  selectedModelProvider,
   type HarnessResolver,
   type createSavedAgentTopologyValidator,
 } from "./agent-harness-topology.ts";
@@ -132,6 +130,7 @@ interface AgentDraftDependencies {
   readonly backendId: (value: BackendRef | undefined, preserve?: BackendRef) => BackendRef;
   readonly credentialAccess: Pick<
     AgentCredentialAccess,
+    | "selectedModelProvider"
     | "authorizeBoundCredentialSources"
     | "authorizeAgentCredentialSources"
     | "authorizePluginCredentialSources"
@@ -482,23 +481,13 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
             namespaceId,
             auth,
           );
-    const provider = await selectedModelProvider(
+    const selection = await dependencies.credentialAccess.selectedModelProvider(
       state,
       providerId,
       source,
       auth?.method === "planned" && auth.loginMode === "api_key",
     );
-    if (provider) {
-      const template = await state.connectionTemplates.findConnectionTemplate(
-        provider.connectionTemplateId,
-      );
-      if (!providerTemplateApproved(provider, template)) {
-        throw new ResourceStateConflictError(
-          "The Connection Template no longer approves this Model Provider's inference request.",
-        );
-      }
-    }
-    return provider;
+    return selection?.provider;
   }
 
   async function prepareCreateAgent(
@@ -992,7 +981,9 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
           ? agent.modelProviderId
           : (input.modelProviderId ?? undefined);
       const modelProvider =
-        requestedAuth !== undefined || providerId !== undefined
+        requestedAuth !== undefined ||
+        input.modelProviderId !== undefined ||
+        agent.modelProviderId !== undefined
           ? await authorizeDraftModel(state, principalId, namespace.id, auth, providerId)
           : undefined;
       let sources =

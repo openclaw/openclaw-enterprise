@@ -616,6 +616,7 @@ const InstallationCapabilitiesSchema = Type.Object(
     dedicatedModelDelivery: Type.Optional(
       Type.Union([Type.Literal("direct"), Type.Literal("interceptor"), Type.Literal("proxy")]),
     ),
+    savedModelProviders: Type.Optional(Type.Literal(true)),
     modelCredentialSourcePresets: Type.Optional(
       Type.Array(Type.Union([Type.Literal("openai"), Type.Literal("codex-pat")])),
     ),
@@ -1113,7 +1114,7 @@ export const AgentCallerPermissionsResponse = Type.Object(
         modelDelivery: Type.Optional(
           Type.Pick(
             InstallationCapabilitiesSchema,
-            ["dedicatedModelDelivery", "deviceAuthorization", "openclaw"],
+            ["dedicatedModelDelivery", "savedModelProviders", "deviceAuthorization", "openclaw"],
             {
               description:
                 "Current model delivery options for callers who can update or deploy this Agent. Each Source operation and deployment still requires authorization.",

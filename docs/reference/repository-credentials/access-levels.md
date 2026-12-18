@@ -222,9 +222,8 @@ In the Namespace registry, select `nativeGit: "v1"` with the
 `github-repository` profile for each selected repository. Register the GitHub
 App Client and choose it on the Agent. Set each repository to **Read-only Git**
 or **Read/write Git**. OCC derives the revision's grants from those selections,
-the current registry and Installation ceiling, and the selected repository identities. A separately saved `repositoryNetworkPolicy`, even an empty
-list, conflicts with the selection and blocks deployment. Use an Agent draft
-without that list. [Repository network policy](../sandbox-policies.md#repository-network-policy)
+the current registry and Installation ceiling, and the selected repository identities.
+[Repository network policy](../sandbox-policies.md#repository-network-policy)
 
 TokenService holds the installation token. Credential Proxy injects it only
 on admitted requests. Any Sandbox process can send Git requests (`/**`).

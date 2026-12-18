@@ -1919,8 +1919,26 @@ ${NATIVE_WORKER_ENTRYPOINT}
   } = await withMailRead(
     {
       ...base,
+      // The connected model account uses the same placeholder as a static key,
+      // without the ChatGPT account metadata required for Codex device login.
+      harness: {
+        ...base.harness,
+        modelProviderId: "mpr_00000000-0000-4000-8000-000000000001",
+        configuration: {
+          modelProvider: {
+            protocol: "openai-responses",
+            baseUrl: "https://api.openai.com/v1",
+            supportsStandaloneWebSearch: false,
+          },
+        },
+      },
       credentialSources: [
-        { sourceId: modelSourceId, sourceType: "static", tokenServiceInstanceId: "tokens" },
+        {
+          sourceId: modelSourceId,
+          sourceType: nativeSourceOwner ? "static" : "oauth2-refresh-token",
+          tokenServiceInstanceId: "tokens",
+          connectionTemplate: { id: "ctp_00000000-0000-4000-8000-000000000002", version: 1 },
+        },
       ],
       sandboxPolicy: driver.admitNetworkPolicy([grant], 1),
       credentialDeployment: {

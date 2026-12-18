@@ -5,7 +5,7 @@ import type { ResourceHandlers } from "./types.ts";
 
 const recommendationLimiter = new RuntimeLogLimiter();
 
-function policyBody(policy: Readonly<SandboxPolicy>, includeRepositoryNetworkPolicy = true) {
+function policyBody(policy: Readonly<SandboxPolicy>) {
   const application = policy.application;
   return {
     id: policy.id,
@@ -13,9 +13,6 @@ function policyBody(policy: Readonly<SandboxPolicy>, includeRepositoryNetworkPol
     agentId: policy.agentId,
     version: policy.version,
     additions: policy.additions,
-    ...(includeRepositoryNetworkPolicy && policy.repositoryNetworkPolicy !== undefined
-      ? { repositoryNetworkPolicy: policy.repositoryNetworkPolicy }
-      : {}),
     ...(policy.applied === undefined ? {} : { applied: policy.applied }),
     ...(application === undefined
       ? {}
@@ -159,9 +156,8 @@ export const sandboxPolicyHandlers = {
       },
       { readCommitted: true },
     );
-    // An additions-only writer may lack permission to read the saved repository grants.
     reply.send({
-      data: policyBody(policy, false),
+      data: policyBody(policy),
       meta: { requestId: request.id },
     });
   },
