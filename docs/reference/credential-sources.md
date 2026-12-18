@@ -5,7 +5,7 @@ TokenService maintains Namespace Sources for static credentials, OAuth, Google w
 The API returns metadata. Credential-free reads use Sandbox network access instead of the [retired metadata Source](credential-sources/protected-repository-metadata.md).
 
 [Runtime Secret placement](drivers/kubernetes-compute/storage-and-credentials.md#runtime-credentials)
-covers Channel and Gateway Secret delivery. [Configuration secret bindings](configuration/secrets.md#secret-bindings) can also deliver a ready static Source to a dedicated Kubernetes Gateway independently of any Proxy binding. Use OCC TokenService or [OpenShell TokenService](drivers/kubernetes-compute/gateway-credentials.md#openshell-operator-access).
+covers Channel and Gateway delivery. [Configuration secret bindings](configuration/secrets.md#secret-bindings) deliver ready static Sources to dedicated Kubernetes Gateways without requiring Proxy bindings. Use OCC or [OpenShell TokenService](drivers/kubernetes-compute/gateway-credentials.md#openshell-operator-access).
 
 <a id="intended-credential-flow"></a>
 
@@ -52,10 +52,10 @@ deployment on the merged code and a genuine Codex PAT turn remain unverified. [C
 
 ### JWT Bearer templates
 
-Select **OAuth → JWT Bearer**. The editable Google preset sets no provider ID. [TokenService](../flows/credential-source-lifecycle.md#1-register-a-source) supports signed grants internally. Public signing Client registration and Source enrollment remain unavailable.
+Under **OAuth → JWT Bearer**, customize the Google preset or enter issuer settings. [Signing](../flows/credential-source-lifecycle.md#1-register-a-source) remains internal. No public Client or Source enrollment yet.
 
-- **OCC:** Installation or Namespace Clients. Rotation replaces the RSA key. Changing its ID requires re-registration.
-- **OpenShell:** Namespace Workspace Secret. Gateway renewal requires the token URL as audience, scopes in the JWT and no key ID. The subject is optional.
+- **OCC:** Installation or Namespace Clients. Rotate RSA keys in place unless the key ID changes.
+- **OpenShell:** Namespace Workspace Secret. Renewal requires token URL as audience, JWT scopes and no key ID. Subject optional.
 
 ### Codex account model requests
 
