@@ -62,6 +62,30 @@ if (!modelId || !baseUrl || (api !== "openai-completions" && api !== "openai-res
   console.error("Pi provider settings are missing");
   process.exit(1);
 }
+function selectedModelIds() {
+  const encoded = process.env.PI_MODEL_IDS;
+  if (encoded === undefined) {
+    return [modelId];
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(encoded);
+  } catch {
+    console.error("Pi provider settings are missing");
+    process.exit(1);
+  }
+  if (
+    !Array.isArray(parsed) ||
+    parsed.length === 0 ||
+    parsed.some((id) => typeof id !== "string" || id.length === 0) ||
+    !parsed.includes(modelId)
+  ) {
+    console.error("Pi provider settings are missing");
+    process.exit(1);
+  }
+  return parsed;
+}
+const modelIds = selectedModelIds();
 const expectedToken = process.env.APP_SERVER_TOKEN || "";
 if (!/^[A-Za-z0-9_-]{43}$/u.test(expectedToken)) {
   console.error("Pi listener token is missing");
@@ -121,7 +145,7 @@ writeFileSync(join(agentDir, "models.json"), JSON.stringify({
       baseUrl,
       api,
       apiKey: "$OPENAI_API_KEY",
-      models: [{ id: modelId }],
+      models: modelIds.map((id) => ({ id })),
     },
   },
 }, null, 2));

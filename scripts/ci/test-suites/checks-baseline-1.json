@@ -837,7 +837,8 @@
           "dedicated pi is an approved harness and embedded pi is not": "agent/override-harness",
           "pi refuses a sandbox driver": "agent/override-harness",
           "dedicated pi startup auth stays on the Pi workload": "agent/override-harness",
-          "kubernetes admits dedicated pi and docker and ssh still refuse the listener": "agent/override-harness"
+          "kubernetes admits dedicated pi and docker and ssh still refuse the listener": "agent/override-harness",
+          "dedicated pi refuses a separate execution cluster": "agent/override-harness"
         }
       }
     },
@@ -1917,6 +1918,7 @@
           "Preset save refuses a model selection or apiKey off the primary model's provider, as Configuration save does": "agent/manage-preset",
           "Configuration and Preset saves refuse an OpenRouter compatibility selector as a model primary or fallback, as deployment does": "drivers/configuration/apply",
           "Deploy rejects Configuration content that selects no supported Harness runtime with a 400": "agent/override-harness",
+          "dedicated Pi deployment admits a roster and the gateway keeps its models": "agent/override-harness",
           "Configuration operations fail closed when no ConfigurationDriver is selected": "drivers/configuration/apply",
           "Configuration creation, update and deletion persist when mutation audits fail": "drivers/configuration/apply",
           "Without Kubernetes Compute, Configuration and Preset saves refuse what every Compute refuses": "drivers/configuration/apply",

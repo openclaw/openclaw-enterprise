@@ -44,6 +44,7 @@ async function startListener(fixture: ReturnType<typeof listenerFixture>, transp
       PI_RUNTIME_PREFIX: fixture.runtime,
       PI_CODING_AGENT_DIR: fixture.agent,
       PI_MODEL_ID: "example-model",
+      PI_MODEL_IDS: JSON.stringify(["example-model", "example-fallback"]),
       PI_PROVIDER_BASE_URL: "https://models.example.test/v1",
       PI_PROVIDER_API: "openai-completions",
       PI_SPAWN_LOG: fixture.log,
@@ -104,6 +105,11 @@ test("the Pi listener rejects a caller before it starts Pi", async () => {
     await new Promise((resolve) => setTimeout(resolve, 200));
     allowed.end();
     assert.match(spawned(), /started/);
+    const catalog = JSON.parse(readFileSync(join(fixture.agent, "models.json"), "utf8"));
+    assert.deepEqual(catalog.providers.compatible.models, [
+      { id: "example-model" },
+      { id: "example-fallback" },
+    ]);
   } finally {
     await listener.stop();
     rmSync(fixture.root, { recursive: true, force: true });

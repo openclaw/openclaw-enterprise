@@ -58,13 +58,13 @@ graph TD
 OCC locks the Agent and Configuration, resolves `agentRuntime.id` and validates
 the [topology](../reference/harness-execution.md). Fallbacks keep native order,
 provider and Harness. Only unambiguous built-in settings default to Embedded OpenClaw.
-Dedicated `pi` is an approved id. OCC refuses a Sandbox Driver for it. Kubernetes
-Compute starts a separate Pi workload for a development-mode Agent that uses a
-static model Source. The gateway sends each turn to that workload. The Pi
-listener rejects a caller that does not present that Agent revision's transport
-token, and it does this before it starts Pi. The gateway workspace files stay
-on the gateway private volume. Docker and SSH Compute refuse to start the Pi
-listener.
+Dedicated `pi` is an approved id. OCC refuses a Sandbox Driver and a separate
+execution cluster. Kubernetes Compute starts a Pi workload for a development-mode
+Agent with a static model Source. The gateway rewrites every selected OpenAI
+model, including entries and fallbacks, to the Pi runtime and sends each turn
+there. The listener rejects a caller without that revision's transport token
+before it starts Pi. The workload reads the token from its revision Secret.
+Docker and SSH Compute refuse the listener.
 `apps/controller/src/drivers/compute/native-gateway-transport.ts:validatePlaintextNativeGateway`
 rejects Gateway TLS for Docker, SSH and Kubernetes before revision creation.
 

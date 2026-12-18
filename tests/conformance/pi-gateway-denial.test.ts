@@ -82,7 +82,7 @@ test("Kubernetes admits only this Agent's gateway to the dedicated Pi listener",
     false,
   );
 
-  const launch = driver.harnessLaunch({
+  const launch = driver["harnessLaunch"]({
     name: "pi-denial",
     ownership: {
       namespaceId: revision.namespaceId,
@@ -100,6 +100,7 @@ test("Kubernetes admits only this Agent's gateway to the dedicated Pi listener",
       baseUrl: "https://models.example.test/v2",
       api: "openai-completions",
       modelId: "example-model",
+      modelIds: ["example-model"],
     },
     owner: "kubernetes",
   });
@@ -107,6 +108,93 @@ test("Kubernetes admits only this Agent's gateway to the dedicated Pi listener",
   const token = launch.environment.find(
     (variable: { name: string }) => variable.name === "APP_SERVER_TOKEN",
   );
-  assert.equal(token?.valueFrom?.secretKeyRef?.name, `transport-${digest(revision.agentId)}`);
+  assert.equal(
+    token?.valueFrom?.secretKeyRef?.name,
+    `harness-secrets-${digest(revision.agentId)}-${digest(revision.id)}`,
+  );
   assert.equal(token?.valueFrom?.secretKeyRef?.key, "app-server-token");
+  assert.equal(
+    launch.environment.find((variable: { name: string }) => variable.name === "PI_MODEL_IDS")
+      ?.value,
+    JSON.stringify(["example-model"]),
+  );
+});
+
+test("the Pi gateway document keeps entry models and fallbacks on the Pi runtime", () => {
+  const driver = createTestKubernetesComputeDriver("pi-roster", { gatewayRuntime: true });
+  const revision = routedRevision(driver, {
+    id: "revision-pi-roster",
+    agentId: "agent-pi-roster",
+    harness: { id: "pi", version: "1.0.0", mode: "dedicated" },
+    configuration: {
+      agents: {
+        defaults: {
+          model: { primary: "openai/example-model", fallbacks: ["openai/example-fallback"] },
+          models: {
+            "openai/example-model": { agentRuntime: { id: "pi" } },
+            "openai/example-fallback": { agentRuntime: { id: "pi" } },
+          },
+          modelPolicy: { allow: ["openai/example-model", "openai/example-fallback"] },
+        },
+        entries: {
+          main: {
+            model: "openai/example-model",
+            models: { "openai/example-model": { agentRuntime: { id: "pi" } } },
+          },
+        },
+      },
+      models: {
+        providers: {
+          openai: {
+            baseUrl: "https://models.example.test/v2",
+            api: "openai-completions",
+            apiKey: "not-rendered",
+          },
+        },
+      },
+      logging: { level: "info", consoleLevel: "info", consoleStyle: "json" },
+      diagnostics: { otel: { logs: false } },
+      gateway: routedGatewayConfiguration(),
+    },
+  });
+  const snapshot = driver["gatewaySnapshot"](revision, "pi-acp", undefined, false);
+  const document = JSON.parse(snapshot.data["openclaw.json"]);
+  const defaults = document.agents.defaults;
+  assert.deepEqual(defaults.model, {
+    primary: "acp-pi/compatible/example-model",
+    fallbacks: ["acp-pi/compatible/example-fallback"],
+  });
+  assert.deepEqual(defaults.modelPolicy.allow, [
+    "acp-pi/compatible/example-model",
+    "acp-pi/compatible/example-fallback",
+  ]);
+  assert.equal(defaults.models["acp-pi/compatible/example-model"].agentRuntime.id, "acp-pi");
+  assert.equal(defaults.models["acp-pi/compatible/example-fallback"].agentRuntime.id, "acp-pi");
+  assert.equal(document.agents.entries.main.model, "acp-pi/compatible/example-model");
+  assert.equal(
+    document.agents.entries.main.models["acp-pi/compatible/example-model"].agentRuntime.id,
+    "acp-pi",
+  );
+  assert.equal(document.models.providers.openai.apiKey, undefined);
+  const launch = driver["harnessLaunch"]({
+    name: "pi-roster",
+    ownership: {
+      namespaceId: revision.namespaceId,
+      agentId: revision.agentId,
+      revisionId: revision.id,
+      servicePrincipalId: revision.servicePrincipalId,
+    },
+    image: "agent:local",
+    serviceAccountName: "pi-roster",
+    environment: {},
+    loggingLevel: "info",
+    auth: preparedAuth(driver, kubernetesNamespaceName(revision.namespaceId), false),
+    program: driver["dedicatedProgram"]("pi-acp", revision, undefined),
+    owner: "kubernetes",
+  });
+  assert.equal(
+    launch.environment.find((variable: { name: string }) => variable.name === "PI_MODEL_IDS")
+      ?.value,
+    JSON.stringify(["example-model", "example-fallback"]),
+  );
 });

@@ -3860,10 +3860,63 @@ function gatewayConfigurationDocument(
     .exhaustive();
 }
 
+const PI_SAME_CLUSTER =
+  "Dedicated Pi reaches its workload on the Agent Service in the same cluster. Remove executionCluster or select another Harness.";
+
+function piRuntimeModel(reference: string): string {
+  const { provider, id } = splitModelRef(reference);
+  if (provider !== "openai" || id === undefined || id === "") {
+    throw new ConfigurationHarnessError(
+      "Dedicated Pi requires an openai/<model> model and an https models.providers.openai.baseUrl.",
+    );
+  }
+  return `acp-pi/${PI_ACP_MODEL_PROVIDER}/${id}`;
+}
+
+function translatePiDocumentValue(value: unknown): unknown {
+  if (typeof value === "string") {
+    return value.startsWith("openai/") ? piRuntimeModel(value) : value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => translatePiDocumentValue(item));
+  }
+  const record = asRecord(value);
+  if (record === undefined) {
+    return value;
+  }
+  const translated: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(record)) {
+    translated[key.startsWith("openai/") ? piRuntimeModel(key) : key] =
+      translatePiDocumentValue(item);
+  }
+  return translated;
+}
+
+function pinPiRuntime(value: unknown): void {
+  const record = asRecord(value);
+  if (record === undefined) {
+    return;
+  }
+  const runtime = asRecord(record.agentRuntime);
+  if (runtime?.id === "pi") {
+    runtime.id = "acp-pi";
+  }
+  for (const item of Object.values(record)) {
+    if (Array.isArray(item)) {
+      for (const entry of item) {
+        pinPiRuntime(entry);
+      }
+    } else {
+      pinPiRuntime(item);
+    }
+  }
+}
+
 function piProviderSettings(configuration: OpenClawConfigurationDocument): {
   readonly baseUrl: string;
   readonly api: "openai-completions" | "openai-responses";
   readonly modelId: string;
+  readonly modelIds: readonly string[];
 } {
   const { provider, id } = splitModelRef(harnessPrimaryModel(configuration));
   const openai = asRecord(asRecord(asRecord(configuration.models)?.providers)?.openai);
@@ -3882,37 +3935,63 @@ function piProviderSettings(configuration: OpenClawConfigurationDocument): {
       "Dedicated Pi requires models.providers.openai.api to be openai-completions or openai-responses.",
     );
   }
-  return { baseUrl: normalizedBaseUrl, api: providerApi, modelId: id };
+  const modelIds: string[] = [];
+  for (const selection of nativeOpenAiModelSelections(configuration) ?? []) {
+    if (selection.provider !== "openai" || selection.id === undefined || selection.id === "") {
+      throw new ConfigurationHarnessError(
+        "Dedicated Pi requires an openai/<model> model and an https models.providers.openai.baseUrl.",
+      );
+    }
+    if (!modelIds.includes(selection.id)) {
+      modelIds.push(selection.id);
+    }
+  }
+  if (!modelIds.includes(id)) {
+    modelIds.unshift(id);
+  } else if (modelIds[0] !== id) {
+    modelIds.splice(modelIds.indexOf(id), 1);
+    modelIds.unshift(id);
+  }
+  return { baseUrl: normalizedBaseUrl, api: providerApi, modelId: id, modelIds };
 }
 
 function piGatewayConfiguration(
   configuration: OpenClawConfigurationDocument,
 ): OpenClawConfigurationDocument {
-  const { modelId } = piProviderSettings(configuration);
+  const { modelIds } = piProviderSettings(configuration);
   // acpx names a Pi model as acp-pi/<Pi provider>/<model id>. The listener
   // registers that provider as "compatible" in models.json.
-  const runtimeModel = `acp-pi/${PI_ACP_MODEL_PROVIDER}/${modelId}`;
   const workspace = codexGatewayWorkspace(configuration);
-  const agents = asRecord(workspace.agents) ?? {};
+  const agents = translatePiDocumentValue(asRecord(workspace.agents) ?? {}) as Record<
+    string,
+    unknown
+  >;
+  pinPiRuntime(agents);
   const defaults = { ...asRecord(agents.defaults) };
-  defaults.model = runtimeModel;
-  defaults.models = { [runtimeModel]: { agentRuntime: { id: "acp-pi" } } };
-  const policy = asRecord(defaults.modelPolicy);
-  if (Array.isArray(policy?.allow)) {
-    defaults.modelPolicy = { ...policy, allow: [runtimeModel] };
+  const models = { ...asRecord(defaults.models) };
+  for (const modelId of modelIds) {
+    const runtimeModel = `acp-pi/${PI_ACP_MODEL_PROVIDER}/${modelId}`;
+    const existing = asRecord(models[runtimeModel]) ?? {};
+    models[runtimeModel] = {
+      ...existing,
+      agentRuntime: { ...asRecord(existing.agentRuntime), id: "acp-pi" },
+    };
   }
+  defaults.models = models;
   const plugins = asRecord(workspace.plugins) ?? {};
   const allow = Array.isArray(plugins.allow)
     ? [...new Set([...plugins.allow.filter((entry) => typeof entry === "string"), "acpx"])]
     : undefined;
-  const models = workspace.models === undefined ? undefined : structuredClone(workspace.models);
-  const openai = asRecord(asRecord(asRecord(models)?.providers)?.openai);
+  const providerModels =
+    workspace.models === undefined ? undefined : structuredClone(workspace.models);
+  const openai = asRecord(asRecord(asRecord(providerModels)?.providers)?.openai);
   if (openai !== undefined) {
     delete openai.apiKey;
   }
+  agents.defaults = defaults;
   return {
     ...workspace,
-    agents: { ...agents, defaults } as Record<string, OpenClawConfigurationValue>,
+    agents: agents as Record<string, OpenClawConfigurationValue>,
     plugins: {
       ...plugins,
       ...(allow === undefined ? {} : { allow }),
@@ -3934,7 +4013,9 @@ function piGatewayConfiguration(
         },
       },
     } as Record<string, OpenClawConfigurationValue>,
-    ...(models === undefined ? {} : { models: models as OpenClawConfigurationValue }),
+    ...(providerModels === undefined
+      ? {}
+      : { models: providerModels as OpenClawConfigurationValue }),
   };
 }
 
@@ -5431,6 +5512,13 @@ export class KubernetesComputeDriver implements ComputeDriver {
     configuration: OpenClawConfigurationDocument,
     secretBindings?: SecretBindings | null,
   ): void {
+    if (
+      harness.id === "pi" &&
+      harness.mode === "dedicated" &&
+      this.options.executionCluster !== undefined
+    ) {
+      throw new ConfigurationHarnessError(PI_SAME_CLUSTER);
+    }
     if (
       harness.mode === "dedicated" &&
       this.sandboxDriver?.implementation === "openshell" &&
@@ -13496,11 +13584,15 @@ export class KubernetesComputeDriver implements ComputeDriver {
           { name: "PI_PROVIDER_BASE_URL", value: program.baseUrl },
           { name: "PI_PROVIDER_API", value: program.api },
           { name: "PI_MODEL_ID", value: program.modelId },
+          { name: "PI_MODEL_IDS", value: JSON.stringify(program.modelIds) },
           {
             name: "APP_SERVER_TOKEN",
             valueFrom: {
               secretKeyRef: {
-                name: `${this.options.runtime.transportSecretPrefix}-${sha256Hex(agentId, 12)}`,
+                name: this.harnessSecretsName(
+                  agentId,
+                  required(ownership.revisionId, "Harness revision ID"),
+                ),
                 key: AGENT_TRANSPORT_TOKEN_KEY,
               },
             },
@@ -20173,6 +20265,9 @@ export class KubernetesComputeDriver implements ComputeDriver {
           }
         }
         if (!embedded && configuration?.piHarness === true) {
+          if (this.options.executionCluster !== undefined) {
+            throw new ConfigurationHarnessError(PI_SAME_CLUSTER);
+          }
           variables.push({
             name: "PI_LISTENER_URL",
             value: `agent-${suffix}.${required(configuration.harnessNamespace?.name, "Harness namespace")}.svc:${AGENT_TRANSPORT_PORT}`,

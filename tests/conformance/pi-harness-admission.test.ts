@@ -61,6 +61,24 @@ test("dedicated pi startup auth stays on the Pi workload", () => {
   );
 });
 
+test("dedicated pi refuses a separate execution cluster", () => {
+  const kubernetes = createTestKubernetesComputeDriver("compute-pi-two-cluster", {
+    gatewayRuntime: true,
+    executionCluster: true,
+  });
+  assert.throws(
+    () =>
+      kubernetes.validateHarnessAuth(
+        piHarness,
+        { method: "credential_source" } as HarnessAuthSnapshot,
+        {} as OpenClawConfigurationDocument,
+      ),
+    (error: unknown) =>
+      error instanceof ConfigurationHarnessError &&
+      error.message.includes("Remove executionCluster"),
+  );
+});
+
 test("kubernetes admits dedicated pi and docker and ssh still refuse the listener", async () => {
   const kubernetes = createTestKubernetesComputeDriver("compute-pi");
   assert.throws(

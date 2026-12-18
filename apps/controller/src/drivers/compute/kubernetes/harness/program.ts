@@ -29,6 +29,7 @@ interface PiAcp {
   readonly baseUrl: string;
   readonly api: "openai-completions" | "openai-responses";
   readonly modelId: string;
+  readonly modelIds: readonly string[];
 }
 
 export type HarnessProgram = NativeWorker | CodexAppServer | PiAcp;
