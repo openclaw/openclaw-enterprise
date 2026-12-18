@@ -1930,6 +1930,7 @@ test(
       [152, "preModelProviderDiscovery"],
       [153, "prePlatformDrivers"],
       [154, "preOAuthModelProviders"],
+      [155, "preRetireSavedRepositoryPolicy"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -2761,25 +2762,11 @@ test(
     assert.deepEqual(await readEgress(upgraded), egress);
     assert.deepEqual(await readPolicy(upgraded), policy);
 
-    const saved = {
-      ...policy,
-      version: policy.version + 1,
-      repositoryNetworkPolicy: [{ repository: "example/project", access: "read" }],
-    };
-    assert.equal(
-      (
-        await db.app.query(
-          "UPDATE occ.sandbox_policies SET version=$1,document=$2 WHERE agent_id=$3",
-          [saved.version, saved, agent],
-        )
-      ).rowCount,
-      1,
-    );
     const after = await historySnapshot(db);
     assert.deepEqual(await runHistoryCommand(db, "production"), { ok: true, history: "completed" });
     assert.deepEqual(await historySnapshot(db), after);
     assert.deepEqual(await readEgress(), egress);
-    assert.deepEqual(await readPolicy(), saved);
+    assert.deepEqual(await readPolicy(), policy);
     assert.deepEqual(await readStatic(), staticMetadata);
 
     const restored = await restoreHistoryArchive(
@@ -2794,7 +2781,7 @@ test(
     assert.deepEqual(await historyReceipts(restored.migrator), after.receipts);
     assert.deepEqual(await readStatic(restored), staticMetadata);
     assert.deepEqual(await readEgress(restored), egress);
-    assert.deepEqual(await readPolicy(restored), saved);
+    assert.deepEqual(await readPolicy(restored), policy);
   },
 );
 
@@ -4002,6 +3989,7 @@ test(
       [152, "preModelProviderDiscovery"],
       [153, "prePlatformDrivers"],
       [154, "preOAuthModelProviders"],
+      [155, "preRetireSavedRepositoryPolicy"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -4738,49 +4726,6 @@ test(
             code: "23514",
             constraint: "agent_revisions_credential_deployment",
           });
-          // A valid saved repository policy cannot be combined with
-          // a model-only deployment, even when an application-role writer bypasses OCC.
-          const currentPolicy = (
-            await db.app.query("SELECT document FROM occ.sandbox_policies WHERE agent_id=$1", [
-              original.agent_id,
-            ])
-          ).rows[0].document;
-          const savedPolicy = {
-            ...currentPolicy,
-            version: currentPolicy.version + 1,
-            repositoryNetworkPolicy: [],
-          };
-          // Keep this refused write probe from changing the later upgrade's policy fixture.
-          await db.app.query("BEGIN");
-          try {
-            await db.app.query(
-              "UPDATE occ.sandbox_policies SET version=$1,document=$2 WHERE agent_id=$3",
-              [savedPolicy.version, savedPolicy, original.agent_id],
-            );
-            await assert.rejects(
-              insert(
-                {
-                  ...spec,
-                  sandbox_policy: {
-                    version: savedPolicy.version,
-                    driverId: "sandbox",
-                    implementation: "openshell",
-                    defaults: {},
-                    additions: [],
-                    repositoryNetworkPolicy: {
-                      version: 1,
-                      grants: [],
-                      identity: '{"version":1,"grants":[]}',
-                    },
-                  },
-                },
-                4,
-              ),
-              { code: "23514", constraint: "agent_revisions_credential_deployment" },
-            );
-          } finally {
-            await db.app.query("ROLLBACK");
-          }
           await assertDeploymentBinaries(spec, insert);
         }
       });
@@ -6878,6 +6823,7 @@ test(
       [152, "preModelProviderDiscovery"],
       [153, "prePlatformDrivers"],
       [154, "preOAuthModelProviders"],
+      [155, "preRetireSavedRepositoryPolicy"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7127,6 +7073,7 @@ test(
       [152, "preModelProviderDiscovery"],
       [153, "prePlatformDrivers"],
       [154, "preOAuthModelProviders"],
+      [155, "preRetireSavedRepositoryPolicy"],
     ]) {
       assert.ok(Object.hasOwn(catalogs, history), `Missing catalog for ${history}`);
       histories.set(prefix, history);
@@ -7979,6 +7926,7 @@ test(
       [152, "preModelProviderDiscovery"],
       [153, "prePlatformDrivers"],
       [154, "preOAuthModelProviders"],
+      [155, "preRetireSavedRepositoryPolicy"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -8179,7 +8127,8 @@ test(
           history === "preAgentRevisionDevelopment" ||
           history === "preAdminSelectedMcpRecipients" ||
           history === "preModelProviderBasePaths" ||
-          history === "preModelProviderDiscovery"
+          history === "preModelProviderDiscovery" ||
+          history === "preRetireSavedRepositoryPolicy"
         ) {
           // Fail after the only ALTER to verify rollback of the new column or replaced constraint.
           rollbackEvent = "ddl_command_end";
@@ -9908,20 +9857,6 @@ test(
       );
     assert.ok((await read()).length > 0);
     await write(32);
-    // Keep scoped repository grants while increasing ordinary network-rule capacity.
-    await db.app.query(
-      "UPDATE occ.sandbox_policies SET version=version+1, document=jsonb_set(jsonb_set(document,'{version}',to_jsonb(version+1)),'{repositoryNetworkPolicy}',$2::jsonb) WHERE namespace_id=$1",
-      [
-        namespaceId,
-        JSON.stringify([
-          {
-            repository: "example/project",
-            access: "read",
-            apiLimits: { issues: "none", pull_requests: "read" },
-          },
-        ]),
-      ],
-    );
     const retained = await read();
     await assert.rejects(write(33), {
       code: "23514",

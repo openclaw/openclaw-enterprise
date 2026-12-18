@@ -1,7 +1,7 @@
 ---
 created: 2026-10-15
-updated: "2026-12-16"
-last_updated_session: "authoring-run/e16aa9e1-7ead-4c76-9238-666d537bb857"
+updated: 2026-12-17
+last_updated_session: authoring-run/4211d8eb-45c9-4ae9-b086-2aba8668a6c3
 ---
 
 # Agent sandbox policy flow
@@ -45,7 +45,7 @@ graph TD
 ```
 
 Verify provider enforcement separately. Live application requires an eligible
-running revision without saved or deployed repository lists, even `[]`.
+running revision without managed repository access.
 
 ## Execution Trace
 
@@ -148,24 +148,19 @@ withdrawal. The public metadata GET remains independent. See
 additions and version in the save transaction. The only facet is `networking`.
 `TEMPORARY_API_WILL_BREAK_IN_FUTURE_setAgentSandboxPolicyEditing` requires
 Installation and Agent administration. New Agents start with editing disabled.
-Enabling editing requires a Driver that supports per-Agent network policy,
-even for an Agent with a saved repository list.
+Enabling editing requires a Driver that supports per-Agent network policy.
 
 A trigger creates one policy per Agent. PostgreSQL constrains ownership,
 document shape, application identity and version changes. Both stores retain
 pending applications. The Worker records the provider version and outcome.
 Agent deletion removes the policy and its IAM grants.
 
-With Agent and SandboxPolicy `read`, GET returns the repository ceiling and
-any [separately saved list](../reference/sandbox-policies.md#separately-saved-repository-grants).
-The Console displays the list read-only. Agent creation and Sandbox policy PUT
-reject `repositoryNetworkPolicy`. PUT rejects `resetLegacyRepositoryPolicy`
-and preserves any saved list when updating ordinary additions.
-
-For Agents with a `protected` revision, the [upgrade](../../migrations/0147_retire_protected_revision_settings.sql)
-checks Stop, pending work and repository selections under lock. It withdraws
-nonempty lists, then removes the empty list. Each change advances the policy
-version and preserves additions and application evidence.
+With Agent and SandboxPolicy `read`, GET returns the Namespace's repository
+limits. The Agent draft owns repository selections. During deployment,
+`packages/occ/src/repository-network-policy.ts:admitDeploymentRepositoryPolicy`
+checks the derived grants against the ceiling and Namespace approvals. The
+Sandbox Driver must support the policy. OCC records the approved grants in
+`AgentRevision.sandboxPolicy.repositoryNetworkPolicy`, not in editable additions.
 
 On the Source-backed path, an authorized operator edits Git access in the Agent
 draft. Removing the selections requests withdrawal from the active revision
@@ -203,12 +198,11 @@ verifies the current policy against the replacement revision's baseline before
 composing managed Git routes. OpenClaw workers use the Supervisor CA for
 inspected GitHub reads, even without a Git credential.
 
-For saved repository grants, `packages/occ/src/deployment-channels.ts:startDeploymentValidation`
-checks admission before Channel Secret handoff. Preview shares that transaction.
-Both preview and `admitPreparedDeployment` use Read Committed and lock the ceiling
-before the Namespace so IAM sees changes committed during the wait.
-Dependencies return retryable 503, incompatible Compute 409, IAM denials 403
-and credential failures the Channel response.
+Before handing a credential to a Channel Driver,
+`packages/occ/src/deployment-channels.ts:validateSourceCredential` rechecks
+the caller's authority, the binding and the Source under lock.
+`admitPreparedDeployment` locks the ceiling before the Namespace and rechecks
+deployment authority after the wait.
 
 `applyAgentSandboxPolicy` requires the exact active revision and a supporting
 Driver. Repository delivery requires deployment. With staged credentials,
@@ -353,6 +347,7 @@ credentialed hosts, ports and paths before persistence.
 
 ## Changelog
 
+- 2026-12-17 23:40: Trace repository grants from Agent selections to the revision. (authoring-run/4211d8eb-45c9-4ae9-b086-2aba8668a6c3 - f20897d66e18902b7a3c40992f2158f769be7ea7)
 - 2026-12-16 20:29: Trace live edits after activation and withdrawal of credential routes. (authoring-run/e16aa9e1-7ead-4c76-9238-666d537bb857 - 7f9e5c3039)
 
 - 2026-12-16 18:56: Reject unaccounted Plugin requests during recovery. (authoring-run/49bc282a-a88c-4afd-8f9a-f994de77ca5a - e469955bd12108e10744f592e8cb0dca6be15e05)

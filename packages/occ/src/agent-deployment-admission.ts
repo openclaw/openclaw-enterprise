@@ -11,7 +11,7 @@ import { assertAgentConfiguration } from "./deployment-policy.ts";
 import { admitDeploymentRepositoryPolicy } from "./repository-network-policy.ts";
 import { validateRepositoryBrokerNetworkProxy } from "./repository-policy.ts";
 import { driverOperation } from "./driver-operation.ts";
-import { deploymentSandboxPolicy, type createSandboxPolicyOperations } from "./sandbox-policy.ts";
+import type { createSandboxPolicyOperations } from "./sandbox-policy.ts";
 import { isDeepStrictEqual } from "node:util";
 import {
   ANY_EXECUTABLE,
@@ -142,7 +142,6 @@ import {
   NamespaceNotReadyError,
   CREDENTIAL_PROXY_SELECTION_CONFLICT_MESSAGE,
   ResourceStateConflictError,
-  RepositoryPolicyDeploymentConflict,
   ScopeViolationError,
 } from "./errors.ts";
 import type { createHarnessAuthOperations } from "./harness-auth.ts";
@@ -152,7 +151,10 @@ import type { NativeWorkerSupportSource } from "./native-worker-support.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import type { PlatformReadView } from "./ports/platform-read-view.ts";
 import type { createPluginDiscovery } from "./plugin-discovery.ts";
-import type { createRepositoryPolicyOperations } from "./repository-policy.ts";
+import type {
+  createRepositoryPolicyOperations,
+  StagedRepositorySelection,
+} from "./repository-policy.ts";
 import { exactNamespace, lockNamespace, namespaceIdentity } from "./resource-scope.ts";
 
 export interface FirstDeploymentGuard {
@@ -249,8 +251,6 @@ export interface DeploymentAdmissionDependencies {
     ReturnType<typeof createRepositoryPolicyOperations>,
     | "admitRepositoryCredentials"
     | "applyRepositoryStandingApproval"
-    | "repositoryNetworkPolicyCeiling"
-    | "repositoryGrantAuthority"
     | "usesLiveGitHubPolicy"
     | "reviewRepositoryAccess"
     | "lockLiveReview"
@@ -259,7 +259,7 @@ export interface DeploymentAdmissionDependencies {
   readonly prepareGitHubAppSource: ManagedCredentialSources["prepareDeploymentGitHubAppSource"];
   readonly sandboxPolicy: Pick<
     ReturnType<typeof createSandboxPolicyOperations>,
-    "admitDeploymentSnapshot"
+    "admitDeploymentSnapshot" | "authorizeRepositoryDeployment"
   >;
   readonly plugins: Pick<
     ReturnType<typeof createAgentPluginValidation>,
@@ -1464,14 +1464,12 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       ordinaryPreparation ??
       (first && "prepared" in first.preparation ? first.preparation.prepared : undefined);
     try {
-      // Finish remote reads before taking the deployment locks, including channel preview.
+      // Finish remote reads before taking the deployment locks.
       if (!first || prepared) {
         request.hosted = await dependencies.prepareHostedAccountRequests(principalId, input);
       }
       if (prepared) {
-        await dependencies.channels.validatePreparedChannels(principalId, input, prepared, () =>
-          admitPreparedDeployment(request, true),
-        );
+        await dependencies.channels.validatePreparedChannels(principalId, input, prepared);
       }
     } catch (error) {
       if (!first) {
@@ -1506,20 +1504,11 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         candidate.namespaceId,
         candidate.configurationId,
       );
-      const policy = await deploymentSandboxPolicy(
-        state,
-        dependencies.authority,
+      await dependencies.sandboxPolicy.authorizeRepositoryDeployment(
         principalId,
         input.namespaceId,
         input.agentId,
-        input.expectedRepositoryPolicyVersion,
-        true,
       );
-      if (policy?.repositoryNetworkPolicy !== undefined) {
-        throw new ResourceStateConflictError(
-          "An existing repository network policy conflicts with the Agent's GitHub access selection. Review the saved grants before deploying.",
-        );
-      }
       if ((await exactNamespace(state, input.namespaceId)).status !== "ready") {
         throw new NamespaceNotReadyError();
       }
@@ -1679,24 +1668,17 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     auditEvent: ((result: Readonly<AuthorizedAgentDeployment>) => AuditEvent) | undefined;
   };
 
-  function admitPreparedDeployment(request: AdmissionRequest, preview: true): Promise<() => void>;
-  function admitPreparedDeployment(
-    request: AdmissionRequest,
-  ): Promise<Readonly<AuthorizedAgentDeployment> | Readonly<FirstDeploymentReceipt>>;
-  function admitPreparedDeployment(
-    {
-      principalId,
-      input,
-      resolveHarness,
-      ordinaryPreparation,
-      preparedPlatform,
-      repository,
-      hosted,
-      first,
-      auditEvent,
-    }: AdmissionRequest,
-    preview = false,
-  ) {
+  function admitPreparedDeployment({
+    principalId,
+    input,
+    resolveHarness,
+    ordinaryPreparation,
+    preparedPlatform,
+    repository,
+    hosted,
+    first,
+    auditEvent,
+  }: AdmissionRequest) {
     namespaceIdentity(input.namespaceId);
     const admit = async (state: PlatformUnitOfWork) => {
       await dependencies.authority.holdAuthority(state);
@@ -1706,10 +1688,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         namespaceId: input.namespaceId,
       };
       await dependencies.authority.authorize(principalId, "deploy", target);
-      // The Channel handoff already holds the shared lock for its nested policy preview.
-      if (!preview) {
-        await state.installations.holdSandboxNetworkPolicyCeiling("shared");
-      }
+      await state.installations.holdSandboxNetworkPolicyCeiling("shared");
       const namespace = await lockNamespace(state, input.namespaceId);
       if (repository?.live) {
         await dependencies.repositoryPolicy.lockLiveReview(
@@ -1729,22 +1708,12 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         );
       }
       if (first === undefined) {
-        await deploymentSandboxPolicy(
+        await dependencies.provisioningWorker.guardAgentProvisioning(
           state,
-          dependencies.authority,
-          principalId,
           namespace.id,
           agent.id,
-          input.expectedRepositoryPolicyVersion,
+          true,
         );
-        if (!preview) {
-          await dependencies.provisioningWorker.guardAgentProvisioning(
-            state,
-            namespace.id,
-            agent.id,
-            true,
-          );
-        }
       }
       const lockedAgent = await state.agents.lockAgent(namespace.id, agent.id);
       if (!lockedAgent) {
@@ -1772,9 +1741,6 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           first.digest,
         );
         if (receipt !== undefined) {
-          if (preview) {
-            throw new ResourceStateConflictError("The first deployment already has a receipt.");
-          }
           return receipt;
         }
         if (lockedAgent.status !== "active") {
@@ -1813,24 +1779,20 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         }
       }
       await refuseActiveStagedReplacement(state, lockedAgent);
-      const policy = await deploymentSandboxPolicy(
-        state,
-        dependencies.authority,
-        principalId,
-        namespace.id,
-        lockedAgent.id,
-        input.expectedRepositoryPolicyVersion,
-        repository !== undefined,
-      );
+      if (repository) {
+        await dependencies.sandboxPolicy.authorizeRepositoryDeployment(
+          principalId,
+          namespace.id,
+          lockedAgent.id,
+        );
+      }
+      const policy = await state.sandboxPolicies.find(namespace.id, lockedAgent.id);
       const desiredRepository =
         lockedAgent.repositoryAccess?.githubAppClientId &&
         lockedAgent.repositoryAccess.repositories.length !== 0
           ? lockedAgent.repositoryAccess
           : undefined;
-      if (
-        !isDeepStrictEqual(repository?.access, desiredRepository) ||
-        (repository !== undefined && policy?.repositoryNetworkPolicy !== undefined)
-      ) {
+      if (!isDeepStrictEqual(repository?.access, desiredRepository)) {
         throw new ResourceStateConflictError(
           "The saved GitHub App or repository access changed. Review the Agent before deploying.",
         );
@@ -1870,7 +1832,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         prepared,
         first !== undefined,
       );
-      if (first !== undefined && !preview) {
+      if (first !== undefined) {
         await dependencies.provisioningWorker.guardAgentProvisioning(
           state,
           namespace.id,
@@ -2103,8 +2065,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       const repositorySources = credentialSources.filter(
         ({ sourceType }) => sourceType === "github-app-installation",
       );
-      let repositoryGrants = policy?.repositoryNetworkPolicy;
-      let stagedRepositorySource: Readonly<GitHubAppInstallationCredentialSource> | undefined;
+      let repositorySelection: StagedRepositorySelection | undefined;
       if (repository) {
         const source = await state.credentialSources.lockCredentialSource(
           namespace.id,
@@ -2123,13 +2084,13 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
             "GitHub repository access requires a ready Source owned by the Agent's TokenService.",
           );
         }
-        repositoryGrants = repository.resolveGrants(source);
-        if (!repositoryGrants?.length) {
+        const grants = repository.resolveGrants(source);
+        if (!grants?.length) {
           throw new ResourceStateConflictError(
             "The approved GitHub installation does not cover the saved repository access. Review the selected App and repositories.",
           );
         }
-        stagedRepositorySource = source;
+        repositorySelection = { source, grants };
       } else if (repositorySources.length > 0) {
         throw new ResourceStateConflictError(
           "Configure GitHub access on the Agent to deploy with a GitHub App Source.",
@@ -2142,14 +2103,12 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           { ...approvedHarness, mode: lockedAgent.executionMode },
           sandbox?.id,
           Date.parse(createdAt),
-          stagedRepositorySource && repositoryGrants
-            ? { source: stagedRepositorySource, grants: repositoryGrants }
-            : undefined,
+          repositorySelection,
           repository?.live,
         );
       const admittedRepository = admitRepository();
       const resolvedRepositoryCredentials = admittedRepository?.credentials;
-      if (resolvedRepositoryCredentials !== undefined && stagedRepositorySource === undefined) {
+      if (resolvedRepositoryCredentials !== undefined && repositorySelection === undefined) {
         validateRepositoryBrokerNetworkProxy(revisionHarness, admittedConfiguration, sandbox);
       }
       const repositoryCredentials =
@@ -2160,17 +2119,17 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           resolvedRepositoryCredentials,
         );
       let stagedRepository: Parameters<typeof buildCredentialPolicy>[6];
-      if (stagedRepositorySource) {
+      if (repositorySelection) {
         if (
           !admittedRepository?.stagedAdmission ||
           repositoryCredentials?.authorization !== "credential_source"
         ) {
           throw new ResourceStateConflictError(
-            "The staged Repository Source and saved grants cannot be admitted.",
+            "The selected Repository Source and repository grants cannot be admitted.",
           );
         }
         stagedRepository = {
-          source: stagedRepositorySource,
+          source: repositorySelection.source,
           ...admittedRepository.stagedAdmission,
         };
       }
@@ -2191,11 +2150,6 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       ) {
         throw new ResourceStateConflictError(
           "Staged credential delivery cannot share an execution with other credential delivery.",
-        );
-      }
-      if (stagedCredential && repositoryGrants !== undefined && stagedRepository === undefined) {
-        throw new ResourceStateConflictError(
-          "Staged credential delivery cannot enforce the saved repository network policy. Review the policy and execution mode before deploying.",
         );
       }
       const delivery =
@@ -2302,12 +2256,8 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       }
       if (stagedRepository === undefined && admittedRepository?.requiresNetworkPolicy) {
         throw new ResourceStateConflictError(
-          "Repository restrictions require a saved native repository network policy.",
+          "Repository restrictions require a native repository network policy.",
         );
-      }
-      if (stagedRepository === undefined && repositoryGrants !== undefined) {
-        // A saved empty list withdraws every grant. Treating it as absent would restore access.
-        throw new RepositoryPolicyDeploymentConflict();
       }
       const admission = {
         ...(credentialDeployment === undefined ? {} : { credentialDeployment }),
@@ -2329,14 +2279,9 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         );
       }
       const { sandboxPolicy, ownerUnchanged } = admitDeploymentRepositoryPolicy(
-        () => sandboxSnapshot,
-        repositoryGrants,
-        admittedRepository?.stagedPolicy?.ceiling ??
-          dependencies.repositoryPolicy.repositoryNetworkPolicyCeiling,
+        sandboxSnapshot,
+        admittedRepository?.stagedPolicy,
         sandbox,
-        () =>
-          admittedRepository?.stagedPolicy?.authority ??
-          dependencies.repositoryPolicy.repositoryGrantAuthority(namespace.id),
         policyScope,
       );
       const gatewayProxyAdmission = await admitNetworkProxy(
@@ -2427,10 +2372,6 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           }
         }
       };
-      if (preview) {
-        // The Channel caller starts validation under these locks and rolls back its unit.
-        return assertRepositoryPolicyCurrent;
-      }
       if (compute.requiresAgentRuntimeCredentials === true) {
         await ensureRuntimeCredentials(
           compute,

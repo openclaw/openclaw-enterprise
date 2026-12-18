@@ -728,8 +728,6 @@ test("Storybook creation routes preserve persistence, recovery and malformed ter
       assert.ok("policy" in view && view.policy && typeof view.policy === "object", story);
       assert.ok("additions" in view.policy, story);
       assert.deepEqual(view.policy.additions, [], story);
-      // An empty repositoryNetworkPolicy would deny all repositories.
-      assert.equal(Object.hasOwn(view.policy, "repositoryNetworkPolicy"), false, story);
     }
   });
 
