@@ -85,11 +85,13 @@ Early returns reduce nesting, not the number of semantic cases. Preserve conditi
 order, effect order, distinct outcomes, and cleanup. Keep acquisition and cleanup
 in their actual scope, using `finally` where needed.
 
-Choose the branch by the decision it makes. Use an `if` or a simple ternary for
-a yes/no question such as whether the report is empty. When each kind needs
-a different action, match the tag exhaustively with `ts-pattern`, even for two
-kinds. A new format should force a choice of writer, not silently use the writer
-for the other format. Use a match instead of nested ternaries.
+Make the reason for each action clear. A simple condition can answer a yes/no
+question: `mode !== "oauth"` can hide OAuth controls. It cannot tell you to
+ask for a static key. That requires `mode === "static"`.
+
+When behavior differs by kind, make a new kind require an explicit choice at
+compile time. Prefer `ts-pattern` where supported. The [Console editor](../../apps/controller/src/console/connection-templates.mts)
+uses a typed table of serializers so each authentication method has its own entry.
 
 ## Return expected outcomes as values
 

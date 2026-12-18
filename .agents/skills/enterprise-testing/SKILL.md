@@ -77,28 +77,24 @@ Preserve the default kubeconfig, active context and unrelated clusters. Delete
 only the disposable cluster. For API and Worker tests, have the administrator
 create a dedicated `openclaw_k8s_*` database and use the roles above.
 
-For the [HTTP fixture](../../../docs/testing/kubernetes.md#kubernetes-http-fixture),
-run all three files sequentially without skips. Verification fails if fixtures,
-permissions, network enforcement or a requested cluster are missing. The fixture
-covers API, RBAC, workloads, reconciliation and NetworkPolicy. It does not prove
-shared-cluster admission controls. Neither fixtures nor in-memory tests prove
-real Gateway, Codex WebSocket or model execution, or production deployment.
+Run the full [HTTP fixture suite](../../../docs/testing/kubernetes.md#kubernetes-http-fixture)
+as documented, without skips. Missing fixtures, permissions, network enforcement
+or a requested cluster fail verification. Fixtures and in-memory tests do not
+prove shared-cluster admission, real Gateway or Codex execution, model calls
+or production deployment.
 
-For [model turns](../../../docs/testing/kubernetes.md#run-the-real-runtime-suite-directly),
-use approved digest-pinned Gateway and Codex images. Import local tags into k3d
-and register their immutable references in k3s. Preserve exact Agent-owned
+Follow the [model turn procedure](../../../docs/testing/kubernetes.md#run-the-real-runtime-suite-directly)
+with approved digest-pinned Gateway and Codex images. Preserve exact Agent-owned
 transport and model Secrets, projected workload identity, limits on Pod-local
 writable state and default-deny networking. Fail closed on missing Agent credentials.
 
-For direct delivery in this suite, use static Credential Sources and opt into
+Direct model delivery in this suite requires static Credential Sources and explicit
 [development mode](../../../docs/reference/agents/deployment.md#development-mode)
 on each deployment. [Embedded OpenClaw](../../../docs/reference/drivers/kubernetes-compute/gateway-credentials.md#embedded-openclaw)
-receives the key in its shared Gateway Pod. For plain Dedicated Codex, only the
-Codex Pod receives it. The separate Gateway registers the selected `codex/<model>`
-under `models.providers.codex` with `api: "openai-responses"` and a fail-closed
-`baseUrl: "http://127.0.0.1:9"`. It uses an authenticated WebSocket to Codex,
-which calls the model. For proxied delivery, follow the
-[Credential Proxy contract](../../../docs/reference/drivers/credential-proxy.md).
+receives the key in its shared Gateway Pod. For plain Dedicated Codex, only
+the Codex Pod receives it. The separate Gateway must [block local model calls](../../../docs/reference/presets.md#standard-harness-presets)
+and use an authenticated WebSocket to Codex. For proxied delivery, follow
+the [Credential Proxy contract](../../../docs/reference/drivers/credential-proxy.md).
 
 [Routing](../../../docs/testing/kubernetes.md#private-gateway-routing) and
 [OTLP](../../../docs/testing/local.md#kubernetes-observability-acceptance) have

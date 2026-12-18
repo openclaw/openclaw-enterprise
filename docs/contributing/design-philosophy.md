@@ -86,9 +86,12 @@ ownership handles; copying their fields does not create an independent resource.
 
 ## Match precision to consequences
 
-Validate external data at the responsible trust boundary. Use admitted values
-and rely on database constraints for the invariants they enforce. For each
-further check, ask what could have changed or come from a different authority.
+Validate external data at the responsible trust boundary. A database constraint
+can reject an invalid write, but it does not own the business rule. For a
+fixed model catalog, OCC checks that the selected default is listed so it
+can tell the caller which field to correct.
+
+Reuse a decision only while its inputs and authority remain valid.
 For example, an administrator can revoke access while an operation waits in
 the queue. The [Worker](../flows/controller-worker.md) needs a fresh authorization
 decision even though the API already checked permission. Both use the same IAM

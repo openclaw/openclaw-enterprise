@@ -18,19 +18,22 @@ successful mutations and authorization denials.
 
 ## Development style
 
-Start with the caller's task. Read the [platform design and implementation status](docs/design.md#implementation-status)
-and the owning feature reference. Trace the real workflow through the source,
-flows and tests. Use the [design guidance](docs/contributing/design-philosophy.md)
-to choose the simplest complete design for the approved behavior, including
-ordinary variations. Then minimize the diff.
+Trace the caller's task through source, flows and tests. Read the
+[platform design and implementation status](docs/design.md#implementation-status)
+and the owning reference. Choose the [simplest complete design](docs/contributing/design-philosophy.md)
+for the approved behavior and its ordinary variations. Then minimize the diff.
 
-Before imposing a restriction or calling it a blocker, identify what would
-break without it and which operation needs it. A guard or a tested example
-alone does not establish a requirement. If the reason is unclear, say so.
+Before imposing a restriction or declaring a blocker, identify which operation
+needs it and what would break without it. Guards and examples alone don't
+establish requirements. Say when the reason is unclear.
 
 Keep each decision with its owner. Recheck facts that can change or cross a
 trust boundary. Preserve authorization and reject rules the implementation
 cannot enforce. See [credential policy and enforcement](docs/design/credential-proxy-architecture.md).
+
+Choose actions by the authoritative discriminator or capability. Don't infer
+a variant from a missing field or by excluding another. Handle distinct
+cases explicitly and exhaustively.
 
 Deliver capabilities through their platform primitive, including composition,
 lifecycle and a real caller in the regular Agent workflow. Extend the existing
@@ -116,9 +119,11 @@ independent valid work available.
 
 ## Validation boundary
 
-Prefer enforcing persisted-data invariants in database constraints. Do not
-repeat database-enforced validation in application logic; an in-memory storage
-adapter may mirror a constraint when it substitutes for the database.
+Define each platform business rule once in OCC, not in SQL. OCC enforces the
+selected IAM Driver's authorization decisions. PostgreSQL protects structural
+and relational integrity, uniqueness, immutability and transactional consistency.
+Keep existing enforcement until you verify equivalent protection on every
+affected path.
 
 ## Deferred implementation
 
@@ -159,8 +164,8 @@ relevant dependencies, including consequential failures. If no test covers
 the workflow, add one at its boundary. Unit tests and mocks of the behavior
 under test cannot replace this proof.
 
-Use [enterprise-testing](.agents/skills/enterprise-testing/SKILL.md) to select
-proof and diagnose CI. Follow its [integration requirements](.agents/skills/enterprise-testing/SKILL.md#running-integration-tests)
+Follow [enterprise-testing](.agents/skills/enterprise-testing/SKILL.md) for proof
+selection, CI diagnosis, [integration requirements](.agents/skills/enterprise-testing/SKILL.md#running-integration-tests)
 and [runtime safeguards](.agents/skills/enterprise-testing/SKILL.md#real-runtime-boundaries).
 Use authorized credentials and isolated, disposable resources. Never substitute
 a fake for requested runtime proof or skip it. Report missing prerequisites

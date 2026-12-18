@@ -202,10 +202,9 @@ use formatting, builds, and link checks; do not add or run tests solely for pros
   boundary.
 - Place shared utilities in focused modules under `packages/utils/src/` when
   they serve multiple consumers. Keep feature-specific helpers with their owner.
-- Prefer a named type for unions of three or more alternatives. Name object
-  variants, reuse domain types and keep names local unless another module needs
-  them. Follow the [branching guidance](contributing/readable-code.md#prefer-stable-bindings-and-early-returns)
-  for exhaustive matches and yes/no questions.
+- Reuse domain types. Name variants when it makes a union easier to read.
+  Keep names local unless another module needs them. See [branching guidance](contributing/readable-code.md#prefer-stable-bindings-and-early-returns)
+  for exhaustive handling and yes/no questions.
 - Use the repository formatter for authored TypeScript, JavaScript,
   configuration and Markdown, and `gofmt` for Go. With matching dependencies
   installed, run `pnpm format:fix`, inspect the diff, then `pnpm format:check`.

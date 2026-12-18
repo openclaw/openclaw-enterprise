@@ -37,10 +37,11 @@ JavaScript at that URL. Run `pnpm typecheck` to check the browser code.
 - **Feedback.** `statusBlock(tone, label, body)` uses `info`, `success`, `warning`,
   or `danger`. Report only what the operation confirms. A `204` can confirm
   deletion without a body. A `202` can confirm that work was queued, not that
-  it finished. When relying on returned state, verify the resource and expected
-  change before reporting success or granting access. If the outcome is unknown,
-  say so and check the affected resource as the API allows. Never repeat a
-  write to find out.
+  it finished. Verify returned state against the intended resource and change
+  before reporting success. Before granting access that depends on a write,
+  confirm the resource, principal and required saved state. If the outcome is
+  unknown, withhold the grant, say so and check the resource as the API allows.
+  Never repeat a write to find out.
 - **Background updates.** Preserve focus, text selection, and reading position when
   a poll updates the page. Use `setText` for plain text and `setHidden` for visibility
   to skip unchanged DOM writes. If an update hides or removes a control, move focus

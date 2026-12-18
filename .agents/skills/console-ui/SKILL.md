@@ -21,9 +21,8 @@ For changes to pages, shared components or Agent lifecycle controls:
    including empty, loading, missing credentials, errors and permissions where
    relevant. Rebuild from the changed source and try the controls in a browser.
 2. Capture screenshots and a [short video](../pr-walkthrough/SKILL.md) of the
-   action and result. Lead with desktop. For responsive changes, also show the
-   phone state. Record a second video only if the interaction differs. Prefer
-   before and after views. Check playback and refresh evidence after UI changes.
+   action and result. Show desktop first and phone for responsive changes.
+   Prefer before and after views. Check playback against the final UI.
 3. Give the user the media and story names or links in the task conversation.
    Identify the tested commit and environment, what the evidence shows and what
    remains unverified. Label Storybook as simulated. When asked for end-to-end
