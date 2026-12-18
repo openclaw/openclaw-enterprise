@@ -1326,6 +1326,7 @@
           "a provider-owned Codex Harness with a working model starts the app-server and serves no status": "drivers/sandbox/openshell/provision",
           "the OpenShell client reads a held failure from the real Harness wrapper through the service host": "agent/diagnose",
           "runtime wrapper status servers answer 400 to a request target that is not a path": "agent/diagnose",
+          "the native worker accepts the CLI's normalized Vertex model but not a different model": "agent/switch-model",
           "a provider-owned native OpenClaw worker serves its held model-check failure to the transport token holder": "agent/diagnose",
           "OpenShell PAT readiness requires the serving process's authentication through its exact service": "drivers/sandbox/openshell/provision",
           "OpenShell PAT status closes unresponsive upgraded peers within its cleanup bound": "drivers/sandbox/openshell/provision",
