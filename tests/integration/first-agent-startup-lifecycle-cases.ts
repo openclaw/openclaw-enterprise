@@ -118,15 +118,6 @@ export function registerFirstAgentDeploymentCases({
           : directModelCapabilities;
         let capabilities: Record<string, unknown> = expectedCapabilities;
         let incompleteLookup = false;
-        const networkPath = `${agentPath}/sandbox-policy/networking`;
-        const modelGrants = ["auth.openai.com", "chatgpt.com"].map((host) => ({
-          id: `fixture-${host.replaceAll(".", "-")}`,
-          binary: "/app/fixture-linux-x64/codex/bin/codex",
-          host,
-          ports: [{ from: 443, to: 443 }],
-        }));
-        let savedGrants: unknown[] | undefined;
-        let editingEnabled = false;
         let deploymentReads = 0;
         const unexpected: string[] = [];
         // Run the real helper and HTTP client against supported API envelopes. The
@@ -261,24 +252,6 @@ export function registerFirstAgentDeploymentCases({
                 data = revision ? [{ id: revision.id }] : [];
                 meta.nextCursor = replaced ? "v1.2" : null;
                 break;
-              case `GET ${networkPath}`:
-                data = {
-                  editingEnabled,
-                  policy: { version: 1, additions: [] },
-                  ceiling: modelGrants,
-                };
-                break;
-              case `PATCH ${networkPath}/editing`:
-                assert.deepEqual(body, { enabled: true });
-                editingEnabled = true;
-                data = agent;
-                break;
-              case `PUT ${networkPath}`:
-                assert.equal(editingEnabled, true);
-                assert.deepEqual(body, { expectedVersion: 1, additions: modelGrants });
-                savedGrants = modelGrants;
-                data = { version: 2, additions: savedGrants };
-                break;
               case `POST ${agentPath}/deploy`: {
                 assert.deepEqual(body, { development: !proxied });
                 if (replaced) {
@@ -298,7 +271,6 @@ export function registerFirstAgentDeploymentCases({
                 );
                 const values = record(withGatewaySecurityDefaults(record(servedConfiguration)));
                 if (proxied) {
-                  assert.deepEqual(savedGrants, modelGrants);
                   record(record(values.agents).defaults).workspace = "/sandbox/oce/workspace";
                   const appServer = record(
                     record(record(record(record(values.plugins).entries).codex).config).appServer,

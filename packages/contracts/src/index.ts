@@ -7,7 +7,9 @@ import type { AgentNetworkProxy } from "./agent-network-proxy.ts";
 import type { HarnessAuthBindingSchema } from "./api/common.ts";
 import type { ConnectionEndpoint } from "./connection-templates.ts";
 import type { CredentialClient } from "./credential-clients.ts";
+import type { DeploymentRequestMatch } from "./credential-deployment.ts";
 import type { DeploymentPolicy } from "./deployment-policy.ts";
+import { validateMatches } from "./deployment-request-match.ts";
 import {
   PluginReleaseSchema,
   type PluginRelease,
@@ -99,8 +101,11 @@ export { SandboxPolicyDecisionSchema, validSandboxPolicyDecision } from "./sandb
 import type { SandboxPolicySnapshot } from "./sandbox-policy.ts";
 
 export type {
+  PublicOnlyAddition,
+  SandboxNetworkEndpoint,
   SandboxNetworkGrant,
   SandboxNetworkPolicyDefault,
+  SandboxNetworkPolicyRule,
   SandboxPolicy,
   SandboxPolicySnapshot,
   SandboxPolicyApplication,
@@ -109,14 +114,27 @@ export type {
   SandboxPolicyRecommendations,
 } from "./sandbox-policy.ts";
 export {
+  ANY_EXECUTABLE,
   SandboxNetworkGrantSchema,
   SandboxNetworkGrantsSchema,
+  SandboxNetworkPoliciesSchema,
   SandboxNetworkPolicyConfiguration,
+  isSandboxNetworkPolicyBinaries,
+  sandboxNetworkPolicyBinaries,
   parseSandboxNetworkPolicyDefaults,
   requireNoSandboxNetworkPolicyDefaults,
   validateSandboxNetworkGrants,
   createSandboxNetworkGrantChecker,
+  mergedPortRanges,
 } from "./sandbox-policy.ts";
+export {
+  derivePublicOnlyAdditions,
+  SandboxNetworkRangeLimitError,
+  sandboxNetworkAuthorityRetained,
+  splitSandboxNetworkAdditions,
+  validatePublicOnlyAdditions,
+  type ScopedSandboxNetworkGrant,
+} from "./sandbox-network-authority.ts";
 export {
   maxRepositoryNetworkGrants,
   parseRepositoryApiLimits,
@@ -364,6 +382,8 @@ export interface InstallationCapabilities {
   readonly deviceAuthorization?: true;
   /** Placement selected by the Installation. Admission checks each Agent and Source. */
   readonly dedicatedModelDelivery?: "direct" | "interceptor" | "proxy";
+  /** The selected delivery profile can use a saved Model Provider for inference. */
+  readonly savedModelProviders?: true;
   /** Model presets that enroll credentials through the selected TokenService and native delivery. */
   readonly modelCredentialSourcePresets?: readonly import("./model-providers.ts").SourceProviderPresetId[];
   /** Plugin catalogs by Harness. */
@@ -451,6 +471,7 @@ export type {
 } from "./model-providers.ts";
 export {
   inferenceKeyDestination,
+  isModelProviderModelId,
   isSourceProviderPresetId,
   modelProviderRequestApproved,
   normalizeInferenceBaseUrl,
@@ -959,6 +980,11 @@ export function managedCatalogEntries(releases: readonly PluginCatalogRelease[],
 }
 
 export interface PluginRevisionState {
+  /** Each Plugin keeps its own approval even when the Sandbox receives one shared request. */
+  readonly publicNetworkRequests?: readonly {
+    readonly pluginId: string;
+    readonly request: DeploymentRequestMatch;
+  }[];
   /** Compact metadata only. Full skill content stays in the immutable Namespace release. */
   readonly importedReleases?: PluginReleaseMap;
   readonly driver: PluginDriverIdentity;
@@ -1019,6 +1045,14 @@ const pluginRevision = Type.Object(
     driver: PluginDriverIdentitySchema,
     plugins: PluginDesiredStateSchema,
     importedReleases: Type.Optional(Type.Record(Type.String(), PluginReleaseSchema)),
+    publicNetworkRequests: Type.Optional(
+      Type.Array(
+        Type.Object(
+          { pluginId: Type.String({ minLength: 1 }), request: Type.Unknown() },
+          { additionalProperties: false },
+        ),
+      ),
+    ),
   },
   { additionalProperties: false },
 );
@@ -1030,7 +1064,20 @@ export function validPluginRevisionState(value: unknown): value is PluginRevisio
   if (!Check(PLUGIN_SCHEMA_REFS, pluginRevision, value)) {
     return false;
   }
-  const { driver, plugins, importedReleases = {} } = value as PluginRevisionState;
+  const {
+    driver,
+    plugins,
+    publicNetworkRequests = [],
+    importedReleases = {},
+  } = value as PluginRevisionState;
+  if (
+    publicNetworkRequests.some(
+      ({ pluginId, request }) =>
+        plugins[pluginId]?.enabled !== true || validateMatches([request], "").length > 0,
+    )
+  ) {
+    return false;
+  }
   if (!isNonEmptyString(driver.id) || !isNonEmptyString(driver.implementation)) {
     return false;
   }
@@ -1168,6 +1215,7 @@ export type AgentDesiredRuntimeState = "running" | "stopped";
  */
 export type AgentStatus = "active" | "deleting";
 export interface Agent extends Scope {
+  readonly platformDrivers?: readonly string[];
   /** Upstream proxy for Gateway channel traffic on future deployments. */
   readonly networkProxy?: AgentNetworkProxy;
   /** Installation provider selected for future deployments. */
@@ -1261,6 +1309,7 @@ export interface RevisionHarnessDescriptor extends HarnessDescriptor {
 }
 
 export interface AgentRevision extends Scope {
+  readonly platform?: readonly import("./drivers/platform/index.ts").PlatformSnapshot[];
   /** Gateway channel proxy selection saved for this deployment. */
   readonly networkProxy?: AgentNetworkProxy;
   /** Private selected owner for this revision's upstream proxy Source. */
@@ -1331,6 +1380,7 @@ export type AgentRevisionMetadata = Pick<
  */
 export type AgentRevisionSummary = AgentRevisionMetadata &
   Pick<AgentRevision, "configurationId" | "configurationGeneration" | "networkProxy"> & {
+    readonly platformDrivers?: readonly string[];
     readonly harness: RevisionHarnessDescriptor;
   };
 
@@ -1348,6 +1398,7 @@ export type AgentRevisionRead =
 export function freezeAgentRevision(revision: AgentRevision): Readonly<AgentRevision> {
   return Object.freeze({
     ...revision,
+    ...(revision.platform && { platform: immutableCopy(revision.platform) }),
     ...(revision.credentialDeployment === undefined
       ? {}
       : { credentialDeployment: immutableCopy(revision.credentialDeployment) }),
@@ -1949,12 +2000,14 @@ export type {
 } from "./drivers/token-service/index.ts";
 
 export {
-  ANY_EXECUTABLE,
   credentialHeader,
+  executablesOverlap,
   injectionRequestMatch,
   intersectCredentialRequests,
+  intersectPorts,
   requestCovered,
   validateInjectionRules,
+  validateMatches,
 } from "./deployment-request-match.ts";
 
 export {
@@ -2009,3 +2062,18 @@ export {
   sandboxDeploymentNetworkRequests,
   validateSandboxDeploymentNetworkGrants,
 } from "./sandbox-deployment-network.ts";
+
+export { PlatformManifestSchema, PlatformRegistrationSchema } from "./drivers/platform/index.ts";
+export type {
+  PlatformBinding,
+  PlatformDriver,
+  PlatformRegistration,
+  PlatformRevisionContext,
+  PlatformManifest,
+  PlatformSnapshot,
+  PlatformConsumer,
+  PlatformContainer,
+  PlatformMount,
+  PlatformVolume,
+  GatewayContribution,
+} from "./drivers/platform/index.ts";

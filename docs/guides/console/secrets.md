@@ -23,9 +23,10 @@ Creating a Source does not give an Agent access. Select the Source where the
 Agent needs the credential. This requires `operate` on that Source.
 
 For [saved Model Providers](../../reference/drivers/kubernetes-compute/model-provider.md#saved-model-providers),
-choose **Add new credential…** under **Model credential** in Create Agent.
-The Console selects the provider’s static Template. A second Agent in the same
-Namespace can reuse the Source with permission.
+choose a key or account under **Model credential** in Create Agent. To add
+one, select **Add new credential…**. If several Connection Templates match,
+choose one. Enter a key or sign in. Another Agent in the same Namespace can
+reuse the Source with permission.
 
 ## Replace or remove a credential
 
@@ -93,8 +94,9 @@ to isolate access.
 
 Start with a saved [Google Workspace Template](#share-one-sign-in-across-google-mcp-servers).
 
-1. In Google Cloud, use a **Web application** client in the project where you enabled the APIs.
-   Check the [client settings](../../../apps/controller/plugins/oce-google-workspace/README.md#read-gmail).
+1. In [Clients](https://console.cloud.google.com/auth/clients), open or create a **Web application**
+   client in the project where you enabled the APIs. Select **Use this client for an AI-powered agent**.
+   If the client also serves non-agent applications, create a separate client.
 2. In **Credentials → Connection templates**, choose **Edit** on the saved
    Template and copy the **Callback URL**. If you see **Public origin
    required**, ask the Installation operator to
@@ -130,9 +132,11 @@ Native OpenShell TokenService requires a separate connection per server.
    `https://www.googleapis.com/auth/calendar.events.readonly` for Calendar.
    To allow event changes, choose `https://www.googleapis.com/auth/calendar.events`
    for Calendar instead. **Additional scopes** accepts scopes the server advertises.
-3. Select **Enable required Google APIs**. In Google Cloud, choose the project that
-   owns the OAuth client and enable the listed APIs and MCP services. Return to
-   the Console and select **Create template**. [Register the callback and Client](#register-a-google-oauth-client)
+3. Select **Enable required Google APIs**. In the OAuth client’s project, enable the listed APIs and MCP services.
+   Under **Configure OAuth scopes**, copy **Selected scopes** into
+   [Data Access](https://console.cloud.google.com/auth/scopes) as shown in the
+   [Google Workspace setup](../../../apps/controller/plugins/oce-google-workspace/README.md#read-gmail).
+   Select **Create template** in OCE. [Register the callback and Client](#register-a-google-oauth-client)
    or reuse a compatible Client.
 4. In **Credentials → Create Credential Source**, select the saved Template and
    Client. **Permissions for this connection** starts with every allowed scope

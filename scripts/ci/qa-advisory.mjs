@@ -18,7 +18,7 @@ const fullQa = [
   {
     installation: "kubernetes",
     preset: "Codex",
-    scenarios: "console-secrets,http-chat,gateway-startup-credentials",
+    scenarios: "console-secrets,http-chat,gateway-startup-credentials,teams",
     focused: false,
   },
   {

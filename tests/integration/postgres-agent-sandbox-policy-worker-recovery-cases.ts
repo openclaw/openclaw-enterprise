@@ -5,6 +5,9 @@ import pg, { type Pool } from "pg";
 import { Type, type TSchema } from "typebox";
 import { Check } from "typebox/value";
 
+import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
+import { installationControllerOptions } from "../../apps/controller/src/composition/installation-config.ts";
+import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { sandboxNamespaceLifecycleBinding } from "../../apps/controller/src/composition/namespace-lifecycle.ts";
 import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { createOccLogger, createWorkerLogEmitter } from "../../apps/controller/src/logging.ts";
@@ -31,6 +34,13 @@ import {
   SandboxRevisionUnsupportedError,
   ScopeViolationError,
 } from "../../packages/occ/src/index.ts";
+import { prepareComputeRevision } from "../../packages/occ/src/deployment-revision.ts";
+import { kubernetesList, startKubernetesSdkApi } from "../helpers/kubernetes-sdk-api.ts";
+import { loadInstallationFile } from "../helpers/installation-file.ts";
+import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
+import { openShellWorkspaceProtocol } from "../helpers/openshell-workspace-protocol.ts";
+import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
+import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
 import { createDevelopmentComputeDriver } from "../helpers/development.ts";
 import { databaseUrl, requiresPostgres } from "../helpers/postgres-database.mjs";
 import { expireWorkLease } from "../helpers/postgres-worker-revision-queue.ts";
@@ -70,6 +80,160 @@ function readResponse<Schema extends TSchema>(response: PolicyHttpResponse, sche
   const result = response.json();
   assert.ok(Check(schema, result), response.body);
   return result;
+}
+
+async function verifyChangedClusterExclusions(t: TestContext) {
+  // Run Compute's actual startup preflight against an isolated Kubernetes wire fixture.
+  const api = await startKubernetesSdkApi(t, {
+    name: "policy-exclusions",
+    respond({ method, pathname }) {
+      if (method === "GET" && pathname === "/version") {
+        return { body: { gitVersion: "v1.35.0" } };
+      }
+      if (method === "GET" && pathname === "/api/v1/namespaces") {
+        return { body: kubernetesList("v1", "Namespace", []) };
+      }
+      return undefined;
+    },
+  });
+  const load = async (extra: string[]) => {
+    const installation = buildSandboxInstallation();
+    installation.drivers.compute.configuration.authentication = api.authentication;
+    installation.drivers.compute.configuration.network.excludedCidrs.push(...extra);
+    installation.drivers.sandbox.configuration.policy.networkPolicies = [];
+    const runtime = await loadInstallationFile(
+      t,
+      {
+        ...installation,
+        sandboxNetworkPolicyDefaults: [],
+      },
+      {
+        createOpenShellBackend: (definition) =>
+          createOpenShellBackend(definition, {
+            gatewayClient: completeOpenShellGatewayClient(openShellWorkspaceProtocol()),
+          }),
+      },
+    );
+    assert.ok(runtime?.computeDriver instanceof KubernetesComputeDriver);
+    assert.ok(runtime.sandboxDriver instanceof OpenShellSandboxDriver);
+    return {
+      ...runtime,
+      computeDriver: runtime.computeDriver,
+      sandboxDriver: runtime.sandboxDriver,
+    };
+  };
+
+  const original = await load(["192.168.57.200/32"]);
+  const grant = {
+    id: "docs",
+    binary: "/**",
+    host: "docs.example.org",
+    ports: [{ from: 443, to: 443 }],
+  };
+  const fixture = await createPostgresAgentApp(t, {
+    label: "policy-exclusions",
+    authSecret: "policy-exclusions-postgres-session-secret",
+    sandboxDriver: original.sandboxDriver,
+    controllerOptions: {
+      driverConfigurations: installationControllerOptions(original).driverConfigurations,
+      recordOperations: true,
+    },
+  });
+  const { state, pool, inject, controller, principal } = fixture;
+  const ceiling = await controller.getInstallationSandboxNetworkPolicyCeiling(principal.id);
+  await controller.updateInstallationSandboxNetworkPolicyCeiling(principal.id, ceiling.version, [
+    grant,
+  ]);
+  // The fixture supplies the unprotected Agent identity. Freeze the retained target with
+  // Kubernetes Compute's real admission, without starting a gateway or admitting a credential.
+  const { namespace, agent, revision } = await fixture.deployAgent("Live policy restart");
+  assert.deepEqual(revision.sandboxPolicy?.defaults, {});
+  assert.deepEqual(revision.sandboxPolicy?.additions, []);
+  const compute = original.computeDriver;
+  const target = prepareComputeRevision(compute, {
+    ...revision,
+    id: `rev_${randomUUID()}`,
+    revision: revision.revision + 1,
+    compute: { id: compute.id, implementation: compute.implementation },
+  });
+  const active = await state.transact(async (unit) => {
+    await unit.namespaces.lockNamespace(namespace.id);
+    const saved = await unit.revisions.createRevision(target);
+    const selected = await unit.agents.compareAndSetActiveRevision(
+      namespace.id,
+      agent.id,
+      undefined,
+      saved.id,
+    );
+    assert.equal(selected?.activeRevisionId, saved.id);
+    return saved;
+  });
+  compute.validateExecutionAdmission(active, "stored");
+  const queue = new PostgresWorkQueue(pool);
+  // Finish only fixture setup work before admitting the first ordinary route.
+  for (let claim = await queue.claim(); claim !== undefined; claim = await queue.claim()) {
+    await queue.complete(claim);
+  }
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}/sandbox-policy/networking`;
+  assert.equal((await inject("PATCH", `${path}/editing`, { enabled: true })).statusCode, 200);
+  const read = () => state.read((view) => view.sandboxPolicies.find(namespace.id, agent.id));
+  const before = await read();
+  assert.ok(before);
+  const accepted = await inject("POST", `${path}/apply`, {
+    revisionId: active.id,
+    expectedVersion: before.version,
+    additions: [grant],
+  });
+  assert.equal(accepted.statusCode, 202, accepted.body);
+  const admitted = await read();
+  assert.equal(admitted?.application?.state, "pending");
+  assert.deepEqual(admitted.application.snapshot.additions, [grant]);
+
+  // A DNS change could put the new hostname on the removed cluster address. Neither
+  // the empty defaults nor the Driver IDs identify that change. Even a read is too early.
+  const changed = await load([]);
+  const { snapshot } = admitted.application;
+  assert.deepEqual(
+    changed.sandboxDriver.admitNetworkPolicy(
+      snapshot.additions,
+      snapshot.version,
+      snapshot.defaults,
+    ),
+    snapshot,
+  );
+  assert.notEqual(changed.computeDriver.admitRevision(active), active.compute.admission);
+  const observe = t.mock.method(changed.sandboxDriver, "observeNetworkPolicy");
+  const apply = t.mock.method(changed.sandboxDriver, "applyNetworkPolicy");
+  const worker = createControllerWorker({
+    pool: new pg.Pool({ connectionString: databaseUrl }),
+    drivers: changed,
+    maxAttempts: 1,
+    pollIntervalMs: 20,
+    emit() {},
+  });
+  try {
+    await worker.start();
+    await waitFor("Worker rejects changed cluster exclusions", async () => {
+      const next = await read();
+      return next?.application?.state !== "pending" ? next : undefined;
+    });
+  } finally {
+    await worker.stop();
+  }
+  const failed = await read();
+  assert.equal(failed?.application?.reason, "SANDBOX_POLICY_VALIDATION_FAILED");
+  assert.equal(failed.application.state, "failed");
+  assert.equal(failed.application.expectedProviderVersion, undefined);
+  assert.deepEqual(failed.applied, before.applied);
+  assert.deepEqual(failed.additions, [grant]);
+  assert.equal(observe.mock.callCount(), 0);
+  assert.equal(apply.mock.callCount(), 0);
+  const current = await state.read((view) => view.agents.findAgent(namespace.id, agent.id));
+  assert.equal(current?.activeRevisionId, active.id);
+  assert.deepEqual(
+    await state.read((view) => view.revisions.findRevision(namespace.id, agent.id, active.id)),
+    active,
+  );
 }
 
 export function registerSandboxPolicyWorkerRecovery(
@@ -303,7 +467,17 @@ export function registerSandboxPolicyWorkerRecovery(
         await Promise.all(workers.map((worker) => worker.stop()));
       }
 
-      const next = await inject("PUT", path, { expectedVersion: 2, additions: [] });
+      // The exact name derives its authority exclusively from a wildcard ceiling.
+      const actor = admittedPolicy.application.requestedBy;
+      const oldCeiling = await controller.getInstallationSandboxNetworkPolicyCeiling(actor);
+      const delegated = { ...grant, id: "public", host: "download.example.org" };
+      const wildcard = { ...delegated, host: "*.example.org" };
+      const ceiling = await controller.updateInstallationSandboxNetworkPolicyCeiling(
+        actor,
+        oldCeiling.version,
+        [grant, wildcard],
+      );
+      const next = await inject("PUT", path, { expectedVersion: 2, additions: [delegated] });
       assert.equal(next.statusCode, 200, next.body);
       const applying = await inject("POST", `${path}/apply`, {
         expectedVersion: 3,
@@ -313,6 +487,9 @@ export function registerSandboxPolicyWorkerRecovery(
       const applyingPolicy = readResponse(applying, SandboxPolicyResponse).data;
       const { application } = await readPolicy();
       assert.equal(application.id, applyingPolicy.application?.id);
+      assert.deepEqual(application.snapshot.publicOnlyAdditions, [
+        { id: delegated.id, ports: delegated.ports },
+      ]);
       const configurations = new DriverConfigurationRegistry();
       configurations.register({
         capability: "sandbox",
@@ -359,6 +536,12 @@ export function registerSandboxPolicyWorkerRecovery(
       assert.equal((await readPolicy()).application.expectedProviderVersion, providerCas);
       assert.equal(providerCalls.length, 0, "the first pass only persists the provider CAS");
       await rejectRemoval("provider CAS persisted", application.id);
+      // A later administrator grants private access. Retrying this application must
+      // still hand the original public-only restriction to the Sandbox Driver.
+      await controller.updateInstallationSandboxNetworkPolicyCeiling(actor, ceiling.version, [
+        grant,
+        delegated,
+      ]);
 
       const second = await waitFor("deferred policy application is claimable", () =>
         policyQueue.claim(),
@@ -387,6 +570,11 @@ export function registerSandboxPolicyWorkerRecovery(
       const saved = readResponse(afterApplied, SandboxPolicyResponse).data;
       assert.equal(saved.version, 4);
       assert.equal(saved.application, undefined);
+
+      await t.test(
+        "a restarted Worker rejects looser cluster exclusions before the first live route",
+        verifyChangedClusterExclusions,
+      );
     },
   );
 

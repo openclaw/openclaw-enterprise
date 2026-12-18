@@ -111,15 +111,15 @@ export function createSandboxDriverWorkloadFixtures({
   }
 
   function runtimeSandboxFixture(
-    driver: Pick<OpenShellSandboxDriver, "id">,
+    driver: Pick<OpenShellSandboxDriver, "id" | "admitNetworkPolicy">,
     options: RuntimeOptions & { harnessId: "openclaw" },
   ): RuntimeFixture<NativePreparationClient>;
   function runtimeSandboxFixture(
-    driver: Pick<OpenShellSandboxDriver, "id">,
+    driver: Pick<OpenShellSandboxDriver, "id" | "admitNetworkPolicy">,
     options?: RuntimeOptions,
   ): RuntimeFixture;
   function runtimeSandboxFixture(
-    driver: Pick<OpenShellSandboxDriver, "id">,
+    driver: Pick<OpenShellSandboxDriver, "id" | "admitNetworkPolicy">,
     {
       harnessId = "codex",
       runtimeManifest = defaultCodexRuntimeManifest,
@@ -141,6 +141,7 @@ export function createSandboxDriverWorkloadFixtures({
         configuration: {},
       },
       sandboxDriverId: driver.id,
+      sandboxPolicy: driver.admitNetworkPolicy([], 1),
     } satisfies SandboxFixtureRevision;
     const nodeSetup = {
       url: nodeSetupUrl(revision, context),
@@ -183,7 +184,7 @@ export function createSandboxDriverWorkloadFixtures({
           : []),
       ],
       workspaceMounts: [],
-      credentialAttachments: [{ sourceId: "cs_test", ref: `oce-cs-${"b".repeat(24)}` }],
+      credentialAttachments: [],
       environment: [
         { name: "HOME", value: "/home/node" },
         ...(harnessId === "codex" ? [{ name: "CODEX_HOME", value: "/home/node/.codex" }] : []),

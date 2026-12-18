@@ -39,6 +39,7 @@
           "Harness migration refuses retained or queued Secret inputs and keeps editable Preset settings": "installation/upgrade",
           "Upstream proxy Source migration refuses a legacy authenticated selection without changing it": "installation/upgrade",
           "Canonical repository policy migration preserves stock TokenService metadata and revision egress": "installation/upgrade",
+          "Migration 0153 preserves saved credential binding authority": "installation/upgrade",
           "Canonical migration refuses unexplained histories before mutation": "installation/upgrade",
           "Credential Proxy preview receipts require the exact history before the shared migration": "installation/upgrade",
           "Canonical repository-prefix upgrade retains exact attempt cleanup context": "installation/upgrade",

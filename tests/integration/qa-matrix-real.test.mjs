@@ -37,27 +37,6 @@ function agentChat(f) {
   ];
 }
 
-async function managedOpenClawPod(f, agent) {
-  const { managedHarnessPodSelector, assertManagedHarnessBinding } =
-    await import("../helpers/openshell-kubernetes-real.mjs");
-  // The managed workload keeps its identity across revisions. OCC identifies
-  // the active revision and the Sandbox identifies the worker that serves it.
-  const selector = managedHarnessPodSelector(agent.namespaceId, agent.id);
-  const pods = JSON.parse(await f.kubectl("get", "pods", "-A", "-l", selector, "-o", "json"));
-  const ready = pods.items.filter(
-    (pod) =>
-      !pod.metadata.deletionTimestamp &&
-      pod.status.conditions?.some(({ type, status }) => type === "Ready" && status === "True"),
-  );
-  assert.equal(ready.length, 1, "expected one Ready OpenShell worker");
-  const [pod] = ready;
-  const owner = pod.metadata.ownerReferences.find(({ kind }) => kind === "Sandbox");
-  assert.ok(owner?.name, "OpenShell must own the worker");
-  const sandbox = await f.resource("sandboxes.agents.x-k8s.io", owner.name, pod.metadata.namespace);
-  assertManagedHarnessBinding(pod.metadata.namespace, agent.revision, sandbox, pod);
-  return pod;
-}
-
 function configureModelProvider(values, dedicated) {
   // Dedicated OpenClaw accepts only openai/<model>. Use an explicit provider
   // reference for the same staged Source. Embedded execution can also rename it.
@@ -411,6 +390,45 @@ test(
     for (const exclusion of selection.exclusions) {
       context.diagnostic(`Excluded: ${exclusion}`);
     }
+    if (selection.platformDriver) {
+      const { verifyPlatformDriver } = await import("../helpers/platform-driver-real.mjs");
+      await stage(
+        context,
+        selection.cells[0].cell,
+        "Gateway Platform composition, identity and cleanup",
+        async () => {
+          if (!selection.managed) {
+            return verifyPlatformDriver(context);
+          }
+          // Use the same API-key setup as the OpenShell withdrawal suite. Require the
+          // selected case to run even if the caller omitted a provider prerequisite.
+          const env = {
+            ...process.env,
+            OCC_TEST_OPENSHELL_K3D_REAL: "1",
+            OCC_TEST_OPENSHELL_HARNESS: "codex",
+          };
+          delete env.NODE_TEST_CONTEXT;
+          const title =
+            "The Agent Gateway uses approved Platform contributions with a managed OpenShell Harness";
+          const { stdout } = await promisify(execFile)(
+            process.execPath,
+            [
+              "--test",
+              "--test-reporter=tap",
+              "--test-name-pattern=^" + title + "$",
+              "tests/integration/openshell-withdrawal-real.test.ts",
+            ],
+            { env, timeout: 1_820_000, maxBuffer: 8 * 1024 * 1024 },
+          );
+          assert.ok(stdout.includes("ok 1 - " + title));
+          assert.match(stdout, /# pass 1\b/);
+          assert.match(stdout, /# skipped 0\b/);
+          context.diagnostic(stdout);
+        },
+        selection.scenarios[0],
+      );
+      return;
+    }
     if (selection.openshiftAdmission) {
       const { verifyQaOpenShiftAdmission } = await import("../helpers/qa-openshift-admission.ts");
       await stage(
@@ -433,13 +451,32 @@ test(
       );
       return;
     }
-    const { createQaInstallation, prepareQaPluginCatalogs, createQaAgent, cleanupQaScenario } =
-      await import("../helpers/qa-installation.mjs");
+    if (selection.sandboxNetworkPolicy) {
+      const { verifySandboxNetworkPolicy } =
+        await import("../helpers/qa-sandbox-network-policy.ts");
+      const driver = process.env.OCC_TEST_QA_SANDBOX_DRIVER;
+      await stage(
+        context,
+        driver === "openshell" ? "kubernetes/Codex/OpenShell" : "kubernetes/Codex/StrandsBox",
+        "only admitted Agent traffic reaches a private test destination after redeployment",
+        () => verifySandboxNetworkPolicy(driver),
+        "sandbox-network-policy",
+      );
+      return;
+    }
+    const {
+      createQaInstallation,
+      prepareQaPluginCatalogs,
+      createQaAgent,
+      cleanupQaScenario,
+      managedQaHarnessPod,
+    } = await import("../helpers/qa-installation.mjs");
     const { protectedText } = await import("../helpers/qa-secrets.ts");
     const { createQaBrowser } = await import("../helpers/qa-browser.mjs");
     const { prepareQaRepository, verifyQaRepository, stopQaAgent } =
       await import("../helpers/qa-repository.ts");
-    const { verifyQaSlack } = await import("../helpers/qa-slack.mjs");
+    const { prepareQaChannelEgress, verifyQaSlack } = await import("../helpers/qa-slack.mjs");
+    const { verifyQaTeamsRejection } = await import("../helpers/qa-teams.ts");
     const { assertGatewayModelTurn } = await import("../helpers/kubernetes-real.ts");
     if (selection.channelUpgrade) {
       await stage(
@@ -648,9 +685,11 @@ test(
                   (cell) =>
                     cell.installation === installation &&
                     cell.scenarios.some((scenario) =>
-                      ["gateway-startup-credentials", "vault-gateway-startup-credentials"].includes(
-                        scenario,
-                      ),
+                      [
+                        "teams",
+                        "gateway-startup-credentials",
+                        "vault-gateway-startup-credentials",
+                      ].includes(scenario),
                     ),
                 )
               ) {
@@ -857,7 +896,7 @@ test(
                               dedicated ? "dedicated" : "embedded",
                             );
                             const native = dedicated
-                              ? await managedOpenClawPod(f, agent)
+                              ? await managedQaHarnessPod(f, agent)
                               : gateway.pod;
                             if (dedicated) {
                               assert.notEqual(native.metadata.uid, gateway.pod.metadata.uid);
@@ -1074,6 +1113,14 @@ test(
                   cellContext.diagnostic(
                     "Slack and Codex-native approval policy: not applicable to Standard OpenClaw. Linear READ uses its separate OpenShell scenario.",
                   );
+                }
+                if (selectedCell.scenarios.includes("teams")) {
+                  await runScenario(cellContext, "teams", async (agent, step) => {
+                    await step("Teams credential refusal preserves the serving Agent", async () => {
+                      await prepareQaChannelEgress(f);
+                      await verifyQaTeamsRejection(f, agent);
+                    });
+                  });
                 }
               },
             );

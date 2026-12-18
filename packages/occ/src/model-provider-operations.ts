@@ -19,12 +19,13 @@ import {
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import { exactNamespace } from "./resource-scope.ts";
 
-function providerView(provider: Readonly<ModelProvider>): ModelProviderView {
+function settingsFingerprint(provider: Readonly<ModelProvider>) {
   // JSONB can reorder object keys between a write and the next read.
-  const settingsFingerprint = createHash("sha256")
-    .update(canonicalProvisioningJson(provider))
-    .digest("hex");
-  return { ...provider, settingsFingerprint };
+  return createHash("sha256").update(canonicalProvisioningJson(provider)).digest("hex");
+}
+
+function providerView(provider: Readonly<ModelProvider>): ModelProviderView {
+  return { ...provider, settingsFingerprint: settingsFingerprint(provider) };
 }
 
 export function providerTemplateApproved(
@@ -32,7 +33,7 @@ export function providerTemplateApproved(
   template: Readonly<ConnectionTemplate> | undefined,
 ): boolean {
   return (
-    template?.id === provider.connectionTemplateId &&
+    template !== undefined &&
     template.namespaceId === undefined &&
     modelProviderRequestApproved(provider, template.current)
   );
@@ -65,34 +66,40 @@ export function createModelProviderOperations({
       });
     }
     return transactions.read(async (state) => {
-      if (namespaceId === undefined) {
-        return (await state.modelProviders.listModelProviders()).map(providerView);
+      if (namespaceId !== undefined) {
+        await exactNamespace(state, namespaceId);
       }
-      await exactNamespace(state, namespaceId);
-      const providers = await state.modelProviders.listModelProviders();
-      if (!providers.length) {
-        return [];
+      const providers = (await state.modelProviders.listModelProviders()).map(providerView);
+      if (namespaceId === undefined || !providers.length) {
+        return providers;
       }
-      // Template edits can withdraw approval. Keep affected providers visible to administrators.
-      const ids = providers.map((provider) => provider.connectionTemplateId);
+      // Template edits can withdraw one approval without disabling the others.
+      const ids = providers.flatMap((provider) => provider.connectionTemplateIds);
       const templates = new Map(
         (await state.connectionTemplates.listConnectionTemplates(ids)).map((t) => [t.id, t]),
       );
-      return providers
-        .filter((provider) =>
-          providerTemplateApproved(provider, templates.get(provider.connectionTemplateId)),
-        )
-        .map(providerView);
+      const views = [];
+      for (const provider of providers) {
+        const connectionTemplateIds = provider.connectionTemplateIds.filter((id) =>
+          providerTemplateApproved(provider, templates.get(id)),
+        );
+        if (connectionTemplateIds.length) {
+          views.push({ ...provider, connectionTemplateIds });
+        }
+      }
+      return views;
     });
   }
 
   async function getModelProvider(principalId: string, id: string) {
     await authorizeAdministration(principalId);
-    const provider = await transactions.read((state) => state.modelProviders.findModelProvider(id));
-    if (!provider) {
-      throw new ScopeViolationError("The model provider does not exist.");
-    }
-    return providerView(provider);
+    return transactions.read(async (state) => {
+      const provider = await state.modelProviders.findModelProvider(id);
+      if (!provider) {
+        throw new ScopeViolationError("The model provider does not exist.");
+      }
+      return providerView(provider);
+    });
   }
 
   async function saveModelProvider(
@@ -109,7 +116,7 @@ export function createModelProviderOperations({
         if (!current) {
           throw new ScopeViolationError("The model provider does not exist.");
         }
-        if (providerView(current).settingsFingerprint !== previous.expectedSettingsFingerprint) {
+        if (settingsFingerprint(current) !== previous.expectedSettingsFingerprint) {
           throw new ResourceStateConflictError(
             "Another administrator changed this model provider. Reload the settings before saving.",
             [{ path: "/expectedSettingsFingerprint", code: "INVALID_VALUE" }],
@@ -124,26 +131,38 @@ export function createModelProviderOperations({
       if (modelIds.size !== input.models.length) {
         throw new ModelProviderValidationError("models", "List each model ID only once.");
       }
-      if (input.defaultModelId !== undefined && !modelIds.has(input.defaultModelId)) {
-        throw new ModelProviderValidationError(
-          "defaultModelId",
-          "Choose a default from the listed models.",
-        );
+      if (input.discovery !== "all") {
+        if (modelIds.size === 0) {
+          throw new ModelProviderValidationError("models", "List at least one model.");
+        }
+        if (input.defaultModelId !== undefined && !modelIds.has(input.defaultModelId)) {
+          throw new ModelProviderValidationError(
+            "defaultModelId",
+            "Choose a default from the listed models.",
+          );
+        }
       }
       const provider = {
         ...input,
+        // Canonical order keeps fingerprints stable and concurrent saves lock Templates in the same order.
+        connectionTemplateIds: [...input.connectionTemplateIds].sort(),
         displayName,
         baseUrl: normalizeInferenceBaseUrl(input.baseUrl),
         id: previous?.id ?? `mpr_${randomUUID()}`,
       };
-      const template = await state.connectionTemplates.lockConnectionTemplate(
-        provider.connectionTemplateId,
-      );
-      if (!providerTemplateApproved(provider, template)) {
-        throw new ResourceStateConflictError(
-          "Choose an Installation static Connection Template that approves this inference request.",
-          [{ path: "/connectionTemplateId", code: "INVALID_VALUE" }],
-        );
+      for (const id of provider.connectionTemplateIds) {
+        const template = await state.connectionTemplates.lockConnectionTemplate(id);
+        if (!providerTemplateApproved(provider, template)) {
+          throw new ResourceStateConflictError(
+            "Choose Installation static or manual OAuth Connection Templates that each approve this inference POST.",
+            [
+              {
+                path: `/connectionTemplateIds/${input.connectionTemplateIds.indexOf(id)}`,
+                code: "INVALID_VALUE",
+              },
+            ],
+          );
+        }
       }
       if (previous) {
         await state.modelProviders.updateModelProvider(provider);

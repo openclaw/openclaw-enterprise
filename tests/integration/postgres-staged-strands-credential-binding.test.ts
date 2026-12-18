@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
+import { fragmentedNetworkPolicy } from "../helpers/sandbox-network-capacity.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
+import type { LookupOptions } from "node:dns";
+import dns from "node:dns/promises";
+import { syncBuiltinESMExports } from "node:module";
 import test, { type TestContext } from "node:test";
 import pg from "pg";
 
@@ -8,6 +12,7 @@ import {
   KubernetesObjectApi,
   type V1ConfigMap,
   type V1Deployment,
+  type V1NetworkPolicy,
   type V1Secret,
 } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 
@@ -27,7 +32,6 @@ import { installSelectedSandboxDrivers } from "../../apps/controller/src/composi
 import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { OwnershipFailure } from "../../apps/controller/src/drivers/compute/kubernetes/failures.ts";
 import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts";
-import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
@@ -50,7 +54,7 @@ import { controllerIAMConfiguration, defaultUsersIAM } from "../helpers/default-
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
-import { selection as boxSelection } from "../fixtures/strands-box.ts";
+import { managedBoxSelection, selection as boxSelection } from "../fixtures/strands-box.ts";
 import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { databaseUrl } from "../helpers/postgres-database.mjs";
@@ -158,6 +162,9 @@ test(
     const baseline = buildSandboxInstallation();
     baseline.drivers.compute.id = controller.selectedDriver("compute").id;
     Reflect.deleteProperty(baseline.drivers.compute.configuration.network, "gatewayClients");
+    Object.assign(baseline.drivers.compute.configuration.network, {
+      excludedCidrs: managedBoxSelection.excludedCidrs,
+    });
     Object.assign(baseline.drivers.compute.configuration, {
       gatewayRouting: {
         hostname: "agents.example.test",
@@ -166,16 +173,10 @@ test(
         envoyNamespace: "envoy",
       },
     });
-    const codexGrant = {
-      id: "codex-model-egress",
-      binary: OPEN_SHELL_CODEX_BINARIES[0],
-      host: "api.openai.com",
-      ports: [{ from: 443, to: 443 }],
-    };
     const installation = {
       ...baseline,
       runtime: { nativeWorkerSupport: "custom-image" },
-      sandboxNetworkPolicyCeiling: [codexGrant],
+      sandboxNetworkPolicyCeiling: [],
       drivers: { ...baseline.drivers, token_service: { id: "occ", configuration: {} } },
     };
     const nativeApp = createApp();
@@ -281,8 +282,6 @@ test(
         managed?: boolean;
         stockLauncher?: boolean;
         providerHarness?: "pod-spec" | "private-status";
-        sandboxNetworkPolicyCeiling?: typeof installation.sandboxNetworkPolicyCeiling;
-        endpoints?: readonly { readonly host: string; readonly ports: readonly number[] }[];
       } = {},
     ) => {
       const {
@@ -291,14 +290,11 @@ test(
         managed,
         stockLauncher = true,
         providerHarness,
-        sandboxNetworkPolicyCeiling = [],
-        endpoints,
       } = options;
       const box = boxSelection(stockLauncher ? namespace : undefined, arch);
       return {
         ...installation,
         backend: [],
-        sandboxNetworkPolicyCeiling,
         drivers: {
           ...installation.drivers,
           credential_proxy: managed
@@ -321,16 +317,7 @@ test(
           }),
           sandbox: {
             id: "strands-box-sandbox",
-            configuration: stockLauncher
-              ? {
-                  ...box,
-                  kubernetes: {
-                    ...box.kubernetes,
-                    stockLauncher: { namespace },
-                  },
-                  ...(endpoints ? { policy: { network: { endpoints } } } : {}),
-                }
-              : box,
+            configuration: box,
           },
         },
       };
@@ -386,9 +373,12 @@ test(
         ? "the stock interceptor receives the selected model with development off"
         : "the ARM64 receiver delivers the selected model only with development enabled";
       await t.test(scenario, async (subtest) => {
-        const config = stockBoxInstallation({ stockLauncher, providerHarness: "pod-spec" });
+        const initial = stockBoxInstallation({ stockLauncher, providerHarness: "pod-spec" });
         // The direct receiver can deploy with projection. The stock launcher cannot.
-        const box = await mountStockBox(subtest, stockLauncher ? config : withProjection(config));
+        const config = stockLauncher ? structuredClone(initial) : withProjection(initial);
+        // The address can be reached by exact DNS grants only after this exclusion is removed.
+        config.drivers.compute.configuration.network.excludedCidrs.push("192.168.57.200/32");
+        const box = await mountStockBox(subtest, config);
         const secret = randomUUID();
         const model = await createStaticSource(`${recipient} model`, { secret }, box.app);
         const target = await createDedicatedAgent(
@@ -422,6 +412,18 @@ test(
             view.revisions.findRevision(namespaceId, target.id, deployed.id),
           );
           assert.ok(revision);
+          // A replacement Worker must not use a less restrictive cluster inventory
+          // for first execution, even before the Harness has an adoption hash.
+          if (!heldStartup) {
+            const relaxed = structuredClone(config);
+            relaxed.drivers.compute.configuration.network.excludedCidrs.pop();
+            const changed = await mountStockBox(subtest, relaxed);
+            const creates = core.calls.createNamespacedSecret;
+            await assert.rejects(changed.drivers.computeDriver.prepareRevision(revision), {
+              message: /protected cluster ranges/,
+            });
+            assert.equal(core.calls.createNamespacedSecret, creates);
+          }
           const harness = await attachStagedBoxKubernetesHarness(subtest, {
             box: box.drivers,
             namespaceId,
@@ -791,7 +793,7 @@ test(
       assert.deepEqual(sourceRef, { kind: "credential_source", namespaceId, id: sourceId });
       const allowed = [
         {
-          subject: "agent",
+          binary: "/**",
           host: "api.openai.com",
           ports: [{ from: 443, to: 443 }],
           requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
@@ -813,11 +815,260 @@ test(
     }
 
     await t.test(
+      "Box deployment refuses excessive public-only ranges after the ceiling changes",
+      async (subtest) => {
+        const box = await mountStockBox(
+          subtest,
+          stockBoxInstallation({ providerHarness: "pod-spec" }),
+        );
+        const source = await createStaticSource(
+          "Network range budget",
+          { secret: randomUUID() },
+          box.app,
+        );
+        const agent = await createDedicatedAgent(
+          "Fragmented ceiling",
+          { configurationId: codexConfiguration.id, sourceId: source.id },
+          box.app,
+        );
+        const networking = `${base}/agents/${agent.id}/sandbox-policy/networking`;
+        const limits = "/installation/sandbox-network-policy-ceiling";
+        const original = await request("GET", limits, undefined, 200, box.app);
+        const { grant, additions, ceiling } = fragmentedNetworkPolicy();
+        // The saved grants need no splits. Only the later, more restrictive
+        // delegation requires more public-only subranges than OCC can freeze.
+        let current = await request(
+          "PUT",
+          limits,
+          { expectedVersion: original.version, rules: [grant] },
+          200,
+          box.app,
+        );
+        subtest.after(async () => {
+          await request(
+            "PUT",
+            limits,
+            { expectedVersion: current.version, rules: original.rules },
+            200,
+            box.app,
+          );
+        });
+        await request("PATCH", networking + "/editing", { enabled: true }, 200, box.app);
+        await request("PUT", networking, { expectedVersion: 1, additions }, 200, box.app);
+        current = await request(
+          "PUT",
+          limits,
+          { expectedVersion: current.version, rules: ceiling },
+          200,
+          box.app,
+        );
+        const error = await assertRefusedBoxDeploy(agent, box.app, source.id);
+        assert.partialDeepStrictEqual(error.details, [
+          { path: "/additions", code: "INVALID_VALUE" },
+        ]);
+        assert.match(error.details[0].message, /262144 public-only port ranges/);
+      },
+    );
+
+    await t.test(
+      "managed Box refuses projected service credentials before creating a revision",
+      async (subtest) => {
+        const config = stockBoxInstallation({ managed: true });
+        const box = await mountStockBox(subtest, config);
+        const model = await createStaticSource(
+          "Managed model",
+          { config: { provider_preset: "openai" } },
+          box.app,
+        );
+        const agent = await createDedicatedAgent(
+          "Box without projection",
+          { configurationId: codexConfiguration.id, sourceId: model.id },
+          box.app,
+        );
+        // The draft predates the setting change. Exercise deployment with its real bindings.
+        const projected = await mountStockBox(subtest, withProjection(config));
+        const creates = core.calls.createNamespacedSecret;
+        const refusal = await assertRefusedBoxDeploy(agent, projected.app, model.id, 400);
+        assert.equal(refusal.code, "INVALID_REQUEST");
+        assert.match(
+          refusal.message,
+          /stock Strands Box.*servicePrincipalCredentials.mode to disabled/,
+        );
+        assert.equal(core.calls.createNamespacedSecret, creates);
+      },
+    );
+
+    await t.test(
+      "stock Box refreshes private HTTPS destinations alongside the public model on port 443",
+      async (subtest) => {
+        const box = await mountStockBox(
+          subtest,
+          stockBoxInstallation({ arch: "amd64", managed: true, providerHarness: "pod-spec" }),
+        );
+        const agent = await createDedicatedAgent("Shared HTTPS ports", {
+          configurationId: codexConfiguration.id,
+          sourceId: nativeSource.id,
+        });
+        const path = `${base}/agents/${agent.id}`;
+        const networking = `${path}/sandbox-policy/networking`;
+        const limits = "/installation/sandbox-network-policy-ceiling";
+        const original = await request("GET", limits, undefined, 200, box.app);
+        const grant = (id: string, host: string) => ({
+          id,
+          host,
+          binary: "/**",
+          ports: [{ from: 443, to: 443 }],
+        });
+        const intranet = grant("intranet", "intranet.example.test");
+        const catalog = grant("catalog", "catalog.example.test");
+        const restricted = grant("restricted", "*.public.example.test");
+        const delegated = grant("reports", "reports.public.example.test");
+        const wildcard = grant("wildcard", "*.assets.example.test");
+        const ceiling = await request(
+          "PUT",
+          limits,
+          { expectedVersion: original.version, rules: [intranet, catalog, restricted, wildcard] },
+          200,
+          box.app,
+        );
+        subtest.after(async () => {
+          await request(
+            "PUT",
+            limits,
+            { expectedVersion: ceiling.version, rules: original.rules },
+            200,
+            box.app,
+          );
+        });
+        await request("PATCH", `${networking}/editing`, { enabled: true }, 200, box.app);
+        await request(
+          "PUT",
+          networking,
+          {
+            expectedVersion: 1,
+            additions: [intranet, catalog, delegated, wildcard],
+          },
+          200,
+          box.app,
+        );
+
+        // Supply only DNS answers. The Worker derives the Pod policy from the saved
+        // grants and the model binding. No request goes to any of these addresses.
+        const answers = new Map([
+          ["api.openai.com", "93.184.216.34"],
+          ["github.com", "93.184.216.35"],
+          [intranet.host, "10.57.0.2"],
+          [catalog.host, "93.184.216.36"],
+          [delegated.host, "10.57.0.5"],
+          [wildcard.host, "10.57.0.6"],
+        ]);
+        const lookup = dns.lookup;
+        const resolver = subtest.mock.method(
+          dns,
+          "lookup",
+          async (host: string, options: LookupOptions) => {
+            const address = answers.get(host);
+            return address ? [{ address, family: 4 }] : lookup(host, options);
+          },
+        );
+        subtest.after(() => {
+          resolver.mock.restore();
+          syncBuiltinESMExports();
+        });
+        syncBuiltinESMExports();
+
+        const deployed = await request("POST", `${path}/deploy`, {}, 202, box.app);
+        const revision = await state.read((view) =>
+          view.revisions.findRevision(namespaceId, agent.id, deployed.id),
+        );
+        assert.ok(revision);
+        // Sharing the model port must not extend credential delivery to any other host.
+        const requests = revision.credentialDeployment?.bindings.flatMap(
+          ({ injectionPolicy }) => injectionPolicy.allowedRequests,
+        );
+        assert.deepEqual(
+          requests?.map(({ host, ports }) => ({ host, ports })),
+          [{ host: "api.openai.com", ports: [{ from: 443, to: 443 }] }],
+        );
+        assert.deepEqual(revision.sandboxPolicy?.publicOnlyAdditions, [
+          { id: delegated.id, ports: delegated.ports },
+        ]);
+        const harness = await attachStagedBoxKubernetesHarness(subtest, {
+          box: box.drivers,
+          namespaceId,
+          kubernetesNamespace,
+          namespaceObject,
+          placedNamespace,
+          agentId: agent.id,
+          revision,
+          core,
+        });
+        const policy = () =>
+          harness.getObject<V1NetworkPolicy>("NetworkPolicy", harness.harnessName);
+        const pins = () => {
+          const current = policy();
+          assert.ok(current?.spec?.egress);
+          return current.spec.egress.filter((rule) => rule.to?.[0]?.ipBlock?.cidr.endsWith("/32"));
+        };
+        const pin = (address: string) => ({
+          to: [{ ipBlock: { cidr: `${address}/32` } }],
+          ports: [{ protocol: "TCP", port: 443 }],
+        });
+        const queue = new PostgresWorkQueue(pool);
+        const refresh = async () => {
+          // Make the Worker's next maintenance pass due without replacing the revision.
+          const due = await pool.query<{ idempotency_key: string }>(
+            `UPDATE occ.controller_work SET available_at=clock_timestamp()
+             WHERE namespace_id=$1 AND revision_id=$2
+               AND starts_with(idempotency_key,$3) AND state='queued'
+             RETURNING idempotency_key`,
+            [namespaceId, revision.id, `agent_revision:${revision.id}:maintenance:`],
+          );
+          assert.equal(due.rowCount, 1);
+          await waitFor("Box DNS refresh", async () => {
+            const work = await queue.findWork(due.rows[0]!.idempotency_key);
+            assert.notEqual(work?.state, "failed_permanent", work?.reasonCode);
+            return work?.state === "succeeded" ? work : undefined;
+          });
+        };
+        await withWorker(
+          box.drivers,
+          async () => {
+            await waitForReconcileWork(agent.id, revision.id, "Box with both HTTPS routes");
+            assert.deepEqual(pins(), [pin("10.57.0.2")]);
+
+            // Reusing an allowed address needs no change to the Pod's policy.
+            const version = policy()?.metadata?.resourceVersion;
+            assert.ok(version);
+            answers.set(catalog.host, "10.57.0.2");
+            await refresh();
+            assert.equal(policy()?.metadata?.resourceVersion, version);
+
+            // Both names now require distinct addresses. Neither public-only grant gets a pin.
+            answers.set(intranet.host, "10.57.0.3");
+            await refresh();
+            assert.deepEqual(pins(), [pin("10.57.0.2"), pin("10.57.0.3")]);
+
+            // A protected cluster answer must withdraw the last use of the old pair.
+            answers.set(catalog.host, "10.42.0.8");
+            await refresh();
+            assert.deepEqual(pins(), [pin("10.57.0.3")]);
+            assert.equal(
+              (await request("GET", path, undefined, 200, box.app)).activeRevisionId,
+              revision.id,
+            );
+            await request("POST", `${path}/stop`, undefined, 202, box.app);
+            assert.equal((await waitForStopWork(agent.id)).state, "succeeded");
+          },
+          5,
+        );
+      },
+    );
+
+    await t.test(
       "two Agents share a protected Source and retain independent deployment and withdrawal",
       async (subtest) => {
-        const stagedConfig = (overrides: Parameters<typeof stockBoxInstallation>[0] = {}) =>
-          stockBoxInstallation({ managed: true, ...overrides });
-        const box = await mountStockBox(subtest, stagedConfig());
+        const box = await mountStockBox(subtest, stockBoxInstallation({ managed: true }));
         box.controller.installPluginDrivers([new OCCPluginDriver()]);
         const model = await createStaticSource(
           "First Box model",
@@ -833,25 +1084,6 @@ test(
           );
         const approved = await draft();
         const other = await draft();
-
-        // The draft predates the setting change. Exercise deployment with its real bindings.
-        const projected = await mountStockBox(subtest, withProjection(stagedConfig()));
-        const creates = core.calls.createNamespacedSecret;
-        const refusal = await assertRefusedBoxDeploy(other, projected.app, model.id, 400);
-        assert.equal(refusal.code, "INVALID_REQUEST");
-        assert.match(
-          refusal.message,
-          /stock Strands Box.*servicePrincipalCredentials.mode to disabled/,
-        );
-        assert.equal(core.calls.createNamespacedSecret, creates);
-
-        await assert.rejects(
-          loadInstallationFile(
-            subtest,
-            stagedConfig({ sandboxNetworkPolicyCeiling: [codexGrant] }),
-          ),
-          /no additional network grants/,
-        );
         const approvedPath = `${base}/agents/${approved.id}`;
         // A previous installation can leave a saved selection without a Source client.
         // It could use standing approval, so Box must refuse it until explicitly removed.
@@ -1379,9 +1611,11 @@ test(
               const config = harness.getObject<V1ConfigMap>("ConfigMap", harness.harnessName);
               assert.equal(config?.immutable, true);
               const boxToml = config?.data?.["box.toml"] ?? "";
+              // Managed Box enables anonymous Git by default. Keep the architecture-specific
+              // launcher paths and Git helpers, without granting other executable tools.
               assert.ok(
                 boxToml.includes(
-                  'exec = ["/usr/bin/tini", "/usr/bin/env", "/usr/local/bin/node", "/usr/lib/x86_64-linux-gnu", "/app/node_modules", "/opt/oce/runtime"]\n',
+                  'exec = ["/usr/bin/tini", "/usr/bin/env", "/usr/local/bin/node", "/usr/lib/x86_64-linux-gnu", "/app/node_modules", "/opt/oce/runtime", "/usr/bin/git", "/usr/lib/git-core"]\n',
                 ),
               );
               assert.doesNotMatch(boxToml, /aarch64|lib64/u);
@@ -1757,48 +1991,6 @@ test(
         );
         const directAgentPath = `${base}/agents/${directBoxAgent.id}`;
 
-        // 1. Refused when only api.openai.com:443 is listed in policy.network.endpoints.
-        const defaultEndpointBox = await mountStockBox(
-          subtest,
-          stockBoxInstallation({
-            arch: "amd64",
-            managed: true,
-          }),
-        );
-        const refusedDefaultEndpoints = await inject(
-          "POST",
-          `${directAgentPath}/deploy`,
-          {},
-          defaultEndpointBox.app,
-        );
-        assert.equal(refusedDefaultEndpoints.statusCode, 409, refusedDefaultEndpoints.body);
-
-        // 2. Refused when an admitted direct endpoint host is missing from policy.network.endpoints.
-        const missingEndpointBox = await mountStockBox(
-          subtest,
-          stockBoxInstallation({
-            arch: "amd64",
-            managed: true,
-            endpoints: [
-              { host: "api.openai.com", ports: [443] },
-              { host: "api.stripe.com", ports: [443] },
-            ],
-          }),
-        );
-        const refusedMissingEndpoint = await inject(
-          "POST",
-          `${directAgentPath}/deploy`,
-          {},
-          missingEndpointBox.app,
-        );
-        assert.equal(refusedMissingEndpoint.statusCode, 409, refusedMissingEndpoint.body);
-
-        // 3. Refused when a direct binding overlaps the model destination prefix on api.openai.com.
-        const fullEndpoints = [
-          { host: "api.openai.com", ports: [443] },
-          { host: "api.stripe.com", ports: [443] },
-          { host: "api.linear.app", ports: [443] },
-        ] as const;
         const rotatedLifetimeSec = 7200;
         let issued = 0;
         const issuer = fixtureOAuthIssuer(
@@ -1825,7 +2017,6 @@ test(
           arch: "amd64",
           providerHarness: "pod-spec",
           managed: true,
-          endpoints: fullEndpoints,
         });
         const box = await mountStockBox(subtest, sharedConfig, admissionClients, issuer);
         const boxProxy = box.controller.selectedDriver("credential_proxy");
@@ -1846,21 +2037,16 @@ test(
         const refusedOverlap = await inject("POST", `${directAgentPath}/deploy`, {}, box.app);
         assert.equal(refusedOverlap.statusCode, 409, refusedOverlap.body);
 
-        // Restore valid static + rotating OAuth direct Sources and deploy end-to-end!
-        await request(
-          "PATCH",
-          directAgentPath,
-          {
-            configurationId: codexConfiguration.id,
-            credentialSources: [
-              { sourceId: nativeSource.id },
-              { sourceId: stripeSource.id, environment: "STRIPE_API_KEY" },
-              { sourceId: linearSource.id, environment: "LINEAR_TOKEN" },
-            ],
-          },
-          200,
-          box.app,
-        );
+        // The model preset and direct Templates approve the requests without ordinary grants.
+        const directDraft = {
+          configurationId: codexConfiguration.id,
+          credentialSources: [
+            { sourceId: nativeSource.id },
+            { sourceId: stripeSource.id, environment: "STRIPE_API_KEY" },
+            { sourceId: linearSource.id, environment: "LINEAR_TOKEN" },
+          ],
+        };
+        await request("PATCH", directAgentPath, directDraft, 200, box.app);
         // Deploy the direct Agent's next revision and attach its Box fixture.
         const deployDirectBox = async () => {
           const deployed = await request("POST", `${directAgentPath}/deploy`, {}, 202, box.app);
@@ -2108,6 +2294,105 @@ test(
           }
         }
 
+        // Attach the model before saving network access and the direct API after it.
+        // Both bindings must restrict 443 without changing the saved grant or alternate port.
+        const modelOnlyDraft = {
+          configurationId: codexConfiguration.id,
+          credentialSources: [{ sourceId: nativeSource.id }],
+        };
+        await request("PATCH", directAgentPath, modelOnlyDraft, 200, box.app);
+        const networkPath = `${directAgentPath}/sandbox-policy/networking`;
+        const ceilingPath = "/installation/sandbox-network-policy-ceiling";
+        const original = await request("GET", ceilingPath, undefined, 200, box.app);
+        const ports = [
+          { from: 443, to: 443 },
+          { from: 8443, to: 8443 },
+        ];
+        const model = { id: "model", host: "api.openai.com", ports };
+        const direct = { id: "charges", host: "api.stripe.com", binary: "/**", ports };
+        const normalizedModel = { ...model, binary: "/**" };
+        const additions = [normalizedModel, direct];
+        const wildcard = { ...direct, host: "*.stripe.com" };
+        const curl = { id: "catalog", host: "catalog.example.com", binary: "/usr/bin/curl", ports };
+        const ceiling = await request(
+          "PUT",
+          ceilingPath,
+          {
+            expectedVersion: original.version,
+            rules: [normalizedModel, wildcard, curl],
+          },
+          200,
+          box.app,
+        );
+        subtest.after(async () => {
+          await request(
+            "PUT",
+            ceilingPath,
+            { expectedVersion: ceiling.version, rules: original.rules },
+            200,
+            box.app,
+          );
+        });
+        await request("PATCH", `${networkPath}/editing`, { enabled: true }, 200, box.app);
+        const saved = await request(
+          "PUT",
+          networkPath,
+          {
+            expectedVersion: 1,
+            additions: [model, direct],
+          },
+          200,
+          box.app,
+        );
+        assert.deepEqual(saved.additions, additions);
+        await request("PATCH", directAgentPath, directDraft, 200, box.app);
+        const preview = await request(
+          "POST",
+          `${networkPath}/validate`,
+          {
+            expectedVersion: saved.version,
+            additions,
+          },
+          200,
+          box.app,
+        );
+        assert.equal(preview.success, true);
+        assert.deepEqual(preview.data.restrictions, [
+          { host: model.host, port: 443, requests: [{ method: "POST", path: "/v1/responses" }] },
+          {
+            host: direct.host,
+            port: 443,
+            requests: [
+              { method: "POST", path: "/v1/charges" },
+              { method: "GET", path: "/v1/charges/**" },
+            ],
+          },
+        ]);
+        // Both rules fit the ceiling. The wildcard would bypass a direct credential
+        // restriction, and Box cannot distinguish curl from other processes.
+        for (const [grant, path] of [
+          [wildcard, "/additions"],
+          [curl, "/additions/0/binary"],
+        ] as const) {
+          const refused = await inject(
+            "PUT",
+            networkPath,
+            {
+              expectedVersion: saved.version,
+              additions: [grant],
+            },
+            box.app,
+          );
+          assert.equal(refused.statusCode, 409, refused.body);
+          assert.partialDeepStrictEqual(refused.json().error.details, [
+            { path, code: "INVALID_VALUE" },
+          ]);
+        }
+        assert.deepEqual(
+          (await request("GET", networkPath, undefined, 200, box.app)).policy,
+          saved,
+        );
+
         const deployed = await request("POST", `${directAgentPath}/deploy`, {}, 202, box.app);
         const revision = await box.controller.transact((unit) =>
           unit.revisions.findRevision(namespaceId, directBoxAgent.id, deployed.id),
@@ -2117,6 +2402,25 @@ test(
           revision.credentialDeployment?.bindings.map(({ consumer }) => consumer.kind),
           ["model", "credential_source", "credential_source"],
         );
+
+        assert.deepEqual(revision.sandboxPolicy?.additions, additions);
+        const deployedPolicy = revision.credentialDeployment!;
+        assert.deepEqual(
+          deployedPolicy.networkAccessPolicy.allowed.filter(({ requestPolicy }) => !requestPolicy),
+          [model.host, direct.host].map((host) => ({
+            binary: "/**",
+            host,
+            ports: [{ from: 8443, to: 8443 }],
+          })),
+        );
+        for (const {
+          injectionPolicy: { allowedRequests },
+        } of deployedPolicy.bindings) {
+          for (const rule of allowedRequests) {
+            assert.equal(rule.binary, "/**");
+            assert.deepEqual(rule.ports, [{ from: 443, to: 443 }]);
+          }
+        }
 
         const harness = await attachStagedBoxKubernetesHarness(subtest, {
           box: box.drivers,
@@ -2158,7 +2462,19 @@ test(
           5,
         );
 
-        // 4. Static direct Source PATCH returns 409 while active (even after removing from draft!).
+        // Saving the next version cannot change a running Box. The Worker continues to
+        // renew and retire the original revision below.
+        await request(
+          "PUT",
+          networkPath,
+          { expectedVersion: saved.version, additions: [] },
+          200,
+          box.app,
+        );
+        const changed = await request("GET", networkPath, undefined, 200, box.app);
+        assert.deepEqual(changed.policy.additions, []);
+        assert.equal(changed.deployedPolicyVersion, saved.version);
+        // The active revision retains its binding even after removal from the Agent draft.
         const patchWhileActive = await inject(
           "PATCH",
           `${base}/credential-sources/${stripeSource.id}`,
@@ -2166,10 +2482,6 @@ test(
           box.app,
         );
         assert.equal(patchWhileActive.statusCode, 409, patchWhileActive.body);
-        const modelOnlyDraft = {
-          configurationId: codexConfiguration.id,
-          credentialSources: [{ sourceId: nativeSource.id }],
-        };
         await request("PATCH", directAgentPath, modelOnlyDraft, 200, box.app);
         const patchAfterDraftEdit = await inject(
           "PATCH",
@@ -2189,7 +2501,6 @@ test(
           assert.ok(service instanceof OCCTokenServiceDriver);
           return service;
         };
-        const service = await startOwner();
         const linearRef = {
           kind: "credential_source" as const,
           namespaceId,
@@ -2214,6 +2525,38 @@ test(
             tokens: payload.tokens,
           };
         };
+        // A restarted API sees the same deployed Pod and bindings, but a newly
+        // protected address is missing from the Pod's frozen network policy.
+        const protectedConfig = structuredClone(sharedConfig);
+        protectedConfig.drivers.compute.configuration.network.excludedCidrs.push(
+          "192.168.57.200/32",
+        );
+        const replacement = await mountStockBox(subtest, protectedConfig, admissionClients, issuer);
+        const retained = await attachStagedBoxKubernetesHarness(subtest, {
+          box: replacement.drivers,
+          namespaceId,
+          kubernetesNamespace,
+          namespaceObject,
+          placedNamespace,
+          agentId: directBoxAgent.id,
+          revision,
+          core,
+          retainedObjects: harness.retainedObjects,
+          retainedPods: harness.pods,
+        });
+        const deniedPush = await request(
+          "POST",
+          `${directAgentPath}/credentials/push`,
+          { sources: [linearSource.id] },
+          200,
+          replacement.app,
+        );
+        assert.deepEqual(deniedPush.results, [
+          { sourceId: linearSource.id, outcome: "delivery_failed" },
+        ]);
+        assert.equal(readRefreshSecret(retained), undefined);
+
+        const service = await startOwner();
         const source = { sourceRef: linearRef, tokenServiceInstanceId: instanceId };
         const schedule = () =>
           state.read((view) =>
@@ -2817,7 +3160,7 @@ test(
           );
         };
         const retire = async () => {
-          // 6. Without Repository access, too, the failed revision is retired without a Stop: its Pod
+          // Without Repository access, too, the failed revision is retired without a Stop: its Pod
           // goes, the pending withdrawal closes as retired, the active pointer is cleared, and the
           // static Source can be edited again.
           const retiredWithdrawal = () =>
@@ -2995,7 +3338,7 @@ test(
         assert.equal((await maintenanceQueue.findWork(unblockedKey))?.state, "failed_permanent");
         await waitForFailedRevisionRetired(unblockedRevision, unblockedHarness);
 
-        // 7. A static-only revision behind a pending withdrawal: the real status read answers
+        // A static-only revision behind a pending withdrawal: the real status read answers
         // without an expiry, and the pass keeps the pending withdrawal's outcome.
         await request(
           "PATCH",
@@ -3062,7 +3405,7 @@ test(
         );
         assert.equal(staticHarness.hasObject("Deployment", staticHarness.harnessName), false);
 
-        // 8. A revision whose only staged Source is the model never reads the status, even one
+        // A revision whose only staged Source is the model never reads the status, even one
         // that would report an expiry: its withdrawal keeps its own path.
         await request(
           "PATCH",
@@ -3166,10 +3509,6 @@ test(
             arch: "amd64",
             providerHarness: "pod-spec",
             managed: true,
-            endpoints: [
-              { host: "api.openai.com", ports: [443] },
-              { host: "api.stripe.com", ports: [443] },
-            ],
           }),
         );
         const deployed = await request("POST", `${path}/deploy`, {}, 202, box.app);
@@ -3382,10 +3721,6 @@ test(
             arch: "amd64",
             providerHarness: "pod-spec",
             managed: true,
-            endpoints: [
-              { host: "api.openai.com", ports: [443] },
-              { host: "api.stripe.com", ports: [443] },
-            ],
           }),
         );
         const deployed = await request("POST", `${path}/deploy`, {}, 202, box.app);
@@ -3522,10 +3857,6 @@ test(
               arch: "amd64",
               providerHarness: "pod-spec",
               managed: true,
-              endpoints: [
-                { host: "api.openai.com", ports: [443] },
-                { host: "api.stripe.com", ports: [443] },
-              ],
             }),
           );
           // Admit R1 and successor candidate R2 before activation, then mark R1 active so R2
@@ -3766,10 +4097,6 @@ test(
               arch: "amd64",
               providerHarness: "pod-spec",
               managed: true,
-              endpoints: [
-                { host: "api.openai.com", ports: [443] },
-                { host: "api.stripe.com", ports: [443] },
-              ],
             }),
           );
           const deployedR1 = await request("POST", `${path}/deploy`, {}, 202, box.app);
@@ -3947,10 +4274,6 @@ test(
               arch: "amd64",
               providerHarness: "pod-spec",
               managed: true,
-              endpoints: [
-                { host: "api.openai.com", ports: [443] },
-                { host: "api.stripe.com", ports: [443] },
-              ],
             }),
           );
           // Admit R1 (model + direct), keep unpublished, then update draft to model-only and admit R2.

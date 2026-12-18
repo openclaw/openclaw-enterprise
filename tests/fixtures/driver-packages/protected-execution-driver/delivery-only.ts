@@ -75,7 +75,12 @@ export function createDriver({
             dedicated: Object.freeze({ supported: true }),
           }),
         }),
-        networkPolicy: { wildcards: false, portRanges: false, live: true },
+        networkPolicy: {
+          distinguishesExecutable: true,
+          wildcards: false,
+          portRanges: false,
+          live: true,
+        },
         cleanup: unavailable,
         provisionHarness: unavailable,
         provisionStagedHarness: unavailable,

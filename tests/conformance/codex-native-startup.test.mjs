@@ -996,7 +996,7 @@ test("Compute preserves admitted Codex commands and forwards proxy settings on n
         // supervisor's Doctor gate follows the pinned OpenClaw agent schema.
         assert.equal(
           createHash("sha256").update(JSON.stringify(command)).digest("hex"),
-          "64ae02c630d530cba3aa8fa5f4dd3898457b6eb1e9907d0946a11d858af4f162",
+          "57c796ea9bdd655dadbcc6a7d920de79ff8c6c2f41cfef25c6f8e4462281cd03",
           "a stored Sandbox must keep the command for its pre-proxy admission",
         );
       }

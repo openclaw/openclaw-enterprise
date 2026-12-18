@@ -242,8 +242,10 @@ Open **GitHub repository access** under **Pages / Create Agent**
 the model credential. Leave the form open while you compare these choices.
 
 1. Choose **Repository automation** as the **GitHub App Client**. Check that
-   **Save Agent draft** becomes available. Read the hint about public metadata
-   and pull requests. Only **Read-only Git** is available for `example/application`.
+   **Save Agent draft** becomes available. Verify that the hint explains which
+   processes can read public metadata without credentials at both access levels.
+   Check that pull requests require separate approval.
+   Only **Read-only Git** is available for `example/application`.
    Give `example/tooling` **Read-only Git**, remove it and select **Undo**.
    Check that it returns with the narrower access.
 2. Uncheck both repositories. **Create Agent** now requests deployment. Check
