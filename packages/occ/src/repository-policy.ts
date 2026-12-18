@@ -688,14 +688,14 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
     });
   }
 
-  function repositorySettings(
+  function resolveRepositorySettings(
     namespaceId: string,
     access: unknown,
     origin: "request" | "saved" = "request",
     review?: RepositoryDraftReview,
-  ): RepositoryAccess | undefined {
+  ) {
     if (access === undefined) {
-      return undefined;
+      return {};
     }
     if (!validRepositoryAccess(access)) {
       throw origin === "request"
@@ -707,7 +707,7 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
         return staleRepositoryPolicy();
       }
       if (!review.current) {
-        return normalizedRepositoryAccess(access);
+        return { access: normalizedRepositoryAccess(access) };
       }
     } else if (access.githubInstallationId) {
       return staleRepositoryPolicy();
@@ -739,7 +739,15 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
           )
         : new SavedRepositorySelectionError();
     }
-    return normalizedRepositoryAccess(access);
+    return { access: normalizedRepositoryAccess(access), resolved };
+  }
+
+  function repositorySettings(
+    namespaceId: string,
+    access: unknown,
+    origin: "request" | "saved" = "request",
+  ): RepositoryAccess | undefined {
+    return resolveRepositorySettings(namespaceId, access, origin).access;
   }
 
   // A provider refusal for a submitted binding is a request error. The same
@@ -895,20 +903,36 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
     if (!access?.repositories.length) {
       return undefined;
     }
-    const resolved = resolveRepositoryBindings(
+    return prepareResolvedRepositorySource(
       agent.namespaceId,
-      repositoryAccessSelections(agent.repositoryAccess),
-      "saved",
-      installationRepositoryAdmission,
+      access,
+      resolveRepositoryBindings(
+        agent.namespaceId,
+        repositoryAccessSelections(access),
+        "saved",
+        installationRepositoryAdmission,
+        live,
+      ),
       live,
     );
-    if (!access.githubAppClientId && resolved?.resolution.credentialSourceId === undefined) {
+  }
+
+  function prepareResolvedRepositorySource(
+    namespaceId: string,
+    access: RepositoryAccess,
+    resolved: ReturnType<typeof resolveRepositoryBindings>,
+    live?: LiveRepositoryPolicy,
+  ) {
+    if (
+      access.repositories.length === 0 ||
+      (!access.githubAppClientId && resolved?.resolution.credentialSourceId === undefined)
+    ) {
       return undefined;
     }
     const prepared =
       resolved?.resolution.nativeGit === "v1" &&
       (live?.prepare ?? dependencies.prepareStagedRepositorySource)?.({
-        namespaceId: agent.namespaceId,
+        namespaceId,
         access,
         bindings: resolved.resolution.bindings,
         ceiling:
@@ -930,25 +954,30 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
     return prepared;
   }
 
-  async function validateRepositoryClientSelection(
+  async function validateRepositoryDraftSelection(
     state: PlatformUnitOfWork,
     principalId: string,
-    agent: Pick<Agent, "namespaceId" | "repositoryAccess">,
-    previous?: RepositoryAccess,
-    review?: RepositoryDraftReview,
-    expected?: string,
-    savedAgent?: Pick<Agent, "id" | "namespaceId" | "servicePrincipalId">,
-  ) {
-    if (agent.repositoryAccess) {
-      await authorizeAssignment(principalId, previous, agent.repositoryAccess);
+    namespaceId: string,
+    input: unknown,
+    options: {
+      readonly previous?: RepositoryAccess | undefined;
+      readonly review?: RepositoryDraftReview | undefined;
+      readonly expected?: string | undefined;
+      readonly savedAgent?: Pick<Agent, "id" | "namespaceId" | "servicePrincipalId">;
+    },
+  ): Promise<RepositoryAccess | undefined> {
+    const { previous, review, expected, savedAgent } = options;
+    const { access, resolved } = resolveRepositorySettings(namespaceId, input, "request", review);
+    if (access) {
+      await authorizeAssignment(principalId, previous, access);
     }
     // Compare under the Agent lock after authorization. Another editor may have
     // committed the same removal, so it would no longer look like a strict reduction.
     const current = previous?.assignmentVersion;
     const removesAssignment =
-      agent.repositoryAccess !== undefined &&
+      access !== undefined &&
       previous?.githubInstallationId !== undefined &&
-      agent.repositoryAccess.githubInstallationId === undefined;
+      access.githubInstallationId === undefined;
     if (
       (review !== undefined && review.previousAssignmentVersion !== current) ||
       ((removesAssignment || expected !== undefined) && (!current || expected !== current))
@@ -958,15 +987,15 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
         [{ path: "/expectedRepositoryAssignmentVersion", code: "INVALID_VALUE" }],
       );
     }
-    if (!agent.repositoryAccess) {
-      return;
+    if (!access) {
+      return undefined;
     }
-    const clientId = agent.repositoryAccess.githubAppClientId;
+    const clientId = access.githubAppClientId;
     if (!clientId) {
-      const prepared = prepareRepositorySource(agent);
+      const prepared = prepareResolvedRepositorySource(namespaceId, access, resolved);
       if (prepared && "sourceId" in prepared) {
         const source = await state.credentialSources.lockCredentialSource(
-          agent.namespaceId,
+          namespaceId,
           prepared.sourceId,
         );
         if (
@@ -980,7 +1009,7 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
         }
         const target = {
           kind: "credential_source" as const,
-          namespaceId: agent.namespaceId,
+          namespaceId,
           id: source.id,
         };
         await dependencies.authority.authorize(principalId, "operate", target);
@@ -996,25 +1025,31 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
           target,
         );
       }
-      return;
+      return access;
     }
     if (review && !review.current) {
-      if (!onlyRemovesRepositories(previous, agent.repositoryAccess)) {
+      if (!onlyRemovesRepositories(previous, access)) {
         staleRepositoryPolicy();
       }
-      return;
+      return access;
     }
-    const registration = prepareRepositorySource(agent, review?.current);
+    const registration = prepareResolvedRepositorySource(
+      namespaceId,
+      access,
+      resolved,
+      review?.current,
+    );
     if (review?.current) {
-      return;
+      return access;
     }
     await dependencies.validateDeploymentGitHubAppClient(
-      agent.namespaceId,
+      namespaceId,
       clientId,
       registration && "scope" in registration ? registration.scope.appId : undefined,
       state,
-      agent.repositoryAccess.githubInstallationId,
+      access.githubInstallationId,
     );
+    return access;
   }
 
   function admitRepositoryCredentials(
@@ -1353,7 +1388,7 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
 
   return {
     prepareRepositorySource,
-    validateRepositoryClientSelection,
+    validateRepositoryDraftSelection,
     namespaceRepositoryNetworkPolicyCeiling,
     bindInstallation,
     hasBuiltInRepositoryPolicy,

@@ -401,6 +401,7 @@
           "QA HTTP chat records the first failed SSE check in the serialized fixture outcome": "agent/chat",
           "QA HTTP chat records a service failure after a valid incremental human response": "agent/chat",
           "QA HTTP chat completes both incremental responses without a failure receipt": "agent/chat",
+          "QA HTTP chat reports session continuity on a phrase miss without disclosing turn data": "agent/chat",
           "QA HTTP chat preserves valid coalesced delivery as unmeasured": "agent/chat",
           "QA HTTP chat observes a complete CRLF event before DONE at the same clock tick": "agent/chat",
           "QA HTTP chat requires a complete event ahead of the terminal read": "agent/chat",

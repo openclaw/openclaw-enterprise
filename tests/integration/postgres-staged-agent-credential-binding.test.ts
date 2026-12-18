@@ -7137,14 +7137,17 @@ test(
           // the selected Source to fetch this team's catalog before an Agent exists.
           const discoveryPath = `${base}/agents/models`;
           const lookup = { modelProviderId: provider.id, sourceId: source.id };
-          let inventory = ["unpublished", "custom-chat"];
+          let inventory: { id: string; meta?: { n_ctx: number; n_ctx_train: number } }[] = [
+            { id: "unpublished" },
+            { id: "custom-chat", meta: { n_ctx: -1, n_ctx_train: 131072 } },
+          ];
           const requests: string[] = [];
           scenario.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
             requests.push(url);
             assert.equal(init.method ?? "GET", "GET");
             assert.equal(init.redirect, "error");
             assert.ok(new Headers(init.headers).get("authorization") === `Bearer ${key}`);
-            return Response.json({ data: inventory.map((id) => ({ id })) });
+            return Response.json({ data: inventory });
           });
           const denied = await memberRequest("POST", discoveryPath, lookup, nativeApp);
           assert.equal(denied.statusCode, 403, denied.body);
@@ -7164,7 +7167,7 @@ test(
             { id: "custom-chat", name: "Internal custom-chat" },
           ]);
           assert.deepEqual(requests, [`https://${host}/models`]);
-          inventory = [key];
+          inventory = [{ id: key }];
           await request("POST", discoveryPath, lookup, 503);
           inventory = [];
           assert.deepEqual(await request("POST", discoveryPath, lookup, 200), []);
@@ -7340,20 +7343,20 @@ test(
               supportsStandaloneWebSearch: false,
             },
           });
-          // No admin metadata is needed to discover or deploy the second model.
-          inventory = ["custom-chat", "vendor/fast"];
+          // Only the first model has an admin override. The second keeps its discovered window.
+          inventory = ["custom-chat", "vendor/fast"].map((id) => ({
+            id,
+            meta: { n_ctx: 65536, n_ctx_train: 131072 },
+          }));
           const choices = await request("POST", discoveryPath, lookup, 200);
           assert.deepEqual(choices, [
-            { id: "custom-chat", name: "Internal custom-chat" },
-            { id: "vendor/fast", name: "vendor/fast" },
+            { id: "custom-chat", name: "Internal custom-chat", contextWindow: 65536 },
+            { id: "vendor/fast", name: "vendor/fast", contextWindow: 65536 },
           ]);
           assert.equal(requests.at(-1), `${replacement.baseUrl}/models`);
-          const native = await request(
-            "POST",
-            `${base}/configurations`,
-            configuration("openclaw", choices[1]!.id),
-            201,
-          );
+          const draft = configuration("openclaw", choices[1]!.id);
+          draft.values.models.providers.openai!.models = choices;
+          const native = await request("POST", `${base}/configurations`, draft, 201);
           const second = await request(
             "POST",
             `${base}/agents`,

@@ -501,7 +501,11 @@ export type {
   ModelCredentialPreset,
   ModelCredentialPresetInput,
 } from "./agent-deployment-admission.ts";
-export type { LookupChannelDirectoryInput, ModelCatalogReader } from "./setup-discovery.ts";
+export type {
+  DiscoveredModel,
+  LookupChannelDirectoryInput,
+  ModelCatalogReader,
+} from "./setup-discovery.ts";
 export type { RotateCredentialSourceInput } from "./credential-source-operations.ts";
 export { PostgresMetricsSnapshot } from "./state/postgres-metrics.ts";
 export type { PlatformMetricsSnapshot } from "./state/postgres-metrics.ts";

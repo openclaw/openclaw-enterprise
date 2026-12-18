@@ -9089,6 +9089,7 @@ Example request
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `data` | `array<object>` | Yes | — |
+| `data[].contextWindow` | `integer` | No | minimum: 1 |
 | `data[].id` | `string` | Yes | — |
 | `data[].name` | `string` | Yes | — |
 | `meta` | `object` | Yes | — |

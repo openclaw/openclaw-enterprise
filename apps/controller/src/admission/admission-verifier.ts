@@ -22,6 +22,7 @@ export interface AdmissionRequest {
   readonly transport: TrustedTransportEvidence;
   readonly authorizationHeader?: string;
   readonly headers?: AdmissionHeaders;
+  readonly includeAccountProfile?: boolean;
   // TODO(production-admission): Replace this placeholder with verified OAG admission evidence.
   readonly futureAdmissionEvidence?: unknown;
 }
@@ -35,10 +36,17 @@ interface AdmittedCallerBase {
   readonly decisionId: string;
 }
 
+export interface AuthenticatedAccountProfile {
+  readonly name: string;
+  readonly email: string;
+  readonly emailVerified: boolean;
+}
+
 export interface AdmittedSession {
   readonly id: string;
   readonly userId: string;
   readonly expiresAt: string;
+  readonly accountProfile?: AuthenticatedAccountProfile;
 }
 
 export type AdmittedCaller =
