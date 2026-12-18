@@ -4,7 +4,8 @@ import type { ModelProviderRepository } from "../ports/model-providers.ts";
 import { decodeQueryRows, optionalText, text, type PostgresRow } from "./postgres-row-helpers.ts";
 import type { PostgresQueryClient } from "./postgres-work-queue.ts";
 
-const columns = "id, display_name, base_url, protocol, models, default_model_id, discovery";
+const columns =
+  "id, display_name, base_url, protocol, models, default_model_id, discovery, openclaw_provider";
 const selectProviders = `SELECT ${columns},
   ARRAY(SELECT connection_template_id FROM occ.model_provider_templates
         WHERE model_provider_id = p.id ORDER BY connection_template_id COLLATE "C") AS template_ids
@@ -12,12 +13,17 @@ const selectProviders = `SELECT ${columns},
 
 function providerFromRow(row: PostgresRow): Readonly<ModelProvider> {
   const defaultModelId = optionalText(row, "default_model_id");
+  const openClawProvider = optionalText(
+    row,
+    "openclaw_provider",
+  ) as ModelProvider["openClawProvider"];
   const discovery = optionalText(row, "discovery") as ModelProvider["discovery"];
   return immutableCopy({
     id: text(row, "id"),
     displayName: text(row, "display_name"),
     baseUrl: text(row, "base_url"),
     protocol: text(row, "protocol") as ModelProvider["protocol"],
+    ...(openClawProvider === undefined ? {} : { openClawProvider }),
     ...(discovery === undefined ? {} : { discovery }),
     models: row.models as ModelProvider["models"],
     ...(defaultModelId === undefined ? {} : { defaultModelId }),
@@ -34,6 +40,7 @@ function parameters(provider: ModelProvider) {
     JSON.stringify(provider.models),
     provider.defaultModelId ?? null,
     provider.discovery ?? null,
+    provider.openClawProvider ?? null,
   ];
 }
 
@@ -69,7 +76,7 @@ export function postgresModelProviders(
       await requireInitialized();
       await client.query(
         `INSERT INTO occ.model_providers (${columns})
-         VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7)`,
+         VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8)`,
         parameters(provider),
       );
       await insertTemplates(provider);
@@ -78,7 +85,7 @@ export function postgresModelProviders(
       await client.query(
         `UPDATE occ.model_providers
          SET display_name = $2, base_url = $3, protocol = $4, models = $5::jsonb,
-             default_model_id = $6, discovery = $7 WHERE id = $1`,
+             default_model_id = $6, discovery = $7, openclaw_provider = $8 WHERE id = $1`,
         parameters(provider),
       );
       await client.query("DELETE FROM occ.model_provider_templates WHERE model_provider_id = $1", [

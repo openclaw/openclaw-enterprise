@@ -46,6 +46,12 @@ const fields = {
   displayName: Type.String({ minLength: 1, maxLength: 200 }),
   baseUrl: InferenceBaseUrlSchema,
   protocol: InferenceProtocolSchema,
+  openClawProvider: Type.Optional(
+    Type.Union([Type.Literal("openai"), Type.Literal("google")], {
+      description:
+        "Provider key for new OpenClaw configurations. Defaults to openai. Use google with Chat Completions for Gemini tool calls.",
+    }),
+  ),
   discovery: Type.Optional(
     Type.Union([Type.Literal("all"), Type.Literal("specific")], {
       description:

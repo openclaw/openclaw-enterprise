@@ -123,6 +123,12 @@ export function createModelProviderOperations({
           );
         }
       }
+      if (input.openClawProvider === "google" && input.protocol !== "openai-completions") {
+        throw new ModelProviderValidationError(
+          "openClawProvider",
+          "Google tool calls require Chat Completions.",
+        );
+      }
       const displayName = input.displayName.trim();
       if (!displayName) {
         throw new ModelProviderValidationError("displayName", "Enter a model provider name.");

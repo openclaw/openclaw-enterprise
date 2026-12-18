@@ -150,8 +150,20 @@ stock Strands Box, complete Stop or retire the revision to remove its copy.
 
 ### Google Chat Completions
 
-For Dedicated OpenClaw, select a Chat Completions provider (`openai-completions`).
-In the Agent Configuration, prefix the endpoint's model ID with `google/` in
+For Gemini, choose **Add model provider → Google Vertex AI preset**.
+Enter the Google Cloud project ID and location. Apply the preset, then
+check the endpoint and choose a matching Connection Template. The preset
+selects **Google** for OpenClaw and **OpenAI Chat Completions** for the API.
+For a custom gateway, you can choose these settings directly.
+
+Check the model IDs and token limits before saving. The preset starts with
+[Gemini 3.1 Flash-Lite](https://docs.cloud.google.com/gemini/platform/models/gemini/3-1-flash-lite)
+in an empty catalog. It turns off discovery because Vertex lists publisher
+models separately from the inference endpoint.
+
+Create Agent uses `openClawProvider` (default `openai`) for new OpenClaw
+Configurations. Changing this setting does not rewrite existing Configurations.
+For a manual Configuration, prefix the endpoint's model ID with `google/` in
 `agents.defaults.model` and use the same reference in `agents.defaults.models`
 with `agentRuntime.id: openclaw`. For example:
 

@@ -7079,6 +7079,13 @@ test(
               cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
             })),
           };
+          // Google tool signatures use Chat Completions, not the Responses wire format.
+          await request(
+            "POST",
+            "/model-providers",
+            { ...settings, openClawProvider: "google" },
+            400,
+          );
           const selectedModels = settings.models.slice(0, 2);
           const provider = await request("POST", "/model-providers", settings, 201);
           // Only the inference POST is approved for the Agent. The controller uses
@@ -7268,6 +7275,7 @@ test(
             baseUrl: `https://${nextHost}:8443/team/ai`,
             protocol: "openai-completions",
             discovery: "all",
+            openClawProvider: "google",
             models: [selectedModels[0], gemini],
           };
           await request(
@@ -7289,6 +7297,11 @@ test(
               supportsStandaloneWebSearch: false,
             },
           });
+          const catalog = await request("GET", `${base}/model-providers`, undefined, 200);
+          assert.equal(
+            catalog.find((row: { id: string }) => row.id === provider.id)?.openClawProvider,
+            "google",
+          );
           // No admin metadata is needed to discover or deploy the second model.
           inventory = ["custom-chat", "vendor/fast"];
           const choices = await request("POST", discoveryPath, lookup, 200);

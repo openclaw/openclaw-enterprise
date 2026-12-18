@@ -74,6 +74,9 @@ In **Proxy without saved model providers**, check that **Research shared** and
 **Add model provider** are unavailable. For the built-in **OpenAI** provider,
 check that you can still select **Research model** as the API key credential.
 
+In **Add a model provider in Create Agent**, apply the **Google Vertex AI preset**
+for `demo-project`. Check Google, global POST and Gemini without discovery. Cancel.
+
 Open **Pages/Create Agent → Add a model provider in Create Agent**. Register a
 Chat Completions endpoint with its matching template and **All discovered models**. Save the
 provider and check that it is selected in the Agent draft. The Agent name

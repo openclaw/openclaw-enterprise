@@ -6087,6 +6087,7 @@ List Installation model providers
 | `data[].models[].id` | `string` | Yes | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$` |
 | `data[].models[].maxTokens` | `integer` | No | minimum: 1 |
 | `data[].models[].name` | `string` | No | min length: 1; max length: 200 |
+| `data[].openClawProvider` | `"openai" or "google"` | No | Provider key for new OpenClaw configurations. Defaults to openai. Use google with Chat Completions for Gemini tool calls. |
 | `data[].protocol` | `"openai-responses" or "openai-completions"` | Yes | — |
 | `data[].settingsFingerprint` | `string` | Yes | pattern: `^[a-f0-9]{64}$`; Fingerprint of the saved settings, used for conditional updates. |
 | `meta` | `object` | Yes | — |
@@ -6166,6 +6167,7 @@ Create an Installation model provider
 | `models[].id` | `string` | Yes | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$` |
 | `models[].maxTokens` | `integer` | No | minimum: 1 |
 | `models[].name` | `string` | No | min length: 1; max length: 200 |
+| `openClawProvider` | `"openai" or "google"` | No | Provider key for new OpenClaw configurations. Defaults to openai. Use google with Chat Completions for Gemini tool calls. |
 | `protocol` | `"openai-responses" or "openai-completions"` | Yes | — |
 
 Example request
@@ -6222,6 +6224,7 @@ Example request
 | `data.models[].id` | `string` | Yes | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$` |
 | `data.models[].maxTokens` | `integer` | No | minimum: 1 |
 | `data.models[].name` | `string` | No | min length: 1; max length: 200 |
+| `data.openClawProvider` | `"openai" or "google"` | No | Provider key for new OpenClaw configurations. Defaults to openai. Use google with Chat Completions for Gemini tool calls. |
 | `data.protocol` | `"openai-responses" or "openai-completions"` | Yes | — |
 | `data.settingsFingerprint` | `string` | Yes | pattern: `^[a-f0-9]{64}$`; Fingerprint of the saved settings, used for conditional updates. |
 | `meta` | `object` | Yes | — |
@@ -6305,6 +6308,7 @@ Read a model provider
 | `data.models[].id` | `string` | Yes | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$` |
 | `data.models[].maxTokens` | `integer` | No | minimum: 1 |
 | `data.models[].name` | `string` | No | min length: 1; max length: 200 |
+| `data.openClawProvider` | `"openai" or "google"` | No | Provider key for new OpenClaw configurations. Defaults to openai. Use google with Chat Completions for Gemini tool calls. |
 | `data.protocol` | `"openai-responses" or "openai-completions"` | Yes | — |
 | `data.settingsFingerprint` | `string` | Yes | pattern: `^[a-f0-9]{64}$`; Fingerprint of the saved settings, used for conditional updates. |
 | `meta` | `object` | Yes | — |
@@ -6379,6 +6383,7 @@ Replace model provider settings if the saved fingerprint matches
 | `models[].id` | `string` | Yes | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$` |
 | `models[].maxTokens` | `integer` | No | minimum: 1 |
 | `models[].name` | `string` | No | min length: 1; max length: 200 |
+| `openClawProvider` | `"openai" or "google"` | No | Provider key for new OpenClaw configurations. Defaults to openai. Use google with Chat Completions for Gemini tool calls. |
 | `protocol` | `"openai-responses" or "openai-completions"` | Yes | — |
 
 Example request
@@ -6436,6 +6441,7 @@ Example request
 | `data.models[].id` | `string` | Yes | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$` |
 | `data.models[].maxTokens` | `integer` | No | minimum: 1 |
 | `data.models[].name` | `string` | No | min length: 1; max length: 200 |
+| `data.openClawProvider` | `"openai" or "google"` | No | Provider key for new OpenClaw configurations. Defaults to openai. Use google with Chat Completions for Gemini tool calls. |
 | `data.protocol` | `"openai-responses" or "openai-completions"` | Yes | — |
 | `data.settingsFingerprint` | `string` | Yes | pattern: `^[a-f0-9]{64}$`; Fingerprint of the saved settings, used for conditional updates. |
 | `meta` | `object` | Yes | — |
@@ -6519,6 +6525,7 @@ List the model providers available when creating an Agent
 | `data[].models[].id` | `string` | Yes | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$` |
 | `data[].models[].maxTokens` | `integer` | No | minimum: 1 |
 | `data[].models[].name` | `string` | No | min length: 1; max length: 200 |
+| `data[].openClawProvider` | `"openai" or "google"` | No | Provider key for new OpenClaw configurations. Defaults to openai. Use google with Chat Completions for Gemini tool calls. |
 | `data[].protocol` | `"openai-responses" or "openai-completions"` | Yes | — |
 | `data[].settingsFingerprint` | `string` | Yes | pattern: `^[a-f0-9]{64}$`; Fingerprint of the saved settings, used for conditional updates. |
 | `meta` | `object` | Yes | — |

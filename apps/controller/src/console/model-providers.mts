@@ -133,6 +133,7 @@ function confirmsProvider(saved: ModelProviderView, expected: ModelProviderSetti
     saved.displayName === expected.displayName &&
     saved.baseUrl === expected.baseUrl &&
     saved.protocol === expected.protocol &&
+    saved.openClawProvider === expected.openClawProvider &&
     saved.discovery === expected.discovery &&
     templates.size === expected.connectionTemplateIds.length &&
     expected.connectionTemplateIds.every((id) => templates.has(id)) &&
@@ -164,6 +165,51 @@ function formatLink(path: string, text: string) {
     },
     text,
   );
+}
+
+function vertexPreset(apply: (url: string) => void) {
+  const project = element("input", {
+    required: true,
+    placeholder: "my-project",
+    pattern: "[a-zA-Z0-9\\-]+",
+  });
+  const location = element("input", { required: true, value: "global", pattern: "[a-z0-9\\-]+" });
+  const setup = element(
+    "form",
+    { className: "connection-template-fields" },
+    element(
+      "div",
+      { className: "provider-fields" },
+      field({ label: "Google Cloud project ID", control: project }),
+      field({
+        label: "Location",
+        control: location,
+        help: "Use global or a region such as us-central1.",
+      }),
+    ),
+    element("button", { type: "submit", className: "button button--sm" }, "Apply Vertex AI preset"),
+  );
+  const panel = element(
+    "details",
+    {},
+    element("summary", {}, "Google Vertex AI preset"),
+    element(
+      "p",
+      { className: "hint" },
+      "Fill in the endpoint, Chat Completions format and Google provider for Gemini. Review the models and choose a connection template below.",
+    ),
+    setup,
+  );
+  validateOnSubmit(setup);
+  setup.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const prefix = location.value === "global" ? "" : location.value + "-";
+    apply(
+      `https://${prefix}aiplatform.googleapis.com/v1/projects/${project.value}/locations/${location.value}/endpoints/openapi`,
+    );
+    panel.open = false;
+  });
+  return panel;
 }
 
 function providerCatalog(add: HTMLButtonElement | null) {
@@ -369,6 +415,18 @@ export function openModelProviderEditor(
     ...Object.entries(formats).map(([id, label]) => option(id, label)),
   );
   protocol.value = provider?.protocol ?? "openai-responses";
+  const openClawProvider = element(
+    "select",
+    {},
+    option("openai", "OpenAI"),
+    option("google", "Google"),
+  );
+  openClawProvider.value = provider?.openClawProvider ?? "openai";
+  const providerField = field({
+    label: "OpenClaw provider",
+    control: openClawProvider,
+    help: "Choose Google for Gemini tool calls. Applies to new Agent configurations only.",
+  });
   const route = () => ({
     baseUrl: normalizeInferenceBaseUrl(baseUrl.value.trim()),
     protocol: protocol.value as InferenceProtocol,
@@ -424,6 +482,7 @@ export function openModelProviderEditor(
   const status = element("p", { className: "hint", role: "status" });
 
   function showDiscovery() {
+    providerField.hidden = protocol.value !== "openai-completions";
     lookup.hidden = !discovery();
     const url = baseUrl.value && baseUrl.validity.valid ? route().baseUrl : null;
     lookup.replaceChildren(
@@ -453,14 +512,16 @@ export function openModelProviderEditor(
   defaultModel.addEventListener("change", () => {
     preferred.value = defaultModel.value;
   });
-  all.addEventListener("change", () => {
-    // Switching back must not require a model override for an untouched starter row.
+  function removeEmptyStarter() {
     if (
       rows.length === 1 &&
       Array.from(rows[0]!.node.querySelectorAll("input")).every((input) => !input.value)
     ) {
       rows.pop()!.node.remove();
     }
+  }
+  all.addEventListener("change", () => {
+    removeEmptyStarter();
     showScope();
   });
   specific.addEventListener("change", () => {
@@ -596,6 +657,25 @@ export function openModelProviderEditor(
   protocol.addEventListener("change", syncTemplates);
   syncTemplates();
 
+  function applyVertexPreset(url: string) {
+    name.value ||= "Google Vertex AI";
+    baseUrl.value = url;
+    protocol.value = "openai-completions";
+    openClawProvider.value = "google";
+    // Vertex lists publisher models separately, not at the inference endpoint's /models.
+    specific.checked = true;
+    filter.checked = false;
+    removeEmptyStarter();
+    if (!rows.length) {
+      addModel({ id: "google/gemini-3.1-flash-lite", contextWindow: 1048576, maxTokens: 65536 });
+      syncModels();
+      preferred.value = defaultModel.value = rows[0]!.modelId.value;
+    }
+    showScope();
+    syncTemplates();
+    name.focus();
+  }
+
   function createTemplate() {
     if (!validateFields([baseUrl])) {
       return;
@@ -650,7 +730,7 @@ export function openModelProviderEditor(
       ? element(
           "p",
           { className: "hint" },
-          "Agents use changes on their next deployment. Running revisions keep their current settings.",
+          "Endpoint and model changes apply on the next deployment. Running revisions keep their settings.",
         )
       : null,
     element(
@@ -659,6 +739,7 @@ export function openModelProviderEditor(
       field({ label: "Provider name", control: name }),
       field({ label: "API format", control: protocol }),
     ),
+    providerField,
     element(
       "p",
       { className: "hint" },
@@ -712,7 +793,7 @@ export function openModelProviderEditor(
       specificDefault,
     ),
   );
-  const form = element("form", { id: "provider-editor", className: "dialog-body" }, fields, status);
+  const form = element("form", { id: "provider-editor" }, fields, status);
   validateOnSubmit(form);
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -738,6 +819,8 @@ export function openModelProviderEditor(
       displayName: name.value.trim(),
       ...(mode ? { discovery: mode } : {}),
       ...route(),
+      ...(!providerField.hidden &&
+        openClawProvider.value === "google" && { openClawProvider: "google" as const }),
       models: rows.map((row) => row.read()),
       ...(defaultModelId ? { defaultModelId } : {}),
       connectionTemplateIds,
@@ -790,7 +873,12 @@ export function openModelProviderEditor(
         provider ? "Edit model provider" : "Add model provider",
       ),
     ),
-    form,
+    element(
+      "div",
+      { className: "dialog-body" },
+      provider ? null : vertexPreset(applyVertexPreset),
+      form,
+    ),
     element("div", { className: "dialog-actions" }, cancel, reload, save),
   );
   parent.append(dialog);

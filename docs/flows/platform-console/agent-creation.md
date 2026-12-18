@@ -1,7 +1,7 @@
 ---
 created: 2026-10-20
 updated: 2026-12-18
-last_updated_session: authoring-run/7e913446-3610-477f-aff5-98deffc6bc52
+last_updated_session: authoring-run/77f51195-219c-48b0-95a9-a19841d24f54
 ---
 
 # Console Agent creation
@@ -75,13 +75,9 @@ Credential or Harness changes clear incompatible choices and pending discovery.
 
 ### 2. Choose a model and starter Configuration
 
-Create Agent and the credential editor offer saved providers only when
-`installation-capabilities.ts:readModelCapabilities` reports `savedModelProviders`.
-Proxy delivery alone is insufficient.
-
-`create.mts:addModelProvider` opens the editor for Installation administrators.
-After save, `namedProviderChoices` reloads the Namespace catalog and selects
-the provider if a compatible Harness exists.
+`readModelCapabilities` gates saved providers on `savedModelProviders`.
+After administrators save in `create.mts:addModelProvider`, `namedProviderChoices`
+reloads the Namespace catalog and selects compatible providers.
 
 `create.mts:updateModelConfiguration` preserves `plugins.allow` and
 `plugins.deny`. Missing or empty allowlists remain unrestricted. Dedicated
@@ -95,8 +91,10 @@ Configuration unchanged. See [runtime admission](../../reference/harness-executi
 checks access and destination before and after TokenService resolves the credential.
 OCC [lists models](../../../apps/controller/src/connections/model-discovery.ts)
 and filters them by [provider mode](../../reference/drivers/kubernetes-compute/model-provider.md#saved-model-providers).
-If `applyDiscoveredModels` fails, JSON and Undo history survive.
-Correct the draft and select **Retry model discovery**.
+`applyDiscoveredModels` preserves JSON and Undo history on failure. Retry discovery after corrections.
+
+`configurationTemplate` prefixes OpenClaw references, not catalog IDs, with
+`openClawProvider` (`openai` by default, `google` for [Vertex](../../reference/drivers/kubernetes-compute/model-provider.md#google-chat-completions)).
 
 Saved providers show checklists; built-ins offer **Choose multiple models**.
 `applyModelChoices` updates catalog and policies. Default selection sets
@@ -265,6 +263,7 @@ Switching methods hides that feedback without changing the lookup or saved choic
 
 ## Changelog
 
+- 2026-12-18 08:33: Trace the saved OpenClaw provider key. (authoring-run/77f51195-219c-48b0-95a9-a19841d24f54 - 9375c1e88474a325ad67b7e0767c7bfbcb14a989)
 - 2026-12-18 07:21: Choose a Template only for enrollment. (authoring-run/7e913446-3610-477f-aff5-98deffc6bc52 - 6a093985fca32cfebd22da37421e32d89dfde66d)
 - 2026-12-18 02:10: Check saved provider support before account enrollment. (authoring-run/a802a331-c31b-4b98-9497-096865ff9f2e - 667ecd6141a776f297e9cd083e2a487f124cb0ce)
 - 2026-12-17 23:40: Remove the separate repository policy review before deployment. (authoring-run/4211d8eb-45c9-4ae9-b086-2aba8668a6c3 - f20897d66e18902b7a3c40992f2158f769be7ea7)

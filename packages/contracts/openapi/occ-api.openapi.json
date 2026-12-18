@@ -1917,6 +1917,13 @@
             "maxItems": 256,
             "type": "array"
           },
+          "openClawProvider": {
+            "anyOf": [
+              { "const": "openai", "type": "string" },
+              { "const": "google", "type": "string" }
+            ],
+            "description": "Provider key for new OpenClaw configurations. Defaults to openai. Use google with Chat Completions for Gemini tool calls."
+          },
           "protocol": {
             "anyOf": [
               { "const": "openai-responses", "type": "string" },
@@ -23321,6 +23328,13 @@
                     "maxItems": 256,
                     "type": "array"
                   },
+                  "openClawProvider": {
+                    "anyOf": [
+                      { "const": "openai", "type": "string" },
+                      { "const": "google", "type": "string" }
+                    ],
+                    "description": "Provider key for new OpenClaw configurations. Defaults to openai. Use google with Chat Completions for Gemini tool calls."
+                  },
                   "protocol": {
                     "anyOf": [
                       { "const": "openai-responses", "type": "string" },
@@ -23689,6 +23703,13 @@
                     "items": { "$ref": "#/components/schemas/def-16" },
                     "maxItems": 256,
                     "type": "array"
+                  },
+                  "openClawProvider": {
+                    "anyOf": [
+                      { "const": "openai", "type": "string" },
+                      { "const": "google", "type": "string" }
+                    ],
+                    "description": "Provider key for new OpenClaw configurations. Defaults to openai. Use google with Chat Completions for Gemini tool calls."
                   },
                   "protocol": {
                     "anyOf": [

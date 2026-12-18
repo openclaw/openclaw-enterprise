@@ -53,6 +53,8 @@ export interface ModelProviderSettings {
   readonly displayName: string;
   readonly baseUrl: string;
   readonly protocol: InferenceProtocol;
+  /** Provider key for new OpenClaw configurations, independent of the HTTP protocol. */
+  readonly openClawProvider?: "openai" | "google";
   /** With no discovery, the saved rows are the entire catalog. */
   readonly discovery?: "all" | "specific";
   readonly models: readonly ModelProviderModel[];

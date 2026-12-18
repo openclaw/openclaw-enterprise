@@ -1932,6 +1932,7 @@ test(
       [154, "preOAuthModelProviders"],
       [155, "preRetireSavedRepositoryPolicy"],
       [156, "preModelProviderTemplates"],
+      [157, "preOpenClawProvider"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3992,6 +3993,7 @@ test(
       [154, "preOAuthModelProviders"],
       [155, "preRetireSavedRepositoryPolicy"],
       [156, "preModelProviderTemplates"],
+      [157, "preOpenClawProvider"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -4448,7 +4450,7 @@ test(
              JOIN occ.model_provider_templates t ON t.model_provider_id = p.id WHERE p.id = $1`,
             [providerId],
           );
-          assert.deepEqual(after.rows, before.rows);
+          assert.deepEqual(after.rows, [{ ...before.rows[0], openclaw_provider: null }]);
         } else if (!beforeTemplates && !beforeNetwork) {
           await upgrade();
         }
@@ -6832,6 +6834,7 @@ test(
       [154, "preOAuthModelProviders"],
       [155, "preRetireSavedRepositoryPolicy"],
       [156, "preModelProviderTemplates"],
+      [157, "preOpenClawProvider"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7083,6 +7086,7 @@ test(
       [154, "preOAuthModelProviders"],
       [155, "preRetireSavedRepositoryPolicy"],
       [156, "preModelProviderTemplates"],
+      [157, "preOpenClawProvider"],
     ]) {
       assert.ok(Object.hasOwn(catalogs, history), `Missing catalog for ${history}`);
       histories.set(prefix, history);
@@ -7937,6 +7941,7 @@ test(
       [154, "preOAuthModelProviders"],
       [155, "preRetireSavedRepositoryPolicy"],
       [156, "preModelProviderTemplates"],
+      [157, "preOpenClawProvider"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -8138,6 +8143,7 @@ test(
           history === "preAdminSelectedMcpRecipients" ||
           history === "preModelProviderBasePaths" ||
           history === "preModelProviderDiscovery" ||
+          history === "preOpenClawProvider" ||
           history === "preRetireSavedRepositoryPolicy" ||
           history === "preModelProviderTemplates"
         ) {

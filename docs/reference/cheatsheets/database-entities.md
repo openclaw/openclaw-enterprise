@@ -174,7 +174,7 @@ Stores the scope, authentication method, and current version of each Connection 
 
 Stores each Model Provider's inference endpoint, API format and model catalog.
 
-- `id`, `display_name`, `base_url`, `protocol`
+- `id`, `display_name`, `base_url`, `protocol`, `openclaw_provider`
 - `discovery`, `models`, `default_model_id`
 
 ### `model_provider_templates`

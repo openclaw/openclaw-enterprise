@@ -37,6 +37,7 @@ export const modelProviderScenarios = {
     description:
       "An administrator manages Installation providers that use API keys or OAuth accounts.",
     steps: [
+      "Choose Add model provider and open Google Vertex AI preset. Apply it for demo-project in global. Check Google, Chat Completions and the exact POST. The Gemini model is listed without discovery. Cancel.",
       "Edit Research inference. Select Research sign-in too. Save and reopen. Both templates should be checked.",
       "Clear both templates and try to save. Choose at least one matching template or cancel.",
       "Edit Team gateway. Check the private IPv4 address and port 8443 in the POST request. Chat Completions supports OpenClaw. Cancel.",

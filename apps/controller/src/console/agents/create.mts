@@ -399,12 +399,8 @@ function configurationTemplate(
   harnessId: string,
   nativeProvider: string,
   providerModel: string,
+  providerId: string,
   choices: readonly string[] = [],
-  providerId = harnessId === "codex"
-    ? "codex"
-    : nativeProvider.startsWith("mpr_")
-      ? "openai"
-      : nativeProvider,
 ) {
   const named = nativeProvider.startsWith("mpr_");
   const ids = [...new Set([providerModel, ...choices])];
@@ -1186,7 +1182,8 @@ function renderAgentForm(
   const providerActionStatus = element("p", { className: "hint", role: "status" });
   const addProvider = button("Add model provider", () => void addModelProvider(), { size: "sm" });
   const providerActions = element("div", { hidden: true }, addProvider, providerActionStatus);
-  const providerFamily = () => (providers.named() ? "openai" : nativeProvider.value);
+  const providerFamily = () =>
+    providers.named() ? (providers.selected()?.openClawProvider ?? "openai") : nativeProvider.value;
   function modelOptions(provider = nativeProvider.value) {
     const prompt = element("option", { value: "" }, "Choose a model");
     if (provider.startsWith("mpr_")) {
@@ -1474,11 +1471,17 @@ function renderAgentForm(
   }
   const currentTemplate = () =>
     JSON.stringify(
-      configurationTemplate(harness.value, nativeProvider.value, model.value.trim(), [
-        ...(multipleModels || providers.named()
-          ? configuredChoices(parseObject(configuration))
-          : []),
-      ]),
+      configurationTemplate(
+        harness.value,
+        nativeProvider.value,
+        model.value.trim(),
+        harness.value === "codex" ? "codex" : providerFamily(),
+        [
+          ...(multipleModels || providers.named()
+            ? configuredChoices(parseObject(configuration))
+            : []),
+        ],
+      ),
       null,
       2,
     );
@@ -1666,8 +1669,8 @@ function renderAgentForm(
       harness.value,
       nativeProvider.value,
       model.value.trim(),
-      choices,
       providerId,
+      choices,
     );
     const agents = objectFields(values.agents);
     const defaults = objectFields(agents.defaults);
@@ -1848,6 +1851,9 @@ function renderAgentForm(
     // Keep transport and model metadata while no model is selected.
     pendingPrimaryModel = !selectedModel && sharedPrimary ? previousModel : undefined;
     if (resetTransport) {
+      if (previousModel?.startsWith("google/")) {
+        delete providers.google;
+      }
       delete providers.openai;
       delete providers.anthropic;
       delete providers.codex;
@@ -3882,7 +3888,8 @@ function renderAgentForm(
       if (provider) {
         const format =
           provider.protocol === "openai-responses" ? "OpenAI Responses" : "OpenAI Chat Completions";
-        return `${format} · Dedicated execution · ${provider.baseUrl}`;
+        const google = harness.value === "openclaw" && provider.openClawProvider === "google";
+        return `${format} · ${google ? "Google tool calls · " : ""}Dedicated execution · ${provider.baseUrl}`;
       }
       const anthropic = nativeProvider.value === "anthropic";
       if (harness.value === "codex") {
