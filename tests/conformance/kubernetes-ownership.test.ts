@@ -550,6 +550,28 @@ test("gateway readiness rejects a foreign Service before accepting endpoint read
   }
 });
 
+test("a managed Namespace that Kubernetes is deleting is not ready and is not reconciled", async (t) => {
+  const fixture = await ownershipLifecycleFixture(t, "deleting-namespace");
+  const stored = fixture.objects.get(namespacePath);
+  assert.ok(stored);
+  stored.metadata.deletionTimestamp = "2026-12-18T00:00:00.000Z";
+  const mark = fixture.requests.length;
+  assert.deepEqual(await fixture.driver.ensureNamespace(tenant), {
+    namespaceId: tenant.id,
+    namespaceReady: false,
+  });
+  assert.deepEqual(await fixture.prepare(), {
+    namespaceId: tenant.id,
+    agentId,
+    revisionId,
+    ready: false,
+  });
+  assert.deepEqual(
+    fixture.requests.slice(mark).filter(({ method }) => method !== "GET"),
+    [],
+  );
+});
+
 test("preparation reuses unchanged applies but repairs drift and recreated resources through the SDK", async (t) => {
   const fixture = await ownershipLifecycleFixture(t, "manifest-rechecks");
   // Repeat ensureNamespace through the real SDK to verify reserved-word models
