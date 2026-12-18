@@ -16,6 +16,7 @@ import {
   createFailure,
   createSourceDialog,
   prepareOAuthSource,
+  type SourceEnrollmentTemplate,
 } from "../credential-source-dialog.mjs";
 import {
   readCredentialSourceMetadata,
@@ -283,7 +284,7 @@ export async function addProviderCredential(
   context: AgentAccessContext,
   provider: ModelProviderView,
   picker: { control: HTMLSelectElement; selectCreated(source: CredentialSourceSummary): void },
-  createKey: (templateId: string) => void,
+  createSource: (template: SourceEnrollmentTemplate) => void,
 ) {
   const anchor = picker.control;
   let attempt: AbortController | null = null;
@@ -317,7 +318,7 @@ export async function addProviderCredential(
         statusBlock(
           "warning",
           null,
-          "No credentials can be added here. Ask an Installation administrator to create one in Credentials.",
+          "No matching Connection Template is available to you for enrollment. Choose an existing credential or ask an Installation administrator to check this provider’s templates.",
         ),
       );
     } else if (templates.length === 1) {
@@ -353,9 +354,10 @@ export async function addProviderCredential(
   }
 
   function enroll(selected: ConnectionTemplate) {
-    if (selected.current.mode === "static") {
+    const { mode } = selected.current;
+    if (mode === "static" || mode === "gcp-workload-identity") {
       dialog.close();
-      createKey(selected.id);
+      createSource({ id: selected.id, displayName: selected.displayName, mode });
     } else if (isOAuthTemplate(selected)) {
       connectAccount(selected);
     }
@@ -587,8 +589,8 @@ export function createHarnessAuthFields(
     deliveryHint: "Save authentication and deploy a new version to apply it.",
     enrollmentAllowed: canEnroll,
     ...(provider && {
-      onAddNew(createKey) {
-        void addProviderCredential(context, provider, sourcePicker, createKey);
+      onAddNew(createSource) {
+        void addProviderCredential(context, provider, sourcePicker, createSource);
       },
     }),
     enrollmentPreset: () =>

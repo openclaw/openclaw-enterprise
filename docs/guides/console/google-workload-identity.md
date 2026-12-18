@@ -137,6 +137,11 @@ Sources in the Agent’s Namespace. If the provider already lists a matching
    Source** and choose the same Template. Enter a name and the target
    **Google service account email**. Select **Create Source**. The Source
    becomes ready when Google issues the first token.
+
+   If you are creating the Agent yourself, select **Model credential → Add
+   new credential…** instead. Choose the Google Template if prompted. The
+   form selects the new Source. Discarding the draft does not delete it.
+
 5. Give the Agent creator `read` and `operate` on the Source. To use a different
    service account, create another Source with the same Template. You can reuse
    the Model Provider.
@@ -154,6 +159,7 @@ tool, check that the final reply includes the result.
   check the provider name, issuer, audience and mapped subject. Do not print the token.
 - **Source ready but inference fails:** Check the model ID, location, target
   account permissions and the Template’s exact request path.
-- **Renewal fails:** Check the API logs for `access-token.maintenance-failed`
-  and the Source ID. Correct the grant or configuration so OCC can retry
+- **Renewal fails:** [Read the Source](../../reference/credential-sources.md#read-and-list-sources)
+  and check `status.refresh.expiresAt`. Look for `access-token.maintenance-failed`
+  and the Source ID in the API logs. Correct the grant or configuration so OCC can retry
   before the current token expires.

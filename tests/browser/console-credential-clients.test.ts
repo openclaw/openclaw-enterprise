@@ -449,6 +449,19 @@ test("an administrator manages Static Templates without OAuth client registratio
     },
   });
   assert.equal(google.status, 201);
+  const refused = await fixture.request("POST", `/namespaces/${namespace.id}/credential-sources`, {
+    body: {
+      name: "Vertex",
+      type: "gcp-workload-identity",
+      connectionTemplateId: google.data.id,
+      serviceAccountEmail: "vertex@project.iam.gserviceaccount.com",
+    },
+  });
+  assert.equal(refused.status, 409);
+  assert.equal(
+    refused.body.error.message,
+    "The selected TokenService does not support registering this Source type.",
+  );
   await page.goto(fixture.origin + credentialsUrl(namespace));
   await page.getByRole("button", { name: "Create Credential Source", exact: true }).click();
   const source = dialog(page, "Create Credential Source");

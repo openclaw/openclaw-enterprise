@@ -38,13 +38,14 @@ Choose the methods your endpoint accepts:
 - **API key**: Select or create a Static Template. Use a DNS name or a
   [private IPv4 address](../../credential-sources/managed-static.md#custom-openai-compatible-endpoints).
 - **[Google workload identity](../../../guides/console/google-workload-identity.md)**:
-  An Installation administrator creates the Namespace Source in **Credentials**.
+  An Installation administrator can register the service account in **Credentials** or **Create Agent**.
   OCC TokenService impersonates the Google service account on that Source.
 - **OAuth account**: [Set up a manual OAuth Template and Client](../../connection-templates.md)
   first. Use a DNS name and explicitly select `POST` for the inference path.
 
-In **Create Agent**, select one **Model credential**. To add a key or sign in,
-select **Add new credential…**. Choose a Template if several support enrollment here.
+In **Create Agent**, select an existing **Model credential** or **Add new credential…**.
+Choose a Template if several support enrollment. You can reuse an authorized
+Source without permission to register a new one.
 
 For OAuth, both the Template at sign-in and its current version must approve
 the request. Reconnect if the issuer or token URL changes, or if the original

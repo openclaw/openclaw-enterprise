@@ -322,8 +322,6 @@ export async function providerEnrollmentTemplates(
   const templates = (await context.request(base + "/connection-templates")) as ConnectionTemplate[];
   return templates.filter(
     (t) =>
-      // An Installation administrator enrolls a Google service account in Credentials.
-      (t.current.mode === "static" || t.current.mode === "oauth") &&
       provider.connectionTemplateIds.includes(t.id) &&
       modelProviderRequestApproved(provider, t.current),
   );

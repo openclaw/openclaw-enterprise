@@ -28,14 +28,20 @@ type Context = Pick<NamespacePageContext, "request" | "isCurrent" | "onExpired">
   namespaceId: string;
 };
 
-type StaticSourceOptions = {
+export type SourceEnrollmentTemplate = {
+  id: string;
+  displayName: string;
+  mode: "static" | "gcp-workload-identity";
+};
+
+type SourcePickerOptions = {
   anchor: HTMLSelectElement;
   preset?: "openai" | "codex-pat" | undefined;
-  connectionTemplateId?: string | undefined;
+  template?: SourceEnrollmentTemplate | undefined;
   initialName?: string | undefined;
   deliveryHint?: string | HTMLElement;
   isCurrent?(): boolean;
-  beforeCreate?(): Promise<void>;
+  beforeCreateKey?(): Promise<void>;
   onCreated(source: CredentialSourceSummary): void;
   onUnconfirmed(name: string): void;
   onBusy?(busy: boolean): void;
@@ -130,7 +136,7 @@ export function createSourceForm(
   options: {
     templates?: readonly { id: string; displayName: string }[];
     templateDiscoveryFailed?: boolean;
-    picker?: StaticSourceOptions;
+    picker?: SourcePickerOptions;
     onBusy(busy: boolean): void;
     onCreated(source: CredentialSourceSummary): void | Promise<void>;
     onBlocked(name: string, cause: unknown): void;
@@ -170,8 +176,8 @@ export function createSourceForm(
     "data-trim": "",
   });
   if (picker) {
-    if (picker.connectionTemplateId) {
-      choice.value = `template:${picker.connectionTemplateId}`;
+    if (picker.template) {
+      choice.value = `template:${picker.template.id}`;
     } else {
       choice.value = picker.preset ? `model:${picker.preset}` : "plain";
     }
@@ -307,8 +313,9 @@ export function createSourceForm(
     let created = false;
     let submitted = false;
     try {
-      if (picker?.beforeCreate) {
-        await picker.beforeCreate();
+      // The Agent preflight plans a static key. Other enrollments are checked at Agent save.
+      if (type === "static" && picker?.beforeCreateKey) {
+        await picker.beforeCreateKey();
         if (!active()) {
           return;
         }
@@ -414,8 +421,8 @@ export function createSourceForm(
   };
 }
 
-/** The caller already knows which static preset or Template the binding accepts. No Template read is required. */
-export function openStaticCredentialSourceDialog(context: Context, options: StaticSourceOptions) {
+/** The caller has already selected the preset or Template. */
+export function openCredentialSourceDialog(context: Context, options: SourcePickerOptions) {
   const { anchor } = options;
   let busy = false;
   // Keep the Source form outside the caller's form and its draft serialization.
@@ -442,13 +449,7 @@ export function openStaticCredentialSourceDialog(context: Context, options: Stat
     dialog,
     {
       picker: options,
-      ...(options.connectionTemplateId
-        ? {
-            templates: [
-              { id: options.connectionTemplateId, displayName: options.connectionTemplateId },
-            ],
-          }
-        : {}),
+      templates: options.template ? [options.template] : [],
       onCreated: options.onCreated,
       onBusy(pending) {
         busy = pending;
@@ -480,7 +481,10 @@ export function openStaticCredentialSourceDialog(context: Context, options: Stat
   });
   observer.observe(anchor, { attributes: true, attributeFilter: ["disabled", "aria-disabled"] });
   submit.hidden = false;
-  const submitSelection = showSourceFields("static", options.connectionTemplateId);
+  const submitSelection = showSourceFields(
+    options.template?.mode ?? "static",
+    options.template?.id,
+  );
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     void submitSelection();

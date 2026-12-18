@@ -1,7 +1,7 @@
 ---
 created: 2026-11-25
-updated: 2026-12-18
-last_updated_session: authoring-run/caa935ab-d702-49a4-b00e-0fbe8b0dc7b4
+updated: "2026-12-18"
+last_updated_session: "authoring-run/8d033e16-0d95-4034-ab57-aea6b5316e60"
 ---
 
 # Console Credential Source discovery and creation
@@ -61,13 +61,17 @@ The dialog lists built-in OpenAI API key, Codex PAT, Codex OAuth, and plain stat
 
 `apps/controller/src/console/credential-source-dialog.mts:createSourceForm`, `createSource`
 
-**Add new credential…** opens the same dialog from an Agent form.
-`openStaticCredentialSourceDialog` fixes the preset to the model delivery profile
-or a plain static credential. These pickers need no Template discovery.
-Cancel discards the value and keeps the previous selection.
+For a saved Model Provider, `agents/harness-auth.mts:addProviderCredential`
+intersects the Namespace enrollment choices with the provider’s Templates
+and approved inference request. OAuth starts consent. For a key or Google
+service account, `openCredentialSourceDialog` fixes the selected Template.
+The Console checks the response against the Namespace, type, Template and
+target account before selecting the new Source. Cancel keeps the previous selection.
 
 OCC offers [Google workload identity](../../guides/console/google-workload-identity.md)
-only to Installation administrators using OCC TokenService. The Console sends
+only to Installation administrators using OCC TokenService.
+`packages/occ/src/oauth-consent.ts:listUsableConnectionTemplates` reads the
+selected Driver’s `sourceRegistrationTypes`, not the Proxy name. The Console sends
 the Template ID, Source name and service account email.
 OCC rechecks Installation administration before the API exchanges its workload
 identity through the Google SDK. The Source appears only after the first
@@ -118,6 +122,7 @@ The next owner is [Agent creation](agent-creation.md), which lists compatible sa
 
 ## Changelog
 
+- 2026-12-18 23:55: Trace inline enrollment from a saved provider. (authoring-run/8d033e16-0d95-4034-ab57-aea6b5316e60 - 43a072be13bf2ed74fe1d1570324d43d26083000)
 - 2026-12-18 22:48: Trace Google workload identity registration through the shared Source form. (authoring-run/caa935ab-d702-49a4-b00e-0fbe8b0dc7b4 - e8697cb92a6973e535dd6bb9cf9f3caad671cd3e)
 
 - 2026-12-18 21:31: Check TokenService before offering Google enrollment. (authoring-run/2768f8c9-f725-4023-b5e5-9bd69e05655b - 900bf34bbff5d8f6fd5f5a8dd29dd2b87d53baa5)

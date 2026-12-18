@@ -81,8 +81,13 @@ In **Pages/Credentials**, check these scenarios:
 
 In **Pages/Create Agent**, check these scenarios:
 
-- **Vertex AI with Google workload identity**: switch from **Vertex account**
-  to **Research Vertex**. Select **Gemini Flash**.
+- **Register a Google service account**: under **Model credential**, choose
+  **Add new credential… → Vertex AI · Google workload identity**. Enter
+  `vertex@example.iam.gserviceaccount.com`. Select **Create Source** and check
+  that the new Source is selected in the draft.
+- **Vertex AI with Google workload identity**: as a member, switch from
+  **Vertex account** to **Research Vertex**. Select **Gemini Flash**.
+  **Add new credential…** offers OAuth, not service account registration.
 - **Proxy without saved model providers**: **Research shared** and
   **Add model provider** are unavailable. Built-in **OpenAI** still accepts
   **Research model** as its API key.
