@@ -285,6 +285,13 @@ A Preset is checked when a launch creates its Configuration.
 - A startup model probe can incur charges.
   A successful probe establishes model access at startup only. SSH checks process
   readiness. Neither establishes that a fallback model works.
+- On a Dedicated OpenClaw Agent on an OpenShell Sandbox, the Gateway receives
+  no model credential through the Harness authentication binding and has no
+  model egress, so model-generated session titles, conversation labels,
+  Activity recaps, and notification summaries do not work. Setting `agents.defaults.utilityModel: ""` stops
+  the recap, notification-summary, and title attempts; conversation labels may
+  still attempt the primary model. See [stop background model
+  requests](../guides/agent-http-chat.md#stop-background-model-requests).
 - OpenClaw continues eligible interrupted roots under [native recovery policy](agents/interrupted-turns.md) by
   admitting another input. It does not restore processes. See dedicated Codex
   [qualified cases and limits](../testing/harness-restart-recovery.md).

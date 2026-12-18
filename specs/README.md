@@ -1,3 +1,7 @@
+---
+tags: [nolimit]
+---
+
 # Specifications
 
 This directory holds architectural decisions and implementation plans:
@@ -29,11 +33,12 @@ on 2026-10-05. The Credential Design 1.0 and related Plugin entries reflect [`0c
 The [Source consolidation plan](plans/20261126-credential-source-consolidation.md#public-secret-retirement)
 records the removal of public Namespace Secrets and the remaining runtime checks.
 
-**✅ 43 implemented · 🟡 29 partially implemented · ❌ 14 not implemented.**
+**✅ 43 implemented · 🟡 29 partially implemented · ❌ 15 not implemented.**
 
 | RFC                                                                                                                                                      | Status | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Author                                                   |
 | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
 | [RFC-20261217-codex-native-sandbox-iron: Codex Native Sandbox and Iron Credential Proxy](rfcs/20261217-codex-native-sandbox-iron.md) | ❌ | [Implementation and joint qualification](plans/20261217-codex-native-sandbox-iron.md) proposed. | [@stevenlee-oai](https://github.com/stevenlee-oai) |
+| [RFC-20261217-gateway-utility-model-route](rfcs/20261217-gateway-utility-model-route.md) | ❌ | [#8895](https://github.com/openclaw/openclaw-enterprise/issues/8895) stays open; see [Dedicated Agent limits](../docs/reference/harness-execution.md#limits). | [@EmilienM](https://github.com/EmilienM) |
 | [RFC-20261215-shared-sandbox-network-policy](rfcs/20261215-shared-sandbox-network-policy.md) | ✅ | [Network policy](../docs/reference/sandbox-policies.md) ([#8805](https://github.com/openclaw/openclaw-enterprise/pull/8805)) and [Box shared ports](../docs/reference/drivers/strands-box.md#private-addresses-on-shared-ports) ([#8867](https://github.com/openclaw/openclaw-enterprise/pull/8867)). [Verification limits](rfcs/20261215-shared-sandbox-network-policy.md#delivery-and-verification). | [@kevinlin-openai](https://github.com/kevinlin-openai) |
 | [RFC-20261214-oidc-group-claim-mapping](rfcs/20261214-oidc-group-claim-mapping.md) | ✅ | Provider [`groupMappings`](../docs/reference/authentication/team-enrollment.md#map-claim-values-to-groups) set memberships at OIDC sign-in ([#8815](https://github.com/openclaw/openclaw-enterprise/pull/8815)). Fixture IdP proof only. | [@EmilienM](https://github.com/EmilienM) |
 | [RFC-20261214-agent-plugin-selections](rfcs/20261214-agent-plugin-selections.md) | ✅ | [#8718](https://github.com/openclaw/openclaw-enterprise/pull/8718) pins [selected releases](../docs/reference/namespace-plugin-releases.md). | [@stevenlee-oai](https://github.com/stevenlee-oai) |

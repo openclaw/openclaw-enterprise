@@ -84,7 +84,13 @@ each read. It uses the operator connection for `GetProviderCredentials`.
 
 Bind a ready static Source and deploy the Agent. For an Embedded model, send
 a message and verify a model response. For a Dedicated Gateway, exercise the
-feature that uses the binding. OCC checks `operate` on the exact Source.
+feature that uses the binding. Model-backed Gateway features such as session
+titles, conversation labels, and Activity recaps do not work on a Dedicated
+Gateway: the [Harness authentication
+binding](../../security/runtime-isolation.md#temporary-runtime-credential-exceptions)
+delivers no model credential to it, and it has no model egress. Delivery
+verification covers the binding's own feature, not model-backed ones. OCC
+checks `operate` on the exact Source.
 If export fails, check the reader's mount and authentication. OCC refuses
 a failed read or an identity change. [Upstream channel proxy authentication](../../agents/network-proxy.md)
 and model authentication keep their own delivery rules.
