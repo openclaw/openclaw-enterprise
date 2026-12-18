@@ -2639,10 +2639,13 @@ test("Create Agent applies the Vertex AI preset and preserves the endpoint model
   await save.click();
   const required = editor.getByText(/^(Provider name|Inference base URL) is required\.$/);
   assert.equal(await required.count(), 2);
-  const preset = editor.getByText("Google Vertex AI preset", { exact: true });
-  await preset.click();
-  await editor.getByLabel("Google Cloud project ID").fill("test-project");
-  const apply = editor.getByRole("button", { name: "Apply Vertex AI preset" });
+  const presets = editor.getByText("Presets", { exact: true });
+  await presets.click();
+  const project = editor.getByLabel("Google Cloud project ID");
+  assert.equal(await project.isVisible(), false);
+  await editor.getByLabel("Provider preset").selectOption({ label: "Google Vertex AI" });
+  await project.fill("test-project");
+  const apply = editor.getByRole("button", { name: "Apply preset" });
   await apply.click();
   assert.equal(await required.count(), 0);
   await editor
@@ -2650,7 +2653,7 @@ test("Create Agent applies the Vertex AI preset and preserves the endpoint model
       "POST https://aiplatform.googleapis.com/v1/projects/test-project/locations/global/endpoints/openapi/chat/completions",
     )
     .waitFor();
-  await preset.click();
+  await presets.click();
   await editor.getByLabel("Location").fill("us-central1");
   await apply.click();
   await editor.getByRole("button", { name: "Create connection template" }).click();

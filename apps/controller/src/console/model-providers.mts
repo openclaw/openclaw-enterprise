@@ -166,6 +166,28 @@ function formatLink(path: string, text: string) {
   );
 }
 
+function providerPresets(forms: Record<string, HTMLFormElement>) {
+  const picker = element("select", {}, option("", "Choose a preset"));
+  const panel = element(
+    "details",
+    {},
+    element("summary", {}, "Presets"),
+    field({ label: "Provider preset", control: picker }),
+  );
+  for (const [name, form] of Object.entries(forms)) {
+    picker.append(option(name, name));
+    form.hidden = true;
+    panel.append(form);
+    picker.addEventListener("change", () => {
+      form.hidden = picker.value !== name;
+    });
+  }
+  panel.addEventListener("submit", () => {
+    panel.open = false;
+  });
+  return panel;
+}
+
 function vertexPreset(apply: (url: string) => void) {
   const project = element("input", {
     required: true,
@@ -177,6 +199,11 @@ function vertexPreset(apply: (url: string) => void) {
     "form",
     { className: "connection-template-fields" },
     element(
+      "p",
+      { className: "hint" },
+      "Set up Chat Completions for your project and location. Review the model IDs and token limits before saving.",
+    ),
+    element(
       "div",
       { className: "provider-fields" },
       field({ label: "Google Cloud project ID", control: project }),
@@ -186,18 +213,7 @@ function vertexPreset(apply: (url: string) => void) {
         help: "Use global or a region such as us-central1.",
       }),
     ),
-    element("button", { type: "submit", className: "button button--sm" }, "Apply Vertex AI preset"),
-  );
-  const panel = element(
-    "details",
-    {},
-    element("summary", {}, "Google Vertex AI preset"),
-    element(
-      "p",
-      { className: "hint" },
-      "Set up Chat Completions for your project and location. Review the model IDs and token limits before saving.",
-    ),
-    setup,
+    element("button", { type: "submit", className: "button button--sm" }, "Apply preset"),
   );
   validateOnSubmit(setup);
   setup.addEventListener("submit", (event) => {
@@ -206,9 +222,8 @@ function vertexPreset(apply: (url: string) => void) {
     apply(
       `https://${prefix}aiplatform.googleapis.com/v1/projects/${project.value}/locations/${location.value}/endpoints/openapi`,
     );
-    panel.open = false;
   });
-  return panel;
+  return setup;
 }
 
 function providerCatalog(add: HTMLButtonElement | null) {
@@ -861,7 +876,7 @@ export function openModelProviderEditor(
     element(
       "div",
       { className: "dialog-body" },
-      provider ? null : vertexPreset(applyVertexPreset),
+      provider ? null : providerPresets({ "Google Vertex AI": vertexPreset(applyVertexPreset) }),
       form,
     ),
     element("div", { className: "dialog-actions" }, cancel, reload, save),

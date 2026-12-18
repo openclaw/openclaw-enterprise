@@ -56,8 +56,9 @@ Under **Specific models**, enter a default model ID and save.
 Reopen and switch to **OpenAI Chat Completions**.
 `/team/ai/chat/completions` no longer matches the Template. Cancel.
 
-Apply **Add model provider → Google Vertex AI preset** for `demo-project`.
-Check the global Chat Completions POST and models without discovery. Cancel.
+Open **Add model provider → Presets**. Choose **Google Vertex AI**, enter
+`demo-project` and select **Apply preset**. Check the global Chat Completions
+POST and the starter model without discovery. Cancel.
 
 Edit **Research inference**. Select both templates, save and reopen. Both
 should stay checked. Clear both and verify that you cannot save.

@@ -86,8 +86,8 @@ A named provider rejects inline Harness overrides.
 ### Vertex AI with OpenAI Chat Completions
 
 For models that [support Chat Completions on Vertex AI](https://docs.cloud.google.com/gemini/platform/models/migrate/openai),
-choose **Add model provider → Google Vertex AI preset**. Enter the Google Cloud
-project ID and location, then select **Apply Vertex AI preset**. Check the
+open **Add model provider → Presets** and choose **Google Vertex AI**. Enter the
+Google Cloud project ID and location, then select **Apply preset**. Check the
 inference URL and choose a Connection Template that approves the displayed POST.
 
 The preset selects **Specific models** and turns off discovery because Vertex AI
