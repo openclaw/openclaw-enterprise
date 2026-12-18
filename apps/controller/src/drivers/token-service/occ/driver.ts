@@ -927,13 +927,13 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     );
   }
 
-  async maintainOAuthSources(limit: number, afterId?: string) {
+  async maintainAccessTokenSources(limit: number, afterId?: string) {
     const tokens = this.tokens;
     if (!tokens) {
       return { cursor: undefined, failed: false, deliveryFailed: false, failures: [] };
     }
     const sources = await this.state.read(({ oauthCredentials }) =>
-      oauthCredentials.listDueOAuthSources(this.tokenServiceInstanceId, limit, afterId),
+      oauthCredentials.listDueAccessTokenSources(this.tokenServiceInstanceId, limit, afterId),
     );
     const outcomes = await Promise.allSettled(
       sources.map(({ id, namespaceId }) => {

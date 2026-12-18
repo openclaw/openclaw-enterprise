@@ -44,9 +44,9 @@ Google token. It does not detect the cluster type at startup.
 | Installation     | `googleWorkloadIdentity.provider`    | What OCC checks before issuance and renewal                                            |
 | ---------------- | ------------------------------------ | -------------------------------------------------------------------------------------- |
 | GKE              | Leave empty.                         | The metadata server reports the project’s workload pool, not a node or linked account. |
-| Other Kubernetes | Set the OIDC provider resource name. | The mounted Google configuration matches the file Helm generated for that provider.    |
+| Other Kubernetes | Set the OIDC provider resource name. | The API reads its projected token and exchanges it with the configured provider.       |
 
-If the configured projection is missing or invalid, OCC does not try GKE.
+If the projected token is missing or Google rejects it, OCC does not try GKE.
 If metadata is unavailable or does not identify the expected pool, OCC
 rejects the exchange. OCC never searches for other credentials. A failed check
 blocks Source creation or leaves renewal due for retry.
@@ -120,39 +120,62 @@ to the Helm installation command:
 --set-string "googleWorkloadIdentity.provider=projects/$NUMBER/locations/global/workloadIdentityPools/$POOL/providers/$PROVIDER"
 ```
 
-Outside GKE, Helm mounts the projected token and Google credential configuration
-in the API container. Kubernetes rotates the token. Allow the API to reach
-Google IAM Credentials and either the GKE metadata server or Google Security
-Token Service. The Worker needs no Google impersonation grant.
+Outside GKE, Helm gives only the API container the provider name and a
+projected ServiceAccount token. Kubernetes rotates the token. OCC builds the
+Google client from these inputs. Do not supply a Google credentials file.
+
+Allow the API to reach Google IAM Credentials and either the GKE metadata
+server or Google Security Token Service. The Worker needs no impersonation grant.
+
+## Set up the Model Provider and credential
+
+As an Installation administrator:
+
+1. Open **Model providers → Add model provider → Presets → Google Vertex AI**.
+   Enter the project ID and location, then select **Apply preset**.
+   The preset sets the URL and **OpenAI Chat Completions**. It does not
+   choose how the Agent authenticates.
+2. Select an existing **Google workload identity** Connection Template or
+   select **Create connection template**. For a new Template, change
+   **Authentication method** from **Static Template** to **Google workload
+   identity**. Check the inference POST before you select **Create template**.
+   For `global`, the request is:
+
+   ```text
+   POST https://aiplatform.googleapis.com/v1/projects/PROJECT_ID/locations/global/endpoints/openapi/chat/completions
+   ```
+
+3. Keep **Specific models** and leave discovery off. Vertex lists publisher
+   models separately. Check the full ID and token limits for each model your
+   project can use, for example `google/gemini-3.1-flash-lite`. Select **Save provider**.
+4. Open **Credentials** in the Agent's Namespace. Select **Create Credential
+   Source** and choose the same Template. Enter a name and the target Google
+   service account email in `ACCOUNT`. Select **Create Source**. The Source
+   becomes ready when Google issues the first token.
+5. Grant the Agent creator `read` and `operate` on the Source. To use another
+   account, create a separate Source. You can reuse the provider and Template.
+
+If issuance fails (`503`), check the impersonation grant. On GKE, compare the
+[metadata server’s account identifier](https://docs.cloud.google.com/kubernetes-engine/docs/troubleshooting/workload-identity#workloads_fall_back_to_the_node_service_account)
+with `POOL`. Elsewhere, check the provider name, projected token audience,
+issuer and API ServiceAccount subject. Do not print the token.
 
 ## Verify a model turn
 
-1. Under **Model providers**, add a provider with **OpenAI Chat Completions**.
-   Use the [Vertex AI base URL](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/migrate/openai/overview)
-   for your project and region. For example, replace `PROJECT_ID` in
-   `https://us-central1-aiplatform.googleapis.com/v1/projects/PROJECT_ID/locations/us-central1/endpoints/openapi`.
-2. Create a **Google workload identity** Connection Template in the editor.
-   Select it alongside any other accepted Templates. Check the preview for the inference
-   `POST` to that host on port 443 at the base path plus `/chat/completions`.
-   Choose **Specific models**, clear **Show only models listed for the selected
-   credential** and enter an enabled model ID. This tests inference without
-   assuming the endpoint implements model discovery.
-3. In **Credentials**, select the Agent's Namespace and **Create Credential
-   Source**. Choose that Template, enter a name and the email in `ACCOUNT`.
-   Select **Create Source**. OCC requests the first token now. If Google
-   token issuance fails (`503`), check the impersonation grant. On GKE,
-   compare the [metadata server’s
-   account identifier](https://docs.cloud.google.com/kubernetes-engine/docs/troubleshooting/workload-identity#workloads_fall_back_to_the_node_service_account)
-   with `POOL`. Elsewhere, check the projected configuration, issuer,
-   audience and API ServiceAccount subject.
-4. Grant the creator `read` and `operate` on the Source. In **Create Agent**,
-   choose the provider and Dedicated OpenClaw. Under **Model credential**,
-   select the Source. Choose a model and deploy. Ask
-   the Agent to call a tool and check the target identity in Cloud Audit Logs
-   with Data Access logging enabled. If inference fails after enrollment, check
-   the model, region, account permissions and the Template's exact path.
-5. Repeat after [renewal](../../reference/credential-sources.md#request-renewal)
-   on the same revision. A renewal failure leaves the current token usable
-   only until expiry. Correct the configuration or grant so OCC can retry.
-   [Withdraw the Source](../../reference/credential-sources.md#withdraw-a-source-from-an-agent)
-   and verify that further requests fail. Remove test grants when finished.
+1. In **Create Agent**, choose the saved provider and Dedicated OpenClaw.
+   Select the Source under **Model credential**, choose a model and deploy.
+2. Ask the Agent to run a tool and return its output. Verify that the final
+   reply includes the result. A successful tool invocation alone does not
+   prove that Vertex accepted the next request. Check the target account in
+   Cloud Audit Logs with Data Access logging enabled.
+3. Repeat after [renewal](../../reference/credential-sources.md#request-renewal)
+   on the same revision. If renewal fails, the previous token works only until
+   expiry. Correct the configuration or grant so OCC can retry.
+4. [Withdraw the Source](../../reference/credential-sources.md#withdraw-a-source-from-an-agent)
+   from the test Agent and verify that further requests fail. Remove test grants
+   when finished.
+
+If the Source is ready but inference fails, check the model, location,
+target account permissions and the Template’s exact request path. For
+renewal or delivery errors, check the API logs for
+`access-token.maintenance-failed` and the Source ID.

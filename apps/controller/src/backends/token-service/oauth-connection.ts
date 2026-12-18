@@ -28,7 +28,9 @@ import { createRefreshAttempt } from "./oauth-refresh-attempt.ts";
 
 type RenewalOperation = <T>(signal: AbortSignal, operation: () => Promise<T>) => Promise<T>;
 
-type OAuthConnectionCustody = Pick<OAuthTokenCustody, "sourceId" | "secret"> & {
+type GrantSource = OAuthCredentialSource | GcpWorkloadIdentitySource;
+type GrantCustody = Pick<OAuthTokenCustody, "sourceId" | "secret"> & {
+  readonly sourceType: GrantSource["type"];
   readonly mint?: (signal: AbortSignal) => Promise<ApprovedGrant>;
 };
 type TokenSourceRef = Pick<OAuthTokenCustody, "namespaceId" | "sourceId">;
@@ -94,7 +96,18 @@ type ChangedProjection = { version: "changed" };
 type ProjectionConflict = { conflict: string };
 type OAuthProjectionCheck = CurrentProjection | ChangedProjection | ProjectionConflict;
 
-function material(value: string): StoredConnection {
+// Only the Credential Source can say which renewal material the Secret must contain.
+function checkRefreshToken(sourceType: GrantSource["type"], refreshToken: unknown) {
+  const valid =
+    sourceType === "oauth2-refresh-token"
+      ? isNonEmptyString(refreshToken)
+      : refreshToken === undefined;
+  if (!valid) {
+    throw new Error("Invalid access token custody.");
+  }
+}
+
+function material(value: string, sourceType: GrantSource["type"]): StoredConnection {
   let data: Record<string, unknown> | undefined;
   try {
     data = asRecord(JSON.parse(value));
@@ -108,6 +121,7 @@ function material(value: string): StoredConnection {
   if (data.phase === "failed" && isNonEmptyString(data.failureCode)) {
     return data as unknown as FailedRefresh;
   }
+  checkRefreshToken(sourceType, data.refreshToken);
   if (
     ![
       "ready",
@@ -117,7 +131,6 @@ function material(value: string): StoredConnection {
       "client_refused",
       "client_unavailable",
     ].includes(String(data.phase)) ||
-    (!isNonEmptyString(data.refreshToken) && data.workloadIdentity !== true) ||
     !["version", "accessToken", "expiresAt", "renewAt"].every((key) =>
       isNonEmptyString(data[key]),
     ) ||
@@ -150,9 +163,7 @@ function ready(
   return {
     grantedScopes: grant.grantedScopes,
     accessToken: grant.accessToken,
-    ...(grant.refreshToken === undefined
-      ? { workloadIdentity: true }
-      : { refreshToken: grant.refreshToken }),
+    ...(grant.refreshToken !== undefined && { refreshToken: grant.refreshToken }),
     expiresAt: grant.expiresAt,
     phase: "ready",
     version,
@@ -294,8 +305,9 @@ export class AccessTokenGrantStore {
     this.secrets = secrets;
   }
 
-  async create(custody: OAuthConnectionCustody, grant: ApprovedGrant, signal: AbortSignal) {
+  async create(custody: GrantCustody, grant: ApprovedGrant, signal: AbortSignal) {
     signal.throwIfAborted();
+    checkRefreshToken(custody.sourceType, grant.refreshToken);
     const initial = ready(grant);
     await this.secrets.create(custody.secret, JSON.stringify(initial));
     return {
@@ -308,11 +320,11 @@ export class AccessTokenGrantStore {
     };
   }
 
-  observe(custody: OAuthConnectionCustody, signal: AbortSignal, minimumValidityMs?: number) {
+  observe(custody: GrantCustody, signal: AbortSignal, minimumValidityMs?: number) {
     signal.throwIfAborted();
     return this.secrets.withValue(custody.secret, async (value) => {
       signal.throwIfAborted();
-      const stored = material(value);
+      const stored = material(value, custody.sourceType);
       return {
         status: status(stored),
         token:
@@ -329,7 +341,7 @@ export class AccessTokenGrantStore {
   }
 
   async renew(
-    custody: OAuthConnectionCustody,
+    custody: GrantCustody,
     signal: AbortSignal,
     resolveClient: () => Promise<OAuthIssuerClient>,
     scheduledVersion?: string,
@@ -337,7 +349,7 @@ export class AccessTokenGrantStore {
   ): Promise<OAuthConnectionStatus & { readonly credentialUpdated?: true }> {
     signal.throwIfAborted();
     const previous = await this.secrets.withValue(custody.secret, async (value) => value);
-    const current = material(previous);
+    const current = material(previous, custody.sourceType);
     const observed = status(current);
     if (current.phase === "failed") {
       return observed;
@@ -447,13 +459,13 @@ export class AccessTokenGrantStore {
     };
   }
 
-  async delete(custody: OAuthConnectionCustody, signal: AbortSignal): Promise<void> {
+  async delete(custody: Pick<OAuthTokenCustody, "secret">, signal: AbortSignal): Promise<void> {
     signal.throwIfAborted();
     await this.secrets.delete(custody.secret);
   }
 
   verifyProjection(
-    custody: OAuthConnectionCustody,
+    custody: GrantCustody,
     projected: { version: string; credential: string },
     matchesCredential: (actual: string, candidate: string) => boolean,
     signal: AbortSignal,
@@ -461,7 +473,7 @@ export class AccessTokenGrantStore {
     signal.throwIfAborted();
     return this.secrets.withValue(custody.secret, async (value) => {
       signal.throwIfAborted();
-      const stored = material(value);
+      const stored = material(value, custody.sourceType);
       if (stored.phase === "failed") {
         return { conflict: "The access token is unavailable." };
       }
@@ -630,12 +642,12 @@ export class RenewableAccessTokens {
 
   private async publishSource(
     ref: TokenCustodyRef,
-    source: OAuthCredentialSource | GcpWorkloadIdentitySource,
+    source: GrantSource,
     grant: ApprovedGrant,
     signal: AbortSignal,
   ) {
     const { custody, schedule } = await this.grants.create(
-      { sourceId: ref.sourceId, secret: ref.secret },
+      { sourceId: ref.sourceId, secret: ref.secret, sourceType: source.type },
       grant,
       signal,
     );
@@ -650,10 +662,7 @@ export class RenewableAccessTokens {
         if (created.type !== source.type) {
           throw new ResourceStateConflictError("The persisted credential Source is invalid.");
         }
-        await unit.oauthCredentials.createTokenCustody({
-          ...custody,
-          namespaceId: source.namespaceId,
-        });
+        await unit.oauthCredentials.createTokenCustody(ref);
         await unit.oauthCredentials.recordTokenSchedule(source.namespaceId, source.id, {
           scheduledVersion: schedule.version,
           nextRefreshAt: schedule.nextRefreshAt,
@@ -707,7 +716,7 @@ export class RenewableAccessTokens {
     signal: AbortSignal,
   ): Promise<OAuthProjectionCheck> {
     signal.throwIfAborted();
-    let custody: OAuthTokenCustody | "reauthorize" | undefined;
+    let custody: GrantCustody | "reauthorize" | undefined;
     try {
       custody = await this.activeCustody(ref);
     } catch (error) {
@@ -767,6 +776,7 @@ export class RenewableAccessTokens {
         return (
           custody && {
             ...custody,
+            sourceType: source.type,
             mint: (signal: AbortSignal) =>
               issueGoogleAccessToken(source.serviceAccountEmail, signal, this.readGoogleIdentity),
             mcpScopes: undefined,
@@ -800,7 +810,7 @@ export class RenewableAccessTokens {
         ref,
         await view.oauthCredentials.findTokenCustody(ref.namespaceId, ref.sourceId),
       );
-      return custody && { ...custody, mcpScopes };
+      return custody && { ...custody, sourceType: source.type, mcpScopes };
     });
   }
 
@@ -819,7 +829,7 @@ export class RenewableAccessTokens {
     });
   }
 
-  private renew(ref: TokenSourceRef, custody: OAuthConnectionCustody, expectedVersion?: string) {
+  private renew(ref: TokenSourceRef, custody: GrantCustody, expectedVersion?: string) {
     const key = `${ref.namespaceId}/${ref.sourceId}`;
     const current = this.renewing.get(key);
     if (current) {

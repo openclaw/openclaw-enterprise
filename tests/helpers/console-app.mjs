@@ -564,6 +564,7 @@ export async function createConsoleAppFixture(t, options = {}) {
           dedicatedModelDelivery: options.dedicatedModelDelivery,
         }),
         modelCredentialSourcePresets: options.modelCredentialSourcePresets,
+        supportsGoogleWorkloadIdentity: options.supportsGoogleWorkloadIdentity,
         supportsSavedModelProviders: options.supportsSavedModelProviders,
         ...(options.agentModelGrant === undefined
           ? {}

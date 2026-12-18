@@ -1,7 +1,7 @@
 ---
 created: 2026-11-25
 updated: 2026-12-18
-last_updated_session: authoring-run/0b0de614-2088-433a-8731-0a7050f7d94d
+last_updated_session: authoring-run/2768f8c9-f725-4023-b5e5-9bd69e05655b
 ---
 
 # Console Credential Source discovery and creation
@@ -24,6 +24,8 @@ graph TD
   A["Credentials: list readable Sources"] --> B["Create Credential Source: discover available Templates"]
   B -->|403| C["Creation denied: show required grant"]
   B -->|static preset or Template| D["Send write-only value to TokenService"]
+  B -->|Google workload identity| W["OCC TokenService: impersonate the selected account"]
+  W -->|token issued| J
   B -->|Codex OAuth| E["Start and poll device login"]
   B -->|OAuth Template| F["Select compatible Credential Client and scopes"]
   F --> G["Open provider consent in a new tab"]
@@ -53,7 +55,9 @@ ID, type, state, and exact Namespace reference. A Namespace access refusal clear
 
 The dialog lists built-in OpenAI API key, Codex PAT, Codex OAuth, and plain static choices. It requests the Namespace's usable Connection Templates, which requires Source `create`. A 403 disables creation and names the grant. Another discovery failure leaves built-in choices available, with the API authoritative on submission. The selected choice controls which fields appear.
 
-### 3. Register a static Source
+<a id="3-register-a-static-source"></a>
+
+### 3. Register a static or Google workload identity Source
 
 `apps/controller/src/console/credential-source-dialog.mts:createSourceForm`, `createStaticSource`
 
@@ -62,8 +66,9 @@ The dialog lists built-in OpenAI API key, Codex PAT, Codex OAuth, and plain stat
 or a plain static credential. These pickers need no Template discovery.
 Cancel discards the value and keeps the previous selection.
 
-For [Google workload identity](../../guides/console/google-workload-identity.md),
-the Console sends the Template ID, Source name and service account email.
+OCC offers [Google workload identity](../../guides/console/google-workload-identity.md)
+only to Installation administrators using OCC TokenService. The Console sends
+the Template ID, Source name and service account email.
 OCC rechecks Installation administration before the API exchanges its workload
 identity through the Google SDK. The Source appears only after the first
 token enters custody. If issuance fails, check Google IAM and the API Pod
@@ -113,6 +118,7 @@ The next owner is [Agent creation](agent-creation.md), which lists compatible sa
 
 ## Changelog
 
+- 2026-12-18 21:31: Check TokenService before offering Google enrollment. (authoring-run/2768f8c9-f725-4023-b5e5-9bd69e05655b - 900bf34bbff5d8f6fd5f5a8dd29dd2b87d53baa5)
 - 2026-12-18 02:19: Document Google account enrollment. (authoring-run/0b0de614-2088-433a-8731-0a7050f7d94d - 51700596c318f4ecd76ff0578a4e30d0a95a909a)
 - 2026-12-10 16:38: Document the shared create dialog and caller-specific result. (authoring-run/60329860-9d80-4706-9de8-dcbf76b589c3 - 066513055089a6f5f3123afedfd881fd00e3934d)
 - 2026-12-04 23:33: Describe the Source collection as the Credentials inventory. (authoring-run/bb321b99-dc14-445a-b6d1-6f09838da4ba - aaf482fc9c7fca05a96a50d53f22b18891680724)

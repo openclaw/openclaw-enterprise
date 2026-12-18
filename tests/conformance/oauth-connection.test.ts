@@ -6,7 +6,10 @@ import type {
   OAuthConnectionClient,
   OAuthCredentialSource,
 } from "../../packages/contracts/src/index.ts";
-import { RenewableAccessTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
+import {
+  AccessTokenGrantStore,
+  RenewableAccessTokens,
+} from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts";
 import type { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
 import {
@@ -130,6 +133,34 @@ test("OAuth renewal starts ten minutes before expiry, or halfway through a short
     assert.equal(Date.parse(schedule.nextRefreshAt), Date.parse(expiresAt) - leadMs);
   }
 });
+
+test("the Source determines whether a grant must contain a refresh token", async (t) => {
+  const store = new AccessTokenGrantStore(createTestSecretDriver());
+  const ref = { sourceId: "source", secret: { installationId: "ins_test", id: randomUUID() } };
+  const oauth = { ...ref, sourceType: "oauth2-refresh-token" as const };
+  const workload = { ...ref, sourceType: "gcp-workload-identity" as const };
+  const grant = {
+    accessToken: randomUUID(),
+    expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+    grantedScopes: ["read"],
+  };
+  await assert.rejects(
+    store.create(workload, { ...grant, refreshToken: randomUUID() }, t.signal),
+    /Invalid access token custody/,
+  );
+  await store.create(workload, grant, t.signal);
+  assert.equal((await store.observe(workload, t.signal, 0)).token?.accessToken, grant.accessToken);
+
+  // If a restore puts the wrong Secret under an OAuth Source, refuse to deliver or renew it.
+  await assert.rejects(store.observe(oauth, t.signal, 0), /Invalid access token custody/);
+  await assert.rejects(
+    store.renew(oauth, t.signal, async () => assert.fail()),
+    /Invalid access token custody/,
+  );
+  await store.delete(oauth, t.signal);
+  await assert.rejects(store.create(oauth, grant, t.signal), /Invalid access token custody/);
+});
+
 test("the Token Service keeps the first access token in custody and serializes rotation", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-01-01T00:00:00Z") });
   const provider = await controlledOAuthIssuer(t);

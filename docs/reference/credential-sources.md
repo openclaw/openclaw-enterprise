@@ -72,13 +72,12 @@ on the same origin. OCC refuses alternate workspace origins. The [Proxy limits](
 
 For [Google workload identity](../guides/console/google-workload-identity.md),
 send `type: "gcp-workload-identity"`, `name`, `connectionTemplateId` and
-`serviceAccountEmail`. Creation requires Namespace Source `create` and
-Installation `administer`. The target account and Template are immutable.
-OCC TokenService verifies the Installation’s federation source before it
-issues or renews a token. It refuses missing or mismatched credentials
-without trying another identity. The Source becomes ready only after Google
-issues the first access token. Use it with a saved Model Provider on
-OpenShell, not as a direct or Plugin binding. The API never returns the token.
+`serviceAccountEmail`. Enrollment requires OCC TokenService,
+Namespace Source `create` and Installation `administer`. The account and
+Template are immutable. OCC verifies federation before issuance and renewal
+without trying another identity. Google must issue the first token before
+the Source becomes ready. Use a saved Model Provider with OpenShell Credential
+Proxy, not a direct or Plugin binding. The API never returns the token.
 
 For example, register an OpenAI API key as a managed static Source with `POST /namespaces/:namespaceId/credential-sources`:
 

@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-18"
-last_updated_session: "authoring-run/aea973f7-794e-4315-aff9-10578d0cf8e1"
+last_updated_session: "authoring-run/2768f8c9-f725-4023-b5e5-9bd69e05655b"
 ---
 
 # Credential source lifecycle flow
@@ -213,15 +213,15 @@ On conflict, [Box Proxy](strands-box-companion.md#renewal-after-release) recheck
 
 With OpenShell custody, TokenService updates the Workspace Provider, the Proxy checks its resource version and OpenShell updates attached Sandboxes.
 
-Failed delivery preserves custody. PATCH audits both outcomes (`503 DEPENDENCY_UNAVAILABLE`). OAuth retries until renewal.
+Failed delivery retains custody. PATCH audits both outcomes (`503 DEPENDENCY_UNAVAILABLE`). OCC retries delivery of renewed access tokens.
 
 #### Issue and renew a Google access token
 
-At issuance and renewal, [`readGoogleIdentity`](../../apps/controller/src/composition/token-service.ts)
-verifies the provider’s file digest. Without a provider,
-[`issueGoogleAccessToken`](../../apps/controller/src/backends/token-service/google-workload-identity.ts)
-checks GKE’s project and pool before impersonating the [Source’s account](../guides/console/google-workload-identity.md).
-Mismatches block registration or leave renewal due.
+At issuance and [renewal](../../apps/controller/src/backends/token-service/oauth-connection.ts),
+[`readGoogleIdentity`](../../apps/controller/src/composition/token-service.ts)
+selects the projected JWT or, without a provider, GKE.
+[TokenService](../../apps/controller/src/backends/token-service/google-workload-identity.ts)
+verifies federation before [impersonation](../guides/console/google-workload-identity.md).
 
 <a id="6-issue-and-renew-a-github-installation-token"></a>
 
@@ -240,7 +240,7 @@ OCC scans every five seconds. [GitHub retry intervals](../reference/repository-c
 
 TokenService saves shortened deadlines even on cancellation and closes local access before revoking expired or rejected tokens. Proxy sends an inert replacement. The Pod daemon retires the old version on receipt and denies Git and API lookups at expiry. Box may cache tokens until refresh or provider refusal.
 
-A rejected grant blocks replacement (including manual rotation) until confirmed revocation or provider expiry plus skew, while other Sources continue. Upgrade verifiers first, drain old writers before enabling new ones, and settle rejected grants before rollback (older code can drop retry state or reject expired projections). Shutdown drains GitHub and [OAuth](connection-templates.md#5-renew-the-grant) scans before closing PostgreSQL.
+A rejected grant blocks replacement (including manual rotation) until confirmed revocation or provider expiry plus skew, while other Sources continue. Upgrade verifiers first, drain old writers before enabling new ones, and settle rejected grants before rollback (older code can drop retry state or reject expired projections). Shutdown drains both scans before closing PostgreSQL.
 
 OCC retries retirement after deployment-created Git Sources lose their last blocking reference, preserving manual Sources and shared Clients. Removing a Provider stops renewal; issued tokens may remain valid until expiry.
 
@@ -287,6 +287,7 @@ Retry audit and `credential.resolution_failed` or `credential.delivery_failed` l
 
 ## Changelog
 
+- 2026-12-18 21:31: Trace JWT exchange and renewal. (authoring-run/2768f8c9-f725-4023-b5e5-9bd69e05655b - 900bf34bbff5d8f6fd5f5a8dd29dd2b87d53baa5)
 - 2026-12-18 08:33: Verify federation sources. (authoring-run/aea973f7-794e-4315-aff9-10578d0cf8e1 - 0992d077f30e9b8707a0cf7025d55e5c4ee4a34d)
 - 2026-12-18 07:21: Check the selected Source's own Template. (authoring-run/7e913446-3610-477f-aff5-98deffc6bc52 - 6a093985fca32cfebd22da37421e32d89dfde66d)
 - 2026-12-18 02:19: Trace API workload impersonation and renewal. (authoring-run/0b0de614-2088-433a-8731-0a7050f7d94d - 51700596c318f4ecd76ff0578a4e30d0a95a909a)

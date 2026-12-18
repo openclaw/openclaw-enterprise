@@ -23,9 +23,9 @@ account. Each target account needs its own Vertex AI permissions. Neither
 the Worker nor the Agent needs impersonation grants.
 
 OCC TokenService uses [Google's authentication library](https://docs.cloud.google.com/nodejs/docs/reference/google-auth-library/latest).
-Before issuing or renewing a token, it must verify that Application Default
-Credentials use the Installation's configured federation source. If the source
-is missing or does not match, fail without using node or other credentials.
+For each issuance and renewal, OCC selects the Installation’s configured
+federation source. It does not search for Application Default Credentials.
+If the source fails, OCC must not fall back to another identity.
 
 - **[Google Kubernetes Engine (GKE)](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/workload-identity):**
   The GKE metadata server exchanges the API Pod's Kubernetes identity for
@@ -50,11 +50,9 @@ is missing or does not match, fail without using node or other credentials.
 
   The [chart](../../deploy/helm/openclaw-enterprise/templates/deployments.yaml)
   projects a Kubernetes ServiceAccount JWT into the API Pod with audience
-  `https://iam.googleapis.com/<provider>`. It mounts a Google external-account
-  configuration that points to the JWT file and sets
-  `GOOGLE_APPLICATION_CREDENTIALS` to the configuration file's path.
-  Kubernetes issues and rotates the JWT. Google's library exchanges it at
-  the default Security Token Service endpoint. OCC never persists the JWT.
+  `https://iam.googleapis.com/<provider>`. OCC configures the SDK directly
+  with the provider name, projected token path and Google Security Token
+  Service endpoint. Kubernetes rotates the JWT. OCC never persists it.
 
 ## Interface changes
 

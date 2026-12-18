@@ -21,6 +21,7 @@ export async function oauthCustody(
   const worker = new AccessTokenGrantStore(driver);
   const { custody, schedule } = await service.create(
     {
+      sourceType: "oauth2-refresh-token",
       sourceId: "source",
       secret: {
         installationId: "ins_test",

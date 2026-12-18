@@ -2811,6 +2811,7 @@ test("staged Box verifies a direct OAuth Source against its grant store through 
     for (const ref of oauthRefs) {
       const { custody } = await store.create(
         {
+          sourceType: "oauth2-refresh-token",
           sourceId: ref.id,
           secret: {
             installationId: "ins_test",

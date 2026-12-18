@@ -247,7 +247,8 @@ Connect through the API in three steps.
    with Namespace `credential_source:create` permission. For manual OAuth plugin slots,
    supply `pluginId` and `slotId` to list manual Templates permitting at least one slot request.
    Unknown or ambiguous slots return no matches. A single parameter returns `400`.
-   Only Installation administrators see Google workload identity Templates here. For OAuth, choose a configured
+   OCC lists Google workload identity Templates only for Installation administrators
+   when OCC TokenService manages the credentials. For OAuth, choose a configured
    `manual` or `mcp_discovery` Template with `current.redirectUri`.
 2. List compatible clients with `GET /namespaces/{namespaceId}/connections/oauth-clients`
    and the `connectionTemplateId` query parameter. Send the chosen template and

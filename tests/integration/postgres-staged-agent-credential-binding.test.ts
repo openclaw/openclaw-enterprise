@@ -616,6 +616,7 @@ test(
         throw error;
       }
     };
+    const googleToken = join(await temporaryDirectory(t, "google-workload-"), "token");
     const owner = new OCCTokenServiceDriver(
       "selected-owner",
       controller.installation.id,
@@ -629,7 +630,13 @@ test(
         controller.resolveConnectionClient.bind(controller),
         refreshCodexOAuthGrant,
         undefined,
-        { readGoogleIdentity },
+        {
+          readGoogleIdentity() {
+            // Use OCC's source selection, with the Pod projection in a temporary directory.
+            const identity = readGoogleIdentity();
+            return identity === "gke" ? identity : { ...identity, file: googleToken };
+          },
+        },
       ),
     );
     controller.registerDriver(owner);
@@ -7366,7 +7373,7 @@ test(
         "Google workload identity renews a team account and restricts its binding to the approved model POST",
         async (scenario) => {
           const serviceAccountEmail = "research@project.iam.gserviceaccount.com";
-          const issuer = await googleWorkloadIdentity(scenario, serviceAccountEmail);
+          const issuer = await googleWorkloadIdentity(scenario, serviceAccountEmail, googleToken);
           const host = "us-central1-aiplatform.googleapis.com";
           const prefix = "/v1/projects/project/locations/us-central1/endpoints/openapi";
           const route = prefix + "/chat/completions";
@@ -7410,13 +7417,15 @@ test(
           assert.ok(
             !choices.json().data.some((choice: { id: string }) => choice.id === template.id),
           );
-          assert.equal((await memberRequest("POST", sources, input, nativeApp)).statusCode, 403);
-          // A changed projection could select another valid provider. Do not
-          // send it the Pod JWT even if it would issue a token.
-          await issuer.replaceProjection();
+          // A configured provider must not fall back to working GKE metadata
+          // when its projected JWT is missing, on either issuance or renewal.
+          issuer.gke.email = issuer.gke.pool;
           await request("POST", sources, input, 503);
           assert.deepEqual(issuer.exchanges, []);
-          await issuer.restoreProjection();
+          await issuer.projectToken();
+          // Even with a valid projection, refuse non-admin enrollment before contacting Google.
+          assert.equal((await memberRequest("POST", sources, input, nativeApp)).statusCode, 403);
+          assert.deepEqual(issuer.exchanges, []);
           await request(
             "POST",
             sources,
@@ -7482,22 +7491,18 @@ test(
           await state.transact(({ oauthCredentials }) =>
             oauthCredentials.recordTokenSchedule(namespaceId, source.id, "due"),
           );
-          // Neither a cached SDK client nor a valid earlier access token may
-          // let a missing or changed federation source authorize renewal.
+          // Renewal must read the current projection, not reuse a cached subject token.
           await issuer.removeProjection();
-          await owner.maintainOAuthSources(100);
+          await owner.maintainAccessTokenSources(100);
           assert.equal((await resolve()).version, original.version);
-          await issuer.replaceProjection();
-          await owner.maintainOAuthSources(100);
-          assert.equal((await resolve()).version, original.version);
-          await issuer.restoreProjection();
+          await issuer.projectToken();
           // Removing the impersonation grant cannot switch identities. A retry
           // must still find the due Source after Google accepts the grant again.
           issuer.deny();
-          await owner.maintainOAuthSources(100);
+          await owner.maintainAccessTokenSources(100);
           assert.equal((await resolve()).version, original.version);
           issuer.allow();
-          await owner.maintainOAuthSources(100);
+          await owner.maintainAccessTokenSources(100);
           const renewed = await resolve();
           assert.notEqual(original.version, renewed.version);
           assert.equal(renewed.credential, issuer.tokens[1]);
@@ -7523,14 +7528,14 @@ test(
           // A rescheduled API Pod sees node metadata instead. Leave the
           // renewal due until direct federation is available again.
           gke.email = gke.node;
-          await owner.maintainOAuthSources(100);
+          await owner.maintainAccessTokenSources(100);
           assert.equal(gke.tokenRequests, 1);
           assert.equal(issuer.tokens.length, 3);
           gke.email = gke.pool;
-          await owner.maintainOAuthSources(100);
+          await owner.maintainAccessTokenSources(100);
           assert.equal(gke.tokenRequests, 2);
           assert.equal(issuer.tokens.length, 4);
-          material.push(issuer.subject, issuer.federated, gke.token, ...issuer.tokens);
+          material.push(...issuer.subjects, issuer.federated, gke.token, ...issuer.tokens);
           for (const token of issuer.tokens) {
             assert.ok(!JSON.stringify([source, revision]).includes(token));
           }

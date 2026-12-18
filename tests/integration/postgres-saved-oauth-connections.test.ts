@@ -414,7 +414,7 @@ test(
             release.resolve();
             await late;
             assert.deepEqual(await readScheduleRow(), stopped, "late failure restarted renewal");
-            const scan = await owner.maintainOAuthSources(10);
+            const scan = await owner.maintainAccessTokenSources(10);
             assert.equal(scan.failed, false);
             assert.equal(scan.deliveryFailed, false);
             assert.deepEqual(
@@ -492,7 +492,7 @@ test(
             }
             // A's return must not wake a sender immediately. Check a real scan,
             // then make the SQL timer due explicitly without waiting for wall time.
-            const early = await owner.maintainOAuthSources(10);
+            const early = await owner.maintainAccessTokenSources(10);
             assert.equal(early.failed, false);
             assert.equal(early.deliveryFailed, false);
             assert.deepEqual(deliveries.slice(offset), [{ version: newer, due: false }]);
@@ -504,7 +504,7 @@ test(
             assert.deepEqual(observed, pending, "late notification rewrote the schedule");
           }
 
-          const result = await owner.maintainOAuthSources(10);
+          const result = await owner.maintainAccessTokenSources(10);
           assert.equal(result.failed, false);
           assert.equal(result.deliveryFailed, false);
           const expected = [{ version: newer, due: false }];

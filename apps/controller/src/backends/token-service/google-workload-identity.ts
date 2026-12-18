@@ -4,16 +4,22 @@ import { raceAbortSignal } from "@openclaw-enterprise/utils";
 
 const scopes = ["https://www.googleapis.com/auth/cloud-platform"];
 
-export type ReadGoogleIdentity = () => Promise<"gke" | { credentials: string }>;
+export type ReadGoogleIdentity = () => "gke" | { provider: string; file: string };
 
 // Do not let ADC discovery or an earlier cached client select a different source.
 async function workloadClient(readIdentity: ReadGoogleIdentity | undefined) {
   if (!readIdentity) {
     throw new Error("Missing workload identity.");
   }
-  const source = await readIdentity();
+  const source = readIdentity();
   if (source !== "gke") {
-    return new IdentityPoolClient({ ...JSON.parse(source.credentials), scopes });
+    return new IdentityPoolClient({
+      audience: "//iam.googleapis.com/" + source.provider,
+      subject_token_type: "urn:ietf:params:oauth:token-type:jwt",
+      token_url: "https://sts.googleapis.com/v1/token",
+      credential_source: { file: source.file },
+      scopes,
+    });
   }
   // Compute also accepts node credentials. Direct GKE federation reports
   // the project's workload pool here, not a Google service account email.

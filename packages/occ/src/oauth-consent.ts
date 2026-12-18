@@ -170,6 +170,7 @@ interface OAuthConsentDependencies
     method: "createNamespaceAccessBinding" | "createNamespaceRole",
   ) => IAMDriver;
   readonly selectedTokenServiceDriver: () => TokenServiceDriver;
+  readonly supportsGoogleWorkloadIdentity: boolean;
   readonly currentTokenServiceInstanceId: () => string;
   readonly oauthIssuer: OAuthIssuerOperations | undefined;
   readonly withOAuthClientSecret: <T>(
@@ -204,7 +205,7 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
             kind: "installation",
             id: deps.installationId,
           });
-          if (!decision.allowed) {
+          if (!decision.allowed || !deps.supportsGoogleWorkloadIdentity) {
             return visible.filter((t) => t.current.mode !== "gcp-workload-identity");
           }
         }

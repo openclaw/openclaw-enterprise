@@ -135,7 +135,7 @@ export async function consentFixture(
     await state.transact(({ oauthCredentials }) =>
       oauthCredentials.recordTokenSchedule(namespaceId, source, "due"),
     );
-    await owner.maintainOAuthSources(10);
+    await owner.maintainAccessTokenSources(10);
   }
   async function renewOnReplica(source: string) {
     // Share durable state and custody, but not the first API process's in-flight promises.

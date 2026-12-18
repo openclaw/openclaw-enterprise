@@ -3,8 +3,7 @@ import {
   admitGitHubRepositoryCredentials,
   stagedRepositoryAccessApproved,
 } from "./github-repository-admission.ts";
-import { createHash, randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 
 import {
@@ -133,23 +132,13 @@ export function bindGitHubApp(
   });
 }
 
-/** Helm sets both values only for a configured provider. Never fall back
- * to metadata when the projected configuration is missing or invalid. */
-export async function readGoogleIdentity() {
-  const digest = process.env.OCC_GOOGLE_CREDENTIALS_SHA256;
-  const path = process.env.GOOGLE_APPLICATION_CREDENTIALS;
-  if (digest === undefined && path === undefined) {
-    return "gke" as const;
-  }
-  if (path && digest) {
-    // A mounted ConfigMap can change without a Pod restart. Use the same
-    // bytes for verification and SDK configuration on each exchange.
-    const contents = await readFile(path);
-    if (createHash("sha256").update(contents).digest("hex") === digest) {
-      return { credentials: contents.toString("utf8") };
-    }
-  }
-  throw new Error("Missing or mismatched Google workload identity configuration.");
+/** Only an absent provider selects GKE. A broken projection must never
+ * switch issuance or renewal to another identity. */
+export function readGoogleIdentity() {
+  const provider = process.env.OCC_GOOGLE_WORKLOAD_IDENTITY_PROVIDER;
+  return provider === undefined
+    ? ("gke" as const)
+    : { provider, file: "/var/run/secrets/google/token" };
 }
 
 /** Activate and install the selected TokenService owner. */
@@ -729,7 +718,7 @@ export async function installTokenServiceDriver(
         if (!currentSandboxNetwork(resolved.revision)) {
           refuseDelivery("sandbox_network_changed", warningEvent);
         }
-        // A static or OAuth push checks only the pushed Source: a recipient's lost grant on
+        // A static credential or access token push checks only the pushed Source: a recipient's lost grant on
         // another Source is that Source's withdrawal, not a reason to stop its peers' rotation.
         const authorizedBindings =
           resolved.source.type === "github-app-installation"
@@ -764,8 +753,8 @@ export function scheduleTokenServiceMaintenance(
       tasks.push(
         maintainSources(owner.maintainGitSources.bind(owner), "git-source", stop.signal, logger),
         maintainSources(
-          owner.maintainOAuthSources.bind(owner),
-          "oauth-source",
+          owner.maintainAccessTokenSources.bind(owner),
+          "access-token",
           stop.signal,
           logger,
         ),
@@ -802,14 +791,14 @@ async function cleanupSources(
 
 async function maintainSources(
   maintain: OCCTokenServiceDriver["maintainGitSources"],
-  kind: "git-source" | "oauth-source",
+  kind: "git-source" | "access-token",
   stop: AbortSignal,
   logger: OccLogger | undefined,
 ): Promise<void> {
   const batchSize = 4;
   const renewalFailed =
-    kind === "git-source" ? "GIT_SOURCE_RENEWAL_FAILED" : "OAUTH_SOURCE_RENEWAL_FAILED";
-  const scanFailed = kind === "git-source" ? "GIT_SOURCE_SCAN_FAILED" : "OAUTH_SOURCE_SCAN_FAILED";
+    kind === "git-source" ? "GIT_SOURCE_RENEWAL_FAILED" : "ACCESS_TOKEN_RENEWAL_FAILED";
+  const scanFailed = kind === "git-source" ? "GIT_SOURCE_SCAN_FAILED" : "ACCESS_TOKEN_SCAN_FAILED";
   let cursor: string | undefined;
   while (!stop.aborted) {
     try {

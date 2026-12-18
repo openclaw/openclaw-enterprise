@@ -2344,7 +2344,7 @@ function repositories(
         await recordGrantedScopes(namespaceId, sourceId, schedule.grantedScopes);
       }
     },
-    listDueOAuthSources: async (tokenServiceInstanceId, limit, afterSourceId) =>
+    listDueAccessTokenSources: async (tokenServiceInstanceId, limit, afterSourceId) =>
       [...snapshot.credentialSources.values()]
         .filter(
           (s) =>

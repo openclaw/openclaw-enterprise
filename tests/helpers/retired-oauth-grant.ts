@@ -175,7 +175,7 @@ export async function assertRetiredOAuthGrantRequiresConsent({
     await state.transact(({ oauthCredentials }) =>
       oauthCredentials.recordTokenSchedule(namespaceId, sourceId, "due"),
     );
-    assert.equal((await owner.maintainOAuthSources(10)).failed, false);
+    assert.equal((await owner.maintainAccessTokenSources(10)).failed, false);
     await assertRenewalStopped(pool, namespaceId, sourceId);
     assert.equal(await store.withValue(secretRef, async (value) => value === saved), true);
 

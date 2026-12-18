@@ -5,9 +5,9 @@ import test, { type TestContext } from "node:test";
 import type { Locator, Page } from "playwright";
 
 import { bindGitHubApp } from "../../apps/controller/src/composition/token-service.ts";
+import { installationControllerOptions } from "../../apps/controller/src/composition/installation-config.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { OpenShellTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/openshell/driver.ts";
-import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
 import type { GitHubAppIssuerOptions } from "../../apps/controller/src/connections/github-app-issuer.ts";
 import { OpenClawController, type PlatformStateStore } from "../../packages/occ/src/index.ts";
 import { createControlledClock } from "../fixtures/repository-credentials/clock.ts";
@@ -23,6 +23,10 @@ import type { NamespaceWire } from "../../packages/contracts/src/api/resources.t
 import { grantRole, restrict } from "../helpers/iam-grants.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
+import { createReadyComputeDriver } from "../helpers/development.ts";
+import { createCredentialProxyInstallationConfiguration } from "../helpers/installation-driver-configuration.ts";
+import { loadInstallationFile } from "../helpers/installation-file.ts";
+import { createProxyModelFixture } from "./console-proxy-model-fixture.ts";
 import {
   apiRequests,
   fileBrowser,
@@ -53,7 +57,18 @@ async function clientConsoleFixture(
   github?: { custody: "occ"; issuer: GitHubAppIssuerOptions } | { custody: "openshell" },
 ) {
   let state: PlatformStateStore | undefined;
+  let runtime;
+  if (github?.custody === "openshell") {
+    const installation = createCredentialProxyInstallationConfiguration();
+    installation.drivers.token_service.id = "openshell";
+    Object.assign(installation.backend[0].drivers, { token_service: "openshell" });
+    Object.assign(installation.backend[0].configuration, {
+      operatorTls: { certificatePath: "/operator.crt", privateKeyPath: "/operator.key" },
+    });
+    runtime = await loadInstallationFile(t, installation);
+  }
   const fixture = await createConsoleAppFixture(t, {
+    ...(runtime && installationControllerOptions(runtime)),
     ...options,
     wrapState(current: PlatformStateStore) {
       state = current;
@@ -65,7 +80,8 @@ async function clientConsoleFixture(
   assert.ok(controller instanceof OpenClawController);
   assert.ok(state);
   const store = controller.selectedDriver("secret");
-  const instance = await controller.activateTokenServiceInstance("console-clients", randomUUID());
+  const driverId = runtime?.installation.drivers.token_service?.id ?? "console-clients";
+  const instance = await controller.activateTokenServiceInstance(driverId, randomUUID());
   const enrollment = {
     registry: {
       version: 1,
@@ -82,18 +98,11 @@ async function clientConsoleFixture(
   if (github?.custody === "openshell") {
     // Listing capabilities uses the selected Driver's actual operator configuration.
     // This test never contacts the Gateway or sends a key.
-    const backend = createOpenShellBackend({
-      id: "console-gateway",
-      type: "openshell",
-      drivers: { sandbox: "console-sandbox", token_service: "console-clients" },
-      configuration: {
-        endpoint: "https://gateway.example.test",
-        operatorTls: { certificatePath: "/operator.crt", privateKeyPath: "/operator.key" },
-      },
-    });
+    const backend = runtime?.openShellTokenServiceBackend;
+    assert.ok(backend);
     t.after(() => backend.client.close());
     owner = new OpenShellTokenServiceDriver({
-      driverId: "console-clients",
+      driverId,
       tokenServiceInstanceId: instance,
       backend,
       storeIdentity: "console-gateway",
@@ -103,7 +112,7 @@ async function clientConsoleFixture(
     });
   } else {
     owner = new OCCTokenServiceDriver(
-      "console-clients",
+      driverId,
       controller.installation.id,
       store,
       instance,
@@ -365,7 +374,8 @@ test("a manual OAuth template shares its callback only when the administrator se
 });
 
 test("an administrator manages Static Templates without OAuth client registration", async (t) => {
-  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Static template owners");
+  const fixture = await clientConsoleFixture(t, {}, { custody: "openshell" });
+  const namespace = await fixture.createNamespace("Static template owners", { ready: true });
   const { page } = await newPage(t, fixture, { browser });
   await login(page, fixture, `/console/credentials?namespace=${namespace.id}`);
   await page
@@ -419,6 +429,26 @@ test("an administrator manages Static Templates without OAuth client registratio
     .fill("/reports/export");
   await edit.getByRole("button", { name: "Save changes" }).click();
   await page.getByText("Saved Reporting service, version 2.", { exact: true }).waitFor();
+
+  // OpenShell TokenService can enroll the static key, but not a Google account.
+  const google = await fixture.request("POST", "/connection-templates", {
+    body: {
+      displayName: "Vertex",
+      mode: "gcp-workload-identity",
+      destinations: [
+        { method: "POST", host: "models.example.test", port: 443, path: "/responses" },
+      ],
+    },
+  });
+  assert.equal(google.status, 201);
+  await page.goto(fixture.origin + credentialsUrl(namespace));
+  await page.getByRole("button", { name: "Create Credential Source", exact: true }).click();
+  const source = dialog(page, "Create Credential Source");
+  const choices = source.getByLabel("Preset or Connection Template");
+  await choices.selectOption(`template:${template.id}`);
+  await source.getByLabel("Credential value", { exact: true }).waitFor();
+  assert.equal(await choices.getByRole("option", { name: /Vertex/ }).count(), 0);
+  await page.keyboard.press("Escape");
 
   // Client registration is independent of both OAuth and static Templates.
   const sections = page.getByRole("navigation", { name: "Credential sections" });
@@ -644,8 +674,9 @@ test("editing a manual OAuth template in Console preserves saved destination HTT
 });
 
 test("an administrator publishes a model provider with a matching static template for Agent creators to browse", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
+  const { fixture, namespace: team } = await createProxyModelFixture(t, "Research", {
+    computeDriver: createReadyComputeDriver("provider-picker"),
+  });
   const { page } = await newPage(t, fixture, { browser });
   await login(page, fixture, "/console/model-providers");
   await page.getByRole("button", { name: "Add model provider" }).click();
@@ -714,7 +745,6 @@ test("an administrator publishes a model provider with a matching static templat
   await edit.getByText("Choose at least one matching connection template.").waitFor();
 
   // Both Templates inherit the provider name. An admin must be able to tell them apart.
-  const team = await fixture.createNamespace("Research", { ready: true });
   await page.goto(fixture.origin + credentialsUrl(team));
   await page.getByRole("button", { name: "Create Credential Source", exact: true }).click();
   const source = dialog(page, "Create Credential Source");

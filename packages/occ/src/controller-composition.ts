@@ -174,6 +174,7 @@ export interface ControllerOptions extends CredentialDeliveryPolicy {
     owner: TokenServiceDriver,
   ) => boolean;
   readonly modelCredentialSourcePresets?: InstallationCapabilities["modelCredentialSourcePresets"];
+  readonly supportsGoogleWorkloadIdentity?: boolean;
   readonly supportsSavedModelProviders?: boolean;
   readonly agentModelGrant?: AgentModelGrant;
   readonly modelCredentialPreset?: (
@@ -454,6 +455,7 @@ function createCredentialServices({
   drivers,
   publicController,
   credentialSourceDelivery,
+  supportsGoogleWorkloadIdentity,
   oauthIssuer,
   deviceCipher,
 }: {
@@ -467,6 +469,7 @@ function createCredentialServices({
     "selectedDriver" | "getNamespace" | "refreshTokenServiceSource"
   >;
   credentialSourceDelivery: ControllerOptions["credentialSourceDelivery"];
+  supportsGoogleWorkloadIdentity: boolean;
   oauthIssuer: ControllerOptions["oauthIssuer"];
   deviceCipher: ReturnType<typeof deviceAuthorizationCipher> | undefined;
 }) {
@@ -570,6 +573,7 @@ function createCredentialServices({
   });
   const oauthConsent = createOAuthConsent({
     installationId,
+    supportsGoogleWorkloadIdentity,
     authorizationDecision: authority.authorizationDecision,
     pluginDrivers: () => drivers.enabledPluginDrivers(),
     holdNamespaceAuthority: iamPolicy.holdNamespaceAuthority,
@@ -652,6 +656,7 @@ export function createControllerComposition(
     drivers,
     publicController,
     credentialSourceDelivery: options.credentialSourceDelivery,
+    supportsGoogleWorkloadIdentity: options.supportsGoogleWorkloadIdentity === true,
     oauthIssuer: options.oauthIssuer,
     deviceCipher,
   });
