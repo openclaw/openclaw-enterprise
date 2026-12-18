@@ -560,19 +560,26 @@ export function createAgentCredentialAccess({
       throw new ResourceStateConflictError("The selected Model Provider is unavailable.");
     }
     if (plannedApiKey) {
-      const template = await state.connectionTemplates.findConnectionTemplate(
-        provider.connectionTemplateId,
+      // Preflight has no Source yet. Saving the Agent checks the actual key's Template below.
+      const templates = await state.connectionTemplates.listConnectionTemplates(
+        provider.connectionTemplateIds,
       );
-      if (template?.current.mode !== "static" || !providerTemplateApproved(provider, template)) {
+      const template = templates.find(
+        (item) => item.current.mode === "static" && providerTemplateApproved(provider, item),
+      );
+      if (!template) {
         throw new ResourceStateConflictError(
           "An inline API key requires a Static Template that approves this Model Provider.",
         );
       }
       return { provider, template: template.current };
     }
-    if (!source || source.connectionTemplateId !== provider.connectionTemplateId) {
+    if (
+      !source?.connectionTemplateId ||
+      !provider.connectionTemplateIds.includes(source.connectionTemplateId)
+    ) {
       throw new ResourceStateConflictError(
-        "Choose a Credential Source created from the selected Model Provider's Connection Template.",
+        "Choose a Credential Source from one of this Model Provider's Connection Templates.",
       );
     }
     const { template, consent } = await qualifyAssociatedTemplate(

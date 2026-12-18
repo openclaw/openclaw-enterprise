@@ -345,6 +345,7 @@ test(
     assert.equal(shared.statusCode, 201, shared.body);
     const scoped = await inject("POST", "/connection-templates", { ...settings, namespaceId });
     assert.equal(scoped.statusCode, 201, scoped.body);
+    const sharedId = shared.json().data.id;
     const provider = {
       displayName: "Team provider",
       baseUrl: "https://models.example.test/api/v1",
@@ -354,11 +355,11 @@ test(
         { id: "code", maxTokens: 1024 },
       ],
       defaultModelId: "chat",
-      connectionTemplateId: shared.json().data.id,
+      connectionTemplateIds: [sharedId],
     };
     // A matching Namespace template cannot authorize an Installation-wide provider.
     for (const change of [
-      { connectionTemplateId: scoped.json().data.id },
+      { connectionTemplateIds: [sharedId, scoped.json().data.id] },
       { baseUrl: "https://models.example.test/api" },
       { protocol: "openai-completions" },
     ]) {
@@ -366,6 +367,8 @@ test(
       assert.equal(denied.statusCode, 409, denied.body);
     }
     for (const change of [
+      { connectionTemplateIds: [] },
+      { connectionTemplateIds: [sharedId, sharedId] },
       { models: [{ id: "chat" }, { id: "chat" }] },
       { defaultModelId: "unknown" },
       { discovery: "specific", defaultModelId: "unknown" },
@@ -387,19 +390,17 @@ test(
     assert.deepEqual((await inject("GET", path)).json().data, {
       ...discovering,
       id,
-      credentialType: "static",
       settingsFingerprint,
     });
-    const templatePath = `/connection-templates/${provider.connectionTemplateId}`;
+    const templatePath = `/connection-templates/${sharedId}`;
     assert.equal((await inject("DELETE", templatePath)).statusCode, 409);
-    // The database must enforce the same Installation boundary even after
-    // the provider foreign key admits both credential types.
+    // A direct insert cannot bypass the Installation boundary.
     await assert.rejects(
-      pool.query("UPDATE occ.model_providers SET connection_template_id=$2 WHERE id=$1", [
-        id,
-        scoped.json().data.id,
-      ]),
-      { code: "23503", constraint: "model_providers_connection_template_id_fkey" },
+      pool.query(
+        "INSERT INTO occ.model_provider_templates (model_provider_id, connection_template_id) VALUES ($1, $2)",
+        [id, scoped.json().data.id],
+      ),
+      { code: "23503" },
     );
 
     // Replacement can clear the default. An older editor must reload instead of overwriting it.
@@ -471,8 +472,8 @@ test(
       replaced.json().data,
     );
 
-    // Switch to a manual OAuth Template at the same gateway. Approving the
-    // host alone, or just GET on the subtree, cannot authorize inference.
+    // Add OAuth alongside the key. Neither Template can borrow the other's approval.
+    assert.equal((await inject("PATCH", templatePath, settings)).statusCode, 200);
     const destination = { host: "models.example.test", path: "/api/**" };
     const oauth = await inject("POST", "/connection-templates", {
       ...manual,
@@ -482,7 +483,7 @@ test(
     const connectionTemplateId = oauth.json().data.id;
     const changeAuth = {
       ...provider,
-      connectionTemplateId,
+      connectionTemplateIds: [connectionTemplateId, sharedId],
       expectedSettingsFingerprint: replaced.json().data.settingsFingerprint,
     };
     const editMethods = async (methods: string[]) => {
@@ -496,11 +497,12 @@ test(
     await editMethods(["POST", "GET"]);
     const switched = await inject("PUT", path, changeAuth);
     assert.equal(switched.statusCode, 200, switched.body);
-    assert.equal(switched.json().data.credentialType, "oauth2-refresh-token");
-    assert.deepEqual((await list()).json().data.find(byId), switched.json().data);
+    const visibleTemplates = async () =>
+      (await list()).json().data.find(byId).connectionTemplateIds;
+    assert.deepEqual(new Set(await visibleTemplates()), new Set(changeAuth.connectionTemplateIds));
 
     await editMethods(["GET"]);
-    assert.equal((await list()).json().data.some(byId), false);
+    assert.deepEqual(await visibleTemplates(), [sharedId]);
     assert.deepEqual((await inject("GET", path)).json().data, switched.json().data);
     assert.equal(
       (await inject("DELETE", `/connection-templates/${connectionTemplateId}`)).statusCode,

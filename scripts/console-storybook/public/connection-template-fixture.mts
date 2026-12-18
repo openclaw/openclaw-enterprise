@@ -485,7 +485,7 @@ export function createConnectionTemplateFixture(
         "chat/completions",
         [{ id: "llama-3.3-70b", name: "Llama 3.3 70B" }, { id: "mistral-small" }],
       ],
-      ["27", "Research OAuth", researchHost, "responses", [], researchOAuth],
+      ["27", "Research shared", researchHost, "responses", [], researchOAuth],
     ] as const) {
       const uuid = "00000000-0000-4000-8000-0000000000" + suffix;
       const connectionTemplateId = "ctp_" + uuid;
@@ -507,8 +507,9 @@ export function createConnectionTemplateFixture(
       providers.set(id, {
         id,
         displayName,
-        connectionTemplateId,
-        credentialType: oauth ? previewResearchAccount.type : "static",
+        connectionTemplateIds: oauth
+          ? ["ctp_00000000-0000-4000-8000-000000000024", connectionTemplateId]
+          : [connectionTemplateId],
         baseUrl: `https://${host}:${port}/v1`,
         protocol: method === "responses" ? "openai-responses" : "openai-completions",
         discovery: method === "responses" ? "all" : "specific",
@@ -565,12 +566,9 @@ export function createConnectionTemplateFixture(
       ) {
         return error(409);
       }
-      const current = templates.find((t) => t.id === settings.connectionTemplateId)?.current;
       const saved = {
         id,
         ...settings,
-        credentialType:
-          isRecord(current) && current.mode === "manual" ? "oauth2-refresh-token" : "static",
         settingsFingerprint: crypto.randomUUID().replaceAll("-", "").repeat(2),
       };
       providers.set(id, saved);

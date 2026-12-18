@@ -4820,7 +4820,7 @@ async function connectPrivateModel(account, { request, privateModel, namespaceId
     displayName: "Private model",
     baseUrl,
     protocol,
-    connectionTemplateId: template.id,
+    connectionTemplateIds: [template.id],
     models: [{ id: providerModel }],
   });
   const start = await post(`${base}/connections`, {

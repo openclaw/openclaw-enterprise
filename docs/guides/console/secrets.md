@@ -23,10 +23,10 @@ Creating a Source does not give an Agent access. Select the Source where the
 Agent needs the credential. This requires `operate` on that Source.
 
 For [saved Model Providers](../../reference/drivers/kubernetes-compute/model-provider.md#saved-model-providers),
-go to **Model credential** in Create Agent. Choose **Add new credential…**
-for a static key or **Connect account…** for OAuth. The Console selects the
-provider’s Template. Another Agent in the same Namespace can reuse the Source
-with permission.
+choose a key or account under **Model credential** in Create Agent. To add
+one, select **Add new credential…**. If several Connection Templates match,
+choose one. Enter a key or sign in. Another Agent in the same Namespace can
+reuse the Source with permission.
 
 ## Replace or remove a credential
 

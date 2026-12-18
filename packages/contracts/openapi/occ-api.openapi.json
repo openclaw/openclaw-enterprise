@@ -1882,17 +1882,15 @@
             "pattern": "^https://",
             "type": "string"
           },
-          "connectionTemplateId": {
-            "description": "Installation-wide static or manual OAuth Connection Template that approves the inference POST.",
-            "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-            "type": "string"
-          },
-          "credentialType": {
-            "anyOf": [
-              { "const": "static", "type": "string" },
-              { "const": "oauth2-refresh-token", "type": "string" }
-            ],
-            "description": "Type of Credential Source required by the provider’s Connection Template."
+          "connectionTemplateIds": {
+            "description": "Installation Connection Templates for inference. The Namespace catalog includes only Templates that approve the inference POST.",
+            "items": {
+              "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
           },
           "defaultModelId": {
             "description": "Preferred model if available. List this ID unless discovery is set to 'all'.",
@@ -1937,8 +1935,7 @@
           "baseUrl",
           "protocol",
           "models",
-          "connectionTemplateId",
-          "credentialType",
+          "connectionTemplateIds",
           "settingsFingerprint"
         ],
         "title": "Model Provider",
@@ -23166,8 +23163,7 @@
                       "data": [
                         {
                           "baseUrl": "https://inference.example.com/v1",
-                          "connectionTemplateId": "ctp_223e4567-e89b-42d3-a456-426614174000",
-                          "credentialType": "static",
+                          "connectionTemplateIds": ["ctp_223e4567-e89b-42d3-a456-426614174000"],
                           "defaultModelId": "research-model",
                           "displayName": "Research inference",
                           "id": "mpr_123e4567-e89b-42d3-a456-426614174000",
@@ -23277,7 +23273,7 @@
                   "summary": "Example request",
                   "value": {
                     "baseUrl": "https://inference.example.com/v1",
-                    "connectionTemplateId": "ctp_223e4567-e89b-42d3-a456-426614174000",
+                    "connectionTemplateIds": ["ctp_223e4567-e89b-42d3-a456-426614174000"],
                     "defaultModelId": "research-model",
                     "displayName": "Research inference",
                     "models": [{ "id": "research-model" }],
@@ -23294,10 +23290,15 @@
                     "pattern": "^https://",
                     "type": "string"
                   },
-                  "connectionTemplateId": {
-                    "description": "Installation-wide static or manual OAuth Connection Template that approves the inference POST.",
-                    "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                    "type": "string"
+                  "connectionTemplateIds": {
+                    "description": "Installation Connection Templates for inference. The Namespace catalog includes only Templates that approve the inference POST.",
+                    "items": {
+                      "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                      "type": "string"
+                    },
+                    "minItems": 1,
+                    "type": "array",
+                    "uniqueItems": true
                   },
                   "defaultModelId": {
                     "description": "Preferred model if available. List this ID unless discovery is set to 'all'.",
@@ -23332,7 +23333,7 @@
                   "baseUrl",
                   "protocol",
                   "models",
-                  "connectionTemplateId"
+                  "connectionTemplateIds"
                 ],
                 "type": "object"
               }
@@ -23350,8 +23351,7 @@
                     "value": {
                       "data": {
                         "baseUrl": "https://inference.example.com/v1",
-                        "connectionTemplateId": "ctp_223e4567-e89b-42d3-a456-426614174000",
-                        "credentialType": "static",
+                        "connectionTemplateIds": ["ctp_223e4567-e89b-42d3-a456-426614174000"],
                         "defaultModelId": "research-model",
                         "displayName": "Research inference",
                         "id": "mpr_123e4567-e89b-42d3-a456-426614174000",
@@ -23510,8 +23510,7 @@
                     "value": {
                       "data": {
                         "baseUrl": "https://inference.example.com/v1",
-                        "connectionTemplateId": "ctp_223e4567-e89b-42d3-a456-426614174000",
-                        "credentialType": "static",
+                        "connectionTemplateIds": ["ctp_223e4567-e89b-42d3-a456-426614174000"],
                         "defaultModelId": "research-model",
                         "displayName": "Research inference",
                         "id": "mpr_123e4567-e89b-42d3-a456-426614174000",
@@ -23637,7 +23636,7 @@
                   "summary": "Example request",
                   "value": {
                     "baseUrl": "https://inference.example.com/v1",
-                    "connectionTemplateId": "ctp_223e4567-e89b-42d3-a456-426614174000",
+                    "connectionTemplateIds": ["ctp_223e4567-e89b-42d3-a456-426614174000"],
                     "defaultModelId": "research-model",
                     "displayName": "Research inference",
                     "expectedSettingsFingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -23655,10 +23654,15 @@
                     "pattern": "^https://",
                     "type": "string"
                   },
-                  "connectionTemplateId": {
-                    "description": "Installation-wide static or manual OAuth Connection Template that approves the inference POST.",
-                    "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                    "type": "string"
+                  "connectionTemplateIds": {
+                    "description": "Installation Connection Templates for inference. The Namespace catalog includes only Templates that approve the inference POST.",
+                    "items": {
+                      "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                      "type": "string"
+                    },
+                    "minItems": 1,
+                    "type": "array",
+                    "uniqueItems": true
                   },
                   "defaultModelId": {
                     "description": "Preferred model if available. List this ID unless discovery is set to 'all'.",
@@ -23698,7 +23702,7 @@
                   "baseUrl",
                   "protocol",
                   "models",
-                  "connectionTemplateId",
+                  "connectionTemplateIds",
                   "expectedSettingsFingerprint"
                 ],
                 "type": "object"
@@ -23717,8 +23721,7 @@
                     "value": {
                       "data": {
                         "baseUrl": "https://inference.example.com/v1",
-                        "connectionTemplateId": "ctp_223e4567-e89b-42d3-a456-426614174000",
-                        "credentialType": "static",
+                        "connectionTemplateIds": ["ctp_223e4567-e89b-42d3-a456-426614174000"],
                         "defaultModelId": "research-model",
                         "displayName": "Research inference",
                         "id": "mpr_123e4567-e89b-42d3-a456-426614174000",
@@ -56843,8 +56846,7 @@
                       "data": [
                         {
                           "baseUrl": "https://inference.example.com/v1",
-                          "connectionTemplateId": "ctp_223e4567-e89b-42d3-a456-426614174000",
-                          "credentialType": "static",
+                          "connectionTemplateIds": ["ctp_223e4567-e89b-42d3-a456-426614174000"],
                           "defaultModelId": "research-model",
                           "displayName": "Research inference",
                           "id": "mpr_123e4567-e89b-42d3-a456-426614174000",

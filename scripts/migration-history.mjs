@@ -410,6 +410,9 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 155 && completedCount > 155) {
     return "preRetireSavedRepositoryPolicy";
   }
+  if (count === 156 && completedCount > 156) {
+    return "preModelProviderTemplates";
+  }
   if (count === completedCount) {
     return "completed";
   }

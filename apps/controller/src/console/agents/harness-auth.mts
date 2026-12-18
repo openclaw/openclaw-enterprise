@@ -1,4 +1,5 @@
 import type {
+  ConnectionTemplate,
   CredentialSourceReference,
   HarnessAuthBinding,
   InstallationCapabilities,
@@ -7,7 +8,8 @@ import type {
 import { namedDenial, requestFailure, responseFields } from "../api-client.mjs";
 import { button, element, setUnavailable, statusBlock } from "../dom.mjs";
 import { normalizeOpenAiBaseUrl } from "../openai-endpoint-url.mjs";
-import { providerAccountTemplate } from "../model-providers.mjs";
+import { providerEnrollmentTemplates, providerTemplateLabel } from "../model-providers.mjs";
+import { isOAuthTemplate } from "../credential-consent.mjs";
 import { describeFailure } from "./list.mjs";
 import {
   createFailure,
@@ -18,10 +20,7 @@ import {
   readCredentialSourceMetadata,
   type CredentialSourceSummary,
 } from "../credential-source-metadata.mjs";
-import {
-  createCredentialSourcePicker,
-  createStaticCredentialSourcePicker,
-} from "../credential-source-picker.mjs";
+import { createStaticCredentialSourcePicker } from "../credential-source-picker.mjs";
 import type { AgentAccessContext } from "./credential-access.mjs";
 import { createDeviceLogin, deviceLoginOffered, type DeviceLogin } from "./device-login.mjs";
 
@@ -183,14 +182,19 @@ export function credentialSourceOperateDenial(cause: unknown, id: string, curren
 
 /** Model-specific admission candidates; saving still checks exact Source operate. */
 export const modelCredentialSourceSelection = {
+  sourceLabel(source: CredentialSourceSummary, purpose: ModelSourcePurpose | undefined) {
+    return typeof purpose === "object"
+      ? source.name + (source.type === "static" ? " · API key" : " · OAuth")
+      : source.name;
+  },
   eligible(source: CredentialSourceSummary, purpose: ModelSourcePurpose | undefined) {
     if (source.state !== "ready") {
       return false;
     }
     if (typeof purpose === "object") {
       return (
-        source.type === purpose.credentialType &&
-        source.connectionTemplateId === purpose.connectionTemplateId &&
+        source.connectionTemplateId !== undefined &&
+        purpose.connectionTemplateIds.includes(source.connectionTemplateId) &&
         (source.type === "static" ||
           (source.oauthConsentKind === "connection_template" && !source.reconnectRequired))
       );
@@ -242,9 +246,6 @@ export const modelCredentialSourceSelection = {
       return "Listing confirms read access. Saving the Agent checks Credential Source operate permission.";
     }
     if (typeof purpose === "object") {
-      if (purpose.credentialType === "oauth2-refresh-token") {
-        return `No connected accounts for ${purpose.displayName} are available. Choose Connect account… to sign in.`;
-      }
       return `No ready credentials for ${purpose.displayName} are readable in this Namespace.`;
     }
     if (purpose === "builtin_codex") {
@@ -264,15 +265,12 @@ export const modelCredentialSourceSelection = {
   },
 };
 
-export function providerAuthLabel(provider: ModelProviderView) {
-  return provider.credentialType === "oauth2-refresh-token" ? "OAuth account" : "API key (Bearer)";
-}
-
-/** Ask for creation access only when connecting. Reusing an account does not require it. */
-export async function connectModelAccount(
+/** Only enrollment needs Template access. Reusing a credential uses its own Template ID. */
+export async function addProviderCredential(
   context: AgentAccessContext,
   provider: ModelProviderView,
   picker: { control: HTMLSelectElement; selectCreated(source: CredentialSourceSummary): void },
+  createKey: (templateId: string) => void,
 ) {
   const anchor = picker.control;
   let attempt: AbortController | null = null;
@@ -284,32 +282,70 @@ export async function connectModelAccount(
       dialog.close();
     },
     () => {
-      if (context.isCurrent() && anchor.isConnected) {
+      if (context.isCurrent() && anchor.isConnected && document.activeElement === document.body) {
         anchor.focus();
       }
     },
   );
-  dialog.heading.textContent = "Connect account";
+  dialog.heading.textContent = "Add model credential";
   const current = () => context.isCurrent() && anchor.isConnected && dialog.current.open;
   const base = `/namespaces/${encodeURIComponent(context.namespaceId)}`;
   dialog.body.append(
-    element("p", { role: "status" }, "Loading the provider’s connection template…"),
+    element("p", { role: "status" }, "Loading the provider’s connection templates…"),
   );
   try {
-    const selected = await providerAccountTemplate(context, base, provider);
+    const templates = await providerEnrollmentTemplates(context, base, provider);
     if (!current()) {
       return;
     }
-    if (!selected) {
+    const [first] = templates;
+    if (!first) {
       dialog.body.replaceChildren(
         statusBlock(
           "warning",
           null,
-          "The provider’s OAuth template is unavailable. Ask an administrator to check the provider.",
+          "No matching Connection Template is available. Ask an administrator to check the provider.",
         ),
       );
+    } else if (templates.length === 1) {
+      enroll(first);
+    } else {
+      dialog.body.replaceChildren(
+        element(
+          "div",
+          { className: "stack" },
+          element("p", {}, "Choose a Connection Template."),
+          ...templates.map((t) => button(providerTemplateLabel(t, templates), () => enroll(t))),
+        ),
+      );
+    }
+  } catch (cause) {
+    if (!current()) {
       return;
     }
+    const status = requestFailure(cause).status;
+    if (status === 401) {
+      context.onExpired();
+      return;
+    }
+    dialog.body.replaceChildren(
+      statusBlock(
+        "danger",
+        null,
+        status === 403
+          ? createFailure(cause)
+          : "Could not load the connection template. Close this dialog and try again.",
+      ),
+    );
+  }
+
+  function enroll(selected: ConnectionTemplate) {
+    if (!isOAuthTemplate(selected)) {
+      dialog.close();
+      createKey(selected.id);
+      return;
+    }
+    dialog.heading.textContent = "Connect account";
     const details = element(
       "div",
       { className: "stack" },
@@ -340,7 +376,11 @@ export async function connectModelAccount(
             return;
           }
           const source = readCredentialSourceMetadata(response, context.namespaceId);
-          if (source?.id === id && modelCredentialSourceSelection.eligible(source, provider)) {
+          if (
+            source?.id === id &&
+            source.connectionTemplateId === selected.id &&
+            modelCredentialSourceSelection.eligible(source, provider)
+          ) {
             picker.selectCreated(source);
             dialog.close();
             return;
@@ -365,24 +405,6 @@ export async function connectModelAccount(
         }
       },
     });
-  } catch (cause) {
-    if (!current()) {
-      return;
-    }
-    const status = requestFailure(cause).status;
-    if (status === 401) {
-      context.onExpired();
-      return;
-    }
-    dialog.body.replaceChildren(
-      statusBlock(
-        "danger",
-        null,
-        status === 403
-          ? createFailure(cause)
-          : "Could not load the connection template. Close this dialog and try again.",
-      ),
-    );
   }
 }
 
@@ -540,43 +562,28 @@ export function createHarnessAuthFields(
       options.onChange?.();
     },
   };
-  function accountPicker(provider: ModelProviderView) {
-    const picker = createCredentialSourcePicker<ModelSourcePurpose>(context, {
-      ...pickerOptions,
-      ...modelCredentialSourceSelection,
-      addNew: {
-        label: "Connect account…",
-        onCreate() {
-          void connectModelAccount(context, provider, picker);
-        },
+  const provider = options.modelProvider;
+  const sourcePicker = createStaticCredentialSourcePicker<ModelSourcePurpose>(context, section, {
+    ...pickerOptions,
+    selection: modelCredentialSourceSelection,
+    currentId: pickerOptions.currentId ?? null,
+    deliveryHint: "Save authentication and deploy a new version to apply it.",
+    enrollmentAllowed: canEnroll,
+    ...(provider && {
+      onAddNew(createKey) {
+        void addProviderCredential(context, provider, sourcePicker, createKey);
       },
-    });
-    return Object.assign(picker, {
-      refreshEnrollment: () => picker.setAddNewDisabled(!canEnroll()),
-    });
-  }
-  const sourcePicker =
-    options.modelProvider?.credentialType === "oauth2-refresh-token"
-      ? accountPicker(options.modelProvider)
-      : createStaticCredentialSourcePicker<ModelSourcePurpose>(context, section, {
-          ...pickerOptions,
-          selection: modelCredentialSourceSelection,
-          currentId: pickerOptions.currentId ?? null,
-          deliveryHint: "Save authentication and deploy a new version to apply it.",
-          enrollmentAllowed: canEnroll,
-          ...(options.modelProvider
-            ? { connectionTemplateId: options.modelProvider.connectionTemplateId }
-            : {}),
-          enrollmentPreset: () =>
-            named
-              ? undefined
-              : modelCredentialPolicy(
-                  options.executionMode,
-                  delivery,
-                  method.value === "codex_pat" ? "codex_pat" : "api_key",
-                ).preset,
-          onPending: (pending) => options.onEnrollmentPending?.(pending),
-        });
+    }),
+    enrollmentPreset: () =>
+      named
+        ? undefined
+        : modelCredentialPolicy(
+            options.executionMode,
+            delivery,
+            method.value === "codex_pat" ? "codex_pat" : "api_key",
+          ).preset,
+    onPending: (pending) => options.onEnrollmentPending?.(pending),
+  });
   const oauthLogin = createDeviceLogin({
     context,
     agentId: context.agentId,
@@ -632,13 +639,7 @@ export function createHarnessAuthFields(
   section.append(
     element("legend", {}, "Harness authentication"),
     named
-      ? element(
-          "p",
-          {},
-          options.modelProvider
-            ? `${options.modelProvider.displayName} · ${providerAuthLabel(options.modelProvider)}`
-            : "Saved model provider",
-        )
+      ? element("p", {}, provider?.displayName ?? "Saved model provider")
       : element(
           "div",
           { className: "form-field" },
