@@ -64,7 +64,12 @@ preparation, or failed cleanup prevents that success file.
 <a id="source-and-credential-constraints"></a>
 
 The workflow accepts only supported runtime recipes and verified publication
-receipts with successful source CI. It uses read-only package access. It needs
+receipts with successful source CI. For Codex 0.164.0, the publication and
+workflow revisions must have the same `deploy/runtime/Dockerfile` and
+`deploy/runtime/image-build/` Git tree. If either differs, choose a matching
+publication or request a recipe review before pulling images.
+
+The workflow uses read-only package access. It needs
 no credentials for your cluster, applications, or model providers. See the
 [qualification command](../../scripts/ci/staging-qualification.ts) for the exact
 source, receipt, and recipe checks.

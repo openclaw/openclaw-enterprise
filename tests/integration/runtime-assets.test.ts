@@ -7,13 +7,14 @@ import {
   readdir,
   readFile,
   readlink,
+  rename,
   rm,
   symlink,
   writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { runtimeConfigSchemaStaleness } from "../../scripts/generate-runtime-config-schema.ts";
 import {
   parseRuntimeDownloadClientSelection,
@@ -266,6 +267,95 @@ test(
     }
   },
 );
+
+test("runtime build metadata matches the packaged source before recording the OCE revision", async (t) => {
+  const directory = await temporaryDirectory(t, "runtime-build-");
+  const script = fileURLToPath(
+    new URL("../../deploy/runtime/image-build/record-build.mts", import.meta.url),
+  );
+  const source = "a".repeat(40);
+  const revision = "b".repeat(40);
+  const output = join(directory, "build.json");
+  await writeFile(join(directory, "provenance.json"), JSON.stringify({ commit: source }));
+  const run = (label: string, build: string) =>
+    spawnSync(process.execPath, [script, directory, label, build], { encoding: "utf8" });
+
+  const mismatch = run(revision, revision);
+  assert.notEqual(mismatch.status, 0);
+  assert.match(mismatch.stderr, /OpenClaw label must match packaged provenance/);
+  const invalid = run(source, "main");
+  assert.notEqual(invalid.status, 0);
+  assert.match(invalid.stderr, /Invalid OCE build revision/);
+  await assert.rejects(readFile(output), { code: "ENOENT" });
+
+  for (const build of ["", revision]) {
+    const result = run(source, build);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(await readFile(output, "utf8")), { commit: build || null });
+  }
+});
+
+test("bundled chunks resolve plugin dependencies after relocation without replacing core versions", async (t) => {
+  const directory = await temporaryDirectory(t, "runtime-plugin-links-");
+  const root = join(directory, "source");
+  const core = join(root, "node_modules/shared");
+  await mkdir(core, { recursive: true });
+  await writeFile(join(core, "index.js"), 'module.exports = "core";');
+  const plugins = ["codex", "slack", "msteams", "fixture-only"];
+  for (const plugin of plugins) {
+    const extension = join(root, "dist/extensions", plugin);
+    const name = `@example/${plugin}`;
+    await mkdir(join(extension, "node_modules", name), { recursive: true });
+    await writeFile(
+      join(extension, "node_modules", name, "index.js"),
+      `module.exports = "${plugin}";`,
+    );
+    await mkdir(join(extension, "node_modules/shared"));
+    await writeFile(join(extension, "node_modules/shared/index.js"), 'module.exports = "plugin";');
+    await writeFile(
+      join(extension, "package.json"),
+      JSON.stringify({ dependencies: { shared: "1", [name]: "1" } }),
+    );
+  }
+  await writeFile(
+    join(root, "dist/chunk.cjs"),
+    [
+      `const plugins = ${JSON.stringify(plugins)};`,
+      'console.log(require("shared"), ...plugins.map((name) => require("@example/" + name)));',
+    ].join("\n"),
+  );
+  const link = fileURLToPath(
+    new URL("../../deploy/runtime/image-build/link-plugin-dependencies.mts", import.meta.url),
+  );
+  // Put a loadable plugin beside extensions so a missing manifest cannot explain the refusal.
+  const plugin = join(root, "dist/extensions/fixture-only");
+  const outside = join(root, "dist/fixture-only");
+  await rename(plugin, outside);
+  for (const selection of ["../fixture-only", outside]) {
+    const invalid = spawnSync(process.execPath, [link], {
+      cwd: root,
+      env: { ...process.env, OPENCLAW_PLUGINS: `codex,${selection}` },
+      encoding: "utf8",
+    });
+    assert.equal(invalid.status, 1);
+    assert.match(invalid.stderr, /Invalid OPENCLAW_PLUGINS plugin ID/u);
+    assert.deepEqual(await readdir(join(root, "node_modules")), ["shared"]);
+  }
+  await rename(outside, plugin);
+
+  execFileSync(process.execPath, [link], {
+    cwd: root,
+    env: { ...process.env, OPENCLAW_PLUGINS: plugins.join(",,\t") },
+  });
+
+  // The final image copies /source elsewhere. Absolute links would still point at the build stage.
+  const installed = join(directory, "installed");
+  await rename(root, installed);
+  assert.equal(
+    execFileSync(process.execPath, ["dist/chunk.cjs"], { cwd: installed, encoding: "utf8" }).trim(),
+    "core codex slack msteams fixture-only",
+  );
+});
 
 test("runtime assembly preserves executable assets and links while excluding development files", async (t) => {
   const directory = await temporaryDirectory(t, "runtime-assets-");

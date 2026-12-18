@@ -33,6 +33,7 @@ const signinChanges = [
   "controller",
   "catalog",
   "runtime",
+  "runtime-helper",
   "catalog-source",
   "historical-auth",
   "historical-migration",
@@ -85,11 +86,12 @@ async function checkWorkflowCommand(
   }
   const recipePath = join(root, "deploy/runtime/Dockerfile");
   await mkdir(dirname(recipePath), { recursive: true });
+  const imageBuild = join(root, "deploy/runtime/image-build");
+  await cp("deploy/runtime/image-build", imageBuild, { recursive: true });
   const recipe = await readFile("deploy/runtime/Dockerfile", "utf8");
   const nodeBaseImage = recipe.match(/^ARG NODE_BASE_IMAGE=(.+)$/m)?.[1];
   assert.ok(nodeBaseImage);
-  // All executable files remain the current trusted implementation. Only the
-  // literal Dockerfile has fixture history; none of that history is executed.
+  // Run only the trusted staging implementation. Historical build inputs are data.
   if (!signin) {
     await symlink(resolve("scripts"), join(root, "scripts"), "dir");
     await symlink(resolve("tests"), join(root, "tests"), "dir");
@@ -126,6 +128,11 @@ async function checkWorkflowCommand(
   }
   if (signin === "runtime") {
     await writeFile(recipePath, recipe);
+  }
+  if (signin === "runtime-helper") {
+    // A helper can change between publication and staging while the Dockerfile stays identical.
+    const helper = join(imageBuild, "record-build.mts");
+    await writeFile(helper, (await readFile(helper, "utf8")) + "\n// Changed build helper\n");
   }
   if (signin === "controller" || signin === "catalog") {
     // A changed production tree cannot inherit the reviewed reader contract.
@@ -572,13 +579,15 @@ else:
           },
         );
       if (signin && signin !== "compatible") {
-        if (signin === "runtime") {
+        if (signin === "runtime" || signin === "runtime-helper") {
           await assert.rejects(pull(), (error: unknown) => {
             assert.ok(
               error instanceof Error && "stderr" in error && typeof error.stderr === "string",
             );
             assert.ok(error.stderr.includes(source));
-            assert.ok(error.stderr.includes("deploy/runtime/Dockerfile"));
+            const path =
+              signin === "runtime" ? "deploy/runtime/Dockerfile" : "deploy/runtime/image-build";
+            assert.ok(error.stderr.includes(path));
             assert.ok(error.stderr.includes("Select an Enterprise Containers publication"));
             assert.ok(!/Different release recipe|ARG NODE_BASE_IMAGE=/.test(error.stderr));
             return true;

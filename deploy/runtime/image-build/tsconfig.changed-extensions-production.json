@@ -1,0 +1,7 @@
+{
+  "extends": "../tsconfig.extensions.json",
+  "include": ["../src/**/*.d.ts", "../ui/src/**/*.d.ts", "../extensions/codex/**/*"],
+  "compilerOptions": {
+    "rootDir": ".."
+  }
+}

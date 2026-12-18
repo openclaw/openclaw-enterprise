@@ -1,29 +1,16 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdir, readFile, readlink, realpath, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readlink, realpath, symlink, unlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
 test(
   "the runtime Dockerfile preserves AI dependency resolution when copying the workspace package",
-  { skip: process.platform !== "linux" && "the Linux runtime image uses GNU realpath" },
+  { skip: process.platform !== "linux" && "the runtime image uses Linux cp -a" },
   async (t) => {
-    const canonical = spawnSync("realpath", ["-e", "/"], { encoding: "utf8" });
-    const relativePath = spawnSync("realpath", ["-ms", "--relative-to=/", "/"], {
-      encoding: "utf8",
-    });
-    if (
-      canonical.status !== 0 ||
-      canonical.stdout.trim() !== "/" ||
-      relativePath.status !== 0 ||
-      relativePath.stdout.trim() !== "."
-    ) {
-      t.skip("the runtime Dockerfile requires GNU realpath -e and -ms --relative-to");
-      return;
-    }
-
     const directory = await realpath(await temporaryDirectory(t, "runtime-ai-relocation-"));
     const sourceRoot = join(directory, "source");
     const sourceAlias = join(directory, "source-link");
@@ -54,15 +41,23 @@ test(
 
     const fromWorkspace = createRequire(join(workspacePackage, "package.json"));
     const expected = dependencies.map((dependency) => fromWorkspace.resolve(dependency));
-    const dockerfile = await readFile(
-      new URL("../../deploy/runtime/Dockerfile", import.meta.url),
-      "utf8",
+    const materialize = fileURLToPath(
+      new URL("../../deploy/runtime/image-build/materialize-ai.mts", import.meta.url),
     );
-    const materialize = dockerfile.match(
-      /^ {4}&& (if \[ -L node_modules\/@openclaw\/ai \]; then[\s\S]*?^ {4}fi)/m,
-    )?.[1];
-    assert.ok(materialize, "the runtime build materializes the @openclaw/ai package");
-    execFileSync("sh", ["-ec", materialize], { cwd: sourceAlias });
+
+    // Reject a link outside the store before replacing the original workspace link.
+    const outside = join(workspacePackage, "node_modules/outside");
+    await symlink(ancestorZod, outside);
+    const refused = spawnSync(process.execPath, [materialize], {
+      cwd: sourceAlias,
+      encoding: "utf8",
+    });
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /AI dependency link leaves the runtime package store/);
+    assert.equal(await realpath(runtimePackage), workspacePackage);
+    await unlink(outside);
+
+    execFileSync(process.execPath, [materialize], { cwd: sourceAlias });
 
     assert.equal(await realpath(runtimePackage), runtimePackage);
     const fromRuntime = createRequire(join(runtimePackage, "package.json"));
