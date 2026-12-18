@@ -1,6 +1,6 @@
 ---
 created: 2026-11-27
-updated: "2026-12-12 20:06"
+updated: "2026-12-18"
 last_updated_session: "authoring-run/afaad9e2-cd18-4846-b8c4-37516057fa1a"
 ---
 
@@ -94,12 +94,14 @@ cleanable; only a recorded mismatch is refused.
 
 `scripts/k3d:preflight_podman_engine` runs for a Podman selection before any
 cluster, database, or image work. On macOS it checks that the selected socket
-is present and that `podman info` answers. A missing or silent socket stops
-`info` and commands that use the engine, and names that path. `get` and
-`copy` read saved files and skip this check. On Linux it checks, in order: the socket
-directory (a missing directory is the first-run state and receives the
-service-start remediation), socket access (an ACL grant remediation),
-socket presence, and the Podman API answer. The `cpuset` cgroup chain and
+is present and that `podman info` answers within 5 seconds. A missing or
+stalled socket stops `info` and commands that use the engine, and names that
+path. `get` and `copy` read saved files and skip this check. On Linux it
+checks, in order: the socket directory (a missing directory is the first-run
+state and receives the service-start remediation), socket access (an ACL grant
+remediation), socket presence, and a Podman API answer within 5 seconds. When
+the probe expires, an explicit socket stops. Automatic discovery can then try
+Docker. The `cpuset` cgroup chain and
 the session `oom_score_adj` apply only to Linux `demo` and `test` actions,
 which build the k3d node containers; `down`, `info`, `get`, `copy` and
 `reset` keep the socket checks only, so cleanup still runs after a reboot

@@ -84,6 +84,41 @@ prompt_openai_api_key() {
 }
 
 podman_preflight_reason=""
+# A live Podman answer fits in this window. A socket that accepts and then
+# stalls must not hold engine selection open.
+PODMAN_INFO_DEADLINE_SECONDS=5
+
+stop_process_tree() {
+  local pid="$1"
+  local child
+  local children
+  children="$(pgrep -P "$pid" 2>/dev/null || true)"
+  for child in $children; do
+    stop_process_tree "$child"
+  done
+  kill -KILL "$pid" >/dev/null 2>&1 || true
+}
+
+podman_socket_answers() {
+  local started=$SECONDS
+  local probe_pid
+  (
+    unset CONTAINER_CONNECTION
+    DOCKER_HOST="unix://$podman_socket" \
+      CONTAINER_HOST="unix://$podman_socket" \
+      "$podman_bin" info >/dev/null 2>&1
+  ) &
+  probe_pid=$!
+  while kill -0 "$probe_pid" 2>/dev/null; do
+    if [ $((SECONDS - started)) -ge "$PODMAN_INFO_DEADLINE_SECONDS" ]; then
+      stop_process_tree "$probe_pid"
+      wait "$probe_pid" >/dev/null 2>&1 || true
+      return 1
+    fi
+    sleep 0.2
+  done
+  wait "$probe_pid"
+}
 
 preflight_reject() {
   local mode="$1"
@@ -113,12 +148,7 @@ preflight_podman_engine() {
       preflight_reject "$preflight_mode" "the selected Podman socket $podman_socket is not present. On macOS, start the Podman Machine or point CONTAINER_HOST, DOCKER_HOST, or OCC_K3D_PODMAN_SOCKET at a listening socket."
       return 1
     fi
-    if ! (
-      unset CONTAINER_CONNECTION
-      DOCKER_HOST="unix://$podman_socket" \
-        CONTAINER_HOST="unix://$podman_socket" \
-        "$podman_bin" info >/dev/null 2>&1
-    ); then
+    if ! podman_socket_answers; then
       preflight_reject "$preflight_mode" "the selected Podman socket $podman_socket is present but not answering. Verify the Podman Machine or the forwarded socket and retry."
       return 1
     fi
@@ -147,12 +177,7 @@ preflight_podman_engine() {
   $start_hint"
     return 1
   fi
-  if ! (
-    unset CONTAINER_CONNECTION
-    DOCKER_HOST="unix://$podman_socket" \
-      CONTAINER_HOST="unix://$podman_socket" \
-      "$podman_bin" info >/dev/null 2>&1
-  ); then
+  if ! podman_socket_answers; then
     preflight_reject "$preflight_mode" "the Podman socket $podman_socket is present but not answering. Verify the Podman service and retry."
     return 1
   fi

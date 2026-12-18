@@ -193,8 +193,7 @@ exit 0
       "node",
       `if [ "$1" = -e ]; then exec '${process.execPath}' "$@"; fi
 if [ "$1" = scripts/ci/cleanup.ts ]; then
-  printf 'engine=%s connection=%s\\n' "\${OCC_K3D_CONTAINER_ENGINE:-}" "\${CONTAINER_CONNECTION:-}" > '${engineSeen}'
-  rm -f "$3"
+  printf 'args=%s\\nengine=%s\\nconnection=%s\\ndocker_host=%s\\ncontainer_host=%s\\n' "$*" "\${OCC_K3D_CONTAINER_ENGINE:-}" "\${CONTAINER_CONNECTION:-}" "\${DOCKER_HOST:-}" "\${CONTAINER_HOST:-}" > '${engineSeen}'
   exit 0
 fi
 exec '${process.execPath}' "$@"
@@ -216,8 +215,11 @@ exec '${process.execPath}' "$@"
     });
     assert.equal(result.stderr, "");
     assert.match(result.stdout, /Podman-backed k3d environment removed/);
-    assert.equal(await readFile(engineSeen, "utf8"), "engine=podman connection=\n");
-    await assert.rejects(readFile(journalPath, "utf8"), { code: "ENOENT" });
+    assert.equal(
+      await readFile(engineSeen, "utf8"),
+      `args=scripts/ci/cleanup.ts --state ${journalPath}\nengine=podman\nconnection=\ndocker_host=${endpoint}\ncontainer_host=${endpoint}\n`,
+    );
+    assert.match(await readFile(journalPath, "utf8"), /gateway-routing/);
     await assert.rejects(readFile(dockerCalls, "utf8"), { code: "ENOENT" });
   });
 
@@ -476,6 +478,78 @@ exit 0
       },
     );
     await assert.rejects(readFile(calls, "utf8"), { code: "ENOENT" });
+  });
+
+  test("macOS bounds a stalled Podman probe", async (context) => {
+    const root = await temporaryDirectory(context, "oce-k3d-stalled-probe-");
+    const bin = join(root, "bin");
+    await mkdir(bin);
+    const socket = await listenPodmanSocket(context);
+    await writeCommand(bin, "uname", "printf 'Darwin\\n'\n");
+    await writeCommand(
+      bin,
+      "podman",
+      `if [ "$1" = machine ] && [ "$2" = inspect ]; then printf '%s\\n' '${socket}'; exit 0; fi
+if [ "$*" = info ]; then sleep 30; exit 0; fi
+exit 1
+`,
+    );
+    await writeCommand(bin, "podman-compose", "exit 0\n");
+    await writeCommand(
+      bin,
+      "docker",
+      `if [ "$1" = --version ]; then printf 'Docker version 27.0.0\\n'; exit 0; fi
+if [ "$1" = info ]; then exit 0; fi
+if [ "$1" = compose ] && [ "$2" = version ]; then exit 0; fi
+exit 0
+`,
+    );
+    await writeCommand(bin, "k3d", "exit 0\n");
+    await writeCommand(bin, "kubectl", "exit 0\n");
+    await writeCommand(bin, "node", `exec '${process.execPath}' "$@"\n`);
+    const baseEnv = {
+      ...process.env,
+      DOCKER_HOST: "",
+      DOCKER_SOCK: "",
+      CONTAINER_HOST: "",
+      CONTAINER_CONNECTION: "",
+      OCC_K3D_PODMAN_SOCKET: "",
+      OCC_K3D_STATE_DIR: join(root, "state"),
+      PATH: `${bin}:/usr/bin:/bin`,
+    };
+    const probeLimitMs = 8_000;
+
+    const started = Date.now();
+    await assert.rejects(
+      execute("scripts/k3d", ["info"], {
+        timeout: probeLimitMs,
+        env: {
+          ...baseEnv,
+          CONTAINER_HOST: `unix://${socket}`,
+          OCC_K3D_CONTAINER_ENGINE: "podman",
+        },
+      }),
+      (error: unknown) => {
+        assert.ok(error instanceof Error && "code" in error && "stderr" in error);
+        assert.equal(error.code, 1);
+        assert.equal(typeof error.stderr, "string");
+        assert.ok(
+          (error.stderr as string).includes(
+            `the selected Podman socket ${socket} is present but not answering`,
+          ),
+        );
+        return true;
+      },
+    );
+    assert.ok(Date.now() - started < probeLimitMs);
+
+    const fallbackStarted = Date.now();
+    const fallback = await execute("scripts/k3d", ["info"], {
+      timeout: probeLimitMs,
+      env: { ...baseEnv, OCC_K3D_CONTAINER_ENGINE: "" },
+    });
+    assert.match(fallback.stdout, /Engine:\s+Docker/);
+    assert.ok(Date.now() - fallbackStarted < probeLimitMs);
   });
 
   test("macOS Podman commands use the DOCKER_HOST socket when CONTAINER_HOST differs", async (context) => {
