@@ -1,7 +1,7 @@
 ---
 created: "2026-11-20"
-updated: "2026-12-16 23:13"
-last_updated_session: "authoring-run/15e71ebe-f0b0-4f70-88df-9c9cb359cd43"
+updated: "2026-12-18 08:54"
+last_updated_session: "authoring-run/c85aff30-ca0e-4fe6-a560-9f1f6c3cf83f"
 ---
 
 # SCIM provisioning flow
@@ -180,6 +180,9 @@ produce that ID. A rename keeps it. `bindScimGroup` applies pending
 preserves directory Groups when it removes a grant.
 `PostgresScimGroups.resolveBindings` checks the live directory link,
 current name and any pinned `externalId` before applying a new grant.
+It holds a PostgreSQL KEY SHARE lock on each live link until commit.
+`applyConfiguredPolicy` in `packages/occ/src/iam-policy-operations.ts`
+resolves only the directory Groups named in the new Namespace's bindings.
 Detached or unlisted Groups keep existing grants only.
 
 `PostgresScimGroups.change` checks the locked Group against the current
@@ -222,9 +225,11 @@ and `removeLocalGroupMemberships` skip directory-managed Groups. When an
 administrator creates an account, the audit event lists only the Groups the
 account joined.
 
-On an approved Group deletion, `PostgresScimGroups.change` locks IAM
-configuration and removes the directory memberships while the native Group
-ID is still available.
+On an approved Group deletion, `PostgresScimGroups.get` locks the retiring
+row for update. A grant already using that directory link finishes first.
+If deletion commits first, a waiting grant excludes the retired Group.
+`PostgresScimGroups.change` removes the directory memberships while the
+native Group ID is still available.
 `migrations/0149_scim_membership_removal.sql:apply_scim_group_membership_delta`
 resolves the native group and principal IDs together before deleting the
 matching memberships. This avoids scanning the entire native group for
@@ -262,6 +267,7 @@ updated policy on their next request.
 
 ## Changelog
 
+- 2026-12-18 08:54: Trace which grant writes must finish before a Group can retire. (authoring-run/c85aff30-ca0e-4fe6-a560-9f1f6c3cf83f - 761111738a2aec87371fff92e900a514619108d8)
 - 2026-12-16 23:13: Trace optional withdrawals by Group ID and the checks that preserve the directory pin. (authoring-run/15e71ebe-f0b0-4f70-88df-9c9cb359cd43 - daf86abc3841a5a43673d1681a954d5366ed3de4)
 - 2026-12-16 00:36: Trace explicit directory IDs on pinned Group writes and reads. (authoring-run/08eeee1c-2697-4f1b-b4bb-40c1ac0178d7 - 9f3acc0b5e229b3c222a07662ec0fd5266e0cc49)
 - 2026-12-15 10:22: Trace allowlist checks, pending grants and membership removal before group retirement. (authoring-run/4f3cb218-5c1d-4c42-805b-85d81b3f415b - dfbe49060e45028d003b3bb3c64d1045cbb5637f)

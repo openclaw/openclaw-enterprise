@@ -33,6 +33,15 @@ export interface ScimGroupInput {
   addedMembers?: readonly string[];
 }
 
+interface GroupClaim {
+  suppliedExternalId: string | undefined;
+  removalWithoutId: boolean;
+}
+
+type GroupMutation =
+  | { update(current: ScimGroupRecord): GroupClaim & { next: ScimGroupInput } }
+  | { delete(): GroupClaim };
+
 export interface ScimGroupMember {
   value: string;
 }
@@ -58,6 +67,13 @@ export interface ScimUserGroupReference {
 export const scimGroupMemberLimit = 5000;
 
 const scope = "g.installation_id=$1 AND g.source_id=$2 AND g.provider_id=$3 AND NOT g.deleted";
+
+// A rename waits for the Installation IAM lock after reading the Group. Allow
+// grant resolutions that already hold that lock to finish their KEY SHARE reads.
+const mutationLocks = {
+  update: "FOR NO KEY UPDATE OF g",
+  delete: "FOR UPDATE OF g",
+};
 
 function projection(includeMembers: boolean): string {
   const members = includeMembers
@@ -125,10 +141,13 @@ export class PostgresScimGroups {
     allowlist: ScimGroupAllowlist,
   ): ResolveScimGroups {
     return async (unit, ids) => {
+      // Keep the unique iam_group_id link until the grant commits. A concurrent
+      // deletion must either wait for the grant or finish first and be excluded.
       const result = await state.queryInTransaction(
         unit,
         `SELECT g.iam_group_id AS id,g.profile->>'displayName' AS name,g.external_id
-         FROM occ.scim_groups g WHERE ${scope} AND g.iam_group_id=ANY($4::text[])`,
+         FROM occ.scim_groups g WHERE ${scope} AND g.iam_group_id=ANY($4::text[])
+         ORDER BY g.group_id FOR KEY SHARE OF g`,
         [installationId, sourceId, providerId, [...ids]],
       );
       const rows = result.rows as { id: string; name: string; external_id: string | null }[];
@@ -241,12 +260,13 @@ export class PostgresScimGroups {
     context: AuthorizedScimContext,
     id: string,
     includeMembers = true,
-    lock = false,
+    operation?: keyof typeof mutationLocks,
   ): Promise<ScimGroupRecord> {
+    const lock = operation === undefined ? "" : mutationLocks[operation];
     const result = await this.query(
       context,
       `SELECT ${projection(includeMembers)} FROM occ.scim_groups g
-       WHERE ${scope} AND g.group_id=$4 ${lock ? "FOR UPDATE OF g" : ""}`,
+       WHERE ${scope} AND g.group_id=$4 ${lock}`,
       [...this.key(context), id],
     );
     if (result.rows[0] === undefined) {
@@ -440,15 +460,14 @@ export class PostgresScimGroups {
   async change(
     context: AuthorizedScimContext,
     id: string,
-    transform: (current: ScimGroupRecord) => {
-      next: ScimGroupInput | null;
-      suppliedExternalId: string | undefined;
-      removalWithoutId: boolean;
-    },
+    mutation: GroupMutation,
   ): Promise<ScimGroupRecord | null> {
     await this.holdMutation(context);
-    const current = await this.get(context, id, true, true);
-    const { next, suppliedExternalId, removalWithoutId } = transform(current);
+    const deleting = "delete" in mutation;
+    const current = await this.get(context, id, true, deleting ? "delete" : "update");
+    const { next, suppliedExternalId, removalWithoutId } = deleting
+      ? { ...mutation.delete(), next: null }
+      : mutation.update(current);
     if (
       this.allowlist &&
       (!allows(this.allowlist, current.profile.displayName, current.externalId) ||
@@ -510,7 +529,6 @@ export class PostgresScimGroups {
           );
     }
     if (next === null) {
-      await context.unit.installations.holdIAMConfiguration("exclusive");
       // The membership trigger needs the native group ID, which retirement clears.
       await this.query(context, "DELETE FROM occ.scim_group_memberships WHERE group_id=$1", [id]);
       await this.query(

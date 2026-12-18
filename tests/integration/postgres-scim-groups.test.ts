@@ -94,6 +94,9 @@ async function settled<const Values extends readonly unknown[]>(operations: {
 }): Promise<Values> {
   const results = await Promise.allSettled(operations);
   const errors = results.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
+  if (errors.length === 1 && errors[0] instanceof Error) {
+    throw errors[0];
+  }
   if (errors.length > 0) {
     throw new AggregateError(errors, "Concurrent directory test operations failed.");
   }
@@ -1124,9 +1127,9 @@ test(
             "SELECT id FROM occ.namespaces WHERE name='default'",
           )
         ).rows[0]!;
-        async function readNamespace(headers = firstSession) {
+        async function readNamespace(headers = firstSession, id = namespace.id) {
           assert.ok(app);
-          return (await app.inject({ url: "/namespaces/" + namespace.id, headers })).statusCode;
+          return (await app.inject({ url: "/namespaces/" + id, headers })).statusCode;
         }
         assert.equal(await readNamespace(), 403);
         // A configured Group and a detached directory Group both reserve their names.
@@ -1530,6 +1533,80 @@ test(
               await readNamespace(await signIn("users-remain-enabled-external", peer)),
               403,
             );
+          },
+        );
+
+        await scenario.test(
+          "a pending Namespace grant delays deletion of its recipient Group only",
+          async () => {
+            const operators = "Operators";
+            const analysts = "Analysts";
+            const reports = "Reports";
+            const api = await restart(
+              [operators, analysts],
+              [
+                { ...authorsGrant, group: { scim: operators } },
+                { ...authorsGrant, group: { scim: analysts }, scope: { namespace: reports } },
+              ],
+            );
+            const operatorGroup = group(await create(operators), 201);
+            const analystGroup = group(await create(analysts), 201);
+            assert.equal(await readNamespace(), 200);
+
+            const hold = await fixture.pool.connect();
+            try {
+              await hold.query("BEGIN");
+
+              // The grant's foreign key check waits for its Role before committing.
+              const { rows } = await hold.query<{ pid: number }>(
+                "SELECT pg_backend_pid() AS pid FROM occ.iam_roles WHERE namespace_id IS NULL AND name='reader' FOR UPDATE",
+              );
+              assert.equal(rows.length, 1);
+              // Also release if a waiter fails, so settled can drain the requests.
+              let released: Promise<unknown> | undefined;
+              const release = () => (released ??= hold.query("ROLLBACK"));
+
+              async function removeGroups() {
+                const creating = await waitForLockWaiter(
+                  fixture.pool,
+                  rows[0]!.pid,
+                  "Reports grant to Analysts",
+                  { queryLike: "%INSERT INTO occ.iam_access_bindings%" },
+                );
+                assert.equal((await request("/Groups/" + operatorGroup.id, "DELETE")).status, 204);
+                assert.equal(await readNamespace(), 403);
+
+                const [removed] = await settled([
+                  request("/Groups/" + analystGroup.id, "DELETE"),
+                  waitForLockWaiter(fixture.pool, creating, "Analysts retirement").finally(release),
+                ]);
+                assert.equal(removed.status, 204);
+              }
+
+              const [response] = await settled([
+                api.inject({
+                  method: "POST",
+                  url: "/namespaces",
+                  headers: administrator,
+                  payload: { name: reports },
+                }),
+                removeGroups().finally(release),
+              ]);
+              assert.equal(response.statusCode, 201);
+              const { data } = response.json<{ data: { id: string } }>();
+              assert.equal(await readNamespace(firstSession, data.id), 403);
+              // The grant committed before Analysts lost its members.
+              const { groups, bindings } = await nativeIAM();
+              const subject = groups.find((row) => row.name === analysts);
+              assert.ok(subject);
+              assert.ok(
+                bindings.some(
+                  (row) => row.namespace_id === data.id && row.group_subject_id === subject.id,
+                ),
+              );
+            } finally {
+              hold.release(true);
+            }
           },
         );
       },

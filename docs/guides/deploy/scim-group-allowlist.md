@@ -109,10 +109,23 @@ the directory.
 2. Sign in as that user. Expect `200` from the OCE API's
    `GET /namespaces/{id}` for both Namespaces.
 3. Remove the member through your connector. After OCE acknowledges the
-   removal, repeat both requests in the same session. Expect `403` for
-   the first Namespace and `200` for the second.
+   removal, send new requests in the same session. Expect `403` for the
+   first Namespace and `200` for the second. A request authorized before
+   the removal can still finish afterward.
 4. Add the member back and confirm both requests return `200`. Delete the
    populated Group through your connector. Repeat the checks in step 3.
+
+If the user keeps read access to the **same** Namespace through another
+Group, verify a permission unique to the test Group. For example, in a
+ready test Namespace, grant `preset:create` only through the Group. Create
+an empty Preset as the test user. After removal, try creating a second
+Preset in the same session. Expect `403`. An Owner binding on the first
+Preset can still allow access to that Preset.
+
+If the connector sees a timeout or `503`, check the roster and effective
+access. A failed deletion can leave the Group's grants active. Before
+retrying, verify that the original SCIM Group ID still belongs to the
+intended directory Group.
 
 If unexpected access remains, [check what the provider sent and reconcile
 the rosters](scim-users.md#recover-when-a-former-member-still-has-access).

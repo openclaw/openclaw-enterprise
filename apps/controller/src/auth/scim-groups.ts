@@ -200,21 +200,24 @@ export function scimGroupHandlers(service: ScimGroupRouteService) {
     request: FastifyRequest<{ Params: { id: string } }>,
     reply: FastifyReply,
   ) => {
-    const record = await service.authorized(request, (context) =>
-      groups.change(context, request.params.id, (current) => {
-        const header = request.headers["x-occ-scim-external-id"];
-        if (request.method === "DELETE") {
-          return {
-            next: null,
+    const record = await service.authorized(request, (context) => {
+      const header = request.headers["x-occ-scim-external-id"];
+      if (request.method === "DELETE") {
+        return groups.change(context, request.params.id, {
+          delete: () => ({
             suppliedExternalId: scimGroupDeleteId(header),
             removalWithoutId: header === undefined && request.body === undefined,
-          };
-        }
-        const parse = request.method === "PATCH" ? scimGroupPatch : scimGroupPut;
-        const change = parse(request.body, current, service.memberBaseUrls);
-        return { ...change, removalWithoutId: header === undefined && change.removalWithoutId };
-      }),
-    );
+          }),
+        });
+      }
+      const parse = request.method === "PATCH" ? scimGroupPatch : scimGroupPut;
+      return groups.change(context, request.params.id, {
+        update(current) {
+          const change = parse(request.body, current, service.memberBaseUrls);
+          return { ...change, removalWithoutId: header === undefined && change.removalWithoutId };
+        },
+      });
+    });
     if (record === null) {
       return reply.code(204).send();
     }

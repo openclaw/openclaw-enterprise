@@ -666,16 +666,18 @@ export function createIAMPolicyOperations({
     });
   }
 
-  const directoryIds = new Set(
-    configuration?.roleBindings.flatMap(({ group }) =>
-      typeof group === "string" ? [] : [configuredScimGroupId(group.scim)],
-    ),
-  );
+  function directoryGroupIds(bindings = configuration?.roleBindings) {
+    return new Set(
+      bindings?.flatMap(({ group }) =>
+        typeof group === "string" ? [] : [configuredScimGroupId(group.scim)],
+      ),
+    );
+  }
 
-  async function approvedGroups(state: PlatformUnitOfWork) {
-    return directoryIds.size && resolveScimGroups
-      ? resolveScimGroups(state, [...directoryIds])
-      : [];
+  const directoryIds = directoryGroupIds();
+
+  async function approvedGroups(state: PlatformUnitOfWork, ids = directoryIds) {
+    return ids.size && resolveScimGroups ? resolveScimGroups(state, [...ids]) : [];
   }
 
   function availableNamespace(namespace: Readonly<Namespace>): boolean {
@@ -786,7 +788,10 @@ export function createIAMPolicyOperations({
     if (driver === undefined || configuration === undefined) {
       return;
     }
-    const groups = await approvedGroups(state);
+    const bindings = configuration.roleBindings.filter(
+      ({ scope }) => scope !== "installation" && scope.namespace === namespace.name,
+    );
+    const groups = await approvedGroups(state, directoryGroupIds(bindings));
     const changes = await iamPolicyOperation(() =>
       driver.applyConfiguredPolicy!(
         { policy: state.iamPolicy },
