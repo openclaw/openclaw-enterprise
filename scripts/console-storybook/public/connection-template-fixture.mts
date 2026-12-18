@@ -453,17 +453,7 @@ export function createConnectionTemplateFixture(
   if (mode === "model-providers") {
     const port = 8443;
     for (const [suffix, displayName, host, method, models] of [
-      [
-        "24",
-        "Research inference",
-        "inference.research.example",
-        "responses",
-        [
-          { id: "qwen3-8b", name: "Qwen3 8B" },
-          { id: "qwen3-32b" },
-          { id: "qwen3-coder", name: "Qwen3 Coder" },
-        ],
-      ],
+      ["24", "Research inference", "inference.research.example", "responses", []],
       [
         "25",
         "Team gateway",
@@ -493,7 +483,8 @@ export function createConnectionTemplateFixture(
         connectionTemplateId,
         baseUrl: `https://${host}:${port}/v1`,
         protocol: method === "responses" ? "openai-responses" : "openai-completions",
-        defaultModelId: models[0].id,
+        discovery: method === "responses" ? "all" : "specific",
+        defaultModelId: models[0]?.id ?? "qwen3-8b",
         models: models.map((model) => ({
           ...model,
           contextWindow: 32768,
@@ -515,6 +506,23 @@ export function createConnectionTemplateFixture(
       (path === "/model-providers" || path === `/namespaces/${namespaceId}/model-providers`)
     ) {
       return response([...providers.values()]);
+    }
+    if (
+      path === `/namespaces/${namespaceId}/agents/models` &&
+      method === "POST" &&
+      isRecord(body)
+    ) {
+      if (body.modelProviderId === "mpr_00000000-0000-4000-8000-000000000025") {
+        return response([{ id: "mistral-small", name: "Mistral Small" }]);
+      }
+      const models = [
+        { id: "qwen3-8b", name: "Qwen3 8B" },
+        { id: "qwen3-32b", name: "Qwen3 32B" },
+        { id: "qwen3-coder", name: "Qwen3 Coder" },
+      ];
+      return response(
+        body.sourceId === "cs_00000000-0000-4000-8000-000000000026" ? models.slice(1, 2) : models,
+      );
     }
     if (
       isRecord(body) &&

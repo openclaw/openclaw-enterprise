@@ -73,7 +73,10 @@
           "runtime image Gateway probes time out and recover without CLI descendants": "delivery/start-images",
           "runtime image routes sandboxed Git through stock Codex and the prepared broker": "drivers/repo/git-access",
           "runtime image shares the reviewed Codex version between the plugin and Dedicated command": "delivery/verify-artifact",
-          "runtime image applies the repository profile to a native thread shell turn": "drivers/repo/git-access"
+          "runtime image applies the repository profile to a native thread shell turn": "drivers/repo/git-access",
+          "runtime image serves the bundled Teams callback with SDK authentication and no legacy listener": "delivery/start-images",
+          "runtime image's guarded fetch uses the Teams channel proxy only when Compute marks it active": "drivers/channel/change-proxy",
+          "guarded fetches use the channel proxy only when Compute marks it active": "drivers/channel/change-proxy"
         }
       }
     },

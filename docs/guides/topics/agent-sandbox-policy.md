@@ -101,10 +101,13 @@ refresh and review the current additions. After a timeout or unconfirmed
 application, refresh and inspect the recorded state before submitting another
 request.
 
-For ordinary Strands Box rules, save for the next deployment. A revision
-with managed credentials cannot apply rules live. A nonempty edit can fail
-when the [Proxy cannot enforce the combined policy](../../reference/drivers/credential-proxy.md#limits).
-To remove running access, stop the Agent and wait for Stop to complete.
+On OpenShell, wait for activation to finish before applying ordinary rules
+to a revision with managed credentials. Preview uses the draft. Apply also
+checks the running revision's credential restrictions. If the bindings differ,
+a rule can pass preview but fail to apply. Save for the next deployment instead.
+
+For Strands Box or repository access, deploy a new version. To remove access
+before deployment, stop the Agent and wait for Stop to complete.
 
 Deployment checks the rules against the Installation ceiling and the Sandbox
 Driver's policy. For native Git, the Credential Proxy also rejects any rule

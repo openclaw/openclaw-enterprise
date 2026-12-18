@@ -1655,12 +1655,9 @@ async function assertSignInResultStorage(app) {
   );
 }
 
-const legacyExecutionAdmission = { version: 2, mode: "unprotected" };
-
-// A revision admitted before 0060 carries no execution admission. The upgrade records
-// the unprotected decision it was admitted under. Revisions saved before 0129
-// did not opt into development mode.
-function upgradedCanonicalData(data) {
+// Only upgrades that run 0060 backfill execution_admission. Revisions written
+// after 0153 omit it, and later migrations must not add it back.
+function upgradedCanonicalData(data, { backfillExecution = false } = {}) {
   // Agent drafts and admitted revisions both replace the old proxy Secret reference.
   function upgradedProxy({ network_proxy_secret_id: _old, ...value }) {
     return {
@@ -1690,7 +1687,9 @@ function upgradedCanonicalData(data) {
         first_deployment_digest: null,
         development: value.development ?? false,
         admitted_spec: {
-          execution_admission: legacyExecutionAdmission,
+          ...(backfillExecution
+            ? { execution_admission: { version: 2, mode: "unprotected" } }
+            : {}),
           ...value.admitted_spec,
         },
       },
@@ -1925,6 +1924,7 @@ test(
       [149, "preModelProviderBasePaths"],
       [150, "preCredentialDeploymentBindings"],
       [151, "preSharedSandboxNetworkPolicy"],
+      [152, "preModelProviderDiscovery"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3994,6 +3994,7 @@ test(
       [149, "preModelProviderBasePaths"],
       [150, "preCredentialDeploymentBindings"],
       [151, "preSharedSandboxNetworkPolicy"],
+      [152, "preModelProviderDiscovery"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -4400,7 +4401,10 @@ test(
             assert.deepEqual(await canonicalData(db), before);
           } else {
             await assertUpgradedRevisionReadable(db);
-            assert.deepEqual(await canonicalData(db), upgradedCanonicalData(before));
+            assert.deepEqual(
+              await canonicalData(db),
+              upgradedCanonicalData(before, { backfillExecution: prefix < 60 }),
+            );
           }
           if (history === "preRuntimeAudit") {
             // Verify that the application can also deny access to the saved message.
@@ -6843,6 +6847,7 @@ test(
       [149, "preModelProviderBasePaths"],
       [150, "preCredentialDeploymentBindings"],
       [151, "preSharedSandboxNetworkPolicy"],
+      [152, "preModelProviderDiscovery"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7089,6 +7094,7 @@ test(
       [149, "preModelProviderBasePaths"],
       [150, "preCredentialDeploymentBindings"],
       [151, "preSharedSandboxNetworkPolicy"],
+      [152, "preModelProviderDiscovery"],
     ]) {
       assert.ok(Object.hasOwn(catalogs, history), `Missing catalog for ${history}`);
       histories.set(prefix, history);
@@ -7937,6 +7943,7 @@ test(
       [149, "preModelProviderBasePaths"],
       [150, "preCredentialDeploymentBindings"],
       [151, "preSharedSandboxNetworkPolicy"],
+      [152, "preModelProviderDiscovery"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -8133,7 +8140,8 @@ test(
         } else if (
           history === "preAgentRevisionDevelopment" ||
           history === "preAdminSelectedMcpRecipients" ||
-          history === "preModelProviderBasePaths"
+          history === "preModelProviderBasePaths" ||
+          history === "preModelProviderDiscovery"
         ) {
           // Fail after the only ALTER to verify rollback of the new column or replaced constraint.
           rollbackEvent = "ddl_command_end";
@@ -8465,7 +8473,7 @@ test(
     await assertCompletedHistory(db, before.receipts);
     const completed = await historySnapshot(db);
     const upgradedData = await canonicalData(db);
-    assert.deepEqual(upgradedData, upgradedCanonicalData(data));
+    assert.deepEqual(upgradedData, upgradedCanonicalData(data, { backfillExecution: true }));
     assert.deepEqual(
       completed.receipts.slice(59).map(({ hash, created_at }) => [hash, Number(created_at)]),
       manifest.entries.slice(59).map(({ sha256, when }) => [sha256, when]),

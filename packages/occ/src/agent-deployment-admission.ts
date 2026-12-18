@@ -439,6 +439,26 @@ function transportRequests(grants: readonly EffectiveAddition[]): DeploymentRequ
   return requests;
 }
 
+/** Replace only ordinary transport grants. Keep all approved requests and bindings
+ * from the running revision, even if the draft now selects different Sources. */
+export function sandboxPolicyForLiveEdit(
+  revision: Readonly<AgentRevision>,
+  snapshot: SandboxPolicySnapshot,
+): NonNullable<AgentRevision["credentialDeployment"]> {
+  const deployment = revision.credentialDeployment;
+  if (!deployment) {
+    throw new ResourceStateConflictError("The revision has no staged credential policy.");
+  }
+  const { grants } = compileSandboxAdditions(snapshot, deployment.bindings);
+  const requests = deployment.networkAccessPolicy.allowed.filter(
+    (request) => request.requestPolicy,
+  );
+  return {
+    ...deployment,
+    networkAccessPolicy: { allowed: dedupeMatches([...transportRequests(grants), ...requests]) },
+  };
+}
+
 /** Project the immutable revision inputs, even if a binding has since been withdrawn. */
 export function effectiveSandboxAdditions(
   snapshot: NetworkAdditions,
@@ -1151,6 +1171,36 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         ? `The selected Sandbox and Credential Proxy cannot enforce the ${consumers.join(" or ")} policy.`
         : "The staged model credential and network policy cannot be enforced.",
     );
+  }
+
+  function checkLiveCredentialNetwork(
+    sandbox: SandboxDriver,
+    revision: Readonly<AgentRevision>,
+    snapshot: SandboxPolicySnapshot,
+    ceiling: readonly SandboxNetworkGrant[],
+  ) {
+    if (!pluginNetworkAuthorityRetained(revision, ceiling)) {
+      throw new ResourceStateConflictError(
+        "The running revision's network policy is outside the Installation ceiling.",
+      );
+    }
+    try {
+      const delivery = prepareCredentialDelivery(sandbox);
+      const credentialDeployment = sandboxPolicyForLiveEdit(revision, snapshot);
+      requireCredentialPolicySupport(delivery, credentialDeployment, {
+        ...revision,
+        sandboxPolicy: snapshot,
+        credentialDeployment,
+      });
+    } catch (error) {
+      if (!(error instanceof ResourceStateConflictError)) {
+        throw error;
+      }
+      // Draft read permissions do not cover Sources detached since deployment.
+      throw new ResourceStateConflictError(
+        "The requested additions conflict with the running revision's credential policy.",
+      );
+    }
   }
 
   // A save targets the next deployment. The running revision keeps its own policy
@@ -2416,5 +2466,10 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     }
   }
 
-  return { admitAgentDeployment, validateProvisioningModel, reviewCredentialNetwork };
+  return {
+    admitAgentDeployment,
+    validateProvisioningModel,
+    reviewCredentialNetwork,
+    checkLiveCredentialNetwork,
+  };
 }

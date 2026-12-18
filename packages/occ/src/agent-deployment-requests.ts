@@ -300,8 +300,12 @@ export function createAgentDeploymentOperations(
   installationId: string,
   dependencies: AgentDeploymentDependencies,
 ) {
-  const { admitAgentDeployment, validateProvisioningModel, reviewCredentialNetwork } =
-    createAgentDeploymentAdmission(dependencies);
+  const {
+    admitAgentDeployment,
+    validateProvisioningModel,
+    reviewCredentialNetwork,
+    checkLiveCredentialNetwork,
+  } = createAgentDeploymentAdmission(dependencies);
   const { authority, channels, configuration, selectedCompute, transactions } = dependencies;
   return {
     ...createDeploymentRequests({
@@ -315,5 +319,6 @@ export function createAgentDeploymentOperations(
     }),
     validateProvisioningModel,
     reviewCredentialNetwork,
+    checkLiveCredentialNetwork,
   };
 }

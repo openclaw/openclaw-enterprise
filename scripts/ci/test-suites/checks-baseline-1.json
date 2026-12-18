@@ -763,6 +763,7 @@
           "channel callbacks use only the active revision and withdraw when the domain disappears": "drivers/channel/deliver",
           "managed Strands Box requires canonical skills.allowBundled in immutable Gateway ConfigMaps": "drivers/plugin/use-tool",
           "delayed Gateway writes cannot replace a successor or disable its Service": "agent/deploy",
+          "channel Gateways route only provider traffic through the process-wide channel proxy": "drivers/channel/change-proxy",
           "Gateway admission and creation enforce the 1 MiB rendered ConfigMap limit": "agent/deploy",
           "Strands Box admission rejects malformed skills even without repository bindings": "agent/deploy"
         }
@@ -2411,7 +2412,6 @@
           "Codex service-account discovery returns visible models when the catalog omits priority": "agent/switch-model",
           "Service account token discovery rejects invalid identity without falling through to the API-key endpoint": "agent/switch-model",
           "Agent model discovery requires namespace Agent-create permission before provider I/O": "agent/switch-model",
-          "Agent model discovery reports unsupported Compute Drivers without contacting a provider": "agent/switch-model",
           "Agent model discovery bounds and redacts provider failures": "agent/switch-model"
         }
       }

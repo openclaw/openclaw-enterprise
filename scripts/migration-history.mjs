@@ -398,6 +398,9 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 151 && completedCount > 151) {
     return "preSharedSandboxNetworkPolicy";
   }
+  if (count === 152 && completedCount > 152) {
+    return "preModelProviderDiscovery";
+  }
   if (count === completedCount) {
     return "completed";
   }

@@ -406,7 +406,7 @@ function unstorableText(value: string): "nul" | "surrogate" | undefined {
  * nest deeply.
  */
 export function unstorableTextFailure(
-  context: "params" | "body",
+  context: "params" | "query" | "body",
   value: unknown,
 ): RequestFailure | undefined {
   interface Node {

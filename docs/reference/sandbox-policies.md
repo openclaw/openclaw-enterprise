@@ -94,10 +94,10 @@ validate, save and apply return the same 409 right after authorization. Policy G
 then returns `capability: null` and the cause in `unavailableReason`.
 
 Policy GET reports `capability.distinguishesExecutable`. If false, only
-`/**` is available. Live application requires `capability.live` and a valid
-revision without staged credentials. With `credentialDeployment`, GET reports
-`protectedExecution: true`. Nonempty edits fail for an unreadable active
-revision or unsupported draft bindings. Authorized editors can still clear additions.
+`/**` is available. Live application requires `capability.live`. Check
+`configuration.actions.apply.available` for the current Agent. When
+`protectedExecution: true`, deploy instead. Nonempty edits fail for an unreadable
+active revision or unsupported draft bindings. Authorized editors can still clear additions.
 
 If the controller cannot read the active revision of an Agent with saved
 repository grants, GET returns the saved policy with `protectedExecution`,
@@ -161,23 +161,23 @@ adds the enrollment rule separately.
 
 ## Desired and applied versions
 
-Saving requires `expectedVersion`, advances the desired version and performs no
-provider mutation. Deploy explicitly to freeze defaults and additions into a new
-AgentRevision, with normal authorization and interruption behavior.
-**Save and apply to current revision** sends reviewed additions, expected version
-and running revision to the apply URL; save and enqueue are atomic. Empty additions
-remove Agent grants; omission applies the saved version. After a lost response,
-refresh policy and application status before proceeding.
+Save checks `expectedVersion` and advances the desired version without changing
+the provider. Deployment freezes defaults and additions in a new AgentRevision.
+**Save and apply to current revision** saves and queues changes atomically.
+Empty additions remove Agent grants; omission applies the saved version.
+After a lost response, refresh policy and application status.
 
-Live application additionally requires a supporting Driver, enabled editing, the
-expected desired version, and the exact running revision. OCC records a durable
-application with its requester, operation ID, snapshot, and expected provider
-resource version. The worker rechecks authority, ownership, lifecycle, and the
-current ceiling before effects. It preserves defaults from the admitted revision.
-A concurrent provider update causes a conflict instead of an overwrite.
-OCC rejects a save that removes a pending application. After the worker records
-`applied` or `failed`, a save that advances the policy to its next version can
-clear the application record.
+With staged credentials, OpenShell can apply ordinary additions after deployment
+succeeds. Preview and save check the draft. Apply also checks the running
+revision's bindings. It cannot change credential routes or widen a restricted
+port. Repository policies and repository credential delivery require deployment.
+
+Live application requires enabled editing, the expected version and the exact
+running revision. OCC records the requester, operation ID, snapshot and expected
+provider version. The worker rechecks authority, ownership, lifecycle and the
+current ceiling, including Plugin requests. It preserves revision defaults and
+rejects conflicting provider updates. A save can clear a completed application,
+never a pending one.
 
 `pending` means enforcement is unconfirmed. `applied` requires the provider's
 complete desired policy to match the admitted candidate and its active, loaded
@@ -196,7 +196,7 @@ each pass; failure after sending can leave rules enforced. It does not resend.
 | `AUTHORIZATION_DENIED`                 | The requester lost Agent `manage_policy` or SandboxPolicy `update`. Ask an Installation administrator. |
 | `SANDBOX_POLICY_CEILING_CHANGED`       | The delegation ceiling no longer covers every rule. Remove those rules and save.                       |
 | `SANDBOX_POLICY_UNSUPPORTED`           | The version's Sandbox Driver cannot apply or refused the rules. Deploy instead.                        |
-| `SANDBOX_POLICY_PROTECTED_EXECUTION`   | The revision cannot accept live rules. Stop the Agent and deploy the reviewed settings.                |
+| `SANDBOX_POLICY_PROTECTED_EXECUTION`   | Check for a pending credential withdrawal or a revision that requires deployment.                      |
 | `SANDBOX_POLICY_VALIDATION_FAILED`     | The Driver settings refused the rules. Review, correct and save them.                                  |
 | `SANDBOX_POLICY_PLACEMENT_UNAVAILABLE` | The Compute Driver changed since the version deployed. Deploy a new version.                           |
 | `SANDBOX_POLICY_PROVIDER_FAILED`       | The provider reported failure or changed version. Refresh and apply again.                             |

@@ -492,6 +492,7 @@ export type { SandboxPolicyPreview } from "./sandbox-policy.ts";
 export { checkedSandboxPolicySnapshot } from "./sandbox-policy-admission.ts";
 export {
   effectiveSandboxAdditions,
+  sandboxPolicyForLiveEdit,
   pluginNetworkAuthorityRetained,
 } from "./agent-deployment-admission.ts";
 export type {
@@ -499,7 +500,7 @@ export type {
   ModelCredentialPreset,
   ModelCredentialPresetInput,
 } from "./agent-deployment-admission.ts";
-export type { LookupChannelDirectoryInput } from "./setup-discovery.ts";
+export type { LookupChannelDirectoryInput, ModelCatalogReader } from "./setup-discovery.ts";
 export type { RotateCredentialSourceInput } from "./credential-source-operations.ts";
 export { PostgresMetricsSnapshot } from "./state/postgres-metrics.ts";
 export type { PlatformMetricsSnapshot } from "./state/postgres-metrics.ts";

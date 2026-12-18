@@ -31,6 +31,8 @@ import {
 } from "@openclaw-enterprise/contracts";
 import { immutableCopy } from "@openclaw-enterprise/utils";
 import type { DriverConfigurationRegistry } from "./configuration-registry.ts";
+import { workMatchesRevision } from "./controller-work.ts";
+import { controllerWorkDeploymentStatus } from "./deployment-work-status.ts";
 import type { ControllerAuthority } from "./controller-authority.ts";
 import type { CredentialNetworkRestriction } from "./agent-deployment-admission.ts";
 import type { HarnessResolver } from "./agent-harness-topology.ts";
@@ -71,6 +73,12 @@ export interface SandboxPolicyPreview {
 }
 
 interface SandboxPolicyDependencies {
+  readonly checkLiveCredentialNetwork: (
+    driver: SandboxDriver,
+    revision: Readonly<AgentRevision>,
+    snapshot: SandboxPolicySnapshot,
+    ceiling: readonly SandboxNetworkGrant[],
+  ) => void;
   readonly reviewCredentialNetwork: (
     state: PlatformReadView,
     agent: Readonly<Agent>,
@@ -110,8 +118,22 @@ function requireNetworkPolicyFacet(facet: SandboxFacet): void {
   }
 }
 
-export function revisionAllowsPolicyEdits(revision: Readonly<AgentRevision> | undefined): boolean {
-  if (!revision || revision.credentialDeployment !== undefined) {
+function revisionSupportsLivePolicy(
+  revision: Readonly<AgentRevision> | undefined,
+  driver: SandboxDriver | undefined,
+): boolean {
+  if (!revision) {
+    return false;
+  }
+  // Repository delivery composes a separate policy that requires a deployment.
+  if (
+    revision.credentialDeployment &&
+    (!driver?.networkPolicy?.live ||
+      revision.sandboxDriverId !== driver.id ||
+      revision.sandboxPolicy?.implementation !== driver.implementation ||
+      revision.sandboxPolicy.repositoryNetworkPolicy !== undefined ||
+      revision.credentialDeployment.bindings.some(({ consumer }) => consumer.kind === "repository"))
+  ) {
     return false;
   }
   try {
@@ -120,6 +142,23 @@ export function revisionAllowsPolicyEdits(revision: Readonly<AgentRevision> | un
   } catch {
     return false;
   }
+}
+
+// The active pointer is published before the Harness is serving. Until activation
+// completes, a deployment retry can still reinstall the deployment's original rules.
+async function activationComplete(
+  state: PlatformReadView,
+  revision: Readonly<AgentRevision>,
+): Promise<boolean> {
+  if (!revision.credentialDeployment) {
+    return true;
+  }
+  const work = await state.operations.findWork(`agent_revision:${revision.id}:reconcile`);
+  return (
+    work !== undefined &&
+    workMatchesRevision(work, revision) &&
+    controllerWorkDeploymentStatus(work) === "succeeded"
+  );
 }
 
 function policyResource(namespaceId: string, agentId: string): ResourceRef {
@@ -357,6 +396,7 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
   }
 
   async function policyConfigurationDescriptor(
+    state: PlatformReadView,
     principalId: string,
     agent: Readonly<Agent>,
     policy: Readonly<SandboxPolicy>,
@@ -391,9 +431,10 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
       policy.repositoryNetworkPolicy === undefined &&
       revision?.sandboxPolicy?.repositoryNetworkPolicy === undefined &&
       agent.desiredRuntimeState === "running" &&
-      revisionAllowsPolicyEdits(revision) &&
+      revisionSupportsLivePolicy(revision, driver) &&
       revision?.sandboxPolicy !== undefined &&
-      revision.sandboxDriverId === driver.id;
+      revision.sandboxDriverId === driver.id &&
+      (await activationComplete(state, revision));
     const href = `/namespaces/${encodeURIComponent(agent.namespaceId)}/agents/${encodeURIComponent(agent.id)}/sandbox-policy/${facet}`;
     return {
       capability: entry.capability,
@@ -515,6 +556,7 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
       return {
         policy,
         configuration: await policyConfigurationDescriptor(
+          state,
           principalId,
           agent,
           policy,
@@ -523,7 +565,9 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
         ),
         editingEnabled: agent.sandboxPolicyEditing === true,
         protectedExecution:
-          revision === null ? null : revision !== undefined && !revisionAllowsPolicyEdits(revision),
+          revision === null
+            ? null
+            : revision !== undefined && !revisionSupportsLivePolicy(revision, driver),
         capability: revision === null ? null : (driver?.networkPolicy ?? null),
         ...(unavailableReason === undefined ? {} : { unavailableReason }),
         ceiling: (await requireInstallationCeiling(state)).rules,
@@ -877,7 +921,7 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
         }
         if (
           driver === undefined ||
-          !revisionAllowsPolicyEdits(revision) ||
+          !revisionSupportsLivePolicy(revision, driver) ||
           revision?.sandboxPolicy === undefined ||
           revision.sandboxDriverId !== driver.id ||
           driver.networkPolicy?.live !== true ||
@@ -886,6 +930,11 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
         ) {
           throw new ResourceStateConflictError(
             "Live policy application is unavailable for this revision. Deploy explicitly to apply the saved policy.",
+          );
+        }
+        if (!(await activationComplete(state, revision))) {
+          throw new ResourceStateConflictError(
+            "Wait for the current revision to finish activation before applying network rules.",
           );
         }
         const desired =
@@ -900,13 +949,17 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
                 additions,
                 resolveHarness,
               );
+        const { rules } = await requireInstallationCeiling(state);
         const snapshot = admitAgentNetworkPolicy(
-          (await requireInstallationCeiling(state)).rules,
+          rules,
           desired.additions,
           desired.version,
           revision.sandboxPolicy.defaults,
           { repositoryCredentials: revision.repositoryCredentials !== undefined },
         );
+        if (revision.credentialDeployment) {
+          dependencies.checkLiveCredentialNetwork(driver, revision, snapshot, rules);
+        }
         const id = crypto.randomUUID();
         const updated = await state.sandboxPolicies.save(
           {

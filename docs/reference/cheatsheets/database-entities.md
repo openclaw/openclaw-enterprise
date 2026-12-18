@@ -173,7 +173,7 @@ Stores the scope, authentication method, and current version of each Connection 
 Stores the Installation catalog and the Template that approves each inference request.
 
 - `id`, `display_name`, `base_url`, `protocol`
-- `models`, `default_model_id`, `connection_template_id`
+- `discovery`, `models`, `default_model_id`, `connection_template_id`
 
 ### `static_key_template_versions`
 

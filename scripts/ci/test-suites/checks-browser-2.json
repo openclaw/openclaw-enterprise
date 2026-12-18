@@ -35,9 +35,17 @@
     "tests/browser/console-disabled-reasons.test.ts",
     "tests/browser/console-page-header.test.ts",
     "tests/browser/console-namespace-delete.test.ts",
-    "tests/browser/console-network-policy-ceiling.test.ts"
+    "tests/browser/console-network-policy-ceiling.test.ts",
+    "tests/browser/console-service-keys.test.ts"
   ],
   "files": [
+    {
+      "path": "tests/browser/console-service-keys.test.ts",
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "scenario": "identity/manage-service-key"
+      }
+    },
     {
       "path": "tests/browser/console-agents.test.ts",
       "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
