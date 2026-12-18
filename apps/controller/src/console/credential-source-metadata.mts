@@ -42,6 +42,7 @@ export function readCredentialSourceMetadata(
     !data.name ||
     (data.type !== "static" &&
       data.type !== "gcp-workload-identity" &&
+      data.type !== "oauth2-jwt-bearer" &&
       data.type !== "oauth2-refresh-token" &&
       data.type !== "github-app-installation") ||
     Object.hasOwn(data, "ownerCapability") ||

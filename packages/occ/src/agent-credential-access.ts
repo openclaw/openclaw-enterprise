@@ -466,6 +466,14 @@ export function createAgentCredentialAccess({
       );
     }
     const current = template.current;
+    if (source.type === "oauth2-jwt-bearer") {
+      if (label !== "model" || current.grantType !== "jwt_bearer") {
+        throw new ResourceStateConflictError(
+          "Select a Model Provider with this JWT Bearer Template.",
+        );
+      }
+      return { template };
+    }
     if (source.type === "gcp-workload-identity") {
       if (label !== "model" || current.mode !== source.type) {
         throw new ResourceStateConflictError(
@@ -558,6 +566,9 @@ export function createAgentCredentialAccess({
     plannedApiKey = false,
   ) {
     if (id === undefined) {
+      if (source?.type === "oauth2-jwt-bearer") {
+        throw new ResourceStateConflictError("Select a Model Provider for this JWT Bearer Source.");
+      }
       if (source?.type === "gcp-workload-identity") {
         throw new ResourceStateConflictError(
           "Select a Model Provider for this Google workload identity.",
@@ -608,6 +619,20 @@ export function createAgentCredentialAccess({
       throw new ResourceStateConflictError(
         "The selected model route is not approved by the Harness credential source's Connection Template.",
       );
+    }
+    if (
+      source.type === "oauth2-jwt-bearer" &&
+      template.current.version !== source.connectionTemplateVersion
+    ) {
+      const client = await state.credentialClients.find(source.credentialClientId);
+      if (
+        client?.kind !== "oauth2-signing" ||
+        !modelProviderRequestApproved(provider, client.template)
+      ) {
+        throw new ResourceStateConflictError(
+          "The signing Client did not approve this inference request.",
+        );
+      }
     }
     // An administrator can narrow a grant, but cannot redirect a connected account
     // to a new inference route that the owner never authorized.

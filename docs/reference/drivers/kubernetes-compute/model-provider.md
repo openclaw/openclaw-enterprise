@@ -40,6 +40,7 @@ Choose the methods your endpoint accepts:
 - **[Google workload identity](../../../guides/console/google-workload-identity.md)**:
   An Installation administrator creates the Namespace Source in **Credentials**.
   OCC TokenService impersonates the Google service account on that Source.
+- **[JWT Bearer](../../credential-sources.md#jwt-bearer-templates)**: An Installation administrator enrolls the signing Client and Namespace Source through the API. The original and current Templates must both approve the inference POST.
 - **OAuth account**: [Set up a manual OAuth Template and Client](../../connection-templates.md)
   first. Use a DNS name and explicitly select `POST` for the inference path.
 

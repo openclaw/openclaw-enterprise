@@ -3,7 +3,7 @@
 Installation administrators manage Templates under **Credentials → Connection templates**.
 
 [Saved Model Providers](drivers/kubernetes-compute/model-provider.md#saved-model-providers)
-can offer multiple Installation-wide Templates: Static, manual browser OAuth or
+can offer multiple Installation-wide Templates: Static, manual browser OAuth, JWT Bearer or
 [Google workload identity](../guides/console/google-workload-identity.md).
 Each must approve the inference `POST`, not discovery’s `GET`.
 
@@ -12,48 +12,45 @@ Use a new Template to change grants.
 
 - **Authorization code:** [Save the Template](#create-a-template), [register the callback](#register-the-callback)
   and register a compatible Client. Choose an Installation or Namespace Client at sign-in.
-- **[JWT Bearer](credential-sources.md#jwt-bearer-templates):** Use `type: oauth2`, `mode: manual` and `grantType: jwt_bearer`. Supply `tokenUrl`, `audience`, `subjectMode`, `scopePlacement`, `scopes` and `destinations`. No callback or Source enrollment.
+- **[JWT Bearer](credential-sources.md#jwt-bearer-templates):** Use `type: oauth2`, `mode: manual` and `grantType: jwt_bearer`. Supply `tokenUrl`, `audience`, `subjectMode`, `scopePlacement`, `scopes` and `destinations`. Register a signing Client. No callback is required.
 
 ## Register a client
 
-**Register client** copies the saved issuer and token URL, even for **Setup
-required**. Complete setup and register the callback before sign-in.
+Use `POST /credential-clients`. Include `displayName` and, for a Namespace Client,
+`namespaceId`. Omit `namespaceId` for Installation-wide use. Rotation preserves this
+scope. List registrations with `GET /credential-clients`.
 
-Registration leaves Templates unchanged. Compatible Templates can share a Client.
+**JWT Bearer.** Register through the API with `kind: "oauth2-signing"`,
+`issuer` (the account email for Google), optional `keyId`, and a write-only
+RSA PEM `privateKey`. Include `subject` exactly when `subjectMode` is `client`.
+Supply `connectionTemplateId` and the reviewed current `connectionTemplateVersion`.
+That version fixes the token URL, claims, scopes and destinations. To change them
+or the key ID, register a new Client. Check [Driver limits](credential-sources.md#jwt-bearer-templates).
 
-To enter the settings yourself, open **Credentials → Credential clients →
-Register client** and select **OAuth 2.0**.
+**Authorization code.** Use `kind: "oauth2"`. In **Credentials → Credential clients →
+Register client**, select **OAuth 2.0**. Registering from a Template copies its
+issuer and token URL, even for **Setup required**. Complete setup and register
+the callback before sign-in. Compatible Templates can share a Client.
+
 Enter the availability, issuer, provider-issued client ID, authentication method
-and at least one allowed HTTPS token URL (`allowedTokenUrls` in the API). Check
-these URLs against the provider's instructions. OCC requires an exact match
-for exchange and renewal setup, including the path and query. Use the URL as the
-HTTP client sends it, with a lowercase host, no default port and no dot segments.
-Each entry permits one URL. To change the list, retire dependent grants, remove
-the Client and register it again. Secret rotation keeps the list.
+and at least one allowed HTTPS token URL (`allowedTokenUrls`). Match the provider's
+URL exactly, including path and query. Use a lowercase host, no default port
+and no dot segments. To change the list, retire dependent grants and replace
+the Client.
 
-For an MCP Template, use a method the issuer advertises. If metadata omits
-that list, use `client_secret_basic`.
-
-A public Client uses `none`. Both TokenService Drivers allow it at Installation
-or Namespace scope. For `client_secret_basic` or `client_secret_post`, enter the
-write-only secret. OCC TokenService supports both scopes for confidential Clients.
+For MCP, use an advertised method or `client_secret_basic` if metadata omits
+the list. Public Clients use `none` at either scope. For `client_secret_basic`
+or `client_secret_post`, supply the write-only secret. OCC supports either scope.
 [OpenShell custody](credential-sources/openshell.md#oauth-clients) requires a
 Namespace and operator access for confidential Clients.
 
-In the Console, choose **Availability**. With
-`POST /credential-clients`, supply `kind: "oauth2"` or `kind: "github-app"` and the
-fields for that kind. Include `allowedTokenUrls` for OAuth. Include `namespaceId` for a Namespace Client. Omit it for
-Installation-wide use. The registration keeps that scope through rotation.
-`GET /credential-clients` lists registered Clients.
+**GitHub App.** For `kind: "github-app"`, see the [repository access guide](../guides/repository-credentials.md#select-a-github-source-for-an-openshell-agent).
 
-Use **Rotate OAuth client secret** or
-`POST /credential-clients/{credentialClientId}/rotate` to replace the secret for the
-same client ID. Include `kind: "oauth2"` and the write-only `clientSecret` in the API
-request. Later code exchanges and renewals use the new value. Before
-retrying an operation with an unknown outcome, refresh the list. A pending
-consent attempt or a Source that uses the client blocks its removal. After deletion, the worker removes the private value and [records cleanup or a retry](../flows/connection-templates.md#2-register-and-maintain-a-credential-client).
-
-For GitHub App registration, see the [repository access guide](../guides/repository-credentials.md#select-a-github-source-for-an-openshell-agent).
+**Rotate** in **Credential clients** or send the stored `kind` and replacement
+`privateKey` or `clientSecret` to `POST /credential-clients/{credentialClientId}/rotate`.
+TokenService verifies a replacement signing key before switching. Rotation preserves
+approved URLs. Pending consent or a dependent Source blocks Client deletion.
+After deletion, the Worker [removes the private value](../flows/connection-templates.md#2-register-and-maintain-a-credential-client).
 
 ### Recover an interrupted Client registration
 

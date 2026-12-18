@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { randomUUID, verify } from "node:crypto";
 import { closeSync, constants, openSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -76,7 +76,12 @@ import {
   loadSelectedOpenShellAgentInstallation,
 } from "./sandbox-driver-installation-fixture.ts";
 import { modelAccount } from "../helpers/model-account.ts";
-import { oauthIssuerWithTransport } from "../helpers/oauth-issuer.ts";
+import { caAndLeaf } from "../helpers/certificates.ts";
+import {
+  sharedRsaKeyPair,
+  sharedRsaPrivateKeyPem,
+} from "../fixtures/repository-credentials/shared-keys.ts";
+import { controlledOAuthIssuer, oauthIssuerWithTransport } from "../helpers/oauth-issuer.ts";
 
 import {
   assertNoStagedCredentialMaterial,
@@ -616,7 +621,7 @@ test(
         throw error;
       }
     };
-    const owner = new OCCTokenServiceDriver(
+    const owner: OCCTokenServiceDriver = new OCCTokenServiceDriver(
       "selected-owner",
       controller.installation.id,
       driver,
@@ -629,7 +634,10 @@ test(
         controller.resolveConnectionClient.bind(controller),
         refreshCodexOAuthGrant,
         undefined,
-        { readGoogleIdentity },
+        {
+          readGoogleIdentity,
+          mintSigningGrant: (source, signal) => owner.mintSigningGrant(source, signal),
+        },
       ),
     );
     controller.registerDriver(owner);
@@ -7540,6 +7548,182 @@ test(
           material.push(issuer.subject, issuer.federated, gke.token, ...issuer.tokens);
           for (const token of issuer.tokens) {
             assert.ok(!JSON.stringify([source, revision]).includes(token));
+          }
+        },
+      );
+
+      await t.test(
+        "JWT Bearer enrollment pins the signing account through model deployment and renewal",
+        async (scenario) => {
+          const issuer = await controlledOAuthIssuer(
+            scenario,
+            await caAndLeaf(await temporaryDirectory(scenario, "jwt-agent-"), {
+              caName: "JWT Agent test CA",
+              commonName: "127.0.0.1",
+              subjectAltName: "IP:127.0.0.1",
+            }),
+          );
+          const email = "research@project.iam.gserviceaccount.com";
+          const scope = "https://www.googleapis.com/auth/cloud-platform";
+          const tokens: string[] = [];
+          const privateKey = sharedRsaPrivateKeyPem("inference").toString();
+          material.push(privateKey);
+          let offline = false;
+          issuer.setTokenHandler(({ parameters }) => {
+            const assertion = parameters.get("assertion") ?? "";
+            const [header, payload, signature] = assertion.split(".");
+            if (
+              !payload ||
+              !signature ||
+              !verify(
+                "sha256",
+                Buffer.from(header + "." + payload),
+                sharedRsaKeyPair("inference").publicKey,
+                Buffer.from(signature, "base64url"),
+              )
+            ) {
+              return Response.json({ error: "invalid_grant" }, { status: 400 });
+            }
+            const claims = JSON.parse(Buffer.from(payload, "base64url").toString());
+            if (
+              claims.iss !== email ||
+              claims.sub !== undefined ||
+              claims.scope !== scope ||
+              claims.aud !== issuer.tokenUrl
+            ) {
+              return Response.json({ error: "invalid_grant" }, { status: 400 });
+            }
+            material.push(assertion);
+            if (offline) {
+              return "disconnect";
+            }
+            const token = randomUUID();
+            tokens.push(token);
+            material.push(token);
+            return Response.json({ access_token: token, token_type: "Bearer", expires_in: 3600 });
+          });
+          const create = (path: string, body: object) => request("POST", path, body, 201);
+          const host = "us-central1-aiplatform.googleapis.com";
+          const destination = (prefix: string) => ({
+            host,
+            port: 443,
+            path: prefix + "/chat/completions",
+            methods: ["POST"],
+          });
+          const grant = {
+            type: "oauth2",
+            mode: "manual",
+            grantType: "jwt_bearer",
+            tokenUrl: issuer.tokenUrl,
+            audience: issuer.tokenUrl,
+            subjectMode: "omit",
+            scopePlacement: "jwt",
+            scopes: [scope],
+            destinations: [destination("/team")],
+          };
+          const template = await create("/connection-templates", {
+            ...grant,
+            displayName: "Vertex JWT",
+          });
+          const client = await create("/credential-clients", {
+            kind: "oauth2-signing",
+            displayName: "Research service",
+            issuer: email,
+            privateKey,
+            connectionTemplateId: template.id,
+            connectionTemplateVersion: template.current.version,
+          });
+          const sources = base + "/credential-sources";
+          const input = {
+            name: "Research signing account",
+            type: "oauth2-jwt-bearer",
+            clientId: client.id,
+            connectionTemplateId: template.id,
+          };
+          // A Namespace creator cannot make an Installation signing key usable by an Agent.
+          assert.equal((await memberRequest("POST", sources, input, nativeApp)).statusCode, 403);
+          assert.equal(issuer.requests.length, 0);
+          const source = await create(sources, input);
+          assert.equal(source.credentialClientId, client.id);
+          assert.equal(source.connectionTemplateVersion, 1);
+          assert.equal(tokens.length, 1);
+          await request("DELETE", "/credential-clients/" + client.id, undefined, 409);
+          const settings = {
+            displayName: "Research JWT",
+            baseUrl: "https://" + host + "/team",
+            protocol: "openai-completions",
+            connectionTemplateIds: [template.id],
+            models: [{ id: "google/gemini-3.1-flash-lite" }],
+          };
+          const provider = await create("/model-providers", settings);
+          const config = await create(base + "/configurations", {
+            kind: "agent",
+            values: createHarnessConfiguration("openclaw", settings.models[0]!.id),
+          });
+          const agentInput = {
+            name: "Research JWT Agent",
+            configurationId: config.id,
+            modelProviderId: provider.id,
+            executionMode: "dedicated",
+            harnessAuth: { method: "credential_source", sourceId: source.id },
+            credentialSources: [{ sourceId: source.id }],
+          };
+          const agent = await create(base + "/agents", agentInput);
+          const revision = await deploy(agent.id);
+          assert.deepEqual(revision.credentialSources, [
+            { ...sourceSnapshot(source.id, template.id, 1), sourceType: input.type },
+          ]);
+          const approved = modelRequest(ANY_EXECUTABLE, host, 443, destination("/team").path);
+          assert.deepEqual(revision.credentialDeployment?.networkAccessPolicy.allowed, [approved]);
+          assert.deepEqual(
+            revision.credentialDeployment?.bindings[0]?.injectionPolicy.allowedRequests,
+            [{ ...approved, presentation: { header: "authorization" } }],
+          );
+          const resolve = () =>
+            owner.resolveCredential(
+              { sourceRef: source.ref, tokenServiceInstanceId: instanceId },
+              AbortSignal.timeout(5000),
+            );
+          const original = await resolve();
+          assert.equal(original.credential, tokens[0]);
+          // A later Template edit cannot authorize an additional route for this signing identity.
+          await request(
+            "PATCH",
+            "/connection-templates/" + template.id,
+            { ...grant, destinations: [...grant.destinations, destination("/other")] },
+            200,
+          );
+          const other = await create("/model-providers", {
+            ...settings,
+            displayName: "Other Vertex",
+            baseUrl: "https://" + host + "/other",
+          });
+          await request(
+            "POST",
+            base + "/agents",
+            { ...agentInput, name: "Alternate route", modelProviderId: other.id },
+            409,
+          );
+          // The failed exchange must not consume custody or cancel the next maintenance attempt.
+          await state.transact(({ oauthCredentials }) =>
+            oauthCredentials.recordTokenSchedule(namespaceId, source.id, "due"),
+          );
+          offline = true;
+          await owner.maintainOAuthSources(100);
+          assert.equal((await resolve()).version, original.version);
+          offline = false;
+          await owner.maintainOAuthSources(100);
+          assert.equal(tokens.length, 2);
+          const renewed = await resolve();
+          assert.notEqual(renewed.version, original.version);
+          assert.equal(renewed.credential, tokens[1]);
+          assert.notEqual(
+            issuer.requests[0]?.parameters.get("assertion"),
+            issuer.requests.at(-1)?.parameters.get("assertion"),
+          );
+          const published = JSON.stringify([client, source, revision]);
+          for (const secret of [privateKey, ...tokens]) {
+            assert.ok(!published.includes(JSON.stringify(secret)));
           }
         },
       );

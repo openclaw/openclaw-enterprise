@@ -3,6 +3,7 @@ import { isOAuthScopeToken } from "@openclaw-enterprise/contracts";
 import type {
   OAuthCredentialSource,
   GcpWorkloadIdentitySource,
+  JwtBearerSource,
   OAuthConnectionAccessToken,
   OAuthConnectionGrant,
   OAuthRefreshAttempt,
@@ -28,6 +29,8 @@ import { issueGoogleAccessToken, type ReadGoogleIdentity } from "./google-worklo
 import { createRefreshAttempt } from "./oauth-refresh-attempt.ts";
 
 type RenewalOperation = <T>(signal: AbortSignal, operation: () => Promise<T>) => Promise<T>;
+
+type JwtMint = (source: JwtBearerSource, signal: AbortSignal) => Promise<ApprovedGrant>;
 
 type OAuthConnectionCustody = Pick<OAuthTokenCustody, "sourceId" | "secret"> & {
   readonly mint?: (signal: AbortSignal) => Promise<ApprovedGrant>;
@@ -516,6 +519,7 @@ export class OAuthAccountTokens {
   private readonly independentRecipients: boolean;
   private readonly deliveryTimeoutMs: number;
   private readonly runRenewal: RenewalOperation;
+  private readonly mintSigningGrant: JwtMint | undefined;
   private readonly readGoogleIdentity: ReadGoogleIdentity | undefined;
 
   constructor(
@@ -533,6 +537,7 @@ export class OAuthAccountTokens {
       deliveryTimeoutMs?: number;
       runRenewal?: RenewalOperation;
       readGoogleIdentity?: ReadGoogleIdentity;
+      mintSigningGrant?: JwtMint;
     } = {},
   ) {
     this.state = state;
@@ -545,6 +550,7 @@ export class OAuthAccountTokens {
     this.role = options.role ?? "api";
     this.runRenewal = options.runRenewal ?? ((_signal, operation) => operation());
     this.readGoogleIdentity = options.readGoogleIdentity;
+    this.mintSigningGrant = options.mintSigningGrant;
   }
 
   private async custody(ref: OAuthCustodyRef) {
@@ -606,26 +612,35 @@ export class OAuthAccountTokens {
     return source;
   }
 
-  async registerWorkloadIdentity(
-    ref: OAuthCustodyRef,
-    source: GcpWorkloadIdentitySource,
+  private issueServiceAccountToken(
+    source: GcpWorkloadIdentitySource | JwtBearerSource,
     signal: AbortSignal,
   ) {
     if (this.role !== "api") {
-      throw new ResourceStateConflictError("Google token issuance requires the API process.");
+      throw new ResourceStateConflictError("Service account issuance requires the API process.");
     }
-    const grant = await issueGoogleAccessToken(
-      source.serviceAccountEmail,
-      signal,
-      this.readGoogleIdentity,
-    );
+    if (source.type === "gcp-workload-identity") {
+      return issueGoogleAccessToken(source.serviceAccountEmail, signal, this.readGoogleIdentity);
+    }
+    if (!this.mintSigningGrant) {
+      throw new ResourceStateConflictError("JWT Bearer issuance is unavailable.");
+    }
+    return this.mintSigningGrant(source, signal);
+  }
+
+  async registerServiceAccount(
+    ref: OAuthCustodyRef,
+    source: GcpWorkloadIdentitySource | JwtBearerSource,
+    signal: AbortSignal,
+  ) {
+    const grant = await this.issueServiceAccountToken(source, signal);
     await this.publishSource(ref, source, grant, signal);
     return source;
   }
 
   private async publishSource(
     ref: OAuthCustodyRef,
-    source: OAuthCredentialSource | GcpWorkloadIdentitySource,
+    source: OAuthCredentialSource | GcpWorkloadIdentitySource | JwtBearerSource,
     grant: ApprovedGrant,
     signal: AbortSignal,
   ) {
@@ -640,6 +655,13 @@ export class OAuthAccountTokens {
         const namespace = await unit.namespaces.lockNamespace(source.namespaceId);
         if (namespace?.status !== "ready") {
           throw new ResourceStateConflictError("The credential source Namespace is not ready.");
+        }
+        // Fence retirement between minting and publication of the Source reference.
+        if (
+          source.type === "oauth2-jwt-bearer" &&
+          !(await unit.credentialClients.lock(source.credentialClientId))
+        ) {
+          throw new ResourceStateConflictError("The signing Client is no longer available.");
         }
         const created = await unit.credentialSources.createCredentialSource(source);
         if (created.type !== source.type) {
@@ -754,7 +776,7 @@ export class OAuthAccountTokens {
       if (source === undefined || source.state !== "ready") {
         return undefined;
       }
-      if (source.type === "gcp-workload-identity") {
+      if (source.type === "gcp-workload-identity" || source.type === "oauth2-jwt-bearer") {
         const custody = this.checkCustody(
           ref,
           await view.oauthCredentials.findTokenCustody(ref.namespaceId, ref.sourceId),
@@ -762,8 +784,7 @@ export class OAuthAccountTokens {
         return (
           custody && {
             ...custody,
-            mint: (signal: AbortSignal) =>
-              issueGoogleAccessToken(source.serviceAccountEmail, signal, this.readGoogleIdentity),
+            mint: (signal: AbortSignal) => this.issueServiceAccountToken(source, signal),
             mcpScopes: undefined,
           }
         );

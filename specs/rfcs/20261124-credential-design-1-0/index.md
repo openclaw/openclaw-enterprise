@@ -368,7 +368,7 @@ Template edits to running Agents. This design keeps each revision’s approved r
   [endpoint authority](../20261125-oauth-endpoint-authority.md),
   [allowed token URLs](../20261201-oauth-client-token-urls.md),
   [OAuth JWT Bearer grants](jwt-bearer-grants.md)
-  ([Template and exchange support](../../../docs/reference/credential-sources.md#jwt-bearer-templates); Source enrollment remains open).
+  ([Source enrollment and renewal](../../../docs/reference/credential-sources.md#jwt-bearer-templates)).
 - **Deployment.** [Worker preparation and activation](worker-credential-configuration.md),
   [proposed Credential Proxy contract changes](credential-proxy-contract.md),
   [optional Plugin Source withdrawal](worker-credential-configuration.md#amendment-continue-without-a-withdrawn-optional-plugin-source),

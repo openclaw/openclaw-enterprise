@@ -380,7 +380,8 @@ test("a manual OAuth template shares its callback only when the administrator se
 });
 
 test("a saved JWT Bearer Template reopens without browser consent fields", async (t) => {
-  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Signing Clients");
+  const fixture = await clientConsoleFixture(t);
+  const namespace = await fixture.createNamespace("Signing Clients", { ready: true });
   const { page } = await newPage(t, fixture, { browser });
   await login(page, fixture, `/console/credentials/connection-templates?namespace=${namespace.id}`);
   await page.getByRole("button", { name: "Create connection template" }).click();
@@ -392,7 +393,9 @@ test("a saved JWT Bearer Template reopens without browser consent fields", async
     .getByRole("textbox", { name: "Host", exact: true })
     .fill("aiplatform.googleapis.com");
   await editor.getByRole("textbox", { name: "Path", exact: true }).fill("/v1/projects/demo/**");
+  const created = responseTo(page, "POST", fixture.origin + "/connection-templates");
   await editor.getByRole("button", { name: "Create template", exact: true }).click();
+  const template = (await (await created).json()).data;
   await page.getByRole("button", { name: "Edit Reporting service" }).click();
   const edit = dialog(page, "Edit connection template");
   const grant = edit.getByLabel("Grant type");
@@ -403,6 +406,29 @@ test("a saved JWT Bearer Template reopens without browser consent fields", async
     await edit.getByLabel("Token URL").inputValue(),
     "https://oauth2.googleapis.com/token",
   );
+  await edit.getByRole("button", { name: "Cancel" }).click();
+  const registered = await fixture.request("POST", "/credential-clients", {
+    body: {
+      kind: "oauth2-signing",
+      namespaceId: namespace.id,
+      displayName: "Reporting service account",
+      issuer: "reports@example.test",
+      connectionTemplateId: template.id,
+      connectionTemplateVersion: template.current.version,
+      privateKey: sharedRsaKeyPair("reports")
+        .privateKey.export({ type: "pkcs8", format: "pem" })
+        .toString(),
+    },
+  });
+  assert.equal(registered.status, 201);
+  await page.getByRole("link", { name: "Credential clients", exact: true }).click();
+  const row = page.getByRole("row", { name: /Reporting service account/ });
+  await row.getByText("JWT Bearer", { exact: true }).waitFor();
+  await row.getByText("Template version 1").click();
+  await row.getByText(template.id, { exact: true }).waitFor();
+  await row.getByRole("button", { name: "Rotate Reporting service account" }).click();
+  const rotation = dialog(page, "Rotate JWT Bearer key");
+  assert.equal(await rotation.getByLabel("New private key file").getAttribute("type"), "file");
 });
 
 test("an administrator manages Static Templates without OAuth client registration", async (t) => {

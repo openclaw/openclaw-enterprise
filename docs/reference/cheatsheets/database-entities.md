@@ -191,7 +191,7 @@ Stores each immutable Static or Google workload identity Template version, inclu
 
 ### `oauth_connection_template_versions`
 
-Stores the OAuth grant settings, approved HTTPS destinations and any MCP metadata observed at save time.
+Pins OAuth settings, approved HTTPS destinations and any MCP metadata observed at save time.
 
 - `template_id`, `version`, `mode`, `grant_type`
 - `audience`, `subject_mode`, `scope_placement`
@@ -203,10 +203,11 @@ Stores the OAuth grant settings, approved HTTPS destinations and any MCP metadat
 
 ### `oauth_clients`
 
-Stores Installation- or Namespace-scoped OAuth2 and GitHub App Client metadata. The selected TokenService owns private Client material. A hidden registration reserves its Client ID during creation and cleanup. Drivers with external object identities also retain the original store and the private receipt.
+Stores OAuth and GitHub App Client metadata, including hidden reservations and private store receipts. TokenService holds secrets and signing keys.
 
 - `id`, `kind`, `namespace_id`, `display_name`, `issuer`, `client_id`
 - `token_endpoint_auth_method`, `allowed_token_urls`
+- `subject`, `key_id`, `connection_template_id`, `connection_template_version`, `signing_template` (JWT Bearer identity and approved Template version)
 - `app_id`, `token_service_instance_id`, `created_at`
 - `registration_state`, `cleanup_after`, `registration_ref`, `backend_ref`
 - `github_registration_id`, `github_origin`
@@ -249,7 +250,7 @@ Binds an Installation to its selected TokenService Driver and private-store iden
 
 ### `credential_sources`
 
-Stores static, OAuth, Google workload identity and GitHub App installation Sources. For Google workload identity, `config` pins the service account email. Each Source identifies its registered TokenService instance. OAuth fields preserve the original consent and revocation state.
+Stores each Source and its TokenService owner. Google workload identity pins the account email in `config`. OAuth records consent and revocation or the signing Client and Template version.
 
 - `id`
 - `namespace_id`

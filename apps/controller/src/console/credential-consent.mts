@@ -25,7 +25,7 @@ export function templateChoiceLabel(
   const method = {
     static: "API key",
     "gcp-workload-identity": "Google workload identity",
-    manual: "OAuth account",
+    manual: current.grantType === "jwt_bearer" ? "JWT Bearer" : "OAuth account",
     mcp_discovery: "MCP OAuth account",
   }[current.mode];
   const duplicate = others.some((t) => t.current.mode === current.mode);

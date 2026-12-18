@@ -129,9 +129,8 @@ export function modelProviderRequestApproved(
     return template.destinations.some((row) => row.method === request.method && matches(row));
   }
   return (
-    template.grantType === "authorization_code" &&
     template.mode === "manual" &&
-    template.configured &&
+    (template.grantType === "jwt_bearer" || template.configured) &&
     template.destinations.some((row) => row.methods?.includes(request.method) && matches(row))
   );
 }

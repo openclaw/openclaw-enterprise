@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-18"
-last_updated_session: "authoring-run/bafd1c2e-93ed-4fed-849b-cf85a7aca468"
+last_updated_session: "authoring-run/15483bcd-629e-4c5e-b65d-e85f447ee2af"
 ---
 
 # Credential source lifecycle flow
@@ -61,26 +61,21 @@ graph TD
 
 `packages/occ/src/managed-credential-sources.ts:createManagedCredentialSource`
 
-OCC checks `credential_source:create` and any Static Template, grants access, audits creation and returns metadata. TokenService [stores the credential](token-service-static-custody.md).
+OCC checks `credential_source:create` and the [Static Template](token-service-static-custody.md), grants access and audits creation.
 
 Startup rejects `credential_gateway` and `credential_refresh` (`packages/occ/src/backends.ts:validateOpenShellBackend`).
 
-[Production OpenShell TokenService](production-startup.md) checks the [credential size limit](../reference/credential-sources/openshell.md#static-sources)
-before importing profiles or changing Providers.
+[OpenShell](production-startup.md) checks [size](../reference/credential-sources/openshell.md#static-sources) before profile import or Provider changes.
 
 A Sandbox rule replaces the [retired metadata Source](../reference/credential-sources/protected-repository-metadata.md).
 
 For confidential OAuth and GitHub Apps, [OpenShell](../../apps/controller/src/drivers/token-service/openshell/workspace-secret.ts)
 checks Workspace and Secret IDs. OCC records the Secret ID under lock. Workers remove orphans without reading values. Pending writes keep reservations until cleanup or confirmed Workspace removal.
 
-For [Template consent](connection-templates.md), `packages/occ/src/oauth-consent.ts:matchesConnection`
-checks scope, method, issuer and token URL. Both Drivers accept Installation
-or Namespace public Clients. [Source metadata](../reference/credential-sources.md#read-and-list-sources)
-pins the Client and Template version.
+[Template consent](connection-templates.md) checks scope, method, issuer and token URL. [Source metadata](../reference/credential-sources.md#read-and-list-sources) pins the Client and Template version.
 [Reconnect](../reference/connection-templates.md#reconnect-an-incompatible-grant) if unconfigured.
 
-Both Drivers [record](../../apps/controller/src/drivers/token-service/source-metadata.ts)
-account, consent and scopes. [OpenShell enrollment](../../apps/controller/src/drivers/token-service/openshell/driver.ts)
+[OpenShell enrollment](../../apps/controller/src/drivers/token-service/openshell/driver.ts)
 commits Provider identity, then [rechecks](../../apps/controller/src/drivers/token-service/openshell/provider.ts)
 Workspace, Provider and Client before enabling [Gateway renewal](../reference/credential-sources/openshell.md#oauth-accounts)
 with the saved URL and MCP resource.
@@ -90,13 +85,14 @@ then atomically records consent, grants creator access and publishes `ready`.
 Browser consent grants exact Source access. Device login uses its configured role.
 Failed registrations remain unusable but removable.
 
-[JWT Bearer](../reference/credential-sources.md#jwt-bearer-templates) signing uses [OCC](../../apps/controller/src/connections/jwt-bearer-issuer.ts) custody or [Workspace Secrets](../../apps/controller/src/drivers/token-service/openshell/workspace-secret.ts), without Source enrollment.
+[JWT Bearer](../reference/credential-sources.md#jwt-bearer-templates) enrollment requires Installation administration.
+TokenService binds the Client and approved Template version. [OCC](../../apps/controller/src/backends/token-service/oauth-connection.ts) signs each grant with the current key; [OpenShell](../../apps/controller/src/drivers/token-service/openshell/provider.ts) configures Gateway renewal by Workspace Secret reference.
 
 #### Device authorization and configuration
 
 `packages/occ/src/device-authorization-flow.ts:createDeviceAuthorizationFlow`
 
-OCC binds login to actor, Namespace, optional Agent and TokenService. It claims the session before polling and checks Agent and Source permissions, session version, expiry and TokenService ownership before publication. Completed sessions close without deleting Sources.
+OCC binds actor, Namespace, optional Agent and TokenService. It claims the session before polling and checks permissions, session version, expiry and ownership before publication. Closing preserves completed Sources.
 
 See [GitHub App token renewal](#issue-and-renew-a-github-installation-token).
 
@@ -109,8 +105,7 @@ See [GitHub App token renewal](#issue-and-renew-a-github-installation-token).
 OCC locks `harnessAuth.sourceId` and checks readiness, owner, Namespace and permissions for the caller and Agent.
 
 [`selectedModelProvider`](../reference/drivers/kubernetes-compute/model-provider.md#saved-model-providers)
-checks that the provider lists the Source’s Template and that this Template approves the inference POST.
-OAuth consent must match the request, issuer and token URL.
+requires the Source’s listed Template to approve the inference POST. JWT Bearer also checks the pinned version. OAuth checks consent, issuer and token URL.
 [`compileOpenShellCredentialPolicy`](../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts)
 uses the approved host and port subject to cluster exclusions. Matching plaintext requests can receive credentials.
 
@@ -287,6 +282,7 @@ Retry audit and `credential.resolution_failed` or `credential.delivery_failed` l
 
 ## Changelog
 
+- 2026-12-18 08:39: Trace JWT Bearer enrollment and renewal. (authoring-run/15483bcd-629e-4c5e-b65d-e85f447ee2af - ff8c569245d7ed917ca9c10905e8ec450c1a2319)
 - 2026-12-18 08:35: Separate signing from Source enrollment. (authoring-run/bafd1c2e-93ed-4fed-849b-cf85a7aca468 - 5540a39e868b3e15c8d1994bf0076a9da4b8fc47)
 - 2026-12-18 08:33: Verify federation sources. (authoring-run/aea973f7-794e-4315-aff9-10578d0cf8e1 - 0992d077f30e9b8707a0cf7025d55e5c4ee4a34d)
 - 2026-12-18 07:21: Check the selected Source's own Template. (authoring-run/7e913446-3610-477f-aff5-98deffc6bc52 - 6a093985fca32cfebd22da37421e32d89dfde66d)

@@ -1,7 +1,7 @@
 ---
 created: "2026-11-04"
 updated: "2026-12-18"
-last_updated_session: "authoring-run/bafd1c2e-93ed-4fed-849b-cf85a7aca468"
+last_updated_session: "authoring-run/c8c1f30b-7b05-4136-b6fd-5fbc3d9f0dc1"
 ---
 
 # How OCC saves a connection template
@@ -99,16 +99,22 @@ origin. For **Setup required**, review and save the Template. For
 
 ### 2. Register and maintain a credential client
 
-**Register client** copies the issuer and token URL, even before setup.
-**Credential clients** accepts both directly. Registration omits the Template ID.
-
 `packages/occ/src/credential-client-administration.ts:createCredentialClient` and `packages/occ/src/state/postgres-credential-clients.ts:postgresCredentialClients`
 
-`createCredentialClient` and `rotateCredentialClient` reject calls inside `OpenClawController.transact`, including inherited transactions, before private operations. The cleanup reservation survives later failures. A rotation request observation can arrive even if rotation fails. HTTP handlers call both directly with audit events. `deleteCredentialClient` can run inside a transaction because it only stages database work for Worker cleanup.
+Browser Clients approve token URLs independently. For JWT Bearer, OCC locks the
+Template and checks the selected version and subject. PostgreSQL copies that
+version into the Client so later edits cannot expand access. Keeping this copy
+also lets the Worker locate an interrupted registration's key after Template
+deletion, even if cleanup requires Namespace teardown.
 
-OCC saves each Client's scope and allowed HTTPS token URLs. Public OAuth Clients need only metadata. For confidential Clients and GitHub Apps, OCC reserves the Client ID, TokenService instance and any external store ID before writing private material. OCC locks the reservation, requests one write and commits the receipt with publication. Listings omit private references. Rotation and retirement use the original object.
+Only public Clients need no secret. Otherwise OCC reserves the Client ID,
+TokenService instance and optional store ID. OCC locks the reservation, requests
+one write and publishes the Client with its receipt. The OCC Driver derives the
+address. OpenShell returns the Secret ID. Listings omit private references.
 
-The OCC Driver derives the address without a receipt. The OpenShell Driver checks each write response and records the Secret ID at registration.
+Registration and rotation reject enclosing controller transactions. Reservations
+survive later failures. A rotation request audit can precede a failure. Deletion
+only schedules cleanup and can run in a transaction.
 
 Confidential OAuth code exchange and refresh use the current secret. The GitHub issuer
 checks the Client's scope against the Source's Namespace before it reads the
@@ -230,8 +236,7 @@ access independently.
 If rotation leaves no usable access token, TokenService schedules another
 attempt. The old timer can remain if that write fails and nobody reads the grant.
 
-The upgrade to explicit Client URLs expires older Template consent attempts.
-It leaves prior versions unconfigured and prior Client lists empty. In
+Older Client URL lists are empty and their Template versions unconfigured. In
 `apps/controller/src/backends/token-service/oauth-connection.ts:activeCustody`,
 a grant tied to an unconfigured version requires new consent. The upgrade
 clears its renewal schedule. OCC refuses resolution even before expiry.
@@ -262,6 +267,7 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 
 ## Changelog
 
+- 2026-12-18 08:33: Trace signing Client approval and cleanup. (authoring-run/c8c1f30b-7b05-4136-b6fd-5fbc3d9f0dc1 - 7705057dc2381ce2337d03f6eeca825a76f726d6)
 - 2026-12-18 08:30: Distinguish signed grants from browser consent. (authoring-run/bafd1c2e-93ed-4fed-849b-cf85a7aca468 - 5540a39e868b3e15c8d1994bf0076a9da4b8fc47)
 - 2026-12-15 17:58: Trace plugin setup links and the selected scopes in the editor. (authoring-run/df3cac5a-25b8-44d3-9cea-a76c5f7dc454 - 0bc2963ac36ec8847225e4e50ec69555c5ad2e25)
 - 2026-12-15 01:58: Trace administrator approval of shared MCP recipients. (authoring-run/77f9e691-cdd6-441f-8d33-af795435c9dc - 2afc4f3ee134c051a1d7fbcc2811b40749b65bfd)

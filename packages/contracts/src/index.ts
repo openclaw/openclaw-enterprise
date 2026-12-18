@@ -657,6 +657,7 @@ export interface GitHubAppInstallationCredentialSource extends TokenServiceCrede
 /** The selected TokenService creates and owns managed Sources. */
 export type CredentialSource =
   | StaticCredentialSource
+  | JwtBearerSource
   | GcpWorkloadIdentitySource
   | OAuthCredentialSource
   | GitHubAppInstallationCredentialSource;
@@ -724,7 +725,14 @@ type GitHubAppSourceMetadata =
     readonly scope: GitHubAppInstallationScope;
   };
 
+type JwtBearerSourceMetadata = CredentialSourceMetadataBase<JwtBearerSource> &
+  Pick<
+    JwtBearerSource,
+    "connectionTemplateId" | "connectionTemplateVersion" | "credentialClientId"
+  >;
+
 export type CredentialSourceMetadata =
+  | JwtBearerSourceMetadata
   | StaticSourceMetadata
   | (CredentialSourceMetadataBase<GcpWorkloadIdentitySource> &
       Pick<GcpWorkloadIdentitySource, "connectionTemplateId" | "serviceAccountEmail">)

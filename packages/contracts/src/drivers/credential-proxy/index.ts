@@ -231,7 +231,10 @@ function validCredentialDeployment(
         ? sourceType !== "github-app-installation"
         : sourceType !== "static" &&
           sourceType !== "oauth2-refresh-token" &&
-          !(sourceType === "gcp-workload-identity" && consumer.kind === "model")) ||
+          !(
+            (sourceType === "gcp-workload-identity" || sourceType === "oauth2-jwt-bearer") &&
+            consumer.kind === "model"
+          )) ||
       bindings.has(binding.bindingRef) ||
       environments.has(binding.projection.environment) ||
       validateInjectionRules(injectionPolicy.allowedRequests, "").length ||

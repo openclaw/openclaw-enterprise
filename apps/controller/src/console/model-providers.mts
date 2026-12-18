@@ -259,8 +259,9 @@ export async function providerEnrollmentTemplates(
   const templates = (await context.request(base + "/connection-templates")) as ConnectionTemplate[];
   return templates.filter(
     (t) =>
-      // Only Installation administrators can enroll a Google service account in Credentials.
+      // Agent creators can select enrolled service accounts, not enroll them.
       t.current.mode !== "gcp-workload-identity" &&
+      t.current.grantType !== "jwt_bearer" &&
       provider.connectionTemplateIds.includes(t.id) &&
       modelProviderRequestApproved(provider, t.current),
   );

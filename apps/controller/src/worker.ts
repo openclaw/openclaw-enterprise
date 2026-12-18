@@ -8205,7 +8205,9 @@ export class ControllerWorker {
       for (const binding of current.bindings) {
         if (
           current.owner instanceof OpenShellTokenServiceDriver ||
-          current.sources.get(binding.sourceRef.id)?.type !== "oauth2-refresh-token"
+          !["oauth2-refresh-token", "oauth2-jwt-bearer"].includes(
+            current.sources.get(binding.sourceRef.id)?.type ?? "",
+          )
         ) {
           continue;
         }

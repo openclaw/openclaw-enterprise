@@ -193,6 +193,7 @@ export const connectionTemplateScenarios = {
     oauthCatalog: "github-app-namespaces",
     description: "The administrator sees Installation-wide and Engineering clients in one catalog.",
     steps: [
+      "Expand Template version 2 for Reporting service account. Choose Rotate, select an inert .pem file and confirm. The simulated update does not verify the key. Never supply a real key.",
       "Compare the Availability cells for Repository automation and Engineering repository App.",
       "Expand Allowed token URLs under Customer operations reporting. The two endpoints are read-only. Archived reports has no allowed token URLs and needs a new registration.",
       "Choose Register client. Switch between OAuth 2.0 and GitHub App. Cancel and check that expanded token URLs stay open.",

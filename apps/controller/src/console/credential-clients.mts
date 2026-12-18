@@ -45,6 +45,21 @@ export async function loadCredentialClients(context: Pick<ConsolePageContext, "r
 }
 
 function issuerDetails(client: CredentialClient) {
+  if (client.kind === "oauth2-signing") {
+    return element(
+      "div",
+      {},
+      client.issuer,
+      element(
+        "details",
+        {},
+        element("summary", {}, "Template version " + client.connectionTemplateVersion),
+        element("div", { className: "resource-id" }, client.connectionTemplateId),
+        client.subject ? element("div", {}, "Subject: " + client.subject) : null,
+        client.keyId ? element("div", {}, "Key ID: " + client.keyId) : null,
+      ),
+    );
+  }
   const github = client.kind === "github-app";
   const identity = github ? client.appId : client.issuer;
   if (!client.allowedTokenUrls.length) {
@@ -142,6 +157,7 @@ export function renderCredentialClients(
             );
           }
           if (
+            item.kind === "oauth2-signing" ||
             (github && !!item.installations) ||
             (item.allowedTokenUrls.length > 0 &&
               (github || item.tokenEndpointAuthMethod !== "none"))
@@ -153,14 +169,16 @@ export function renderCredentialClients(
           );
           return {
             name: item.displayName,
-            details: github
-              ? ["GitHub App", issuerDetails(item), scope, "Signing key"]
-              : [
-                  "OAuth 2.0",
-                  issuerDetails(item),
-                  scope,
-                  element("code", {}, item.tokenEndpointAuthMethod),
-                ],
+            details: [
+              { "github-app": "GitHub App", oauth2: "OAuth 2.0", "oauth2-signing": "JWT Bearer" }[
+                item.kind
+              ],
+              issuerDetails(item),
+              scope,
+              item.kind === "oauth2"
+                ? element("code", {}, item.tokenEndpointAuthMethod)
+                : "Signing key",
+            ],
             actions,
           };
         }),
@@ -216,23 +234,31 @@ export function renderCredentialClients(
   }
 
   function rotate(client: CredentialClient) {
-    const github = client.kind === "github-app";
-    const title = github ? "Rotate GitHub App key" : "Rotate OAuth client secret";
+    const signing = client.kind !== "oauth2";
+    const title = {
+      "github-app": "Rotate GitHub App key",
+      "oauth2-signing": "Rotate JWT Bearer key",
+      oauth2: "Rotate OAuth client secret",
+    }[client.kind];
     const dialog = element("dialog", {
       className: "dialog dialog--framed",
       "aria-label": title,
     });
     const form = element("form", { id: "credential-client-rotation", novalidate: "" });
     const status = element("p", { className: "hint", role: "status" });
-    const value = github
+    const value = signing
       ? privateKeyFile("client-rotation-private-key")
       : element("input", { type: "password", required: true, autocomplete: "new-password" });
     const valueField = field({
-      label: github ? "New private key file" : "New client secret",
+      label: signing ? "New private key file" : "New client secret",
       control: value,
-      help: github
-        ? "OCC verifies the replacement key with GitHub. New tokens use the key without a restart."
-        : "Subsequent OAuth exchanges use the replacement secret.",
+      help: {
+        "github-app":
+          "OCC verifies the replacement key with GitHub. New tokens use the key without a restart.",
+        "oauth2-signing":
+          "TokenService verifies the replacement key at the approved token URL. To change the key ID, register a new client.",
+        oauth2: "Subsequent OAuth exchanges use the replacement secret.",
+      }[client.kind],
     });
     const cancel = button("Cancel", () => dialog.close());
     const confirm = button("Rotate", () => undefined, {
@@ -285,8 +311,8 @@ export function renderCredentialClients(
       pending = true;
       cancel.disabled = confirm.disabled = true;
       try {
-        const privateKey = github ? await readPrivateKey(value) : undefined;
-        if (github && privateKey === undefined) {
+        const privateKey = signing ? await readPrivateKey(value) : undefined;
+        if (signing && privateKey === undefined) {
           return;
         }
         value.disabled = true;
@@ -295,8 +321,8 @@ export function renderCredentialClients(
           method: "POST",
           expectedStatus: 200,
           installationAdministration: "required",
-          body: github
-            ? { kind: "github-app", privateKey }
+          body: signing
+            ? { kind: client.kind, privateKey }
             : { kind: "oauth2", clientSecret: value.value },
         });
         if (!dialog.open || !context.isCurrent()) {

@@ -5,6 +5,7 @@ import type {
   CredentialSourceStatus,
   GitHubAppInstallationCredentialSource,
   GcpWorkloadIdentitySource,
+  JwtBearerSource,
   OAuthCredentialSource,
   StaticCredentialSource,
 } from "@openclaw-enterprise/contracts";
@@ -30,27 +31,28 @@ export type CredentialSourceManagementMetadata = Readonly<
   CredentialSourceMetadata & { readonly status?: CredentialSourceStatus }
 >;
 
-export function workloadIdentityMetadata(source: Readonly<GcpWorkloadIdentitySource>) {
-  const {
+export function serviceAccountMetadata(
+  source: Readonly<GcpWorkloadIdentitySource | JwtBearerSource>,
+) {
+  const { id, namespaceId, name, state, createdAt, connectionTemplateId } = source;
+  const metadata = {
     id,
     namespaceId,
     name,
-    type,
     state,
     createdAt,
     connectionTemplateId,
-    serviceAccountEmail,
-  } = source;
-  return Object.freeze({
-    id,
-    namespaceId,
-    name,
-    type,
-    state,
-    createdAt,
-    connectionTemplateId,
-    serviceAccountEmail,
     ref: credentialSourceRef(source),
+  };
+  if (source.type === "oauth2-jwt-bearer") {
+    const { type, credentialClientId, connectionTemplateVersion } = source;
+    return Object.freeze({ ...metadata, type, credentialClientId, connectionTemplateVersion });
+  }
+  return Object.freeze({
+    ...metadata,
+    type: source.type,
+    state: source.state,
+    serviceAccountEmail: source.serviceAccountEmail,
   });
 }
 

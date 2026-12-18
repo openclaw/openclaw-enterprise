@@ -5,6 +5,7 @@ import type {
   CredentialSource,
   GitHubAppInstallationCredentialSource,
   Namespace,
+  JwtBearerSource,
   OAuthCredentialSource,
   ResolvedCredential,
   StaticCredentialSource,
@@ -93,6 +94,11 @@ type GitHubAppProviderEnrollment = {
   readonly refreshFor: ProviderRefresh;
 };
 
+type SigningProviderEnrollment = {
+  readonly source: JwtBearerSource;
+  readonly refreshFor: ProviderRefresh;
+};
+
 type OAuthProviderEnrollment = {
   readonly source: OAuthCredentialSource;
   readonly credential: string;
@@ -101,7 +107,10 @@ type OAuthProviderEnrollment = {
 };
 
 export type ProviderEnrollment =
-  StaticProviderEnrollment | GitHubAppProviderEnrollment | OAuthProviderEnrollment;
+  | StaticProviderEnrollment
+  | GitHubAppProviderEnrollment
+  | OAuthProviderEnrollment
+  | SigningProviderEnrollment;
 
 type ProviderReadPurpose = "resolve" | "delivery" | "withdrawal";
 
@@ -207,7 +216,7 @@ export class OpenShellProviderStore {
         static: "OpenClaw Enterprise static credential",
         "gcp-workload-identity": "OpenClaw Enterprise Google workload identity",
         "oauth2-refresh-token": "OpenClaw Enterprise renewable credential",
-        jwt_bearer: "OpenClaw Enterprise service account",
+        "oauth2-jwt-bearer": "OpenClaw Enterprise service account",
         "github-app-installation": "OpenClaw Enterprise GitHub installation",
       }[source.type],
       environment: credentialKey(source),

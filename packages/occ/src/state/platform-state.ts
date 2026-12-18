@@ -1297,6 +1297,7 @@ function assertCredentialSource(source: CredentialSource): void {
       Object.values(backendRef).every((value) => typeof value === "string" && value.length > 0));
   const validOwner =
     (source.type === "static" ||
+      source.type === "oauth2-jwt-bearer" ||
       source.type === "gcp-workload-identity" ||
       source.type === "oauth2-refresh-token" ||
       (source.type === "github-app-installation" &&
@@ -2062,7 +2063,7 @@ function repositories(
     create: async (registration, cleanupAfter) => {
       assertInitialized(snapshot);
       const confidential =
-        registration.kind === "github-app" || registration.tokenEndpointAuthMethod !== "none";
+        registration.kind !== "oauth2" || registration.tokenEndpointAuthMethod !== "none";
       if (
         confidential !== (registration.tokenServiceInstanceId !== undefined) ||
         (confidential &&
@@ -2351,6 +2352,7 @@ function repositories(
         .filter(
           (s) =>
             (s.type === "gcp-workload-identity" ||
+              s.type === "oauth2-jwt-bearer" ||
               (s.type === "oauth2-refresh-token" && !s.consent.revocationRequestedBy)) &&
             s.tokenServiceInstanceId === tokenServiceInstanceId &&
             s.state === "ready" &&
@@ -2948,14 +2950,29 @@ function repositories(
           (template.namespaceId !== undefined && template.namespaceId !== source.namespaceId) ||
           (source.type === "static" &&
             Object.hasOwn(source.config, SOURCE_PROVIDER_PRESET_CONFIG_KEY)) ||
-          source.type !==
-            (template.current.grantType === "authorization_code"
-              ? "oauth2-refresh-token"
-              : template.current.mode)
+          (source.type === "oauth2-jwt-bearer"
+            ? template.current.grantType !== "jwt_bearer"
+            : source.type !==
+              (template.current.grantType === "authorization_code"
+                ? "oauth2-refresh-token"
+                : template.current.mode))
         ) {
           throw new ResourceStateConflictError(
             "The Source Template is unavailable or incompatible.",
           );
+        }
+        if (source.type === "oauth2-jwt-bearer") {
+          const client = snapshot.clientRegistrations.get(source.credentialClientId);
+          if (
+            client?.kind !== "oauth2-signing" ||
+            client.cleanupAfter !== undefined ||
+            client.tokenServiceInstanceId !== source.tokenServiceInstanceId ||
+            (client.namespaceId !== undefined && client.namespaceId !== source.namespaceId) ||
+            client.connectionTemplateId !== source.connectionTemplateId ||
+            client.connectionTemplateVersion !== source.connectionTemplateVersion
+          ) {
+            throw new ResourceStateConflictError("The signing Client does not match this Source.");
+          }
         }
         if (source.type === "oauth2-refresh-token") {
           if (source.consent.kind !== "connection_template") {

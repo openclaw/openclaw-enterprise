@@ -87,25 +87,35 @@ function versionFromRow(row: Row): OAuthConnectionTemplateVersion {
   return version;
 }
 
+export function jwtBearerVersionFromRow(
+  row: Row,
+  createdAt = timestamp(row, "version_created_at"),
+) {
+  if (row.grant_type !== "jwt_bearer") {
+    invalid();
+  }
+  return {
+    type: "oauth2",
+    grantType: row.grant_type,
+    mode: "manual",
+    templateId: text(row, "template_id"),
+    version: integer(row, "version"),
+    createdAt,
+    tokenUrl: text(row, "token_url"),
+    audience: text(row, "audience"),
+    subjectMode: row.subject_mode as JwtBearerTemplateValues["subjectMode"],
+    scopePlacement: row.scope_placement as JwtBearerTemplateValues["scopePlacement"],
+    scopes: row.scopes as string[],
+    destinations: row.destinations as JwtBearerTemplateValues["destinations"],
+  } as const;
+}
+
 function currentVersion(row: Row): ConnectionTemplateVersion {
   if (row.static_key === true) {
     return staticVersionFromRow(row);
   }
   if (row.grant_type === "jwt_bearer") {
-    return {
-      type: "oauth2",
-      grantType: row.grant_type,
-      mode: "manual",
-      templateId: text(row, "template_id"),
-      version: integer(row, "version"),
-      createdAt: timestamp(row, "version_created_at"),
-      tokenUrl: text(row, "token_url"),
-      audience: text(row, "audience"),
-      subjectMode: row.subject_mode as JwtBearerTemplateValues["subjectMode"],
-      scopePlacement: row.scope_placement as JwtBearerTemplateValues["scopePlacement"],
-      scopes: row.scopes as string[],
-      destinations: row.destinations as JwtBearerTemplateValues["destinations"],
-    };
+    return jwtBearerVersionFromRow(row);
   }
   return versionFromRow(row);
 }

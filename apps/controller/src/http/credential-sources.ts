@@ -99,6 +99,23 @@ export const credentialSourceHandlers = {
         .send({ data: clientCredentialSource(created), meta: { requestId: request.id } });
       return;
     }
+    if (body?.type === "oauth2-jwt-bearer") {
+      const created = await controller.createManagedCredentialSource(
+        context.actorId,
+        namespaceId,
+        {
+          type: body.type,
+          name: body.name as string,
+          credentialClientId: body.clientId as string,
+          connectionTemplateId: body.connectionTemplateId as string,
+        },
+        (resource, phase) => phaseAudit(mutationEvent(resource), phase),
+      );
+      reply
+        .status(201)
+        .send({ data: clientCredentialSource(created), meta: { requestId: request.id } });
+      return;
+    }
     const { [SOURCE_PROVIDER_PRESET_CONFIG_KEY]: providerPreset, ...settings } =
       (body?.config as Record<string, string> | undefined) ?? {};
     const created = await controller.createManagedCredentialSource(

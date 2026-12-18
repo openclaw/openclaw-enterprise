@@ -579,7 +579,7 @@ export const credentialSources = occSchema.table(
       .onUpdate("restrict"),
     check(
       "credential_sources_type_and_state_valid",
-      sql`${table.type} IN ('static','oauth2-refresh-token','github-app-installation','gcp-workload-identity') AND (${table.type} NOT IN ('static','gcp-workload-identity') OR ${table.state} IN ('ready','deleting'))`,
+      sql`${table.type} IN ('static','oauth2-refresh-token','github-app-installation','gcp-workload-identity','oauth2-jwt-bearer') AND (${table.type} NOT IN ('static','gcp-workload-identity') OR ${table.state} IN ('ready','deleting'))`,
     ),
     check(
       "credential_sources_workload_identity_valid",
@@ -611,6 +611,10 @@ export const credentialSources = occSchema.table(
       AND (NOT ${table.oauthAccount} ? 'email' OR (jsonb_typeof(${table.oauthAccount}->'email')='string' AND char_length(${table.oauthAccount}->>'email') BETWEEN 1 AND 512))
       AND (NOT ${table.oauthAccount} ? 'accountUserId' OR (jsonb_typeof(${table.oauthAccount}->'accountUserId')='string' AND char_length(${table.oauthAccount}->>'accountUserId') BETWEEN 1 AND 512))))
       AND ${table.oauthOwnerPrincipalId} IS NOT NULL AND ${table.oauthRequestedScopes} IS NOT NULL AND ${table.oauthGrantedScopes} IS NOT NULL AND array_position(${table.oauthRequestedScopes},NULL) IS NULL AND array_position(${table.oauthGrantedScopes},NULL) IS NULL AND (${table.oauthRevokedAt} IS NULL OR ${table.oauthRevocationRequestedBy} IS NOT NULL) AND ${table.config}='{}'::jsonb
+      WHEN ${table.type}='oauth2-jwt-bearer' THEN
+        ${table.connectionTemplateId} IS NOT NULL AND ${table.oauthConsentVersion}>0 AND ${table.oauthClientId} IS NOT NULL AND ${table.config}='{}'::jsonb
+        AND ${table.oauthProvenance} IS NULL AND ${table.oauthAccount} IS NULL AND ${table.oauthOwnerPrincipalId} IS NULL
+        AND ${table.oauthRequestedScopes} IS NULL AND ${table.oauthGrantedScopes} IS NULL AND ${table.oauthRevocationRequestedBy} IS NULL AND ${table.oauthRevokedAt} IS NULL
       ELSE ${table.oauthProvenance} IS NULL AND ${table.oauthAccount} IS NULL AND ${table.oauthConsentVersion} IS NULL AND ${table.oauthClientId} IS NULL AND ${table.oauthOwnerPrincipalId} IS NULL AND ${table.oauthRequestedScopes} IS NULL AND ${table.oauthGrantedScopes} IS NULL AND ${table.oauthRevocationRequestedBy} IS NULL AND ${table.oauthRevokedAt} IS NULL END IS TRUE`,
     ),
     check(
@@ -3012,6 +3016,11 @@ export const oauthClients = occSchema.table(
     }),
     allowedTokenUrls: text("allowed_token_urls").array().notNull().default([]),
     issuer: collatedText("issuer"),
+    subject: text("subject"),
+    keyId: text("key_id"),
+    connectionTemplateId: text("connection_template_id"),
+    connectionTemplateVersion: integer("connection_template_version"),
+    signingTemplate: jsonb("signing_template"),
     displayName: text("display_name").notNull(),
     clientId: collatedText("client_id"),
     cleanupAfter: timestamp("cleanup_after", { withTimezone: true }),
@@ -3052,7 +3061,22 @@ export const oauthClients = occSchema.table(
           AND ${table.tokenEndpointAuthMethod} IS NULL
           AND CASE WHEN ${table.appId} ~ '^[1-9][0-9]{0,15}$' THEN ${table.appId}::numeric <= 9007199254740991 ELSE false END
           AND ${table.tokenServiceInstanceId} IS NOT NULL
+        WHEN ${table.kind}='oauth2-signing' THEN
+          ${table.issuer} ~ '[^[:space:]]' AND ${table.clientId} IS NULL
+          AND ${table.tokenEndpointAuthMethod} IS NULL AND ${table.appId} IS NULL
+          AND ${table.tokenServiceInstanceId} IS NOT NULL AND cardinality(${table.allowedTokenUrls})=0
         ELSE false END IS TRUE`,
+    ),
+    check(
+      "oauth_clients_signing_identity",
+      sql`CASE WHEN ${table.kind}='oauth2-signing' THEN
+          ${table.connectionTemplateId} IS NOT NULL AND ${table.connectionTemplateVersion} IS NOT NULL
+          AND ${table.signingTemplate} IS NOT NULL
+          AND (${table.subject} IS NULL OR ${table.subject} ~ '[^[:space:]]')
+          AND (${table.keyId} IS NULL OR ${table.keyId} ~ '[^[:space:]]')
+        ELSE ${table.connectionTemplateId} IS NULL AND ${table.connectionTemplateVersion} IS NULL
+          AND ${table.subject} IS NULL AND ${table.keyId} IS NULL AND ${table.signingTemplate} IS NULL
+        END`,
     ),
     uniqueIndex("oauth_clients_pair_unique")
       .on(sql`coalesce(${table.namespaceId}, '')`, table.issuer, table.clientId)
@@ -3067,7 +3091,7 @@ export const oauthClients = occSchema.table(
     ),
     check(
       "oauth_clients_issuer_https",
-      sql`${table.issuer} ~ '^https://[^/?#@[:space:]]+(/[^?#[:space:]]*)?$' AND length(${table.issuer}) <= 2048`,
+      sql`${table.kind} <> 'oauth2' OR (${table.issuer} ~ '^https://[^/?#@[:space:]]+(/[^?#[:space:]]*)?$' AND length(${table.issuer}) <= 2048)`,
     ),
     check(
       "oauth_clients_cleanup_confidential",

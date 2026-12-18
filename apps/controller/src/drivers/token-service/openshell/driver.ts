@@ -14,6 +14,7 @@ import {
   type ErrorDetail,
   type GitHubAppInstallationCredentialSource,
   type JSONSchema,
+  type JwtBearerSourceRegistrationInput,
   type Namespace,
   type NamespaceLifecycleHooks,
   type OAuthAccountRef,
@@ -66,7 +67,7 @@ import {
   type GitHubAppIssuerOptions,
   type GitHubSigningClient,
 } from "../../../connections/github-app-issuer.ts";
-import { buildOAuthSource, buildStaticSource } from "../source-metadata.ts";
+import { buildJwtBearerSource, buildOAuthSource, buildStaticSource } from "../source-metadata.ts";
 import { OpenShellGitHub } from "./github-app.ts";
 import {
   OpenShellProviderStore,
@@ -361,6 +362,9 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
       namespaceId: input.namespaceId,
       id: "cs_" + randomUUID(),
     };
+    if (input.type === "oauth2-jwt-bearer") {
+      return this.enrollJwtBearer(ref, input, signal);
+    }
     if (input.type === "oauth2-refresh-token") {
       return this.enrollOAuth(ref, input, signal);
     }
@@ -445,6 +449,50 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     const namespace = await lockReadyNamespace(tx, ref.namespaceId);
     const found = await tx.credentialSources.lockCredentialSource(ref.namespaceId, ref.id);
     return this.storedProvider(namespace, ref.id, found, state);
+  }
+
+  private async enrollJwtBearer(
+    ref: CredentialSourceReference,
+    input: JwtBearerSourceRegistrationInput,
+    signal: AbortSignal,
+  ) {
+    // Commit the receipt before enabling independent issuance. An interrupted enrollment
+    // stays visible as registering and can be removed through ordinary Source deletion.
+    const client = await this.options.state.transact(async (tx) => {
+      const namespace = await this.lockEnrollment(tx, input);
+      const { source, client } = await buildJwtBearerSource(
+        tx,
+        input,
+        ref,
+        this.options.tokenServiceInstanceId,
+        "registering",
+      );
+      await this.registerSource(
+        tx,
+        namespace,
+        {
+          source,
+          refreshFor: (workspace) => this.clients.jwtRefresh(client, workspace, signal),
+        },
+        signal,
+      );
+      return client;
+    });
+    return this.options.state.transact(async (tx) => {
+      const current = await this.lockSource(tx, ref, "registering");
+      await tx.credentialClients.lock(client.id);
+      await this.providers.configureRenewal(
+        current,
+        undefined,
+        (workspace) => this.clients.jwtRefresh(client, workspace, signal),
+        signal,
+      );
+      const published = await tx.credentialSources.markCredentialSourceReady(
+        ref.namespaceId,
+        ref.id,
+      );
+      return this.storedProvider(current.namespace, ref.id, published, "ready").source;
+    });
   }
 
   private async enrollGitHub(

@@ -644,7 +644,11 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
               workspace: initialTarget.workspace,
               namespaceId: context.namespace.id,
               binding,
-              requireCurrentVersion: ["oauth2-refresh-token", "gcp-workload-identity"].includes(
+              requireCurrentVersion: [
+                "oauth2-refresh-token",
+                "gcp-workload-identity",
+                "oauth2-jwt-bearer",
+              ].includes(
                 revisionCredentialSourceSnapshot(context.revision, binding.sourceRef.id)
                   ?.sourceType ?? "",
               ),

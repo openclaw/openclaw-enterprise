@@ -1,5 +1,7 @@
 import type {
   CredentialClientSecretRegistration,
+  JwtBearerClient,
+  JwtBearerClientSecretInstance,
   OAuthClient,
   OAuthClientSecretInstance,
 } from "@openclaw-enterprise/contracts";
@@ -34,12 +36,32 @@ export function githubAppInstance(client: Extract<StoredCredentialClient, { kind
   };
 }
 
+export function jwtBearerClientInstance(
+  client: StoredCredentialClient & JwtBearerClient,
+): JwtBearerClientSecretInstance {
+  return {
+    ...owner(client),
+    kind: client.kind,
+    issuer: client.issuer,
+    ...(client.subject !== undefined && { subject: client.subject }),
+    ...(client.keyId !== undefined && { keyId: client.keyId }),
+    connectionTemplateId: client.connectionTemplateId,
+    connectionTemplateVersion: client.connectionTemplateVersion,
+    template: client.template,
+  };
+}
+
 export function clientInstance(client: StoredCredentialClient) {
+  if (client.kind === "oauth2-signing") {
+    return jwtBearerClientInstance(client);
+  }
   return client.kind === "oauth2" ? oauthClientInstance(client) : githubAppInstance(client);
 }
 
 export function clientRegistration(
   client: StoredCredentialClient,
 ): CredentialClientSecretRegistration {
-  return { ...clientInstance(client), allowedTokenUrls: client.allowedTokenUrls };
+  const allowedTokenUrls =
+    client.kind === "oauth2-signing" ? [client.template.tokenUrl] : client.allowedTokenUrls;
+  return { ...clientInstance(client), allowedTokenUrls };
 }

@@ -79,6 +79,16 @@ function credentialSourceFromRow(row: PostgresRow): Readonly<CredentialSource> {
       ? {}
       : { backendRef: jsonObject(row.backend_ref) as Record<string, string> }),
   } as const;
+  if (type === "oauth2-jwt-bearer") {
+    return immutableCopy({
+      ...owned,
+      type,
+      state,
+      connectionTemplateId: text(row, "connection_template_id"),
+      connectionTemplateVersion: row.oauth_consent_version as number,
+      credentialClientId: text(row, "oauth_client_id"),
+    });
+  }
   if (type === "gcp-workload-identity" && state !== "registering") {
     return immutableCopy({
       ...owned,
@@ -427,7 +437,17 @@ export function postgresCredentialSources(
                   source.consent.revocationRequestedBy ?? null,
                   source.consent.revokedAt ?? null,
                 ]
-              : [null, null, null, null, null, null, null, null, null]),
+              : [
+                  null,
+                  null,
+                  source.type === "oauth2-jwt-bearer" ? source.connectionTemplateVersion : null,
+                  source.type === "oauth2-jwt-bearer" ? source.credentialClientId : null,
+                  null,
+                  null,
+                  null,
+                  null,
+                  null,
+                ]),
             ...(source.type === "github-app-installation"
               ? [source.credentialClientId, JSON.stringify(source.scope)]
               : [null, null]),

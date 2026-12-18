@@ -186,6 +186,9 @@ export const modelCredentialSourceSelection = {
     if (typeof purpose !== "object") {
       return source.name;
     }
+    if (source.type === "oauth2-jwt-bearer") {
+      return source.name + " · JWT Bearer";
+    }
     if (source.type === "gcp-workload-identity") {
       return source.name + " · Google workload identity";
     }
@@ -201,6 +204,7 @@ export const modelCredentialSourceSelection = {
         purpose.connectionTemplateIds.includes(source.connectionTemplateId) &&
         (source.type === "static" ||
           source.type === "gcp-workload-identity" ||
+          source.type === "oauth2-jwt-bearer" ||
           (source.oauthConsentKind === "connection_template" && !source.reconnectRequired))
       );
     }

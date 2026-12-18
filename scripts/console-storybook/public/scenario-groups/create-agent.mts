@@ -42,6 +42,7 @@ import {
   previewModelSources,
   previewResearchAccount,
   previewTemplateSource,
+  previewJwtBearer,
   previewVertexAccount,
   previewWorkloadIdentity,
 } from "./credential-sources.mts";
@@ -475,6 +476,25 @@ export const createAgentFormScenarios = {
       "Switch to the 32B-only credential. Check that only Qwen3 32B is listed and the unavailable provider default is not selected.",
       "Select that model, restore the Research inference key and check that the selection stays. Switch to OpenClaw and choose another default.",
       "Select Team gateway. The previous credential clears. Add a dummy key to see one of the two configured models.",
+    ],
+  },
+  createJwtBearerProvider: {
+    ...providerForm,
+    name: "Vertex AI with a JWT Bearer Source",
+    observabilityDenied: true,
+    initialCredentialSources: [
+      previewJwtBearer,
+      previewVertexAccount,
+      ...providerForm.initialCredentialSources,
+    ],
+    actions: [
+      ...providerForm.actions,
+      { selector: "#model-provider", value: "mpr_00000000-0000-4000-8000-000000000031" },
+    ],
+    description: "Select an enrolled signing account without entering the service account key.",
+    steps: [
+      "Switch from Vertex account to Team inference · JWT Bearer in Model credential. Choose Gemini Flash.",
+      "Check that selecting the existing Source does not ask for a key or start browser sign-in.",
     ],
   },
   createWorkloadIdentityProvider: {

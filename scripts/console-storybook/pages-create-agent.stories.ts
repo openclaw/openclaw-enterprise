@@ -477,4 +477,5 @@ export const RosterModelPrimary = {
 
 export const CreateOAuthStartNavigation = story("createOAuthStartNavigation");
 
+export const CreateJwtBearerProvider = story("createJwtBearerProvider");
 export const CreateWorkloadIdentityProvider = story("createWorkloadIdentityProvider");

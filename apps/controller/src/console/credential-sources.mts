@@ -43,6 +43,7 @@ type InventorySource =
     };
 const sourceTypeLabel = new Map<string, string>([
   ["static", "Static"],
+  ["oauth2-jwt-bearer", "JWT Bearer"],
   ["gcp-workload-identity", "Google workload identity"],
   ["oauth2-refresh-token", "OAuth refresh token"],
   ["github-app-installation", "GitHub App installation"],

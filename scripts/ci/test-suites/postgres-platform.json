@@ -358,6 +358,7 @@
         "successor admission preserves a Source's Proxy policy after removing its Gateway binding",
         "Worker honors each withdrawal requester's authority at dispatch",
         "connected model providers preserve consent and route only inference across token renewal",
+        "JWT Bearer enrollment pins the signing account through model deployment and renewal",
         "named providers resolve a Namespace key into a frozen model route",
         "direct template-associated Credential Sources enforce AC-1 admission and isolation"
       ],
@@ -369,6 +370,7 @@
           "Worker honors each withdrawal requester's authority at dispatch": "credentials/manage-source",
           "direct template-associated Credential Sources enforce AC-1 admission and isolation": "credentials/manage-template",
           "connected model providers preserve consent and route only inference across token renewal": "agent/switch-model",
+          "JWT Bearer enrollment pins the signing account through model deployment and renewal": "agent/switch-model",
           "named providers resolve a Namespace key into a frozen model route": "agent/switch-model"
         }
       }

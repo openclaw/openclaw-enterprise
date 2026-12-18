@@ -270,7 +270,10 @@ export async function installTokenServiceDriver(
         role,
         independentRecipients: pair?.kind === "strands-box",
         runRenewal: withIndependentComputeAbortSignal,
-        ...(role === "api" && { readGoogleIdentity }),
+        ...(role === "api" && {
+          readGoogleIdentity,
+          mintSigningGrant: (source, signal) => owner.mintSigningGrant(source, signal),
+        }),
       },
     ),
     options.githubAppIssuerOptions,
@@ -698,6 +701,7 @@ export async function installTokenServiceDriver(
           }
         } else if (
           resolved.source.type === "oauth2-refresh-token" ||
+          resolved.source.type === "oauth2-jwt-bearer" ||
           resolved.source.type === "gcp-workload-identity"
         ) {
           if (
@@ -708,7 +712,8 @@ export async function installTokenServiceDriver(
             refuseDelivery("oauth_consent_revoked", warningEvent);
           }
           if (
-            (resolved.source.type === "gcp-workload-identity" ||
+            (resolved.source.type === "oauth2-jwt-bearer" ||
+              resolved.source.type === "gcp-workload-identity" ||
               resolved.source.consent.kind === "connection_template") &&
             resolved.source.connectionTemplateId !==
               revisionCredentialSourceSnapshot(resolved.revision, sourceRef.id)?.connectionTemplate

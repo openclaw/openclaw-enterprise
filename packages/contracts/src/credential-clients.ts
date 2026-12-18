@@ -102,4 +102,4 @@ export interface GitHubAppClient extends CredentialClientRegistration {
   readonly allowedTokenUrls: readonly string[];
 }
 
-export type CredentialClient = OAuthClient | GitHubAppClient;
+export type CredentialClient = OAuthClient | GitHubAppClient | JwtBearerClient;

@@ -4,7 +4,7 @@ rfc: index.md
 
 # OAuth JWT Bearer grants for service accounts
 
-**Partially implemented.** [#8904](https://github.com/openclaw/openclaw-enterprise/pull/8904) defines the contract. [#8906](https://github.com/openclaw/openclaw-enterprise/pull/8906) adds the [Template editor, OCC exchange and OpenShell renewal](../../../docs/reference/credential-sources.md#jwt-bearer-templates). Public signing Client registration, Source enrollment, OCC scheduled renewal and Agent delivery remain open.
+**Implemented for saved Model Providers.** [#8904](https://github.com/openclaw/openclaw-enterprise/pull/8904) defines the contract. [#8906](https://github.com/openclaw/openclaw-enterprise/pull/8906) adds the [Template editor, OCC exchange and OpenShell renewal](../../../docs/reference/credential-sources.md#jwt-bearer-templates). [#8919](https://github.com/openclaw/openclaw-enterprise/pull/8919) defines enrollment. [Signing Clients](../../../docs/reference/connection-templates.md), [Source enrollment](../../../packages/occ/src/managed-credential-sources.ts), [renewal](../../../docs/flows/credential-source-lifecycle.md#1-register-a-source) and [Agent selection](../../../docs/reference/drivers/kubernetes-compute/model-provider.md#saved-model-providers) use the same grant. A live Dedicated Harness tool call across renewal remains unverified.
 
 **Let an Agent use a service account without a person signing in.** Add a JWT Bearer grant to
 [Credential Design 1.0](index.md). TokenService exchanges a signed JSON Web Token (JWT) for a

@@ -1,6 +1,7 @@
 import { fixtureError as error, fixtureResponse as response } from "./preview-rules.mts";
 import {
   previewResearchAccount,
+  previewJwtBearer,
   previewVertexAccount,
   previewWorkloadIdentity,
   vertexBaseUrl,
@@ -441,6 +442,16 @@ export function createConnectionTemplateFixture(
     ]);
   }
   if (mode === "github-app-namespaces") {
+    oauthClients.unshift({
+      kind: "oauth2-signing",
+      id: "ccr_00000000-0000-4000-8000-000000000013",
+      displayName: "Reporting service account",
+      issuer: "reports@example.test",
+      connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000013",
+      connectionTemplateVersion: 2,
+      namespaceId,
+      createdAt,
+    });
     oauthClients.push(
       {
         kind: "github-app",
@@ -501,11 +512,34 @@ export function createConnectionTemplateFixture(
       tokenEndpointAuthMethod: "client_secret_post",
       createdAt,
     });
+    templates.push({
+      id: previewJwtBearer.connectionTemplateId,
+      displayName: "Vertex signing account",
+      createdAt,
+      current: {
+        type: "oauth2",
+        grantType: "jwt_bearer",
+        mode: "manual",
+        templateId: previewJwtBearer.connectionTemplateId,
+        version: 1,
+        createdAt,
+        tokenUrl: vertex.tokenUrl,
+        audience: vertex.tokenUrl,
+        subjectMode: "omit",
+        scopePlacement: "jwt",
+        scopes: vertex.requestedScopes,
+        destinations: vertex.destinations,
+      },
+    });
     const vertexId = "mpr_00000000-0000-4000-8000-000000000031";
     providers.set(vertexId, {
       id: vertexId,
       displayName: "Vertex AI",
-      connectionTemplateIds: [connectionTemplateId, previewVertexAccount.connectionTemplateId],
+      connectionTemplateIds: [
+        connectionTemplateId,
+        previewVertexAccount.connectionTemplateId,
+        previewJwtBearer.connectionTemplateId,
+      ],
       baseUrl: vertexBaseUrl.href,
       protocol: "openai-completions",
       models: [{ id: "google/gemini-2.5-flash", name: "Gemini Flash" }],

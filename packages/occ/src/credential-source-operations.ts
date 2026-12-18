@@ -11,7 +11,7 @@ import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
 import {
   credentialSourceMetadata,
-  workloadIdentityMetadata,
+  serviceAccountMetadata,
   githubAppCredentialSourceMetadata,
   oauthCredentialSourceMetadata,
   type CredentialSourceManagementMetadata,
@@ -138,8 +138,8 @@ export function createCredentialSourceOperations(dependencies: CredentialSourceD
         if (current === undefined || current.type !== source.type || current.state !== "ready") {
           throw new ResourceStateConflictError("The credential Source was retired during renewal.");
         }
-        if (current.type === "gcp-workload-identity") {
-          return workloadIdentityMetadata(current);
+        if (current.type === "gcp-workload-identity" || current.type === "oauth2-jwt-bearer") {
+          return serviceAccountMetadata(current);
         }
         return current.type === "github-app-installation"
           ? githubAppCredentialSourceMetadata(current)
@@ -190,8 +190,8 @@ export function createCredentialSourceOperations(dependencies: CredentialSourceD
       }
       return source;
     });
-    if (source.type === "gcp-workload-identity") {
-      return workloadIdentityMetadata(source);
+    if (source.type === "gcp-workload-identity" || source.type === "oauth2-jwt-bearer") {
+      return serviceAccountMetadata(source);
     }
     if (source.type === "static") {
       return credentialSourceMetadata(source);
@@ -249,8 +249,8 @@ export function createCredentialSourceOperations(dependencies: CredentialSourceD
             if (source.type === "github-app-installation") {
               return githubAppCredentialSourceMetadata(source);
             }
-            if (source.type === "gcp-workload-identity") {
-              return workloadIdentityMetadata(source);
+            if (source.type === "gcp-workload-identity" || source.type === "oauth2-jwt-bearer") {
+              return serviceAccountMetadata(source);
             }
             const metadata =
               source.type === "static"

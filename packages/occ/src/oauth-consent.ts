@@ -194,7 +194,7 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
     return deps.read(async (state) => {
       await exactNamespace(state, namespaceId);
       const templates = await state.connectionTemplates.listConnectionTemplates();
-      // TODO: Offer signing Templates here when Source enrollment accepts a signing Client.
+      // This picker starts browser consent or guided Source enrollment, not signing Client registration.
       const visible = templates.filter(
         (template) =>
           template.current.grantType !== "jwt_bearer" &&

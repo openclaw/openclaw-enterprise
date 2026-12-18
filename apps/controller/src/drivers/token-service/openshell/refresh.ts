@@ -86,7 +86,7 @@ export function refreshDeclaration(
 export const nativeStrategies = {
   "github-app-installation": GITHUB_APP_INSTALLATION_STRATEGY,
   "oauth2-refresh-token": OAUTH2_REFRESH_TOKEN_STRATEGY,
-  jwt_bearer: JWT_BEARER_STRATEGY,
+  "oauth2-jwt-bearer": JWT_BEARER_STRATEGY,
 } as const;
 
 export function checkRenewableProfile(
