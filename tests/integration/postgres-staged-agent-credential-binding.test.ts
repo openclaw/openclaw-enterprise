@@ -7247,6 +7247,21 @@ test(
             modelBinding(source.id, "codex", route),
           ]);
 
+          // Removing the only link blocks new uses, including a saved Agent's next deployment.
+          const unpublished = await request(
+            "PUT",
+            `/model-providers/${provider.id}`,
+            {
+              ...settings,
+              connectionTemplateIds: [],
+              expectedSettingsFingerprint: provider.settingsFingerprint,
+            },
+            200,
+          );
+          await request("POST", `${base}/agents/validate`, planned, 409);
+          await request("POST", discoveryPath, lookup, 409);
+          await request("POST", `${path}/deploy`, {}, 409);
+
           // An Agent saved before a catalog edit cannot deploy a model the admin has removed.
           const changed = await request(
             "PUT",
@@ -7254,7 +7269,7 @@ test(
             {
               ...settings,
               models: [{ id: "replacement" }],
-              expectedSettingsFingerprint: provider.settingsFingerprint,
+              expectedSettingsFingerprint: unpublished.settingsFingerprint,
             },
             200,
           );

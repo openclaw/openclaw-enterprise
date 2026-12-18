@@ -38,7 +38,7 @@ export const modelProviderScenarios = {
       "An administrator manages Installation providers that use API keys or OAuth accounts.",
     steps: [
       "Edit Research inference. Keep the Installation-wide API key and select Research sign-in for Engineering. Save and reopen. Both templates should be checked.",
-      "Clear both templates and try to save. Choose at least one matching template or cancel.",
+      "Clear both templates. Choose Unpublish provider and check Unpublished in the list. Edit again, select a template and choose Publish provider.",
       "Edit Team gateway. Check the private IPv4 address and port 8443 in the POST request. Chat Completions supports OpenClaw. Cancel.",
       "Edit Research inference. Change the API format to Chat Completions. Check the request path and the warning for Codex. The previous template no longer matches.",
       "Cancel and choose Add model provider. Enter a name and use https://models.example.com/team/ai/ as the base URL. Check that the preview and Create connection template both show POST /team/ai/responses.",

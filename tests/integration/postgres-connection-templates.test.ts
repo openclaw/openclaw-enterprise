@@ -483,7 +483,19 @@ test(
       replaced.json().data,
     );
 
-    // Add OAuth alongside the key. Neither Template can borrow the other's approval.
+    // Unpublish without a replacement Template. The admin can still edit the saved catalog.
+    const unpublished = await inject("PUT", path, {
+      ...update,
+      connectionTemplateIds: [],
+      expectedSettingsFingerprint: replaced.json().data.settingsFingerprint,
+    });
+    assert.equal(unpublished.statusCode, 200, unpublished.body);
+    assert.deepEqual(unpublished.json().data.connectionTemplateIds, []);
+    assert.deepEqual((await inject("GET", path)).json().data, unpublished.json().data);
+    assert.equal((await list()).json().data.some(byId), false);
+    assert.equal((await inject("DELETE", scopedPath)).statusCode, 204);
+
+    // Republish with OAuth alongside the key. Neither can borrow the other's approval.
     assert.equal((await inject("PATCH", templatePath, settings)).statusCode, 200);
     const destination = { host: "models.example.test", path: "/api/**" };
     const oauth = await inject("POST", "/connection-templates", {
@@ -495,7 +507,7 @@ test(
     const changeAuth = {
       ...provider,
       connectionTemplateIds: [connectionTemplateId, sharedId],
-      expectedSettingsFingerprint: replaced.json().data.settingsFingerprint,
+      expectedSettingsFingerprint: unpublished.json().data.settingsFingerprint,
     };
     const editMethods = async (methods: string[]) => {
       const edited = await inject("PATCH", `/connection-templates/${connectionTemplateId}`, {
@@ -508,7 +520,6 @@ test(
     await editMethods(["POST", "GET"]);
     const switched = await inject("PUT", path, changeAuth);
     assert.equal(switched.statusCode, 200, switched.body);
-    assert.equal((await inject("DELETE", scopedPath)).statusCode, 204);
     const visibleTemplates = async () =>
       (await list()).json().data.find(byId).connectionTemplateIds;
     assert.deepEqual(new Set(await visibleTemplates()), new Set(changeAuth.connectionTemplateIds));
@@ -520,6 +531,9 @@ test(
       (await inject("DELETE", `/connection-templates/${connectionTemplateId}`)).statusCode,
       409,
     );
+    const deletion = await inject("DELETE", `/namespaces/${namespaceId}`);
+    assert.equal(deletion.statusCode, 202, deletion.body);
+    await controller.handleNamespaceLifecycle(principal.id, namespaceId, "deleted");
   },
 );
 

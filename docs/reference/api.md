@@ -6072,7 +6072,7 @@ List Installation model providers
 | --- | --- | --- | --- |
 | `data` | `array<Model Provider>` | Yes | — |
 | `data[].baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation. |
-| `data[].connectionTemplateIds` | `array<string>` | Yes | min items: 1; unique items: true; Installation or Namespace Connection Templates for inference. The Namespace catalog includes only Templates available in that Namespace that approve the inference POST. |
+| `data[].connectionTemplateIds` | `array<string>` | Yes | unique items: true; Installation or Namespace Templates for inference. On update, send [] to unpublish. The Namespace catalog shows only eligible Templates that approve the inference POST. |
 | `data[].defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Preferred model if available. List this ID unless discovery is set to 'all'. |
 | `data[].discovery` | `"all" or "specific"` | No | Show all discovered models or only those in the configured list. Omit to use the list without discovery. |
 | `data[].displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -6152,7 +6152,7 @@ Create an Installation model provider
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation. |
-| `connectionTemplateIds` | `array<string>` | Yes | min items: 1; unique items: true; Installation or Namespace Connection Templates for inference. The Namespace catalog includes only Templates available in that Namespace that approve the inference POST. |
+| `connectionTemplateIds` | `array<string>` | Yes | min items: 1; unique items: true; Select at least one Installation or Namespace Template that approves the inference POST. |
 | `defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Preferred model if available. List this ID unless discovery is set to 'all'. |
 | `discovery` | `"all" or "specific"` | No | Show all discovered models or only those in the configured list. Omit to use the list without discovery. |
 | `displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -6207,7 +6207,7 @@ Example request
 | --- | --- | --- | --- |
 | `data` | `Model Provider` | Yes | — |
 | `data.baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation. |
-| `data.connectionTemplateIds` | `array<string>` | Yes | min items: 1; unique items: true; Installation or Namespace Connection Templates for inference. The Namespace catalog includes only Templates available in that Namespace that approve the inference POST. |
+| `data.connectionTemplateIds` | `array<string>` | Yes | unique items: true; Installation or Namespace Templates for inference. On update, send [] to unpublish. The Namespace catalog shows only eligible Templates that approve the inference POST. |
 | `data.defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Preferred model if available. List this ID unless discovery is set to 'all'. |
 | `data.discovery` | `"all" or "specific"` | No | Show all discovered models or only those in the configured list. Omit to use the list without discovery. |
 | `data.displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -6290,7 +6290,7 @@ Read a model provider
 | --- | --- | --- | --- |
 | `data` | `Model Provider` | Yes | — |
 | `data.baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation. |
-| `data.connectionTemplateIds` | `array<string>` | Yes | min items: 1; unique items: true; Installation or Namespace Connection Templates for inference. The Namespace catalog includes only Templates available in that Namespace that approve the inference POST. |
+| `data.connectionTemplateIds` | `array<string>` | Yes | unique items: true; Installation or Namespace Templates for inference. On update, send [] to unpublish. The Namespace catalog shows only eligible Templates that approve the inference POST. |
 | `data.defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Preferred model if available. List this ID unless discovery is set to 'all'. |
 | `data.discovery` | `"all" or "specific"` | No | Show all discovered models or only those in the configured list. Omit to use the list without discovery. |
 | `data.displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -6364,7 +6364,7 @@ Replace model provider settings if the saved fingerprint matches
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation. |
-| `connectionTemplateIds` | `array<string>` | Yes | min items: 1; unique items: true; Installation or Namespace Connection Templates for inference. The Namespace catalog includes only Templates available in that Namespace that approve the inference POST. |
+| `connectionTemplateIds` | `array<string>` | Yes | unique items: true; Installation or Namespace Templates for inference. On update, send [] to unpublish. The Namespace catalog shows only eligible Templates that approve the inference POST. |
 | `defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Preferred model if available. List this ID unless discovery is set to 'all'. |
 | `discovery` | `"all" or "specific"` | No | Show all discovered models or only those in the configured list. Omit to use the list without discovery. |
 | `displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -6421,7 +6421,7 @@ Example request
 | --- | --- | --- | --- |
 | `data` | `Model Provider` | Yes | — |
 | `data.baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation. |
-| `data.connectionTemplateIds` | `array<string>` | Yes | min items: 1; unique items: true; Installation or Namespace Connection Templates for inference. The Namespace catalog includes only Templates available in that Namespace that approve the inference POST. |
+| `data.connectionTemplateIds` | `array<string>` | Yes | unique items: true; Installation or Namespace Templates for inference. On update, send [] to unpublish. The Namespace catalog shows only eligible Templates that approve the inference POST. |
 | `data.defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Preferred model if available. List this ID unless discovery is set to 'all'. |
 | `data.discovery` | `"all" or "specific"` | No | Show all discovered models or only those in the configured list. Omit to use the list without discovery. |
 | `data.displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -6504,7 +6504,7 @@ List the model providers available when creating an Agent
 | --- | --- | --- | --- |
 | `data` | `array<Model Provider>` | Yes | — |
 | `data[].baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation. |
-| `data[].connectionTemplateIds` | `array<string>` | Yes | min items: 1; unique items: true; Installation or Namespace Connection Templates for inference. The Namespace catalog includes only Templates available in that Namespace that approve the inference POST. |
+| `data[].connectionTemplateIds` | `array<string>` | Yes | unique items: true; Installation or Namespace Templates for inference. On update, send [] to unpublish. The Namespace catalog shows only eligible Templates that approve the inference POST. |
 | `data[].defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Preferred model if available. List this ID unless discovery is set to 'all'. |
 | `data[].discovery` | `"all" or "specific"` | No | Show all discovered models or only those in the configured list. Omit to use the list without discovery. |
 | `data[].displayName` | `string` | Yes | min length: 1; max length: 200 |

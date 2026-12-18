@@ -64,17 +64,27 @@ const fields = {
     }),
   ),
   connectionTemplateIds: Type.Array(ConnectionTemplateId, {
-    minItems: 1,
     uniqueItems: true,
     description:
-      "Installation or Namespace Connection Templates for inference. The Namespace catalog includes only Templates available in that Namespace that approve the inference POST.",
+      "Installation or Namespace Templates for inference. On update, send [] to unpublish. The Namespace catalog shows only eligible Templates that approve the inference POST.",
   }),
 };
 const settingsFingerprint = Type.String({
   pattern: "^[a-f0-9]{64}$",
   description: "Fingerprint of the saved settings, used for conditional updates.",
 });
-export const ModelProviderBody = Type.Object(fields, strict);
+export const ModelProviderBody = Type.Object(
+  {
+    ...fields,
+    connectionTemplateIds: Type.Array(ConnectionTemplateId, {
+      minItems: 1,
+      uniqueItems: true,
+      description:
+        "Select at least one Installation or Namespace Template that approves the inference POST.",
+    }),
+  },
+  strict,
+);
 export const UpdateModelProviderBody = Type.Object(
   { ...fields, expectedSettingsFingerprint: settingsFingerprint },
   strict,

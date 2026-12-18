@@ -535,7 +535,15 @@ export function createConnectionTemplateFixture(
       method === "GET" &&
       (path === "/model-providers" || path === `/namespaces/${namespaceId}/model-providers`)
     ) {
-      return response([...providers.values()]);
+      const catalog = [...providers.values()];
+      return response(
+        path === "/model-providers"
+          ? catalog
+          : catalog.filter(
+              ({ connectionTemplateIds }) =>
+                Array.isArray(connectionTemplateIds) && connectionTemplateIds.length > 0,
+            ),
+      );
     }
     if (
       path === `/namespaces/${namespaceId}/agents/models` &&

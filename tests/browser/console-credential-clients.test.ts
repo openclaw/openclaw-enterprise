@@ -657,6 +657,8 @@ test("an administrator publishes a model provider with a matching static templat
   assert.ok(await editor.getByRole("radio", { name: "All discovered models" }).isChecked());
   const discoveryPreview = editor.getByText("GET https://10.42.0.12:8443/team/ai/models");
   await discoveryPreview.waitFor();
+  await editor.getByRole("button", { name: "Save provider" }).click();
+  await editor.getByText("Choose at least one matching connection template.").waitFor();
   await editor.getByRole("button", { name: "Create connection template" }).click();
   const template = dialog(page, "Create connection template");
   assert.equal(await template.getByLabel("Authentication method").isDisabled(), true);
@@ -712,8 +714,31 @@ test("an administrator publishes a model provider with a matching static templat
     assert.ok(await choice.isChecked());
     await choice.uncheck();
   }
+  // Unpublish is explicit, and never saves other edits along with removing the links.
+  const name = edit.getByLabel("Provider name");
+  await name.fill("Unsaved rename");
+  await name.press("Enter");
+  await edit.getByRole("button", { name: "Unpublish provider" }).click();
+  await page.getByRole("rowheader", { name: "Team gateway (Unpublished)" }).waitFor();
+  await page.getByRole("button", { name: "Edit Team gateway" }).click();
+  await edit.getByRole("checkbox", { name: installationKey }).check();
+  await edit.getByRole("button", { name: "Publish provider" }).click();
+  await page.getByRole("rowheader", { name: "Team gateway", exact: true }).waitFor();
+
+  // A Template edit revoked the sole link. The admin can unpublish or replace it.
+  const revoked = await fixture.request("PATCH", `/connection-templates/${approved.id}`, {
+    body: {
+      mode: "static",
+      destinations: [{ method: "POST", host: "10.42.0.12", port: 8443, path: "/other" }],
+    },
+  });
+  assert.equal(revoked.status, 200);
+  await page.reload();
+  await page.getByRole("button", { name: "Edit Team gateway" }).click();
+  await edit.getByRole("button", { name: "Unpublish provider" }).waitFor();
+  await edit.getByRole("checkbox", { name: teamKey }).check();
   await edit.getByRole("button", { name: "Save provider" }).click();
-  await edit.getByText("Choose at least one matching connection template.").waitFor();
+  await edit.waitFor({ state: "hidden" });
 
   // The same member can create Agents in only one of two readable Namespaces.
   const other = await fixture.createNamespace("Operations", { ready: true });
