@@ -865,6 +865,21 @@ class CredentialDeploymentAuthorizationError extends BaseCredentialDeploymentAut
   }
 }
 
+/**
+ * A predecessor's retained Sandbox refused replacement before the candidate was prepared or
+ * dispatched. The wrapped refusal is a permanent deployment failure, but because the Worker
+ * throws before stopPredecessors records any state, a first-pass claim can still certify the
+ * candidate never started, so the failed deployment does not fence the predecessor's maintenance.
+ */
+class PredecessorReplacementRefusedError extends Error {
+  readonly refusal: SandboxRevisionUnsupportedError;
+
+  constructor(refusal: SandboxRevisionUnsupportedError) {
+    super(refusal.message);
+    this.refusal = refusal;
+  }
+}
+
 type RevisionTransition =
   | { readonly kind: "network-refused" }
   // `resolved` is set when the failing transaction replaced the observed result.
@@ -3141,7 +3156,15 @@ export class ControllerWorker {
       // Refuse replacement before any state change: a predecessor whose retained
       // Sandbox cannot adopt a successor fails the deployment here, with phase,
       // credentials and serving state untouched. Ordinary Stop bypasses this check.
-      await this.compute.assertRevisionReplaceable?.(previous);
+      try {
+        await this.compute.assertRevisionReplaceable?.(previous);
+      } catch (error) {
+        // Wrap only the replaceability refusal: it fired before the candidate was touched,
+        // which the dispatch failure records as never started on an untouched first claim.
+        throw error instanceof SandboxRevisionUnsupportedError
+          ? new PredecessorReplacementRefusedError(error)
+          : error;
+      }
       const replacement =
         candidate && (candidate.platform?.length || previous.platform?.length)
           ? candidate
@@ -6556,6 +6579,15 @@ export class ControllerWorker {
           // A missing Workspace role fails the deployment at once; an identity the gateway
           // could not authenticate retries within the attempt budget first (finding 1694).
           result = { outcome: error.transient ? "retry" : "permanent", code: error.code };
+        } else if (error instanceof PredecessorReplacementRefusedError) {
+          // The pre-stop replaceability refusal fired before the candidate was prepared or
+          // dispatched. Only an untouched first claim can certify it never started; a claim
+          // whose candidate was dispatched before keeps the ordinary permanent failure.
+          result = {
+            outcome: "permanent",
+            code: error.refusal.code,
+            ...(this.untouchedCandidate === claim ? { candidateNotStarted: true } : {}),
+          };
         } else if (
           // Finding 2199: a revision admitted before deploy refused an unqualified Git sender
           // can never enroll, so it fails now instead of at the convergence deadline.

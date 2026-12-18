@@ -218,6 +218,67 @@ async function enqueueMaintenance(
 }
 
 revisionTest(
+  "a pre-stop replaceability refusal certifies the never-started candidate and keeps predecessor maintenance",
+  async (fixture) => {
+    const owner = await fixture.agent("replaceability-refused-maintenance", {
+      executionMode: "dedicated",
+    });
+    // The predecessor's retained Sandbox (created before this change) still carries client
+    // Pod template labels, so its Compute refuses replacement admission. The refusal fires
+    // before the candidate is prepared or the predecessor is stopped.
+    const predecessor: { id?: string } = {};
+    const driver = countingExclusiveCompute(fixture);
+    const compute: ComputeDriver = {
+      ...driver.compute,
+      assertRevisionReplaceable: async (revision) => {
+        if (revision.id === predecessor.id) {
+          throw new SandboxRevisionUnsupportedError("SANDBOX_RECREATION_REQUIRED", "test");
+        }
+      },
+    };
+    await fixture.start(compute);
+    const first = await fixture.revision(owner, 1);
+    predecessor.id = first.id;
+    await fixture.work(first, "succeeded");
+    const replacement = await fixture.revision(owner, 2);
+    // The first pass refuses during replacement admission: the work fails permanently
+    // without spending the attempt budget on retries the refusal cannot resolve.
+    await fixture.work(replacement, "failed_permanent");
+    const result = await fixture.workResult(replacement);
+    assert.equal(
+      required(result.rows[0], "persisted work outcome").reason_code,
+      "SANDBOX_RECREATION_REQUIRED",
+    );
+    // The refusal predates candidate preparation and the predecessor stop: nothing was
+    // dispatched, and the attempt records the candidate as never started so a later
+    // runtime-successor check does not fence the serving predecessor.
+    const attempt = await fixture.observerPool.query<{ candidate_not_started: boolean }>(
+      "SELECT candidate_not_started FROM occ.controller_work_progress WHERE work_id = $1 ORDER BY occurred_at DESC, id DESC LIMIT 1",
+      [replacement.idempotencyKey],
+    );
+    assert.equal(
+      required(attempt.rows[0], "persisted work attempt").candidate_not_started,
+      true,
+      "the attempt records the candidate as never started",
+    );
+    assert.equal(driver.preparations(replacement), 0, "the candidate was never prepared");
+    assert.equal(driver.count(first), 0, "the predecessor was never stopped");
+    assert.deepEqual([...driver.running], [first.id], "the predecessor keeps serving");
+    assert.equal(
+      required(await fixture.currentAgent(owner), "persisted Agent").activeRevisionId,
+      first.id,
+    );
+    // A maintenance pass on the still-serving predecessor must not be fenced by the
+    // failed replacement: without the never-started record it would end with
+    // SUCCESSOR_EXECUTION_ADMISSION_UNAVAILABLE.
+    const maintenance = await enqueueMaintenance(fixture, owner, first);
+    await fixture.work(maintenance, "succeeded");
+    assert.deepEqual([...driver.running], [first.id], "the predecessor still serves");
+  },
+  { timeout: 60_000 },
+);
+
+revisionTest(
   "a pre-stop record does not reprepare the predecessor with changed Driver configuration",
   async (fixture) => {
     const owner = await fixture.agent("pre-stop-maintenance", { executionMode: "dedicated" });
