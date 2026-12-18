@@ -48,13 +48,16 @@ retry the request and check that the providers appear.
 
 In **Pages/Model providers → Administrator**, edit **Team gateway**.
 Check the POST to `10.42.0.12:8443` and Dedicated OpenClaw for Chat Completions.
-Cancel. Choose **Add model provider**. Enter a name and
+Cancel. In **Add model provider**, enter a name and
 `https://models.example.com/team/ai/`. For **OpenAI Responses**, expect
 `POST https://models.example.com/team/ai/responses`. Choose **Create connection template**.
-Verify the same host and POST path on port 443. Save the Template.
+Verify the host, port 443 and POST path. Save the Template.
 Under **Specific models**, enter a default model ID and save.
-Reopen and switch to **OpenAI Chat Completions**. Check that
-`/team/ai/chat/completions` no longer matches the Template.
+Reopen and switch to **OpenAI Chat Completions**.
+`/team/ai/chat/completions` no longer matches the Template. Cancel.
+
+Apply **Add model provider → Google Vertex AI preset** for `demo-project`.
+Check the global Chat Completions POST and models without discovery. Cancel.
 
 Edit **Research inference**. Select both templates, save and reopen. Both
 should stay checked. Clear both and verify that you cannot save.
@@ -71,9 +74,6 @@ with **Research account**.
 In **Proxy without saved model providers**, check that **Research shared** and
 **Add model provider** are unavailable. For the built-in **OpenAI** provider,
 check that you can still select **Research model** as the API key credential.
-
-In **Model providers → Administrator**, apply the **Google Vertex AI preset**.
-Switch **Gemini (Google)** to **Standard (OpenAI)**. Verify the POST stays unchanged. Cancel.
 
 Open **Pages/Create Agent → Add a model provider in Create Agent**. Register a
 Chat Completions endpoint with its matching template and **All discovered models**. Save the

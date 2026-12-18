@@ -7079,13 +7079,6 @@ test(
               cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
             })),
           };
-          // Google tool signatures use Chat Completions, not the Responses wire format.
-          await request(
-            "POST",
-            "/model-providers",
-            { ...settings, openClawProvider: "google" },
-            400,
-          );
           const selectedModels = settings.models.slice(0, 2);
           const provider = await request("POST", "/model-providers", settings, 201);
           // Only the inference POST is approved for the Agent. The controller uses
@@ -7269,14 +7262,12 @@ test(
           assert.match(refused.json().error.message, /must be offered by the named Model Provider/);
 
           // A later deployment gets the new route. Recovery of the old one keeps the original.
-          const gemini = { id: "google/gemini-test", contextWindow: 32768 };
           const replacement = {
             ...settings,
             baseUrl: `https://${nextHost}:8443/team/ai`,
             protocol: "openai-completions",
             discovery: "all",
-            openClawProvider: "google",
-            models: [selectedModels[0], gemini],
+            models: [selectedModels[0]],
           };
           await request(
             "PUT",
@@ -7297,11 +7288,6 @@ test(
               supportsStandaloneWebSearch: false,
             },
           });
-          const catalog = await request("GET", `${base}/model-providers`, undefined, 200);
-          assert.equal(
-            catalog.find((row: { id: string }) => row.id === provider.id)?.openClawProvider,
-            "google",
-          );
           // No admin metadata is needed to discover or deploy the second model.
           inventory = ["custom-chat", "vendor/fast"];
           const choices = await request("POST", discoveryPath, lookup, 200);
@@ -7349,52 +7335,6 @@ test(
               },
             },
           });
-          // The same private route can speak Google Chat Completions. The first
-          // google/ selects the adapter; Vertex needs the second one in the wire ID.
-          const model = `google/${gemini.id}`;
-          const google = await request(
-            "POST",
-            `${base}/configurations`,
-            {
-              kind: "agent",
-              values: {
-                gateway: createHarnessConfiguration("openclaw", gemini.id).gateway,
-                agents: {
-                  defaults: { model, models: { [model]: { agentRuntime: { id: "openclaw" } } } },
-                },
-              },
-            },
-            201,
-          );
-          const googleAgent = await request(
-            "POST",
-            `${base}/agents`,
-            {
-              ...input,
-              name: `Google ${randomUUID()}`,
-              configurationId: google.id,
-            },
-            201,
-          );
-          const googleRevision = await deploy(googleAgent.id);
-          assert.partialDeepStrictEqual(googleRevision.configuration, {
-            agents: { defaults: { model } },
-            models: {
-              providers: {
-                google: {
-                  api: replacement.protocol,
-                  baseUrl: replacement.baseUrl,
-                  models: [gemini],
-                },
-              },
-            },
-          });
-          assert.partialDeepStrictEqual(googleRevision.credentialDeployment?.bindings, [
-            {
-              consumer: { kind: "model", providerId: "google" },
-              injectionPolicy: revision.credentialDeployment!.bindings[0]!.injectionPolicy,
-            },
-          ]);
           await request(
             "PATCH",
             `/connection-templates/${template.id}`,
@@ -7404,7 +7344,6 @@ test(
             },
             200,
           );
-          await assertRefused(googleAgent.id, {});
           await assertRefused(second.id, {});
           await request("POST", discoveryPath, lookup, 409);
           assert.equal(

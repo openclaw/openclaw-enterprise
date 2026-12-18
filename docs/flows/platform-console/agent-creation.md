@@ -1,7 +1,7 @@
 ---
 created: 2026-10-20
 updated: 2026-12-18
-last_updated_session: authoring-run/9c03fd51-c519-49b1-8ce2-10af62e3111e
+last_updated_session: authoring-run/51ab5de0-be2b-4c0c-ad50-16dae15a0847
 ---
 
 # Console Agent creation
@@ -75,9 +75,13 @@ Credential or Harness changes clear incompatible choices and pending discovery.
 
 ### 2. Choose a model and starter Configuration
 
-`readModelCapabilities` gates saved providers on `savedModelProviders`.
-After administrators save in `create.mts:addModelProvider`, `namedProviderChoices`
-reloads the Namespace catalog and selects compatible providers.
+Create Agent and the credential editor offer saved providers only when
+`installation-capabilities.ts:readModelCapabilities` reports `savedModelProviders`.
+
+`create.mts:addModelProvider` opens the editor for Installation administrators.
+`model-providers.mts:applyVertexPreset` previews the [Vertex AI endpoint](../../reference/drivers/kubernetes-compute/model-provider.md#vertex-ai-with-openai-chat-completions)
+and matching Templates. After save, `namedProviderChoices` reloads the Namespace
+catalog and selects the provider if compatible.
 
 `create.mts:updateModelConfiguration` preserves `plugins.allow` and
 `plugins.deny`. Missing or empty allowlists remain unrestricted. Dedicated
@@ -91,11 +95,8 @@ Configuration unchanged. See [runtime admission](../../reference/harness-executi
 checks access and destination before and after TokenService resolves the credential.
 OCC [lists models](../../../apps/controller/src/connections/model-discovery.ts)
 and filters them by [provider mode](../../reference/drivers/kubernetes-compute/model-provider.md#saved-model-providers).
-`applyDiscoveredModels` preserves JSON and Undo history on failure. Retry discovery after corrections.
-
-`configurationTemplate` prefixes OpenClaw references, not catalog IDs, with
-`openClawProvider`. The [Vertex AI preset](../../reference/drivers/kubernetes-compute/model-provider.md#vertex-ai-with-openai-chat-completions)
-sets `google` instead of the default `openai`.
+If `applyDiscoveredModels` fails, JSON and Undo history survive.
+Correct the draft and select **Retry model discovery**.
 
 Saved providers show checklists; built-ins offer **Choose multiple models**.
 `applyModelChoices` updates catalog and policies. Default selection sets
@@ -264,8 +265,7 @@ Switching methods hides that feedback without changing the lookup or saved choic
 
 ## Changelog
 
-- 2026-12-18 17:53: Clarify the Vertex AI preset. (authoring-run/9c03fd51-c519-49b1-8ce2-10af62e3111e - 18abe983be91fa01931bab0f9050a11c79171938)
-- 2026-12-18 08:33: Trace the saved OpenClaw provider key. (authoring-run/77f51195-219c-48b0-95a9-a19841d24f54 - 9375c1e88474a325ad67b7e0767c7bfbcb14a989)
+- 2026-12-18 18:19: Trace the Vertex AI preset. (authoring-run/51ab5de0-be2b-4c0c-ad50-16dae15a0847 - bf76f022b3232e8466f68cae2fb2b82603a7cf05)
 - 2026-12-18 07:21: Choose a Template only for enrollment. (authoring-run/7e913446-3610-477f-aff5-98deffc6bc52 - 6a093985fca32cfebd22da37421e32d89dfde66d)
 - 2026-12-18 02:10: Check saved provider support before account enrollment. (authoring-run/a802a331-c31b-4b98-9497-096865ff9f2e - 667ecd6141a776f297e9cd083e2a487f124cb0ce)
 - 2026-12-17 23:40: Remove the separate repository policy review before deployment. (authoring-run/4211d8eb-45c9-4ae9-b086-2aba8668a6c3 - f20897d66e18902b7a3c40992f2158f769be7ea7)

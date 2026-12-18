@@ -6,7 +6,6 @@ import {
 } from "@openclaw-enterprise/contracts";
 import type { ControllerOptions, ModelCredentialPreset } from "@openclaw-enterprise/occ";
 import { asRecord, splitModelRef } from "@openclaw-enterprise/utils";
-import { supportsOpenAiCompatibleProvider } from "../drivers/native-openai-catalog.ts";
 
 const authorization = { header: "authorization" } as const;
 function modelRequest(destination: StaticKeyTemplateValues["destinations"][number]) {
@@ -82,7 +81,11 @@ export const resolveModelCredentialPreset: NonNullable<
   if (!approvedTemplate) {
     return undefined;
   }
-  if (!supportsOpenAiCompatibleProvider(harness, selected.provider) || !selected.id?.trim()) {
+  if (
+    (selected.provider !== "openai" &&
+      !(harness.id === "codex" && selected.provider === "codex")) ||
+    !selected.id?.trim()
+  ) {
     return undefined;
   }
 

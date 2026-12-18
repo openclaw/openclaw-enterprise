@@ -83,13 +83,30 @@ Removing a selected model or the Source's Template can block the next deployment
 OCC does not switch credentials. Running revisions keep their saved route and models.
 A named provider rejects inline Harness overrides.
 
+### Vertex AI with OpenAI Chat Completions
+
+For models that [support Chat Completions on Vertex AI](https://docs.cloud.google.com/gemini/platform/models/migrate/openai),
+choose **Add model provider → Google Vertex AI preset**. Enter the Google Cloud
+project ID and location, then select **Apply Vertex AI preset**. Check the
+inference URL and choose a Connection Template that approves the displayed POST.
+
+The preset selects **Specific models** and turns off discovery because Vertex AI
+lists publisher models separately. It keeps any models you entered. If the list
+is empty, it adds [Gemini 3.1 Flash-Lite](https://docs.cloud.google.com/gemini/platform/models/gemini/3-1-flash-lite)
+as an editable default. Use each model’s full endpoint ID, such as
+`google/gemini-3.1-flash-lite`, and check its token limits.
+
+Verify a tool call and the reply that follows it. An Agent can start successfully
+even if its OpenClaw version omits the [thought signature](https://docs.cloud.google.com/gemini/platform/models/capabilities/thinking/thought-signatures)
+that Gemini expects with the tool result.
+
 ## Defaults without a saved provider
 
 For OpenAI API keys, a valid [deployment override](#deployment-overrides)
 takes precedence. Otherwise the default depends on the Harness and key.
 
 - For **Dedicated OpenClaw with a managed static model Source**, Compute reads
-  `api` and `baseUrl` from the selected entry in `models.providers` in the Agent Configuration.
+  `api` and `baseUrl` from `models.providers.openai` in the Agent Configuration.
   Changing the Installation default alone leaves this route unchanged.
 - For **Dedicated Codex**, or **Embedded OpenClaw**, Compute
   uses the Installation default. If you omit it, Compute uses
@@ -147,53 +164,6 @@ To end access through a managed Source, confirm
 [withdrawal](../../credential-sources/withdrawal.md). A running Agent can still
 use a delivered key while withdrawal is pending. For Embedded OpenClaw and
 stock Strands Box, complete Stop or retire the revision to remove its copy.
-
-<a id="google-chat-completions" class="anchor-alias"></a>
-
-### Vertex AI with OpenAI Chat Completions
-
-Use **Add model provider → Google Vertex AI preset** for models that
-[support Vertex AI’s Chat Completions endpoint](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/migrate/openai/overview).
-Enter the Google Cloud project ID and location. Select **Apply Vertex AI preset**.
-
-- **Inference base URL** tells OpenClaw where to send requests. The preset
-  builds the Vertex AI URL from your project and location.
-- **API format** selects the request and response format. The preset uses
-  **OpenAI Chat Completions**.
-- **Tool calls in OpenClaw** applies to all models on this provider.
-  Choose **Standard (OpenAI)** for non-Gemini models that use
-  standard tool calls, such as [GLM on Vertex AI](https://docs.cloud.google.com/gemini/platform/models/maas/capabilities/function-calling).
-  The preset selects **Gemini (Google)** so OpenClaw can
-  include Gemini’s thought signature on the original call when it returns the
-  tool result. Switching this setting does not change the endpoint or credential.
-
-Check the model IDs and token limits. If the catalog is empty, the preset
-adds [Gemini 3.1 Flash-Lite](https://docs.cloud.google.com/gemini/platform/models/gemini/3-1-flash-lite)
-as a starting point. You can replace it or add other compatible models.
-The preset turns off discovery because Vertex AI lists publisher models separately.
-Choose a Connection Template that approves the inference request.
-
-For a custom gateway, set these fields directly. **Create Agent** uses
-`openClawProvider` (default `openai`) for new OpenClaw Configurations.
-Changing it does not rewrite existing Configurations.
-
-If you configure Dedicated OpenClaw manually with **Gemini (Google)**, prefix the
-endpoint's model ID with `google/` in `agents.defaults.model`. Use the same
-reference in `agents.defaults.models` with `agentRuntime.id: openclaw`:
-
-| Endpoint model ID              | Agent model reference                 |
-| ------------------------------ | ------------------------------------- |
-| `gemini-3.1-flash-lite`        | `google/gemini-3.1-flash-lite`        |
-| `google/gemini-3.1-flash-lite` | `google/google/gemini-3.1-flash-lite` |
-
-The first `google/` selects `models.providers.google` in OpenClaw. The rest is
-the model ID sent to the endpoint. Without a saved provider, set the route
-in that entry. The prefix does not select a credential or change which
-destination the Connection Template approves.
-
-Verify a tool call and its follow-up response before use. OpenClaw versions
-affected by [the streaming signature bug](https://github.com/openclaw/openclaw/pull/226839)
-can pass startup but lose the thought signature that Gemini needs after a tool call.
 
 ## Deployment overrides
 

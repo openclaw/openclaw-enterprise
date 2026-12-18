@@ -3228,8 +3228,6 @@ export const modelProviders = occSchema.table(
     displayName: text("display_name").notNull(),
     baseUrl: text("base_url").notNull(),
     protocol: text("protocol").$type<ModelProvider["protocol"]>().notNull(),
-    openClawProvider:
-      text("openclaw_provider").$type<NonNullable<ModelProvider["openClawProvider"]>>(),
     discovery: text("discovery").$type<NonNullable<ModelProvider["discovery"]>>(),
     models: jsonb("models").$type<ModelProvider["models"]>().notNull(),
     defaultModelId: text("default_model_id"),
@@ -3247,10 +3245,6 @@ export const modelProviders = occSchema.table(
     check(
       "model_providers_protocol_check",
       sql`${table.protocol} IN ('openai-responses', 'openai-completions')`,
-    ),
-    check(
-      "model_providers_openclaw_provider_check",
-      sql`${table.openClawProvider} IN ('openai', 'google')`,
     ),
     check("model_providers_discovery_check", sql`${table.discovery} IN ('all', 'specific')`),
     check(

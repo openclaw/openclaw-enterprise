@@ -413,9 +413,6 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 156 && completedCount > 156) {
     return "preModelProviderTemplates";
   }
-  if (count === 157 && completedCount > 157) {
-    return "preOpenClawProvider";
-  }
   if (count === completedCount) {
     return "completed";
   }

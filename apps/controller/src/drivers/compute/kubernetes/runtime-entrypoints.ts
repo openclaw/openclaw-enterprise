@@ -2612,14 +2612,11 @@ function runOpenClawAuthenticationProbe(fs, capMs, cleanup) {
     let output;
     try { output = JSON.parse(result.stdout); } catch { return probeFailure("INVALID_OUTPUT", "json"); }
     const results = output?.auth?.probes?.results;
-    // Custom providers and Google need an explicit key reference in the probe.
-    // Built-in ambient credentials retain the env source requirement.
-    const source = credentialEnvironment === "OCE_MODEL_API_KEY" || provider === "google" ? "models.json" : "env";
-    // OpenClaw reports a self-prefixed catalog ID only once. The request itself
-    // still needs Vertex's full google/<model> ID.
-    const reportedModel = provider === "google" && model.startsWith("google/google/") ? model.slice("google/".length) : model;
+    // Configured custom-provider env references are reported by native OpenClaw as
+    // models.json; built-in ambient credentials retain the env source requirement.
+    const source = credentialEnvironment === "OCE_MODEL_API_KEY" ? "models.json" : "env";
     if (!Array.isArray(results) || results.length !== 1 ||
-      results[0]?.provider !== provider || results[0].model !== reportedModel ||
+      results[0]?.provider !== provider || results[0].model !== model ||
       results[0].source !== source) return probeFailure("INVALID_OUTPUT", "shape");
     const status = results[0].status;
     if (status === "ok") return undefined;

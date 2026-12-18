@@ -172,11 +172,10 @@ Renewal and cleanup preserve exact ownership.
 
 `internal/occdev/kubernetes.go:writeInstallation` permits Node and pinned Codex model egress. Native workers connect outbound without an app-server endpoint. Compute binds `dedicated-native` with `inference: "worker"`; a missing or disconnected Harness fails without Gateway inference. Exact callbacks and session admission scope transport to the Agent.
 `apps/controller/src/drivers/compute/kubernetes/index.ts:nativeRuntimeConfiguration`
-projects the `openai` or [`google`](../reference/drivers/kubernetes-compute/model-provider.md#google-chat-completions)
-catalog and an environment SecretRef. It validates HTTPS endpoints, preserves
-ports and normalized paths, and defaults to the first. The Worker rechecks
-[request approval](credential-source-lifecycle.md#2-bind-and-admit-an-agent-revision) before delivery.
-Only the probe result collapses `google/google/` to `google/`.
+projects `models.providers.openai` and an environment SecretRef. It validates
+each HTTPS endpoint, preserves its port and normalized base path, and defaults
+to the first endpoint. The [Source preset or Static Template](credential-source-lifecycle.md#2-bind-and-admit-an-agent-revision)
+must approve the request. The Worker rechecks access before delivery.
 `apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts:NATIVE_WORKER_ENTRYPOINT`
 writes capacity/isolation settings and Driver-provided `OPENCLAW_WORKSPACE_DIR`;
 Compute and Sandbox supply private temporary directories.

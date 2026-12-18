@@ -37,7 +37,6 @@ export const modelProviderScenarios = {
     description:
       "An administrator manages Installation providers that use API keys or OAuth accounts.",
     steps: [
-      "Add a provider with the Google Vertex AI preset for demo-project in global. Check Gemini (Google) and the starter model without discovery. For a non-Gemini model, select Standard (OpenAI). Check that Chat Completions and the Vertex AI POST stay the same. Cancel.",
       "Edit Research inference. Select Research sign-in too. Save and reopen. Both templates should be checked.",
       "Clear both templates and try to save. Choose at least one matching template or cancel.",
       "Edit Team gateway. Check the private IPv4 address and port 8443 in the POST request. Chat Completions supports OpenClaw. Cancel.",
@@ -45,6 +44,7 @@ export const modelProviderScenarios = {
       "Cancel and choose Add model provider. Enter a name and use https://models.example.com/team/ai/ as the base URL. Check that the preview and Create connection template both show POST /team/ai/responses.",
       "Check the separate GET /team/ai/models preview. Save the template and choose Specific models. Add two model IDs and select a default.",
       "Turn credential filtering off to remove the GET preview, then turn it on, save and reopen the provider.",
+      "Cancel the edit. Choose Add model provider and apply the Google Vertex AI preset for demo-project in global. Check the Chat Completions POST and the starter model without discovery. Change the location to us-central1 and reapply. Check the regional host and path. Cancel.",
     ],
   },
   modelProvidersCreator: {

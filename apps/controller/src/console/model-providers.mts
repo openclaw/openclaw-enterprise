@@ -133,7 +133,6 @@ function confirmsProvider(saved: ModelProviderView, expected: ModelProviderSetti
     saved.displayName === expected.displayName &&
     saved.baseUrl === expected.baseUrl &&
     saved.protocol === expected.protocol &&
-    saved.openClawProvider === expected.openClawProvider &&
     saved.discovery === expected.discovery &&
     templates.size === expected.connectionTemplateIds.length &&
     expected.connectionTemplateIds.every((id) => templates.has(id)) &&
@@ -196,7 +195,7 @@ function vertexPreset(apply: (url: string) => void) {
     element(
       "p",
       { className: "hint" },
-      "Set up Chat Completions for your project and location. The preset starts with Gemini tool calls. You can change this below.",
+      "Set up Chat Completions for your project and location. Review the model IDs and token limits before saving.",
     ),
     setup,
   );
@@ -415,18 +414,6 @@ export function openModelProviderEditor(
     ...Object.entries(formats).map(([id, label]) => option(id, label)),
   );
   protocol.value = provider?.protocol ?? "openai-responses";
-  const openClawProvider = element(
-    "select",
-    {},
-    option("openai", "Standard (OpenAI)"),
-    option("google", "Gemini (Google)"),
-  );
-  openClawProvider.value = provider?.openClawProvider ?? "openai";
-  const providerField = field({
-    label: "Tool calls in OpenClaw",
-    control: openClawProvider,
-    help: "Choose Standard for non-Gemini models, even on Vertex AI. Choose Gemini for models that require Google thought signatures. Applies to new Agent configurations only.",
-  });
   const route = () => ({
     baseUrl: normalizeInferenceBaseUrl(baseUrl.value.trim()),
     protocol: protocol.value as InferenceProtocol,
@@ -482,7 +469,6 @@ export function openModelProviderEditor(
   const status = element("p", { className: "hint", role: "status" });
 
   function showDiscovery() {
-    providerField.hidden = protocol.value !== "openai-completions";
     lookup.hidden = !discovery();
     const url = baseUrl.value && baseUrl.validity.valid ? route().baseUrl : null;
     lookup.replaceChildren(
@@ -661,19 +647,21 @@ export function openModelProviderEditor(
     name.value ||= "Google Vertex AI";
     baseUrl.value = url;
     protocol.value = "openai-completions";
-    openClawProvider.value = "google";
     // Vertex lists publisher models separately, not at the inference endpoint's /models.
     specific.checked = true;
     filter.checked = false;
     removeEmptyStarter();
     if (!rows.length) {
-      addModel({ id: "google/gemini-3.1-flash-lite", contextWindow: 1048576, maxTokens: 65536 });
+      const id = "google/gemini-3.1-flash-lite";
+      addModel({ id, contextWindow: 1048576, maxTokens: 65536 });
       syncModels();
-      preferred.value = defaultModel.value = rows[0]!.modelId.value;
+      preferred.value = defaultModel.value = id;
     }
-    showScope();
     syncTemplates();
-    name.focus();
+    showScope();
+    if (validateFields([name, baseUrl])) {
+      name.focus();
+    }
   }
 
   function createTemplate() {
@@ -730,7 +718,7 @@ export function openModelProviderEditor(
       ? element(
           "p",
           { className: "hint" },
-          "Endpoint and model changes apply on the next deployment. Running revisions keep their settings.",
+          "Agents use changes on their next deployment. Running revisions keep their current settings.",
         )
       : null,
     element(
@@ -752,7 +740,6 @@ export function openModelProviderEditor(
       element("code", {}, "messages"),
       ".",
     ),
-    providerField,
     field({
       label: "Inference base URL",
       control: baseUrl,
@@ -819,8 +806,6 @@ export function openModelProviderEditor(
       displayName: name.value.trim(),
       ...(mode ? { discovery: mode } : {}),
       ...route(),
-      ...(!providerField.hidden &&
-        openClawProvider.value === "google" && { openClawProvider: "google" as const }),
       models: rows.map((row) => row.read()),
       ...(defaultModelId ? { defaultModelId } : {}),
       connectionTemplateIds,

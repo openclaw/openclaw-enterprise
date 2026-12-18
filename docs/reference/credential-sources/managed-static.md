@@ -64,10 +64,8 @@ Without a saved provider, the Harness selects the endpoint as follows.
   from Installation `runtime.modelProvider` or deployment `harnessOverrides.modelProvider`.
   Standalone web search (`supportsStandaloneWebSearch: true`) is refused for
   Template-backed Sources.
-- **Dedicated OpenClaw** uses `openai-responses` or `openai-completions` from
-  `models.providers.openai`. For [Google Chat Completions](../drivers/kubernetes-compute/model-provider.md#google-chat-completions),
-  use `models.providers.google` with `openai-completions`. You can override the
-  route with `harnessOverrides.modelProvider` when no saved provider is selected.
+- **Dedicated OpenClaw** uses `openai-responses` or `openai-completions`, resolved from `models.providers.openai` in the Agent Configuration or
+  overridden through deployment `harnessOverrides.modelProvider`.
 
 ### Codex PAT
 
