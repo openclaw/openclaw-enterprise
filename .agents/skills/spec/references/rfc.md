@@ -52,6 +52,10 @@ when relevant; do not enumerate implausible choices to fill a template. Keep
 required observable outcomes in the RFC and detailed execution in its plan.
 Use a diagram only when it clarifies an interaction or boundary.
 
+Under **Interface changes → Driver contracts**, apply the
+[Driver contract requirements](../../../../docs/contributing/rfcs.md#document-driver-contract-changes)
+for exact signatures and complete input/output declarations.
+
 A small change can retain a short delivery section. For a bigger feature, link
 an existing implementation plan or name the next `plan` step. Do not create a
 second document automatically unless the request includes planning.
