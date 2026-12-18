@@ -507,7 +507,7 @@ export function renderCredentialSources(context: Context) {
           setUnavailable(create, true, notice);
         },
       });
-    let startConsent: ReturnType<typeof prepareOAuthSource> | undefined;
+    let submitSelection: (() => Promise<void>) | undefined;
     const selectedTemplate = () =>
       templates.find((template) => `template:${template.id}` === choice.value);
     function renderCodexLogin() {
@@ -550,7 +550,7 @@ export function renderCredentialSources(context: Context) {
 
     function selectionChanged() {
       reset();
-      startConsent = undefined;
+      submitSelection = undefined;
       device?.setActive(false);
       device = null;
       details.replaceChildren();
@@ -567,12 +567,13 @@ export function renderCredentialSources(context: Context) {
       }
       if (!template || template.current.mode === "static") {
         showStatic(template?.id);
+        submitSelection = () => createStaticSource(template?.id);
         return;
       }
       if (!isOAuthTemplate(template)) {
         return;
       }
-      startConsent = prepareOAuthSource(context, template, {
+      submitSelection = prepareOAuthSource(context, template, {
         details,
         submit,
         result,
@@ -604,11 +605,7 @@ export function renderCredentialSources(context: Context) {
       if (pending || submit.disabled || dialog !== current || !validateFields([choice])) {
         return;
       }
-      if (startConsent) {
-        await startConsent();
-      } else {
-        await createStaticSource(selectedTemplate()?.id);
-      }
+      await submitSelection?.();
     });
   }
 

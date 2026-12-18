@@ -34,6 +34,12 @@ import type { ConsolePageContext } from "./page-context.mjs";
 type Context = Pick<ConsolePageContext, "request" | "isCurrent">;
 type TemplateNamespace = Pick<Namespace, "id" | "name">;
 type TemplatePrefill = { issuer?: string; tokenUrl?: string; mcpServerUrl?: string };
+type TemplateMode = ConnectionTemplate["current"]["mode"];
+export const templateAuthentication = {
+  oauth: { label: "OAuth", credential: "OAuth account" },
+  static: { label: "Static Template", credential: "API key" },
+} satisfies Record<TemplateMode, { label: string; credential: string }>;
+
 const GITHUB_DESTINATION_HOSTS = new Set(["github.com", "api.github.com"]);
 const GITHUB_DESTINATION_HINT =
   "For GitHub repository workflows, prefer GitHub App Repository Access for short-lived, repo-scoped tokens.";
@@ -337,7 +343,7 @@ export function renderConnectionTemplates(
             name: template.displayName,
             details: [
               scope,
-              oauth ? "OAuth" : "Static Template",
+              templateAuthentication[template.current.mode].label,
               templateDetails(template),
               String(template.current.version),
             ],
@@ -550,8 +556,7 @@ export function openConnectionTemplateEditor(
   const mode = element(
     "select",
     { id: "connection-template-authentication", disabled: !!template },
-    option("oauth", "OAuth"),
-    option("static", "Static Template"),
+    ...Object.entries(templateAuthentication).map(([value, { label }]) => option(value, label)),
   );
   mode.value = version?.mode ?? "oauth";
   const oauthSetup = element(
@@ -819,7 +824,7 @@ export function openConnectionTemplateEditor(
   function showMode() {
     const isStatic = mode.value === "static";
     staticFields.hidden = staticFields.disabled = !isStatic;
-    oauthFields.hidden = oauthFields.disabled = isStatic;
+    oauthFields.hidden = oauthFields.disabled = mode.value !== "oauth";
     const isManual = oauthSetup.value === "manual";
     manual.hidden = manual.disabled = !isManual;
     remote.hidden = remote.disabled = isManual;
@@ -911,7 +916,7 @@ export function openConnectionTemplateEditor(
     // OCC discovers every selected server on save. The single-server form
     // obtains its issuer from the administrator's interactive preview.
     const mcpIssuer = mcpProvider?.oauthMetadata.issuer ?? observed?.issuer;
-    if (!isStatic && oauthSetup.value !== "manual" && !mcpIssuer) {
+    if (mode.value === "oauth" && oauthSetup.value === "mcp_discovery" && !mcpIssuer) {
       status.textContent = "Discover the MCP server and select its authorization server first.";
       return;
     }
@@ -919,7 +924,7 @@ export function openConnectionTemplateEditor(
     if (mcpFields) {
       Object.assign(authorizationParameters, mcpProvider?.oauthMetadata.authorizationParameters);
     }
-    for (const line of isStatic || mcpFields
+    for (const line of mode.value !== "oauth" || mcpFields
       ? []
       : parameters.value.split("\n").filter((line) => line.trim())) {
       const split = line.indexOf("=");
@@ -946,18 +951,19 @@ export function openConnectionTemplateEditor(
       oauthSetup.value === "manual"
         ? sharedCallback.checked
         : observed?.authorizationResponseIssParameterSupported === true;
+    const settings = {
+      static: () => ({ mode: "static" as const, destinations: staticValues }),
+      oauth: oauthSettings,
+    } satisfies { [M in TemplateMode]: () => { mode: M } };
     const body = {
       displayName: name.value.trim(),
       ...(!template && { namespaceId: availabilityNamespace(scope) }),
       ...(oauthVersion?.oauthMetadata.setup === "mcp_discovery" && {
         expectedVersion: oauthVersion.version,
       }),
-      ...templateSettings(),
+      ...settings[mode.value as TemplateMode](),
     };
-    function templateSettings() {
-      if (isStatic) {
-        return { mode: "static" as const, destinations: staticValues };
-      }
+    function oauthSettings() {
       if (oauthSetup.value === "manual") {
         return {
           mode: "oauth" as const,

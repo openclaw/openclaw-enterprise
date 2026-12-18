@@ -11,16 +11,20 @@ import {
 
 export const CONNECTION_CALLBACK_PATH = "/oauth/callback";
 
-/** Versions that use the same exact authorization server endpoints can share a callback. */
-export function connectionCallbackPath(oauthMetadata: OAuthTemplateMetadata): string {
-  if (oauthMetadata.useSharedCallback) {
+/** The callback ID identifies the three public endpoint URLs, not a Client or credential. */
+export function connectionCallbackPath({
+  issuer,
+  authorizationUrl,
+  tokenUrl,
+  useSharedCallback,
+}: Pick<
+  OAuthTemplateMetadata,
+  "issuer" | "authorizationUrl" | "tokenUrl" | "useSharedCallback"
+>): string {
+  if (useSharedCallback) {
     return CONNECTION_CALLBACK_PATH;
   }
-  const endpoints = JSON.stringify([
-    oauthMetadata.issuer,
-    oauthMetadata.authorizationUrl,
-    oauthMetadata.tokenUrl,
-  ]);
+  const endpoints = JSON.stringify([issuer, authorizationUrl, tokenUrl]);
   const id = createHash("sha256").update(endpoints).digest().subarray(0, 16).toString("base64url");
   return CONNECTION_CALLBACK_PATH + "/" + id;
 }

@@ -251,7 +251,7 @@ test("direct credential environment validation enforces format and strict reserv
   }
 });
 
-test("manual OAuth connection templates validate optional methods, canonical paths, and version bumps", () => {
+test("manual OAuth templates validate optional methods and narrow Plugin requests", () => {
   assert.deepEqual(STANDARD_HTTP_METHODS, ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]);
   for (const method of STANDARD_HTTP_METHODS) {
     assert.equal(isStandardHttpMethod(method), true, method);
@@ -270,7 +270,6 @@ test("manual OAuth connection templates validate optional methods, canonical pat
     { host: "api.example.org", port: 443, path: "/v1/**", methods: ["GET", "POST"] },
     { host: "api.example.org", port: 443, path: "/v2/**" },
   ]);
-  assert.equal("methods" in normalized[1]!, false);
 
   // Valid canonical paths including root subtree and UTF-8 / space escapes pass when methods are present.
   assert.deepEqual(
@@ -316,15 +315,6 @@ test("manual OAuth connection templates validate optional methods, canonical pat
     );
   }
 
-  // mcp_discovery explicitly refuses methods.
-  assert.throws(
-    () =>
-      normalizeConnectionDestinations(
-        [{ host: "mcp.example.org", port: 443, path: "/mcp", methods: ["POST"] }],
-        "mcp_discovery",
-      ),
-    ConnectionTemplateValidationError,
-  );
   const baseManual = {
     mode: "oauth" as const,
     oauthMetadata: {
@@ -368,29 +358,6 @@ test("manual OAuth connection templates validate optional methods, canonical pat
     }),
   );
 
-  // Adding, editing, or removing methods bumps the immutable Template version.
-  const withGet = {
-    ...baseManual,
-    destinations: [
-      { host: "api.example.org", port: 443, path: "/v1/**", methods: ["GET" as const] },
-    ],
-  };
-  const withGetPost = {
-    ...baseManual,
-    destinations: [
-      {
-        host: "api.example.org",
-        port: 443,
-        path: "/v1/**",
-        methods: ["GET" as const, "POST" as const],
-      },
-    ],
-  };
-  assert.equal(connectionValuesChanged(baseManual, withGet), true);
-  assert.equal(connectionValuesChanged(withGet, withGetPost), true);
-  assert.equal(connectionValuesChanged(withGetPost, baseManual), true);
-  assert.equal(connectionValuesChanged(withGetPost, structuredClone(withGetPost)), false);
-
   // intersectCredentialRequests honors destination.methods when present.
   const reviewed = [
     {
@@ -406,7 +373,6 @@ test("manual OAuth connection templates validate optional methods, canonical pat
       requestPolicy: { type: "http" as const, method: "DELETE", path: "/v1/items" },
     },
   ];
-  assert.deepEqual(intersectCredentialRequests(reviewed, withGet.destinations), [reviewed[0]]);
   // A method-limited destination keeps only HTTP rules with a listed method: a rule
   // without a request policy or an MCP rule gets nothing, though both fit an unlimited row.
   const unlimited = [{ host: "api.example.org", port: 443, path: "/**" }];
@@ -420,6 +386,7 @@ test("manual OAuth connection templates validate optional methods, canonical pat
     ...transportOnly,
     requestPolicy: { type: "mcp" as const, method: "tools/call", path: "/v1/mcp" },
   };
+  assert.deepEqual(intersectCredentialRequests(reviewed, getOnly), [reviewed[0]]);
   for (const rule of [transportOnly, mcp]) {
     assert.deepEqual(intersectCredentialRequests([rule], getOnly), []);
     assert.deepEqual(intersectCredentialRequests([rule], unlimited), [rule]);

@@ -5416,19 +5416,15 @@ test(
         // a direct route, and each saved exact rule for its host loses port 443, whatever its
         // executable. A saved wildcard rule that covers the host is refused.
         const networkingPath = `${directBase}/agents/${openclawAgent.id}/sandbox-policy/networking`;
-        const deployOpenClaw = async () => {
-          const deployed = (
-            await directRequest(
-              "POST",
-              `${directBase}/agents/${openclawAgent.id}/deploy`,
-              {},
-              202,
-              defaultOpenShellApp,
-            )
-          ).data;
-          const stored = await state.read((view) =>
-            view.revisions.findRevision(directNamespaceId, openclawAgent.id, deployed.id),
+        const deployOpenClaw = async () =>
+          (await directRequest("POST", `${directBase}/agents/${openclawAgent.id}/deploy`, {}, 202))
+            .data;
+        const readOpenClaw = (id: string) =>
+          state.read((view) =>
+            view.revisions.findRevision(directNamespaceId, openclawAgent.id, id),
           );
+        const deployPolicy = async () => {
+          const stored = await readOpenClaw((await deployOpenClaw()).id);
           assert.ok(stored?.credentialDeployment);
           return stored.credentialDeployment;
         };
@@ -5439,7 +5435,7 @@ test(
               (host === "api.crm.example" || host === "api.billing.example"),
           );
 
-        const withoutRule = await deployOpenClaw();
+        const withoutRule = await deployPolicy();
         const directRoutes = withoutRule.bindings
           .filter(({ bindingRef }) => bindingRef.startsWith("credential_source:"))
           .flatMap(({ injectionPolicy }) => injectionPolicy.allowedRequests);
@@ -5470,7 +5466,7 @@ test(
           },
           200,
         );
-        const withRules = await deployOpenClaw();
+        const withRules = await deployPolicy();
         // A rule that names a glob executable is an ordinary saved rule: it loses port 443 on the
         // direct host like any other. A wildcard rule that does not reach port 443 stays as saved.
         assert.deepEqual(
@@ -5843,30 +5839,26 @@ test(
           assert.deepEqual(await effects(), before);
         };
 
+        const saveCrmMethods = async (methods: string[]) => {
+          const result = await directRequest(
+            "PATCH",
+            `/connection-templates/${crmTemplateV1.id}`,
+            {
+              mode: "static",
+              destinations: [
+                { methods: ["GET"], host: "api.crm.example", port: 443, path: "/v1/contacts/**" },
+                { methods, host: "api.crm.example", port: 443, path: "/v1/contacts" },
+              ],
+            },
+            200,
+          );
+          return result.data.current.version;
+        };
+
         // Narrow CRM before widening Billing. No committed state authorizes
         // both the old CRM routes and the new Billing methods.
         await expectTemplateRace(openclawAgent, modelSource.id, {}, async () => {
-          const crmTemplateV2 = (
-            await directRequest(
-              "PATCH",
-              `/connection-templates/${crmTemplateV1.id}`,
-              {
-                mode: "static",
-                destinations: [
-                  { methods: ["GET"], host: "api.crm.example", port: 443, path: "/v1/contacts/**" },
-                  {
-                    methods: ["POST", "PUT"],
-                    host: "api.crm.example",
-                    port: 443,
-                    path: "/v1/contacts",
-                  },
-                ],
-              },
-              200,
-            )
-          ).data;
-          assert.equal(crmTemplateV2.current.version, 2);
-
+          assert.equal(await saveCrmMethods(["POST", "PUT"]), 2);
           const updated = await directRequest(
             "PATCH",
             `/connection-templates/${billingTemplate.id}`,
@@ -5906,13 +5898,13 @@ test(
           }
         }
 
-        // A fresh deployment freezes both current versions and their request policies together.
-        const admittedOpenClaw = (
-          await directRequest("POST", `${directBase}/agents/${openclawAgent.id}/deploy`, {}, 202)
-        ).data;
-        const storedOpenClaw = await state.read((view) =>
-          view.revisions.findRevision(directNamespaceId, openclawAgent.id, admittedOpenClaw.id),
-        );
+        // Withdraw only PUT. Read both revisions after redeployment to verify the old policy stayed frozen.
+        const original = await deployOpenClaw();
+        assert.equal(await saveCrmMethods(["POST"]), 3);
+        const admittedOpenClaw = await deployOpenClaw();
+        const previous = await readOpenClaw(original.id);
+        const storedOpenClaw = await readOpenClaw(admittedOpenClaw.id);
+        assert.ok(previous?.credentialDeployment);
         assert.ok(storedOpenClaw?.credentialDeployment);
         assert.deepEqual(
           storedOpenClaw.credentialSources?.find(({ sourceId }) => sourceId === crmSource.id),
@@ -5920,7 +5912,7 @@ test(
             sourceId: crmSource.id,
             sourceType: "static",
             tokenServiceInstanceId: instanceId,
-            connectionTemplate: { id: crmTemplateV1.id, version: 2 },
+            connectionTemplate: { id: crmTemplateV1.id, version: 3 },
           },
         );
         assert.deepEqual(
@@ -5984,29 +5976,33 @@ test(
             },
           ],
         );
-        assert.deepEqual(
-          storedOpenClaw.credentialDeployment.bindings.find(
+        for (const [policy, methods] of [
+          [previous.credentialDeployment, ["POST", "PUT"]],
+          [storedOpenClaw.credentialDeployment, ["POST"]],
+        ] as const) {
+          const crm = policy.bindings.find(
             ({ bindingRef }) => bindingRef === `credential_source:${crmSource.id}`,
-          )?.injectionPolicy,
-          {
-            allowedRequests: [
-              ...["POST", "PUT"].map((method) => ({
-                binary: ANY_EXECUTABLE,
-                host: "api.crm.example",
-                ports: [{ from: 443, to: 443 }],
-                requestPolicy: { type: "http", method, path: "/v1/contacts" },
-                presentation: { header: "authorization" },
-              })),
-              {
-                binary: ANY_EXECUTABLE,
-                host: "api.crm.example",
-                ports: [{ from: 443, to: 443 }],
-                requestPolicy: { type: "http", method: "GET", path: "/v1/contacts/**" },
-                presentation: { header: "authorization" },
-              },
-            ],
-          },
-        );
+          );
+          const routes = [
+            ...methods.map((method) => ({ type: "http", method, path: "/v1/contacts" })),
+            { type: "http", method: "GET", path: "/v1/contacts/**" },
+          ].map((requestPolicy) => ({
+            binary: ANY_EXECUTABLE,
+            host: "api.crm.example",
+            ports: [{ from: 443, to: 443 }],
+            requestPolicy,
+          }));
+          assert.deepEqual(
+            crm?.injectionPolicy.allowedRequests,
+            routes.map((route) => ({ ...route, presentation: { header: "authorization" } })),
+          );
+          assert.deepEqual(
+            policy.networkAccessPolicy.allowed.filter(
+              (rule) => rule.host === "api.crm.example" && rule.requestPolicy,
+            ),
+            routes,
+          );
+        }
         assert.deepEqual(
           storedOpenClaw.credentialDeployment.bindings.find(
             ({ bindingRef }) => bindingRef === `credential_source:${billingSource.id}`,
@@ -6851,7 +6847,7 @@ test(
             };
             for (const [template, destination, version] of [
               [modelTemplate, modelDestination, 2],
-              [crmTemplateV1, crmDestination, 3],
+              [crmTemplateV1, crmDestination, 4],
             ] as const) {
               await expectTemplateRace(codexAgent, mixedModel.id, body, async () => {
                 const updated = await directRequest(
@@ -6884,7 +6880,7 @@ test(
               [
                 {
                   sourceId: crmSource.id,
-                  connectionTemplate: { id: crmTemplateV1.id, version: 3 },
+                  connectionTemplate: { id: crmTemplateV1.id, version: 4 },
                 },
                 {
                   sourceId: mixedModel.id,

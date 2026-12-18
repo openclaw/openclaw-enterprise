@@ -226,7 +226,7 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
         throw new ScopeViolationError("The connection template does not exist.");
       }
       if (template.current.mode !== "oauth") {
-        throw new ResourceStateConflictError("A static template cannot use an OAuth client.");
+        throw new ResourceStateConflictError("Choose an OAuth Template to use an OAuth client.");
       }
       const version = template.current;
       const owner = deps.selectedTokenServiceDriver();
@@ -263,7 +263,7 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
       }
       const version = template.current;
       if (version.mode !== "oauth") {
-        throw new ResourceStateConflictError("A static template cannot start OAuth consent.");
+        throw new ResourceStateConflictError("Choose an OAuth Template to start consent.");
       }
       // The picker checked the displayed endpoints. Pin that decision under the Template lock.
       if (

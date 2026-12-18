@@ -410,11 +410,21 @@ export function connectionValuesChanged(
   if (!sameDestinations(saved.destinations, proposed.destinations)) {
     return true;
   }
-  if (saved.mode !== "oauth" || proposed.mode !== "oauth") {
-    return saved.mode !== proposed.mode;
+  switch (saved.mode) {
+    case "static":
+      return proposed.mode !== "static";
+    case "oauth":
+      return (
+        proposed.mode !== "oauth" ||
+        oauthSettingsChanged(saved.oauthMetadata, proposed.oauthMetadata)
+      );
   }
-  const current = saved.oauthMetadata;
-  const next = proposed.oauthMetadata;
+}
+
+function oauthSettingsChanged(
+  current: OAuthTemplateMetadata,
+  next: OAuthTemplateMetadata,
+): boolean {
   return (
     current.setup !== next.setup ||
     current.mcpServers?.length !== next.mcpServers?.length ||

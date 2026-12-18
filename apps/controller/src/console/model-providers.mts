@@ -12,7 +12,11 @@ import {
   requestFailure,
   refusedAsNonAdministrator,
 } from "./api-client.mjs";
-import { connectionTemplates, openConnectionTemplateEditor } from "./connection-templates.mjs";
+import {
+  connectionTemplates,
+  openConnectionTemplateEditor,
+  templateAuthentication,
+} from "./connection-templates.mjs";
 import {
   button,
   element,
@@ -325,12 +329,12 @@ export async function providerEnrollmentTemplates(
 
 export function providerTemplateLabel(template: ConnectionTemplate, choices: ConnectionTemplate[]) {
   const { id, displayName, current } = template;
-  const method = current.mode === "oauth" ? "OAuth account" : "API key";
+  const { credential } = templateAuthentication[current.mode];
   const duplicate = choices.some(
     (other) =>
       other.id !== id && other.displayName === displayName && other.current.mode === current.mode,
   );
-  return `${displayName} · ${method}` + (duplicate ? " · " + id : "");
+  return `${displayName} · ${credential}` + (duplicate ? " · " + id : "");
 }
 
 export function renderModelProviders(context: Context) {

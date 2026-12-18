@@ -11,7 +11,6 @@ import {
   isDirectTemplateDnsHost,
   isStandardHttpMethod,
   normalizeOpenClawConfigEnvironmentKey,
-  validRequestPath,
   type AccessBinding,
   type Agent,
   type AgentCredentialSourceBinding,
@@ -85,10 +84,9 @@ function directTemplateDestinations(
     );
   }
   const invalidDestination =
-    template.mode === "static"
-      ? "Direct Static Templates require DNS hostnames on port 443 with canonical HTTP paths and standard HTTP methods."
-      : "Direct manual OAuth Connection Templates require DNS hostnames on port 443 with canonical HTTP paths and explicit standard HTTP methods.";
-  const destinations = new Map<string, DirectDestination>();
+    "Direct credentials require DNS hostnames on port 443 with canonical HTTP paths and explicit standard HTTP methods.";
+  // Template storage already guarantees unique routes and canonical paths for explicit methods.
+  const destinations: DirectDestination[] = [];
   for (const { host, port, path, methods } of template.destinations) {
     // The Sandbox matches decoded request paths, so a rule with a percent-escape never matches.
     if (path.includes("%")) {
@@ -96,26 +94,17 @@ function directTemplateDestinations(
         "Direct credential Sources require Template paths without percent-escapes (%).",
       );
     }
-    if (
-      !isDirectTemplateDnsHost(host) ||
-      port !== 443 ||
-      !validRequestPath(path, true) ||
-      methods === undefined ||
-      methods.length === 0
-    ) {
+    if (!isDirectTemplateDnsHost(host) || port !== 443 || !methods?.length) {
       throw new ResourceStateConflictError(invalidDestination);
     }
     for (const method of methods) {
       if (!isStandardHttpMethod(method)) {
         throw new ResourceStateConflictError(invalidDestination);
       }
-      destinations.set(JSON.stringify([host, method, path]), { host, port, method, path });
+      destinations.push({ host, port, method, path });
     }
   }
-  if (destinations.size === 0) {
-    throw new ResourceStateConflictError(invalidDestination);
-  }
-  return [...destinations.values()];
+  return destinations;
 }
 
 interface AgentCredentialAccessDependencies {

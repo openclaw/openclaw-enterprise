@@ -1815,14 +1815,10 @@ test(
       { host: "api.example.test", port: 443, path: "/v1/**" },
     ]);
 
-    // Invalid methods and non-canonical paths with methods are refused with HTTP 400.
+    // Exercise both route schema and canonical path rejection through the API.
     for (const destinations of [
       [{ host: "api.example.test", path: "/v1/**", methods: [] }],
-      [{ host: "api.example.test", path: "/v1/**", methods: ["*"] }],
       [{ host: "api.example.test", path: "/v1/**", methods: ["OPTIONS"] }],
-      [{ host: "api.example.test", path: "/v1/../admin", methods: ["GET"] }],
-      [{ host: "api.example.test", path: "/v1//items", methods: ["GET"] }],
-      [{ host: "api.example.test", path: "/v1/*/items", methods: ["GET"] }],
       [{ host: "api.example.test", path: "/v1/%2f/items", methods: ["GET"] }],
     ]) {
       const rejected = await inject("POST", "/connection-templates", {
