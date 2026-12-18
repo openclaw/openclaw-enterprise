@@ -483,7 +483,12 @@ test(
     const platformNamespace = `oce-provisioning-${hash(installationId)}`;
     await kubectl("create", "namespace", platformNamespace);
     context.after(() => deleteNamespaces(platformNamespace));
-    const controller = await createScopedController(context, installationId, platformNamespace);
+    const controller = await createScopedController(
+      context,
+      installationId,
+      platformNamespace,
+      "openclaw-enterprise-worker",
+    );
     await kubectl(
       "patch",
       "clusterrole",
@@ -545,6 +550,7 @@ test(
       kubernetesNamespaceName,
       controller,
       platformNamespace,
+      gatewayName: gatewayRouting.gatewayName,
     });
   },
 );
