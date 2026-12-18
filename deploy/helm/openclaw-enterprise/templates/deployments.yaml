@@ -1,7 +1,27 @@
 {{- $repositoryBroker := .Values.repositoryCredentials.enabled }}
 {{- $repositoryGit := include "openclaw.repositoryCredentials.gitEnabled" . }}
 {{- $repositoryRegistry := .Values.repositoryCredentials.registryConfigMapName }}
+{{- $provider := (default dict .Values.googleWorkloadIdentity).provider }}
+{{- if $provider }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: openclaw-enterprise-google-workload-identity
+  labels:
+    {{- include "openclaw.labels" (dict "root" $ "component" "api") | nindent 4 }}
+data:
+  credentials.json: |
+    {
+      "type": "external_account",
+      "audience": "//iam.googleapis.com/{{ $provider }}",
+      "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
+      "token_url": "https://sts.googleapis.com/v1/token",
+      "credential_source": {"file": "/var/run/secrets/google/token"}
+    }
+{{- end }}
 {{- range $component := list "api" "worker" }}
+{{- $google := and (eq $component "api") $provider }}
 {{- $omitOperator := and (eq $component "api") $.Values.backend.openshell.operatorWorkerOnly }}
 {{- $mountOperator := and $.Values.backend.openshell.operatorSecretName (not $omitOperator) }}
 {{- $oidcCa := and (eq $component "api") $.Values.auth.oidc $.Values.auth.oidc.enabled $.Values.auth.oidc.caSecretName }}
@@ -49,8 +69,11 @@ spec:
     metadata:
       labels:
         {{- include "openclaw.labels" (dict "root" $ "component" $component) | nindent 8 }}
-      {{- if or $.Values.controlPlane.installationChecksum (and (eq $component "api") $.Values.api.consoleTheme.configMapName $.Values.api.consoleTheme.checksum) }}
+      {{- if or $google $.Values.controlPlane.installationChecksum (and (eq $component "api") $.Values.api.consoleTheme.configMapName $.Values.api.consoleTheme.checksum) }}
       annotations:
+        {{- if $google }}
+        openclaw.dev/google-workload-identity: {{ $provider | sha256sum | quote }}
+        {{- end }}
         {{- with $.Values.controlPlane.installationChecksum }}
         openclaw.dev/installation-checksum: {{ . | quote }}
         {{- end }}
@@ -74,6 +97,18 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       volumes:
+        {{- if $google }}
+        - name: google-workload-identity
+          projected:
+            defaultMode: 288
+            sources:
+              - serviceAccountToken:
+                  audience: {{ printf "https://iam.googleapis.com/%s" $provider | quote }}
+                  expirationSeconds: 3600
+                  path: token
+              - configMap:
+                  name: openclaw-enterprise-google-workload-identity
+        {{- end }}
         {{- if $.Values.vaultPrivateStore.enabled }}
         - name: vault-identity
           projected:
@@ -249,6 +284,12 @@ spec:
         {{- end }}
         {{- end }}
         {{- end }}
+        {{- with $.Values.installation.platformManifestConfigMap }}
+        - name: platform-manifests
+          configMap:
+            name: {{ . | quote }}
+            defaultMode: 0444
+        {{- end }}
         - name: installation-startup
           secret:
             secretName: {{ $.Values.installation.secretName | quote }}
@@ -389,6 +430,13 @@ spec:
             {{- include "openclaw.resourceRequirements" (dict "name" "resources" "requirements" $.Values.resources) }}
             {{- toYaml $.Values.resources | nindent 12 }}
           env:
+            {{- if $google }}
+            # Without the pool project the SDK calls Resource Manager to discover it.
+            - name: GOOGLE_CLOUD_PROJECT
+              value: {{ index (splitList "/" $provider) 1 | quote }}
+            - name: GOOGLE_APPLICATION_CREDENTIALS
+              value: /var/run/secrets/google/credentials.json
+            {{- end }}
             {{- if $.Values.installation.provisionSecretStore }}
             - name: OCC_INSTALLATION_SECRET_NAMESPACE
               value: {{ include "openclaw.installationSecretNamespace" $ | quote }}
@@ -571,6 +619,11 @@ spec:
               value: {{ include "openclaw.positiveSafeInteger" (dict "name" "worker.convergenceTimeoutMs" "value" $.Values.worker.convergenceTimeoutMs) | quote }}
             {{- end }}
           volumeMounts:
+            {{- if $google }}
+            - name: google-workload-identity
+              mountPath: /var/run/secrets/google
+              readOnly: true
+            {{- end }}
             {{- if $.Values.vaultPrivateStore.enabled }}
             - name: vault-identity
               mountPath: /var/run/secrets/vault
@@ -652,6 +705,11 @@ spec:
               mountPath: /run/openclaw/repository-control
             {{- end }}
             {{- end }}
+            {{- end }}
+            {{- if $.Values.installation.platformManifestConfigMap }}
+            - name: platform-manifests
+              mountPath: /etc/oce/platform
+              readOnly: true
             {{- end }}
             - name: installation-startup
               mountPath: /etc/openclaw/installation

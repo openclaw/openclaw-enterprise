@@ -1,6 +1,7 @@
 import {
   ConnectionTemplateValidationError,
   isApprovedDestinationHost,
+  type ConnectionEndpoint,
   type ConnectionTemplateSettings,
 } from "./connection-templates.ts";
 
@@ -56,7 +57,7 @@ export interface ModelProviderSettings {
   readonly discovery?: "all" | "specific";
   readonly models: readonly ModelProviderModel[];
   readonly defaultModelId?: string;
-  readonly connectionTemplateId: string;
+  readonly connectionTemplateIds: readonly string[];
 }
 
 export interface ModelProvider extends ModelProviderSettings {
@@ -108,21 +109,14 @@ export function inferenceKeyDestination(baseUrl: string, protocol: InferenceProt
   };
 }
 
-/** A provider can use a static credential only for a request its template approves. */
+/** An OAuth destination without an explicit POST does not authorize model inference. */
 export function modelProviderRequestApproved(
   provider: Pick<ModelProviderSettings, "baseUrl" | "protocol">,
   template: Readonly<ConnectionTemplateSettings>,
 ): boolean {
-  if (template.mode !== "static") {
-    return false;
-  }
   const request = inferenceKeyDestination(provider.baseUrl, provider.protocol);
-  return template.destinations.some((destination) => {
-    if (
-      destination.host !== request.host ||
-      destination.port !== request.port ||
-      destination.method !== request.method
-    ) {
+  function matches(destination: ConnectionEndpoint) {
+    if (destination.host !== request.host || destination.port !== request.port) {
       return false;
     }
     if (!destination.path.endsWith("/**")) {
@@ -130,5 +124,14 @@ export function modelProviderRequestApproved(
     }
     const prefix = destination.path.slice(0, -3);
     return request.path === prefix || request.path.startsWith(prefix + "/");
-  });
+  }
+  if (!template.grantType) {
+    return template.destinations.some((row) => row.method === request.method && matches(row));
+  }
+  return (
+    template.grantType === "authorization_code" &&
+    template.mode === "manual" &&
+    template.configured &&
+    template.destinations.some((row) => row.methods?.includes(request.method) && matches(row))
+  );
 }

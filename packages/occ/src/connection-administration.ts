@@ -8,7 +8,7 @@ import {
   type ConnectionTemplate,
   type ConnectionTemplateValues,
   type ConnectionTemplateSettings,
-  type StaticKeyTemplateValues,
+  type DestinationTemplateValues,
   type JwtBearerTemplateValues,
   validateOAuthUrl,
   type StandardHttpMethod,
@@ -29,7 +29,7 @@ interface OAuthTemplateSettings {
   readonly authorizationParameters?: Readonly<Record<string, string>>;
 }
 type TemplateInput =
-  | StaticKeyTemplateValues
+  | DestinationTemplateValues
   | JwtBearerTemplateValues
   | {
       readonly grantType: "authorization_code";
@@ -86,7 +86,7 @@ async function effectiveConnectionTemplate(
   input: TemplateInput,
   discover: DiscoverMcp,
 ): Promise<ConnectionTemplateSettings> {
-  if (input.mode === "static") {
+  if (input.mode === "static" || input.mode === "gcp-workload-identity") {
     return { mode: input.mode, destinations: normalizeStaticKeyDestinations(input.destinations) };
   }
   if (input.grantType === "jwt_bearer") {
@@ -363,7 +363,10 @@ export function createConnectionAdministration({
   ) {
     // Resolve the exact authorized target and immutable authentication method before discovery.
     const template = await getConnectionTemplate(principalId, id);
-    if ("mode" in input && template.current.grantType !== input.grantType) {
+    if (
+      "mode" in input &&
+      (template.current.grantType ?? template.current.mode) !== (input.grantType ?? input.mode)
+    ) {
       throw new ResourceStateConflictError(
         "Create a new connection template to change its authentication method.",
       );

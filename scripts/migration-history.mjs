@@ -402,6 +402,21 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preModelProviderDiscovery";
   }
   if (count === 153 && completedCount > 153) {
+    return "prePlatformDrivers";
+  }
+  if (count === 154 && completedCount > 154) {
+    return "preOAuthModelProviders";
+  }
+  if (count === 155 && completedCount > 155) {
+    return "preRetireSavedRepositoryPolicy";
+  }
+  if (count === 156 && completedCount > 156) {
+    return "preModelProviderTemplates";
+  }
+  if (count === 157 && completedCount > 157) {
+    return "preGcpWorkloadIdentity";
+  }
+  if (count === 158 && completedCount > 158) {
     return "preJwtBearerTemplates";
   }
   if (count === completedCount) {

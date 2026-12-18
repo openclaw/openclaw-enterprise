@@ -9,7 +9,7 @@ import {
   RevisionId,
   Meta,
   SandboxPolicyVersion,
-  RepositoryNetworkGrantSchema as RepositoryNetworkLimitSchema,
+  RepositoryNetworkGrantSchema,
 } from "./common.ts";
 import { maxRepositoryNetworkGrants } from "../repository-network-policy.ts";
 import {
@@ -35,33 +35,6 @@ export const SandboxPolicyRevisionParams = Type.Object(
   { additionalProperties: false },
 );
 
-const RepositoryApiLevelSchema = Type.Union([
-  Type.Literal("none"),
-  Type.Literal("read"),
-  Type.Literal("write"),
-]);
-const RepositoryNetworkGrantSchema = Type.Object(
-  {
-    ...RepositoryNetworkLimitSchema.properties,
-    apiLimits: Type.Optional(
-      Type.Object(
-        {
-          default: Type.Optional(Type.Literal("none")),
-          issues: Type.Optional(RepositoryApiLevelSchema),
-          pull_requests: Type.Optional(RepositoryApiLevelSchema),
-        },
-        {
-          additionalProperties: false,
-          minProperties: 1,
-          description:
-            "Saved limits for native API routes. Write permits read and creation. Unspecified resources inherit unless default is none.",
-        },
-      ),
-    ),
-  },
-  { additionalProperties: false },
-);
-
 export const SandboxPolicyApplicationSchema = Type.Object(
   {
     id: Type.String({ format: "uuid" }),
@@ -82,13 +55,6 @@ export const SandboxPolicySchema = Type.Object(
     agentId: AgentId,
     version: SandboxPolicyVersion,
     additions: SandboxNetworkGrantsSchema,
-    repositoryNetworkPolicy: Type.Optional(
-      Type.Array(RepositoryNetworkGrantSchema, {
-        description:
-          "Read-only legacy repository grants. An empty list denies all repository grants. To end access from earlier grants on a running Agent, stop the Agent and wait for Stop to succeed. The Sandbox network policy may separately allow public Git reads.",
-        maxItems: maxRepositoryNetworkGrants,
-      }),
-    ),
     application: Type.Optional(SandboxPolicyApplicationSchema),
     applied: Type.Optional(
       Type.Object(
@@ -115,12 +81,12 @@ export const SandboxPolicyViewResponse = Type.Object(
         policy: SandboxPolicySchema,
         configuration: Type.Optional(DriverConfigurationDescriptorSchema),
         editingEnabled: Type.Boolean(),
-        protectedExecution: Type.Union([Type.Boolean(), Type.Null()], {
+        protectedExecution: Type.Boolean({
           description:
-            "Null when the controller cannot read the active revision for a saved repository policy. See unavailableReason. True when the active revision uses staged credential delivery.",
+            "True when the active revision requires a new deployment to apply network additions.",
         }),
         ceiling: SandboxNetworkGrantsSchema,
-        repositoryNetworkPolicyCeiling: Type.Array(RepositoryNetworkLimitSchema, {
+        repositoryNetworkPolicyCeiling: Type.Array(RepositoryNetworkGrantSchema, {
           description:
             "Repository access levels the current policy owner approved for this Namespace when the view was generated.",
           maxItems: maxRepositoryNetworkGrants,
@@ -210,7 +176,7 @@ export const SandboxPolicyApplyBody = Type.Object(
   {
     additionalProperties: false,
     description:
-      "Omit additions to apply the saved version. Supply the complete additions array (empty to clear) to save the next version and queue its application in one transaction. This operation returns HTTP 409 when the saved policy or active Agent revision has a repository network policy. Applying the saved repository policy requires a deployment that can enforce it. Use a controller and Worker that support the active revision to stop the Agent and confirm its workload has stopped.",
+      "Omit additions to apply the saved version. Supply the complete additions array (empty to clear) to save the next version and queue its application in one transaction. If the active revision has a repository network policy, this operation returns HTTP 409. Deploy a new revision to apply the saved additions.",
   },
 );
 export const SandboxPolicyEditingBody = Type.Object(

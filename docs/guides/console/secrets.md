@@ -12,6 +12,8 @@ You need Source `create` in a ready Namespace.
 2. Choose the matching model preset, **Static credential** for a general value,
    or an available [Connection Template](../../reference/connection-templates.md).
 3. For a static Source, enter a name and value and select **Create Source**.
+   For [Google workload identity](google-workload-identity.md), an Installation
+   administrator enters the target service account email instead of a key.
    For OAuth, follow the sign-in or [consent steps](../../reference/connection-templates.md#connect-an-account).
 
 If the result is uncertain, select **Refresh** before trying again. If you
@@ -23,9 +25,9 @@ Creating a Source does not give an Agent access. Select the Source where the
 Agent needs the credential. This requires `operate` on that Source.
 
 For [saved Model Providers](../../reference/drivers/kubernetes-compute/model-provider.md#saved-model-providers),
-choose **Add new credential…** under **Model credential** in Create Agent.
-The Console selects the provider’s static Template. A second Agent in the same
-Namespace can reuse the Source with permission.
+select a Source under **Model credential** in Create Agent. To enter a key or
+sign in, select **Add new credential…**. Choose a Template if prompted. Another Agent in the same Namespace can
+reuse the Source with permission.
 
 ## Replace or remove a credential
 

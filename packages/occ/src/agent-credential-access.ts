@@ -16,7 +16,9 @@ import {
   type Agent,
   type AgentCredentialSourceBinding,
   type ComputeDriver,
+  modelProviderRequestApproved,
   type ConnectionEndpoint,
+  type ConnectionTemplate,
   type ConnectionTemplateVersion,
   type CredentialSource,
   type CredentialSourceReference,
@@ -40,6 +42,7 @@ import {
   ResourceStateConflictError,
   ScopeViolationError,
 } from "./errors.ts";
+import { providerTemplateApproved } from "./model-provider-operations.ts";
 import { mcpDestinations, selectedMcpServers } from "./oauth-template.ts";
 import { iamPolicyOperation, type IAMPolicyOperations } from "./iam-policy-operations.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
@@ -61,11 +64,6 @@ interface DirectDestination {
   readonly path: string;
 }
 
-type SourceTemplateVersion = Extract<
-  ConnectionTemplateVersion,
-  { mode: "static" } | { grantType: "authorization_code" }
->;
-
 export interface DirectTemplateCredentialBinding {
   readonly environment: string;
   readonly destinations: readonly DirectDestination[];
@@ -74,7 +72,12 @@ export interface DirectTemplateCredentialBinding {
 }
 
 /** Validate once when binding the Source and retain the exact HTTP tuples for admission. */
-function directTemplateDestinations(template: SourceTemplateVersion): readonly DirectDestination[] {
+function directTemplateDestinations(
+  template: ConnectionTemplateVersion,
+): readonly DirectDestination[] {
+  if (template.mode === "gcp-workload-identity" || template.grantType === "jwt_bearer") {
+    throw new ResourceStateConflictError("This Template does not support direct attachment.");
+  }
   if (template.grantType === "authorization_code" && template.mcp) {
     throw new ResourceStateConflictError(
       "Direct Credential Source attachment cannot use a grant bound to an MCP resource.",
@@ -354,16 +357,8 @@ export function createAgentCredentialAccess({
             "The Harness authentication credential source cannot specify a custom environment variable.",
           );
         }
-        if (
-          source.type !== "static" &&
-          (source.type !== "oauth2-refresh-token" ||
-            source.consent.kind !== "builtin_codex" ||
-            source.connectionTemplateId !== undefined)
-        ) {
-          throw new ResourceStateConflictError(
-            "The Harness requires a static or built-in Codex credential source.",
-          );
-        }
+        // Saved model selection checks OAuth consent against the exact inference
+        // request. Do not project the Template's other destinations as direct grants.
         if (source.type === "static" && source.connectionTemplateId !== undefined) {
           await qualifyStaticModelTemplate(state, namespaceId, source.connectionTemplateId);
         }
@@ -373,12 +368,12 @@ export function createAgentCredentialAccess({
             "A direct template-associated credential source requires an environment variable.",
           );
         }
-        const { current } = await qualifyAssociatedTemplate(state, namespaceId, source, "direct");
+        const { template } = await qualifyAssociatedTemplate(state, namespaceId, source, "direct");
         directBindings.push({
           environment,
           source,
-          template: current,
-          destinations: directTemplateDestinations(current),
+          template: template.current,
+          destinations: directTemplateDestinations(template.current),
         });
       } else {
         if (environment !== undefined) {
@@ -448,7 +443,7 @@ export function createAgentCredentialAccess({
     source: Readonly<CredentialSource>,
     label: string,
   ): Promise<{
-    readonly current: SourceTemplateVersion;
+    readonly template: Readonly<ConnectionTemplate>;
     readonly consent?: OAuthConnectionTemplateVersion;
   }> {
     if (source.namespaceId !== namespaceId || source.state !== "ready") {
@@ -471,13 +466,21 @@ export function createAgentCredentialAccess({
       );
     }
     const current = template.current;
+    if (source.type === "gcp-workload-identity") {
+      if (label !== "model" || current.mode !== source.type) {
+        throw new ResourceStateConflictError(
+          "Select a Model Provider with the same Google workload identity Template.",
+        );
+      }
+      return { template };
+    }
     if (source.type === "static") {
       if (current.mode !== "static") {
         throw new ResourceStateConflictError(
           `The static ${label} Source requires a Static Template.`,
         );
       }
-      return { current };
+      return { template };
     }
     if (
       current.grantType !== "authorization_code" ||
@@ -516,7 +519,7 @@ export function createAgentCredentialAccess({
         `Reconnect the ${label} Source after its MCP binding, issuer, or token endpoint changes.`,
       );
     }
-    return { current, consent };
+    return { template, consent };
   }
 
   /**
@@ -528,13 +531,13 @@ export function createAgentCredentialAccess({
     source: Readonly<CredentialSource>,
   ): Promise<boolean> {
     try {
-      const { current } = await qualifyAssociatedTemplate(
+      const { template } = await qualifyAssociatedTemplate(
         state,
         source.namespaceId,
         source,
         "direct",
       );
-      directTemplateDestinations(current);
+      directTemplateDestinations(template.current);
       return true;
     } catch (error) {
       if (
@@ -547,19 +550,89 @@ export function createAgentCredentialAccess({
     }
   }
 
+  /** One recipient check for discovery, draft selection and deployment. */
+  async function selectedModelProvider(
+    state: PlatformReadView,
+    id: string | undefined,
+    source: Readonly<CredentialSource> | undefined,
+    plannedApiKey = false,
+  ) {
+    if (id === undefined) {
+      if (source?.type === "gcp-workload-identity") {
+        throw new ResourceStateConflictError(
+          "Select a Model Provider for this Google workload identity.",
+        );
+      }
+      if (
+        source?.type === "oauth2-refresh-token" &&
+        source.consent.kind === "connection_template"
+      ) {
+        throw new ResourceStateConflictError("Select a Model Provider for this OAuth account.");
+      }
+      return undefined;
+    }
+    const provider = await state.modelProviders.findModelProvider(id);
+    if (!provider) {
+      throw new ResourceStateConflictError("The selected Model Provider is unavailable.");
+    }
+    if (plannedApiKey) {
+      // Preflight has no Source yet. Saving the Agent checks the actual key's Template below.
+      const templates = await state.connectionTemplates.listConnectionTemplates(
+        provider.connectionTemplateIds,
+      );
+      const template = templates.find(
+        (item) => item.current.mode === "static" && providerTemplateApproved(provider, item),
+      );
+      if (!template) {
+        throw new ResourceStateConflictError(
+          "An inline API key requires a Static Template that approves this Model Provider.",
+        );
+      }
+      return { provider, template: template.current };
+    }
+    if (
+      !source?.connectionTemplateId ||
+      !provider.connectionTemplateIds.includes(source.connectionTemplateId)
+    ) {
+      throw new ResourceStateConflictError(
+        "Choose a Credential Source from one of this Model Provider's Connection Templates.",
+      );
+    }
+    const { template, consent } = await qualifyAssociatedTemplate(
+      state,
+      source.namespaceId,
+      source,
+      "model",
+    );
+    if (!providerTemplateApproved(provider, template)) {
+      throw new ResourceStateConflictError(
+        "The selected model route is not approved by the Harness credential source's Connection Template.",
+      );
+    }
+    // An administrator can narrow a grant, but cannot redirect a connected account
+    // to a new inference route that the owner never authorized.
+    if (consent && !modelProviderRequestApproved(provider, consent)) {
+      throw new ResourceStateConflictError(
+        "Reconnect the model account to approve this inference request.",
+      );
+    }
+    return { provider, template: template.current };
+  }
+
   /** Qualify readable Plugin Source metadata without using its credential. */
   async function qualifyPluginCredentialSource(
     state: PlatformReadView,
     namespaceId: string,
     source: Readonly<CredentialSource>,
   ): Promise<ConnectionTemplateVersion> {
-    const { current, consent } = await qualifyAssociatedTemplate(
+    const { template, consent } = await qualifyAssociatedTemplate(
       state,
       namespaceId,
       source,
       "Plugin",
     );
-    if (current.mode === "static" || !current.mcp) {
+    const { current } = template;
+    if (current.grantType !== "authorization_code" || !current.mcp) {
       return current;
     }
     if (
@@ -656,7 +729,7 @@ export function createAgentCredentialAccess({
     selected: readonly SelectedPluginBinding[],
     releases?: PluginReleaseMap,
     modelSource?: Readonly<CredentialSource>,
-    modelTemplate?: StaticTemplateVersion,
+    modelTemplate?: ConnectionTemplateVersion,
   ) {
     const explicit = agent.credentialSources ?? [];
     const auth = agent.harnessAuth;
@@ -969,6 +1042,7 @@ export function createAgentCredentialAccess({
     authorizeBoundCredentialSources,
     authorizeAgentCredentialSources,
     networkPolicySources,
+    selectedModelProvider,
     authorizePluginCredentialSources,
     qualifyPluginCredentialSource,
     directTemplateCapable,

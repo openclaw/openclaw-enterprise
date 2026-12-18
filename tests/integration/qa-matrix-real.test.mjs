@@ -390,6 +390,45 @@ test(
     for (const exclusion of selection.exclusions) {
       context.diagnostic(`Excluded: ${exclusion}`);
     }
+    if (selection.platformDriver) {
+      const { verifyPlatformDriver } = await import("../helpers/platform-driver-real.mjs");
+      await stage(
+        context,
+        selection.cells[0].cell,
+        "Gateway Platform composition, identity and cleanup",
+        async () => {
+          if (!selection.managed) {
+            return verifyPlatformDriver(context);
+          }
+          // Use the same API-key setup as the OpenShell withdrawal suite. Require the
+          // selected case to run even if the caller omitted a provider prerequisite.
+          const env = {
+            ...process.env,
+            OCC_TEST_OPENSHELL_K3D_REAL: "1",
+            OCC_TEST_OPENSHELL_HARNESS: "codex",
+          };
+          delete env.NODE_TEST_CONTEXT;
+          const title =
+            "The Agent Gateway uses approved Platform contributions with a managed OpenShell Harness";
+          const { stdout } = await promisify(execFile)(
+            process.execPath,
+            [
+              "--test",
+              "--test-reporter=tap",
+              "--test-name-pattern=^" + title + "$",
+              "tests/integration/openshell-withdrawal-real.test.ts",
+            ],
+            { env, timeout: 1_820_000, maxBuffer: 8 * 1024 * 1024 },
+          );
+          assert.ok(stdout.includes("ok 1 - " + title));
+          assert.match(stdout, /# pass 1\b/);
+          assert.match(stdout, /# skipped 0\b/);
+          context.diagnostic(stdout);
+        },
+        selection.scenarios[0],
+      );
+      return;
+    }
     if (selection.openshiftAdmission) {
       const { verifyQaOpenShiftAdmission } = await import("../helpers/qa-openshift-admission.ts");
       await stage(

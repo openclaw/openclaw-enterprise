@@ -1,3 +1,12 @@
+import type { OAuthClient } from "@openclaw-enterprise/contracts";
+import {
+  authorizeInNewTab,
+  consentFailureMessage,
+  consentSetupProblem,
+  scopeChoices,
+  type OAuthTemplate,
+  type ConsentStart,
+} from "./credential-consent.mjs";
 import { namedDenial, requestFailure, responseFields } from "./api-client.mjs";
 import {
   readCredentialSourceMetadata,
@@ -178,19 +187,34 @@ export function createSourceForm(
     help: multiline ? "Spaces kept; line breaks normalized." : "Enter a single-line value.",
   });
   value.before(reveal);
+  const account = element("input", {
+    id: "credential-source-service-account",
+    type: "email",
+    required: true,
+    autocomplete: "off",
+    placeholder: "vertex@project.iam.gserviceaccount.com",
+  });
+  const accountField = field({
+    label: "Google service account email",
+    control: account,
+    help: "Only Installation administrators can create this Source. Grant the API workload identity access to impersonate this account.",
+  });
+  let workloadIdentity = false;
+  const valueHint = element(
+    "p",
+    { className: "hint" },
+    picker
+      ? "This Source stays in Credentials even if you cancel setup. You cannot read the value back."
+      : "The value is write-only and cannot be read back.",
+  );
   const staticFields = element(
     "div",
     { className: "stack" },
     field({ label: "Source name", control: name }),
     valueField,
+    accountField,
     picker?.deliveryHint ? element("div", { className: "hint" }, picker.deliveryHint) : null,
-    element(
-      "p",
-      { className: "hint" },
-      picker
-        ? "This Source stays in Credentials even if you cancel setup. You cannot read the value back."
-        : "The value is write-only and cannot be read back.",
-    ),
+    valueHint,
   );
   const details = element("div", { className: "stack" });
   const result = element("div", { role: "status" });
@@ -229,7 +253,12 @@ export function createSourceForm(
   function updateSubmit(disabled = false) {
     submit.disabled = pending || submissionBlocked || disabled;
   }
-  function showStatic(templateId?: string) {
+  function showStatic(templateId?: string, useWorkloadIdentity = false) {
+    workloadIdentity = useWorkloadIdentity;
+    valueField.hidden = workloadIdentity;
+    accountField.hidden = !workloadIdentity;
+    account.value = "";
+    valueHint.hidden = workloadIdentity;
     details.append(staticFields);
     if (templateId) {
       details.append(
@@ -257,7 +286,10 @@ export function createSourceForm(
         : choice.value === "model:codex-pat"
           ? "codex-pat"
           : undefined;
-    if ((!preset && !templateId && choice.value !== "plain") || !validateFields([name, value])) {
+    if (
+      (!preset && !templateId && choice.value !== "plain") ||
+      !validateFields([name, workloadIdentity ? account : value])
+    ) {
       return;
     }
     const sourceName = name.value.trim();
@@ -267,6 +299,7 @@ export function createSourceForm(
     submit.disabled = true;
     name.disabled = true;
     choice.disabled = true;
+    account.disabled = true;
     value.disabled = true;
     reveal.disabled = true;
     result.replaceChildren(element("p", {}, "Creating Source…"));
@@ -285,16 +318,23 @@ export function createSourceForm(
         {
           method: "POST",
           expectedStatus: 201,
-          body: {
-            name: sourceName,
-            type: "static",
-            ...(preset
-              ? { config: { provider_preset: preset } }
-              : templateId
-                ? { connectionTemplateId: templateId }
-                : {}),
-            secret: value.value,
-          },
+          body: workloadIdentity
+            ? {
+                name: sourceName,
+                type: "gcp-workload-identity",
+                connectionTemplateId: templateId,
+                serviceAccountEmail: account.value.trim(),
+              }
+            : {
+                name: sourceName,
+                type: "static",
+                ...(preset
+                  ? { config: { provider_preset: preset } }
+                  : templateId
+                    ? { connectionTemplateId: templateId }
+                    : {}),
+                secret: value.value,
+              },
         },
       );
       value.value = "";
@@ -304,7 +344,8 @@ export function createSourceForm(
       if (
         !source ||
         source.name !== sourceName ||
-        source.type !== "static" ||
+        source.type !== (workloadIdentity ? "gcp-workload-identity" : "static") ||
+        (workloadIdentity && source.serviceAccountEmail !== account.value.trim()) ||
         source.state !== "ready" ||
         source.modelPreset !== preset ||
         returnedPreset !== preset ||
@@ -349,6 +390,7 @@ export function createSourceForm(
       cancel.disabled = false;
       name.disabled = false;
       choice.disabled = !!picker;
+      account.disabled = false;
       value.disabled = false;
       reveal.disabled = false;
       if (created) {
@@ -441,4 +483,178 @@ export function openStaticCredentialSourceDialog(context: Context, options: Stat
     void createStaticSource(options.connectionTemplateId);
   });
   name.focus();
+}
+
+/** Credentials and the Agent picker share one consent flow. Replacing a Template removes its client list. */
+export function prepareOAuthSource(
+  context: Context,
+  template: OAuthTemplate,
+  options: {
+    details: HTMLElement;
+    result: HTMLElement;
+    submit: HTMLButtonElement;
+    onPending(attempt: AbortController | null): void;
+    onConnected(sourceId: string): Promise<void>;
+  },
+) {
+  const { details, result, submit } = options;
+  let client: HTMLSelectElement | null = null;
+  let selectedScopes: string[] | null | undefined;
+  const clientArea = element("div");
+  const isCurrent = () => clientArea.isConnected && context.isCurrent();
+  function updateSubmit() {
+    submit.disabled = !client?.value || selectedScopes === null;
+  }
+  async function renderOAuthTemplate() {
+    submit.textContent = "Continue to sign in";
+    submit.disabled = true;
+    const problem = consentSetupProblem(template);
+    if (problem) {
+      details.append(element("p", { role: "status" }, problem));
+      return;
+    }
+
+    const scopes = scopeChoices(template, (selection) => {
+      selectedScopes = selection;
+      updateSubmit();
+    });
+    details.append(clientArea, scopes);
+    clientArea.append(element("p", { role: "status" }, "Loading compatible Credential Clients…"));
+    try {
+      const answer = await context.request(
+        `/namespaces/${encodeURIComponent(context.namespaceId)}/connections/oauth-clients?connectionTemplateId=${encodeURIComponent(template.id)}`,
+      );
+      if (!isCurrent()) {
+        return;
+      }
+      if (
+        !Array.isArray(answer) ||
+        !answer.every(
+          (entry) =>
+            typeof responseFields(entry).id === "string" &&
+            typeof responseFields(entry).displayName === "string",
+        )
+      ) {
+        throw new Error("Invalid Credential Client list");
+      }
+      const clients = answer as OAuthClient[];
+      if (!clients.length) {
+        clientArea.replaceChildren(
+          element(
+            "p",
+            { role: "status" },
+            "No compatible Credential Client is available. Ask an administrator to register one for this template’s issuer and token URL.",
+          ),
+        );
+        return;
+      }
+      client = element(
+        "select",
+        { id: "credential-source-client", required: true },
+        element("option", { value: "" }, "Choose a Credential Client"),
+        ...clients.map((item) => element("option", { value: item.id }, item.displayName)),
+      );
+      client.addEventListener("change", updateSubmit);
+      clientArea.replaceChildren(field({ label: "Credential Client", control: client }));
+      updateSubmit();
+    } catch (cause) {
+      if (!isCurrent()) {
+        return;
+      }
+      if (requestFailure(cause).status === 401) {
+        context.onExpired();
+      } else {
+        clientArea.replaceChildren(
+          statusBlock(
+            "danger",
+            null,
+            requestFailure(cause).status === 403
+              ? createFailure(cause)
+              : "Could not load compatible Credential Clients. Choose the Template again to retry.",
+          ),
+        );
+      }
+    }
+  }
+
+  void renderOAuthTemplate();
+  return async function startOAuthConsent() {
+    if (
+      !isCurrent() ||
+      submit.disabled ||
+      !client ||
+      !client.value ||
+      selectedScopes === null ||
+      !validateFields([client])
+    ) {
+      return;
+    }
+    const active = new AbortController();
+    options.onPending(active);
+    details.inert = true;
+    submit.disabled = true;
+    result.replaceChildren(element("p", {}, "Opening sign-in…"));
+    try {
+      const response = await authorizeInNewTab(
+        () =>
+          context.request(`/namespaces/${encodeURIComponent(context.namespaceId)}/connections`, {
+            method: "POST",
+            signal: active.signal,
+            body: {
+              connectionTemplateId: template.id,
+              expectedTemplateVersion: template.current.version,
+              oauthClientId: client!.value,
+              ...(selectedScopes === undefined ? {} : { selectedScopes }),
+            },
+          }) as Promise<ConsentStart>,
+        active.signal,
+        () =>
+          result.replaceChildren(
+            element(
+              "p",
+              {},
+              "Finish sign-in in the new tab. A Source is created only after the callback succeeds.",
+            ),
+          ),
+      );
+      if (active.signal.aborted || !isCurrent()) {
+        return;
+      }
+      if (response.outcome === "failed") {
+        result.replaceChildren(
+          statusBlock(
+            "danger",
+            "Sign-in did not finish",
+            consentFailureMessage(response.reason) ?? "Try signing in again.",
+          ),
+        );
+      } else {
+        await options.onConnected(response.sourceId);
+      }
+    } catch (cause) {
+      if (!active.signal.aborted && isCurrent()) {
+        const failure = requestFailure(cause);
+        if (failure.status === 401) {
+          context.onExpired();
+        } else {
+          result.replaceChildren(
+            statusBlock(
+              "danger",
+              "Sign-in did not finish",
+              failure.status === 403
+                ? createFailure(cause)
+                : (failure.serverMessage ??
+                    (cause instanceof Error
+                      ? cause.message
+                      : "Could not start or finish sign-in.")),
+            ),
+          );
+        }
+      }
+    } finally {
+      details.inert = false;
+      options.onPending(null);
+      updateSubmit();
+    }
+  };
 }

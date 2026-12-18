@@ -6,7 +6,6 @@ import {
   type SandboxNetworkEndpoint,
   type SandboxNetworkPolicyRule,
   assertExecutionAdmission,
-  revisionCredentialSourceSnapshot,
   isNativeStagedRepositoryRevision,
 } from "@openclaw-enterprise/contracts";
 import { destinationLimits } from "../../compute/kubernetes/sandbox-destinations.ts";
@@ -15,6 +14,7 @@ import { admitsFrozenWorkspace } from "./repository-workspace.ts";
 import {
   reduceStagedCredentialPolicy,
   stagedCredentialPolicies,
+  withLoadedAgentRules,
 } from "./staged-credential-policy.ts";
 import {
   narrowOpenShellRepositoryRoutes,
@@ -74,7 +74,12 @@ import {
   workspaceNodePathFor,
 } from "./workspace-node-policy.ts";
 import {
+  openShellEffectivePolicyMatches,
+  openShellPushedPolicyMatches,
+} from "../../credential-proxy/openshell/pushed-provider.ts";
+import {
   AGENT_POLICY_PREFIX,
+  hasAdmittedFailClosedSandboxConfig,
   openShellAgentNetworkRules,
   openShellNetworkRouteMayOverlap,
   validOpenShellNetworkHost,
@@ -2169,21 +2174,16 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       new Set(projections.map(({ bindingRef }) => bindingRef)).size !== projections.length ||
       projections.some((projection) => {
         const binding = bindings.find(({ bindingRef }) => bindingRef === projection.bindingRef);
-        const auth = context.revision.harnessAuth;
         const accountRequired =
           binding?.consumer.kind === "model" &&
-          auth.method === "credential_source" &&
-          revisionCredentialSourceSnapshot(context.revision, auth.sourceId)?.sourceType ===
-            "oauth2-refresh-token" &&
-          binding.sourceRef.id === auth.sourceId;
+          stagedCodexLogin(context.revision) === "chatgptAuthTokens";
         const account = projection.account;
         return (
           binding === undefined ||
           binding.projection.environment !== projection.environment ||
           !/^[A-Z][A-Z0-9_]*$/.test(projection.environment) ||
           (accountRequired
-            ? projection.environment !== "CODEX_ACCESS_TOKEN" ||
-              account === undefined ||
+            ? account === undefined ||
               !isNonEmptyString(account.accountId) ||
               !isNonEmptyString(account.planType) ||
               typeof account.isFedramp !== "boolean"
@@ -3188,7 +3188,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       context.signal,
       "withdraw",
     );
-    const { admitted, deploymentRuleBindings } = stagedCredentialPolicies(
+    const compiled = stagedCredentialPolicies(
       baseline,
       context.revision,
       snapshot,
@@ -3200,11 +3200,11 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       throw new DependencyUnavailableError("The current staged Sandbox policy is not loaded.");
     }
     const { reduced, overlapsSelected } = reduceStagedCredentialPolicy(
-      admitted,
+      withLoadedAgentRules(compiled, current.policy),
       current.policy,
       routes,
       bindingRef,
-      deploymentRuleBindings,
+      compiled.deploymentRuleBindings,
     );
     if (!sameOpenShellPolicy(current.policy, reduced)) {
       if (!sandbox.resourceVersion) {
@@ -3300,20 +3300,8 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     const attached = this.stagedPolicyForAttachments(context.revision, sandbox, baseline, snapshot);
     let candidate: Readonly<Record<string, unknown>> =
       attached?.admitted ?? openShellPolicyCandidate(baseline, snapshot);
-    if (
-      attached &&
-      context.revision.credentialDeployment!.bindings.some(
-        ({ consumer, bindingRef }) =>
-          consumer.kind === "repository" && attached.activeBindingRefs.has(bindingRef),
-      )
-    ) {
-      const routes = compileOpenShellCredentialPolicy(
-        context.revision.credentialDeployment!,
-        snapshot.defaults,
-        this.nativeSourceOwner,
-      ).credentialRoutes.filter(({ binding }) =>
-        attached.activeBindingRefs.has(binding.bindingRef),
-      );
+    if (attached?.activeRoutes.some(({ binding }) => binding.consumer.kind === "repository")) {
+      const routes = attached.activeRoutes;
       candidate = openShellRepositoryDeploymentPolicy(
         context.revision,
         baseline,
@@ -3331,6 +3319,42 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
         : status.state === "POLICY_STATUS_FAILED" || status.state === "POLICY_STATUS_SUPERSEDED"
           ? "failed"
           : "pending";
+    // Compute passes the revision snapshot itself and checks Proxy readiness
+    // separately. The Worker's application snapshot needs its own effective
+    // readback, even when reapplying the original version and address scope.
+    if (attached && snapshot !== context.revision.sandboxPolicy && matches && state === "applied") {
+      const effective = await client.getSandboxConfig?.(
+        request.workspace,
+        request.sandbox,
+        context.signal,
+      );
+      if (
+        !hasAdmittedFailClosedSandboxConfig(effective, request.workspace) ||
+        effective.version !== status.version
+      ) {
+        throw new DependencyUnavailableError("The effective Sandbox policy is unconfirmed.");
+      }
+      const routes = attached.activeRoutes;
+      const approved = [
+        ...(this.options.providers ?? []),
+        this.gitRuntimeProviderName(context.revision),
+        ...routes.map(({ provider }) => provider),
+      ];
+      const providers = sandbox.spec?.providers;
+      if (
+        !Array.isArray(providers) ||
+        !openShellEffectivePolicyMatches(
+          candidate,
+          effective.policy,
+          approved.filter((name) => providers.includes(name)),
+        ) ||
+        (routes.length > 0 && !openShellPushedPolicyMatches(candidate, effective.policy, routes))
+      ) {
+        throw new SandboxNetworkPolicyConflictError(
+          "The effective Sandbox policy differs from the requested credential routes.",
+        );
+      }
+    }
     return {
       resourceVersion: sandbox.resourceVersion!,
       policyVersion: String(status.version),
@@ -3355,7 +3379,10 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     }
     if (
       context.revision.sandboxPolicy?.repositoryNetworkPolicy !== undefined ||
-      input.snapshot.repositoryNetworkPolicy !== undefined
+      input.snapshot.repositoryNetworkPolicy !== undefined ||
+      context.revision.credentialDeployment?.bindings.some(
+        ({ consumer }) => consumer.kind === "repository",
+      )
     ) {
       throw new Error("Deploy a new revision to change repository network policy.");
     }
@@ -3386,6 +3413,15 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       throw new OpenShellSandboxConfigurationFailure("A required staged model Provider is absent.");
     }
     const candidate = attached?.admitted ?? openShellPolicyCandidate(baseline, input.snapshot);
+    // An edit cannot reinstall a withdrawn route even if its Provider is still
+    // attached. Only the deployment workflow may install credential rules.
+    if (
+      attached &&
+      input.operationId !== context.revision.id &&
+      !sameOpenShellPolicy(baseline, withLoadedAgentRules(attached, baseline))
+    ) {
+      throw new SandboxNetworkPolicyConflictError("The running credential routes have changed.");
+    }
     // Staged launches use the proxy routes above. Only non-staged launches install worker MCP rules.
     if (!attached) {
       const baselineRules = asRecord(baseline.network_policies);

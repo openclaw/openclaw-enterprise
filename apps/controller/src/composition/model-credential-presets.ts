@@ -25,7 +25,7 @@ const codexAccountDestinations = [
   { method: "GET", host: "chatgpt.com", port: 443, path: "/backend-api/wham/config/bundle" },
 ] as const satisfies StaticKeyTemplateValues["destinations"];
 
-/** The source preset or Static Template chooses credential authority; the saved model selection chooses its consumer. */
+/** The source preset or Connection Template chooses credential authority; the saved model selection chooses its consumer. */
 export const resolveModelCredentialPreset: NonNullable<
   ControllerOptions["modelCredentialPreset"]
 > = ({ presetId, template, configuration, harness }): ModelCredentialPreset | undefined => {
@@ -78,7 +78,7 @@ export const resolveModelCredentialPreset: NonNullable<
     return undefined;
   }
   const approvedTemplate = presetId === "openai" ? openAiStaticTemplate : template;
-  if (approvedTemplate?.mode !== "static") {
+  if (!approvedTemplate) {
     return undefined;
   }
   if (

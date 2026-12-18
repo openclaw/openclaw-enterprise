@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { copyFile, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import {
   assertSourceRef,
@@ -354,5 +359,26 @@ test("manual approval API failures stop before protected environment access", as
       /API unavailable/,
     );
     assert.equal(fetched.includes("/environments/integration-main"), false);
+  }
+});
+
+test("full integration preflight runs when started as the entry script", async () => {
+  // A path with a space makes a hand-built file:// entry guard fail on any OS.
+  const dir = await mkdtemp(join(tmpdir(), "preflight entry "));
+  try {
+    const script = join(dir, "full-integration-preflight.ts");
+    await copyFile(
+      fileURLToPath(new URL("../../scripts/ci/full-integration-preflight.ts", import.meta.url)),
+      script,
+    );
+    const result = spawnSync(process.execPath, [script], {
+      env: { PATH: process.env.PATH },
+      encoding: "utf8",
+    });
+
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /must run from main/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 });

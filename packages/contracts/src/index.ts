@@ -183,6 +183,8 @@ export type {
   StaticKeyTemplateValues,
   JwtBearerTemplateValues,
   OAuthTemplateSettings,
+  DestinationTemplateValues,
+  GcpWorkloadIdentityTemplateValues,
   OAuthConnectionTemplateVersion,
 } from "./connection-templates.ts";
 export {
@@ -385,6 +387,8 @@ export interface InstallationCapabilities {
   readonly deviceAuthorization?: true;
   /** Placement selected by the Installation. Admission checks each Agent and Source. */
   readonly dedicatedModelDelivery?: "direct" | "interceptor" | "proxy";
+  /** The selected delivery profile can use a saved Model Provider for inference. */
+  readonly savedModelProviders?: true;
   /** Model presets that enroll credentials through the selected TokenService and native delivery. */
   readonly modelCredentialSourcePresets?: readonly import("./model-providers.ts").SourceProviderPresetId[];
   /** Plugin catalogs by Harness. */
@@ -594,6 +598,14 @@ export interface StaticCredentialSource extends TokenServiceCredentialSource {
   readonly config: Readonly<Record<string, string>>;
 }
 
+export interface GcpWorkloadIdentitySource extends TokenServiceCredentialSource {
+  readonly type: "gcp-workload-identity";
+  readonly state: "ready" | "deleting";
+  readonly credentialClientId?: never;
+  readonly connectionTemplateId: string;
+  readonly serviceAccountEmail: string;
+}
+
 interface OAuthCredentialSourceBase extends TokenServiceCredentialSource {
   readonly state: CredentialSourceState;
   readonly type: "oauth2-refresh-token";
@@ -636,7 +648,10 @@ export interface GitHubAppInstallationCredentialSource extends TokenServiceCrede
 
 /** The selected TokenService creates and owns managed Sources. */
 export type CredentialSource =
-  StaticCredentialSource | OAuthCredentialSource | GitHubAppInstallationCredentialSource;
+  | StaticCredentialSource
+  | GcpWorkloadIdentitySource
+  | OAuthCredentialSource
+  | GitHubAppInstallationCredentialSource;
 
 interface OAuthIssuerMetadata {
   readonly issuer: string;
@@ -703,6 +718,8 @@ type GitHubAppSourceMetadata =
 
 export type CredentialSourceMetadata =
   | StaticSourceMetadata
+  | (CredentialSourceMetadataBase<GcpWorkloadIdentitySource> &
+      Pick<GcpWorkloadIdentitySource, "connectionTemplateId" | "serviceAccountEmail">)
   | TemplateOAuthSourceMetadata
   | BuiltinCodexSourceMetadata
   | GitHubAppSourceMetadata;
@@ -1216,6 +1233,7 @@ export type AgentDesiredRuntimeState = "running" | "stopped";
  */
 export type AgentStatus = "active" | "deleting";
 export interface Agent extends Scope {
+  readonly platformDrivers?: readonly string[];
   /** Upstream proxy for Gateway channel traffic on future deployments. */
   readonly networkProxy?: AgentNetworkProxy;
   /** Installation provider selected for future deployments. */
@@ -1309,6 +1327,7 @@ export interface RevisionHarnessDescriptor extends HarnessDescriptor {
 }
 
 export interface AgentRevision extends Scope {
+  readonly platform?: readonly import("./drivers/platform/index.ts").PlatformSnapshot[];
   /** Gateway channel proxy selection saved for this deployment. */
   readonly networkProxy?: AgentNetworkProxy;
   /** Private selected owner for this revision's upstream proxy Source. */
@@ -1379,6 +1398,7 @@ export type AgentRevisionMetadata = Pick<
  */
 export type AgentRevisionSummary = AgentRevisionMetadata &
   Pick<AgentRevision, "configurationId" | "configurationGeneration" | "networkProxy"> & {
+    readonly platformDrivers?: readonly string[];
     readonly harness: RevisionHarnessDescriptor;
   };
 
@@ -1396,6 +1416,7 @@ export type AgentRevisionRead =
 export function freezeAgentRevision(revision: AgentRevision): Readonly<AgentRevision> {
   return Object.freeze({
     ...revision,
+    ...(revision.platform && { platform: immutableCopy(revision.platform) }),
     ...(revision.credentialDeployment === undefined
       ? {}
       : { credentialDeployment: immutableCopy(revision.credentialDeployment) }),
@@ -1874,6 +1895,7 @@ export {
 } from "./api/connection-templates.ts";
 export { ModelProviderSchema, ModelProviderModelSchema } from "./api/model-providers.ts";
 export {
+  RegisterGcpWorkloadIdentitySourceBody,
   RegisterGitHubAppTokenServiceSourceBody,
   RegisterTokenServiceSourceBody,
   UpdateTokenServiceSourceBody,
@@ -1986,6 +2008,7 @@ export type {
   SourceLifecycleConfig,
   SourceRegistrationInput,
   StaticSourceRegistrationInput,
+  GcpWorkloadIdentityRegistrationInput,
   OAuthSourceRegistrationInput,
   GitHubAppSourceRegistrationInput,
   SourceUpdate,
@@ -2061,3 +2084,18 @@ export {
   sandboxDeploymentNetworkRequests,
   validateSandboxDeploymentNetworkGrants,
 } from "./sandbox-deployment-network.ts";
+
+export { PlatformManifestSchema, PlatformRegistrationSchema } from "./drivers/platform/index.ts";
+export type {
+  PlatformBinding,
+  PlatformDriver,
+  PlatformRegistration,
+  PlatformRevisionContext,
+  PlatformManifest,
+  PlatformSnapshot,
+  PlatformConsumer,
+  PlatformContainer,
+  PlatformMount,
+  PlatformVolume,
+  GatewayContribution,
+} from "./drivers/platform/index.ts";

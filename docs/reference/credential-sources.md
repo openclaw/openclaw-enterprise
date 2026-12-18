@@ -1,7 +1,7 @@
 # Credential sources
 
 TokenService maintains each Namespace’s Sources for static credentials, OAuth
-grants and GitHub installation tokens. A Source can reference a Connection
+grants, Google workload identity and GitHub installation tokens. A Source can reference a Connection
 Template. For applications with a registered Client, the Source references
 that Client for renewal. The Client’s private credential stays out of Agents.
 
@@ -35,8 +35,8 @@ for implementation details.
 
 | Path                    | Support and limits                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Managed model Source    | Dedicated OpenClaw and Codex support static OpenAI Responses credentials. On OpenShell, OCC derives exact requests for every process in the Sandbox, and the Installation ceiling does not gate them. Dedicated Codex also accepts a built-in device-login Source or a static Codex PAT. [Native model requests](credential-sources/managed-static.md#native-model-requests)                                                                                                                                                                                                                                                                                                                                                       |
-| Console and Agent API   | Credentials creates static or Template OAuth Sources and starts Codex login. Agents can reuse or switch compatible ready model Sources. [Create Agent](console/create-and-deploy.md#create-an-agent) can queue deployment when a Dedicated Preset specifies the model Source.                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| Managed model Source    | Dedicated OpenClaw and Codex support static credentials. On OpenShell, [saved Model Providers](drivers/kubernetes-compute/model-provider.md#saved-model-providers) also accept OAuth accounts and Google workload identity with OCC custody. OCC derives exact requests for every process in the Sandbox, and the Installation ceiling does not gate them. Dedicated Codex also accepts a built-in device-login Source or a static Codex PAT. [Native model requests](credential-sources/managed-static.md#native-model-requests)                                                                                                                                                                                                  |
+| Console and Agent API   | Credentials creates static, Google workload identity or Template OAuth Sources and starts Codex login. Agents can reuse or switch compatible ready model Sources. [Create Agent](console/create-and-deploy.md#create-an-agent) can queue deployment when a Dedicated Preset specifies the model Source.                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | Native Git              | Dedicated Codex and Dedicated OpenClaw (service mode) can share a GitHub installation token. Each Agent keeps its own repository policy. Register the GitHub App Client in the Agent's Namespace. OCC custody also accepts an Installation Client. [Repository credentials](repository-credentials.md)                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | Plugin Sources          | OCC freezes the Template policy for OAuth and static MCP selections. PluginDriver filters tools for deployment. See [Workspace verification](../testing/plugins.md#verify-google-workspace-delivery) and [live Slack OAuth checks](https://github.com/openclaw/openclaw-enterprise/pull/4673). Static Slack MCP remains unverified.                                                                                                                                                                                                                                                                                                                                                                                                |
 | Direct Template Sources | OCC admits direct Namespace `static` and verified `manual` OAuth Sources attached via `credentialSources[].environment`, enforces exact principal permissions and normalized Configuration environment collision checks, freezes the Template version, and records `consumer: { kind: "credential_source", sourceId }` bindings. OpenShell enforces DNS port-443 HTTP routes (adding explicit `HEAD` deny rules when `GET` is allowed without `HEAD`), live per-binding withdrawal, and OAuth/static push recipient checks. The [Strands Box Credential Proxy](drivers/strands-box.md#use-a-managed-openai-source) delivers each revision’s approved bindings separately. Box can use renewed OAuth credentials without a restart. |
@@ -79,6 +79,14 @@ Enabled hosted plugins add [selected requests](drivers/codex-plugin.md#hosted-pl
 on the same origin. OCC refuses alternate workspace origins. The [Proxy limits](drivers/credential-proxy.md#limits) apply to all these requests.
 
 ## Register a source
+
+For [Google workload identity](../guides/console/google-workload-identity.md),
+send `type: "gcp-workload-identity"`, `name`, `connectionTemplateId` and
+`serviceAccountEmail`. Creation requires Namespace Source `create` and
+Installation `administer`. The target account and Template are immutable.
+OCC TokenService must obtain the first access token before the Source is
+ready. Use it with a saved Model Provider on OpenShell, not as a direct or
+Plugin binding. The API never returns the token.
 
 For example, register an OpenAI API key as a managed static Source with `POST /namespaces/:namespaceId/credential-sources`:
 
@@ -166,7 +174,7 @@ Send PATCH with `credential_source:update`. [Managed static updates](credential-
 ## Request renewal
 
 Send `POST /namespaces/:namespaceId/credential-sources/:credentialSourceId/rotate`
-with `credential_source:update` on the exact Source. For OAuth, OCC TokenService
+with `credential_source:update` on the exact Source. For Google workload identity and OAuth, OCC TokenService
 renews the credential and pushes the replacement through Credential Proxy.
 With [OpenShell custody](credential-sources/openshell.md#oauth-accounts), the
 Gateway renews it in the Source's Provider. The selected TokenService also renews

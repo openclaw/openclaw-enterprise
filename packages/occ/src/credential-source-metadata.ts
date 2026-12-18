@@ -4,6 +4,7 @@ import type {
   CredentialSourceReference,
   CredentialSourceStatus,
   GitHubAppInstallationCredentialSource,
+  GcpWorkloadIdentitySource,
   OAuthCredentialSource,
   StaticCredentialSource,
 } from "@openclaw-enterprise/contracts";
@@ -28,6 +29,30 @@ export function credentialSourceRef(source: Readonly<CredentialSource>): Credent
 export type CredentialSourceManagementMetadata = Readonly<
   CredentialSourceMetadata & { readonly status?: CredentialSourceStatus }
 >;
+
+export function workloadIdentityMetadata(source: Readonly<GcpWorkloadIdentitySource>) {
+  const {
+    id,
+    namespaceId,
+    name,
+    type,
+    state,
+    createdAt,
+    connectionTemplateId,
+    serviceAccountEmail,
+  } = source;
+  return Object.freeze({
+    id,
+    namespaceId,
+    name,
+    type,
+    state,
+    createdAt,
+    connectionTemplateId,
+    serviceAccountEmail,
+    ref: credentialSourceRef(source),
+  });
+}
 
 export function credentialSourceMetadata(
   source: Readonly<StaticCredentialSource>,

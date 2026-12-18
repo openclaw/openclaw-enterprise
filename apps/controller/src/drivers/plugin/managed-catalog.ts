@@ -758,6 +758,7 @@ export function managedMcpSlotAcceptsSource(
     );
   }
   if (
+    source.type !== "oauth2-refresh-token" ||
     template.grantType !== "authorization_code" ||
     !template.mcp ||
     source.consent.kind !== "connection_template"

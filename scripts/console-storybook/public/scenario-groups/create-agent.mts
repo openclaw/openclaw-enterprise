@@ -40,7 +40,10 @@ import type { servePluginDiscovery } from "../plugin-discovery-fixture.mts";
 import {
   previewChannelProxyCredential,
   previewModelSources,
+  previewResearchAccount,
   previewTemplateSource,
+  previewVertexAccount,
+  previewWorkloadIdentity,
 } from "./credential-sources.mts";
 
 type RepositoryOption = RepositoryOptionListResponse["data"][number];
@@ -57,6 +60,7 @@ type CreateAgentScenario = {
   initialCredentialSources?: readonly CredentialSourceResponse["data"][];
   deviceAuthorization?: true;
   dedicatedModelDelivery?: "direct" | "interceptor" | "proxy";
+  savedModelProviders?: boolean;
   modelCredentialSourcePresets?: InstallationCapabilities["modelCredentialSourcePresets"];
   namespaceStatus?: NamespaceStatus;
   namespaceRechecks?: readonly (NamespaceStatus | "missing" | number)[];
@@ -419,6 +423,14 @@ const providerWithKey = {
     { selector: "#agent-model-credential", value: researchCredential.id },
   ],
 } as const;
+const oauthProviderForm = {
+  ...providerForm,
+  actions: [
+    ...providerForm.actions,
+    { selector: "#model-provider", value: "mpr_00000000-0000-4000-8000-000000000027" },
+  ],
+  gap: "Simulated model discovery. Stop before sign-in. The preview cannot complete consent or deploy an Agent.",
+} as const;
 const modelLookup = { method: "POST", suffix: "/agents/models" } as const;
 
 export const createAgentFormScenarios = {
@@ -463,6 +475,58 @@ export const createAgentFormScenarios = {
       "Switch to the 32B-only credential. Check that only Qwen3 32B is listed and the unavailable provider default is not selected.",
       "Select that model, restore the Research inference key and check that the selection stays. Switch to OpenClaw and choose another default.",
       "Select Team gateway. The previous credential clears. Add a dummy key to see one of the two configured models.",
+    ],
+  },
+  createWorkloadIdentityProvider: {
+    ...providerForm,
+    name: "Vertex AI with Google workload identity",
+    observabilityDenied: true,
+    initialCredentialSources: [
+      previewWorkloadIdentity,
+      previewVertexAccount,
+      ...providerForm.initialCredentialSources,
+    ],
+    actions: [
+      ...providerForm.actions,
+      { selector: "#model-provider", value: "mpr_00000000-0000-4000-8000-000000000031" },
+    ],
+    description:
+      "A Namespace member can use a registered service account or an OAuth account for Vertex AI.",
+    steps: [
+      "Switch from Vertex account to Research Vertex in Model credential. Choose Gemini Flash.",
+      "Add new credential offers OAuth, not service account registration. Cancel and check that Research Vertex stays selected.",
+    ],
+  },
+  createOAuthModelProvider: {
+    ...oauthProviderForm,
+    name: "Saved provider with a key and an account",
+    initialCredentialSources: [previewResearchAccount, ...providerForm.initialCredentialSources],
+    description: "Select a key or an OAuth account for the same provider.",
+    steps: [
+      "Choose Research key · 32B only. Switch to Research account in the same picker. Three models replace one.",
+      "Choose Add new credential… and Research sign-in. Select Research client. Cancel before sign-in.",
+      "Switch to Research inference. Check that the picker now offers only keys.",
+    ],
+  },
+  createOAuthModelProviderDenied: {
+    ...oauthProviderForm,
+    name: "Connect model account denied",
+    description:
+      "No compatible account is available and the operator cannot create a Credential Source.",
+    actions: [...oauthProviderForm.actions, { selector: "#agent-model-credential", value: "new" }],
+    rules: [{ suffix: "/connection-templates", status: 403, code: "FORBIDDEN" }],
+  },
+  createPresetOnlyProxy: {
+    ...providerForm,
+    name: "Proxy without saved model providers",
+    savedModelProviders: false,
+    nativeWorkerSupport: false,
+    openclawExecutionModes: [],
+    description:
+      "The catalog includes Research shared, but this proxy supports only the built-in OpenAI preset.",
+    steps: [
+      "Check that Provider offers no saved providers and Add model provider is hidden.",
+      "Choose Research model under Model credential. Check that Codex uses an OpenAI API key.",
     ],
   },
   createModelDiscoveryLoading: {

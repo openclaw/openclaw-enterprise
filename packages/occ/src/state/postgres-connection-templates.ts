@@ -120,9 +120,11 @@ function templateFromRow(row: Row): Readonly<ConnectionTemplate> {
   });
 }
 
-function staticVersionFromRow(row: Row): Extract<ConnectionTemplateVersion, { mode: "static" }> {
+function staticVersionFromRow(
+  row: Row,
+): Extract<ConnectionTemplateVersion, { mode: "static" | "gcp-workload-identity" }> {
   return {
-    mode: "static",
+    mode: row.destination_mode === "gcp-workload-identity" ? row.destination_mode : "static",
     templateId: text(row, "id"),
     version: integer(row, "current_version"),
     destinations: row.static_destinations as Extract<
@@ -137,14 +139,15 @@ async function insertVersion(
   client: PostgresQueryClient,
   version: ConnectionTemplateVersion,
 ): Promise<void> {
-  if (version.mode === "static") {
+  if (!version.grantType) {
     await client.query(
-      "INSERT INTO occ.static_key_template_versions (template_id, version, destinations, created_at) VALUES ($1, $2, $3, $4)",
+      "INSERT INTO occ.static_key_template_versions (template_id, version, destinations, created_at, mode) VALUES ($1, $2, $3, $4, $5)",
       [
         version.templateId,
         version.version,
         JSON.stringify(version.destinations),
         version.createdAt,
+        version.mode,
       ],
     );
     return;
@@ -207,7 +210,7 @@ export function postgresConnectionTemplates(
     (
       await client.query(
         `SELECT t.id, t.namespace_id, t.display_name, t.created_at, t.static_key, t.current_version,
-                k.destinations AS static_destinations, k.created_at AS static_created_at, ${versionColumns}
+                k.mode AS destination_mode, k.destinations AS static_destinations, k.created_at AS static_created_at, ${versionColumns}
          FROM occ.connection_templates t
          LEFT JOIN occ.oauth_connection_template_versions v
            ON v.template_id = t.id AND v.version = t.current_oauth_version
@@ -265,7 +268,7 @@ export function postgresConnectionTemplates(
           template.displayName,
           template.current.version,
           template.createdAt,
-          template.current.mode === "static",
+          !template.current.grantType,
         ],
       );
       await insertVersion(client, template.current);
@@ -301,7 +304,7 @@ export function postgresConnectionTemplates(
           (error.code === "23001" || error.code === "23503") &&
           "constraint" in error &&
           (error.constraint === "authentication_states_template_version" ||
-            error.constraint === "model_providers_connection_template_id_fkey" ||
+            error.constraint === "model_provider_templates_connection_template_id_fkey" ||
             error.constraint === "credential_sources_connection_template_id_fkey" ||
             error.constraint === "credential_sources_oauth_template_version")
         ) {

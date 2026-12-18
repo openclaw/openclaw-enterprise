@@ -35,7 +35,7 @@ function endpoint(value: unknown) {
 
 // Only load settings the editor can represent. In particular, dropping an unknown method
 // would leave the row unchecked and allow every method the plugin declares for this route.
-function destination(value: unknown, isStatic: boolean) {
+function destination(value: unknown, singleMethod: boolean) {
   if (!record(value)) {
     return false;
   }
@@ -46,7 +46,7 @@ function destination(value: unknown, isStatic: boolean) {
   if (Object.keys(extra).length || typeof host !== "string" || !host || /\s/.test(host)) {
     return false;
   }
-  if (isStatic) {
+  if (singleMethod) {
     return (
       validPort &&
       validPath &&
@@ -71,12 +71,18 @@ export function templateDraftProblem(value: unknown): string | undefined {
     return "Provide a JSON object.";
   }
   const { displayName, mode, destinations, scopes, authorizationParameters } = value;
-  if (mode !== "manual" && mode !== "mcp_discovery" && mode !== "static") {
-    return "Set mode to manual, mcp_discovery or static.";
+  if (
+    mode !== "manual" &&
+    mode !== "mcp_discovery" &&
+    mode !== "static" &&
+    mode !== "gcp-workload-identity"
+  ) {
+    return "Set mode to manual, mcp_discovery, static or gcp-workload-identity.";
   }
+  const oauth = mode === "manual" || mode === "mcp_discovery";
   const jwtBearer = mode === "manual" && value.grantType === "jwt_bearer";
-  const browser = mode !== "static" && value.grantType === "authorization_code";
-  if (mode !== "static" && !browser && !jwtBearer) {
+  const browser = oauth && value.grantType === "authorization_code";
+  if (oauth && !browser && !jwtBearer) {
     return "Select authorization_code, or jwt_bearer for a manual service account.";
   }
   if (mode === "mcp_discovery" && "mcpServers" in value) {
@@ -140,11 +146,11 @@ export function templateDraftProblem(value: unknown): string | undefined {
     mode !== "mcp_discovery" &&
     (!Array.isArray(destinations) ||
       !destinations.length ||
-      !destinations.every((d) => destination(d, mode === "static")))
+      !destinations.every((d) => destination(d, !oauth)))
   ) {
-    return "Check the API destinations. Use method for static templates and methods for manual OAuth templates.";
+    return "Check the API destinations. Use method for static and workload identity templates and methods for manual OAuth templates.";
   }
-  if (mode === "static") {
+  if (!oauth) {
     return;
   }
   if (

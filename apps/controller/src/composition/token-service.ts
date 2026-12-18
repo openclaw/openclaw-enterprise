@@ -674,15 +674,20 @@ export async function installTokenServiceDriver(
           if (!approved) {
             refuseDelivery("repository_policy_changed");
           }
-        } else if (resolved.source.type === "oauth2-refresh-token") {
+        } else if (
+          resolved.source.type === "oauth2-refresh-token" ||
+          resolved.source.type === "gcp-workload-identity"
+        ) {
           if (
-            resolved.source.consent.revocationRequestedBy !== undefined ||
-            resolved.source.consent.revokedAt !== undefined
+            resolved.source.type === "oauth2-refresh-token" &&
+            (resolved.source.consent.revocationRequestedBy !== undefined ||
+              resolved.source.consent.revokedAt !== undefined)
           ) {
             refuseDelivery("oauth_consent_revoked", warningEvent);
           }
           if (
-            resolved.source.consent.kind === "connection_template" &&
+            (resolved.source.type === "gcp-workload-identity" ||
+              resolved.source.consent.kind === "connection_template") &&
             resolved.source.connectionTemplateId !==
               revisionCredentialSourceSnapshot(resolved.revision, sourceRef.id)?.connectionTemplate
                 ?.id

@@ -644,9 +644,10 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
               workspace: initialTarget.workspace,
               namespaceId: context.namespace.id,
               binding,
-              requireCurrentVersion:
+              requireCurrentVersion: ["oauth2-refresh-token", "gcp-workload-identity"].includes(
                 revisionCredentialSourceSnapshot(context.revision, binding.sourceRef.id)
-                  ?.sourceType === "oauth2-refresh-token",
+                  ?.sourceType ?? "",
+              ),
               // Rotation can finish while the first Provider is absent from the Gateway.
               // Read custody after the copy is visible, independent of the Worker's material cache.
               verifySourceVersion: async (provider) => {
@@ -950,6 +951,15 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
         ) {
           return { state: "pending" };
         }
+        // StartSandbox retains the previous instance ID until the new supervisor connects.
+        // If OBSERVE saw the replacement first, confirm it on the same owned Sandbox.
+        const initialProcessId = target.sandbox.mainProcessInstanceId;
+        const currentProcessId =
+          status.state === "PROVIDER_READINESS_STATE_READY" &&
+          status.networkInstanceId &&
+          status.networkInstanceId !== initialProcessId
+            ? (await this.readSandboxTarget(context, expected)).sandbox.mainProcessInstanceId
+            : initialProcessId;
         assertProviderStatusReady(status, {
           kind: "PROVIDER_MUTATION_KIND_OBSERVE",
           workspace: target.workspace,
@@ -960,11 +970,15 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
           providerEnvRevision: config.provider_env_revision,
           configRevision: config.config_revision,
           policyHash: config.policy_hash,
-          mainProcessInstanceId: target.sandbox.mainProcessInstanceId,
+          mainProcessInstanceId: currentProcessId,
         });
         const after = await this.readDeploymentProvider(context, target, binding);
         if (!isDeepStrictEqual(after, provider)) {
           throw new OpenShellCredentialDeliveryRefusedError();
+        }
+        // Recheck the entire configuration against one process before release.
+        if (currentProcessId !== initialProcessId) {
+          return { state: "pending" };
         }
       }
       return { state: "ready" };

@@ -354,7 +354,11 @@ export function renderConnectionTemplates(
             name: template.displayName,
             details: [
               scope,
-              template.current.mode === "static" ? "Static Template" : "OAuth",
+              template.current.grantType
+                ? "OAuth"
+                : template.current.mode === "gcp-workload-identity"
+                  ? "Google workload identity"
+                  : "Static Template",
               templateDetails(template.current),
               String(template.current.version),
             ],
@@ -475,7 +479,7 @@ export function renderConnectionTemplates(
 }
 
 function templateDetails(version: ConnectionTemplate["current"]) {
-  if (version.mode === "static") {
+  if (!version.grantType) {
     const count = version.destinations.length;
     return `${count} ${count === 1 ? "destination" : "destinations"}`;
   }
@@ -634,7 +638,7 @@ export function openConnectionTemplateEditor(
     examples?: readonly TemplateDraft[];
     initialAvailability?: string | null;
     lockAvailability?: boolean;
-    lockAuthentication?: boolean;
+    destinationsOnly?: boolean;
     example?: TemplateDraft | undefined;
     currentNamespace: string | null;
     template?: ConnectionTemplate | undefined;
@@ -669,8 +673,9 @@ export function openConnectionTemplateEditor(
     { id: "connection-template-authentication", disabled: !!template },
     option("oauth", "OAuth"),
     option("static", "Static Template"),
+    option("gcp-workload-identity", "Google workload identity"),
   );
-  authentication.value = version?.mode === "static" ? "static" : "oauth";
+  authentication.value = version && !version.grantType ? version.mode : "oauth";
   const grant = element(
     "select",
     { id: "connection-template-grant" },
@@ -713,7 +718,7 @@ export function openConnectionTemplateEditor(
   });
   const destinations = destinationEditor(oauthVersion?.destinations ?? [], markEdited);
   const staticDestinations = destinationEditor(
-    version?.mode === "static" ? version.destinations : [],
+    version && !version.grantType ? version.destinations : [],
     markEdited,
     true,
   );
@@ -805,11 +810,7 @@ export function openConnectionTemplateEditor(
   );
   callback.append(oauthVersion ? oauthCallback(oauthVersion) : saveHint);
   const save = button(
-    template
-      ? version?.mode === "static"
-        ? "Save changes"
-        : "Save new version"
-      : "Create template",
+    template ? (version?.grantType ? "Save new version" : "Save changes") : "Create template",
     () => void submit(),
     { tone: "primary" },
   );
@@ -832,7 +833,7 @@ export function openConnectionTemplateEditor(
   const staticFields = element(
     "fieldset",
     { className: "connection-template-fields" },
-    element("legend", {}, "Static Template destinations"),
+    element("legend", {}, "Allowed destinations"),
     element(
       "p",
       { className: "hint" },
@@ -848,7 +849,7 @@ export function openConnectionTemplateEditor(
     nameField,
     availabilityField,
     mcpFields ? null : field({ label: "Authentication method", control: authentication }),
-    mcpFields || options.lockAuthentication ? null : grantField,
+    mcpFields || options.destinationsOnly ? null : grantField,
     mcpFields?.group,
     mcpFields && template
       ? element(
@@ -939,17 +940,17 @@ export function openConnectionTemplateEditor(
     }
   }
   function showMode() {
-    const isStatic = authentication.value === "static";
-    staticFields.hidden = staticFields.disabled = !isStatic;
-    const isJwt = !isStatic && grant.value === "jwt_bearer";
-    grantField.hidden = isStatic;
+    const usesDestinations = authentication.value !== "oauth";
+    staticFields.hidden = staticFields.disabled = !usesDestinations;
+    const isJwt = !usesDestinations && grant.value === "jwt_bearer";
+    grantField.hidden = usesDestinations;
     discoveryEpoch++;
     if (isJwt) {
       oauthFields.replaceWith(jwt.fields);
       return;
     }
     jwt.fields.replaceWith(oauthFields);
-    oauthFields.hidden = oauthFields.disabled = isStatic;
+    oauthFields.hidden = oauthFields.disabled = usesDestinations;
     const isManual = mode.value === "manual";
     manual.hidden = manual.disabled = !isManual;
     remote.hidden = remote.disabled = isManual;
@@ -1013,9 +1014,9 @@ export function openConnectionTemplateEditor(
     }
   });
   async function submit() {
-    const isStatic = authentication.value === "static";
-    const isJwt = !isStatic && grant.value === "jwt_bearer";
-    const isBrowser = !isStatic && grant.value === "authorization_code";
+    const usesDestinations = authentication.value !== "oauth";
+    const isJwt = !usesDestinations && grant.value === "jwt_bearer";
+    const isBrowser = !usesDestinations && grant.value === "authorization_code";
     if (
       busy ||
       uncertain ||
@@ -1026,7 +1027,7 @@ export function openConnectionTemplateEditor(
           ? []
           : isJwt
             ? jwt.controls()
-            : isStatic
+            : usesDestinations
               ? staticDestinations.controls()
               : [
                   scopes,
@@ -1102,10 +1103,10 @@ export function openConnectionTemplateEditor(
           ...grantSettings,
           ...(version && { expectedVersion: version.version }),
         }
-      : isStatic
+      : usesDestinations
         ? {
             ...common,
-            mode: "static",
+            mode: authentication.value,
             destinations: staticValues,
           }
         : {
@@ -1156,9 +1157,10 @@ export function openConnectionTemplateEditor(
           saved.current.audience === grantSettings.audience &&
           saved.current.scopePlacement === grantSettings.scopePlacement &&
           saved.current.subjectMode === grantSettings.subjectMode;
-      } else if (isStatic) {
+      } else if (usesDestinations) {
         settingsMatch =
-          saved.current.mode === "static" &&
+          saved.current.mode === body.mode &&
+          !saved.current.grantType &&
           destinationKeys(saved.current.destinations) === destinationKeys(staticValues);
       } else {
         settingsMatch =
@@ -1245,7 +1247,7 @@ export function openConnectionTemplateEditor(
           : undefined;
       const provider = oauth?.mode === "manual" ? oauth : undefined;
       name.value = draft?.displayName ?? "";
-      authentication.value = draft?.mode === "static" ? "static" : "oauth";
+      authentication.value = draft && !("grantType" in draft) ? draft.mode : "oauth";
       grant.value = service ? "jwt_bearer" : "authorization_code";
       mode.value = oauth?.mode ?? "manual";
       issuer.value = oauth?.issuer ?? "";
@@ -1262,7 +1264,7 @@ export function openConnectionTemplateEditor(
         })) ?? [],
       );
       destinations.element.open = true;
-      staticDestinations.reset(draft?.mode === "static" ? draft.destinations : []);
+      staticDestinations.reset(draft && !("grantType" in draft) ? draft.destinations : []);
       importedIssuer = oauth?.mode === "mcp_discovery" ? oauth.issuer : undefined;
       server.value = oauth?.mode === "mcp_discovery" ? oauth.serverUrl : "";
       observed = undefined;
@@ -1328,8 +1330,8 @@ export function openConnectionTemplateEditor(
         start.value = previous;
         importJson(start, showImported);
       });
-    } else if (options.lockAuthentication) {
-      authentication.disabled = true;
+    } else if (options.destinationsOnly) {
+      authentication.querySelector('option[value="oauth"]')?.remove();
     } else {
       const load = button("Import JSON", () => importJson(load), {
         tone: "link",

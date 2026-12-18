@@ -44,7 +44,7 @@ through **Model providers** in the sidebar. In Engineering, check that
 The page has no **Add model provider** or **Edit** buttons. Switch to Research,
 where the member cannot create Agents. The provider list should disappear.
 Switch back to Engineering to restore it. In **Creator Unavailable**,
-retry the request and check that both providers appear.
+retry the request and check that the providers appear.
 
 Open **Pages/Model providers → Administrator**. Edit **Team gateway**. Check
 that the POST request uses `10.42.0.12:8443` and that the form lists Dedicated
@@ -57,6 +57,27 @@ choose the default and save the provider.
 Reopen the provider and change **API format** to **OpenAI Chat Completions**.
 Check that the path changes to `/team/ai/chat/completions` and that the previous
 Template no longer matches.
+
+Edit **Research inference**. Select both templates, save and reopen. Both
+should stay checked. Clear both and verify that you cannot save.
+
+In **Pages/Create Agent → Saved provider with a key and an account**, switch
+from **Research key · 32B only** to **Research account** in **Model credential**.
+Three models replace one. Choose **Add new credential…**, **Research sign-in**
+and **Research client**. Cancel before sign-in.
+In **Connect model account denied**, check that the permission error prevents
+sign-in.
+In **Pages/Agent detail → Change provider authentication**, replace the draft key
+with **Research account**.
+
+In **Pages/Credentials → Google workload identity**, create **Research Vertex**
+with `vertex@example.iam.gserviceaccount.com`, without a key.
+In **Pages/Create Agent → Vertex AI with Google workload identity**, switch from
+**Vertex account** to **Research Vertex**. Select **Gemini Flash**.
+
+In **Proxy without saved model providers**, check that **Research shared** and
+**Add model provider** are unavailable. For the built-in **OpenAI** provider,
+check that you can still select **Research model** as the API key credential.
 
 Open **Pages/Create Agent → Add a model provider in Create Agent**. Register a
 Chat Completions endpoint with its matching template and **All discovered models**. Save the

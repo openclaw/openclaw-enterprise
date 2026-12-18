@@ -64,7 +64,6 @@ import type { PreparedTokenCurrentProof } from "@openclaw-enterprise/contracts";
 import {
   DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
   DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN,
-  isCanonicalRepositoryGrantList,
   isDirectCredentialSourceRequest,
   assertExecutionAdmission,
   revisionCredentialSourceSnapshot,
@@ -948,6 +947,7 @@ interface PlatformSnapshot {
   readonly credentialSources: Map<string, Readonly<CredentialSource>>;
   readonly credentialWithdrawals: Map<string, Readonly<StoredCredentialWithdrawal>>;
   readonly serviceAccounts: Map<string, Readonly<ServiceAccount>>;
+  readonly platformStates: Map<string, import("../ports/agent-reads.ts").PlatformAgentState>;
   readonly agents: Map<string, Readonly<Agent>>;
   readonly predecessorReplacements: Map<string, Readonly<PredecessorReplacement>>;
   readonly sandboxPolicies: Map<string, Readonly<SandboxPolicy>>;
@@ -1095,6 +1095,7 @@ function cloneSnapshot(snapshot: PlatformSnapshot): PlatformSnapshot {
     gitCleanup: new Map(snapshot.gitCleanup),
     credentialSources: copyStoredMap(snapshot.credentialSources),
     serviceAccounts: copyStoredMap(snapshot.serviceAccounts),
+    platformStates: copyStoredMap(snapshot.platformStates),
     agents: copyStoredMap(snapshot.agents),
     predecessorReplacements: copyStoredMap(snapshot.predecessorReplacements),
     sandboxPolicies: copyStoredMap(snapshot.sandboxPolicies),
@@ -1296,6 +1297,7 @@ function assertCredentialSource(source: CredentialSource): void {
       Object.values(backendRef).every((value) => typeof value === "string" && value.length > 0));
   const validOwner =
     (source.type === "static" ||
+      source.type === "gcp-workload-identity" ||
       source.type === "oauth2-refresh-token" ||
       (source.type === "github-app-installation" &&
         typeof source.credentialClientId === "string" &&
@@ -1796,7 +1798,10 @@ function repositories(
         }
       }
     }
-    if (version.templateId !== template.id || version.grantType !== template.current.grantType) {
+    if (
+      version.templateId !== template.id ||
+      (version.grantType ?? version.mode) !== (template.current.grantType ?? template.current.mode)
+    ) {
       throw new ResourceStateConflictError(
         "The version must match the template identity and authentication method.",
       );
@@ -2134,9 +2139,13 @@ function repositories(
     },
   };
   const storeProvider = (provider: ModelProvider) => {
-    const template = snapshot.connectionTemplates.get(provider.connectionTemplateId);
-    if (template?.current.mode !== "static" || template.namespaceId !== undefined) {
-      throw new ScopeViolationError("The model provider needs an Installation static template.");
+    for (const id of provider.connectionTemplateIds) {
+      const template = snapshot.connectionTemplates.get(id);
+      if (!template || template.namespaceId !== undefined) {
+        throw new ScopeViolationError(
+          "The model provider needs Installation Connection Templates.",
+        );
+      }
     }
     snapshot.modelProviders.set(provider.id, immutableCopy(provider));
   };
@@ -2223,8 +2232,8 @@ function repositories(
         return false;
       }
       if (
-        [...snapshot.modelProviders.values()].some(
-          (provider) => provider.connectionTemplateId === templateId,
+        [...snapshot.modelProviders.values()].some((provider) =>
+          provider.connectionTemplateIds.includes(templateId),
         ) ||
         [...snapshot.credentialSources.values()].some(
           (source) =>
@@ -2341,10 +2350,10 @@ function repositories(
       [...snapshot.credentialSources.values()]
         .filter(
           (s) =>
-            s.type === "oauth2-refresh-token" &&
+            (s.type === "gcp-workload-identity" ||
+              (s.type === "oauth2-refresh-token" && !s.consent.revocationRequestedBy)) &&
             s.tokenServiceInstanceId === tokenServiceInstanceId &&
             s.state === "ready" &&
-            !s.consent.revocationRequestedBy &&
             s.id > (afterSourceId ?? "") &&
             (snapshot.connectionTokenCustody.get(agentKey(s.namespaceId, s.id))?.nextRefreshAt ??
               "~") <= new Date().toISOString(),
@@ -2939,7 +2948,10 @@ function repositories(
           (template.namespaceId !== undefined && template.namespaceId !== source.namespaceId) ||
           (source.type === "static" &&
             Object.hasOwn(source.config, SOURCE_PROVIDER_PRESET_CONFIG_KEY)) ||
-          (source.type === "static") !== (template.current.mode === "static")
+          source.type !==
+            (template.current.grantType === "authorization_code"
+              ? "oauth2-refresh-token"
+              : template.current.mode)
         ) {
           throw new ResourceStateConflictError(
             "The Source Template is unavailable or incompatible.",
@@ -3350,18 +3362,21 @@ function repositories(
       ) {
         throw new ScopeViolationError("Invalid SandboxPolicy ownership or version.");
       }
-      const grants = policy.repositoryNetworkPolicy;
-      if (existing.repositoryNetworkPolicy !== undefined && grants === undefined) {
-        return undefined;
-      }
-      if (grants !== undefined && !isCanonicalRepositoryGrantList(grants)) {
-        throw new ScopeViolationError("Repository network policy grants must be canonical.");
-      }
       if (
-        policy.version === existing.version &&
-        !isDeepStrictEqual(grants, existing.repositoryNetworkPolicy)
+        Object.keys(policy).some(
+          (name) =>
+            ![
+              "id",
+              "namespaceId",
+              "agentId",
+              "version",
+              "additions",
+              "application",
+              "applied",
+            ].includes(name),
+        )
       ) {
-        throw new ScopeViolationError("Invalid repository network policy transition.");
+        throw new ScopeViolationError("Unsupported SandboxPolicy field.");
       }
       const application = policy.application;
       const previousApplication = existing.application;
@@ -3379,7 +3394,6 @@ function repositories(
           ({ id }) => id === application.revisionId,
         );
         if (
-          grants !== undefined ||
           revision?.sandboxPolicy?.repositoryNetworkPolicy !== undefined ||
           application.snapshot.repositoryNetworkPolicy !== undefined
         ) {
@@ -3531,6 +3545,11 @@ function repositories(
       });
       snapshot.predecessorReplacements.set(key, saved);
       return saved;
+    },
+    platformState: async (ns, id) =>
+      snapshot.platformStates.get(agentKey(ns, id)) ?? { withdrawn: [] },
+    savePlatformState: async (ns, id, saved) => {
+      snapshot.platformStates.set(agentKey(ns, id), immutableCopy(saved));
     },
     findAgentForBrowsing: async (namespaceId, agentId) => agents.findAgent(namespaceId, agentId),
     listAgentsForBrowsing: async (namespaceId) => agents.listAgents(namespaceId),
@@ -3735,6 +3754,7 @@ function repositories(
       nextPluginDriver,
       nextNetworkProxy,
       nextModelProviderId,
+      platformDrivers,
     ) => {
       const current = await agents.findAgent(namespaceId, agentId);
       if (!current) {
@@ -3813,6 +3833,7 @@ function repositories(
         configurationId,
         backendId: nextBackendId,
         executionMode: executionMode ?? current.executionMode,
+        ...(platformDrivers && { platformDrivers }),
         gatewayManagedMode: gatewayManagedMode ?? current.gatewayManagedMode,
         ...(networkProxy === undefined ? {} : { networkProxy }),
         ...(pluginDriver === undefined ? {} : { pluginDriver }),
@@ -4018,6 +4039,7 @@ function repositories(
             development,
             configurationId,
             configurationGeneration,
+            platform,
             networkProxy,
             harness,
             createdAt,
@@ -4031,6 +4053,7 @@ function repositories(
               development,
               configurationId,
               configurationGeneration,
+              ...(platform?.length && { platformDrivers: platform.map((d) => d.id) }),
               ...(networkProxy === undefined ? {} : { networkProxy }),
               harness,
               createdAt,
@@ -4084,27 +4107,20 @@ function repositories(
         revision.gatewayTokenServiceInstanceId,
       );
       const key = agentKey(revision.namespaceId, revision.agentId);
-      const policy = snapshot.sandboxPolicies.get(key);
-      const grants = policy?.repositoryNetworkPolicy;
-      const admittedPolicy = revision.sandboxPolicy?.repositoryNetworkPolicy;
       const access = owner.repositoryAccess;
-      let matchesSavedPolicy =
-        isDeepStrictEqual(grants, admittedPolicy?.grants) &&
-        (grants === undefined || revision.sandboxPolicy?.version === policy?.version);
+      let matchesAccess = revision.sandboxPolicy?.repositoryNetworkPolicy === undefined;
       if (access?.githubAppClientId && access.repositories.length > 0) {
         const sourceId = revision.credentialDeployment?.bindings.find(
           ({ consumer }) => consumer.kind === "repository",
         )?.sourceRef.id;
         const source = sourceId && (await findCredentialSource(revision.namespaceId, sourceId));
-        matchesSavedPolicy =
-          grants === undefined &&
-          admittedPolicy !== undefined &&
-          revision.sandboxPolicy?.version === (policy?.version ?? 1) &&
+        matchesAccess =
+          revision.sandboxPolicy?.version === (snapshot.sandboxPolicies.get(key)?.version ?? 1) &&
           matchesGitHubRepositoryGrants(access, revision, source || undefined);
       }
-      if (!matchesSavedPolicy) {
+      if (!matchesAccess) {
         throw new ScopeViolationError(
-          "Revision repository network policy must match the saved policy.",
+          "Revision repository network policy must match the Agent's GitHub access.",
         );
       }
       const previous = snapshot.revisions.get(key) ?? [];
@@ -4830,6 +4846,7 @@ function finalizeAgentDeletion(
   }
   snapshot.revisions.delete(key);
   snapshot.sandboxPolicies.delete(key);
+  snapshot.platformStates.delete(key);
   snapshot.agents.delete(key);
   snapshot.predecessorReplacements.delete(key);
 
@@ -4906,6 +4923,7 @@ export class InMemoryPlatformState implements PlatformStateStore {
     credentialSources: new Map(),
     credentialWithdrawals: new Map(),
     serviceAccounts: new Map(),
+    platformStates: new Map(),
     agents: new Map(),
     predecessorReplacements: new Map(),
     sandboxPolicies: new Map(),

@@ -1,26 +1,19 @@
-import type { ConnectionTemplate, Namespace, OAuthClient } from "@openclaw-enterprise/contracts";
+import type { ConnectionTemplate, Namespace } from "@openclaw-enterprise/contracts";
 import { requestFailure, responseFields } from "./api-client.mjs";
 import {
   readCredentialSourceMetadata,
   type CredentialSourceSummary,
 } from "./credential-source-metadata.mjs";
-import { button, element, field, setUnavailable, statusBlock, validateFields } from "./dom.mjs";
+import { button, element, setUnavailable, statusBlock, validateFields } from "./dom.mjs";
 import { createDeviceLogin, type DeviceLogin } from "./agents/device-login.mjs";
-import {
-  authorizeInNewTab,
-  consentFailureMessage,
-  consentSetupProblem,
-  scopeChoices,
-  type ConsentStart,
-  type OAuthTemplate,
-  isBrowserOAuthTemplate,
-} from "./credential-consent.mjs";
+import { isBrowserOAuthTemplate, templateChoiceLabel } from "./credential-consent.mjs";
 import type { NamespacePageContext } from "./namespaces.mjs";
 import type { ConsolePageContext } from "./page-context.mjs";
 import {
   createFailure,
   createSourceDialog,
   createSourceForm,
+  prepareOAuthSource,
   type SourceDialog,
 } from "./credential-source-dialog.mjs";
 import { createCredentialSourceActions } from "./credential-source-actions.mjs";
@@ -36,7 +29,7 @@ type Context = NamespacePageContext &
 type UsableTemplate = ConnectionTemplate & {
   current: Extract<
     ConnectionTemplate["current"],
-    { mode: "static" } | { grantType: "authorization_code" }
+    { mode: "static" | "gcp-workload-identity" } | { grantType: "authorization_code" }
   >;
 };
 type InventorySource =
@@ -50,6 +43,7 @@ type InventorySource =
     };
 const sourceTypeLabel = new Map<string, string>([
   ["static", "Static"],
+  ["gcp-workload-identity", "Google workload identity"],
   ["oauth2-refresh-token", "OAuth refresh token"],
   ["github-app-installation", "GitHub App installation"],
 ]);
@@ -70,6 +64,9 @@ function sourceOrigin(source: InventorySource) {
   }
   if (source.oauthConsentKind === "builtin_codex") {
     return "Codex OAuth";
+  }
+  if (source.serviceAccountEmail) {
+    return source.serviceAccountEmail;
   }
   if (source.connectionTemplateId) {
     return `Template: ${source.connectionTemplateId}`;
@@ -134,7 +131,11 @@ function usableTemplates(value: unknown, namespaceId: string): UsableTemplate[] 
   return value.flatMap((entry) => {
     const template = responseFields(entry);
     const current = responseFields(template.current);
-    if (current.mode !== "static" && current.grantType !== "authorization_code") {
+    if (
+      current.mode !== "static" &&
+      current.mode !== "gcp-workload-identity" &&
+      current.grantType !== "authorization_code"
+    ) {
       return [];
     }
     if (
@@ -483,66 +484,49 @@ export function renderCredentialSources(context: Context) {
     templateDiscoveryFailed = false,
   ) {
     const { current, cancel } = modal;
-    const {
-      choice,
-      form,
-      submit,
-      details,
-      result,
-      reset,
-      showStatic,
-      createStaticSource,
-      updateSubmit: updateStaticSubmit,
-    } = createSourceForm(context, modal, {
-      templates,
-      templateDiscoveryFailed,
-      onBusy(busy) {
-        pending = busy;
-      },
-      onCreated: (source) =>
-        refreshCreated(
-          source.id,
-          `${source.name} is ready. Agent access and deployment are separate steps.`,
-        ),
-      onBlocked(sourceName, cause) {
-        const failure = requestFailure(cause);
-        const denied = failure.status === 403;
-        if (failure.status === 409) {
-          const capture = () => sourceName;
-          context.drafts.track(CONFLICT_RECOVERY, capture);
-          context.drafts.unsavedWhen(CONFLICT_RECOVERY, () => false);
-          context.drafts.record(CONFLICT_RECOVERY, capture);
-        }
+    const { choice, form, submit, details, result, reset, showStatic, createStaticSource } =
+      createSourceForm(context, modal, {
+        templates: templates.map((template) => ({
+          id: template.id,
+          displayName: templateChoiceLabel(template, templates, true),
+        })),
+        templateDiscoveryFailed,
+        onBusy(busy) {
+          pending = busy;
+        },
+        onCreated: (source) =>
+          refreshCreated(
+            source.id,
+            `${source.name} is ready. Agent access and deployment are separate steps.`,
+          ),
+        onBlocked(sourceName, cause) {
+          const failure = requestFailure(cause);
+          const denied = failure.status === 403;
+          if (failure.status === 409) {
+            const capture = () => sourceName;
+            context.drafts.track(CONFLICT_RECOVERY, capture);
+            context.drafts.unsavedWhen(CONFLICT_RECOVERY, () => false);
+            context.drafts.record(CONFLICT_RECOVERY, capture);
+          }
 
-        const notice = element(
-          "p",
-          {
-            className: "muted",
-            role: "status",
-            id: denied ? "source-create-denied" : "source-create-unknown",
-          },
-          denied
-            ? createFailure(cause)
-            : "Refresh Credential Sources to check the inventory before creating another Source.",
-        );
-        toolbar.after(notice);
-        setUnavailable(create, true, notice);
-      },
-    });
-    let client: HTMLSelectElement | null = null;
-    let selectedScopes: string[] | null | undefined;
-    let selectionNumber = 0;
+          const notice = element(
+            "p",
+            {
+              className: "muted",
+              role: "status",
+              id: denied ? "source-create-denied" : "source-create-unknown",
+            },
+            denied
+              ? createFailure(cause)
+              : "Refresh Credential Sources to check the inventory before creating another Source.",
+          );
+          toolbar.after(notice);
+          setUnavailable(create, true, notice);
+        },
+      });
+    let startConsent: ReturnType<typeof prepareOAuthSource> | undefined;
     const selectedTemplate = () =>
       templates.find((template) => `template:${template.id}` === choice.value);
-    const updateSubmit = () => {
-      const template = selectedTemplate();
-      updateStaticSubmit(
-        pending ||
-          (template && isBrowserOAuthTemplate(template)
-            ? !client?.value || selectedScopes === null
-            : false),
-      );
-    };
     function renderCodexLogin() {
       const hint =
         "This sign-in needs Agent create and Credential Source create in this Namespace.";
@@ -581,83 +565,9 @@ export function renderCredentialSources(context: Context) {
       details.append(device.section);
     }
 
-    async function renderOAuthTemplate(template: OAuthTemplate, number: number) {
-      submit.textContent = "Continue to sign in";
-      submit.disabled = true;
-      const problem = consentSetupProblem(template);
-      if (problem) {
-        details.append(element("p", { role: "status" }, problem));
-        return;
-      }
-      const clientArea = element("div");
-      const scopes = scopeChoices(template, (selection) => {
-        selectedScopes = selection;
-        updateSubmit();
-      });
-      details.append(clientArea, scopes);
-      clientArea.append(element("p", { role: "status" }, "Loading compatible Credential Clients…"));
-      try {
-        const answer = await context.request(
-          `/namespaces/${encodeURIComponent(context.namespaceId)}/connections/oauth-clients?connectionTemplateId=${encodeURIComponent(template.id)}`,
-        );
-        if (number !== selectionNumber || !current.open || !context.isCurrent()) {
-          return;
-        }
-        if (
-          !Array.isArray(answer) ||
-          !answer.every(
-            (entry) =>
-              typeof responseFields(entry).id === "string" &&
-              typeof responseFields(entry).displayName === "string",
-          )
-        ) {
-          throw new Error("Invalid Credential Client list");
-        }
-        const clients = answer as OAuthClient[];
-        if (!clients.length) {
-          clientArea.replaceChildren(
-            element(
-              "p",
-              { role: "status" },
-              "No compatible Credential Client is available. Ask an administrator to register one for this template’s issuer and token URL.",
-            ),
-          );
-          return;
-        }
-        client = element(
-          "select",
-          { id: "credential-source-client", required: true },
-          element("option", { value: "" }, "Choose a Credential Client"),
-          ...clients.map((item) => element("option", { value: item.id }, item.displayName)),
-        );
-        client.addEventListener("change", updateSubmit);
-        clientArea.replaceChildren(field({ label: "Credential Client", control: client }));
-        updateSubmit();
-      } catch (cause) {
-        if (number !== selectionNumber || !current.open || !context.isCurrent()) {
-          return;
-        }
-        if (requestFailure(cause).status === 401) {
-          context.onExpired();
-        } else {
-          clientArea.replaceChildren(
-            statusBlock(
-              "danger",
-              null,
-              requestFailure(cause).status === 403
-                ? createFailure(cause)
-                : "Could not load compatible Credential Clients. Choose the Template again to retry.",
-            ),
-          );
-        }
-      }
-    }
-
-    async function selectionChanged() {
-      const number = ++selectionNumber;
+    function selectionChanged() {
       reset();
-      client = null;
-      selectedScopes = undefined;
+      startConsent = undefined;
       device?.setActive(false);
       device = null;
       details.replaceChildren();
@@ -672,114 +582,47 @@ export function renderCredentialSources(context: Context) {
         renderCodexLogin();
         return;
       }
-      if (!template || template.current.mode === "static") {
-        showStatic(template?.id);
+      if (!template || !isBrowserOAuthTemplate(template)) {
+        showStatic(template?.id, template?.current.mode === "gcp-workload-identity");
         return;
       }
-      if (!isBrowserOAuthTemplate(template)) {
-        return;
-      }
-      await renderOAuthTemplate(template, number);
-    }
-    choice.addEventListener("change", () => void selectionChanged());
-    if (deviceState) {
-      choice.value = "builtin:codex-oauth";
-      void selectionChanged();
-    }
-    async function startOAuthConsent(template: OAuthTemplate) {
-      if (!client || !client.value || selectedScopes === null || !validateFields([client])) {
-        return;
-      }
-      const active = new AbortController();
-      consentAttempt = active;
-      pending = true;
-      choice.disabled = true;
-      submit.disabled = true;
-      result.replaceChildren(element("p", {}, "Opening sign-in…"));
-      try {
-        const response = await authorizeInNewTab(
-          () =>
-            context.request(`/namespaces/${encodeURIComponent(context.namespaceId)}/connections`, {
-              method: "POST",
-              signal: active.signal,
-              body: {
-                connectionTemplateId: template.id,
-                expectedTemplateVersion: template.current.version,
-                oauthClientId: client!.value,
-                ...(selectedScopes === undefined ? {} : { selectedScopes }),
-              },
-            }) as Promise<ConsentStart>,
-          active.signal,
-          () =>
-            result.replaceChildren(
-              element(
-                "p",
-                {},
-                "Finish sign-in in the new tab. A Source is created only after the callback succeeds.",
-              ),
-            ),
-        );
-        if (active.signal.aborted || !context.isCurrent()) {
-          return;
-        }
-        if (response.outcome === "failed") {
-          result.replaceChildren(
-            statusBlock(
-              "danger",
-              "Sign-in did not finish",
-              consentFailureMessage(response.reason) ?? "Try signing in again.",
-            ),
-          );
-        } else {
+
+      startConsent = prepareOAuthSource(context, template, {
+        details,
+        submit,
+        result,
+        onPending(active) {
+          // Release the form only after the cancelled attempt has settled.
+          if (consentAttempt?.signal.aborted && current.open) {
+            modal.close();
+          }
+          consentAttempt = active;
+          pending = !!active;
+          choice.disabled = pending;
+        },
+        async onConnected(sourceId) {
           await refreshCreated(
-            response.sourceId,
+            sourceId,
             "Sign-in completed and the Credential Source was created.",
           );
-          consentAttempt = null;
-          pending = false;
-          closeDialog();
-        }
-      } catch (cause) {
-        if (!active.signal.aborted && context.isCurrent()) {
-          const failure = requestFailure(cause);
-          if (failure.status === 401) {
-            context.onExpired();
-          } else {
-            result.replaceChildren(
-              statusBlock(
-                "danger",
-                "Sign-in did not finish",
-                failure.status === 403
-                  ? createFailure(cause)
-                  : (failure.serverMessage ??
-                      (cause instanceof Error
-                        ? cause.message
-                        : "Could not start or finish sign-in.")),
-              ),
-            );
-          }
-        }
-      } finally {
-        consentAttempt = null;
-        pending = false;
-        choice.disabled = false;
-        updateSubmit();
-        if (active.signal.aborted) {
-          closeDialog();
-        }
-      }
+          modal.close();
+        },
+      });
     }
-
+    choice.addEventListener("change", selectionChanged);
+    if (deviceState) {
+      choice.value = "builtin:codex-oauth";
+      selectionChanged();
+    }
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
       if (pending || submit.disabled || dialog !== current || !validateFields([choice])) {
         return;
       }
-      const template = selectedTemplate();
-      if (template && isBrowserOAuthTemplate(template)) {
-        await startOAuthConsent(template);
+      if (startConsent) {
+        await startConsent();
       } else {
-        await createStaticSource(template?.id);
+        await createStaticSource(selectedTemplate()?.id);
       }
     });
   }

@@ -215,6 +215,10 @@
                     "label": "Manage Credentials"
                   },
                   {
+                    "page": "guides/console/google-workload-identity",
+                    "label": "Vertex AI Workload Identity"
+                  },
+                  {
                     "page": "guides/console/agent-sharing",
                     "label": "Share Agents"
                   },
@@ -1223,6 +1227,7 @@
                         "page": "reference/drivers/plugin",
                         "label": "Plugin"
                       },
+                      { "page": "reference/drivers/platform", "label": "Platform" },
                       {
                         "page": "reference/drivers/sandbox",
                         "label": "Sandbox"

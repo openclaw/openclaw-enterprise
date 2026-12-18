@@ -210,6 +210,7 @@ export class OpenShellProviderStore {
       id: openShellProviderName(source.id),
       displayName: {
         static: "OpenClaw Enterprise static credential",
+        "gcp-workload-identity": "OpenClaw Enterprise Google workload identity",
         "oauth2-refresh-token": "OpenClaw Enterprise renewable credential",
         jwt_bearer: "OpenClaw Enterprise service account",
         "github-app-installation": "OpenClaw Enterprise GitHub installation",
@@ -443,11 +444,16 @@ export class OpenShellProviderStore {
         ? this.ownedProfile(stored, source)
         : this.stableProfile(stored, source);
     const profileVersion = profile.resourceVersion;
+    let strategy: OpenShellRefreshStrategy | undefined;
     if (purpose !== "withdrawal" && source.type !== "static") {
+      if (source.type === "gcp-workload-identity") {
+        throw new ResourceStateConflictError("Google workload identity requires OCC TokenService.");
+      }
+      strategy = nativeStrategies[source.type];
       if (profileVersion !== source.backendRef?.profileVersion) {
         ownershipConflict();
       }
-      checkRenewableProfile(profile, credentialKey(source), nativeStrategies[source.type]);
+      checkRenewableProfile(profile, credentialKey(source), strategy);
     }
     const current = this.ownedProvider(
       await client.getProvider(workspace, name, signal),
@@ -463,7 +469,7 @@ export class OpenShellProviderStore {
       resourceVersion: current.resourceVersion,
       profileVersion,
     };
-    return { client, profile, provider, current };
+    return { client, profile, provider, current, strategy };
   }
 
   /** Preserve the Provider ID and require the exact version we checked before rotation. */
@@ -523,10 +529,10 @@ export class OpenShellProviderStore {
 
   private async renewableProvider(saved: NativeProvider, signal: AbortSignal) {
     const { source } = saved;
-    if (source.type === "static") {
+    const { client, provider, profile, strategy } = await this.verifiedProvider(saved, signal);
+    if (!strategy) {
       throw new ResourceStateConflictError("This Source has no native renewal.");
     }
-    const { client, provider, profile } = await this.verifiedProvider(saved, signal);
     requireRefreshSupport(client);
     return {
       client,
@@ -534,7 +540,7 @@ export class OpenShellProviderStore {
       profile,
       source,
       key: credentialKey(source),
-      strategy: nativeStrategies[source.type],
+      strategy,
     };
   }
 

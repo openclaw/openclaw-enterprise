@@ -1704,6 +1704,7 @@ export const occApiRoutes = [
       params: NamespaceParams,
       body: Type.Union([
         Type.Ref("RegisterTokenServiceSourceBody"),
+        Type.Ref("RegisterGcpWorkloadIdentitySourceBody"),
         Type.Ref("RegisterGitHubAppTokenServiceSourceBody"),
       ]),
       response: { 201: CredentialSourceResponseRef, ...createErrors, 501: ErrorResponseRef },
@@ -2854,6 +2855,7 @@ export const occApiRoutes = [
               description: "Match the original deployment choice. Omission means false.",
             }),
           ),
+          expectedPlatformDrivers: Type.Optional(Type.String({ maxLength: 4096 })),
           harnessOverrides: Type.Optional(Type.String({ maxLength: 8192 })),
         },
         { additionalProperties: false },

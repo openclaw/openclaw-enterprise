@@ -161,8 +161,9 @@ export interface PluginTemplateFilter {
 
 interface OAuthConsentDependencies
   extends
-    Pick<ControllerAuthority, "authorize">,
+    Pick<ControllerAuthority, "authorize" | "authorizationDecision">,
     Pick<ControllerTransactions, "read" | "transact"> {
+  readonly installationId: string;
   readonly pluginDrivers: () => readonly PluginDriver[];
   readonly holdNamespaceAuthority: IAMPolicyOperations["holdNamespaceAuthority"];
   readonly iamPolicyDriver: (
@@ -196,11 +197,20 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
       // TODO: Offer signing Templates here when Source enrollment accepts a signing Client.
       const visible = templates.filter(
         (template) =>
-          (template.current.mode === "static" ||
-            template.current.grantType === "authorization_code") &&
+          template.current.grantType !== "jwt_bearer" &&
           (template.namespaceId === undefined || template.namespaceId === namespaceId),
       );
       if (!slot) {
+        // This is the Source creation picker, not the catalog of usable providers.
+        if (visible.some((t) => t.current.mode === "gcp-workload-identity")) {
+          const { decision } = await deps.authorizationDecision(principalId, "administer", {
+            kind: "installation",
+            id: deps.installationId,
+          });
+          if (!decision.allowed) {
+            return visible.filter((t) => t.current.mode !== "gcp-workload-identity");
+          }
+        }
         return visible;
       }
       const requirements = deps
