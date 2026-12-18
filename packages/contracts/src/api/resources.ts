@@ -117,7 +117,14 @@ export const AgentDeviceAuthorizationResponse = Type.Object(
 export const AgentModelListResponse = Type.Object(
   {
     data: Type.Array(
-      Type.Object({ id: Type.String(), name: Type.String() }, { additionalProperties: false }),
+      Type.Object(
+        {
+          id: Type.String(),
+          name: Type.String(),
+          contextWindow: Type.Optional(Type.Integer({ minimum: 1 })),
+        },
+        { additionalProperties: false },
+      ),
     ),
     meta: Meta,
   },

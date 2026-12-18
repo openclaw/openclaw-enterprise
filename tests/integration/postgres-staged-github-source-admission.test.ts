@@ -3067,7 +3067,8 @@ function openShellGitCase(mode: "configured" | "live") {
     assert.equal(active.json().data.activeRevisionId, firstId);
     const live = await request("POST", `${agentPath}/deploy`, {});
     assert.equal(live.statusCode, 409, live.body);
-    assert.match(live.body, /Complete Stop before deploying again/);
+    assert.equal(live.json().error.code, "RESOURCE_CONFLICT");
+    assert.match(live.json().error.message, /select Stop Agent in Danger zone/);
     assert.equal(
       github.issuesOfTokens.length,
       issueCountBeforeSave + 1,

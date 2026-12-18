@@ -1541,7 +1541,8 @@ p {
 .namespace-row-feedback .status {
   margin: 0;
 }
-.namespace-delete-help {
+.namespace-delete-help,
+.agent-namespace-help {
   width: 20rem;
   max-width: calc(100vw - 2 * var(--space-4));
   padding: var(--space-3);
@@ -1552,7 +1553,8 @@ p {
   box-shadow: var(--shadow);
 }
 @supports (position-area: bottom span-left) {
-  .namespace-delete-help {
+  .namespace-delete-help,
+  .agent-namespace-help {
     inset: auto;
     margin: 0;
     position-area: bottom span-left;
@@ -3413,6 +3415,97 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+.agent-namespace-status {
+  position: relative;
+  margin-block-end: var(--space-3);
+}
+.agent-namespace-status > .status {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: 0;
+}
+.agent-namespace-status.is-provisioning > .status {
+  padding-inline-end: calc(var(--touch-min) + var(--space-4));
+}
+.agent-namespace-status strong {
+  color: var(--status-tone, var(--text));
+  font-weight: var(--weight-semibold);
+}
+.agent-namespace-summary {
+  display: block;
+  font-size: var(--text-sm);
+}
+.agent-namespace-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 2rem;
+  height: 2rem;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--status-tone) 12%, transparent);
+  color: var(--status-tone);
+}
+.agent-namespace-icon::before {
+  content: "";
+  width: 0.75rem;
+  height: 0.45rem;
+  border: solid currentColor;
+  border-width: 0 0 2px 2px;
+  transform: translateY(-1px) rotate(-45deg);
+}
+.is-provisioning .agent-namespace-icon::before {
+  width: 1rem;
+  height: 1rem;
+  border: 2px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  transform: none;
+  animation: namespace-provisioning-spin 0.9s linear infinite;
+}
+@keyframes namespace-provisioning-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .is-provisioning .agent-namespace-icon::before {
+    animation: none;
+  }
+}
+.agent-namespace-help-button {
+  position: absolute;
+  inset-inline-end: var(--space-2);
+  top: 50%;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  width: var(--touch-min);
+  height: var(--touch-min);
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  color: var(--warning);
+}
+.agent-namespace-help-button[hidden] {
+  display: none;
+}
+.agent-namespace-help-button span {
+  display: grid;
+  place-items: center;
+  width: 1rem;
+  height: 1rem;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  line-height: 1;
+}
+.agent-namespace-help p {
+  margin: var(--space-2) 0 0;
+  font-size: var(--text-sm);
 }
 .agent-list-feedback > .status {
   margin: 0 0 var(--space-5);

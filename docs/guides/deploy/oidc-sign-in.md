@@ -110,6 +110,37 @@ expect `oidc: true` and `oidcSignIn` for flat settings, or every key and
 in `oidcProviders` for named providers. Verify a fresh sign-in through each
 route and test the recovery password before restricting password access.
 
+## Import Git co-author details
+
+Deploy the Agent with [Gateway managed mode](../../reference/agents/gateway-managed-mode.md)
+and an OpenClaw runtime that verifies account claims from
+[Enterprise browser delegation](https://docs.openclaw.ai/gateway/trusted-proxy-auth#enterprise-browser-delegation).
+Merge this object into the Agent Configuration at `gateway.auth.trustedProxy`,
+then deploy the Agent. This mapping opts the Agent into verified OCE account
+details.
+
+```json
+{
+  "gitCoauthor": {
+    "nameHeader": "x-occ-git-coauthor-name",
+    "emailHeader": "x-occ-git-coauthor-email",
+    "emailVerifiedHeader": "x-occ-git-coauthor-email-verified"
+  }
+}
+```
+
+On an authorized Agent browser request, OCC signs the account's name and
+verified email for that user and Gateway revision. When enrollment creates the
+account, these values come from the identity provider's signed claims. Profile
+can show a verified email on its own. Git co-author credit needs a usable name
+distinct from the address.
+
+In the Agent UI, open **Settings → Profile** to see the verified full name and
+read-only SSO email. Existing custom display names are preserved. The SSO email
+is visible to the signed-in user. Each user enables **Git co-author credit** to
+allow the address in commit history. Importing the first organization pair
+requires fresh consent.
+
 ## Trust a private IdP CA
 
 First ensure the database uses its own approved CA Secret and DNS-based

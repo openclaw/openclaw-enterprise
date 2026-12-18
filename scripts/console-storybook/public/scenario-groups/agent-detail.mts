@@ -4815,6 +4815,53 @@ export function createAgentDetailScenarios({
         description:
           "A typed conflict shows the API's sentence, which names the setting to change. No version is created.",
       },
+      deployRequiresStop: {
+        group: "Pages/Agent detail",
+        name: "Stop required before deploying a new version",
+        path: draft,
+        deployed: true,
+        auth: "api-source",
+        dedicatedModelDelivery: "proxy",
+        rules: [
+          {
+            method: "POST",
+            suffix: "/deploy",
+            status: 409,
+            code: "RESOURCE_CONFLICT",
+            message:
+              "Stop the current version to remove its access to managed credentials. On the Configuration tab, select Stop Agent in Danger zone. Use Refresh stop status until you see No current version, then deploy again. Ask an operator to stop it if needed.",
+          },
+        ],
+        description: "The current Agent version uses managed credentials and must stop first.",
+        steps: [
+          "Select Deploy new version. Read why the current version must shut down and what to check before retrying.",
+          "In Danger zone, select Stop Agent and check that the confirmation names the same Agent. Cancel to replay the refusal.",
+        ],
+      },
+      deployStopAlreadyRequested: {
+        group: "Pages/Agent detail",
+        name: "Stop already requested",
+        path: draft,
+        deployed: true,
+        stopped: true,
+        auth: "api-source",
+        dedicatedModelDelivery: "proxy",
+        rules: [
+          {
+            method: "POST",
+            suffix: "/deploy",
+            status: 409,
+            code: "RESOURCE_CONFLICT",
+            message:
+              "Stop has been requested. On the Configuration tab, use Refresh stop status in Danger zone until you see No current version, then deploy again. Ask an operator to check the Stop status if needed.",
+          },
+        ],
+        description: "Stop was requested and the previous version is still selected for service.",
+        steps: [
+          "Select Deploy new version. Check that the refusal sends you to Refresh stop status.",
+          "In Danger zone, select Refresh stop status and check that the current version is still listed.",
+        ],
+      },
       deployOpensVersion: {
         group: "Pages/Agent detail",
         name: "Deployment opens the new version",

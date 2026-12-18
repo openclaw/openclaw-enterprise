@@ -316,6 +316,17 @@ export interface DeploymentAdmissionDependencies {
 // The port range limit of a saved network rule and of a deployment request.
 const MAX_REQUEST_PORT_RANGES = 16;
 
+function managedCredentialReplacementConflict(
+  desiredRuntimeState: Agent["desiredRuntimeState"],
+  reason: string,
+) {
+  return new ResourceStateConflictError(
+    desiredRuntimeState === "stopped"
+      ? "Stop has been requested. On the Configuration tab, use Refresh stop status in Danger zone until you see No current version, then deploy again. Ask an operator to check the Stop status if needed."
+      : `${reason} On the Configuration tab, select Stop Agent in Danger zone. Use Refresh stop status until you see No current version, then deploy again. Ask an operator to stop it if needed.`,
+  );
+}
+
 function stripPortFromRanges(
   ports: readonly { readonly from: number; readonly to: number }[],
   port: number,
@@ -1935,8 +1946,9 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         modelSource !== undefined &&
         startupModel === undefined
       ) {
-        throw new ResourceStateConflictError(
-          "Replacing an active Agent revision with a staged managed credential is not supported.",
+        throw managedCredentialReplacementConflict(
+          lockedAgent.desiredRuntimeState,
+          "Stop the current version before the new version can use managed credentials.",
         );
       }
       requireStartupModelDelivery(startupModel, modelSource, compute, metadata.secretBindings);
@@ -2516,8 +2528,9 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       agent.activeRevisionId,
     );
     if (active?.credentialDeployment !== undefined) {
-      throw new ResourceStateConflictError(
-        "Replacing an active staged managed-credential revision is not supported. Complete Stop before deploying again.",
+      throw managedCredentialReplacementConflict(
+        agent.desiredRuntimeState,
+        "Stop the current version to remove its access to managed credentials.",
       );
     }
   }

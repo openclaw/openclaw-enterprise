@@ -11,10 +11,10 @@ index e0d8287..74a2d39 100644
                ...(hasTranscriptMedia ? { media: transcriptMedia } : {}),
                senderIsOwner: params.opts.senderIsOwner,
 diff --git a/src/agents/command/types.ts b/src/agents/command/types.ts
-index bd6f470..30cbeb4 100644
+index f1b56a6..1e29cb6 100644
 --- a/src/agents/command/types.ts
 +++ b/src/agents/command/types.ts
-@@ -57,6 +57,8 @@ export type AgentRunContext = {
+@@ -59,6 +59,8 @@ export type AgentRunContext = {
  export type AgentCommandOpts = {
    message: string;
    transcriptMessage?: string;
@@ -23,9 +23,9 @@ index bd6f470..30cbeb4 100644
    transcriptMedia?: UserTurnInput["media"];
    images?: ImageContent[];
    imageOrder?: PromptImageOrderEntry[];
-@@ -203,6 +205,7 @@ export const AGENT_COMMAND_PUBLIC_INGRESS_DEFAULTS = {
-   operatorAuthority: undefined,
+@@ -209,6 +211,7 @@ export const AGENT_COMMAND_PUBLIC_INGRESS_DEFAULTS = {
    requesterOrigin: undefined,
+   toolPolicyCeilingOrigin: undefined,
    runtimePolicySessionKey: undefined,
 +  transcriptSource: undefined,
    privateCompletion: undefined,
@@ -102,18 +102,18 @@ index 6f6afb4..7e29337 100644
        images,
        clientTools: toolChoice.tools,
 diff --git a/src/gateway/server.chat-recovered-output.test.ts b/src/gateway/server.chat-recovered-output.test.ts
-index ffc2eb3..45c7460 100644
+index bf7f648..bca5062 100644
 --- a/src/gateway/server.chat-recovered-output.test.ts
 +++ b/src/gateway/server.chat-recovered-output.test.ts
-@@ -29,6 +29,7 @@ import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.
+@@ -30,6 +30,7 @@ import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.
  const prefix = "The answer is";
  const answer = "The answer is 42.";
  const scenarios = ["continuation", "fallback", "terminal", "no-fallback", "settled-write"];
 +const agents = [...scenarios, "http-input"];
  const requests = new Map<string, Record<string, unknown>[]>();
  const displayFrames: ChatDisplayFrame[] = [];
- let home: Awaited<ReturnType<typeof setupGatewayTempHome>>;
-@@ -65,7 +66,7 @@ function writeResponse(response: ServerResponse, model: string, attempt: number)
+ let activeDisplay: Awaited<ReturnType<typeof createChatDisplay>> | undefined;
+@@ -73,7 +74,7 @@ function writeResponse(response: ServerResponse, model: string, attempt: number)
    const writeTool = model === "settled-write" && attempt === 1;
    const failed =
      ["fallback", "terminal", "terminal-fallback", "no-fallback"].includes(model) ||
@@ -122,7 +122,7 @@ index ffc2eb3..45c7460 100644
      (model === "settled-write" && attempt === 2);
    const text = failed ? prefix : answer;
    const item = writeTool
-@@ -139,7 +140,7 @@ beforeAll(async () => {
+@@ -152,7 +153,7 @@ beforeAll(async () => {
    });
    const baseUrl = await provider.listen();
    const providerConfig = buildMockOpenAiResponsesProvider(baseUrl).config;
@@ -131,7 +131,7 @@ index ffc2eb3..45c7460 100644
      const model = buildMockOpenAiResponsesProvider(baseUrl, id).config.models[0];
      model.maxTokens = 256;
      return model;
-@@ -149,7 +150,7 @@ beforeAll(async () => {
+@@ -162,7 +163,7 @@ beforeAll(async () => {
      fallback: ["openai/recovered"],
      terminal: ["openai/terminal-fallback"],
    };
@@ -140,7 +140,7 @@ index ffc2eb3..45c7460 100644
      entries[scenario] = {
        model: {
          primary: `openai/${scenario}`,
-@@ -164,6 +165,7 @@ beforeAll(async () => {
+@@ -177,6 +178,7 @@ beforeAll(async () => {
      );
    }
    const config: OpenClawConfig = {
@@ -148,7 +148,7 @@ index ffc2eb3..45c7460 100644
      agents: {
        ownership: "explicit",
        defaults: { workspace: home.workspaceDir, skipBootstrap: true, utilityModel: "" },
-@@ -199,7 +201,7 @@ beforeAll(async () => {
+@@ -216,7 +218,7 @@ beforeAll(async () => {
      },
    });
    const cfg = loadConfig();
@@ -157,7 +157,7 @@ index ffc2eb3..45c7460 100644
      const owner = await loadPreparedModelRuntimeSnapshot({
        config: cfg,
        agentId,
-@@ -227,6 +229,50 @@ afterAll(async () => {
+@@ -244,6 +246,50 @@ afterAll(async () => {
    }
  });
  
@@ -205,6 +205,6 @@ index ffc2eb3..45c7460 100644
 +  expect(inputs[2]).not.toMatchObject({ __openclaw: { transport: { channel: "openai-http" } } });
 +}, 90_000);
 +
- it.each(scenarios)(
-   "Responses HTTP chat.send retains only the selected output after %s",
-   async (scenario) => {
+ for (const scenario of scenarios) {
+   it(`Responses HTTP chat.send retains only the selected output after ${scenario}`, async ({
+     signal,
