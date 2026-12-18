@@ -25,8 +25,8 @@ Retry only after confirming the original request ended without creating a Namesp
 
 The Worker creates a separate Kubernetes namespace labeled
 `openclaw.dev/namespace=$NAMESPACE_ID`. As soon as that namespace exists, record
-its name and grant the tenant RoleBindings below before waiting for the OCC
-Namespace to report `ready`.
+its name. If automatic tenant RoleBindings are disabled, grant the bindings below
+before waiting for the OCC Namespace to report `ready`.
 
 ```bash
 TENANT_NAMESPACE="$(kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" \
@@ -36,6 +36,54 @@ TENANT_NAMESPACE="$(kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT"
 
 If discovery finds no backing namespace, check the Worker logs. Repeat the
 lookup after the Worker creates it.
+
+### Enable automatic tenant RoleBindings
+
+For a single-cluster Helm installation with Gateway routing, a Kubernetes
+administrator can enable automatic preparation of Worker-managed Namespaces.
+Use Kubernetes 1.35 or later with ValidatingAdmissionPolicy enabled. In the
+installation's Helm values, set:
+
+```yaml
+tenantRoleBindings:
+  enabled: true
+```
+
+Before enabling this on an existing installation, sign in as an OCC
+Installation administrator and compare `occ namespace list` with
+`kubectl get namespaces -l app.kubernetes.io/managed-by=openclaw-enterprise -o yaml`.
+Read this release's `openclaw-enterprise.io/gateway` label value from the private
+Gateway's HTTPS listener namespace selector. Verify that each matching managed
+backing namespace belongs to the indicated OCC Namespace. Its
+`openclaw.dev/namespace` label and `openclaw.dev/namespace-id` annotation must
+agree. Resolve any unmatched or stale markers before enabling the add-on.
+
+The Helm chart runs a CronJob each minute. It grants the three tenant
+RoleBindings in active, Worker-managed namespaces with the current deterministic
+name and this release's Gateway membership label. Existing external,
+preprovisioned, and two-cluster namespaces require manual preparation. The
+Worker still creates the namespace infrastructure and reports its readiness.
+The job uses the controller image and the configured Kubernetes API egress
+destination. It has no access to tenant Secret values. See the
+[namespace security controls](../../reference/security.md#automatic-tenant-rolebindings).
+
+If a Namespace remains **Provisioning**, check the latest Job logs in the
+control-plane namespace. Set `CONTROL_PLANE_NAMESPACE` and `RELEASE` to the
+values from the control-plane Helm release. You can also trigger a run immediately:
+
+```bash
+kubectl -n "$CONTROL_PLANE_NAMESPACE" create job tenant-bindings-check \
+  --from=cronjob/openclaw-enterprise-tenant-bindings
+kubectl -n "$CONTROL_PLANE_NAMESPACE" wait --for=condition=complete \
+  job/tenant-bindings-check --timeout=120s
+kubectl -n "$CONTROL_PLANE_NAMESPACE" logs job/tenant-bindings-check
+kubectl -n "$CONTROL_PLANE_NAMESPACE" delete job tenant-bindings-check
+```
+
+To disable automatic preparation, first delete the
+`$RELEASE-openclaw-tenant-bindings` ClusterRoleBinding. Then set
+`tenantRoleBindings.enabled: false` and apply the Helm values. Previously
+created tenant RoleBindings remain in place.
 
 ### Grant tenant RoleBindings
 

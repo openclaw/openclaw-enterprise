@@ -83,6 +83,57 @@ import {
 
 const execute = promisify(execFile);
 
+test("automatic tenant bindings are opt-in and limit bind authority to the chart roles", async () => {
+  const component = "openclaw-enterprise-tenant-bindings";
+  const defaults = await resources((await renderProductionChart()).stdout);
+  assert.ok(!findResource(defaults, "CronJob", component));
+  const rendered = await resources(
+    (
+      await renderProductionChart(
+        { ...gatewayRoutingValues, "tenantRoleBindings.enabled": true },
+        { release: "demo", namespace: "tenant-system" },
+      )
+    ).stdout,
+  );
+  const role = findResource(rendered, "ClusterRole", "demo-openclaw-tenant-bindings");
+  assert.ok(role);
+  assert.deepEqual(role.rules, [
+    { apiGroups: [""], resources: ["namespaces"], verbs: ["list"] },
+    {
+      apiGroups: ["rbac.authorization.k8s.io"],
+      resources: ["rolebindings"],
+      verbs: ["create", "patch"],
+    },
+    {
+      apiGroups: ["rbac.authorization.k8s.io"],
+      resources: ["clusterroles"],
+      resourceNames: [
+        "demo-openclaw-tenant-api",
+        "demo-openclaw-tenant-configuration",
+        "demo-openclaw-tenant-worker",
+      ],
+      verbs: ["bind"],
+    },
+  ]);
+  assert.deepEqual(findResource(rendered, "ClusterRoleBinding", role.metadata.name).subjects, [
+    { kind: "ServiceAccount", name: component, namespace: "tenant-system" },
+  ]);
+  const cron = findResource(rendered, "CronJob", component);
+  assert.equal(cron.spec.jobTemplate.spec.template.spec.serviceAccountName, component);
+  assert.ok(findResource(rendered, "ValidatingAdmissionPolicyBinding", role.metadata.name));
+  assert.ok(
+    findResource(rendered, "ValidatingAdmissionPolicyBinding", role.metadata.name + "-markers"),
+  );
+  const network = findResource(rendered, "NetworkPolicy", component);
+  assert.deepEqual(network.spec.egress, [
+    { to: [{ ipBlock: { cidr: "10.43.0.1/32" } }], ports: [{ protocol: "TCP", port: 443 }] },
+  ]);
+  await assert.rejects(
+    renderProductionChart({ "tenantRoleBindings.enabled": true }),
+    /tenantRoleBindings.enabled requires single-cluster managed Namespaces with gatewayRouting.enabled/,
+  );
+});
+
 test("Vault login identity mounts only in API and Worker containers", async () => {
   const manifests = await resources(
     (

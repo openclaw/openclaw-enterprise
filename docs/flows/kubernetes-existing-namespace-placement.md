@@ -1,6 +1,6 @@
 ---
 created: 2026-08-25
-updated: 2026-11-23
+updated: 2026-12-18
 last_updated_session: authoring-run/cf4336a8-7bdc-4a0b-bdae-84b275c7b44a
 ---
 
@@ -113,6 +113,19 @@ omitted empty rule lists only for explicitly selected policy directions. Other
 spec differences still stop preparation; neither check repairs the policy.
 
 ### 3. Colocate Configuration and workload resources
+
+With the optional Helm tenant RoleBinding CronJob, Compute first creates the
+managed Kubernetes namespace with its Namespace ID and Gateway membership
+labels. If the namespace has no tenant RoleBindings yet, Compute returns
+pending and the Worker defers the work. The
+[chart job](../../deploy/helm/openclaw-enterprise/templates/tenant-rolebindings.yaml)
+runs [the binding reconciliation script](../../deploy/helm/openclaw-enterprise/files/reconcile-tenant-bindings.mjs).
+It verifies admission is active, lists this release's managed namespaces, checks
+each namespace's ID, deterministic name and lifecycle, and applies the chart
+RoleBindings. A failed request leaves the next run to retry. On the next
+provisioning pass, Compute prepares the namespace infrastructure and the Worker
+records `ready` when it succeeds. The manual binding path remains available.
+See [automatic tenant RoleBindings](../guides/deploy/production-agents.md#enable-automatic-tenant-rolebindings).
 
 `apps/controller/src/drivers/compute/kubernetes/index.ts:KubernetesComputeDriver.reconcileDnsPorts`
 
