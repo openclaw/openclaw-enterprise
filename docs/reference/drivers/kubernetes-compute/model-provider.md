@@ -84,9 +84,14 @@ from `GET /model-providers/{modelProviderId}`, not the Namespace catalog.
 To remove all links, choose **Unpublish provider** or send
 `connectionTemplateIds: []` on update. Only Installation administrators can
 see the unpublished provider. They can publish it again by linking a matching
-Template. Unpublishing blocks discovery and new deployments. It does not
-stop running Agents or [withdraw credentials](../../credential-sources/withdrawal.md).
+Template. Unpublishing blocks selection, discovery and new deployments. It does
+not stop running Agents or [withdraw credentials](../../credential-sources/withdrawal.md).
 Remove other references before you delete a Template or its Namespace.
+
+An existing Agent keeps its provider and credential. The Console warns you
+but lets you edit the draft. To save other settings through the API, omit
+`modelProviderId` and `harnessAuth`. Sending either field checks the selection
+again, even if you send the same ID.
 
 To create or provision an Agent, send `modelProviderId` and one Namespace Source
 in `harnessAuth.sourceId`. OCC checks that Source's own Template. Another

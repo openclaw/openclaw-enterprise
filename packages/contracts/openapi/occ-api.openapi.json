@@ -25112,6 +25112,11 @@
                                 "pattern": "^mpr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                 "type": "string"
                               },
+                              "modelProviderUnpublished": {
+                                "const": true,
+                                "description": "Agent detail and update report this when the saved provider has no Template links. You can edit the draft but cannot deploy it.",
+                                "type": "boolean"
+                              },
                               "name": {
                                 "maxLength": 200,
                                 "minLength": 1,
@@ -25313,6 +25318,11 @@
                               "modelProviderId": {
                                 "pattern": "^mpr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                 "type": "string"
+                              },
+                              "modelProviderUnpublished": {
+                                "const": true,
+                                "description": "Agent detail and update report this when the saved provider has no Template links. You can edit the draft but cannot deploy it.",
+                                "type": "boolean"
                               },
                               "name": {
                                 "maxLength": 200,
@@ -25883,6 +25893,11 @@
                         "modelProviderId": {
                           "pattern": "^mpr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                           "type": "string"
+                        },
+                        "modelProviderUnpublished": {
+                          "const": true,
+                          "description": "Agent detail and update report this when the saved provider has no Template links. You can edit the draft but cannot deploy it.",
+                          "type": "boolean"
                         },
                         "name": {
                           "maxLength": 200,
@@ -30104,6 +30119,11 @@
                           "pattern": "^mpr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                           "type": "string"
                         },
+                        "modelProviderUnpublished": {
+                          "const": true,
+                          "description": "Agent detail and update report this when the saved provider has no Template links. You can edit the draft but cannot deploy it.",
+                          "type": "boolean"
+                        },
                         "name": {
                           "maxLength": 200,
                           "minLength": 1,
@@ -30528,6 +30548,11 @@
                               "pattern": "^mpr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                               "type": "string"
                             },
+                            "modelProviderUnpublished": {
+                              "const": true,
+                              "description": "Agent detail and update report this when the saved provider has no Template links. You can edit the draft but cannot deploy it.",
+                              "type": "boolean"
+                            },
                             "name": {
                               "maxLength": 200,
                               "minLength": 1,
@@ -30729,6 +30754,11 @@
                             "modelProviderId": {
                               "pattern": "^mpr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                               "type": "string"
+                            },
+                            "modelProviderUnpublished": {
+                              "const": true,
+                              "description": "Agent detail and update report this when the saved provider has no Template links. You can edit the draft but cannot deploy it.",
+                              "type": "boolean"
                             },
                             "name": {
                               "maxLength": 200,
@@ -31353,6 +31383,11 @@
                         "modelProviderId": {
                           "pattern": "^mpr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                           "type": "string"
+                        },
+                        "modelProviderUnpublished": {
+                          "const": true,
+                          "description": "Agent detail and update report this when the saved provider has no Template links. You can edit the draft but cannot deploy it.",
+                          "type": "boolean"
                         },
                         "name": {
                           "maxLength": 200,
@@ -48405,6 +48440,11 @@
                           "pattern": "^mpr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                           "type": "string"
                         },
+                        "modelProviderUnpublished": {
+                          "const": true,
+                          "description": "Agent detail and update report this when the saved provider has no Template links. You can edit the draft but cannot deploy it.",
+                          "type": "boolean"
+                        },
                         "name": {
                           "maxLength": 200,
                           "minLength": 1,
@@ -49233,6 +49273,11 @@
                         "modelProviderId": {
                           "pattern": "^mpr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                           "type": "string"
+                        },
+                        "modelProviderUnpublished": {
+                          "const": true,
+                          "description": "Agent detail and update report this when the saved provider has no Template links. You can edit the draft but cannot deploy it.",
+                          "type": "boolean"
                         },
                         "name": {
                           "maxLength": 200,

@@ -75,6 +75,7 @@ type AgentDetailScenario = {
   pluginDiscovery?: Parameters<typeof servePluginDiscovery>[0];
   oauthCatalog?: string;
   modelProviderId?: string;
+  modelProviderUnpublished?: true;
   firstDeploymentFailed?: true;
   scrollToTabs?: false;
   readOnlyPermissionSummary?: true;
@@ -1390,6 +1391,19 @@ export function createAgentDetailScenarios({
           'Replace the draft with {"sample":{"enabled":true,"driverPolicy":{"destructiveEnabled":1e400}}}. Collapse the JSON editor and choose Save plugin selections. The editor opens and takes focus with a number-range error; no save request starts.',
           "Open Configure plugins. The existing invalid-JSON guidance appears, focus stays in the dialog, and the raw draft remains unchanged. Correct the number before using policy controls.",
           'Close Configure plugins. Paste {"sample":{“enabled":false}} into Plugin selections JSON. Tab to Save plugin selections and press Enter. Replace the curly quote at the cursor with a straight double quote. The error clears without saving the draft.',
+        ],
+      },
+      agentUnpublishedProvider: {
+        group: "Pages/Agent detail",
+        name: "Unpublished model provider",
+        path: draft,
+        modelProviderId: "mpr_00000000-0000-4000-8000-000000000027",
+        modelProviderUnpublished: true,
+        dedicatedModelDelivery: "proxy",
+        description: "The draft keeps its provider after an administrator unpublishes it.",
+        steps: [
+          "Check the warning in Prepare this version. Deploy new version is unavailable.",
+          "Change Gateway managed mode. Check that the draft saves and the warning remains.",
         ],
       },
       agentProviderMethod: {

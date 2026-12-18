@@ -74,6 +74,10 @@ sign-in.
 In **Pages/Agent detail → Change provider authentication**, replace the draft key
 with **Research account**.
 
+In **Pages/Agent detail → Unpublished model provider**, change Gateway managed
+mode. The draft saves, the warning stays visible and **Deploy new version**
+remains unavailable.
+
 In **Proxy without saved model providers**, check that **Research shared** and
 **Add model provider** are unavailable. For the built-in **OpenAI** provider,
 check that you can still select **Research model** as the API key credential.

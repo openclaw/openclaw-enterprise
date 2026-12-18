@@ -292,6 +292,13 @@ export function createAgentQueries(deps: AgentQueryDependencies) {
           "The Agent does not belong to the exact Installation and Namespace.",
         );
       }
+      // An Agent reader need not have access to the provider catalog.
+      if (agent.modelProviderId) {
+        const provider = await state.modelProviders.findModelProvider(agent.modelProviderId);
+        if (provider?.connectionTemplateIds.length === 0) {
+          return { ...agent, modelProviderUnpublished: true };
+        }
+      }
       return agent;
     });
   }

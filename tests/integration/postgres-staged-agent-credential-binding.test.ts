@@ -7219,16 +7219,18 @@ test(
           const wrong = await createStaticSource("Other key", { connectionTemplateId: other.id });
           await request("POST", discoveryPath, { ...lookup, sourceId: wrong.id }, 409);
           assert.equal(requests.length, 3);
-          await request(
-            "PATCH",
-            path,
-            {
-              configurationId: codex.id,
-              harnessAuth: { method: "credential_source", sourceId: wrong.id },
-              credentialSources: [{ sourceId: wrong.id }],
-            },
-            409,
-          );
+          const refuseKeyChange = (sourceId: string) =>
+            request(
+              "PATCH",
+              path,
+              {
+                configurationId: codex.id,
+                harnessAuth: { method: "credential_source", sourceId },
+                credentialSources: [{ sourceId }],
+              },
+              409,
+            );
+          await refuseKeyChange(wrong.id);
           await assertRefused(
             first.id,
             responses(settings.baseUrl),
@@ -7258,6 +7260,22 @@ test(
             },
             200,
           );
+          // The draft can keep the unavailable provider and key while editing other settings.
+          const readAgent = () => request("GET", path, undefined, 200);
+          assert.equal((await readAgent()).modelProviderUnpublished, true);
+          const edited = await request("PATCH", path, { gatewayManagedMode: false }, 200);
+          assert.partialDeepStrictEqual(edited, {
+            gatewayManagedMode: false,
+            modelProviderId: provider.id,
+            modelProviderUnpublished: true,
+            harnessAuth: selection.harnessAuth,
+          });
+          // Explicit selection still needs a published provider, even with the same ID or Template.
+          await request("PATCH", path, { modelProviderId: provider.id }, 409);
+          const alternate = await createStaticSource("Alternate key", {
+            connectionTemplateId: template.id,
+          });
+          await refuseKeyChange(alternate.id);
           await request("POST", `${base}/agents/validate`, planned, 409);
           await request("POST", discoveryPath, lookup, 409);
           await request("POST", `${path}/deploy`, {}, 409);
@@ -7273,6 +7291,7 @@ test(
             },
             200,
           );
+          assert.equal((await readAgent()).modelProviderUnpublished, undefined);
           const refused = remember(await inject("POST", `${path}/deploy`, {}, nativeApp));
           assert.equal(refused.statusCode, 400, refused.body);
           assert.match(refused.json().error.message, /must be offered by the named Model Provider/);

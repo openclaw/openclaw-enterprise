@@ -1220,6 +1220,8 @@ export interface Agent extends Scope {
   readonly networkProxy?: AgentNetworkProxy;
   /** Installation provider selected for future deployments. */
   readonly modelProviderId?: string;
+  /** Derived on Agent detail and update, not stored with the draft. */
+  readonly modelProviderUnpublished?: true;
   readonly sandboxPolicyEditing?: boolean;
   readonly id: string;
   readonly namespaceId: string;

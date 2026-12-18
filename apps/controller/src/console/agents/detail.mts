@@ -4242,6 +4242,11 @@ export async function renderAgentDetail(
     let sourceDestinationChecking = harnessSourceId !== undefined;
     let deployPending = false;
     let deployReloadMessage = "";
+    const providerWarning = statusBlock(
+      "warning",
+      "Model provider unpublished",
+      "You can still edit this draft. Ask an Installation administrator to republish the provider before deploying a new version.",
+    );
     const repositoryDeploymentWarning = element(
       "p",
       { className: "hint", hidden: true },
@@ -4532,6 +4537,7 @@ export async function renderAgentDetail(
         proxyUnknown ||
         networkProxySaving ||
         callerPermissions?.deploy === false ||
+        agent.modelProviderUnpublished ||
         Boolean(deployCredentialOperateReason()) ||
         authenticationSaveState !== "idle" ||
         directCredentialsSaveState !== "idle" ||
@@ -4702,6 +4708,7 @@ export async function renderAgentDetail(
     const missingGrantAtDeploy = () =>
       modelGrantMissing && callerPermissions?.deployGrantsSources === false;
     function updateDeployControls() {
+      setHidden(providerWarning, !agent.modelProviderUnpublished);
       harnessControls.hidden = Boolean(agent.modelProviderId) || callerPermissions?.deploy !== true;
       harnessControls.toggleAttribute("inert", deployPending || sourceDestinationChecking);
       const channelCredentialsBusy = Boolean(credentials?.mutationPending());
@@ -4796,6 +4803,8 @@ export async function renderAgentDetail(
         let deployMessage: string | undefined;
         if (callerPermissions?.deploy === false) {
           deployMessage = AGENT_DEPLOY_DENIED;
+        } else if (agent.modelProviderUnpublished) {
+          deployMessage = "";
         } else if (credentialReason) {
           // A refused deployment's alert already says it.
           const deployReason =
@@ -4908,7 +4917,11 @@ export async function renderAgentDetail(
       // An unavailable Deploy is described by the line that says why, or by a refused
       // deployment's alert when that line defers to it (finding D749), and stays in the Tab order
       // while one of them shows (finding 2878).
-      const deployReason = deployStatus.textContent ? deployStatus : deployFeedback;
+      const deployReason = deployStatus.textContent
+        ? deployStatus
+        : agent.modelProviderUnpublished
+          ? providerWarning
+          : deployFeedback;
       setHidden(development.label, callerPermissions?.deploy === false);
       setHidden(development.help, callerPermissions?.deploy === false);
       setUnavailable(deploy, deployUnavailable, deployReason);
@@ -5096,6 +5109,9 @@ export async function renderAgentDetail(
       return {};
     }
     function requestedDestination(): string {
+      if (agent.modelProviderUnpublished) {
+        return "Saved model provider unavailable";
+      }
       if (agent.modelProviderId) {
         return `Use saved model provider · ${agent.modelProviderId}`;
       }
@@ -5342,7 +5358,9 @@ export async function renderAgentDetail(
               agent = savedAgent;
               managedMode.value.textContent = agent.gatewayManagedMode ? "On" : "Off";
               action.textContent = actionLabel();
-              feedback.textContent = "Managed mode saved. Deploy a new version to apply it.";
+              feedback.textContent = agent.modelProviderUnpublished
+                ? "Managed mode saved."
+                : "Managed mode saved. Deploy a new version to apply it.";
             }
           } catch (error) {
             if (!context.isCurrent()) {
@@ -5392,6 +5410,7 @@ export async function renderAgentDetail(
       "section",
       { className: "card agent-draft-actions" },
       draftActionsHeading,
+      providerWarning,
       checklist,
       repositoryDeploymentWarning,
       // The status follows Deploy in reading order; on a wide screen it shows to its left.
@@ -6394,6 +6413,7 @@ export async function renderAgentDetail(
         provider = null;
         try {
           if (
+            !agent.modelProviderUnpublished &&
             modelCapability?.savedModelProviders &&
             permissions?.update &&
             (await tabContext.agentsCreateAllowed?.())

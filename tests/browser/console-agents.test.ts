@@ -2475,17 +2475,16 @@ test("Create Agent binds a saved provider to a matching Namespace credential", a
     },
   });
   assert.equal(template.status, 201, JSON.stringify(template.body));
-  const provider = await fixture.request("POST", "/model-providers", {
-    body: {
-      displayName: "Research inference",
-      baseUrl: `https://${host}/v1`,
-      protocol: "openai-responses",
-      discovery: "all",
-      defaultModelId: "qwen3-8b",
-      models: [],
-      connectionTemplateIds: [template.data.id],
-    },
-  });
+  const settings = {
+    displayName: "Research inference",
+    baseUrl: `https://${host}/v1`,
+    protocol: "openai-responses",
+    discovery: "all",
+    defaultModelId: "qwen3-8b",
+    models: [],
+    connectionTemplateIds: [template.data.id],
+  };
+  const provider = await fixture.request("POST", "/model-providers", { body: settings });
   assert.equal(provider.status, 201, JSON.stringify(provider.body));
 
   const sourcePath = `/namespaces/${namespace.id}/credential-sources`;
@@ -2650,6 +2649,25 @@ test("Create Agent binds a saved provider to a matching Namespace credential", a
   await page.waitForURL((url) => url.pathname === `/console/agents/${agent.id}`);
   await page.getByRole("button", { name: "Deploy new version", exact: true }).waitFor();
   assert.equal(await page.getByText("Harness destination", { exact: true }).isVisible(), false);
+
+  // Unpublishing after creation keeps draft controls usable, not the deploy action.
+  const unpublished = await fixture.request("PUT", `/model-providers/${provider.data.id}`, {
+    body: {
+      ...settings,
+      connectionTemplateIds: [],
+      expectedSettingsFingerprint: provider.data.settingsFingerprint,
+    },
+  });
+  assert.equal(unpublished.status, 200);
+  await page.reload();
+  const warning = page.getByText("Model provider unpublished", { exact: true });
+  await warning.waitFor();
+  await page.getByRole("button", { name: "Turn off managed mode for next deployment" }).click();
+  await page.getByText("Managed mode saved.", { exact: true }).waitFor();
+  assert.ok(await warning.isVisible());
+  assert.ok(
+    await page.getByRole("button", { name: "Deploy new version", exact: true }).isDisabled(),
+  );
 });
 
 test("Create Agent applies the Vertex AI preset and preserves the endpoint model ID", async (t) => {

@@ -723,6 +723,12 @@ export const NamespaceSchema = Type.Object(
 export const AgentSchema = Type.Object(
   {
     modelProviderId: Type.Optional(ModelProviderId),
+    modelProviderUnpublished: Type.Optional(
+      Type.Literal(true, {
+        description:
+          "Agent detail and update report this when the saved provider has no Template links. You can edit the draft but cannot deploy it.",
+      }),
+    ),
     sandboxPolicyEditing: Type.Optional(Type.Boolean()),
     id: AgentId,
     namespaceId: NamespaceId,
