@@ -55,17 +55,17 @@ before integrating. Keep backend-specific behavior inside its Driver.
 
 ## Dependency graph and task status
 
-| Task                                                            | Dependency                                          | Output and checkpoint                               | Status                                                        |
-| --------------------------------------------------------------- | --------------------------------------------------- | --------------------------------------------------- | ------------------------------------------------------------- |
-| [00 Contracts and RFC](00-contracts-and-rfc.md)                 | Baseline inspection                                 | Submitted RFC and frozen interfaces; C0             | Planned; RFC drafted, submission and protocol mapping pending |
-| [01 Gateway Adapter](01-gateway-adapter.md)                     | C0                                                  | SDK plugin and protocol/history proof               | Planned                                                       |
-| [02 Runtime Packaging](02-runtime-packaging.md)                 | C0; parallel with 01                                | Immutable runtime and joint C1                      | Planned                                                       |
-| [03 OCE Deployment](03-oce-deployment.md)                       | C1                                                  | Agent lifecycle, Source delivery, diagnostic RBAC   | Planned                                                       |
-| [04 Console Selection](04-console-selection.md)                 | C0 to start; 03 to integrate                        | Exact dropdown and final UI evidence                | Planned                                                       |
-| [05 AWS Qualification](05-aws-qualification.md)                 | 03 and 04                                           | Real development investigation; C2                  | Planned                                                       |
-| [06 Managed Credential Policy](06-managed-credential-policy.md) | C2; additional contracts submitted first            | Protected OpenAI and Kubernetes policies            | Planned                                                       |
-| [07 OpenShell Execution](07-openshell-execution.md)             | C2 and managed contracts frozen; coordinate with 06 | Sandbox-owned Harness and protected delivery        | Planned                                                       |
-| [08 Managed Qualification](08-managed-qualification.md)         | 06 and 07                                           | Live managed investigation and credential proof; C3 | Planned                                                       |
+| Task                                                            | Dependency                                          | Output and checkpoint                               | Status                                                                                                        |
+| --------------------------------------------------------------- | --------------------------------------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| [00 Contracts and RFC](00-contracts-and-rfc.md)                 | Baseline inspection                                 | Submitted RFC and frozen interfaces; C0             | In progress; RFC submitted in draft PR #8923, protocol mapped; live cancellation and image provenance pending |
+| [01 Gateway Adapter](01-gateway-adapter.md)                     | C0                                                  | SDK plugin and protocol/history proof               | Planned                                                                                                       |
+| [02 Runtime Packaging](02-runtime-packaging.md)                 | C0; parallel with 01                                | Immutable runtime and joint C1                      | Planned                                                                                                       |
+| [03 OCE Deployment](03-oce-deployment.md)                       | C1                                                  | Agent lifecycle, Source delivery, diagnostic RBAC   | Planned                                                                                                       |
+| [04 Console Selection](04-console-selection.md)                 | C0 to start; 03 to integrate                        | Exact dropdown and final UI evidence                | Planned                                                                                                       |
+| [05 AWS Qualification](05-aws-qualification.md)                 | 03 and 04                                           | Real development investigation; C2                  | Planned                                                                                                       |
+| [06 Managed Credential Policy](06-managed-credential-policy.md) | C2; additional contracts submitted first            | Protected OpenAI and Kubernetes policies            | Planned                                                                                                       |
+| [07 OpenShell Execution](07-openshell-execution.md)             | C2 and managed contracts frozen; coordinate with 06 | Sandbox-owned Harness and protected delivery        | Planned                                                                                                       |
+| [08 Managed Qualification](08-managed-qualification.md)         | 06 and 07                                           | Live managed investigation and credential proof; C3 | Planned                                                                                                       |
 
 ## Coordinator instructions and writable boundaries
 
@@ -114,12 +114,12 @@ dependency or implement a private persistence substitute.
 
 ## Checkpoints and verification
 
-| Gate | Required evidence                                                                                                                                                                        | Current result                                            |
-| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
-| C0   | RFC review URL, frozen interfaces, source/protocol mapping, exclusive task ownership, specific holds                                                                                     | Open; no RFC submission or protocol qualification claimed |
-| C1   | Real gateway/server integration: streaming, tool correlation, history, auth failure, malformed responses, cancellation, truncated streams                                                | Not run                                                   |
-| C2   | Normal Console deployment on AWS; trusted-HTTPS chat; real diagnosis and follow-up; actual RBAC denials; failure/stop/replacement/interruption; final screenshots/video; CI registration | Not run                                                   |
-| C3   | Repeat inside OpenShell; no usable credentials in workload-readable surfaces; independent permitted/denied requests, withdrawal and recovery; lifecycle and final media                  | Not run                                                   |
+| Gate | Required evidence                                                                                                                                                                        | Current result                                                                                                |
+| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| C0   | RFC review URL, frozen interfaces, source/protocol mapping, exclusive task ownership, specific holds                                                                                     | Open; RFC submitted for review in draft PR #8923; source protocol mapped, live cancellation not yet qualified |
+| C1   | Real gateway/server integration: streaming, tool correlation, history, auth failure, malformed responses, cancellation, truncated streams                                                | Not run                                                                                                       |
+| C2   | Normal Console deployment on AWS; trusted-HTTPS chat; real diagnosis and follow-up; actual RBAC denials; failure/stop/replacement/interruption; final screenshots/video; CI registration | Not run                                                                                                       |
+| C3   | Repeat inside OpenShell; no usable credentials in workload-readable surfaces; independent permitted/denied requests, withdrawal and recovery; lifecycle and final media                  | Not run                                                                                                       |
 
 Use real dependencies through the supported Agent workflow. Protocol fixtures
 are not live model proof. Storybook is simulated UI proof. Missing infrastructure
@@ -150,11 +150,12 @@ images as part of merely completing a task file.
 
 ## Delivery record
 
-- 2026-12-18: Created the RFC draft and all work-package files at the exact approved
-  baseline. The configured existing AWS host was reachable through its managed
-  SSH command. Its checkout was clean; existing demo and forwarding tmux sessions
-  and demo containers were present. This is host availability evidence, not a
-  passing browser, model, RBAC, or protected-credential check.
+- 2026-12-18: Created the RFC and work-package files at the approved baseline and
+  submitted them for human review in draft [PR #8923](https://github.com/openclaw/openclaw-enterprise/pull/8923).
+  The configured AWS host is reachable through its managed SSH command. Its OCE
+  checkout matched the approved baseline; existing demo and forwarding tmux
+  sessions and demo containers were present. This proves host availability only.
+  It does not prove browser chat, model execution, RBAC, or protected credentials.
 - No product code, runtime image, cluster resource, or deployment behavior has
   changed. C0–C3 remain open. Documentation and workspace checks passed (see below).
 

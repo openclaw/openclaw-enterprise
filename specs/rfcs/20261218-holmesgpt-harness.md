@@ -9,6 +9,7 @@ author: cooktheryan
 - **ID:** RFC-20261218-holmesgpt-harness
 - **Created:** 2026-12-18
 - **Last updated:** 2026-12-18
+- **RFC PR:** [#8923](https://github.com/openclaw/openclaw-enterprise/pull/8923)
 - **Implementation plan:** [Checkpointed work package](../plans/20261218-holmesgpt-harness/index.md)
 
 ## Summary
@@ -81,13 +82,39 @@ not establish working model inference or authorized Kubernetes access.
 ### Chat and history
 
 The plugin uses the published SDK at OCE's pinned OpenClaw commit. It forwards
-prepared turns to HolmesGPT, translates streamed answer and correlated tool
-activity into gateway events, and emits exactly one terminal outcome. Malformed
-responses, rejected authentication, dependency failure, and EOF without a
-successful terminal indication fail the turn. Partial text must not imply success.
-Cancellation must propagate to HolmesGPT; qualify actual server behavior rather
-than assuming that closing an HTTP connection cancels model or tool execution.
+prepared turns to HolmesGPT's POST /api/chat and asks for stream=true. The
+request carries ask, the gateway-owned conversation_history, the selected
+model, a stable conversation_id, and only the admitted diagnostic settings.
+HolmesGPT 0.49.0 accepts X-API-Key or Bearer authentication when
+HOLMES_API_KEY is configured. Use the admitted private TLS endpoint; never
+accept a destination from turn content.
 
+HolmesGPT returns Server-Sent Events. Its formatter emits ai_message with
+data.content for answer content; start_tool_calling with data.id and
+data.tool_name; tool_calling_result with data.tool_call_id, data.tool_name,
+data.role, and data.result; and ai_answer_end with final data.analysis,
+data.conversation_history, and metadata. It can also emit error,
+approval_required, token_count, conversation_history_compaction_start, and
+conversation_history_compacted. The adapter validates JSON and required fields,
+correlates each result to a started tool by ID, surfaces tool activity, and maps
+one successful terminal event. V1 rejects approval events because it has no
+approval flow. Server error events and EOF before ai_answer_end fail the turn;
+partial text does not imply success. Do not expose reasoning or credentials in
+browser events.
+
+The SDK AgentHarnessV2.runAttempt receives prepared prompt, model, tools, and
+the SDK attempt callbacks. The gateway OpenClaw transcript remains the session
+compatibility layer. HolmesGPT accepts conversation_history on a later request
+and returns updated history on ai_answer_end. Store history only through the
+supported gateway session persistence. Never use HolmesGPT's conversation_id
+as an OCE session identity or trust it to enforce tenant scope.
+
+The pinned SDK supplies native run cancellation. HolmesGPT implements /api/chat
+with a synchronous generator wrapped by FastAPI StreamingResponse; its finally
+block cleans up the stream's trace and storage. Source inspection does not prove
+that disconnect cancels in-flight model or tool work. C1 therefore requires a
+live disconnect test. If disconnect cannot stop the work, do not claim
+cancellation support or add an upstream patch without human approval.
 The gateway's supported persistence interfaces retain completed conversations,
 including the tool context needed for a follow-up after browser reload or runtime
 replacement. Interrupted turns remain visibly interrupted and do not replay
