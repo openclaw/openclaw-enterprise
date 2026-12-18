@@ -1,14 +1,8 @@
 # Credential sources
 
-TokenService maintains each Namespace’s Sources for static credentials, OAuth
-grants, Google workload identity and GitHub installation tokens. A Source can reference a Connection
-Template. For applications with a registered Client, the Source references
-that Client for renewal. The Client’s private credential stays out of Agents.
+TokenService maintains Namespace Sources for static credentials, OAuth, Google workload identity and GitHub installation tokens. Sources can reference Templates and Clients. Agents never receive Client secrets.
 
-The Source API controls access and returns metadata. Credential-free reads
-use Sandbox network access. The
-[protected metadata Source](credential-sources/protected-repository-metadata.md)
-is retired.
+The API returns metadata. Credential-free reads use Sandbox network access instead of the [retired metadata Source](credential-sources/protected-repository-metadata.md).
 
 [Runtime Secret placement](drivers/kubernetes-compute/storage-and-credentials.md#runtime-credentials)
 covers Channel and Gateway Secret delivery. [Configuration secret bindings](configuration/secrets.md#secret-bindings) can also deliver a ready static Source to a dedicated Kubernetes Gateway independently of any Proxy binding. Use OCC TokenService or [OpenShell TokenService](drivers/kubernetes-compute/gateway-credentials.md#openshell-operator-access).
@@ -58,10 +52,7 @@ deployment on the merged code and a genuine Codex PAT turn remain unverified. [C
 
 ### JWT Bearer templates
 
-Select **OAuth → JWT Bearer**. The Google preset fills editable settings, not a provider identifier.
-You can save Templates but not yet register signing Clients or enroll Sources through the API.
-
-[Driver support](../flows/credential-source-lifecycle.md#1-register-a-source):
+Select **OAuth → JWT Bearer**. The editable Google preset sets no provider ID. [TokenService](../flows/credential-source-lifecycle.md#1-register-a-source) supports signed grants internally. Public signing Client registration and Source enrollment remain unavailable.
 
 - **OCC:** Installation or Namespace Clients. Rotation replaces the RSA key. Changing its ID requires re-registration.
 - **OpenShell:** Namespace Workspace Secret. Gateway renewal requires the token URL as audience, scopes in the JWT and no key ID. The subject is optional.
@@ -101,7 +92,7 @@ For example, register an OpenAI API key as a managed static Source with `POST /n
 }
 ```
 
-The caller needs `credential_source:create` on a ready Namespace. The response contains the Source ID and metadata, never the credential. See [managed static sources](credential-sources/managed-static.md) for the complete API and first-deployment example. To create a Template-backed OAuth Source, start the separate [browser consent workflow](connection-templates.md#connect-an-account). TokenService creates that Source only after the provider returns a grant. The built-in Codex OAuth choice uses Agent device login and requires both Namespace Agent `create` and Credential Source `create`.
+With `credential_source:create` in a ready Namespace, you receive the Source ID and metadata, never the credential. See [managed static sources](credential-sources/managed-static.md). For [browser consent](connection-templates.md#connect-an-account), TokenService creates the Source after the provider grants access. Codex device login requires Namespace Agent and Credential Source `create` permissions.
 
 ## Read and list sources
 

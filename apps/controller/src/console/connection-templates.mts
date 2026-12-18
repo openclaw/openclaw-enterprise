@@ -61,8 +61,12 @@ export async function connectionTemplates(context: Context) {
   })) as ConnectionTemplate[];
 }
 
+// Imported OAuth destinations can omit the port and path. The controls supply their defaults.
+type DestinationInput =
+  (Pick<ConnectionEndpoint, "host"> & Partial<ConnectionEndpoint>) | StaticKeyDestination;
+
 function destinationEditor(
-  initial: readonly (ConnectionEndpoint | StaticKeyDestination)[],
+  initial: readonly DestinationInput[],
   onEdit: () => void,
   includeMethod = false,
 ) {
@@ -80,7 +84,7 @@ function destinationEditor(
       readonly methodBoxes?: ReadonlyMap<StandardHttpMethod, HTMLInputElement>;
     }
   >();
-  function inputs(value?: ConnectionEndpoint | StaticKeyDestination) {
+  function inputs(value?: DestinationInput) {
     return {
       ...(includeMethod && {
         method: element("input", {
@@ -128,7 +132,7 @@ function destinationEditor(
     }
     updateGitHubHint();
   }
-  function append(value?: ConnectionEndpoint | StaticKeyDestination) {
+  function append(value?: DestinationInput) {
     const controls = inputs(value);
     const initialMethods = new Set<StandardHttpMethod>(
       !includeMethod && value && "methods" in value && value.methods ? value.methods : [],
@@ -195,7 +199,7 @@ function destinationEditor(
     body.append(row);
     return controls.host;
   }
-  function reset(values: readonly (ConnectionEndpoint | StaticKeyDestination)[]) {
+  function reset(values: readonly DestinationInput[]) {
     rows.clear();
     body.replaceChildren();
     for (const value of values) {
@@ -260,10 +264,6 @@ function destinationEditor(
   return {
     element: panel,
     reset,
-    controls: () =>
-      Array.from(rows.values()).flatMap(({ method, host, port, path }) =>
-        method ? [method, host, port, path] : [host, port, path],
-      ),
     values: () =>
       Array.from(rows.values(), ({ method, methodBoxes, host, port, path }) => {
         const selectedMethods = methodBoxes
@@ -542,8 +542,8 @@ function sharedCallbackField(checkbox: HTMLInputElement) {
 }
 
 function jwtBearerEditor(initial: JwtBearerTemplateValues | undefined, onEdit: () => void) {
-  const token = element("input", { type: "url", required: true, value: initial?.tokenUrl ?? "" });
-  const audience = element("input", { required: true, value: initial?.audience ?? "" });
+  const token = element("input", { type: "url", required: true });
+  const audience = element("input", { required: true });
   const subject = element(
     "select",
     {},
@@ -556,12 +556,18 @@ function jwtBearerEditor(initial: JwtBearerTemplateValues | undefined, onEdit: (
     option("form", "Token request form"),
     option("jwt", "Signed JWT"),
   );
-  subject.value = initial?.subjectMode ?? "client";
-  placement.value = initial?.scopePlacement ?? "form";
   const scopes = element("textarea", { rows: 2 });
-  scopes.value = initial?.scopes.join("\n") ?? "";
   const destinations = destinationEditor(initial?.destinations ?? [], onEdit);
   destinations.element.open = true;
+  type JwtDraft = Extract<TemplateDraft, { grantType: "jwt_bearer" }>;
+  function setGrant(values?: JwtBearerTemplateValues | JwtDraft) {
+    token.value = values?.tokenUrl ?? "";
+    audience.value = values?.audience ?? "";
+    subject.value = values?.subjectMode ?? "client";
+    placement.value = values?.scopePlacement ?? "form";
+    scopes.value = values?.scopes.join("\n") ?? "";
+  }
+  setGrant(initial);
   const google = button(
     "Use Google service account settings",
     () => {
@@ -600,22 +606,10 @@ function jwtBearerEditor(initial: JwtBearerTemplateValues | undefined, onEdit: (
   );
   return {
     fields,
-    reset(draft?: Extract<TemplateDraft, { grantType: "jwt_bearer" }>) {
-      token.value = draft?.tokenUrl ?? "";
-      audience.value = draft?.audience ?? "";
-      subject.value = draft?.subjectMode ?? "client";
-      placement.value = draft?.scopePlacement ?? "form";
-      scopes.value = draft?.scopes.join("\n") ?? "";
-      destinations.reset(
-        draft?.destinations.map(({ host, port = 443, path = "/**", methods }) => ({
-          host,
-          port,
-          path,
-          ...(methods && { methods }),
-        })) ?? [],
-      );
+    reset(draft?: JwtDraft) {
+      setGrant(draft);
+      destinations.reset(draft?.destinations ?? []);
     },
-    controls: () => [token, audience, ...destinations.controls()],
     values: (): JwtBearerTemplateValues => ({
       type: "oauth2",
       mode: "manual",
@@ -1017,32 +1011,8 @@ export function openConnectionTemplateEditor(
     const usesDestinations = authentication.value !== "oauth";
     const isJwt = !usesDestinations && grant.value === "jwt_bearer";
     const isBrowser = !usesDestinations && grant.value === "authorization_code";
-    if (
-      busy ||
-      uncertain ||
-      !validateFields([
-        scope,
-        name,
-        ...(mcpFields
-          ? []
-          : isJwt
-            ? jwt.controls()
-            : usesDestinations
-              ? staticDestinations.controls()
-              : [
-                  scopes,
-                  ...(mode.value === "manual"
-                    ? [
-                        issuer,
-                        authorizationUrl,
-                        tokenUrl,
-                        revocationUrl,
-                        ...destinations.controls(),
-                      ]
-                    : [server]),
-                ]),
-      ])
-    ) {
+    // Inactive grant and discovery fieldsets are disabled or detached.
+    if (busy || uncertain || !validateFields(inputs.elements)) {
       return;
     }
     const selectedServers = mcpFields?.servers();
@@ -1097,45 +1067,41 @@ export function openConnectionTemplateEditor(
       ...(!template && { namespaceId: availabilityNamespace(scope) }),
     };
     const grantSettings = isJwt ? jwt.values() : undefined;
-    const body = grantSettings
-      ? {
-          ...common,
-          ...grantSettings,
-          ...(version && { expectedVersion: version.version }),
-        }
-      : usesDestinations
-        ? {
-            ...common,
-            mode: authentication.value,
-            destinations: staticValues,
-          }
-        : {
-            ...common,
-            grantType: "authorization_code",
-            ...(oauthVersion?.mode === "mcp_discovery" && {
-              expectedVersion: oauthVersion.version,
+    function settings() {
+      if (grantSettings) {
+        return { ...grantSettings, ...(version && { expectedVersion: version.version }) };
+      }
+      if (usesDestinations) {
+        return { mode: authentication.value, destinations: staticValues };
+      }
+      return {
+        grantType: "authorization_code",
+        ...(oauthVersion?.mode === "mcp_discovery" && {
+          expectedVersion: oauthVersion.version,
+        }),
+        authorizationParameters,
+        ...(mode.value === "manual"
+          ? {
+              mode: "manual",
+              ...manualProvider,
+              scopes: configuredScopes,
+              useSharedCallback,
+              ...(revocationUrl.value.trim() && { revocationUrl: revocationUrl.value.trim() }),
+              destinations: destinations.values(),
+            }
+          : {
+              mode: "mcp_discovery",
+              ...(selectedServers && selectedServers.length > 1
+                ? { mcpServers: selectedServers }
+                : (selectedServers?.[0] ?? {
+                    serverUrl: server.value.trim(),
+                    scopes: configuredScopes,
+                  })),
+              issuer: mcpIssuer,
             }),
-            authorizationParameters,
-            ...(mode.value === "manual"
-              ? {
-                  mode: "manual",
-                  ...manualProvider,
-                  scopes: configuredScopes,
-                  useSharedCallback,
-                  ...(revocationUrl.value.trim() && { revocationUrl: revocationUrl.value.trim() }),
-                  destinations: destinations.values(),
-                }
-              : {
-                  mode: "mcp_discovery",
-                  ...(selectedServers && selectedServers.length > 1
-                    ? { mcpServers: selectedServers }
-                    : (selectedServers?.[0] ?? {
-                        serverUrl: server.value.trim(),
-                        scopes: configuredScopes,
-                      })),
-                  issuer: mcpIssuer,
-                }),
-          };
+      };
+    }
+    const body = { ...common, ...settings() };
     setBusy(true);
     status.textContent = "Saving connection template…";
     try {
@@ -1255,14 +1221,7 @@ export function openConnectionTemplateEditor(
       tokenUrl.value = provider?.tokenUrl ?? "";
       revocationUrl.value = provider?.revocationUrl ?? "";
       sharedCallback.checked = provider?.useSharedCallback ?? false;
-      destinations.reset(
-        provider?.destinations.map(({ host, port = 443, path = "/**", methods }) => ({
-          host,
-          port,
-          path,
-          ...(methods && { methods }),
-        })) ?? [],
-      );
+      destinations.reset(provider?.destinations ?? []);
       destinations.element.open = true;
       staticDestinations.reset(draft && !("grantType" in draft) ? draft.destinations : []);
       importedIssuer = oauth?.mode === "mcp_discovery" ? oauth.issuer : undefined;

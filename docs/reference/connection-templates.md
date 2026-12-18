@@ -3,16 +3,16 @@
 Installation administrators manage Templates under **Credentials → Connection templates**.
 
 [Saved Model Providers](drivers/kubernetes-compute/model-provider.md#saved-model-providers)
-can offer multiple Installation-wide Templates: Static, manual OAuth or
+can offer multiple Installation-wide Templates: Static, manual browser OAuth or
 [Google workload identity](../guides/console/google-workload-identity.md).
 Each must approve the inference `POST`, not discovery’s `GET`.
 
 OAuth `mode` selects endpoint setup. `grantType` selects authentication.
-Changing grants requires a new Template.
+Use a new Template to change grants.
 
 - **Authorization code:** [Save the Template](#create-a-template), [register the callback](#register-the-callback)
   and register a compatible Client. Choose an Installation or Namespace Client at sign-in.
-- **[JWT Bearer](credential-sources.md#jwt-bearer-templates):** No callback. OCC cannot yet enroll JWT Bearer Sources.
+- **[JWT Bearer](credential-sources.md#jwt-bearer-templates):** Use `type: oauth2`, `mode: manual` and `grantType: jwt_bearer`. Supply `tokenUrl`, `audience`, `subjectMode`, `scopePlacement`, `scopes` and `destinations`. No callback or Source enrollment.
 
 ## Register a client
 

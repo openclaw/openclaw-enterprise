@@ -222,6 +222,11 @@ test(
         prepare({ ...registration, template: { ...template, scopePlacement: "form" } }),
         /audience/,
       );
+      // A malformed PEM must fail before OCC commits a reservation for a possible write.
+      await assert.rejects(
+        owner.prepareClientSecret(registration, "bad-pem", signal, namespace),
+        /signing key/,
+      );
       const registrationRef = await prepare(registration);
       const backendRef = await owner.registerClientSecret(
         { ...registration, registrationRef },

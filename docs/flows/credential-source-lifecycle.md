@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-18"
-last_updated_session: "authoring-run/aea973f7-794e-4315-aff9-10578d0cf8e1"
+last_updated_session: "authoring-run/bafd1c2e-93ed-4fed-849b-cf85a7aca468"
 ---
 
 # Credential source lifecycle flow
@@ -61,19 +61,17 @@ graph TD
 
 `packages/occ/src/managed-credential-sources.ts:createManagedCredentialSource`
 
-OCC checks `credential_source:create`, validates any Static Template, grants access, audits creation and returns nonsecret metadata. TokenService [stores the credential](token-service-static-custody.md).
+OCC checks `credential_source:create` and any Static Template, grants access, audits creation and returns metadata. TokenService [stores the credential](token-service-static-custody.md).
 
 Startup rejects `credential_gateway` and `credential_refresh` (`packages/occ/src/backends.ts:validateOpenShellBackend`).
 
 [Production OpenShell TokenService](production-startup.md) checks the [credential size limit](../reference/credential-sources/openshell.md#static-sources)
 before importing profiles or changing Providers.
 
-Public metadata uses a separate Sandbox rule. The [protected metadata Source](../reference/credential-sources/protected-repository-metadata.md) is retired.
+A Sandbox rule replaces the [retired metadata Source](../reference/credential-sources/protected-repository-metadata.md).
 
 For confidential OAuth and GitHub Apps, [OpenShell](../../apps/controller/src/drivers/token-service/openshell/workspace-secret.ts)
-checks Workspace and Secret IDs. OCC locks the Client through publication and
-records the Secret ID. Worker removes orphans without reading values. Possible
-late writes retain reservations until cleanup or confirmed Workspace removal.
+checks Workspace and Secret IDs. OCC records the Secret ID under the Client lock. The Worker removes orphans without reading values. Possible late writes retain reservations until cleanup or confirmed Workspace removal.
 
 For [Template consent](connection-templates.md), `packages/occ/src/oauth-consent.ts:matchesConnection`
 checks scope, method, issuer and token URL. Both Drivers accept Installation
@@ -92,13 +90,13 @@ then atomically records consent, grants creator access and publishes `ready`.
 Browser consent grants exact Source access. Device login uses its configured role.
 Failed registrations remain unusable but removable.
 
-For [JWT Bearer](../reference/credential-sources.md#jwt-bearer-templates), [OCC](../../apps/controller/src/connections/jwt-bearer-issuer.ts) signs directly. [OpenShell](../../apps/controller/src/drivers/token-service/openshell/workspace-secret.ts) delegates signing and renewal to the Gateway by Workspace Secret reference. Neither enrolls a Source.
+For [JWT Bearer](../reference/credential-sources.md#jwt-bearer-templates), [OCC](../../apps/controller/src/connections/jwt-bearer-issuer.ts) signs locally; [OpenShell](../../apps/controller/src/drivers/token-service/openshell/workspace-secret.ts) uses Workspace Secrets. Neither enrolls Sources.
 
 #### Device authorization and configuration
 
 `packages/occ/src/device-authorization-flow.ts:createDeviceAuthorizationFlow`
 
-OCC binds login to actor, Namespace, optional Agent and TokenService, then claims the PostgreSQL session before polling. After exchange, OCC checks Agent and Source permissions, session version, expiry and TokenService ownership before storage. Expired logins cannot publish; closing a completed session keeps the Source available.
+OCC binds login to actor, Namespace, optional Agent and TokenService. It claims the session before polling and checks Agent and Source permissions, session version, expiry and TokenService ownership before publication. Closing a completed session preserves the Source.
 
 See [GitHub App token renewal](#issue-and-renew-a-github-installation-token).
 
@@ -289,6 +287,7 @@ Retry audit and `credential.resolution_failed` or `credential.delivery_failed` l
 
 ## Changelog
 
+- 2026-12-18 08:35: Separate signing from Source enrollment. (authoring-run/bafd1c2e-93ed-4fed-849b-cf85a7aca468 - 5540a39e868b3e15c8d1994bf0076a9da4b8fc47)
 - 2026-12-18 08:33: Verify federation sources. (authoring-run/aea973f7-794e-4315-aff9-10578d0cf8e1 - 0992d077f30e9b8707a0cf7025d55e5c4ee4a34d)
 - 2026-12-18 07:21: Check the selected Source's own Template. (authoring-run/7e913446-3610-477f-aff5-98deffc6bc52 - 6a093985fca32cfebd22da37421e32d89dfde66d)
 - 2026-12-18 02:19: Trace API workload impersonation and renewal. (authoring-run/0b0de614-2088-433a-8731-0a7050f7d94d - 51700596c318f4ecd76ff0578a4e30d0a95a909a)

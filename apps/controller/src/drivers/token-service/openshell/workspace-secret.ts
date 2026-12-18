@@ -33,7 +33,7 @@ import {
 import {
   issueJwtBearerToken,
   jwtBearerAuthority,
-  validateJwtBearerClient,
+  jwtBearerSigningKey,
   validateJwtBearerSettings,
 } from "../../../connections/jwt-bearer-issuer.ts";
 import type { GitHubSigningClient } from "../../../connections/github-app-issuer.ts";
@@ -163,6 +163,15 @@ function checkedEndpoints(client: CredentialClientSecretRegistration) {
   return urls;
 }
 
+/** Reject bad keys before OCC reserves the Workspace Secret name. */
+function checkedRegistration(client: CredentialClientSecretRegistration, value: string) {
+  const endpoints = checkedEndpoints(client);
+  if (client.kind === "oauth2-signing") {
+    jwtBearerSigningKey(value);
+  }
+  return endpoints;
+}
+
 /** The Gateway names this strategy after Google but uses the profile's exact token URL. */
 function validateNativeJwtGrant(client: JwtBearerClientSecretInstance) {
   validateJwtBearerSettings(client);
@@ -225,10 +234,11 @@ export class OpenShellClientSecrets {
 
   async prepare(
     client: CredentialClientSecretRegistration,
+    value: string,
     signal: AbortSignal,
     namespace?: Readonly<Namespace>,
   ) {
-    const endpoints = checkedEndpoints(client);
+    const endpoints = checkedRegistration(client, value);
     if (
       !namespace ||
       namespace.id !== this.owner(client) ||
@@ -320,12 +330,9 @@ export class OpenShellClientSecrets {
   }
 
   async register(client: CredentialClientSecretRegistration, value: string, signal: AbortSignal) {
-    const endpoints = checkedEndpoints(client);
+    const endpoints = checkedRegistration(client, value);
     if (client.backendRef || secretEndpointDigest(endpoints) !== registration(client).endpoints) {
       conflict();
-    }
-    if (client.kind === "oauth2-signing") {
-      validateJwtBearerClient(client, value);
     }
     // Rechecking the Workspace only reads metadata. A failure here proves this
     // attempt made no write. Keep all uncertainty once createSecret starts.

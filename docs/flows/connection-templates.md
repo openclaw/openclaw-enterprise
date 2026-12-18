@@ -1,14 +1,14 @@
 ---
 created: "2026-11-04"
-updated: "2026-12-15"
-last_updated_session: "authoring-run/df3cac5a-25b8-44d3-9cea-a76c5f7dc454"
+updated: "2026-12-18"
+last_updated_session: "authoring-run/bafd1c2e-93ed-4fed-849b-cf85a7aca468"
 ---
 
 # How OCC saves a connection template
 
 ## Overview
 
-OCC handles Template setup and browser consent. TokenService stores and renews grants. This flow excludes static delivery.
+OCC saves Templates and handles browser consent. TokenService owns renewal. This flow excludes static delivery.
 
 ## Entry Points
 
@@ -64,18 +64,16 @@ the bundled plugin, not imported JSON. For [Google Workspace](../../apps/control
 it builds the API link from selected servers and lists distinct scopes for Data Access.
 OCC checks Installation administration and Namespace access on save.
 
-OCC canonicalizes Static Template rules (method, host, port and path).
-Credential policies and PostgreSQL use the path grammar in
-`packages/contracts/src/request-path.ts:validRequestPath`. Static Templates
-need neither discovery nor OAuth Clients.
+OCC canonicalizes Static and workload identity rules (method, host, port, path). PostgreSQL enforces the same grammar as `packages/contracts/src/request-path.ts:validRequestPath`.
 
-Settings changes increment the immutable version from 1. Renames preserve it.
+OCC versions settings from 1. Renames preserve the version.
+OCC rejects grant changes. For `jwt_bearer`, it stores the token URL, audience,
+subject mode and scope placement without a callback.
 [Audit delivery](audit-ledger.md) follows commit.
 
-Manual OAuth uses administrator-supplied HTTPS endpoints.
+For manual browser OAuth, administrators supply HTTPS endpoints.
 **Use shared callback URL** defaults off and requires the exact `iss` on every response, including errors.
-The editor omits `methods` for unchecked destinations and recommends
-GitHub App Repository Access for `github.com` and `api.github.com`.
+Unchecked destinations omit `methods`. For GitHub, the editor recommends GitHub App Repository Access.
 
 MCP discovery pins HTTPS requests to public addresses. OCC returns an
 authorization URL for issuers that support code exchange with S256 PKCE.
@@ -264,6 +262,7 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 
 ## Changelog
 
+- 2026-12-18 08:30: Distinguish signed grants from browser consent. (authoring-run/bafd1c2e-93ed-4fed-849b-cf85a7aca468 - 5540a39e868b3e15c8d1994bf0076a9da4b8fc47)
 - 2026-12-15 17:58: Trace plugin setup links and the selected scopes in the editor. (authoring-run/df3cac5a-25b8-44d3-9cea-a76c5f7dc454 - 0bc2963ac36ec8847225e4e50ec69555c5ad2e25)
 - 2026-12-15 01:58: Trace administrator approval of shared MCP recipients. (authoring-run/77f9e691-cdd6-441f-8d33-af795435c9dc - 2afc4f3ee134c051a1d7fbcc2811b40749b65bfd)
 - 2026-12-11 18:41: Trace the API setup link for selected servers. (authoring-run/23c6d837-60b1-4ade-a84d-dc89feef4eb5 - 9950f18a514183f86f12e1792258f0ce08e661f4)
