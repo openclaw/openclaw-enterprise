@@ -2,8 +2,8 @@ name: QA Matrix for Full Integration
 
 on:
   workflow_call:
-    # The PR caller passes only these names. Main and release keep their own environments.
     secrets:
+      # The PR caller passes only these seven names from its test environments.
       OPENAI_API_KEY:
         required: false
       CODEX_ACCESS_TOKEN:
@@ -17,6 +17,13 @@ on:
       OCE_PR_SLACK_APP_TOKEN:
         required: false
       OCE_PR_SLACK_BOT_TOKEN:
+        required: false
+      # Only main and release inherit the protected Slack credentials.
+      SLACK_SENDER_TOKEN:
+        required: false
+      SLACK_APP_TOKEN:
+        required: false
+      SLACK_BOT_TOKEN:
         required: false
     outputs:
       full_suite:
@@ -494,15 +501,16 @@ jobs:
     timeout-minutes: 50
     environment: ${{ github.event_name == 'pull_request' && 'integration-end2end-pr' || 'integration-main' }}
     env:
-      OPENAI_API_KEY: ${{ secrets[github.event_name == 'pull_request' && 'OCE_PR_OPENAI_API_KEY' || 'OPENAI_API_KEY'] }}
+      # Reference each secret by name. A missing PR credential must stay empty.
+      OPENAI_API_KEY: ${{ github.event_name == 'pull_request' && secrets.OCE_PR_OPENAI_API_KEY || github.event_name != 'pull_request' && secrets.OPENAI_API_KEY || '' }}
       OCC_TEST_OPENAI_MODEL: ${{ vars[github.event_name == 'pull_request' && 'OCE_PR_OPENAI_MODEL' || 'OCC_TEST_OPENAI_MODEL'] }}
       NODE_BASE_IMAGE: ${{ vars.CONTAINER_NODE_BASE_IMAGE }}
       OCC_TEST_KUBERNETES_GATEWAY_IMAGE: ${{ !inputs.source_sha && vars.OCC_TEST_KUBERNETES_GATEWAY_IMAGE || '' }}
       OCC_TEST_KUBERNETES_AGENT_IMAGE: ${{ !inputs.source_sha && vars.OCC_TEST_KUBERNETES_AGENT_IMAGE || '' }}
       OCC_TEST_SLACK_CHANNEL_ID: ${{ github.event_name == 'pull_request' && secrets.OCE_PR_QA_SLACK_CHANNEL_ID || github.event_name != 'pull_request' && vars.OCC_TEST_QA_SLACK_CHANNEL_ID || '' }}
-      OCC_TEST_SLACK_SENDER_BOT_TOKEN: ${{ secrets[github.event_name == 'pull_request' && 'OCE_PR_SLACK_SENDER_TOKEN' || 'SLACK_SENDER_TOKEN'] }}
-      SLACK_APP_TOKEN: ${{ secrets[github.event_name == 'pull_request' && 'OCE_PR_SLACK_APP_TOKEN' || 'SLACK_APP_TOKEN'] }}
-      SLACK_BOT_TOKEN: ${{ secrets[github.event_name == 'pull_request' && 'OCE_PR_SLACK_BOT_TOKEN' || 'SLACK_BOT_TOKEN'] }}
+      OCC_TEST_SLACK_SENDER_BOT_TOKEN: ${{ github.event_name == 'pull_request' && secrets.OCE_PR_SLACK_SENDER_TOKEN || github.event_name != 'pull_request' && secrets.SLACK_SENDER_TOKEN || '' }}
+      SLACK_APP_TOKEN: ${{ github.event_name == 'pull_request' && secrets.OCE_PR_SLACK_APP_TOKEN || github.event_name != 'pull_request' && secrets.SLACK_APP_TOKEN || '' }}
+      SLACK_BOT_TOKEN: ${{ github.event_name == 'pull_request' && secrets.OCE_PR_SLACK_BOT_TOKEN || github.event_name != 'pull_request' && secrets.SLACK_BOT_TOKEN || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:

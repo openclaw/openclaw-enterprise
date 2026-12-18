@@ -737,15 +737,16 @@ async function assertPrSelection(workflow: Workflow, execution: Workflow, direct
   const { runEnv, github, responses } = prApprovalFixture();
   const event = join(directory, "event.json");
   const output = join(directory, "selection");
+  const refusedOutput = join(directory, "refused-selection");
   await writeFile(event, JSON.stringify(github.event));
   // Exercise both workflow entry points. A lost approval while queued must block
   // selection even if the dispatcher already approved the same merge.
-  const run = (command: unknown, metadata: Record<string, unknown>) => {
+  const run = (command: unknown, metadata: Record<string, unknown>, destination: string) => {
     const [node, ...args] = text(command).trim().split(/\s+/);
     assert.equal(node, "node");
     const result = spawnSync(process.execPath, ["--import", prMetadataReplay(metadata), ...args], {
       cwd: repositoryRoot,
-      env: { ...runEnv, GITHUB_EVENT_PATH: event, GITHUB_OUTPUT: output },
+      env: { ...runEnv, GITHUB_EVENT_PATH: event, GITHUB_OUTPUT: destination },
       encoding: "utf8",
       timeout: 10_000,
     });
@@ -755,13 +756,17 @@ async function assertPrSelection(workflow: Workflow, execution: Workflow, direct
   const approval = present(workflow.jobs["pr-approval"]?.steps?.find((step) => step.run));
   const preflight = present(execution.jobs.preflight);
   const select = present(preflight.steps?.find((step) => step.id === "select"));
-  const approved = run(approval.run, responses);
+  const approved = run(approval.run, responses, join(directory, "approval"));
   assert.equal(approved.status, 0, approved.stderr);
-  const refused = run(select.run, { ...responses, "/actions/runs/123/approvals": [] });
+  const refused = run(
+    select.run,
+    { ...responses, "/actions/runs/123/approvals": [] },
+    refusedOutput,
+  );
   assert.equal(refused.status, 1, refused.stderr);
   assert.match(refused.stderr, /approved environment review/);
-  await assert.rejects(stat(output), { code: "ENOENT" });
-  const selected = run(select.run, responses);
+  await assert.rejects(readFile(refusedOutput), { code: "ENOENT" });
+  const selected = run(select.run, responses, output);
   assert.equal(selected.status, 0, selected.stderr);
   const outputs = Object.fromEntries(
     (await readFile(output, "utf8"))
