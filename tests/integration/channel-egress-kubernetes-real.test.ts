@@ -18,6 +18,7 @@ import {
   gatewayServes,
   observeRetriedGateway,
   probeChannelConnect,
+  queuedGatewayWait,
 } from "../helpers/channel-egress-probe.ts";
 import { createControlledChannelProxy } from "../helpers/channel-upstream-proxy.ts";
 import { verifySlackChannelAccess } from "../helpers/slack-delivery.ts";
@@ -143,13 +144,8 @@ async function waitForDeployment(
   revisionId: string,
   phase?: "Agent A's replacement" | "the queued candidate's retry",
 ) {
-  // The two deliberate refusals can leave the candidate in PostgreSQL backoff
-  // even after a listener is free. Allow at most one queue backoff in total.
-  const queuedCandidate = phase === "the queued candidate's retry";
-  const deploymentMs = 240_000;
-  const maxBackoffMs = 300_000;
-  const startedAt = Date.now();
-  let backoffMs = 0;
+  const retry =
+    phase === "the queued candidate's retry" ? queuedGatewayWait(Date.now()) : undefined;
   let description = "Gateway deployment to finish";
   await waitFor(
     () => description,
@@ -158,20 +154,16 @@ async function waitForDeployment(
       if (phase) {
         description = `${phase} to finish (last Gateway deployment status was ${status})`;
       }
-      if (queuedCandidate && status !== "succeeded") {
+      if (retry && status !== "succeeded") {
         const now = Date.now();
         if (nextAttemptAt !== null && nextAttemptAt > now) {
-          backoffMs = Math.max(backoffMs, Math.min(nextAttemptAt - now, maxBackoffMs));
           description += `, next attempt at ${new Date(nextAttemptAt).toISOString()}`;
         }
-        assert.ok(
-          now - startedAt < deploymentMs + backoffMs,
-          `Timed out waiting for ${description}.`,
-        );
+        assert.ok(!retry.expired(now, nextAttemptAt), `Timed out waiting for ${description}.`);
       }
       return status === "succeeded";
     },
-    queuedCandidate ? deploymentMs + maxBackoffMs : undefined,
+    retry?.timeoutMs,
   );
 }
 
