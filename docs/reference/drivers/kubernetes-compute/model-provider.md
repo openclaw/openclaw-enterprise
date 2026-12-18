@@ -83,6 +83,23 @@ Removing a selected model or the Source's Template can block the next deployment
 OCC does not switch credentials. Running revisions keep their saved route and models.
 A named provider rejects inline Harness overrides.
 
+### Vertex AI with OpenAI Chat Completions
+
+For models that [support Chat Completions on Vertex AI](https://docs.cloud.google.com/gemini/platform/models/migrate/openai),
+open **Add model provider → Presets** and choose **Google Vertex AI**. Enter the
+Google Cloud project ID and location, then select **Apply preset**. Check the
+inference URL and choose a Connection Template that approves the displayed POST.
+
+The preset selects **Specific models** and turns off discovery because Vertex AI
+lists publisher models separately. It keeps any models you entered. If the list
+is empty, it adds [Gemini 3.1 Flash-Lite](https://docs.cloud.google.com/gemini/platform/models/gemini/3-1-flash-lite)
+as an editable default. Use each model’s full endpoint ID, such as
+`google/gemini-3.1-flash-lite`, and check its token limits.
+
+Verify a tool call and the reply that follows it. An Agent can start successfully
+even if its OpenClaw version omits the [thought signature](https://docs.cloud.google.com/gemini/platform/models/capabilities/thinking/thought-signatures)
+that Gemini expects with the tool result.
+
 ## Defaults without a saved provider
 
 For OpenAI API keys, a valid [deployment override](#deployment-overrides)

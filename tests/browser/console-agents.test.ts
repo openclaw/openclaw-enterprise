@@ -2623,6 +2623,68 @@ test("Create Agent binds a saved provider to a matching Namespace credential", a
   assert.equal(await page.getByText("Harness destination", { exact: true }).isVisible(), false);
 });
 
+test("Create Agent applies the Vertex AI preset and preserves the endpoint model ID", async (t) => {
+  const { fixture, namespace } = await createProxyModelFixture(t, "Vertex", {
+    defaultPresets: [defaultCodexPreset],
+  });
+  const { page } = await newPage(t, fixture);
+  await routeInstallationWithoutProvisioning(page, fixture);
+  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
+  await useDefaultPreset(page);
+  await page.getByLabel("Agent name").fill("Team assistant");
+  await page.getByRole("button", { name: "Add model provider", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "Add model provider" });
+  await editor.getByRole("radio", { name: "Specific models" }).check();
+  const save = editor.getByRole("button", { name: "Save provider" });
+  await save.click();
+  const required = editor.getByText(/^(Provider name|Inference base URL) is required\.$/);
+  assert.equal(await required.count(), 2);
+  const presets = editor.getByText("Presets", { exact: true });
+  await presets.click();
+  const project = editor.getByLabel("Google Cloud project ID");
+  assert.equal(await project.isVisible(), false);
+  await editor.getByLabel("Provider preset").selectOption({ label: "Google Vertex AI" });
+  await project.fill("test-project");
+  const apply = editor.getByRole("button", { name: "Apply preset" });
+  await apply.click();
+  assert.equal(await required.count(), 0);
+  await editor
+    .getByText(
+      "POST https://aiplatform.googleapis.com/v1/projects/test-project/locations/global/endpoints/openapi/chat/completions",
+    )
+    .waitFor();
+  await presets.click();
+  await editor.getByLabel("Location").fill("us-central1");
+  await apply.click();
+  await editor.getByRole("button", { name: "Create connection template" }).click();
+  await page.getByRole("button", { name: "Create template", exact: true }).click();
+  await editor.getByRole("checkbox", { name: "Google Vertex AI · API key" }).waitFor();
+  await save.click();
+  await page.getByText("Model provider saved. Choose a matching Model credential.").waitFor();
+  await enterModelCredential(page, "test-key");
+  const agent = await createAgentThroughForm(page, fixture, namespace.id);
+  const { data: provider } = await fixture.request(
+    "GET",
+    `/model-providers/${agent.modelProviderId}`,
+  );
+  assert.equal(
+    provider.baseUrl,
+    "https://us-central1-aiplatform.googleapis.com/v1/projects/test-project/locations/us-central1/endpoints/openapi",
+  );
+  assert.equal(provider.protocol, "openai-completions");
+  assert.equal(provider.discovery, undefined);
+  const { data } = await fixture.request(
+    "GET",
+    `/namespaces/${namespace.id}/configurations/${agent.configurationId}`,
+  );
+  const wireId = "google/gemini-3.1-flash-lite";
+  assert.equal(data.values.agents.defaults.model, `openai/${wireId}`);
+  assert.deepEqual(data.values.agents.defaults.models[`openai/${wireId}`], {
+    agentRuntime: { id: "openclaw" },
+  });
+  assert.equal(data.values.models.providers.openai.models[0].id, wireId);
+});
+
 test("Create Agent registers a Chat Completions provider with a custom base path and saves selected models", async (t) => {
   let inventory: string[] | undefined;
   const { fixture, namespace } = await createProxyModelFixture(t, "Private inference", {
