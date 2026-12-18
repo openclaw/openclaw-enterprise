@@ -41,10 +41,9 @@ Open **Pages/Model providers → Agent Creator**. Select **Agents** and return
 through **Model providers** in the sidebar. In Engineering, check that
 **Research inference** offers all discovered models and prefers `qwen3-8b`.
 **Team gateway** lists specific models with **Filtered by credential**.
-The page has no **Add model provider** or **Edit** buttons. Switch to Research,
-where the member cannot create Agents. The provider list should disappear.
-Switch back to Engineering to restore it. In **Creator Unavailable**,
-retry the request and check that the providers appear.
+Check that **Add model provider** and **Edit** are absent. In Research, without
+Agent creation rights, the list disappears. Return to Engineering to restore it.
+In **Creator Unavailable**, retry to load providers.
 
 In **Pages/Model providers → Administrator**, edit **Team gateway**.
 Check the POST to `10.42.0.12:8443` and Dedicated OpenClaw for Chat Completions.
@@ -74,9 +73,8 @@ sign-in.
 In **Pages/Agent detail → Change provider authentication**, replace the draft key
 with **Research account**.
 
-In **Pages/Agent detail → Unpublished model provider**, change Gateway managed
-mode. The draft saves, the warning stays visible and **Deploy new version**
-remains unavailable.
+In **Unpublished model provider**, change Gateway managed mode. The draft saves,
+the warning persists and **Deploy new version** stays disabled.
 
 In **Proxy without saved model providers**, check that **Research shared** and
 **Add model provider** are unavailable. For the built-in **OpenAI** provider,

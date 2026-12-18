@@ -4917,14 +4917,14 @@ export async function renderAgentDetail(
       // An unavailable Deploy is described by the line that says why, or by a refused
       // deployment's alert when that line defers to it (finding D749), and stays in the Tab order
       // while one of them shows (finding 2878).
-      const deployReason = deployStatus.textContent
-        ? deployStatus
-        : agent.modelProviderUnpublished
-          ? providerWarning
-          : deployFeedback;
+      const deployReason = deployStatus.textContent ? deployStatus : deployFeedback;
       setHidden(development.label, callerPermissions?.deploy === false);
       setHidden(development.help, callerPermissions?.deploy === false);
-      setUnavailable(deploy, deployUnavailable, deployReason);
+      setUnavailable(
+        deploy,
+        deployUnavailable,
+        agent.modelProviderUnpublished ? providerWarning : deployReason,
+      );
       // An empty visible history can hide earlier versions, so the guidance is conditional.
       const showRepositoryWarning =
         !deployUnavailable &&
@@ -5177,6 +5177,13 @@ export async function renderAgentDetail(
             return;
           }
           assertReadableConfiguration(freshAgent);
+          if (
+            freshAgent.modelProviderUnpublished &&
+            freshAgent.modelProviderId === agent.modelProviderId
+          ) {
+            agent = { ...agent, modelProviderUnpublished: true };
+            return;
+          }
           if (!freshAgent.harnessAuth) {
             deployFeedback.textContent =
               "Select a harness authentication source in Credentials before deployment.";
@@ -5410,8 +5417,8 @@ export async function renderAgentDetail(
       "section",
       { className: "card agent-draft-actions" },
       draftActionsHeading,
-      providerWarning,
       checklist,
+      providerWarning,
       repositoryDeploymentWarning,
       // The status follows Deploy in reading order; on a wide screen it shows to its left.
       element(

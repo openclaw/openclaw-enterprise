@@ -75,19 +75,18 @@ Credential or Harness changes clear incompatible choices and pending discovery.
 
 ### 2. Choose a model and starter Configuration
 
-Create Agent and the credential editor require `savedModelProviders` for saved providers.
-Installation administrators can add one. `applyVertexPreset` previews the
+With `savedModelProviders`, Create Agent and the credential editor offer saved
+providers. For administrators, `applyVertexPreset` previews the
 [Vertex AI endpoint](../../reference/drivers/kubernetes-compute/model-provider.md#vertex-ai-with-openai-chat-completions)
-and matching Templates. After save, `namedProviderChoices` selects compatible providers
-from the refreshed Namespace catalog. `model-provider-operations.ts:listModelProviders`
-returns only eligible Templates and omits providers without one. Unpublishing clears
-the links but retains the Installation record. On Agent reads and updates,
-OCC reports `modelProviderUnpublished` without exposing the Template list.
-`detail.mts` warns the editor and disables deployment. In
-[`prepareUpdateAgent`](../../../packages/occ/src/agent-drafts.ts), unrelated edits
-retain the binding and still require access to its Sources. Explicit selections
-and deployment must pass the current Template checks.
-`agent-credential-access.ts:selectedModelProvider` checks scope even before key enrollment.
+and matching Templates. After save, `namedProviderChoices` refreshes the Namespace
+catalog. `model-provider-operations.ts:listModelProviders` omits ineligible Templates
+and providers without eligible Templates.
+
+When administrators unlink all Templates, Agent detail and update return
+`modelProviderUnpublished`. `detail.mts` warns editors and disables deployment.
+[`prepareUpdateAgent`](../../../packages/occ/src/agent-drafts.ts) retains unchanged
+bindings and checks Source permissions. Selection, key preflight and deployment
+check Template scope in `agent-credential-access.ts:selectedModelProvider`.
 
 `create.mts:updateModelConfiguration` preserves `plugins.allow` and
 `plugins.deny`. Missing or empty allowlists remain unrestricted. Dedicated
@@ -219,16 +218,17 @@ it. **Cancel** also leaves it saved. An uncertain Source write clears the key an
 
 ### 5. Delegate credential access and edit authentication
 
-Deployment admission checks the caller's exact Source `operate` and, with transactional native IAM, delegates that exact access to the Agent principal. Direct model and Configuration bindings use this owner; the Console sends no direct Source grant mutation. Preserve the existing managed Proxy grant and retry workflow where the profile requires explicit Agent access. An administrator verifies the freshly read Agent principal before that grant. A denied Restriction can still prevent use.
+For direct model and Configuration bindings, deployment admission checks Source
+`operate`. Transactional native IAM delegates that access to the Agent principal;
+the Console never grants it directly. For managed Proxy profiles requiring explicit
+access, an administrator verifies the current Agent principal, grants access and
+retries. Restrictions still apply.
 
-After a refused Installation read, **Your access** shows whether Agent `create`
-is allowed, refused, or unchecked. When allowed,
-`create.mts:loadNamespaceCapabilities` reads `GET /namespaces/:namespaceId/agent-capabilities`.
-`packages/occ/src/installation-capabilities.ts:getNamespaceAgentCapabilities` checks
-[Agent `create` on the requested collection](../../reference/authorization.md#authorization-decisions)
-before resolving that Namespace by ID. The API returns `403` on denial and `404`
-if an authorized request names a missing Namespace. The lookup needs no
-Namespace `read` grant.
+After Installation read denial, **Your access** shows the Agent `create` decision.
+If allowed, `create.mts:loadNamespaceCapabilities` calls `GET /namespaces/:namespaceId/agent-capabilities`.
+`getNamespaceAgentCapabilities` checks [Agent `create`](../../reference/authorization.md#authorization-decisions)
+before Namespace lookup: `403` for denial, `404` for a missing Namespace.
+It requires no Namespace `read`.
 
 The form applies these capabilities as it applies the Installation's. The
 Namespace response retains the selected model delivery hint, `modelCredentialSourcePresets` and device authorization, but

@@ -70,12 +70,15 @@ to isolate access.
    ```json
    {
      "displayName": "Team operations",
-     "mode": "mcp_discovery",
-     "issuer": "https://identity.example.com",
-     "mcpServers": [
-       { "serverUrl": "https://reports.example.com/mcp", "scopes": ["read", "reports.write"] },
-       { "serverUrl": "https://tickets.example.com/mcp", "scopes": ["read", "tickets.write"] }
-     ]
+     "mode": "oauth",
+     "oauthMetadata": {
+       "setup": "mcp_discovery",
+       "issuer": "https://identity.example.com",
+       "mcpServers": [
+         { "serverUrl": "https://reports.example.com/mcp", "scopes": ["read", "reports.write"] },
+         { "serverUrl": "https://tickets.example.com/mcp", "scopes": ["read", "tickets.write"] }
+       ]
+     }
    }
    ```
 

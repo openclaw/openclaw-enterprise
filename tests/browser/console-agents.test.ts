@@ -2332,7 +2332,7 @@ test("Create Agent connects a saved provider account and discovers models with i
     body: {
       displayName: "Research key",
       mode: "static",
-      destinations: [{ method: "POST", host, port: 443, path: "/team/responses" }],
+      destinations: [{ methods: ["POST"], host, port: 443, path: "/team/responses" }],
     },
   });
   assert.equal(keyTemplate.status, 201, JSON.stringify(keyTemplate.body));
@@ -2352,7 +2352,10 @@ test("Create Agent connects a saved provider account and discovers models with i
   assert.equal(client.status, 201, JSON.stringify(client.body));
   const { page } = await newPage(t, fixture);
   await page.context().route(`${issuer.authorizationUrl}?*`, async (route) => {
-    const callback = account.authorize(route.request().url(), template.data.current.redirectUri);
+    const callback = account.authorize(
+      route.request().url(),
+      template.data.current.oauthMetadata.redirectUri,
+    );
     await route.fulfill({ status: 302, headers: { location: callback.href } });
   });
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
@@ -2471,7 +2474,7 @@ test("Create Agent binds a saved provider to a matching Namespace credential", a
     body: {
       displayName: "Research inference",
       mode: "static",
-      destinations: [{ method: "POST", host, port: 443, path: "/v1/responses" }],
+      destinations: [{ methods: ["POST"], host, port: 443, path: "/v1/responses" }],
     },
   });
   assert.equal(template.status, 201, JSON.stringify(template.body));
@@ -2659,15 +2662,20 @@ test("Create Agent binds a saved provider to a matching Namespace credential", a
     },
   });
   assert.equal(unpublished.status, 200);
-  await page.reload();
+  const deploy = page.getByRole("button", { name: "Deploy new version", exact: true });
+  await deploy.click();
   const warning = page.getByText("Model provider unpublished", { exact: true });
+  await warning.waitFor();
+  assert.equal(
+    pathRequests(requests, "POST", `/namespaces/${namespace.id}/agents/${agent.id}/deploy`).length,
+    0,
+  );
+  await page.reload();
   await warning.waitFor();
   await page.getByRole("button", { name: "Turn off managed mode for next deployment" }).click();
   await page.getByText("Managed mode saved.", { exact: true }).waitFor();
   assert.ok(await warning.isVisible());
-  assert.ok(
-    await page.getByRole("button", { name: "Deploy new version", exact: true }).isDisabled(),
-  );
+  assert.ok(await deploy.isDisabled());
 });
 
 test("Create Agent applies the Vertex AI preset and preserves the endpoint model ID", async (t) => {
@@ -2748,7 +2756,7 @@ test("Create Agent registers a Chat Completions provider with a custom base path
       displayName: "Private inference",
       mode: "static",
       destinations: [
-        { method: "POST", host, port: 8443, path: "/team/inference/chat/completions" },
+        { methods: ["POST"], host, port: 8443, path: "/team/inference/chat/completions" },
       ],
     },
   });

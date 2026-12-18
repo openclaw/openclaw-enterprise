@@ -3,12 +3,15 @@ import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
 import { Check } from "typebox/value";
 
+import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
 import { NamespaceSchema } from "../../packages/contracts/src/index.ts";
 import { asRecord, isNonEmptyString } from "../../packages/utils/src/index.ts";
 
 import { injectJson as inject } from "../helpers/inject-json.ts";
 import {
   publicOrigin,
+  assertNativeGitCoauthorClaim,
+  nativeBrowserCredential,
   nativeGatewayApiKey,
   requiresPostgres,
   ensureBootstrap,
@@ -60,11 +63,13 @@ async function createSessionTarget(
   api: Awaited<ReturnType<typeof createApi>>,
   session: Awaited<ReturnType<typeof signIn>>,
   upstream: Awaited<ReturnType<typeof startNativeHttpsUpstream>>,
+  options: Parameters<typeof createNativeAgent>[3] = {},
 ) {
   const { namespace, agent, revision, native, principal }: RawNativeAgent = await createNativeAgent(
     api,
     session,
     upstream,
+    options,
   );
   assert.ok(Check(NamespaceSchema, namespace), "the fixture must create a Namespace");
   assert.ok(isNativeAccess(native), "native access must return an origin");
@@ -118,7 +123,7 @@ async function openNativeAdminSocketScenario(
     upgrade.headers["x-openclaw-scopes"],
     options.mode === "chat" ? "operator.sessions.write" : "operator.admin",
   );
-  assert.equal(upgrade.headers["x-occ-browser-key"], "server-browser-credential");
+  assert.equal(upgrade.headers["x-occ-browser-key"], nativeBrowserCredential);
   await waitForAuditActions(apiA.pool, namespace.id, agent.id, [
     "openclaw.agents.native_admin.websocket.connect",
   ]);
@@ -154,11 +159,13 @@ test(
     ]);
     t.after(() => Promise.allSettled([apiA.app.close(), apiB.app.close()]));
     const session = await signIn(apiA.app);
-    const { namespace, agent, revision, native } = await createSessionTarget(
+    const { namespace, agent, revision, native, principal } = await createSessionTarget(
       apiA,
       session,
       upstream,
+      { gitCoauthor: true, gatewayManagedMode: true },
     );
+    assert.equal(revision.gatewayManagedMode, true);
     assert.equal(native.activeRevisionId, revision.id);
     assert.ok(isNonEmptyString(native.url), "native access must return a URL");
     assert.equal(new URL(native.url).origin, native.origin);
@@ -179,6 +186,54 @@ test(
     assert.equal(request.headers["x-api-key"], nativeGatewayApiKey);
     assert.equal(request.headers.cookie, undefined);
 
+    const contributor = await createAgentPermissionSession(
+      apiA,
+      namespace.id,
+      agent.id,
+      "git-credit",
+      ["operate"],
+    );
+    const browserHeaders = {
+      host: new URL(native.origin).host,
+      origin: native.origin,
+      cookie: contributor.session.cookie,
+      "x-occ-git-coauthor-name": "Forged Name",
+      "x-occ-git-coauthor-email": "forged@example.test",
+      "x-occ-git-coauthor-email-verified": "true",
+      "x-occ-git-coauthor-assertion": "untrusted",
+    };
+    const assertCredit = async (expected?: { name: string | null; email: string }) => {
+      const response = await inject(apiB.app, "GET", "/settings/profile", {
+        headers: browserHeaders,
+      });
+      assert.equal(response.statusCode, 200, response.body);
+      const received = upstream.requests.at(-1)?.headers;
+      assert.ok(received);
+      assertNativeGitCoauthorClaim(received, expected);
+    };
+
+    // Exercise both states explicitly because the account fixture provisions
+    // verified users. The same browser values must never supply either pair.
+    const unverified = await apiA.pool.query(
+      'UPDATE occ."user" SET email_verified = false WHERE email = $1',
+      [contributor.credentials.email],
+    );
+    assert.equal(unverified.rowCount, 1);
+    await assertCredit();
+    const emailOnly = await apiA.pool.query(
+      'UPDATE occ."user" SET name = email, email_verified = true WHERE email = $1',
+      [contributor.credentials.email],
+    );
+    assert.equal(emailOnly.rowCount, 1);
+    await assertCredit({ name: null, email: contributor.credentials.email });
+    const contributorName = "José 山田";
+    const verified = await apiA.pool.query(
+      'UPDATE occ."user" SET name = $1, email_verified = true WHERE email = $2',
+      [contributorName, contributor.credentials.email],
+    );
+    assert.equal(verified.rowCount, 1);
+    await assertCredit({ name: contributorName, email: contributor.credentials.email });
+
     const keyOnly = await inject(apiB.app, "GET", "/", {
       headers: {
         host: new URL(native.origin).host,
@@ -194,6 +249,26 @@ test(
     await assertNativeWebSocketRejected(port, native, nativeCookie, { origin: "null" });
     await assertNativeWebSocketRejected(port, native, nativeCookie, { origin: publicOrigin });
     assert.equal(upstream.upgrades.length, upgradesBeforeOriginChecks);
+
+    // The deployed revision controls whether the proxy sends signed account details.
+    const modeChange = await inject(
+      apiA.app,
+      "PATCH",
+      `/namespaces/${namespace.id}/agents/${agent.id}`,
+      { session, body: { gatewayManagedMode: false } },
+    );
+    assert.equal(modeChange.statusCode, 200, modeChange.body);
+    await assertCredit({ name: contributorName, email: contributor.credentials.email });
+    const unmanaged = await apiA.controller.deployAgent(
+      principal.id,
+      { development: true, namespaceId: namespace.id, agentId: agent.id },
+      resolveApprovedHarness,
+    );
+    assert.equal(unmanaged.gatewayManagedMode, false);
+    await apiA.state.transact((unit) =>
+      unit.agents.compareAndSetActiveRevision(namespace.id, agent.id, revision.id, unmanaged.id),
+    );
+    await assertCredit();
 
     const limited: SessionOperator = await createAgentPermissionSession(
       apiA,

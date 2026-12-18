@@ -13,7 +13,11 @@ import {
   requestFailure,
   refusedAsNonAdministrator,
 } from "./api-client.mjs";
-import { connectionTemplates, openConnectionTemplateEditor } from "./connection-templates.mjs";
+import {
+  connectionTemplates,
+  openConnectionTemplateEditor,
+  templateAuthentication,
+} from "./connection-templates.mjs";
 import {
   button,
   element,
@@ -24,7 +28,7 @@ import {
   validateOnSubmit,
 } from "./dom.mjs";
 import {
-  inferenceKeyDestination,
+  inferenceTemplateDestination,
   modelProviderRequestApproved,
   normalizeInferenceBaseUrl,
 } from "./model-provider-contract.mjs";
@@ -331,7 +335,7 @@ export function providerTemplateLabel(
   namespaces?: readonly Namespace[],
 ) {
   const { id, displayName, current } = template;
-  const method = current.mode === "manual" ? "OAuth account" : "API key";
+  const { credential } = templateAuthentication[current.mode];
   const scope =
     !namespaces && template.namespaceId
       ? "This Namespace"
@@ -343,7 +347,7 @@ export function providerTemplateLabel(
       other.displayName === displayName &&
       other.current.mode === current.mode,
   );
-  return `${displayName} · ${method} · ${scope}` + (duplicate ? " · " + id : "");
+  return `${displayName} · ${credential} · ${scope}` + (duplicate ? " · " + id : "");
 }
 
 export function renderModelProviders(context: Context, namespaces: readonly Namespace[]) {
@@ -644,9 +648,7 @@ export function openModelProviderEditor(
     const { destinations } = current;
     if (
       destinations.length > 1 ||
-      destinations.some(
-        (d) => d.path.endsWith("/**") || (!("method" in d) && d.methods?.length !== 1),
-      )
+      destinations.some((d) => d.path.endsWith("/**") || d.methods?.length !== 1)
     ) {
       row.append(
         element(
@@ -654,7 +656,7 @@ export function openModelProviderEditor(
           {},
           element("summary", {}, "This template approves additional requests"),
           ...destinations.map((d) => {
-            const methods = "method" in d ? d.method : (d.methods?.join(", ") ?? "Any method");
+            const methods = d.methods?.join(", ") ?? "Plugin only";
             return element("p", { className: "hint" }, `${methods} ${d.host}:${d.port}${d.path}`);
           }),
         ),
@@ -669,12 +671,15 @@ export function openModelProviderEditor(
     if (baseUrl.value) {
       try {
         const current = route();
-        const destination = inferenceKeyDestination(current.baseUrl, current.protocol);
+        const destination = inferenceTemplateDestination(current.baseUrl, current.protocol);
         preview.replaceChildren(
           element(
             "code",
             {},
-            destination.method + " " + new URL(current.baseUrl).origin + destination.path,
+            destination.methods.join(", ") +
+              " " +
+              new URL(current.baseUrl).origin +
+              destination.path,
           ),
         );
         matching.push(...templates.filter((t) => modelProviderRequestApproved(current, t.current)));
@@ -754,7 +759,7 @@ export function openModelProviderEditor(
       example: {
         displayName: name.value.trim(),
         mode: "static",
-        destinations: [inferenceKeyDestination(current.baseUrl, current.protocol)],
+        destinations: [inferenceTemplateDestination(current.baseUrl, current.protocol)],
       },
       onSaved(saved) {
         templates.push(saved);

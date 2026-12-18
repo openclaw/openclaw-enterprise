@@ -26,9 +26,6 @@ type Context = NamespacePageContext &
     onInventoryAccessRefused(cause: unknown): void;
   };
 
-type UsableTemplate = ConnectionTemplate & {
-  current: Extract<ConnectionTemplate["current"], { mode: "static" | "manual" | "mcp_discovery" }>;
-};
 type InventorySource =
   | CredentialSourceSummary
   | {
@@ -117,14 +114,14 @@ function sourceList(value: unknown, namespaceId: string) {
   return { items, unavailable };
 }
 
-function usableTemplates(value: unknown, namespaceId: string): UsableTemplate[] {
+function usableTemplates(value: unknown, namespaceId: string): ConnectionTemplate[] {
   if (!Array.isArray(value)) {
     throw new Error("Invalid connection template list");
   }
   return value.flatMap((entry) => {
     const template = responseFields(entry);
     const current = responseFields(template.current);
-    if (!["static", "manual", "mcp_discovery"].includes(String(current.mode))) {
+    if (!["static", "oauth"].includes(String(current.mode))) {
       return [];
     }
     if (
@@ -136,7 +133,7 @@ function usableTemplates(value: unknown, namespaceId: string): UsableTemplate[] 
     ) {
       throw new Error("Invalid connection template metadata");
     }
-    return [entry as UsableTemplate];
+    return [entry as ConnectionTemplate];
   });
 }
 
@@ -469,7 +466,7 @@ export function renderCredentialSources(context: Context) {
 
   function renderForm(
     modal: SourceDialog,
-    templates: UsableTemplate[],
+    templates: ConnectionTemplate[],
     templateDiscoveryFailed = false,
   ) {
     const { current, cancel } = modal;
@@ -510,7 +507,7 @@ export function renderCredentialSources(context: Context) {
           setUnavailable(create, true, notice);
         },
       });
-    let startConsent: ReturnType<typeof prepareOAuthSource> | undefined;
+    let submitSelection: (() => Promise<void>) | undefined;
     const selectedTemplate = () =>
       templates.find((template) => `template:${template.id}` === choice.value);
     function renderCodexLogin() {
@@ -553,7 +550,7 @@ export function renderCredentialSources(context: Context) {
 
     function selectionChanged() {
       reset();
-      startConsent = undefined;
+      submitSelection = undefined;
       device?.setActive(false);
       device = null;
       details.replaceChildren();
@@ -570,12 +567,13 @@ export function renderCredentialSources(context: Context) {
       }
       if (!template || template.current.mode === "static") {
         showStatic(template?.id);
+        submitSelection = () => createStaticSource(template?.id);
         return;
       }
       if (!isOAuthTemplate(template)) {
         return;
       }
-      startConsent = prepareOAuthSource(context, template, {
+      submitSelection = prepareOAuthSource(context, template, {
         details,
         submit,
         result,
@@ -607,11 +605,7 @@ export function renderCredentialSources(context: Context) {
       if (pending || submit.disabled || dialog !== current || !validateFields([choice])) {
         return;
       }
-      if (startConsent) {
-        await startConsent();
-      } else {
-        await createStaticSource(selectedTemplate()?.id);
-      }
+      await submitSelection?.();
     });
   }
 

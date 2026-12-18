@@ -1033,7 +1033,9 @@ test("a publisher reviews one remote MCP URL and publishes only the reviewed end
       namespaceId: namespace.id,
       displayName: "Notes MCP",
       mode: "static",
-      destinations: [{ method: "POST", host: "notes.example.org", port: 443, path: "/team/mcp" }],
+      destinations: [
+        { methods: ["POST"], host: "notes.example.org", port: 443, path: "/team/mcp" },
+      ],
     },
   });
   assert.equal(template.status, 201, JSON.stringify(template.body));

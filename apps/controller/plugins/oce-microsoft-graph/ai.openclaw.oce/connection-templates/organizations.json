@@ -1,10 +1,5 @@
 {
-  "displayName": "Microsoft Graph — Work or school",
-  "mode": "manual",
-  "issuer": "https://login.microsoftonline.com/organizations/v2.0",
-  "authorizationUrl": "https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize",
-  "tokenUrl": "https://login.microsoftonline.com/organizations/oauth2/v2.0/token",
-  "scopes": ["https://graph.microsoft.com/Mail.Read", "offline_access"],
+  "displayName": "Microsoft Graph \u2014 Work or school",
   "destinations": [
     {
       "host": "graph.microsoft.com",
@@ -12,5 +7,13 @@
       "path": "/v1.0/me/mailFolders/inbox/messages/**",
       "methods": ["GET"]
     }
-  ]
+  ],
+  "mode": "oauth",
+  "oauthMetadata": {
+    "setup": "manual",
+    "issuer": "https://login.microsoftonline.com/organizations/v2.0",
+    "authorizationUrl": "https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize",
+    "tokenUrl": "https://login.microsoftonline.com/organizations/oauth2/v2.0/token",
+    "scopes": ["https://graph.microsoft.com/Mail.Read", "offline_access"]
+  }
 }
