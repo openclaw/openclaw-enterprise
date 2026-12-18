@@ -579,7 +579,15 @@ export const credentialSources = occSchema.table(
       .onUpdate("restrict"),
     check(
       "credential_sources_type_and_state_valid",
-      sql`${table.type} IN ('static','oauth2-refresh-token','github-app-installation') AND (${table.type}<>'static' OR ${table.state} IN ('ready','deleting'))`,
+      sql`${table.type} IN ('static','oauth2-refresh-token','github-app-installation','gcp-workload-identity') AND (${table.type} NOT IN ('static','gcp-workload-identity') OR ${table.state} IN ('ready','deleting'))`,
+    ),
+    check(
+      "credential_sources_workload_identity_valid",
+      sql`${table.type} <> 'gcp-workload-identity' OR (
+      ${table.connectionTemplateId} IS NOT NULL AND ${table.config} ? 'service_account_email'
+      AND ${table.config} - 'service_account_email' = '{}'::jsonb
+      AND ${table.config}->>'service_account_email' ~ '^[a-z0-9][-a-z0-9.]*@[a-z0-9][-a-z0-9.]*[.]gserviceaccount[.]com$'
+    )`,
     ),
     check(
       "credential_sources_backend_ref_valid",
@@ -3272,6 +3280,7 @@ export const staticKeyTemplateVersions = occSchema.table(
       .notNull()
       .references(() => connectionTemplates.id, { onDelete: "cascade", onUpdate: "restrict" }),
     version: integer("version").notNull(),
+    mode: text("mode").notNull().default("static"),
     destinations: jsonb("destinations")
       .$type<readonly import("@openclaw-enterprise/contracts").StaticKeyDestination[]>()
       .notNull(),
@@ -3279,6 +3288,10 @@ export const staticKeyTemplateVersions = occSchema.table(
   },
   (table) => [
     primaryKey({ columns: [table.templateId, table.version] }),
+    check(
+      "static_key_template_versions_mode_valid",
+      sql`${table.mode} IN ('static','gcp-workload-identity')`,
+    ),
     check("static_key_template_versions_version_positive", sql`${table.version} >= 1`),
     check(
       "static_key_template_versions_destinations_valid",

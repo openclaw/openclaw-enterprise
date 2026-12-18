@@ -170,7 +170,38 @@ const connectWorkspace = [
     value: "ccr_00000000-0000-4000-8000-000000000010",
   },
 ] as const;
+const vertexId = "cs_00000000-0000-4000-8000-000000000031";
+export const previewWorkloadIdentity = {
+  id: vertexId,
+  namespaceId,
+  name: "Research Vertex",
+  type: "gcp-workload-identity",
+  state: "ready",
+  ref: { kind: "credential_source", namespaceId, id: vertexId },
+  createdAt: "2026-09-01T12:00:00.000Z",
+  serviceAccountEmail: "vertex@example.iam.gserviceaccount.com",
+  connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000031",
+} satisfies CredentialSourceResponse["data"];
 export const credentialSourceScenarios = {
+  credentialsWorkloadIdentity: {
+    group: "Pages/Credentials",
+    name: "Google workload identity",
+    path,
+    oauthCatalog: "model-providers",
+    initialCredentialSources: [],
+    description:
+      "An Installation administrator connects the Research service account. Google token issuance is simulated.",
+    actions: [
+      click("Create Credential Source"),
+      {
+        selector: "#credential-source-choice",
+        value: "template:" + previewWorkloadIdentity.connectionTemplateId,
+      },
+    ],
+    steps: [
+      "Enter Research Vertex and vertex@example.iam.gserviceaccount.com. Select Create Source. Check that the new Source shows the target account and asks for no key.",
+    ],
+  },
   credentialsSourceInventory: {
     group: "Pages/Credentials",
     name: "Credentials",

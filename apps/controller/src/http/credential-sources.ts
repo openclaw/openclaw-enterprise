@@ -104,16 +104,23 @@ export const credentialSourceHandlers = {
     const created = await controller.createManagedCredentialSource(
       context.actorId,
       namespaceId,
-      {
-        type: "static",
-        name: body!.name as string,
-        lifecycleConfig: { settings },
-        secret: body!.secret as string,
-        ...(providerPreset === undefined ? {} : { providerPreset }),
-        ...(body!.connectionTemplateId === undefined
-          ? {}
-          : { connectionTemplateId: body!.connectionTemplateId as string }),
-      },
+      body?.type === "gcp-workload-identity"
+        ? {
+            type: "gcp-workload-identity",
+            name: body.name as string,
+            serviceAccountEmail: body.serviceAccountEmail as string,
+            connectionTemplateId: body.connectionTemplateId as string,
+          }
+        : {
+            type: "static",
+            name: body!.name as string,
+            lifecycleConfig: { settings },
+            secret: body!.secret as string,
+            ...(providerPreset === undefined ? {} : { providerPreset }),
+            ...(body!.connectionTemplateId === undefined
+              ? {}
+              : { connectionTemplateId: body!.connectionTemplateId as string }),
+          },
       (resource, phase) => phaseAudit(mutationEvent(resource), phase),
     );
     const source = clientCredentialSource(created);

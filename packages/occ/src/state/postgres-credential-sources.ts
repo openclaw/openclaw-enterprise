@@ -79,6 +79,15 @@ function credentialSourceFromRow(row: PostgresRow): Readonly<CredentialSource> {
       ? {}
       : { backendRef: jsonObject(row.backend_ref) as Record<string, string> }),
   } as const;
+  if (type === "gcp-workload-identity" && state !== "registering") {
+    return immutableCopy({
+      ...owned,
+      type,
+      state,
+      connectionTemplateId: text(row, "connection_template_id"),
+      serviceAccountEmail: text(config, "service_account_email"),
+    });
+  }
   if (type === "static" || type === "github-app-installation") {
     if (type === "static") {
       if (state === "registering") {
@@ -391,7 +400,13 @@ export function postgresCredentialSources(
             source.namespaceId,
             source.name,
             source.type,
-            JSON.stringify(source.type === "static" ? source.config : {}),
+            JSON.stringify(
+              source.type === "static"
+                ? source.config
+                : source.type === "gcp-workload-identity"
+                  ? { service_account_email: source.serviceAccountEmail }
+                  : {},
+            ),
             source.state,
             source.createdAt,
             source.tokenServiceInstanceId,

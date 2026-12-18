@@ -268,3 +268,11 @@ Storybook uses production Console components with simulated API responses.
 These stories prove field rendering, request construction, and visible results.
 They do not prove backend authorization, deployment, persistence, or model execution.
 The source API and provider lifecycle tests own those backend checks.
+
+## Google workload identity
+
+In **Pages/Credentials → Google workload identity**, create a Source with
+`vertex@example.iam.gserviceaccount.com`. No key is required.
+
+In **Pages/Create Agent → Vertex AI with Google workload identity**, select
+**Research Vertex**. Verify that the picker offers Gemini Flash.

@@ -353,7 +353,11 @@ export function renderConnectionTemplates(
             name: template.displayName,
             details: [
               scope,
-              oauth ? "OAuth" : "Static Template",
+              oauth
+                ? "OAuth"
+                : template.current.mode === "gcp-workload-identity"
+                  ? "Google workload identity"
+                  : "Static Template",
               templateDetails(template.current),
               String(template.current.version),
             ],
@@ -474,7 +478,7 @@ export function renderConnectionTemplates(
 }
 
 function templateDetails(version: ConnectionTemplate["current"]) {
-  if (version.mode === "static") {
+  if (!("issuer" in version)) {
     const count = version.destinations.length;
     return `${count} ${count === 1 ? "destination" : "destinations"}`;
   }
@@ -532,7 +536,7 @@ export function openConnectionTemplateEditor(
     examples?: readonly TemplateDraft[];
     initialAvailability?: string | null;
     lockAvailability?: boolean;
-    lockAuthentication?: boolean;
+    destinationsOnly?: boolean;
     example?: TemplateDraft | undefined;
     currentNamespace: string | null;
     template?: ConnectionTemplate | undefined;
@@ -543,7 +547,7 @@ export function openConnectionTemplateEditor(
 ) {
   const { parent, namespaces, currentNamespace, template } = options;
   const version = template?.current;
-  const oauthVersion = version?.mode === "static" ? undefined : version;
+  const oauthVersion = version && "issuer" in version ? version : undefined;
   const preset = options.example && "mcpServers" in options.example ? options.example : undefined;
   const mcpProvider = oauthVersion?.mcpServers || preset ? (oauthVersion ?? preset) : undefined;
   const mcpFields = mcpProvider ? mcpServerFields(mcpProvider) : undefined;
@@ -566,8 +570,9 @@ export function openConnectionTemplateEditor(
     { id: "connection-template-authentication", disabled: !!template },
     option("oauth", "OAuth"),
     option("static", "Static Template"),
+    option("gcp-workload-identity", "Google workload identity"),
   );
-  authentication.value = version?.mode === "static" ? "static" : "oauth";
+  authentication.value = version && !("issuer" in version) ? version.mode : "oauth";
   const mode = element(
     "select",
     { id: "connection-template-mode" },
@@ -600,7 +605,7 @@ export function openConnectionTemplateEditor(
   });
   const destinations = destinationEditor(oauthVersion?.destinations ?? [], markEdited);
   const staticDestinations = destinationEditor(
-    version?.mode === "static" ? version.destinations : [],
+    version && !("issuer" in version) ? version.destinations : [],
     markEdited,
     true,
   );
@@ -692,11 +697,7 @@ export function openConnectionTemplateEditor(
   );
   callback.append(oauthVersion ? oauthCallback(oauthVersion) : saveHint);
   const save = button(
-    template
-      ? version?.mode === "static"
-        ? "Save changes"
-        : "Save new version"
-      : "Create template",
+    template ? (!oauthVersion ? "Save changes" : "Save new version") : "Create template",
     () => void submit(),
     { tone: "primary" },
   );
@@ -719,7 +720,7 @@ export function openConnectionTemplateEditor(
   const staticFields = element(
     "fieldset",
     { className: "connection-template-fields" },
-    element("legend", {}, "Static Template destinations"),
+    element("legend", {}, "Allowed destinations"),
     element(
       "p",
       { className: "hint" },
@@ -824,9 +825,9 @@ export function openConnectionTemplateEditor(
     }
   }
   function showMode() {
-    const isStatic = authentication.value === "static";
-    staticFields.hidden = staticFields.disabled = !isStatic;
-    oauthFields.hidden = oauthFields.disabled = isStatic;
+    const usesDestinations = authentication.value !== "oauth";
+    staticFields.hidden = staticFields.disabled = !usesDestinations;
+    oauthFields.hidden = oauthFields.disabled = usesDestinations;
     const isManual = mode.value === "manual";
     manual.hidden = manual.disabled = !isManual;
     remote.hidden = remote.disabled = isManual;
@@ -886,7 +887,7 @@ export function openConnectionTemplateEditor(
     }
   });
   async function submit() {
-    const isStatic = authentication.value === "static";
+    const usesDestinations = authentication.value !== "oauth";
     if (
       busy ||
       uncertain ||
@@ -895,7 +896,7 @@ export function openConnectionTemplateEditor(
         name,
         ...(mcpFields
           ? []
-          : isStatic
+          : usesDestinations
             ? staticDestinations.controls()
             : [
                 scopes,
@@ -918,7 +919,7 @@ export function openConnectionTemplateEditor(
     // OCC discovers every selected server on save. The single-server form
     // obtains its issuer from the administrator's interactive preview.
     const mcpIssuer = mcpProvider?.issuer ?? observed?.issuer;
-    if (!isStatic && mode.value !== "manual" && !mcpIssuer) {
+    if (!usesDestinations && mode.value !== "manual" && !mcpIssuer) {
       status.textContent = "Discover the MCP server and select its authorization server first.";
       return;
     }
@@ -926,7 +927,7 @@ export function openConnectionTemplateEditor(
     if (mcpFields) {
       Object.assign(authorizationParameters, mcpProvider?.authorizationParameters);
     }
-    for (const line of isStatic || mcpFields
+    for (const line of usesDestinations || mcpFields
       ? []
       : parameters.value.split("\n").filter((line) => line.trim())) {
       const split = line.indexOf("=");
@@ -954,11 +955,11 @@ export function openConnectionTemplateEditor(
       mode.value === "manual"
         ? sharedCallback.checked
         : observed?.authorizationResponseIssParameterSupported === true;
-    const body = isStatic
+    const body = usesDestinations
       ? {
           displayName: name.value.trim(),
           ...(!template && { namespaceId: availabilityNamespace(scope) }),
-          mode: "static",
+          mode: authentication.value,
           destinations: staticValues,
         }
       : {
@@ -999,8 +1000,9 @@ export function openConnectionTemplateEditor(
         return;
       }
       // Never offer a callback or prefill a Client for different provider settings.
-      const settingsMatch = isStatic
-        ? saved.current.mode === "static" &&
+      const settingsMatch = usesDestinations
+        ? saved.current.mode === body.mode &&
+          !("issuer" in saved.current) &&
           destinationKeys(saved.current.destinations) === destinationKeys(staticValues)
         : isOAuthTemplate(saved) &&
           saved.current.configured &&
@@ -1074,10 +1076,10 @@ export function openConnectionTemplateEditor(
         });
         return;
       }
-      const oauth = draft?.mode === "static" ? undefined : draft;
+      const oauth = draft && "issuer" in draft ? draft : undefined;
       const provider = oauth?.mode === "manual" ? oauth : undefined;
       name.value = draft?.displayName ?? "";
-      authentication.value = draft?.mode === "static" ? "static" : "oauth";
+      authentication.value = draft && !("issuer" in draft) ? draft.mode : "oauth";
       mode.value = oauth?.mode ?? "manual";
       issuer.value = oauth?.issuer ?? "";
       authorizationUrl.value = provider?.authorizationUrl ?? "";
@@ -1093,7 +1095,7 @@ export function openConnectionTemplateEditor(
         })) ?? [],
       );
       destinations.element.open = true;
-      staticDestinations.reset(draft?.mode === "static" ? draft.destinations : []);
+      staticDestinations.reset(draft && !("issuer" in draft) ? draft.destinations : []);
       importedIssuer = oauth?.mode === "mcp_discovery" ? oauth.issuer : undefined;
       server.value = oauth?.mode === "mcp_discovery" ? oauth.serverUrl : "";
       observed = undefined;
@@ -1159,8 +1161,8 @@ export function openConnectionTemplateEditor(
         start.value = previous;
         importJson(start, showImported);
       });
-    } else if (options.lockAuthentication) {
-      authentication.disabled = true;
+    } else if (options.destinationsOnly) {
+      authentication.querySelector('option[value="oauth"]')?.remove();
     } else {
       const load = button("Import JSON", () => importJson(load), {
         tone: "link",

@@ -66,7 +66,7 @@ const fields = {
   connectionTemplateId: Type.String({
     ...ConnectionTemplateId,
     description:
-      "Installation-wide static or manual OAuth Connection Template that approves the inference POST.",
+      "Installation-wide static, Google workload identity or manual OAuth Connection Template that approves the inference POST.",
   }),
 };
 const settingsFingerprint = Type.String({
@@ -83,9 +83,16 @@ export const ModelProviderSchema = Type.Object(
   {
     id: ModelProviderId,
     ...fields,
-    credentialType: Type.Union([Type.Literal("static"), Type.Literal("oauth2-refresh-token")], {
-      description: "Type of Credential Source required by the provider’s Connection Template.",
-    }),
+    credentialType: Type.Union(
+      [
+        Type.Literal("static"),
+        Type.Literal("oauth2-refresh-token"),
+        Type.Literal("gcp-workload-identity"),
+      ],
+      {
+        description: "Type of Credential Source required by the provider’s Connection Template.",
+      },
+    ),
     settingsFingerprint,
   },
   { ...strict, $id: "ModelProvider", title: "Model Provider" },

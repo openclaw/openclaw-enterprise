@@ -1231,6 +1231,27 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
             );
           }
           const input = Object(body) as Record<string, unknown>;
+          if (
+            input.type === "gcp-workload-identity" &&
+            typeof input.name === "string" &&
+            typeof input.connectionTemplateId === "string" &&
+            typeof input.serviceAccountEmail === "string"
+          ) {
+            const id = nextId("cs");
+            const saved: StoredCredentialSource = {
+              id,
+              namespaceId,
+              ref: { kind: "credential_source", namespaceId, id },
+              name: input.name,
+              type: input.type,
+              connectionTemplateId: input.connectionTemplateId,
+              serviceAccountEmail: input.serviceAccountEmail,
+              createdAt,
+              state: "ready",
+            };
+            credentialSources.set(id, saved);
+            return response(saved, 201);
+          }
           const material = input.secret;
           if (
             input.type !== "static" ||

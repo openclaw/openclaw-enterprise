@@ -83,6 +83,49 @@ import {
 
 const execute = promisify(execFile);
 
+test("Only the API Pod receives Google workload identity for a configured provider", async () => {
+  const provider =
+    "projects/123456/locations/global/workloadIdentityPools/production/providers/kubernetes";
+  const rendered = await resources(
+    (await renderProductionChart({ "googleWorkloadIdentity.provider": provider })).stdout,
+  );
+  const config = rendered.find(
+    (resource) =>
+      resource.kind === "ConfigMap" &&
+      resource.metadata.name === "openclaw-enterprise-google-workload-identity",
+  );
+  assert.ok(config);
+  const adc = JSON.parse(config.data["credentials.json"]);
+  assert.equal(adc.audience, "//iam.googleapis.com/" + provider);
+  assert.equal(adc.token_url, "https://sts.googleapis.com/v1/token");
+  for (const component of ["api", "worker"]) {
+    const deployment = rendered.find(
+      (item) =>
+        item.kind === "Deployment" && item.metadata.name === "openclaw-enterprise-" + component,
+    );
+    assert.ok(deployment);
+    const pod = deployment.spec.template.spec;
+    const volume = pod.volumes.find((item) => item.name === "google-workload-identity");
+    if (component === "worker") {
+      assert.equal(volume, undefined);
+      assert.doesNotMatch(JSON.stringify(pod), /GOOGLE_APPLICATION_CREDENTIALS/);
+      continue;
+    }
+    const [jwt, file] = volume.projected.sources;
+    assert.equal(jwt.serviceAccountToken.audience, "https:" + adc.audience);
+    assert.equal(file.configMap.name, config.metadata.name);
+    const api = pod.containers.find((item) => item.name === "api");
+    const mount = api.volumeMounts.find((item) => item.name === volume.name);
+    assert.ok(mount.readOnly);
+    assert.equal(adc.credential_source.file, mount.mountPath + "/" + jwt.serviceAccountToken.path);
+    assert.equal(api.env.find((item) => item.name === "GOOGLE_CLOUD_PROJECT").value, "123456");
+    assert.equal(
+      api.env.find((item) => item.name === "GOOGLE_APPLICATION_CREDENTIALS").value,
+      mount.mountPath + "/credentials.json",
+    );
+  }
+});
+
 test("Vault login identity mounts only in API and Worker containers", async () => {
   const manifests = await resources(
     (

@@ -1930,6 +1930,7 @@ test(
       [152, "preModelProviderDiscovery"],
       [153, "prePlatformDrivers"],
       [154, "preOAuthModelProviders"],
+      [155, "preGcpWorkloadIdentity"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -4002,6 +4003,7 @@ test(
       [152, "preModelProviderDiscovery"],
       [153, "prePlatformDrivers"],
       [154, "preOAuthModelProviders"],
+      [155, "preGcpWorkloadIdentity"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6878,6 +6880,7 @@ test(
       [152, "preModelProviderDiscovery"],
       [153, "prePlatformDrivers"],
       [154, "preOAuthModelProviders"],
+      [155, "preGcpWorkloadIdentity"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7127,6 +7130,7 @@ test(
       [152, "preModelProviderDiscovery"],
       [153, "prePlatformDrivers"],
       [154, "preOAuthModelProviders"],
+      [155, "preGcpWorkloadIdentity"],
     ]) {
       assert.ok(Object.hasOwn(catalogs, history), `Missing catalog for ${history}`);
       histories.set(prefix, history);
@@ -7979,6 +7983,7 @@ test(
       [152, "preModelProviderDiscovery"],
       [153, "prePlatformDrivers"],
       [154, "preOAuthModelProviders"],
+      [155, "preGcpWorkloadIdentity"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -8229,6 +8234,9 @@ test(
           // Interrupt the revision constraint replacement after the catalog and Agent link exist.
           failAt =
             "IF to_regclass('occ.model_providers') IS NULL OR NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'occ.agents'::regclass AND attname = 'model_provider_id') THEN RETURN; END IF;";
+        } else if (history === "preGcpWorkloadIdentity") {
+          failAt =
+            "IF NOT EXISTS (SELECT FROM pg_constraint WHERE conname='credential_sources_workload_identity_valid') THEN RETURN; END IF;";
         } else if (history === "preOAuthModelProviders") {
           // Fail before the new FK is installed. Rollback must restore the static-only reference.
           failAt =

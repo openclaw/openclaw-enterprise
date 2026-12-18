@@ -80,6 +80,13 @@ export interface StaticSourceRegistrationInput extends SourceRegistration {
   readonly connectionTemplateId?: string;
 }
 
+export interface GcpWorkloadIdentityRegistrationInput extends SourceRegistration {
+  readonly type: "gcp-workload-identity";
+  readonly connectionTemplateId: string;
+  readonly serviceAccountEmail: string;
+  readonly credentialClientId?: never;
+}
+
 type RecordedConsentFields =
   "revocationRequestedBy" | "revokedAt" | "requestedScopes" | "grantedScopes";
 
@@ -114,7 +121,10 @@ export interface GitHubAppSourceRegistrationInput extends SourceRegistration {
 }
 
 export type SourceRegistrationInput =
-  StaticSourceRegistrationInput | OAuthSourceRegistrationInput | GitHubAppSourceRegistrationInput;
+  | StaticSourceRegistrationInput
+  | GcpWorkloadIdentityRegistrationInput
+  | OAuthSourceRegistrationInput
+  | GitHubAppSourceRegistrationInput;
 
 export type SourceUpdate =
   | {

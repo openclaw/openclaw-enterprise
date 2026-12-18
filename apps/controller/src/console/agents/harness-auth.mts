@@ -191,7 +191,7 @@ export const modelCredentialSourceSelection = {
       return (
         source.type === purpose.credentialType &&
         source.connectionTemplateId === purpose.connectionTemplateId &&
-        (source.type === "static" ||
+        (source.type !== "oauth2-refresh-token" ||
           (source.oauthConsentKind === "connection_template" && !source.reconnectRequired))
       );
     }
@@ -242,6 +242,9 @@ export const modelCredentialSourceSelection = {
       return "Listing confirms read access. Saving the Agent checks Credential Source operate permission.";
     }
     if (typeof purpose === "object") {
+      if (purpose.credentialType === "gcp-workload-identity") {
+        return "Ask an Installation administrator to create a Google workload identity Source for this provider in this Namespace.";
+      }
       if (purpose.credentialType === "oauth2-refresh-token") {
         return `No connected accounts for ${purpose.displayName} are available. Choose Connect account… to sign in.`;
       }
@@ -265,6 +268,9 @@ export const modelCredentialSourceSelection = {
 };
 
 export function providerAuthLabel(provider: ModelProviderView) {
+  if (provider.credentialType === "gcp-workload-identity") {
+    return "Google workload identity";
+  }
   return provider.credentialType === "oauth2-refresh-token" ? "OAuth account" : "API key (Bearer)";
 }
 
@@ -544,19 +550,21 @@ export function createHarnessAuthFields(
     const picker = createCredentialSourcePicker<ModelSourcePurpose>(context, {
       ...pickerOptions,
       ...modelCredentialSourceSelection,
-      addNew: {
-        label: "Connect account…",
-        onCreate() {
-          void connectModelAccount(context, provider, picker);
+      ...(provider.credentialType === "oauth2-refresh-token" && {
+        addNew: {
+          label: "Connect account…",
+          onCreate() {
+            void connectModelAccount(context, provider, picker);
+          },
         },
-      },
+      }),
     });
     return Object.assign(picker, {
       refreshEnrollment: () => picker.setAddNewDisabled(!canEnroll()),
     });
   }
   const sourcePicker =
-    options.modelProvider?.credentialType === "oauth2-refresh-token"
+    options.modelProvider && options.modelProvider.credentialType !== "static"
       ? accountPicker(options.modelProvider)
       : createStaticCredentialSourcePicker<ModelSourcePurpose>(context, section, {
           ...pickerOptions,

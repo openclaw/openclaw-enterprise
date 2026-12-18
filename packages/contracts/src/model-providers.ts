@@ -67,7 +67,7 @@ export interface ModelProvider extends ModelProviderSettings {
 /** The API includes a fingerprint of the saved settings for conditional replacement. */
 export interface ModelProviderView extends ModelProvider {
   /** Derived from the referenced Template, not a separate provider setting. */
-  readonly credentialType: "static" | "oauth2-refresh-token";
+  readonly credentialType: "static" | "oauth2-refresh-token" | "gcp-workload-identity";
   readonly settingsFingerprint: string;
 }
 
@@ -127,7 +127,7 @@ export function modelProviderRequestApproved(
     const prefix = destination.path.slice(0, -3);
     return request.path === prefix || request.path.startsWith(prefix + "/");
   }
-  if (template.mode === "static") {
+  if (!("issuer" in template)) {
     return template.destinations.some((row) => row.method === request.method && matches(row));
   }
   return (

@@ -32,6 +32,13 @@ const formats = {
   "openai-completions": "OpenAI Chat Completions",
 };
 
+function credentialLabel(type: string) {
+  if (type === "gcp-workload-identity") {
+    return "Google workload identity";
+  }
+  return type === "static" ? "API key" : "OAuth account";
+}
+
 function modelRow(initial: ModelProviderModel | undefined, remove: () => void) {
   const modelId = element("input", {
     required: true,
@@ -197,11 +204,7 @@ function providerRow(provider: ModelProviderView, actions: HTMLButtonElement[] =
         "div",
         {},
         provider.baseUrl,
-        element(
-          "div",
-          { className: "hint" },
-          provider.credentialType === "oauth2-refresh-token" ? "OAuth account" : "API key",
-        ),
+        element("div", { className: "hint" }, credentialLabel(provider.credentialType)),
       ),
     ],
     actions,
@@ -550,12 +553,7 @@ export function openModelProviderEditor(
     }
     template.replaceChildren(
       option("", matching.length ? "Choose a template" : "No matching template"),
-      ...matching.map((t) =>
-        option(
-          t.id,
-          t.displayName + (t.current.mode === "manual" ? " · OAuth account" : " · API key"),
-        ),
-      ),
+      ...matching.map((t) => option(t.id, t.displayName + " · " + credentialLabel(t.current.mode))),
     );
     if (matching.some((t) => t.id === templateId)) {
       template.value = templateId;
@@ -582,7 +580,7 @@ export function openModelProviderEditor(
       currentNamespace: null,
       initialAvailability: null,
       lockAvailability: true,
-      lockAuthentication: true,
+      destinationsOnly: true,
       example: {
         displayName: name.value.trim(),
         mode: "static",
@@ -657,7 +655,7 @@ export function openModelProviderEditor(
     element(
       "p",
       { className: "hint" },
-      "Choose a template that allows this POST. Create a static template here or set up manual OAuth in Credentials.",
+      "Choose a template that allows this POST. Create a static or Google workload identity template here or set up manual OAuth in Credentials.",
     ),
     approvals,
     compatibility,

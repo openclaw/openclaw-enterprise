@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { isOAuthScopeToken } from "@openclaw-enterprise/contracts";
 import type {
   OAuthCredentialSource,
+  GcpWorkloadIdentitySource,
   OAuthConnectionAccessToken,
   OAuthConnectionGrant,
   OAuthRefreshAttempt,
@@ -23,11 +24,14 @@ import {
 } from "@openclaw-enterprise/occ";
 import { setTimeout as delay } from "node:timers/promises";
 import { asRecord, isNonEmptyString, raceAbortSignal } from "@openclaw-enterprise/utils";
+import { issueGoogleAccessToken } from "./google-workload-identity.ts";
 import { createRefreshAttempt } from "./oauth-refresh-attempt.ts";
 
 type RenewalOperation = <T>(signal: AbortSignal, operation: () => Promise<T>) => Promise<T>;
 
-type OAuthConnectionCustody = Pick<OAuthTokenCustody, "sourceId" | "secret">;
+type OAuthConnectionCustody = Pick<OAuthTokenCustody, "sourceId" | "secret"> & {
+  readonly serviceAccountEmail?: string;
+};
 type OAuthCustodyRef = OAuthAccountRef & { readonly secret: PrivateSecretRef };
 
 type CodexGrantRefresh = (request: {
@@ -52,10 +56,9 @@ type OAuthIssuerClient =
 
 type ClientRetry = "client_refused" | "client_unavailable";
 
-type ApprovedGrant = Pick<
-  OAuthConnectionGrant,
-  "accessToken" | "refreshToken" | "expiresAt" | "grantedScopes"
->;
+type ApprovedGrant = Pick<OAuthConnectionGrant, "accessToken" | "expiresAt" | "grantedScopes"> & {
+  readonly refreshToken?: string;
+};
 
 type StoredGrant = ApprovedGrant & {
   readonly version: string;
@@ -114,7 +117,8 @@ function material(value: string): StoredConnection {
       "client_refused",
       "client_unavailable",
     ].includes(String(data.phase)) ||
-    !["version", "accessToken", "refreshToken", "expiresAt", "renewAt"].every((key) =>
+    (!isNonEmptyString(data.refreshToken) && data.workloadIdentity !== true) ||
+    !["version", "accessToken", "expiresAt", "renewAt"].every((key) =>
       isNonEmptyString(data[key]),
     ) ||
     !Array.isArray(data.grantedScopes) ||
@@ -146,7 +150,9 @@ function ready(
   return {
     grantedScopes: grant.grantedScopes,
     accessToken: grant.accessToken,
-    refreshToken: grant.refreshToken,
+    ...(grant.refreshToken === undefined
+      ? { workloadIdentity: true }
+      : { refreshToken: grant.refreshToken }),
     expiresAt: grant.expiresAt,
     phase: "ready",
     version,
@@ -201,12 +207,11 @@ function failure(failureCode: string): FailedRefresh {
 }
 
 async function exchangeGrant(
-  current: OAuthMaterial,
+  grant: Pick<OAuthConnectionGrant, "refreshToken" | "grantedScopes">,
   client: OAuthIssuerClient,
   signal: AbortSignal,
   attempt: OAuthRefreshAttempt,
 ) {
-  const grant = { refreshToken: current.refreshToken, grantedScopes: current.grantedScopes };
   if ("refreshGrant" in client) {
     return client.refreshGrant({ grant, signal, attempt });
   }
@@ -224,13 +229,14 @@ async function exchangeGrant(
 
 function renewedGrant(
   current: OAuthMaterial,
+  refreshToken: string,
   issued: Awaited<ReturnType<typeof exchangeGrant>>,
 ): OAuthMaterial {
   const grant = {
     accessToken: issued.accessToken ?? current.accessToken,
     expiresAt: issued.expiresAt ?? current.expiresAt,
     grantedScopes: issued.grantedScopes,
-    refreshToken: issued.refreshToken ?? current.refreshToken,
+    refreshToken: issued.refreshToken ?? refreshToken,
   };
   const partial = issued.accessToken === undefined;
   const now = Date.now();
@@ -359,6 +365,21 @@ export class OAuthGrantStore {
     if (current.version !== scheduledVersion && Date.parse(renewAfter) > Date.now()) {
       return observed;
     }
+    if (custody.serviceAccountEmail !== undefined) {
+      // Unlike a rotating refresh grant, minting a short-lived token spends no
+      // secret. A failed exchange leaves the current value and schedule intact.
+      const next = ready(await issueGoogleAccessToken(custody.serviceAccountEmail, signal));
+      await scheduleIndependentDelivery?.();
+      signal.throwIfAborted();
+      if (!(await this.secrets.compareAndSwap(custody.secret, previous, JSON.stringify(next)))) {
+        return (await this.observe(custody, signal)).status;
+      }
+      return { ...status(next), credentialUpdated: true };
+    }
+    const { refreshToken, grantedScopes } = current;
+    if (!refreshToken) {
+      throw new Error("Missing OAuth refresh token.");
+    }
     const deadline = Date.now() + RENEWAL_BUDGET_MS;
     const intent = JSON.stringify({
       ...current,
@@ -381,8 +402,13 @@ export class OAuthGrantStore {
     });
     let result: ExchangeResult;
     try {
-      const issued = await exchangeGrant(current, await resolveClient(), tokenSignal, attempt);
-      result = { grant: renewedGrant(current, issued) };
+      const issued = await exchangeGrant(
+        { refreshToken, grantedScopes },
+        await resolveClient(),
+        tokenSignal,
+        attempt,
+      );
+      result = { grant: renewedGrant(current, refreshToken, issued) };
     } catch (error) {
       result = { error };
     }
@@ -571,6 +597,29 @@ export class OAuthAccountTokens {
     signal: AbortSignal,
   ): Promise<OAuthCredentialSource> {
     await this.resolveClient(ref, source);
+    await this.publishSource(ref, source, grant, signal);
+    return source;
+  }
+
+  async registerWorkloadIdentity(
+    ref: OAuthCustodyRef,
+    source: GcpWorkloadIdentitySource,
+    signal: AbortSignal,
+  ) {
+    if (this.role !== "api") {
+      throw new ResourceStateConflictError("Google token issuance requires the API process.");
+    }
+    const grant = await issueGoogleAccessToken(source.serviceAccountEmail, signal);
+    await this.publishSource(ref, source, grant, signal);
+    return source;
+  }
+
+  private async publishSource(
+    ref: OAuthCustodyRef,
+    source: OAuthCredentialSource | GcpWorkloadIdentitySource,
+    grant: ApprovedGrant,
+    signal: AbortSignal,
+  ) {
     const { custody, schedule } = await this.grants.create(
       { sourceId: ref.sourceId, secret: ref.secret },
       grant,
@@ -584,8 +633,8 @@ export class OAuthAccountTokens {
           throw new ResourceStateConflictError("The credential source Namespace is not ready.");
         }
         const created = await unit.credentialSources.createCredentialSource(source);
-        if (created.type !== "oauth2-refresh-token") {
-          throw new ResourceStateConflictError("The persisted OAuth Source is invalid.");
+        if (created.type !== source.type) {
+          throw new ResourceStateConflictError("The persisted credential Source is invalid.");
         }
         await unit.oauthCredentials.createTokenCustody({
           ...custody,
@@ -695,6 +744,19 @@ export class OAuthAccountTokens {
       );
       if (source === undefined || source.state !== "ready") {
         return undefined;
+      }
+      if (source.type === "gcp-workload-identity") {
+        const custody = this.checkCustody(
+          ref,
+          await view.oauthCredentials.findTokenCustody(ref.namespaceId, ref.sourceId),
+        );
+        return (
+          custody && {
+            ...custody,
+            serviceAccountEmail: source.serviceAccountEmail,
+            mcpScopes: undefined,
+          }
+        );
       }
       if (
         source.type !== "oauth2-refresh-token" ||

@@ -36,6 +36,9 @@ approves the inference POST, including the host, port and path.
 
 - **API key**: Select or create a Static Template. Use a DNS name or a
   [private IPv4 address](../../credential-sources/managed-static.md#custom-openai-compatible-endpoints).
+- **[Google workload identity](../../../guides/console/google-workload-identity.md)**:
+  Select a matching Template and a ready Namespace Source. OCC TokenService
+  impersonates the Google service account on the Source. No sign-in is required.
 - **OAuth account**: [Set up a manual OAuth Template and Client](../../connection-templates.md)
   first. Use a DNS name and explicitly select `POST` for the inference path.
   In **Create Agent**, select a connected Namespace account or choose

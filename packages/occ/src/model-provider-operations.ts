@@ -35,7 +35,7 @@ function providerView(
   }
   return {
     ...provider,
-    credentialType: template.current.mode === "static" ? "static" : "oauth2-refresh-token",
+    credentialType: "issuer" in template.current ? "oauth2-refresh-token" : template.current.mode,
     settingsFingerprint: settingsFingerprint(provider),
   };
 }
@@ -166,7 +166,7 @@ export function createModelProviderOperations({
       );
       if (!providerTemplateApproved(provider, template)) {
         throw new ResourceStateConflictError(
-          "Choose an Installation static or manual OAuth Connection Template that approves this inference POST.",
+          "Choose an Installation static, Google workload identity or manual OAuth Connection Template that approves this inference POST.",
           [{ path: "/connectionTemplateId", code: "INVALID_VALUE" }],
         );
       }

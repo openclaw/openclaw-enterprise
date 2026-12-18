@@ -289,6 +289,31 @@
         "title": "PushAgentCredentialsResponse",
         "type": "object"
       },
+      "RegisterGcpWorkloadIdentitySourceBody": {
+        "additionalProperties": false,
+        "description": "An Installation administrator selects a workload identity Template and the Google service account OCC impersonates.",
+        "properties": {
+          "connectionTemplateId": {
+            "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
+            "type": "string"
+          },
+          "serviceAccountEmail": {
+            "maxLength": 254,
+            "pattern": "^[a-z0-9][-a-z0-9.]*@[a-z0-9][-a-z0-9.]*[.]gserviceaccount[.]com$",
+            "type": "string"
+          },
+          "type": { "const": "gcp-workload-identity", "type": "string" }
+        },
+        "required": ["name", "type", "connectionTemplateId", "serviceAccountEmail"],
+        "title": "RegisterGcpWorkloadIdentitySourceBody",
+        "type": "object"
+      },
       "RegisterGitHubAppTokenServiceSourceBody": {
         "additionalProperties": false,
         "description": "Register a GitHub App installation Source. Select a registered App client. OCC verifies the App, installation and permissions for the selected repositories. Agent access requires a separate grant.",
@@ -1080,6 +1105,112 @@
                 "type": "object"
               },
               {
+                "additionalProperties": false,
+                "properties": {
+                  "connectionTemplateId": {
+                    "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                    "type": "string"
+                  },
+                  "createdAt": { "format": "date-time", "type": "string" },
+                  "id": {
+                    "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                    "type": "string"
+                  },
+                  "name": {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
+                    "type": "string"
+                  },
+                  "namespaceId": {
+                    "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                    "type": "string"
+                  },
+                  "ref": {
+                    "additionalProperties": false,
+                    "description": "Exact OCC credential source reference. Shape: `{ \"kind\": \"credential_source\", \"namespaceId\": \"ns_...\", \"id\": \"cs_...\" }`.",
+                    "properties": {
+                      "id": {
+                        "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                        "type": "string"
+                      },
+                      "kind": { "const": "credential_source", "type": "string" },
+                      "namespaceId": {
+                        "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                        "type": "string"
+                      }
+                    },
+                    "required": ["kind", "namespaceId", "id"],
+                    "type": "object"
+                  },
+                  "serviceAccountEmail": { "type": "string" },
+                  "state": {
+                    "anyOf": [
+                      { "const": "registering", "type": "string" },
+                      { "const": "ready", "type": "string" },
+                      { "const": "deleting", "type": "string" }
+                    ]
+                  },
+                  "status": {
+                    "additionalProperties": false,
+                    "description": "Source admission or owner status. This field contains no credential values.",
+                    "properties": {
+                      "reason": { "maxLength": 512, "type": "string" },
+                      "refresh": {
+                        "additionalProperties": false,
+                        "description": "Credential refresh status for a refresh-type source. It never contains tokens or refresh material.",
+                        "properties": {
+                          "expiresAt": { "format": "date-time", "type": "string" },
+                          "failureCode": { "maxLength": 128, "type": "string" },
+                          "lastRefreshAt": { "format": "date-time", "type": "string" },
+                          "nextRefreshAt": { "format": "date-time", "type": "string" },
+                          "recoveryAction": {
+                            "anyOf": [
+                              { "const": "retry", "type": "string" },
+                              { "const": "reauthorize", "type": "string" },
+                              { "const": "fix_configuration", "type": "string" },
+                              { "const": "investigate", "type": "string" }
+                            ]
+                          },
+                          "state": {
+                            "anyOf": [
+                              { "const": "pending", "type": "string" },
+                              { "const": "ready", "type": "string" },
+                              { "const": "failed", "type": "string" }
+                            ]
+                          }
+                        },
+                        "required": ["state"],
+                        "type": "object"
+                      },
+                      "state": {
+                        "anyOf": [
+                          { "const": "ready", "type": "string" },
+                          { "const": "pending", "type": "string" },
+                          { "const": "failed", "type": "string" },
+                          { "const": "absent", "type": "string" }
+                        ]
+                      }
+                    },
+                    "required": ["state"],
+                    "type": "object"
+                  },
+                  "type": { "const": "gcp-workload-identity", "type": "string" }
+                },
+                "required": [
+                  "id",
+                  "namespaceId",
+                  "name",
+                  "state",
+                  "createdAt",
+                  "ref",
+                  "type",
+                  "serviceAccountEmail",
+                  "connectionTemplateId"
+                ],
+                "type": "object"
+              },
+              {
                 "anyOf": [
                   {
                     "additionalProperties": false,
@@ -1833,7 +1964,12 @@
             "minItems": 1,
             "type": "array"
           },
-          "mode": { "const": "static", "type": "string" },
+          "mode": {
+            "anyOf": [
+              { "const": "static", "type": "string" },
+              { "const": "gcp-workload-identity", "type": "string" }
+            ]
+          },
           "templateId": {
             "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
             "type": "string"
@@ -1841,7 +1977,7 @@
           "version": { "minimum": 1, "type": "integer" }
         },
         "required": ["mode", "destinations", "templateId", "version", "createdAt"],
-        "title": "Static-key connection template version",
+        "title": "Static key or Google workload identity template version",
         "type": "object"
       },
       "def-16": {
@@ -1883,14 +2019,15 @@
             "type": "string"
           },
           "connectionTemplateId": {
-            "description": "Installation-wide static or manual OAuth Connection Template that approves the inference POST.",
+            "description": "Installation-wide static, Google workload identity or manual OAuth Connection Template that approves the inference POST.",
             "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
             "type": "string"
           },
           "credentialType": {
             "anyOf": [
               { "const": "static", "type": "string" },
-              { "const": "oauth2-refresh-token", "type": "string" }
+              { "const": "oauth2-refresh-token", "type": "string" },
+              { "const": "gcp-workload-identity", "type": "string" }
             ],
             "description": "Type of Credential Source required by the provider’s Connection Template."
           },
@@ -1969,7 +2106,7 @@
         "type": "array",
         "uniqueItems": true
       },
-      "def-25": {
+      "def-26": {
         "additionalProperties": false,
         "properties": {
           "consecutiveFailures": { "maximum": 9007199254740991, "minimum": 0, "type": "integer" },
@@ -2011,7 +2148,7 @@
         "title": "AuditCleanupBatchHealth",
         "type": "object"
       },
-      "def-26": {
+      "def-27": {
         "additionalProperties": false,
         "properties": {
           "remainingBytes": {
@@ -15951,7 +16088,12 @@
                         "type": "array"
                       },
                       "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
-                      "mode": { "const": "static", "type": "string" },
+                      "mode": {
+                        "anyOf": [
+                          { "const": "static", "type": "string" },
+                          { "const": "gcp-workload-identity", "type": "string" }
+                        ]
+                      },
                       "namespaceId": {
                         "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                         "type": "string"
@@ -16854,7 +16996,12 @@
                         "type": "array"
                       },
                       "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
-                      "mode": { "const": "static", "type": "string" }
+                      "mode": {
+                        "anyOf": [
+                          { "const": "static", "type": "string" },
+                          { "const": "gcp-workload-identity", "type": "string" }
+                        ]
+                      }
                     },
                     "required": ["mode", "destinations"],
                     "type": "object"
@@ -20750,8 +20897,8 @@
                         "cleanup": {
                           "additionalProperties": false,
                           "properties": {
-                            "expiry": { "$ref": "#/components/schemas/def-25" },
-                            "purge": { "$ref": "#/components/schemas/def-25" }
+                            "expiry": { "$ref": "#/components/schemas/def-26" },
+                            "purge": { "$ref": "#/components/schemas/def-26" }
                           },
                           "required": ["expiry", "purge"],
                           "type": "object"
@@ -21410,11 +21557,11 @@
                             "writerThresholdStatus": {
                               "additionalProperties": false,
                               "properties": {
-                                "allEvents": { "$ref": "#/components/schemas/def-26" },
-                                "descriptors": { "$ref": "#/components/schemas/def-26" },
-                                "gatewayRuntime": { "$ref": "#/components/schemas/def-26" },
-                                "openShell": { "$ref": "#/components/schemas/def-26" },
-                                "ordinaryEvents": { "$ref": "#/components/schemas/def-26" }
+                                "allEvents": { "$ref": "#/components/schemas/def-27" },
+                                "descriptors": { "$ref": "#/components/schemas/def-27" },
+                                "gatewayRuntime": { "$ref": "#/components/schemas/def-27" },
+                                "openShell": { "$ref": "#/components/schemas/def-27" },
+                                "ordinaryEvents": { "$ref": "#/components/schemas/def-27" }
                               },
                               "required": [
                                 "openShell",
@@ -23295,7 +23442,7 @@
                     "type": "string"
                   },
                   "connectionTemplateId": {
-                    "description": "Installation-wide static or manual OAuth Connection Template that approves the inference POST.",
+                    "description": "Installation-wide static, Google workload identity or manual OAuth Connection Template that approves the inference POST.",
                     "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                     "type": "string"
                   },
@@ -23656,7 +23803,7 @@
                     "type": "string"
                   },
                   "connectionTemplateId": {
-                    "description": "Installation-wide static or manual OAuth Connection Template that approves the inference POST.",
+                    "description": "Installation-wide static, Google workload identity or manual OAuth Connection Template that approves the inference POST.",
                     "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                     "type": "string"
                   },
@@ -52981,6 +53128,112 @@
                             "type": "object"
                           },
                           {
+                            "additionalProperties": false,
+                            "properties": {
+                              "connectionTemplateId": {
+                                "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                "type": "string"
+                              },
+                              "createdAt": { "format": "date-time", "type": "string" },
+                              "id": {
+                                "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                "type": "string"
+                              },
+                              "name": {
+                                "maxLength": 200,
+                                "minLength": 1,
+                                "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
+                                "type": "string"
+                              },
+                              "namespaceId": {
+                                "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                "type": "string"
+                              },
+                              "ref": {
+                                "additionalProperties": false,
+                                "description": "Exact OCC credential source reference. Shape: `{ \"kind\": \"credential_source\", \"namespaceId\": \"ns_...\", \"id\": \"cs_...\" }`.",
+                                "properties": {
+                                  "id": {
+                                    "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                    "type": "string"
+                                  },
+                                  "kind": { "const": "credential_source", "type": "string" },
+                                  "namespaceId": {
+                                    "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                    "type": "string"
+                                  }
+                                },
+                                "required": ["kind", "namespaceId", "id"],
+                                "type": "object"
+                              },
+                              "serviceAccountEmail": { "type": "string" },
+                              "state": {
+                                "anyOf": [
+                                  { "const": "registering", "type": "string" },
+                                  { "const": "ready", "type": "string" },
+                                  { "const": "deleting", "type": "string" }
+                                ]
+                              },
+                              "status": {
+                                "additionalProperties": false,
+                                "description": "Source admission or owner status. This field contains no credential values.",
+                                "properties": {
+                                  "reason": { "maxLength": 512, "type": "string" },
+                                  "refresh": {
+                                    "additionalProperties": false,
+                                    "description": "Credential refresh status for a refresh-type source. It never contains tokens or refresh material.",
+                                    "properties": {
+                                      "expiresAt": { "format": "date-time", "type": "string" },
+                                      "failureCode": { "maxLength": 128, "type": "string" },
+                                      "lastRefreshAt": { "format": "date-time", "type": "string" },
+                                      "nextRefreshAt": { "format": "date-time", "type": "string" },
+                                      "recoveryAction": {
+                                        "anyOf": [
+                                          { "const": "retry", "type": "string" },
+                                          { "const": "reauthorize", "type": "string" },
+                                          { "const": "fix_configuration", "type": "string" },
+                                          { "const": "investigate", "type": "string" }
+                                        ]
+                                      },
+                                      "state": {
+                                        "anyOf": [
+                                          { "const": "pending", "type": "string" },
+                                          { "const": "ready", "type": "string" },
+                                          { "const": "failed", "type": "string" }
+                                        ]
+                                      }
+                                    },
+                                    "required": ["state"],
+                                    "type": "object"
+                                  },
+                                  "state": {
+                                    "anyOf": [
+                                      { "const": "ready", "type": "string" },
+                                      { "const": "pending", "type": "string" },
+                                      { "const": "failed", "type": "string" },
+                                      { "const": "absent", "type": "string" }
+                                    ]
+                                  }
+                                },
+                                "required": ["state"],
+                                "type": "object"
+                              },
+                              "type": { "const": "gcp-workload-identity", "type": "string" }
+                            },
+                            "required": [
+                              "id",
+                              "namespaceId",
+                              "name",
+                              "state",
+                              "createdAt",
+                              "ref",
+                              "type",
+                              "serviceAccountEmail",
+                              "connectionTemplateId"
+                            ],
+                            "type": "object"
+                          },
+                          {
                             "anyOf": [
                               {
                                 "additionalProperties": false,
@@ -53643,6 +53896,7 @@
               "schema": {
                 "anyOf": [
                   { "$ref": "#/components/schemas/RegisterTokenServiceSourceBody" },
+                  { "$ref": "#/components/schemas/RegisterGcpWorkloadIdentitySourceBody" },
                   { "$ref": "#/components/schemas/RegisterGitHubAppTokenServiceSourceBody" }
                 ]
               }

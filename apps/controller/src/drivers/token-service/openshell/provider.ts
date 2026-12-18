@@ -202,6 +202,7 @@ export class OpenShellProviderStore {
       id: openShellProviderName(source.id),
       displayName: {
         static: "OpenClaw Enterprise static credential",
+        "gcp-workload-identity": "OpenClaw Enterprise Google workload identity",
         "oauth2-refresh-token": "OpenClaw Enterprise renewable credential",
         "github-app-installation": "OpenClaw Enterprise GitHub installation",
       }[source.type],

@@ -3972,7 +3972,13 @@ function renderAgentForm(
       provider?.credentialType === "oauth2-refresh-token"
         ? "Connect account…"
         : "Add new credential…";
-    modelSourcePicker.setAddNewLabel(usesOAuth ? "Sign in with OAuth" : newCredential);
+    modelSourcePicker.setAddNewLabel(
+      provider?.credentialType === "gcp-workload-identity"
+        ? undefined
+        : usesOAuth
+          ? "Sign in with OAuth"
+          : newCredential,
+    );
     modelSourcePicker.setAddNewDisabled(
       Boolean(savedConfiguration || notReady || refusal) ||
         !policy.available ||

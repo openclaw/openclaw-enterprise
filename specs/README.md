@@ -16,18 +16,16 @@ New RFCs use `yyyymmdd-title`. Numeric RFCs retain their names and links.
 
 Rows show `implementation_status` and owner. `status` records the design decision.
 
-- ✅ **Implemented** means the code delivers the agreed scope. Later phases can
-  have their own RFCs. Check the notes for limits on runtime verification.
-- 🟡 **Partially implemented** means some of the proposed behavior is available.
-  The notes identify what remains.
-- ❌ **Not implemented** means the proposed capability is absent from `main`.
+- ✅ **Implemented:** Agreed scope delivered. See notes for verification limits.
+- 🟡 **Partially implemented:** See notes for remaining work.
+- ❌ **Not implemented:** Absent from `main`.
 
 The original audit covered [`6dd5e6c3075a`](https://github.com/openclaw/openclaw-enterprise/commit/6dd5e6c3075acfb8ab74fd3f098b2708b5f115cc)
 on 2026-10-05. The Credential Design 1.0 and related Plugin entries reflect [`0cfe064cb`](https://github.com/openclaw/openclaw-enterprise/commit/0cfe064cb7dfe28d83d4c6c2c1737021cc1a827a).
 The [Source consolidation plan](plans/20261126-credential-source-consolidation.md#public-secret-retirement)
 records the removal of public Namespace Secrets and the remaining runtime checks.
 
-**✅ 45 implemented · 🟡 28 partially implemented · ❌ 14 not implemented.**
+**✅ 46 implemented · 🟡 28 partially implemented · ❌ 14 not implemented.**
 
 | RFC                                                                                                                                                      | Status | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Author                                                   |
 | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
@@ -118,3 +116,4 @@ records the removal of public Namespace Secrets and the remaining runtime checks
 | [RFC-20261207-helm-gitops-lifecycle: Helm GitOps lifecycle and declarative Envoy image pinning](rfcs/20261207-helm-gitops-lifecycle.md)                  | ✅     | [Source audit](https://github.com/openclaw/openclaw-enterprise/commit/f9e56ddfbc479f0226ec50f346a19062371cff90) confirms the [direct chart path](../docs/guides/deploy/argocd-control-plane.md). The [EKS trial](https://github.com/openclaw/openclaw-enterprise/pull/8443) exercised configuration changes at a fixed release with a synthetic provider. Coordinated upgrades use the CLI-managed path.                                                                                              | [@freeqaz](https://github.com/freeqaz)                   |
 | [RFC-20261206-public-git-reads: Clone public dependencies alongside managed Git](rfcs/20261206-public-git-reads.md) | 🟡 | [#8259](https://github.com/openclaw/openclaw-enterprise/pull/8259) adds [OpenShell public reads](../docs/reference/repository-credentials/access-levels.md#public-git-reads). [Local setup](https://github.com/openclaw/openclaw-enterprise/pull/8260), Box support and installed verification remain pending. | [@freeqaz-openai](https://github.com/freeqaz-openai) |
 | [RFC-20261210-codex-imported-plugins: Deploy imported plugins to dedicated Codex Agents](rfcs/20261210-codex-imported-plugins.md) | ✅ | [#8527](https://github.com/openclaw/openclaw-enterprise/pull/8527) delivers [bundled Slack and Namespace imports](../docs/reference/namespace-plugin-releases.md#dedicated-codex). Live model and OpenShell token exchange remain unverified. | [@stevenlee-oai](https://github.com/stevenlee-oai) |
+| [RFC-20261218-gcp-workload-identity](rfcs/20261218-gcp-workload-identity.md) | ✅ | [Vertex AI setup](../docs/guides/console/google-workload-identity.md). Live checks pending. | [@stevenlee-oai](https://github.com/stevenlee-oai) |

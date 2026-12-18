@@ -179,9 +179,9 @@ Stores the Installation catalog and the Template that approves each inference re
 
 ### `static_key_template_versions`
 
-Stores each immutable Static Template version, including the exact HTTP method, host, and port, plus the exact path or subtree for each allowed destination.
+Stores each immutable Static or Google workload identity Template version, including the exact HTTP method, host, and port, plus the exact path or subtree for each allowed destination.
 
-- `template_id`, `version`, `destinations`, `created_at`
+- `template_id`, `version`, `mode`, `destinations`, `created_at`
 
 ### `oauth_connection_template_versions`
 
@@ -242,7 +242,7 @@ Binds an Installation to its selected TokenService Driver and private-store iden
 
 ### `credential_sources`
 
-Stores static, OAuth and GitHub App installation Sources. Each Source identifies its registered TokenService instance. OAuth fields preserve the original consent and revocation state.
+Stores static, OAuth, Google workload identity and GitHub App installation Sources. For Google workload identity, `config` pins the service account email. Each Source identifies its registered TokenService instance. OAuth fields preserve the original consent and revocation state.
 
 - `id`
 - `namespace_id`

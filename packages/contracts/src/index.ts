@@ -180,6 +180,8 @@ export type {
   ConnectionTemplateSettings,
   ConnectionTemplateVersion,
   StaticKeyTemplateValues,
+  DestinationTemplateValues,
+  GcpWorkloadIdentityTemplateValues,
   OAuthConnectionTemplateVersion,
 } from "./connection-templates.ts";
 export {
@@ -593,6 +595,14 @@ export interface StaticCredentialSource extends TokenServiceCredentialSource {
   readonly config: Readonly<Record<string, string>>;
 }
 
+export interface GcpWorkloadIdentitySource extends TokenServiceCredentialSource {
+  readonly type: "gcp-workload-identity";
+  readonly state: "ready" | "deleting";
+  readonly credentialClientId?: never;
+  readonly connectionTemplateId: string;
+  readonly serviceAccountEmail: string;
+}
+
 interface OAuthCredentialSourceBase extends TokenServiceCredentialSource {
   readonly state: CredentialSourceState;
   readonly type: "oauth2-refresh-token";
@@ -635,7 +645,10 @@ export interface GitHubAppInstallationCredentialSource extends TokenServiceCrede
 
 /** The selected TokenService creates and owns managed Sources. */
 export type CredentialSource =
-  StaticCredentialSource | OAuthCredentialSource | GitHubAppInstallationCredentialSource;
+  | StaticCredentialSource
+  | GcpWorkloadIdentitySource
+  | OAuthCredentialSource
+  | GitHubAppInstallationCredentialSource;
 
 interface OAuthIssuerMetadata {
   readonly issuer: string;
@@ -702,6 +715,8 @@ type GitHubAppSourceMetadata =
 
 export type CredentialSourceMetadata =
   | StaticSourceMetadata
+  | (CredentialSourceMetadataBase<GcpWorkloadIdentitySource> &
+      Pick<GcpWorkloadIdentitySource, "connectionTemplateId" | "serviceAccountEmail">)
   | TemplateOAuthSourceMetadata
   | BuiltinCodexSourceMetadata
   | GitHubAppSourceMetadata;
@@ -1876,6 +1891,7 @@ export {
 } from "./api/connection-templates.ts";
 export { ModelProviderSchema, ModelProviderModelSchema } from "./api/model-providers.ts";
 export {
+  RegisterGcpWorkloadIdentitySourceBody,
   RegisterGitHubAppTokenServiceSourceBody,
   RegisterTokenServiceSourceBody,
   UpdateTokenServiceSourceBody,
@@ -1987,6 +2003,7 @@ export type {
   SourceLifecycleConfig,
   SourceRegistrationInput,
   StaticSourceRegistrationInput,
+  GcpWorkloadIdentityRegistrationInput,
   OAuthSourceRegistrationInput,
   GitHubAppSourceRegistrationInput,
   SourceUpdate,

@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-18"
-last_updated_session: "authoring-run/a802a331-c31b-4b98-9497-096865ff9f2e"
+last_updated_session: "authoring-run/0b0de614-2088-433a-8731-0a7050f7d94d"
 ---
 
 # Credential source lifecycle flow
@@ -14,11 +14,11 @@ before Harness startup.
 
 ## Entry Points
 
-- Trigger: Source registration, binding, deployment, withdrawal, update, retry or retirement.
+- Trigger: Source lifecycle operation.
 - Source: `packages/occ/src/managed-credential-sources.ts:createManagedCredentialSource`
 - Source: `packages/occ/src/agent-deployment-admission.ts:createAgentDeploymentAdmission`
 - Source: `packages/occ/src/agent-credential-retry.ts:pushAgentCredentials`
-- Context: ready Namespace, TokenService, Sandbox, Credential Proxy and Source permissions.
+- Context: ready Namespace and Source permissions.
 
 ## Flow
 
@@ -63,11 +63,9 @@ graph TD
 
 OCC checks `credential_source:create`, validates any Static Template, grants access, audits creation and returns nonsecret metadata. TokenService [stores the credential](token-service-static-custody.md).
 
-Installation startup rejects retired `credential_gateway` and `credential_refresh`
-Backend members (`packages/occ/src/backends.ts:validateOpenShellBackend`).
+Startup rejects `credential_gateway` and `credential_refresh` (`packages/occ/src/backends.ts:validateOpenShellBackend`).
 
-[Production startup](production-startup.md) accepts OpenShell TokenService. The
-Driver checks the [credential size limit](../reference/credential-sources/openshell.md#static-sources)
+[Production OpenShell TokenService](production-startup.md) checks the [credential size limit](../reference/credential-sources/openshell.md#static-sources)
 before importing profiles or changing Providers.
 
 Public metadata uses a separate Sandbox rule. The [protected metadata Source](../reference/credential-sources/protected-repository-metadata.md) is retired.
@@ -219,6 +217,12 @@ Failed delivery preserves custody. PATCH audits both outcomes (`503 DEPENDENCY_U
 
 <a id="6-issue-and-renew-a-github-installation-token"></a>
 
+#### Issue and renew a Google access token
+
+[Google workload identity](../guides/console/google-workload-identity.md):
+`OAuthAccountTokens` calls `issueGoogleAccessToken` in the API to impersonate
+the Source’s account at registration and renewal. No refresh token is stored.
+
 #### Issue and renew a GitHub installation token
 
 [Register the Client](../../packages/occ/src/credential-client-administration.ts) for selected GitHub accounts or the installation in the configured registry; the Source references it for renewal and Agents never receive its key.
@@ -259,7 +263,7 @@ TokenService deletes the Provider and profile.
 
 `packages/occ/src/managed-credential-sources.ts:createManagedCredentialSource`, `packages/occ/src/plugin-discovery.ts:withPluginDiscoveryCredential`, `apps/controller/src/drivers/plugin/hosted-catalog.ts`
 
-Under ordinary Source creation grants, a caller enrolls a static `codex-pat` preset Source in TokenService custody. Hosted Apps resolves it, Plugin Driver verifies the account, and Agent admission records it for Proxy delivery. See [Enroll a Codex PAT Source](../guides/deploy/credential-lifecycle.md#enroll-a-codex-pat-source).
+After [standard Source enrollment](../guides/deploy/credential-lifecycle.md#enroll-a-codex-pat-source), Hosted Apps resolves the static `codex-pat`, Plugin Driver verifies the account and admission records Proxy delivery.
 
 ## Debugging and Verification
 
@@ -281,6 +285,7 @@ Retry audit and `credential.resolution_failed` or `credential.delivery_failed` l
 
 ## Changelog
 
+- 2026-12-18 02:19: Trace API workload impersonation and renewal. (authoring-run/0b0de614-2088-433a-8731-0a7050f7d94d - 51700596c318f4ecd76ff0578a4e30d0a95a909a)
 - 2026-12-18 02:12: Consolidate Template checks at admission. (authoring-run/a802a331-c31b-4b98-9497-096865ff9f2e - 667ecd6141a776f297e9cd083e2a487f124cb0ce)
 - 2026-12-17 22:28: Trace inference approval against original consent and current settings. (authoring-run/25cfba32-f5c4-4473-90c2-6b331e3bdb26 - 0086c25c9a736f3f147373cc498689c2171b68d3)
 - 2026-12-16 19:34: Reconcile network and readiness checks. (authoring-run/4dbd5140-d5a7-4f61-abcf-f5ce2bd15be8 - 7a2f6cf2699b63cceb6c66d8faae8c2b0db2ab01)

@@ -27,7 +27,10 @@ type Context = NamespacePageContext &
   };
 
 type UsableTemplate = ConnectionTemplate & {
-  current: Extract<ConnectionTemplate["current"], { mode: "static" | "manual" | "mcp_discovery" }>;
+  current: Extract<
+    ConnectionTemplate["current"],
+    { mode: "static" | "manual" | "mcp_discovery" | "gcp-workload-identity" }
+  >;
 };
 type InventorySource =
   | CredentialSourceSummary
@@ -40,6 +43,7 @@ type InventorySource =
     };
 const sourceTypeLabel = new Map<string, string>([
   ["static", "Static"],
+  ["gcp-workload-identity", "Google workload identity"],
   ["oauth2-refresh-token", "OAuth refresh token"],
   ["github-app-installation", "GitHub App installation"],
 ]);
@@ -60,6 +64,9 @@ function sourceOrigin(source: InventorySource) {
   }
   if (source.oauthConsentKind === "builtin_codex") {
     return "Codex OAuth";
+  }
+  if (source.serviceAccountEmail) {
+    return source.serviceAccountEmail;
   }
   if (source.connectionTemplateId) {
     return `Template: ${source.connectionTemplateId}`;
@@ -124,7 +131,9 @@ function usableTemplates(value: unknown, namespaceId: string): UsableTemplate[] 
   return value.flatMap((entry) => {
     const template = responseFields(entry);
     const current = responseFields(template.current);
-    if (!["static", "manual", "mcp_discovery"].includes(String(current.mode))) {
+    if (
+      !["static", "manual", "mcp_discovery", "gcp-workload-identity"].includes(String(current.mode))
+    ) {
       return [];
     }
     if (
@@ -568,13 +577,11 @@ export function renderCredentialSources(context: Context) {
         renderCodexLogin();
         return;
       }
-      if (!template || template.current.mode === "static") {
-        showStatic(template?.id);
+      if (!template || !isOAuthTemplate(template)) {
+        showStatic(template?.id, template?.current.mode === "gcp-workload-identity");
         return;
       }
-      if (!isOAuthTemplate(template)) {
-        return;
-      }
+
       startConsent = prepareOAuthSource(context, template, {
         details,
         submit,

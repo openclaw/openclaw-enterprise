@@ -12,6 +12,8 @@ You need Source `create` in a ready Namespace.
 2. Choose the matching model preset, **Static credential** for a general value,
    or an available [Connection Template](../../reference/connection-templates.md).
 3. For a static Source, enter a name and value and select **Create Source**.
+   For [Google workload identity](google-workload-identity.md), an Installation
+   administrator enters the target service account email instead of a key.
    For OAuth, follow the sign-in or [consent steps](../../reference/connection-templates.md#connect-an-account).
 
 If the result is uncertain, select **Refresh** before trying again. If you

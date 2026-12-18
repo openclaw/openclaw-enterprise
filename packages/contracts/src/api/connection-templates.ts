@@ -66,8 +66,8 @@ const fields = {
   scopes: Scopes,
   authorizationParameters: Type.Optional(Parameters),
 };
-const staticTemplate = {
-  mode: Type.Literal("static"),
+const destinationTemplate = {
+  mode: Type.Union([Type.Literal("static"), Type.Literal("gcp-workload-identity")]),
   destinations: StaticKeyDestinationsSchema,
 };
 const manual = {
@@ -109,7 +109,7 @@ export const CreateConnectionTemplateBody = Type.Union([
   Type.Object(
     {
       ...create,
-      ...staticTemplate,
+      ...destinationTemplate,
     },
     strict,
   ),
@@ -122,7 +122,7 @@ export const UpdateConnectionTemplateBody = Type.Union([
   Type.Object(
     {
       ...rename,
-      ...staticTemplate,
+      ...destinationTemplate,
     },
     strict,
   ),
@@ -207,7 +207,7 @@ export const OAuthConnectionTemplateVersionSchema = Type.Object(
 );
 export const StaticKeyConnectionTemplateVersionSchema = Type.Object(
   {
-    ...staticTemplate,
+    ...destinationTemplate,
     templateId: ConnectionTemplateId,
     version: Type.Integer({ minimum: 1 }),
     createdAt: Type.String(),
@@ -215,7 +215,7 @@ export const StaticKeyConnectionTemplateVersionSchema = Type.Object(
   {
     ...strict,
     $id: "StaticKeyConnectionTemplateVersion",
-    title: "Static-key connection template version",
+    title: "Static key or Google workload identity template version",
   },
 );
 export const ConnectionTemplateSchema = Type.Object(

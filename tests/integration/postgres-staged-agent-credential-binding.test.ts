@@ -9,6 +9,7 @@ import { isDeepStrictEqual } from "node:util";
 import { KubernetesObjectApi } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 
 import { createPostgresAuthAccountProvisioner } from "../../apps/controller/src/auth/index.ts";
+import { googleWorkloadIdentity } from "../helpers/google-workload-identity.ts";
 import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { openShellProviderName } from "../../apps/controller/src/backends/openshell/backend.ts";
 import {
@@ -7353,6 +7354,130 @@ test(
           );
           const cleared = await request("PATCH", path, { modelProviderId: null }, 200);
           assert.equal(cleared.modelProviderId, undefined);
+        },
+      );
+
+      await t.test(
+        "Google workload identity renews a team account and restricts its binding to the approved model POST",
+        async (scenario) => {
+          const serviceAccountEmail = "research@project.iam.gserviceaccount.com";
+          const issuer = await googleWorkloadIdentity(scenario, serviceAccountEmail);
+          const host = "us-central1-aiplatform.googleapis.com";
+          const prefix = "/v1/projects/project/locations/us-central1/endpoints/openapi";
+          const route = prefix + "/chat/completions";
+          const type = "gcp-workload-identity";
+          const create = (path: string, body: object) => request("POST", path, body, 201);
+          const template = await create("/connection-templates", {
+            displayName: "Vertex AI",
+            mode: type,
+            destinations: [post(host, 443, route)],
+          });
+          const input = {
+            name: "Research inference account",
+            type,
+            serviceAccountEmail,
+            connectionTemplateId: template.id,
+          };
+          const sources = base + "/credential-sources";
+          // A Namespace creator can register ordinary credentials, but must not
+          // be able to select a Google account granted to the Installation.
+          // Collection grants come from configured roles, not the exact-resource IAM route.
+          const creatorRole = "role-" + randomUUID();
+          await pool.query(
+            "INSERT INTO occ.iam_roles (id,name,permissions) VALUES ($1,$2,$3::jsonb)",
+            [
+              creatorRole,
+              "Namespace Source creator",
+              JSON.stringify([{ action: "create", resourceKind: "credential_source" }]),
+            ],
+          );
+          await pool.query(
+            "INSERT INTO occ.iam_access_bindings (id,namespace_id,identity_subject_id,role_id) VALUES ($1,$2,$3,$4)",
+            ["binding-" + randomUUID(), namespaceId, authorId, creatorRole],
+          );
+          const choices = await memberRequest(
+            "GET",
+            base + "/connection-templates",
+            undefined,
+            nativeApp,
+          );
+          assert.equal(choices.statusCode, 200, choices.body);
+          assert.ok(
+            !choices.json().data.some((choice: { id: string }) => choice.id === template.id),
+          );
+          assert.equal((await memberRequest("POST", sources, input, nativeApp)).statusCode, 403);
+          await request(
+            "POST",
+            sources,
+            { ...input, serviceAccountEmail: "denied@project.iam.gserviceaccount.com" },
+            503,
+          );
+          const source = await create(sources, input);
+          assert.equal(source.serviceAccountEmail, serviceAccountEmail);
+          assert.equal(issuer.tokens.length, 1);
+          const settings = {
+            displayName: "Research Vertex",
+            baseUrl: "https://" + host + prefix,
+            protocol: "openai-completions",
+            connectionTemplateId: template.id,
+            models: [{ id: "google/gemini-2.5-flash" }],
+          };
+          await request(
+            "POST",
+            "/model-providers",
+            { ...settings, baseUrl: "https://" + host + "/other" },
+            409,
+          );
+          const provider = await create("/model-providers", settings);
+          assert.equal(provider.credentialType, type);
+          const configuration = await create(base + "/configurations", {
+            kind: "agent",
+            values: createHarnessConfiguration("openclaw", settings.models[0]!.id),
+          });
+          const agent = await create(base + "/agents", {
+            name: "Research Vertex Agent",
+            configurationId: configuration.id,
+            modelProviderId: provider.id,
+            executionMode: "dedicated",
+            harnessAuth: { method: "credential_source", sourceId: source.id },
+            credentialSources: [{ sourceId: source.id }],
+          });
+          const revision = await deploy(agent.id);
+          assert.deepEqual(revision.credentialSources, [
+            { ...sourceSnapshot(source.id, template.id, 1), sourceType: type },
+          ]);
+          const approved = modelRequest(ANY_EXECUTABLE, host, 443, route);
+          assert.deepEqual(revision.credentialDeployment?.networkAccessPolicy.allowed, [approved]);
+          assert.deepEqual(
+            revision.credentialDeployment?.bindings[0]?.injectionPolicy.allowedRequests,
+            [{ ...approved, presentation: { header: "authorization" } }],
+          );
+          const resolve = () =>
+            owner.resolveCredential(
+              { sourceRef: source.ref, tokenServiceInstanceId: instanceId },
+              AbortSignal.timeout(5000),
+            );
+          const original = await resolve();
+          assert.equal(original.credential, issuer.tokens[0]);
+          // Wake the actual maintenance scan instead of waiting for the renewal window.
+          await state.transact(({ oauthCredentials }) =>
+            oauthCredentials.recordTokenSchedule(namespaceId, source.id, "due"),
+          );
+          // Removing the impersonation grant cannot switch identities. A retry
+          // must still find the due Source after Google accepts the grant again.
+          issuer.deny();
+          await owner.maintainOAuthSources(100);
+          assert.equal((await resolve()).version, original.version);
+          issuer.allow();
+          await owner.maintainOAuthSources(100);
+          const renewed = await resolve();
+          assert.notEqual(original.version, renewed.version);
+          assert.equal(renewed.credential, issuer.tokens[1]);
+          assert.equal(issuer.tokens.length, 2);
+          material.push(issuer.subject, issuer.federated, ...issuer.tokens);
+          for (const token of issuer.tokens) {
+            assert.ok(!JSON.stringify([source, revision]).includes(token));
+          }
         },
       );
 

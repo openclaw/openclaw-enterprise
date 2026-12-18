@@ -71,8 +71,13 @@ export function templateDraftProblem(value: unknown): string | undefined {
     return "Provide a JSON object.";
   }
   const { displayName, mode, destinations, scopes, authorizationParameters } = value;
-  if (mode !== "manual" && mode !== "mcp_discovery" && mode !== "static") {
-    return "Set mode to manual, mcp_discovery or static.";
+  if (
+    mode !== "manual" &&
+    mode !== "mcp_discovery" &&
+    mode !== "static" &&
+    mode !== "gcp-workload-identity"
+  ) {
+    return "Set mode to manual, mcp_discovery, static or gcp-workload-identity.";
   }
   if (mode === "mcp_discovery" && "mcpServers" in value) {
     const { mcpServers, ...common } = value;
@@ -107,7 +112,7 @@ export function templateDraftProblem(value: unknown): string | undefined {
     return;
   }
   const fields = ["displayName", "mode"];
-  if (mode !== "static") {
+  if (mode !== "static" && mode !== "gcp-workload-identity") {
     fields.push("scopes", "issuer", "authorizationParameters");
   }
   if (mode === "manual") {
@@ -124,11 +129,13 @@ export function templateDraftProblem(value: unknown): string | undefined {
     mode !== "mcp_discovery" &&
     (!Array.isArray(destinations) ||
       !destinations.length ||
-      !destinations.every((d) => destination(d, mode === "static")))
+      !destinations.every((d) =>
+        destination(d, mode === "static" || mode === "gcp-workload-identity"),
+      ))
   ) {
-    return "Check the API destinations. Use method for static templates and methods for manual OAuth templates.";
+    return "Check the API destinations. Use method for static and workload identity templates and methods for manual OAuth templates.";
   }
-  if (mode === "static") {
+  if (mode === "static" || mode === "gcp-workload-identity") {
     return;
   }
   if (

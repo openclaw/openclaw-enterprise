@@ -144,6 +144,13 @@ const reviewedImports: ReviewedModules = {
     // Compare the complete resolved binding before proposing standing scope; no I/O.
     "node:util": ["isDeepStrictEqual"],
   },
+  // Only this adapter can use the Google SDK. ADC comes from the Installation,
+  // never from repository requests. The Source pins the impersonation target.
+  "backends/token-service/google-workload-identity.ts": {
+    "google-auth-library": ["Compute", "GoogleAuth", "IdentityPoolClient", "Impersonated"],
+    "@openclaw-enterprise/occ": ["DependencyUnavailableError", "ResourceStateConflictError"],
+    "@openclaw-enterprise/utils": ["raceAbortSignal"],
+  },
   // Source consent pins the client and endpoint; private custody retains the grant.
   // Only the refresh adapter can POST that grant. TokenService has no general HTTP capability.
   "backends/token-service/oauth-connection.ts": {

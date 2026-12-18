@@ -1,5 +1,8 @@
 import { fixtureError as error, fixtureResponse as response } from "./preview-rules.mts";
-import { previewResearchAccount } from "./scenario-groups/credential-sources.mts";
+import {
+  previewResearchAccount,
+  previewWorkloadIdentity,
+} from "./scenario-groups/credential-sources.mts";
 
 function entraEndpoints(audience: string) {
   const base = "https://login.microsoftonline.com/" + audience;
@@ -129,7 +132,7 @@ export function createConnectionTemplateFixture(
     };
   }
   function savedSettings(config: Record<string, unknown>) {
-    if (config.mode === "static") {
+    if (config.mode === "static" || config.mode === "gcp-workload-identity") {
       return config;
     }
     if (config.mode === "mcp_discovery") {
@@ -452,6 +455,32 @@ export function createConnectionTemplateFixture(
   }
   const providers = new Map<string, Record<string, unknown>>();
   if (mode === "model-providers") {
+    const host = "us-central1-aiplatform.googleapis.com";
+    const path = "/v1/projects/example/locations/us-central1/endpoints/openapi";
+    const { connectionTemplateId, type } = previewWorkloadIdentity;
+    templates.push({
+      id: connectionTemplateId,
+      displayName: "Vertex AI",
+      createdAt,
+      current: {
+        templateId: connectionTemplateId,
+        version: 1,
+        createdAt,
+        mode: type,
+        destinations: [{ method: "POST", host, port: 443, path: path + "/chat/completions" }],
+      },
+    });
+    const vertexId = "mpr_00000000-0000-4000-8000-000000000031";
+    providers.set(vertexId, {
+      id: vertexId,
+      displayName: "Vertex AI",
+      connectionTemplateId,
+      credentialType: type,
+      baseUrl: "https://" + host + path,
+      protocol: "openai-completions",
+      models: [{ id: "google/gemini-2.5-flash", name: "Gemini Flash" }],
+      settingsFingerprint: "31".repeat(32),
+    });
     const port = 8443;
     const { consent } = previewResearchAccount;
     const researchHost = "inference.research.example";
@@ -570,7 +599,7 @@ export function createConnectionTemplateFixture(
         id,
         ...settings,
         credentialType:
-          isRecord(current) && current.mode === "manual" ? "oauth2-refresh-token" : "static",
+          isRecord(current) && current.mode !== "manual" ? current.mode : "oauth2-refresh-token",
         settingsFingerprint: crypto.randomUUID().replaceAll("-", "").repeat(2),
       };
       providers.set(id, saved);
@@ -808,8 +837,8 @@ export function createConnectionTemplateFixture(
           template.displayName = displayName;
         }
         const sameStaticSettings =
-          config.mode === "static" &&
-          template.current.mode === "static" &&
+          (config.mode === "static" || config.mode === "gcp-workload-identity") &&
+          template.current.mode === config.mode &&
           JSON.stringify(config.destinations) === JSON.stringify(template.current.destinations);
         if (config.mode !== undefined && !sameStaticSettings) {
           template.current = {

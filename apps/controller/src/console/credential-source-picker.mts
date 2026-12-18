@@ -322,7 +322,7 @@ export function createCredentialSourcePicker<Criteria>(
       renderOptions();
       options.onChange(selected);
     },
-    setAddNewLabel(label: string) {
+    setAddNewLabel(label: string | undefined) {
       if (options.addNew && label !== addNewLabel) {
         addNewLabel = label;
         renderOptions();

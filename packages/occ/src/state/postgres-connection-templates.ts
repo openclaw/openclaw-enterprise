@@ -95,9 +95,11 @@ function templateFromRow(row: Row): Readonly<ConnectionTemplate> {
   });
 }
 
-function staticVersionFromRow(row: Row): Extract<ConnectionTemplateVersion, { mode: "static" }> {
+function staticVersionFromRow(
+  row: Row,
+): Extract<ConnectionTemplateVersion, { mode: "static" | "gcp-workload-identity" }> {
   return {
-    mode: "static",
+    mode: row.destination_mode === "gcp-workload-identity" ? row.destination_mode : "static",
     templateId: text(row, "id"),
     version: integer(row, "current_version"),
     destinations: row.static_destinations as Extract<
@@ -112,14 +114,15 @@ async function insertVersion(
   client: PostgresQueryClient,
   version: ConnectionTemplateVersion,
 ): Promise<void> {
-  if (version.mode === "static") {
+  if (!("issuer" in version)) {
     await client.query(
-      "INSERT INTO occ.static_key_template_versions (template_id, version, destinations, created_at) VALUES ($1, $2, $3, $4)",
+      "INSERT INTO occ.static_key_template_versions (template_id, version, destinations, created_at, mode) VALUES ($1, $2, $3, $4, $5)",
       [
         version.templateId,
         version.version,
         JSON.stringify(version.destinations),
         version.createdAt,
+        version.mode,
       ],
     );
     return;
@@ -161,7 +164,7 @@ export function postgresConnectionTemplates(
     (
       await client.query(
         `SELECT t.id, t.namespace_id, t.display_name, t.created_at, t.static_key, t.current_version,
-                k.destinations AS static_destinations, k.created_at AS static_created_at, ${versionColumns}
+                k.mode AS destination_mode, k.destinations AS static_destinations, k.created_at AS static_created_at, ${versionColumns}
          FROM occ.connection_templates t
          LEFT JOIN occ.oauth_connection_template_versions v
            ON v.template_id = t.id AND v.version = t.current_oauth_version
@@ -219,7 +222,7 @@ export function postgresConnectionTemplates(
           template.displayName,
           template.current.version,
           template.createdAt,
-          template.current.mode === "static",
+          !("issuer" in template.current),
         ],
       );
       await insertVersion(client, template.current);

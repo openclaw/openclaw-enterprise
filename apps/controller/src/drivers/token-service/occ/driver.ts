@@ -597,6 +597,18 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     if (!oauth) {
       throw new ResourceStateConflictError("OAuth custody is unavailable for this TokenService.");
     }
+    if (input.type === "gcp-workload-identity") {
+      const source = {
+        ...input,
+        id: ref.id,
+        tokenServiceInstanceId: this.tokenServiceInstanceId,
+        state: "ready" as const,
+        createdAt: new Date().toISOString(),
+      };
+      return withComputeAbortSignal(signal, () =>
+        oauth.registerWorkloadIdentity(this.oauthAccount(ref), source, signal),
+      );
+    }
     const source = buildOAuthSource(input, ref, this.tokenServiceInstanceId, "ready");
     return withComputeAbortSignal(signal, () =>
       oauth.registerSource(this.oauthAccount(ref), source, input.grant, signal),
@@ -693,7 +705,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     if (found?.state !== "ready") {
       throw new ResourceStateConflictError("The credential source is unavailable.");
     }
-    if (found.type === "oauth2-refresh-token") {
+    if (found.type === "oauth2-refresh-token" || found.type === "gcp-workload-identity") {
       if (!this.oauth) {
         throw new ResourceStateConflictError("OAuth custody is unavailable.");
       }
@@ -734,7 +746,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     if (found.type === "static") {
       return this.verifyStaticProjection(source, projected, signal);
     }
-    if (found.type === "oauth2-refresh-token") {
+    if (found.type === "oauth2-refresh-token" || found.type === "gcp-workload-identity") {
       if (!this.oauth) {
         return { conflict: "OAuth custody is unavailable." };
       }
@@ -844,7 +856,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     if (found?.state !== "ready") {
       throw new ResourceStateConflictError("The credential source is unavailable.");
     }
-    if (found.type === "oauth2-refresh-token") {
+    if (found.type === "oauth2-refresh-token" || found.type === "gcp-workload-identity") {
       const token = await withComputeAbortSignal(signal, async () =>
         this.oauth?.resolve(
           this.oauthAccount(ref),
@@ -894,7 +906,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     if (found?.state !== "ready") {
       throw new ResourceStateConflictError("The credential source is unavailable.");
     }
-    if (found.type === "oauth2-refresh-token") {
+    if (found.type === "oauth2-refresh-token" || found.type === "gcp-workload-identity") {
       if (!this.oauth) {
         throw new ResourceStateConflictError("OAuth custody is unavailable.");
       }
@@ -1174,7 +1186,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     if (found?.state !== "ready") {
       throw new ResourceStateConflictError("The credential source is unavailable.");
     }
-    if (found.type === "oauth2-refresh-token") {
+    if (found.type === "oauth2-refresh-token" || found.type === "gcp-workload-identity") {
       const status = await withComputeAbortSignal(signal, async () =>
         this.oauth?.status(this.oauthAccount(ref), signal),
       );

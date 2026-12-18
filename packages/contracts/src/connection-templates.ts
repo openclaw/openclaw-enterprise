@@ -69,10 +69,15 @@ export interface StaticKeyTemplateValues {
   readonly mode: "static";
   readonly destinations: readonly StaticKeyDestination[];
 }
-export type ConnectionTemplateSettings = ConnectionTemplateValues | StaticKeyTemplateValues;
+export interface GcpWorkloadIdentityTemplateValues {
+  readonly mode: "gcp-workload-identity";
+  readonly destinations: readonly StaticKeyDestination[];
+}
+export type DestinationTemplateValues = StaticKeyTemplateValues | GcpWorkloadIdentityTemplateValues;
+export type ConnectionTemplateSettings = ConnectionTemplateValues | DestinationTemplateValues;
 export type ConnectionTemplateVersion =
   | OAuthConnectionTemplateVersion
-  | (StaticKeyTemplateValues & {
+  | (DestinationTemplateValues & {
       readonly templateId: string;
       readonly version: number;
       readonly createdAt: string;
@@ -367,7 +372,7 @@ export function normalizeStaticKeyDestinations(
 
 /** The in-memory repository mirrors the persisted version's nonempty, canonical destination set. */
 export function validateConnectionTemplateDestinations(values: ConnectionTemplateSettings): void {
-  if (values.mode === "static") {
+  if (!("issuer" in values)) {
     const canonical = normalizeStaticKeyDestinations(values.destinations);
     if (
       values.destinations.length !== canonical.length ||
@@ -377,7 +382,7 @@ export function validateConnectionTemplateDestinations(values: ConnectionTemplat
     ) {
       throw new ConnectionTemplateValidationError(
         "destinations",
-        "The saved static destinations must be canonical.",
+        "The saved destinations must be canonical.",
       );
     }
     return;
@@ -425,10 +430,11 @@ export function connectionValuesChanged(
   current: Readonly<ConnectionTemplateSettings>,
   next: Readonly<ConnectionTemplateSettings>,
 ): boolean {
-  if (current.mode === "static" || next.mode === "static") {
+  if (!("issuer" in current) || !("issuer" in next)) {
     return (
-      current.mode !== "static" ||
-      next.mode !== "static" ||
+      current.mode !== next.mode ||
+      "issuer" in current ||
+      "issuer" in next ||
       !sameStaticDestinations(current.destinations, next.destinations)
     );
   }

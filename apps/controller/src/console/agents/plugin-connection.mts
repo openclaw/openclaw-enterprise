@@ -38,7 +38,7 @@ function compatibleTemplate(
       (!slot.issuers?.length || slot.issuers.includes(version.issuer))
     );
   }
-  if (version.mode === "static" || !slot.issuers?.includes(version.issuer)) {
+  if (!("issuer" in version) || !slot.issuers?.includes(version.issuer)) {
     return false;
   }
   const recipient = slot.recipient;

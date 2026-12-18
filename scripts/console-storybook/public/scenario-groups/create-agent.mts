@@ -41,6 +41,7 @@ import {
   previewChannelProxyCredential,
   previewModelSources,
   previewResearchAccount,
+  previewWorkloadIdentity,
   previewTemplateSource,
 } from "./credential-sources.mts";
 
@@ -473,6 +474,20 @@ export const createAgentFormScenarios = {
       "Switch to the 32B-only credential. Check that only Qwen3 32B is listed and the unavailable provider default is not selected.",
       "Select that model, restore the Research inference key and check that the selection stays. Switch to OpenClaw and choose another default.",
       "Select Team gateway. The previous credential clears. Add a dummy key to see one of the two configured models.",
+    ],
+  },
+  createWorkloadIdentityProvider: {
+    ...providerForm,
+    name: "Vertex AI with Google workload identity",
+    initialCredentialSources: [previewWorkloadIdentity, ...providerForm.initialCredentialSources],
+    actions: [
+      ...providerForm.actions,
+      { selector: "#model-provider", value: "mpr_00000000-0000-4000-8000-000000000031" },
+    ],
+    description:
+      "Select the team's registered service account for a saved Vertex AI provider. No key or consent is needed.",
+    steps: [
+      "Choose Research Vertex. Verify that Gemini Flash is available and that unrelated keys are absent. Switch to Research inference to clear the service account.",
     ],
   },
   createOAuthModelProvider: {

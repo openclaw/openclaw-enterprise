@@ -35,8 +35,9 @@ export const modelProviderScenarios = {
     ...catalog,
     name: "Administrator",
     description:
-      "An administrator manages Installation providers that use API keys or OAuth accounts.",
+      "An administrator manages Installation providers that use API keys, OAuth accounts or Google workload identity.",
     steps: [
+      "Edit Vertex AI. Check that the Google workload identity Template approves the Chat Completions POST. Cancel.",
       "Edit Research OAuth. Check that its template uses an OAuth account. The API key template also matches the endpoint. Cancel.",
       "Edit Team gateway. Check the private IPv4 address and port 8443 in the POST request. Chat Completions supports OpenClaw. Cancel.",
       "Edit Research inference. Change the API format to Chat Completions. Check the request path and the warning for Codex. The previous template no longer matches.",

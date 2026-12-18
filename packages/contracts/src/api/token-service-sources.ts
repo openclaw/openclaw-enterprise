@@ -34,6 +34,24 @@ export const RegisterTokenServiceSourceBody = Type.Object(
   },
 );
 
+export const RegisterGcpWorkloadIdentitySourceBody = Type.Object(
+  {
+    name: Name,
+    type: Type.Literal("gcp-workload-identity"),
+    connectionTemplateId: ConnectionTemplateId,
+    serviceAccountEmail: Type.String({
+      maxLength: 254,
+      pattern: "^[a-z0-9][-a-z0-9.]*@[a-z0-9][-a-z0-9.]*[.]gserviceaccount[.]com$",
+    }),
+  },
+  {
+    $id: "RegisterGcpWorkloadIdentitySourceBody",
+    additionalProperties: false,
+    description:
+      "An Installation administrator selects a workload identity Template and the Google service account OCC impersonates.",
+  },
+);
+
 export const RegisterGitHubAppTokenServiceSourceBody = Type.Object(
   {
     name: Name,
