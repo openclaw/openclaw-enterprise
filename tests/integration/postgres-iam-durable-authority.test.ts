@@ -5,7 +5,7 @@ import { waitUntil } from "../helpers/wait-for.ts";
 import type { Pool, PoolClient } from "pg";
 
 import { betterAuthIssuer, humanLoginConfiguration } from "../../apps/controller/src/auth/index.ts";
-import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
+import { RenewableAccessTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { initializeInstallationPresets } from "../../apps/controller/src/composition/installation-config.ts";
 import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
@@ -258,7 +258,7 @@ async function createFixture(t: TestContext) {
     instanceId,
     state,
     undefined,
-    new OAuthAccountTokens(
+    new RenewableAccessTokens(
       state,
       secretDriver,
       controller.resolveConnectionClient.bind(controller),

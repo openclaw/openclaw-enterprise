@@ -10,7 +10,7 @@ import { KubernetesObjectApi } from "../../apps/controller/node_modules/@kuberne
 
 import { createPostgresAuthAccountProvisioner } from "../../apps/controller/src/auth/index.ts";
 import { googleWorkloadIdentity } from "../helpers/google-workload-identity.ts";
-import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
+import { RenewableAccessTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { openShellProviderName } from "../../apps/controller/src/backends/openshell/backend.ts";
 import {
   credentialSourceDeliveryBinding,
@@ -623,7 +623,7 @@ test(
       instanceId,
       state,
       { notifyCredentialUpdated: notify },
-      new OAuthAccountTokens(
+      new RenewableAccessTokens(
         state,
         driver,
         controller.resolveConnectionClient.bind(controller),

@@ -16,7 +16,7 @@ import {
   type V1Secret,
 } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 
-import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
+import { RenewableAccessTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { refreshCodexOAuthGrant } from "../../apps/controller/src/drivers/token-service/codex-device-authorization.ts";
 import { createDedicatedDeployKubernetesFixture } from "../conformance/kubernetes-dedicated-deploy-fixture.ts";
 import {
@@ -115,7 +115,7 @@ test(
       instanceId,
       state,
       undefined,
-      new OAuthAccountTokens(
+      new RenewableAccessTokens(
         state,
         driver,
         controller.resolveConnectionClient.bind(controller),

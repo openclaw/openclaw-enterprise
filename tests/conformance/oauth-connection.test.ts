@@ -6,7 +6,7 @@ import type {
   OAuthConnectionClient,
   OAuthCredentialSource,
 } from "../../packages/contracts/src/index.ts";
-import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
+import { RenewableAccessTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts";
 import type { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
 import {
@@ -209,7 +209,7 @@ test("the Token Service keeps the first access token in custody and serializes r
   const firstProjection = { version: "current", expiresAt: grant.expiresAt };
   assert.deepEqual(await verify(accepted.version, first), firstProjection);
   assert.deepEqual(await verify(accepted.version, second), {
-    conflict: "The projected OAuth credential does not match its Source.",
+    conflict: "The projected access token does not match its Source.",
   });
   assert.deepEqual(schedule, {
     version: accepted.version,
@@ -409,7 +409,7 @@ test("a stalled OAuth delivery notification aborts at the bounded delivery timeo
   };
 
   let observedAbortReason: unknown;
-  const tokens = new OAuthAccountTokens(
+  const tokens = new RenewableAccessTokens(
     state,
     driver,
     async () => client,
@@ -431,7 +431,6 @@ test("a stalled OAuth delivery notification aborts at the bounded delivery timeo
   );
 
   const ref = {
-    kind: "oauth_refresh_token" as const,
     namespaceId,
     sourceId,
     secret: {
@@ -495,7 +494,7 @@ test("a stalled OAuth delivery notification aborts at the bounded delivery timeo
   assert.notEqual(current.schedule?.version, before.scheduledVersion);
 });
 
-test("OAuthAccountTokens bounds non-cooperative Box renewalAuthorizer, fences late writes, and unblocks subsequent renewals", async (t) => {
+test("RenewableAccessTokens bounds non-cooperative Box renewalAuthorizer, fences late writes, and unblocks subsequent renewals", async (t) => {
   const issuer = await controlledOAuthIssuer(t);
   issuer.setTokenHandler(rotatedTokens);
   const state = new InMemoryPlatformState();
@@ -701,7 +700,6 @@ test("OAuthAccountTokens bounds non-cooperative Box renewalAuthorizer, fences la
 
   let resolveCount = 0;
   const ref = {
-    kind: "oauth_refresh_token" as const,
     namespaceId,
     sourceId,
     secret: {
@@ -710,7 +708,7 @@ test("OAuthAccountTokens bounds non-cooperative Box renewalAuthorizer, fences la
     },
   };
 
-  const tokens = new OAuthAccountTokens(
+  const tokens = new RenewableAccessTokens(
     state,
     driver,
     async () => client,

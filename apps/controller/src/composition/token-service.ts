@@ -29,7 +29,7 @@ import { raceAbortSignal } from "@openclaw-enterprise/utils";
 import type { FastifyInstance } from "fastify";
 
 import { withIndependentComputeAbortSignal } from "../drivers/compute/operation-context.ts";
-import { OAuthAccountTokens } from "../backends/token-service/oauth-connection.ts";
+import { RenewableAccessTokens } from "../backends/token-service/oauth-connection.ts";
 import {
   KubernetesComputeDriver,
   kubernetesNamespaceName,
@@ -246,7 +246,7 @@ export async function installTokenServiceDriver(
     instanceId,
     state,
     delivery,
-    new OAuthAccountTokens(
+    new RenewableAccessTokens(
       state,
       store,
       controller.resolveConnectionClient.bind(controller),

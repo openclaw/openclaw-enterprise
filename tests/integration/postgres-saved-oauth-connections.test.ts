@@ -10,7 +10,7 @@ import {
   renewalRetry,
 } from "./oauth-endpoint-cases.ts";
 import { betterAuthIssuer } from "../../apps/controller/src/auth/index.ts";
-import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
+import { RenewableAccessTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { scheduleTokenServiceMaintenance } from "../../apps/controller/src/composition/token-service.ts";
 import { VaultSecretDriver } from "../../apps/controller/src/drivers/secret/vault.ts";
 import { readTestVaultConfiguration } from "../helpers/vault-configuration.ts";
@@ -340,7 +340,6 @@ test(
         assert.ok(start?.scheduledVersion);
         assert.equal(start.due, false);
         const ref = {
-          kind: "oauth_refresh_token" as const,
           namespaceId,
           sourceId: source.id,
           secret: start.secret,
@@ -349,7 +348,7 @@ test(
         const offset = deliveries.length;
         const accepted = Promise.withResolvers<string>();
         const release = Promise.withResolvers<void>();
-        const replica = new OAuthAccountTokens(
+        const replica = new RenewableAccessTokens(
           state,
           secrets,
           controller.resolveConnectionClient.bind(controller),
@@ -666,7 +665,7 @@ test(
       instanceId,
       state,
       undefined,
-      new OAuthAccountTokens(state, secretDriver, resolveClient),
+      new RenewableAccessTokens(state, secretDriver, resolveClient),
     );
     controller.registerDriver(tokenOwner);
     controller.selectDriver("token_service", tokenOwner.id);

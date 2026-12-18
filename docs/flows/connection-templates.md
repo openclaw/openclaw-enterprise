@@ -206,7 +206,7 @@ lets Vault save a rotated grant even if the caller disconnects.
 TokenService saves the next renewal and any narrower scopes. Maintenance can
 retry a current access token without another exchange.
 
-During delivery, `OAuthAccountTokens.resolve` records narrower MCP scopes
+During delivery, `RenewableAccessTokens.resolve` records narrower MCP scopes
 before returning the token for use. The retry schedule stays unchanged.
 `packages/occ/src/plugin-discovery.ts:validateCurrent` rechecks the selected
 server before each request and before returning tools. Other servers can lose

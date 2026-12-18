@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
-import { OAuthGrantStore } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
+import { AccessTokenGrantStore } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import type {
   OAuthConnectionClient,
   OAuthConnectionGrant,
@@ -17,8 +17,8 @@ export async function oauthCustody(
   grant: OAuthConnectionGrant,
 ) {
   const driver = createTestSecretDriver();
-  const service = new OAuthGrantStore(driver);
-  const worker = new OAuthGrantStore(driver);
+  const service = new AccessTokenGrantStore(driver);
+  const worker = new AccessTokenGrantStore(driver);
   const { custody, schedule } = await service.create(
     {
       sourceId: "source",

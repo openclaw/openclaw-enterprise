@@ -422,6 +422,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
   ): StoredProvider {
     if (
       source === undefined ||
+      source.type === "gcp-workload-identity" ||
       source.namespaceId !== namespace.id ||
       source.id !== sourceId ||
       source.tokenServiceInstanceId !== this.options.tokenServiceInstanceId ||

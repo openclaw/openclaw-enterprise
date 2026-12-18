@@ -22,7 +22,7 @@ import type {
   V1ConfigMap,
   V1Secret,
 } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
-import { OAuthGrantStore } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
+import { AccessTokenGrantStore } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { decodeReplacementRuntime } from "../../apps/controller/src/drivers/compute/kubernetes/replacement-runtime.ts";
 import {
@@ -2803,10 +2803,10 @@ test("staged Box verifies a direct OAuth Source against its grant store through 
     const box = await stagedDirectBox(t, oauthCount);
     const oauthRefs = box.oauth.map(({ binding }) => binding.sourceRef);
     const oauthRef = oauthRefs[0]!;
-    const store = new OAuthGrantStore(createTestSecretDriver());
+    const store = new AccessTokenGrantStore(createTestSecretDriver());
     const custodyBySource = new Map<
       string,
-      Awaited<ReturnType<OAuthGrantStore["create"]>>["custody"]
+      Awaited<ReturnType<AccessTokenGrantStore["create"]>>["custody"]
     >();
     for (const ref of oauthRefs) {
       const { custody } = await store.create(
