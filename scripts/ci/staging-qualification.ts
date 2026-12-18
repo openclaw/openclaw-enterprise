@@ -678,6 +678,7 @@ function signinBuildInputs(root: string, revision: string) {
     "pnpm-workspace.yaml",
     "pnpm-lock.yaml",
     "scripts/build-console-metadata.mjs",
+    "scripts/build-console-metadata.ts",
     "scripts/migrate-production.mjs",
     "scripts/migrate-production.ts",
     "scripts/migration-history.mjs",
