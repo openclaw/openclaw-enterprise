@@ -209,6 +209,11 @@ function configuredModelSelection(values: Record<string, unknown> | undefined): 
   return isObject(entry) ? entry.model : defaults;
 }
 
+function configuredCatalog(values: Record<string, unknown> | undefined, provider: string) {
+  const providers = objectFields(objectFields(values?.models).providers);
+  return objectFields(providers[provider]).models;
+}
+
 // A selectable catalog row has an explicit runtime policy. A routing hint or wildcard
 // alone does not select another model. The native allow list is optional.
 function configuredChoices(values: Record<string, unknown> | undefined) {
@@ -222,9 +227,7 @@ function configuredChoices(values: Record<string, unknown> | undefined) {
   selected.add(ref.slice(provider.length + 1));
   const policies = objectFields(defaults.models);
   const allow = objectFields(defaults.modelPolicy).allow;
-  const catalog = objectFields(
-    objectFields(objectFields(values?.models).providers)[provider],
-  ).models;
+  const catalog = configuredCatalog(values, provider);
   for (const row of isArray(catalog) ? catalog : []) {
     const id = objectFields(row).id;
     if (typeof id !== "string") {
@@ -1553,9 +1556,7 @@ function renderAgentForm(
       return true;
     }
     const providerId = modelProviderKey(values);
-    const catalog = objectFields(
-      objectFields(objectFields(values.models).providers)[providerId],
-    ).models;
+    const catalog = configuredCatalog(values, providerId);
     if (
       catalog === undefined ||
       (isArray(catalog) &&
@@ -4821,6 +4822,22 @@ function renderAgentForm(
       revealField(providers.notice);
       modelSourcePicker.control.focus();
       return;
+    }
+    // Use the current credential's results at submit, not the first lookup in an editable draft.
+    if (harness.value === "openclaw" && providers.selected()?.discovery && !savedConfiguration) {
+      const catalog = configuredCatalog(values, modelProviderKey(values));
+      const windows = new Map(
+        providers.offered().map(({ id, contextWindow }) => [id, contextWindow]),
+      );
+      for (const row of isArray(catalog) ? catalog : []) {
+        if (!isObject(row) || typeof row.id !== "string") {
+          continue;
+        }
+        const limit = windows.get(row.id);
+        if (limit !== undefined && row.contextWindow === undefined) {
+          row.contextWindow = limit;
+        }
+      }
     }
     if (!model.value.trim()) {
       feedback.textContent =

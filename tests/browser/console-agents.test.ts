@@ -2361,7 +2361,7 @@ test("Create Agent connects a saved provider account and discovers models with i
       return Response.json({ data: [{ id: "key-only" }] });
     }
     assert.equal(auth, "Bearer " + account.access);
-    return Response.json({ data: [{ id: "research-chat" }] });
+    return Response.json({ data: [{ id: "research-chat", max_model_len: 65536 }] });
   });
   await routeInstallationWithoutProvisioning(page, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
@@ -2409,9 +2409,17 @@ test("Create Agent connects a saved provider account and discovers models with i
   assert.equal(await discovered.isVisible(), false);
   await credential.selectOption(sourceId);
   await discovered.check();
+  await page.getByLabel("Harness", { exact: true }).selectOption("openclaw");
   const agent = await createAgentThroughForm(page, fixture, namespace.id);
   restoreCreate();
   assert.equal(agent.modelProviderId, id);
+  const saved = await fixture.request(
+    "GET",
+    `/namespaces/${namespace.id}/configurations/${agent.configurationId}`,
+  );
+  assert.deepEqual(saved.data.values.models.providers.openai.models, [
+    { id: "research-chat", name: "research-chat", contextWindow: 65536 },
+  ]);
   assert.deepEqual(agent.harnessAuth, { method: "credential_source", sourceId });
   assert.equal(issuer.requests.length, 1);
   await page.waitForURL((url) => url.pathname === `/console/agents/${agent.id}`);

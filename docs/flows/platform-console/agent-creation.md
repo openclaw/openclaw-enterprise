@@ -93,10 +93,10 @@ Configuration unchanged. See [runtime admission](../../reference/harness-executi
 [Changing Sources](../../../apps/controller/src/console/agents/named-provider-choices.mts) cancels pending lookups.
 [`SetupDiscovery.discoverAgentModels`](../../../packages/occ/src/setup-discovery.ts)
 checks access and destination before and after TokenService resolves the credential.
-OCC [lists models](../../../apps/controller/src/connections/model-discovery.ts)
-and filters them by [provider mode](../../reference/drivers/kubernetes-compute/model-provider.md#saved-model-providers).
-If `applyDiscoveredModels` fails, JSON and Undo history survive.
-Correct the draft and select **Retry model discovery**.
+OCC filters [models](../../../apps/controller/src/connections/model-discovery.ts)
+by [provider mode](../../reference/drivers/kubernetes-compute/model-provider.md#saved-model-providers).
+On submit, the Console saves reported context windows for selected OpenClaw models.
+Failed `applyDiscoveredModels` preserves JSON and Undo. Fix the draft and **Retry model discovery**.
 
 Saved providers show checklists; built-ins offer **Choose multiple models**.
 `applyModelChoices` updates catalog and policies. Default selection sets
@@ -164,7 +164,8 @@ unchecked and applies to that deployment. **Retry provisioning request** calls
 `/retry` or resends the request with the original ID and development choice.
 Retrying after a failed job returns `409` uses a new ID.
 
-Preflight and save send `modelProviderId`. [OCC resolves the models and endpoint at admission](../harness-execution-topology.md#1-freeze-gateway-and-harness-settings).
+Preflight and save send `modelProviderId`. [OCC resolves models and endpoint](../harness-execution-topology.md#1-freeze-gateway-and-harness-settings).
+Provider limits [override saved windows](../../../packages/occ/src/configured-harness.ts).
 
 For a saved provider, **Model credential** lists readable, ready Namespace
 Sources from any of its approved Templates. Only **Add new credential…**
