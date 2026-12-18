@@ -53,6 +53,25 @@ test(
     // Settled history stays in PostgreSQL: the rows read do not grow with it.
     assert.equal(populated.rows, small.rows, "settled history must not add rows read");
 
+    // A year PostgreSQL accepts but a JavaScript Date rejects is malformed history, not skippable.
+    const setDate = async (value: string | null) => {
+      const result = await pool.query(
+        `UPDATE occ.controller_work AS work
+         SET available_at = coalesce($3::timestamptz, work.updated_at)
+         FROM occ.agent_revisions AS revision
+         WHERE work.revision_id = revision.id AND revision.agent_id = $1
+           AND revision.revision_number = $2`,
+        [agent.id, revision.revision + 1, value],
+      );
+      assert.equal(result.rowCount, 1);
+    };
+    await setDate("290000-01-01 00:00:00+00");
+    const outOfRange = await inject("GET", inventoryPath);
+    await setDate(null);
+    assert.deepEqual((await read()).inventory, small.inventory);
+    assert.equal(outOfRange.statusCode, 404, outOfRange.body);
+    assert.equal(outOfRange.json().error.code, "NOT_FOUND");
+
     await appendHistory(historicalRevisions + 1, 1, "queued");
     const pending = await read();
     assert.equal(pending.selected.deploymentInProgress, true);

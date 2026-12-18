@@ -24,8 +24,8 @@ export interface PostgresOperationsDeps {
 }
 
 // Finished deployment work for a revision under its own reconcile key. Its actor must be
-// nonempty and its timestamps finite because the work decoder refuses both; every other column
-// is bound by table constraints. A deployment inventory learns nothing from such a row, so it can skip it.
+// nonempty and its timestamps finite and within the JavaScript Date range because the work
+// decoder refuses both; every other column is bound by table constraints. A deployment inventory learns nothing from such a row, so it can skip it.
 const SETTLED_REVISION_WORK_SQL = `(
   revision_id IS NOT NULL AND agent_id IS NOT NULL AND actor_id <> ''
   AND namespace_target IS NULL AND agent_target IS NULL
@@ -34,6 +34,8 @@ const SETTLED_REVISION_WORK_SQL = `(
   AND isfinite(available_at) AND isfinite(created_at) AND isfinite(updated_at)
   AND (completed_at IS NULL OR isfinite(completed_at))
   AND (lease_expires_at IS NULL OR isfinite(lease_expires_at))
+  AND greatest(available_at, created_at, updated_at, completed_at, lease_expires_at)
+      < TIMESTAMPTZ '275760-01-01 00:00:00+00'
 )`;
 
 async function listLifecycleWorkRows(
