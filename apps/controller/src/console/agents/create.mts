@@ -3889,7 +3889,7 @@ function renderAgentForm(
         const format =
           provider.protocol === "openai-responses" ? "OpenAI Responses" : "OpenAI Chat Completions";
         const google = harness.value === "openclaw" && provider.openClawProvider === "google";
-        return `${format} · ${google ? "Google tool calls · " : ""}Dedicated execution · ${provider.baseUrl}`;
+        return `${format} · ${google ? "Gemini tool calls · " : ""}Dedicated execution · ${provider.baseUrl}`;
       }
       const anthropic = nativeProvider.value === "anthropic";
       if (harness.value === "codex") {

@@ -446,7 +446,7 @@ export const createAgentFormScenarios = {
     description:
       "Register an endpoint and choose the Namespace key without leaving the Agent draft.",
     steps: [
-      "Add a provider with the Google Vertex AI preset and demo-project. Create a matching template and save. Check Google tool calls and Dedicated OpenClaw. Reload.",
+      "Apply the Google Vertex AI preset for demo-project. Keep Gemini (Google) under Tool calls in OpenClaw. Create a matching template and save. Check Gemini tool calls and Dedicated OpenClaw. Reload.",
       "Select Add model provider. Enter a name and https://10.42.0.12:8443/v1.",
       "Select OpenAI Chat Completions. Check the request preview and select Team gateway's template.",
       "Keep All discovered models. Check the GET /v1/models preview and save the provider.",

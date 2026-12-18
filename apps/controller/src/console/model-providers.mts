@@ -196,7 +196,7 @@ function vertexPreset(apply: (url: string) => void) {
     element(
       "p",
       { className: "hint" },
-      "Fill in the endpoint, Chat Completions format and Google provider for Gemini. Review the models and choose a connection template below.",
+      "Set up Chat Completions for your project and location. The preset starts with Gemini tool calls. You can change this below.",
     ),
     setup,
   );
@@ -418,14 +418,14 @@ export function openModelProviderEditor(
   const openClawProvider = element(
     "select",
     {},
-    option("openai", "OpenAI"),
-    option("google", "Google"),
+    option("openai", "Standard (OpenAI)"),
+    option("google", "Gemini (Google)"),
   );
   openClawProvider.value = provider?.openClawProvider ?? "openai";
   const providerField = field({
-    label: "OpenClaw provider",
+    label: "Tool calls in OpenClaw",
     control: openClawProvider,
-    help: "Choose Google for Gemini tool calls. Applies to new Agent configurations only.",
+    help: "Choose Standard for non-Gemini models, even on Vertex AI. Choose Gemini for models that require Google thought signatures. Applies to new Agent configurations only.",
   });
   const route = () => ({
     baseUrl: normalizeInferenceBaseUrl(baseUrl.value.trim()),
@@ -739,7 +739,6 @@ export function openModelProviderEditor(
       field({ label: "Provider name", control: name }),
       field({ label: "API format", control: protocol }),
     ),
-    providerField,
     element(
       "p",
       { className: "hint" },
@@ -753,6 +752,7 @@ export function openModelProviderEditor(
       element("code", {}, "messages"),
       ".",
     ),
+    providerField,
     field({
       label: "Inference base URL",
       control: baseUrl,

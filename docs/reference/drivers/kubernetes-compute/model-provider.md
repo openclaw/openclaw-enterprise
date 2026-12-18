@@ -160,10 +160,12 @@ Enter the Google Cloud project ID and location. Select **Apply Vertex AI preset*
   builds the Vertex AI URL from your project and location.
 - **API format** selects the request and response format. The preset uses
   **OpenAI Chat Completions**.
-- **OpenClaw provider** controls how OpenClaw formats model-specific details
-  such as tool calls. Choose it based on the model, not the hosting service.
-  The preset selects **Google** so OpenClaw can include Gemini’s thought
-  signature on the original tool call when it sends back the tool result.
+- **Tool calls in OpenClaw** applies to all models on this provider.
+  Choose **Standard (OpenAI)** for non-Gemini models that use
+  standard tool calls, such as [GLM on Vertex AI](https://docs.cloud.google.com/gemini/platform/models/maas/capabilities/function-calling).
+  The preset selects **Gemini (Google)** so OpenClaw can
+  include Gemini’s thought signature on the original call when it returns the
+  tool result. Switching this setting does not change the endpoint or credential.
 
 Check the model IDs and token limits. If the catalog is empty, the preset
 adds [Gemini 3.1 Flash-Lite](https://docs.cloud.google.com/gemini/platform/models/gemini/3-1-flash-lite)
@@ -175,7 +177,7 @@ For a custom gateway, set these fields directly. **Create Agent** uses
 `openClawProvider` (default `openai`) for new OpenClaw Configurations.
 Changing it does not rewrite existing Configurations.
 
-If you configure Dedicated OpenClaw manually with **Google**, prefix the
+If you configure Dedicated OpenClaw manually with **Gemini (Google)**, prefix the
 endpoint's model ID with `google/` in `agents.defaults.model`. Use the same
 reference in `agents.defaults.models` with `agentRuntime.id: openclaw`:
 
