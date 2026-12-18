@@ -361,6 +361,7 @@ Template edits to running Agents. This design keeps each revision’s approved r
   [Installation ownership and delivery](installation-credential-ownership.md),
   [Source registration and lifecycle](credential-source-ownership.md),
   [TokenService identity and updates](token-service-instance-and-updates.md).
+- **Templates.** [One destination format for Connection Templates](template-destinations.md).
 - **Clients.** [Registration and storage](client-registration-and-custody.md),
   [Client secret identity and recovery](client-custody-receipts.md),
   [consent](oauth-client-associations.md),
