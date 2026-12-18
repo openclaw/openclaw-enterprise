@@ -7262,12 +7262,13 @@ test(
           assert.match(refused.json().error.message, /must be offered by the named Model Provider/);
 
           // A later deployment gets the new route. Recovery of the old one keeps the original.
+          const gemini = { id: "google/gemini-test", contextWindow: 32768 };
           const replacement = {
             ...settings,
             baseUrl: `https://${nextHost}:8443/team/ai`,
             protocol: "openai-completions",
             discovery: "all",
-            models: [selectedModels[0]],
+            models: [selectedModels[0], gemini],
           };
           await request(
             "PUT",
@@ -7335,6 +7336,52 @@ test(
               },
             },
           });
+          // The same private route can speak Google Chat Completions. The first
+          // google/ selects the adapter; Vertex needs the second one in the wire ID.
+          const model = `google/${gemini.id}`;
+          const google = await request(
+            "POST",
+            `${base}/configurations`,
+            {
+              kind: "agent",
+              values: {
+                gateway: createHarnessConfiguration("openclaw", gemini.id).gateway,
+                agents: {
+                  defaults: { model, models: { [model]: { agentRuntime: { id: "openclaw" } } } },
+                },
+              },
+            },
+            201,
+          );
+          const googleAgent = await request(
+            "POST",
+            `${base}/agents`,
+            {
+              ...input,
+              name: `Google ${randomUUID()}`,
+              configurationId: google.id,
+            },
+            201,
+          );
+          const googleRevision = await deploy(googleAgent.id);
+          assert.partialDeepStrictEqual(googleRevision.configuration, {
+            agents: { defaults: { model } },
+            models: {
+              providers: {
+                google: {
+                  api: replacement.protocol,
+                  baseUrl: replacement.baseUrl,
+                  models: [gemini],
+                },
+              },
+            },
+          });
+          assert.partialDeepStrictEqual(googleRevision.credentialDeployment?.bindings, [
+            {
+              consumer: { kind: "model", providerId: "google" },
+              injectionPolicy: revision.credentialDeployment!.bindings[0]!.injectionPolicy,
+            },
+          ]);
           await request(
             "PATCH",
             `/connection-templates/${template.id}`,
@@ -7344,6 +7391,7 @@ test(
             },
             200,
           );
+          await assertRefused(googleAgent.id, {});
           await assertRefused(second.id, {});
           await request("POST", discoveryPath, lookup, 409);
           assert.equal(

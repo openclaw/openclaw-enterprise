@@ -435,7 +435,10 @@ function runNativeWorkerEntrypoint({
   upfrontStatus = 3,
   upfrontStdout,
   probeStatus,
-}: NativeEntrypointOptions) {
+  probeIdentity = { provider: "openai", model: "openai/gpt-5", source: "env" },
+}: NativeEntrypointOptions & {
+  probeIdentity?: { provider: string; model: string; source: string };
+}) {
   const directory = mkdtempSync(join(tmpdir(), "native-held-failure-"));
   const servers: HarnessServer[] = [];
   const diagnostics: unknown[] = [];
@@ -531,9 +534,7 @@ function runNativeWorkerEntrypoint({
                   probes: {
                     results: [
                       {
-                        provider: "openai",
-                        model: "openai/gpt-5",
-                        source: "env",
+                        ...probeIdentity,
                         status: probeStatus,
                         error: { message: "provider-detail for key fixture-model-key" },
                       },
@@ -565,6 +566,33 @@ function runNativeWorkerEntrypoint({
 }
 
 const nativeProviderEnv = { APP_TOKEN_SHA: sha256(TOKEN), APP_SERVER_PORT: "18790" };
+
+test("the native worker accepts the CLI's normalized Vertex model but not a different model", () => {
+  const model = "google/google/gemini-3.1-flash-lite";
+  const google = {
+    api: "openai-completions",
+    baseUrl: "https://models.example.test/openapi",
+    apiKey: { source: "env", provider: "default", id: "OPENAI_API_KEY" },
+    models: [{ id: "google/gemini-3.1-flash-lite", name: "Flash Lite" }],
+  };
+  const env = {
+    OPENCLAW_HARNESS_PROVIDER: "google",
+    OPENCLAW_HARNESS_MODEL: model,
+    OPENCLAW_HARNESS_PROBE_CONFIG: JSON.stringify({
+      agents: { defaults: { model } },
+      models: { providers: { google } },
+    }),
+  };
+  // The CLI sends the catalog ID unchanged but reports a single provider prefix.
+  const run = (reported: string) =>
+    runNativeWorkerEntrypoint({
+      env,
+      probeIdentity: { provider: "google", model: reported, source: "models.json" },
+      probeStatus: "ok",
+    });
+  assert.equal(run("google/gemini-3.1-flash-lite").connectStarts, 1);
+  assert.equal(run("google/another-model").connectStarts, 0);
+});
 
 test("a provider-owned native OpenClaw worker serves its held model-check failure to the transport token holder", async (t) => {
   const hostile = "sk-proj-HostileFixtureKey0123456789abcdef";

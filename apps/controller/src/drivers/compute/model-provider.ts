@@ -1,4 +1,7 @@
-import { nativeOpenAiModelSelections } from "../native-openai-catalog.ts";
+import {
+  nativeOpenAiModelSelections,
+  supportsOpenAiCompatibleProvider,
+} from "../native-openai-catalog.ts";
 import type {
   ResolvedModelProvider,
   OpenClawConfigurationDocument,
@@ -106,10 +109,7 @@ export function renderKubernetesModelProvider(
     modelProvider: { baseUrl: provider.baseUrl, protocol: provider.protocol },
   });
   const primary = nativeOpenAiModelSelections(configuration)?.[0];
-  if (
-    !primary ||
-    (primary.provider !== "openai" && !(harness.id === "codex" && primary.provider === "codex"))
-  ) {
+  if (!primary || !supportsOpenAiCompatibleProvider(harness, primary.provider)) {
     throw new ConfigurationHarnessError(
       "Select a provider-qualified model for the named Model Provider.",
     );
@@ -180,14 +180,15 @@ export function modelProviderConfiguration(
   const models = asRecord(configuration.models);
   const providers = asRecord(models?.providers);
   const selections = nativeOpenAiModelSelections(configuration);
-  if (harness.id === "openclaw" && selections?.[0]?.provider !== "openai") {
+  const providerId = harness.id === "openclaw" ? selections?.[0]?.provider : "openai";
+  if (!supportsOpenAiCompatibleProvider(harness, providerId)) {
     return configuration;
   }
   const endpoint = modelProviderBaseUrl(provider);
-  const native = asRecord(providers?.openai);
+  const native = asRecord(providers?.[providerId]);
   const probeProvider = { ...native };
   delete probeProvider.apiKey;
-  const reference = modelProviderReferenceSetting(probeProvider, "models.providers.openai");
+  const reference = modelProviderReferenceSetting(probeProvider, `models.providers.${providerId}`);
   if (reference !== undefined) {
     throw new ConfigurationHarnessError(
       `Configuration setting ${reference} ${MODEL_PROVIDER_REFERENCE_REQUIREMENT}.`,
@@ -204,6 +205,7 @@ export function modelProviderConfiguration(
         selection.matches.length === 1 ? selection.matches.map(({ entry }) => entry) : [],
       ) ?? [];
   }
+  const label = providerId === "google" ? "Google" : "OpenAI";
   for (const value of [native, ...entries]) {
     const entry = asRecord(value);
     if (
@@ -212,12 +214,12 @@ export function modelProviderConfiguration(
         ![endpoint, DEFAULT_MODEL_BASE_URL].includes(normalizeOpenAiBaseUrl(entry.baseUrl) ?? ""))
     ) {
       throw new ConfigurationHarnessError(
-        "OpenAI model baseUrl must match the resolved Harness modelProvider.baseUrl.",
+        `${label} model baseUrl must match the resolved Harness modelProvider.baseUrl.`,
       );
     }
     if (provider !== undefined && entry?.api !== undefined && entry.api !== provider.protocol) {
       throw new ConfigurationHarnessError(
-        "OpenAI model api must match the resolved Harness modelProvider.protocol.",
+        `${label} model api must match the resolved Harness modelProvider.protocol.`,
       );
     }
   }
@@ -230,7 +232,7 @@ export function modelProviderConfiguration(
       ...models,
       providers: {
         ...providers,
-        openai: {
+        [providerId]: {
           ...native,
           api: provider.protocol,
           baseUrl: endpoint,

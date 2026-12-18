@@ -85,7 +85,7 @@ For OpenAI API keys, a valid [deployment override](#deployment-overrides)
 takes precedence. Otherwise the default depends on the Harness and key.
 
 - For **Dedicated OpenClaw with a managed static model Source**, Compute reads
-  `api` and `baseUrl` from `models.providers.openai` in the Agent Configuration.
+  `api` and `baseUrl` from the selected entry in `models.providers` in the Agent Configuration.
   Changing the Installation default alone leaves this route unchanged.
 - For **Dedicated Codex**, or **Embedded OpenClaw**, Compute
   uses the Installation default. If you omit it, Compute uses
@@ -143,6 +143,27 @@ To end access through a managed Source, confirm
 [withdrawal](../../credential-sources/withdrawal.md). A running Agent can still
 use a delivered key while withdrawal is pending. For Embedded OpenClaw and
 stock Strands Box, complete Stop or retire the revision to remove its copy.
+
+### Google Chat Completions
+
+For Dedicated OpenClaw, select a Chat Completions provider (`openai-completions`).
+In the Agent Configuration, prefix the endpoint's model ID with `google/` in
+`agents.defaults.model` and use the same reference in `agents.defaults.models`
+with `agentRuntime.id: openclaw`. For example:
+
+| Endpoint model ID              | Agent model reference                 |
+| ------------------------------ | ------------------------------------- |
+| `gemini-3.1-flash-lite`        | `google/gemini-3.1-flash-lite`        |
+| `google/gemini-3.1-flash-lite` | `google/google/gemini-3.1-flash-lite` |
+
+The first `google/` tells OpenClaw how to replay tool calls. The rest is the
+model ID sent to the endpoint. Without a saved provider, set the route under
+`models.providers.google`. The prefix does not select a credential or change
+which destination the Connection Template approves.
+
+Verify a tool call and its follow-up response before use. OpenClaw versions
+affected by [the streaming signature bug](https://github.com/openclaw/openclaw/pull/226839)
+can pass startup but lose the thought signature that Gemini needs after a tool call.
 
 ## Deployment overrides
 
