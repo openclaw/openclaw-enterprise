@@ -257,7 +257,7 @@ or terminating Pod survives; retirement stops the Harness and removes the artifa
 
 Activation, readiness, predecessor retirement or audit failure requeues the version
 with `REVISION_FINALIZATION_INCOMPLETE` or the known wait's [pending code](../reference/agents/deployment.md#pending-deployment-progress).
-A held runtime failure during activation fails at once.
+Held runtime failure fails activation.
 Recovery retries activation and retirement for that version; lost claims and
 foreign or stale workloads fail closed. Dedicated activation waits for the Gateway
 to report its assigned workspace node: a 20-second budget per version and node across
@@ -357,7 +357,6 @@ removal.
 ## Changelog
 
 - 2026-12-17 22:28: Distinguish provider OAuth from Codex account login. (authoring-run/25cfba32-f5c4-4473-90c2-6b331e3bdb26 - 0086c25c9a736f3f147373cc498689c2171b68d3)
-- 2026-12-16 09:45: A later activation pass keeps a held runtime failure. (authoring-run/f71a0612-cbe9-4d40-a86c-154838e442db - 892fc6a468dc20cd564a9b92876249b958bd2670)
 - 2026-12-16 00:59: Trace provider overrides at revision creation. (authoring-run/46423dec-5bd5-493a-afd7-0d630b9364d5 - 623c10cd610c076886fc5076b44753ed5d72a080)
 - 2026-12-15 21:22: Trace custom inference paths. (authoring-run/789ff2da-0e6f-4f32-921c-f943f83bf9fd - 7e2efa3d957a8a0bbf05650737d4bb93599eb1f9)
 - 2026-12-15 12:19: Trace program selection and workspace setup. (authoring-run/7d92f423-372c-4647-884d-e39a533ff4b4 - 11a3661e61c16a2929f62c7bf065d9b9b67fbc54)
