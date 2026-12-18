@@ -172,7 +172,7 @@ test(
       namespaceId,
       displayName: "Static Template",
       mode: "static",
-      destinations: [{ method: "POST", host: "api.example.test", port: 443, path: "/v1/**" }],
+      destinations: [{ methods: ["POST"], host: "api.example.test", port: 443, path: "/v1/**" }],
     });
     assert.equal(staticTemplate.statusCode, 201, staticTemplate.body);
     // The OAuth caller must reject a static template without reserving a source or consent state.
@@ -195,11 +195,14 @@ test(
     const template = await first.inject("POST", "/connection-templates", {
       namespaceId,
       displayName: "Shared state OAuth",
-      mode: "manual",
-      issuer: consentIssuer,
-      authorizationUrl: `${consentIssuer}/authorize`,
-      tokenUrl: `${consentIssuer}/token`,
-      scopes: [],
+      mode: "oauth",
+      oauthMetadata: {
+        setup: "manual",
+        issuer: consentIssuer,
+        authorizationUrl: `${consentIssuer}/authorize`,
+        tokenUrl: `${consentIssuer}/token`,
+        scopes: [],
+      },
       destinations: [{ host: "api.example.test", path: "/v1/**" }],
     });
     assert.equal(template.statusCode, 201, template.body);
@@ -226,7 +229,7 @@ test(
       return {
         id: createHash("sha256").update(state).digest("hex"),
         callback:
-          new URL(template.json().data.current.redirectUri).pathname +
+          new URL(template.json().data.current.oauthMetadata.redirectUri).pathname +
           `?${new URLSearchParams({ state, error: "access_denied" })}`,
       };
     }

@@ -294,7 +294,7 @@ test(
       namespaceId,
       displayName: "Static Plugin credential",
       mode: "static",
-      destinations: [{ method: "GET", host: "api.example.test", port: 443, path: "/v1/**" }],
+      destinations: [{ methods: ["GET"], host: "api.example.test", port: 443, path: "/v1/**" }],
     });
     assert.equal(template.statusCode, 201, template.body);
     const templateId: string = template.json().data.id;

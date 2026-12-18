@@ -13,7 +13,7 @@ const manageApp: StoryAction[] = [
 const openTemplate = [click("Create connection template")];
 const discoverMcp = [
   ...openTemplate,
-  { selector: "#connection-template-mode", value: "mcp_discovery" },
+  { selector: "#connection-template-oauth-setup", value: "mcp_discovery" },
   { selector: "#connection-template-server", value: "https://mcp.example.com/mcp" },
   click("Discover OAuth settings"),
 ];
@@ -48,12 +48,15 @@ export const connectionTemplateScenarios = {
         value: JSON.stringify(
           {
             displayName: "Team operations",
-            mode: "mcp_discovery",
-            issuer: "https://identity.example.com",
-            mcpServers: [
-              { serverUrl: "https://reports.example.com/mcp", scopes: ["read", "reports.write"] },
-              { serverUrl: "https://tickets.example.com/mcp", scopes: ["read", "tickets.write"] },
-            ],
+            mode: "oauth",
+            oauthMetadata: {
+              setup: "mcp_discovery",
+              issuer: "https://identity.example.com",
+              mcpServers: [
+                { serverUrl: "https://reports.example.com/mcp", scopes: ["read", "reports.write"] },
+                { serverUrl: "https://tickets.example.com/mcp", scopes: ["read", "tickets.write"] },
+              ],
+            },
           },
           null,
           2,
@@ -98,11 +101,14 @@ export const connectionTemplateScenarios = {
         value: JSON.stringify(
           {
             displayName: "Reports",
-            mode: "manual",
-            issuer: "https://identity.example.com",
-            authorizationUrl: "https://identity.example.com/authorize",
-            tokenUrl: "https://identity.example.com/token",
-            scopes: ["reports.read"],
+            mode: "oauth",
+            oauthMetadata: {
+              setup: "manual",
+              issuer: "https://identity.example.com",
+              authorizationUrl: "https://identity.example.com/authorize",
+              tokenUrl: "https://identity.example.com/token",
+              scopes: ["reports.read"],
+            },
             destinations: [
               { host: "api.example.com", port: 443, path: "/reports/**", methods: ["GET"] },
             ],
@@ -141,7 +147,7 @@ export const connectionTemplateScenarios = {
     steps: [
       "Choose Register client on the Support MCP row. Check the callback and issuer. Cancel to return to the same row.",
       "Choose Register client on Google OAuth while it shows Setup required. The form explains how to get the callback. Save the template and open registration again to see the URL.",
-      "Open Edit on Reporting API to inspect its HTTP method, host, port, and exact path or subtree. Static templates do not have OAuth clients.",
+      "Open Edit on Reporting API to inspect its HTTP methods, host, port, and exact path or subtree. Static templates do not have OAuth clients.",
       "Switch the Namespace in the header. Installation-wide templates remain available in every Namespace.",
     ],
     path: "/console/credentials/connection-templates",
@@ -159,7 +165,7 @@ export const connectionTemplateScenarios = {
       { selector: "#connection-template-authentication", value: "static" },
     ],
     description:
-      "Configure each HTTP method, host, port, and exact path or subtree without registering an OAuth client.",
+      "Choose one or more HTTP methods per host, port and path. A static key needs no OAuth client.",
   },
   credentialsStaticTemplateEdit: {
     group: "Pages/Credentials",
@@ -169,6 +175,10 @@ export const connectionTemplateScenarios = {
     actions: [{ selector: 'button[aria-label="Edit Reporting API"]', click: true }],
     description:
       "Review the current destination. Saving destination changes creates a new immutable version; renaming preserves the current version.",
+    steps: [
+      "Keep GET checked and select POST on the same row. Save changes and reopen Reporting API. Both methods should be checked on one destination.",
+      "Clear both methods and try to save. The editor requires at least one method.",
+    ],
   },
   credentialsOAuthClientCatalog: {
     group: "Pages/Credentials",

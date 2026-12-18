@@ -629,9 +629,8 @@ test(
     const template = await inject("POST", "/connection-templates", {
       namespaceId,
       displayName: "OAuth authorization",
-      mode: "manual",
-      ...oauthEndpoints,
-      scopes: [],
+      mode: "oauth",
+      oauthMetadata: { setup: "manual", ...oauthEndpoints, scopes: [] },
       destinations: [{ host: "api.example.test", port: 443, path: "/**" }],
     });
     assert.equal(template.statusCode, 201, template.body);

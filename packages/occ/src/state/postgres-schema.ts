@@ -3282,7 +3282,7 @@ export const staticKeyTemplateVersions = occSchema.table(
       .references(() => connectionTemplates.id, { onDelete: "cascade", onUpdate: "restrict" }),
     version: integer("version").notNull(),
     destinations: jsonb("destinations")
-      .$type<readonly import("@openclaw-enterprise/contracts").StaticKeyDestination[]>()
+      .$type<readonly import("@openclaw-enterprise/contracts").HttpRequestDestination[]>()
       .notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
   },

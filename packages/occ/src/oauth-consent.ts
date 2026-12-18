@@ -91,21 +91,21 @@ function connectionConsentScopes(
   version: Readonly<OAuthConnectionTemplateVersion>,
   selection?: readonly string[],
 ): readonly string[] {
-  if (version.mode === "manual" && version.scopes.length) {
+  if (version.oauthMetadata.setup === "manual" && version.oauthMetadata.scopes.length) {
     if (selection !== undefined) {
       throw new ConnectionTemplateValidationError(
         "selectedScopes",
         "This connection template uses fixed scopes.",
       );
     }
-    return version.scopes;
+    return version.oauthMetadata.scopes;
   }
   const selected = selection ?? [];
-  const configuredScopes = new Set(version.scopes);
+  const configuredScopes = new Set(version.oauthMetadata.scopes);
   const requested = new Set(selected);
   const required =
     selectedMcpServers(version, selected)?.flatMap((server) => server.requestedScopes) ??
-    version.observed?.requestedScopes ??
+    version.oauthMetadata.observed?.requestedScopes ??
     [];
   if (
     (configuredScopes.size > 0 && requested.size === 0) ||
@@ -132,7 +132,7 @@ function resourceIndicators(version: OAuthConnectionTemplateVersion, scopes: rea
     }
     return { resources: servers.map((server) => server.resource) };
   }
-  return version.mcp ? { resource: version.mcp.resource } : {};
+  return version.oauthMetadata.mcp ? { resource: version.oauthMetadata.mcp.resource } : {};
 }
 
 function browserAuthorizationRequest(
@@ -142,14 +142,14 @@ function browserAuthorizationRequest(
   selectedScopes: readonly string[],
 ) {
   return {
-    issuer: version.issuer,
+    issuer: version.oauthMetadata.issuer,
     clientId: client.clientId,
     tokenEndpointAuthMethod: client.tokenEndpointAuthMethod,
-    authorizationUrl: version.authorizationUrl,
-    tokenUrl: version.tokenUrl,
+    authorizationUrl: version.oauthMetadata.authorizationUrl,
+    tokenUrl: version.oauthMetadata.tokenUrl,
     ...resourceIndicators(version, selectedScopes),
     scopes: selectedScopes,
-    authorizationParameters: version.authorizationParameters,
+    authorizationParameters: version.oauthMetadata.authorizationParameters,
     redirectUri,
   };
 }
@@ -225,8 +225,8 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
       ) {
         throw new ScopeViolationError("The connection template does not exist.");
       }
-      if (template.current.mode === "static") {
-        throw new ResourceStateConflictError("A static template cannot use an OAuth client.");
+      if (template.current.mode !== "oauth") {
+        throw new ResourceStateConflictError("Choose an OAuth Template to use an OAuth client.");
       }
       const version = template.current;
       const owner = deps.selectedTokenServiceDriver();
@@ -262,12 +262,12 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
         throw new ScopeViolationError("The connection template does not exist.");
       }
       const version = template.current;
-      if (version.mode === "static") {
-        throw new ResourceStateConflictError("A static template cannot start OAuth consent.");
+      if (version.mode !== "oauth") {
+        throw new ResourceStateConflictError("Choose an OAuth Template to start consent.");
       }
       // The picker checked the displayed endpoints. Pin that decision under the Template lock.
       if (
-        (version.mcpServers || input.expectedTemplateVersion !== undefined) &&
+        (version.oauthMetadata.mcpServers || input.expectedTemplateVersion !== undefined) &&
         input.expectedTemplateVersion !== version.version
       ) {
         throw new ResourceStateConflictError(
@@ -292,7 +292,7 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
         input.oauthClientId,
       );
       await connectionOwnerPolicy(state, input.namespaceId);
-      const redirectUri = input.publicOrigin + connectionCallbackPath(version);
+      const redirectUri = input.publicOrigin + connectionCallbackPath(version.oauthMetadata);
       const started = startBrowserAuthorization(
         browserAuthorizationRequest(version, client, redirectUri, selectedScopes),
       );
@@ -368,10 +368,10 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
         if (input.redirectUri !== session.redirectUri) {
           throw new BrowserAuthorizationError("callback_mismatch", "fix_configuration");
         }
-        if (!version || (input.iss !== undefined && input.iss !== version.issuer)) {
+        if (!version || (input.iss !== undefined && input.iss !== version.oauthMetadata.issuer)) {
           throw new BrowserAuthorizationError("issuer_mismatch", "fix_configuration");
         }
-        if (version.useSharedCallback && input.iss === undefined) {
+        if (version.oauthMetadata.useSharedCallback && input.iss === undefined) {
           throw new BrowserAuthorizationError("issuer_required", "fix_configuration");
         }
         if (input.error !== undefined || !isNonEmptyString(input.code)) {
@@ -395,9 +395,9 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
       const tokenServiceInstanceId = deps.currentTokenServiceInstanceId();
       const signal = AbortSignal.timeout(CONNECTION_OPERATION_TIMEOUT_MS);
       const issuer = requireIssuer();
-      if (version.mode === "mcp_discovery") {
+      if (version.oauthMetadata.setup === "mcp_discovery") {
         await issuer.revalidate(
-          { ...version, tokenEndpointAuthMethod: client.tokenEndpointAuthMethod },
+          { ...version.oauthMetadata, tokenEndpointAuthMethod: client.tokenEndpointAuthMethod },
           signal,
         );
       }
@@ -408,13 +408,13 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
           input.code!,
           secret,
           signal,
-          (init) => issuer.fetchToken(version, { init, attempt: undefined }),
+          (init) => issuer.fetchToken(version.oauthMetadata, { init, attempt: undefined }),
         ),
       );
       // A shared bearer would carry any additional permissions to every selected
       // destination. Do not activate a different grant after partial or broader consent.
       if (
-        version.mcpServers &&
+        version.oauthMetadata.mcpServers &&
         session.selectedScopes.length &&
         (grant.grantedScopes.length !== session.selectedScopes.length ||
           grant.grantedScopes.some((scope) => !session.selectedScopes.includes(scope)))
@@ -521,7 +521,7 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
       registration: {
         issuer: client.issuer,
         clientId: client.clientId,
-        tokenUrl: version.tokenUrl,
+        tokenUrl: version.oauthMetadata.tokenUrl,
         tokenEndpointAuthMethod: client.tokenEndpointAuthMethod,
         ...resourceIndicators(version, requestedScopes),
       },
@@ -535,7 +535,7 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
             return value;
           }),
       }),
-      fetchToken: (request) => issuer.fetchToken(version, request),
+      fetchToken: (request) => issuer.fetchToken(version.oauthMetadata, request),
     };
   }
 

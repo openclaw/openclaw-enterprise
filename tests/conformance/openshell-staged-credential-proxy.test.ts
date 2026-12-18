@@ -1390,11 +1390,11 @@ async function verifyMcpDelivery(
     description,
     account,
     {
-      mode: "static",
       templateId: "ct_mcp",
       version: 1,
       createdAt: "2026-01-01T00:00:00.000Z",
-      destinations: [{ ...endpoint, port: 443, method: "POST" }],
+      mode: "static",
+      destinations: [{ ...endpoint, port: 443, methods: ["POST"] }],
     },
     codex ? binaries : undefined,
   );

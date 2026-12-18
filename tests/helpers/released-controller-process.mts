@@ -316,6 +316,20 @@ try {
         }),
       );
     } else if (input.op === "connection") {
+      const { occApiRoutes }: typeof import("../../packages/contracts/src/api/routes.ts") =
+        await import(`${contractsPackage}/src/api/routes.ts`);
+      // Use the selected image's contract, including releases before OAuth metadata was nested.
+      const createTemplate = occApiRoutes.find((r) => r.operationId === "createConnectionTemplate");
+      assert.ok(createTemplate);
+      const nested = createTemplate.schema.body.anyOf.some((c) =>
+        Object.hasOwn(c.properties, "oauthMetadata"),
+      );
+      const fields = {
+        issuer,
+        authorizationUrl: issuer + "/authorize",
+        tokenUrl,
+        scopes: ["read"],
+      };
       const template = await app.inject({
         method: "POST",
         url: "/connection-templates",
@@ -323,20 +337,16 @@ try {
         payload: {
           namespaceId: input.namespaceId,
           displayName: "Compatibility",
-          mode: "manual",
-          issuer,
-          authorizationUrl: issuer + "/authorize",
-          tokenUrl,
+          ...(nested
+            ? { mode: "oauth", oauthMetadata: { setup: "manual", ...fields } }
+            : { mode: "manual", ...fields }),
           destinations: [{ host: "api.example.test", port: 443, path: "/" }],
-          scopes: ["read"],
         },
       });
       assert.equal(template.statusCode, 201, "Create connection template");
       const data = template.json<{ data: ConnectionTemplate }>().data;
       // Read the candidate's client schema before registering. Some releases verify
       // the endpoint through issuer metadata and reject the newer URL list.
-      const { occApiRoutes }: typeof import("../../packages/contracts/src/api/routes.ts") =
-        await import(`${contractsPackage}/src/api/routes.ts`);
       const route = occApiRoutes.find((r) => r.operationId === "createCredentialClient");
       assert.ok(route);
       const client = route.schema.body.anyOf.find((c) => c.properties.kind.const === "oauth2");

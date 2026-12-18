@@ -325,9 +325,12 @@ function bundledExamples() {
             Object.entries(mcpServers).map(([id, { url }]) => [url, parameter.valuesByServer[id]]),
           );
           if (
-            !("mcpServers" in draft) ||
-            draft.mcpServers.length !== Object.keys(mcpServers).length ||
-            draft.mcpServers.some(({ serverUrl }) => !valuesByServer[serverUrl]?.length)
+            draft.mode !== "oauth" ||
+            !("mcpServers" in draft.oauthMetadata) ||
+            draft.oauthMetadata.mcpServers.length !== Object.keys(mcpServers).length ||
+            draft.oauthMetadata.mcpServers.some(
+              ({ serverUrl }) => !valuesByServer[serverUrl]?.length,
+            )
           ) {
             throw new Error(file + ": Provide setup link values for each MCP server.");
           }

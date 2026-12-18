@@ -753,30 +753,34 @@ export function managedMcpSlotAcceptsSource(
     return (
       template.mode === "static" &&
       template.destinations.some(
-        (destination) => destination.method === "POST" && destinationMatches(destination),
+        (destination) => destination.methods?.includes("POST") && destinationMatches(destination),
       )
     );
   }
-  if (template.mode !== "mcp_discovery" || source.consent.kind !== "connection_template") {
+  if (
+    template.mode !== "oauth" ||
+    template.oauthMetadata.setup !== "mcp_discovery" ||
+    source.consent.kind !== "connection_template"
+  ) {
     return false;
   }
   const { requestedScopes, grantedScopes } = source.consent;
-  const mcp = template.mcpServers
-    ? template.mcpServers.find(
+  const mcp = template.oauthMetadata.mcpServers
+    ? template.oauthMetadata.mcpServers.find(
         (server) =>
           server.serverUrl === install.url &&
           server.scopes.some(
             (scope) => requestedScopes.includes(scope) && grantedScopes.includes(scope),
           ),
       )
-    : template.mcp;
+    : template.oauthMetadata.mcp;
   const slot = install.credentials[install.slotId]!;
   return (
     source.consent.revocationRequestedBy === undefined &&
     source.consent.revokedAt === undefined &&
     mcp?.serverUrl === install.url &&
     ("issuer" in slot
-      ? template.issuer === slot.issuer && mcp.resource === slot.mcp.resource
+      ? template.oauthMetadata.issuer === slot.issuer && mcp.resource === slot.mcp.resource
       : importedResourceMatches(install.url, mcp.resource)) &&
     template.destinations.some(destinationMatches)
   );

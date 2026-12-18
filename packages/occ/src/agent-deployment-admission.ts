@@ -71,7 +71,7 @@ import {
   type SecretBindings,
   type SourceProviderPresetId,
   type TokenServiceDriver,
-  type StaticKeyTemplateValues,
+  type HttpRequestDestination,
 } from "@openclaw-enterprise/contracts";
 import { asRecord, immutableCopy, isNonEmptyString } from "@openclaw-enterprise/utils";
 import { canonicalProvisioningJson, validExecutionMode } from "./agent-provisioning.ts";
@@ -176,7 +176,7 @@ export type ModelCredentialPresetInput = (
 export interface ModelCredentialPreset {
   readonly providerId: string;
   readonly provider?: Pick<ModelProviderSettings, "baseUrl" | "protocol">;
-  readonly destinations: readonly (StaticKeyTemplateValues["destinations"][number] & {
+  readonly destinations: readonly (HttpRequestDestination & {
     readonly presentation: CredentialPresentation;
   })[];
   /** Required only when a hosted Plugin sends requests on this model account. */

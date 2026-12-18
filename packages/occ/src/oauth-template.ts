@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import {
   intersectCredentialRequests,
-  type ConnectionTemplateValues,
+  type OAuthTemplateMetadata,
+  type ConnectionTemplateSettings,
+  type OAuthConnectionTemplateVersion,
   type ConnectionTemplateVersion,
   type OAuthClient,
   type DeploymentRequestMatch,
@@ -9,23 +11,36 @@ import {
 
 export const CONNECTION_CALLBACK_PATH = "/oauth/callback";
 
-/** Versions that use the same exact authorization server endpoints can share a callback. */
-export function connectionCallbackPath(version: ConnectionTemplateValues): string {
-  if (version.useSharedCallback) {
+/** The callback ID identifies the three public endpoint URLs, not a Client or credential. */
+export function connectionCallbackPath({
+  issuer,
+  authorizationUrl,
+  tokenUrl,
+  useSharedCallback,
+}: Pick<
+  OAuthTemplateMetadata,
+  "issuer" | "authorizationUrl" | "tokenUrl" | "useSharedCallback"
+>): string {
+  if (useSharedCallback) {
     return CONNECTION_CALLBACK_PATH;
   }
-  const endpoints = JSON.stringify([version.issuer, version.authorizationUrl, version.tokenUrl]);
+  const endpoints = JSON.stringify([issuer, authorizationUrl, tokenUrl]);
   const id = createHash("sha256").update(endpoints).digest().subarray(0, 16).toString("base64url");
   return CONNECTION_CALLBACK_PATH + "/" + id;
 }
 
 /** Resolve only the endpoints covered by this account's original choice of scopes. */
-export function selectedMcpServers(version: ConnectionTemplateValues, scopes: readonly string[]) {
-  return version.mcpServers?.filter((row) => row.scopes.some((scope) => scopes.includes(scope)));
+export function selectedMcpServers(
+  version: OAuthConnectionTemplateVersion,
+  scopes: readonly string[],
+) {
+  return version.oauthMetadata.mcpServers?.filter((row) =>
+    row.scopes.some((scope) => scopes.includes(scope)),
+  );
 }
 
 export function mcpDestinations(
-  version: ConnectionTemplateValues,
+  version: ConnectionTemplateSettings,
   servers: readonly { readonly serverUrl: string }[],
 ) {
   return version.destinations.filter((destination) =>
@@ -45,7 +60,8 @@ export function matchesPluginTemplate(
   template: ConnectionTemplateVersion,
 ): boolean {
   return (
-    template.mode === "manual" &&
+    template.mode === "oauth" &&
+    template.oauthMetadata.setup === "manual" &&
     requests.some(
       (request) => intersectCredentialRequests([request], template.destinations).length > 0,
     )
@@ -54,22 +70,22 @@ export function matchesPluginTemplate(
 
 export function matchesOAuthTemplate(
   client: OAuthClient,
-  version: ConnectionTemplateValues,
+  version: OAuthConnectionTemplateVersion,
 ): boolean {
   if (
-    !version.configured ||
-    client.issuer !== version.issuer ||
-    !client.allowedTokenUrls.includes(version.tokenUrl)
+    !version.oauthMetadata.configured ||
+    client.issuer !== version.oauthMetadata.issuer ||
+    !client.allowedTokenUrls.includes(version.oauthMetadata.tokenUrl)
   ) {
     return false;
   }
-  if (version.mode === "manual") {
+  if (version.oauthMetadata.setup === "manual") {
     return true;
   }
   // RFC 8414 defaults an omitted token endpoint authentication method list to Basic.
   return (
-    !!version.observed &&
-    (version.observed.tokenEndpointAuthMethods ?? ["client_secret_basic"]).includes(
+    !!version.oauthMetadata.observed &&
+    (version.oauthMetadata.observed.tokenEndpointAuthMethods ?? ["client_secret_basic"]).includes(
       client.tokenEndpointAuthMethod,
     )
   );
