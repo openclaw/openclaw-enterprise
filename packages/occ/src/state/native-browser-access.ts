@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { ResourceConflictError, ScopeViolationError } from "../errors.ts";
 import type { PlatformUnitOfWork } from "../ports/platform-unit-of-work.ts";
 import type { PostgresPlatformState } from "./postgres-state.ts";
+import type { HumanAuthenticationUser } from "./human-authentication.ts";
 
 export interface NativeBrowserTarget {
   readonly namespaceId: string;
@@ -22,6 +23,7 @@ export interface NativeBrowserParent {
   readonly userId: string;
   readonly expiresAt: Date;
   readonly principalId: string;
+  readonly accountProfile: Pick<HumanAuthenticationUser, "name" | "email" | "emailVerified">;
 }
 
 export interface NativeBrowserAccess extends NativeBrowserTarget {
