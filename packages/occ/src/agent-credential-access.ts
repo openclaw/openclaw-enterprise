@@ -42,7 +42,7 @@ import {
   ResourceStateConflictError,
   ScopeViolationError,
 } from "./errors.ts";
-import { providerTemplateApproved } from "./model-provider-operations.ts";
+import { providerTemplateAvailable } from "./model-provider-operations.ts";
 import { mcpDestinations, selectedMcpServers } from "./oauth-template.ts";
 import { iamPolicyOperation, type IAMPolicyOperations } from "./iam-policy-operations.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
@@ -542,6 +542,7 @@ export function createAgentCredentialAccess({
   /** One recipient check for discovery, draft selection and deployment. */
   async function selectedModelProvider(
     state: PlatformReadView,
+    namespaceId: string,
     id: string | undefined,
     source: Readonly<CredentialSource> | undefined,
     plannedApiKey = false,
@@ -565,7 +566,8 @@ export function createAgentCredentialAccess({
         provider.connectionTemplateIds,
       );
       const template = templates.find(
-        (item) => item.current.mode === "static" && providerTemplateApproved(provider, item),
+        (item) =>
+          item.current.mode === "static" && providerTemplateAvailable(namespaceId, provider, item),
       );
       if (!template) {
         throw new ResourceStateConflictError(
@@ -584,11 +586,11 @@ export function createAgentCredentialAccess({
     }
     const { template, consent } = await qualifyAssociatedTemplate(
       state,
-      source.namespaceId,
+      namespaceId,
       source,
       "model",
     );
-    if (!providerTemplateApproved(provider, template)) {
+    if (!modelProviderRequestApproved(provider, template.current)) {
       throw new ResourceStateConflictError(
         "The selected model route is not approved by the Harness credential source's Connection Template.",
       );

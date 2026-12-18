@@ -25,7 +25,7 @@ Agent needs the credential. This requires `operate` on that Source.
 For [saved Model Providers](../../reference/drivers/kubernetes-compute/model-provider.md#saved-model-providers),
 choose a key or account under **Model credential** in Create Agent. To add
 one, select **Add new credential…**. If several Connection Templates match,
-choose one. Enter a key or sign in. Another Agent in the same Namespace can
+choose one for this Namespace or the whole Installation. Enter a key or sign in. Another Agent in the same Namespace can
 reuse the Source with permission.
 
 ## Replace or remove a credential

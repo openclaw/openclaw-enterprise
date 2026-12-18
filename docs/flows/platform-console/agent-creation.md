@@ -1,7 +1,7 @@
 ---
 created: 2026-10-20
 updated: 2026-12-18
-last_updated_session: authoring-run/c96d95a6-ef87-4bc9-9b1a-6cab6cce10d7
+last_updated_session: authoring-run/42647bb7-cede-48d2-b1c8-60817adda464
 ---
 
 # Console Agent creation
@@ -75,13 +75,13 @@ Credential or Harness changes clear incompatible choices and pending discovery.
 
 ### 2. Choose a model and starter Configuration
 
-Create Agent and the credential editor offer saved providers only when
-`installation-capabilities.ts:readModelCapabilities` reports `savedModelProviders`.
-
-`create.mts:addModelProvider` opens the editor for Installation administrators.
-`model-providers.mts:applyVertexPreset` previews the [Vertex AI endpoint](../../reference/drivers/kubernetes-compute/model-provider.md#vertex-ai-with-openai-chat-completions)
-and matching Templates. After save, `namedProviderChoices` reloads the Namespace
-catalog and selects the provider if compatible.
+Create Agent and the credential editor require `savedModelProviders` for saved providers.
+Installation administrators can add one. `applyVertexPreset` previews the
+[Vertex AI endpoint](../../reference/drivers/kubernetes-compute/model-provider.md#vertex-ai-with-openai-chat-completions)
+and matching Templates. After save, `namedProviderChoices` selects compatible providers
+from the refreshed Namespace catalog. `model-provider-operations.ts:listModelProviders`
+returns only eligible Templates and omits providers without one.
+`agent-credential-access.ts:selectedModelProvider` checks scope even before key enrollment.
 
 `create.mts:updateModelConfiguration` preserves `plugins.allow` and
 `plugins.deny`. Missing or empty allowlists remain unrestricted. Dedicated
@@ -162,9 +162,8 @@ Retrying after a failed job returns `409` uses a new ID.
 Preflight and save send `modelProviderId`. [OCC resolves models and endpoint](../harness-execution-topology.md#1-freeze-gateway-and-harness-settings).
 Provider limits [override saved windows](../../../packages/occ/src/configured-harness.ts).
 
-For a saved provider, **Model credential** lists readable, ready Namespace
-Sources from any of its approved Templates. Only **Add new credential…**
-loads the Templates and asks which to use if several match. For manual OAuth,
+**Model credential** lists readable, ready Namespace Sources from approved
+Templates. Only **Add new credential…** loads matching Templates for selection. For manual OAuth,
 [`harness-auth.mts`](../../../apps/controller/src/console/agents/harness-auth.mts)
 offers browser consent and selects the returned Source. Other Sources follow
 [delivery profile rules](../../reference/credential-sources/managed-static.md#console).
@@ -261,6 +260,7 @@ Switching methods hides that feedback without changing the lookup or saved choic
 
 ## Changelog
 
+- 2026-12-18 19:36: Trace Namespace Template selection and preflight. (authoring-run/42647bb7-cede-48d2-b1c8-60817adda464 - 4aa53620347a06f21b361243c7f980b55b63a559)
 - 2026-12-18 19:07: Trace discovered context windows. (authoring-run/c96d95a6-ef87-4bc9-9b1a-6cab6cce10d7 - 06c49030fdd42d2549ff092d72e1b504aa42d230)
 - 2026-12-18 18:19: Trace the Vertex AI preset. (authoring-run/51ab5de0-be2b-4c0c-ad50-16dae15a0847 - bf76f022b3232e8466f68cae2fb2b82603a7cf05)
 - 2026-12-18 07:21: Choose a Template only for enrollment. (authoring-run/7e913446-3610-477f-aff5-98deffc6bc52 - 6a093985fca32cfebd22da37421e32d89dfde66d)

@@ -3182,9 +3182,6 @@ export const connectionTemplates = occSchema.table(
     displayName: collatedText("display_name").notNull(),
     currentVersion: integer("current_version").notNull(),
     staticKey: boolean("static_key").notNull().default(false),
-    installationTemplateId: text("installation_template_id")
-      .generatedAlwaysAs(sql`CASE WHEN namespace_id IS NULL THEN id END`)
-      .unique(),
     currentOAuthVersion: integer("current_oauth_version").generatedAlwaysAs(
       sql`CASE WHEN NOT static_key THEN current_version END`,
     ),
@@ -3269,7 +3266,7 @@ export const modelProviderTemplates = occSchema.table(
       .references(() => modelProviders.id, { onDelete: "cascade" }),
     connectionTemplateId: text("connection_template_id")
       .notNull()
-      .references(() => connectionTemplates.installationTemplateId, { onDelete: "restrict" }),
+      .references(() => connectionTemplates.id, { onDelete: "restrict" }),
   },
   (table) => [primaryKey({ columns: [table.modelProviderId, table.connectionTemplateId] })],
 );

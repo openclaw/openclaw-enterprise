@@ -493,6 +493,7 @@ export function createConnectionTemplateFixture(
       templates.push({
         id: connectionTemplateId,
         displayName: oauth ? "Research sign-in" : displayName + " API",
+        ...(oauth && { namespaceId }),
         createdAt,
         current: {
           templateId: connectionTemplateId,

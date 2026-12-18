@@ -51,7 +51,7 @@ Check the POST to `10.42.0.12:8443` and Dedicated OpenClaw for Chat Completions.
 Cancel. In **Add model provider**, enter a name and
 `https://models.example.com/team/ai/`. For **OpenAI Responses**, expect
 `POST https://models.example.com/team/ai/responses`. Choose **Create connection template**.
-Verify the host, port 443 and POST path. Save the Template.
+Verify the host, port 443 and POST path. Select **Namespace · Engineering** and save.
 Under **Specific models**, enter a default model ID and save.
 Reopen and switch to **OpenAI Chat Completions**.
 `/team/ai/chat/completions` no longer matches the Template. Cancel.
@@ -60,13 +60,15 @@ Open **Add model provider → Presets**. Choose **Google Vertex AI**, enter
 `demo-project` and select **Apply preset**. Check the global Chat Completions
 POST and the starter model without discovery. Cancel.
 
-Edit **Research inference**. Select both templates, save and reopen. Both
-should stay checked. Clear both and verify that you cannot save.
+Edit **Research inference**. Keep the Installation-wide key and select
+**Research sign-in** for Engineering. Save and reopen. Check both selections.
+Clear both and verify that you cannot save.
 
 In **Pages/Create Agent → Saved provider with a key and an account**, switch
 from **Research key · 32B only** to **Research account** in **Model credential**.
-Three models replace one. Choose **Add new credential…**, **Research sign-in**
-and **Research client**. Cancel before sign-in.
+Three models replace one. Choose **Add new credential…** and compare the
+Installation-wide key with **Research sign-in** for this Namespace. Select
+**Research sign-in** and **Research client**. Cancel before sign-in.
 In **Connect model account denied**, check that the permission error prevents
 sign-in.
 In **Pages/Agent detail → Change provider authentication**, replace the draft key

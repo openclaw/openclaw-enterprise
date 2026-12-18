@@ -2135,10 +2135,9 @@ function repositories(
   };
   const storeProvider = (provider: ModelProvider) => {
     for (const id of provider.connectionTemplateIds) {
-      const template = snapshot.connectionTemplates.get(id);
-      if (!template || template.namespaceId !== undefined) {
+      if (!snapshot.connectionTemplates.has(id)) {
         throw new ScopeViolationError(
-          "The model provider needs Installation Connection Templates.",
+          "The model provider references an unknown Connection Template.",
         );
       }
     }

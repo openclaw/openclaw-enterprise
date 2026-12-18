@@ -4,6 +4,7 @@ import type {
   ModelProviderModel,
   ModelProviderSettings,
   ModelProviderView,
+  Namespace,
 } from "@openclaw-enterprise/contracts";
 
 import { usableProviders } from "./agents/named-provider-choices.mjs";
@@ -29,7 +30,7 @@ import {
 } from "./model-provider-contract.mjs";
 import { providerSupportsCodex } from "./model-provider-options.mjs";
 import { oauthCatalog } from "./oauth-catalog.mjs";
-import { oauthFailure } from "./oauth-client-registration.mjs";
+import { availabilityLabel, oauthFailure } from "./oauth-client-registration.mjs";
 import type { ConsolePageContext } from "./page-context.mjs";
 
 type Context = Pick<ConsolePageContext, "request" | "isCurrent">;
@@ -306,10 +307,6 @@ export function renderAvailableProviders(
   return section;
 }
 
-export async function providerTemplates(context: Context) {
-  return (await connectionTemplates(context)).filter((t) => !t.namespaceId);
-}
-
 export async function providerEnrollmentTemplates(
   context: Context,
   base: string,
@@ -323,17 +320,28 @@ export async function providerEnrollmentTemplates(
   );
 }
 
-export function providerTemplateLabel(template: ConnectionTemplate, choices: ConnectionTemplate[]) {
+export function providerTemplateLabel(
+  template: ConnectionTemplate,
+  choices: ConnectionTemplate[],
+  namespaces?: readonly Namespace[],
+) {
   const { id, displayName, current } = template;
   const method = current.mode === "manual" ? "OAuth account" : "API key";
+  const scope =
+    !namespaces && template.namespaceId
+      ? "This Namespace"
+      : availabilityLabel(template, namespaces ?? []);
   const duplicate = choices.some(
     (other) =>
-      other.id !== id && other.displayName === displayName && other.current.mode === current.mode,
+      other.id !== id &&
+      other.namespaceId === template.namespaceId &&
+      other.displayName === displayName &&
+      other.current.mode === current.mode,
   );
-  return `${displayName} · ${method}` + (duplicate ? " · " + id : "");
+  return `${displayName} · ${method} · ${scope}` + (duplicate ? " · " + id : "");
 }
 
-export function renderModelProviders(context: Context) {
+export function renderModelProviders(context: Context, namespaces: readonly Namespace[]) {
   let templates: ConnectionTemplate[] = [];
   const add = button("Add model provider", () => edit(), { tone: "primary", size: "sm" });
   const { section, list, notice, showRows } = providerCatalog(add);
@@ -346,7 +354,7 @@ export function renderModelProviders(context: Context) {
         context.request("/model-providers", INSTALLATION_ADMINISTRATION) as Promise<
           ModelProviderView[]
         >,
-        providerTemplates(context),
+        connectionTemplates(context),
       ]);
       if (!context.isCurrent()) {
         return;
@@ -380,6 +388,7 @@ export function renderModelProviders(context: Context) {
   function edit(provider?: ModelProviderView) {
     openModelProviderEditor(context, {
       parent: section,
+      namespaces,
       templates,
       provider,
       onReload: () => void load(),
@@ -394,12 +403,14 @@ export function openModelProviderEditor(
   context: Context,
   {
     parent,
+    namespaces,
     templates,
     provider,
     onReload,
     onSaved,
   }: {
     parent: HTMLElement;
+    namespaces: readonly Namespace[];
     templates: ConnectionTemplate[];
     provider?: ModelProviderView | undefined;
     onReload(): void;
@@ -581,7 +592,7 @@ export function openModelProviderEditor(
     const row = element(
       "div",
       {},
-      element("label", {}, checkbox, " " + providerTemplateLabel(template, matching)),
+      element("label", {}, checkbox, " " + providerTemplateLabel(template, matching, namespaces)),
     );
     const { destinations } = current;
     if (
@@ -643,7 +654,10 @@ export function openModelProviderEditor(
       (id) => !matching.some((t) => t.id === id),
     );
     if (removed?.length && baseUrl.value && baseUrl.validity.valid) {
-      const names = removed.map((id) => templates.find((t) => t.id === id)?.displayName ?? id);
+      const names = removed.map((id) => {
+        const template = templates.find((t) => t.id === id);
+        return template ? providerTemplateLabel(template, templates, namespaces) : id;
+      });
       choices.append(
         element(
           "p",
@@ -686,10 +700,9 @@ export function openModelProviderEditor(
     const current = route();
     openConnectionTemplateEditor(context, {
       parent: dialog,
-      namespaces: [],
+      namespaces,
       currentNamespace: null,
       initialAvailability: null,
-      lockAvailability: true,
       lockAuthentication: true,
       example: {
         displayName: name.value.trim(),
@@ -774,7 +787,7 @@ export function openModelProviderEditor(
     element(
       "p",
       { className: "hint" },
-      "Choose which templates Agent creators can use. Create API key templates here or set up OAuth in Credentials.",
+      "Agent creators see this provider only where a selected template is available. Create API key templates here or set up OAuth in Credentials.",
     ),
     compatibility,
     element(

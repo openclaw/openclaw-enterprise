@@ -67,7 +67,7 @@ const fields = {
     minItems: 1,
     uniqueItems: true,
     description:
-      "Installation Connection Templates for inference. The Namespace catalog includes only Templates that approve the inference POST.",
+      "Installation or Namespace Connection Templates for inference. The Namespace catalog includes only Templates available in that Namespace that approve the inference POST.",
   }),
 };
 const settingsFingerprint = Type.String({

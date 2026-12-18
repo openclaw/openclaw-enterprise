@@ -2323,6 +2323,7 @@ test("Create Agent connects a saved provider account and discovers models with i
   const template = await fixture.request("POST", "/connection-templates", {
     body: {
       ...account.template,
+      namespaceId: namespace.id,
       destinations: [{ methods: ["POST"], host, port: 443, path: "/team/responses" }],
     },
   });
@@ -2378,7 +2379,11 @@ test("Create Agent connects a saved provider account and discovers models with i
   await editor.getByLabel("Provider name").fill("Research");
   await editor.getByLabel("Inference base URL").fill(`https://${host}/team`);
   await editor.getByText(`POST https://${host}/team/responses`).waitFor();
-  await editor.getByRole("checkbox", { name: "Research sign-in · OAuth account" }).check();
+  await editor
+    .getByRole("checkbox", {
+      name: "Research sign-in · OAuth account · Namespace · Model accounts",
+    })
+    .check();
   await editor.getByRole("checkbox", { name: "Research key · API key" }).check();
   await editor.getByRole("button", { name: "Save provider" }).click();
   await page.getByText("Model provider saved. Choose a matching Model credential.").waitFor();
@@ -2387,7 +2392,9 @@ test("Create Agent connects a saved provider account and discovers models with i
   const credential = page.getByLabel("Model credential", { exact: true });
   await credential.selectOption("new");
   const dialog = page.getByRole("dialog");
-  await dialog.getByRole("button", { name: "Research sign-in · OAuth account" }).click();
+  await dialog
+    .getByRole("button", { name: "Research sign-in · OAuth account · This Namespace" })
+    .click();
   await dialog.getByLabel("Credential Client").selectOption(client.data.id);
   assert.equal(await dialog.getByLabel("Credential value").count(), 0);
   await dialog.getByRole("button", { name: "Continue to sign in" }).click();

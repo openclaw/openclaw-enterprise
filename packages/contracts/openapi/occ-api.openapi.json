@@ -1883,7 +1883,7 @@
             "type": "string"
           },
           "connectionTemplateIds": {
-            "description": "Installation Connection Templates for inference. The Namespace catalog includes only Templates that approve the inference POST.",
+            "description": "Installation or Namespace Connection Templates for inference. The Namespace catalog includes only Templates available in that Namespace that approve the inference POST.",
             "items": {
               "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
               "type": "string"
@@ -23291,7 +23291,7 @@
                     "type": "string"
                   },
                   "connectionTemplateIds": {
-                    "description": "Installation Connection Templates for inference. The Namespace catalog includes only Templates that approve the inference POST.",
+                    "description": "Installation or Namespace Connection Templates for inference. The Namespace catalog includes only Templates available in that Namespace that approve the inference POST.",
                     "items": {
                       "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                       "type": "string"
@@ -23655,7 +23655,7 @@
                     "type": "string"
                   },
                   "connectionTemplateIds": {
-                    "description": "Installation Connection Templates for inference. The Namespace catalog includes only Templates that approve the inference POST.",
+                    "description": "Installation or Namespace Connection Templates for inference. The Namespace catalog includes only Templates available in that Namespace that approve the inference POST.",
                     "items": {
                       "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                       "type": "string"

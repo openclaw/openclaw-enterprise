@@ -7059,7 +7059,7 @@ test(
           const nextHost = "192.168.57.12";
           const chatPath = "/team/ai/chat/completions";
           const destinations = [post(host, 443, "/**"), post(nextHost, 8443, chatPath)];
-          const template = await createTemplate("Inference", undefined, destinations);
+          const template = await createTemplate("Inference", namespaceId, destinations);
           const key = randomUUID();
           const source = await createStaticSource("Inference key", {
             secret: key,
@@ -7156,16 +7156,14 @@ test(
               },
             };
           };
-          await request(
-            "POST",
-            `${base}/agents/validate`,
-            {
-              ...selection,
-              configuration: configuration("codex"),
-              harnessAuth: { method: "api_key" },
-            },
-            204,
-          );
+          // Before enrollment there is no Source. The planned key still needs a Template in scope.
+          const planned = {
+            ...selection,
+            configuration: configuration("codex"),
+            harnessAuth: { method: "api_key" },
+          };
+          await request("POST", `${base}/agents/validate`, planned, 204);
+          await request("POST", `${otherBase}/agents/validate`, planned, 409);
           // Every selected row needs catalog metadata, including a non-default choice.
           const unknown = await inject(
             "POST",
