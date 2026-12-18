@@ -1704,6 +1704,7 @@ export const occApiRoutes = [
       params: NamespaceParams,
       body: Type.Union([
         Type.Ref("RegisterTokenServiceSourceBody"),
+        Type.Ref("RegisterGcpWorkloadIdentitySourceBody"),
         Type.Ref("RegisterGitHubAppTokenServiceSourceBody"),
       ]),
       response: { 201: CredentialSourceResponseRef, ...createErrors, 501: ErrorResponseRef },

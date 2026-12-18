@@ -9,6 +9,26 @@ export function isOAuthTemplate(template: ConnectionTemplate): template is OAuth
   return template.current.grantType === "authorization_code";
 }
 
+export function templateChoiceLabel(
+  template: ConnectionTemplate,
+  choices: readonly ConnectionTemplate[],
+  compact = false,
+) {
+  const { id, displayName, current } = template;
+  const others = choices.filter((t) => t.id !== id && t.displayName === displayName);
+  if (compact && !others.length) {
+    return displayName;
+  }
+  const method = {
+    static: "API key",
+    "gcp-workload-identity": "Google workload identity",
+    manual: "OAuth account",
+    mcp_discovery: "MCP OAuth account",
+  }[current.mode];
+  const duplicate = others.some((t) => t.current.mode === current.mode);
+  return `${displayName} · ${method}` + (duplicate ? " · " + id : "");
+}
+
 export function consentSetupProblem(template: OAuthTemplate) {
   if (!template.current.configured) {
     return "Ask an Installation administrator to review and save this template before signing in.";

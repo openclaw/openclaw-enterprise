@@ -27,6 +27,9 @@ For the [CLI installer](../../guides/cli.md#install-the-cli-and-start-a-local-st
 
 ## Controller and authentication
 
+- `GOOGLE_APPLICATION_CREDENTIALS` — API-only external account file that Helm mounts for [Google workload identity outside GKE](../../guides/console/google-workload-identity.md).
+- `GOOGLE_CLOUD_PROJECT` — The chart supplies the workload identity pool project number to avoid an additional project lookup.
+
 See the [production settings](../settings/production.md) or
 [development settings](../settings/development.md) for required inputs. The browser
 console uses the current origin and has no separate environment settings.

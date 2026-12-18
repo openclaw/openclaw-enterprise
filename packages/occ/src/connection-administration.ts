@@ -8,7 +8,7 @@ import {
   type ConnectionTemplate,
   type ConnectionTemplateValues,
   type ConnectionTemplateSettings,
-  type StaticKeyTemplateValues,
+  type DestinationTemplateValues,
   type StandardHttpMethod,
   type McpAuthorizationMetadata,
   type OAuthClient,
@@ -27,7 +27,7 @@ interface OAuthTemplateSettings {
   readonly authorizationParameters?: Readonly<Record<string, string>>;
 }
 type TemplateInput =
-  | StaticKeyTemplateValues
+  | DestinationTemplateValues
   | {
       readonly grantType: "authorization_code";
       readonly mode: "mcp_discovery";
@@ -83,7 +83,7 @@ async function effectiveConnectionTemplate(
   input: TemplateInput,
   discover: DiscoverMcp,
 ): Promise<ConnectionTemplateSettings> {
-  if (input.mode === "static") {
+  if (input.mode === "static" || input.mode === "gcp-workload-identity") {
     return { mode: input.mode, destinations: normalizeStaticKeyDestinations(input.destinations) };
   }
   if ("mcpServers" in input) {
@@ -346,7 +346,11 @@ export function createConnectionAdministration({
   ) {
     // Resolve the exact authorized target and immutable authentication method before discovery.
     const template = await getConnectionTemplate(principalId, id);
-    if ("mode" in input && (template.current.mode === "static") !== (input.mode === "static")) {
+    if (
+      "mode" in input &&
+      template.current.mode !== input.mode &&
+      (!("issuer" in template.current) || !("issuer" in input))
+    ) {
       throw new ResourceStateConflictError(
         "Create a new connection template to change its authentication method.",
       );

@@ -161,8 +161,9 @@ export interface PluginTemplateFilter {
 
 interface OAuthConsentDependencies
   extends
-    Pick<ControllerAuthority, "authorize">,
+    Pick<ControllerAuthority, "authorize" | "authorizationDecision">,
     Pick<ControllerTransactions, "read" | "transact"> {
+  readonly installationId: string;
   readonly pluginDrivers: () => readonly PluginDriver[];
   readonly holdNamespaceAuthority: IAMPolicyOperations["holdNamespaceAuthority"];
   readonly iamPolicyDriver: (
@@ -197,6 +198,16 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
         (template) => template.namespaceId === undefined || template.namespaceId === namespaceId,
       );
       if (!slot) {
+        // This is the Source creation picker, not the catalog of usable providers.
+        if (visible.some((t) => t.current.mode === "gcp-workload-identity")) {
+          const { decision } = await deps.authorizationDecision(principalId, "administer", {
+            kind: "installation",
+            id: deps.installationId,
+          });
+          if (!decision.allowed) {
+            return visible.filter((t) => t.current.mode !== "gcp-workload-identity");
+          }
+        }
         return visible;
       }
       const requirements = deps
@@ -225,8 +236,8 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
       ) {
         throw new ScopeViolationError("The connection template does not exist.");
       }
-      if (template.current.mode === "static") {
-        throw new ResourceStateConflictError("A static template cannot use an OAuth client.");
+      if (!("issuer" in template.current)) {
+        throw new ResourceStateConflictError("This template cannot use an OAuth client.");
       }
       const version = template.current;
       const owner = deps.selectedTokenServiceDriver();
@@ -262,8 +273,8 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
         throw new ScopeViolationError("The connection template does not exist.");
       }
       const version = template.current;
-      if (version.mode === "static") {
-        throw new ResourceStateConflictError("A static template cannot start OAuth consent.");
+      if (!("issuer" in version)) {
+        throw new ResourceStateConflictError("This template cannot start OAuth consent.");
       }
       // The picker checked the displayed endpoints. Pin that decision under the Template lock.
       if (

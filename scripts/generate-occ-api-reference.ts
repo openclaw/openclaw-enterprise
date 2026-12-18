@@ -207,7 +207,12 @@ function objectVariants(schema: unknown, document: unknown): unknown[] | undefin
   if (
     !Array.isArray(variants) ||
     !variants.every((variant) => optionalField(resolveSchema(variant, document), "properties")) ||
-    !variants.some((variant) => schemaVariantLabel(variant, document))
+    (!variants.some((variant) => schemaVariantLabel(variant, document)) &&
+      !variants.every(
+        (variant) =>
+          optionalField(variant, "$ref") &&
+          optionalField(resolveSchema(variant, document), "title"),
+      ))
   ) {
     return undefined;
   }

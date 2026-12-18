@@ -1932,6 +1932,7 @@ test(
       [154, "preOAuthModelProviders"],
       [155, "preRetireSavedRepositoryPolicy"],
       [156, "preModelProviderTemplates"],
+      [157, "preGcpWorkloadIdentity"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3992,6 +3993,7 @@ test(
       [154, "preOAuthModelProviders"],
       [155, "preRetireSavedRepositoryPolicy"],
       [156, "preModelProviderTemplates"],
+      [157, "preGcpWorkloadIdentity"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -4425,7 +4427,7 @@ test(
           history === "preOAuthModelProviders" ||
           history === "preModelProviderTemplates"
         ) {
-          // Moving the Template reference must preserve the catalog and its exact credential link.
+          // The provider must keep the same Template, and existing keys must stay static.
           const providerId = `mpr_${randomUUID()}`;
           const before = await db.app.query(
             `WITH template AS (
@@ -4444,11 +4446,13 @@ test(
           );
           await upgrade();
           const after = await db.app.query(
-            `SELECT p.*, t.connection_template_id FROM occ.model_providers p
-             JOIN occ.model_provider_templates t ON t.model_provider_id = p.id WHERE p.id = $1`,
+            `SELECT p.*, t.connection_template_id, v.mode FROM occ.model_providers p
+             JOIN occ.model_provider_templates t ON t.model_provider_id = p.id
+             JOIN occ.static_key_template_versions v ON v.template_id = t.connection_template_id
+             WHERE p.id = $1 AND v.version = 1`,
             [providerId],
           );
-          assert.deepEqual(after.rows, before.rows);
+          assert.deepEqual(after.rows, [{ ...before.rows[0], mode: "static" }]);
         } else if (!beforeTemplates && !beforeNetwork) {
           await upgrade();
         }
@@ -6832,6 +6836,7 @@ test(
       [154, "preOAuthModelProviders"],
       [155, "preRetireSavedRepositoryPolicy"],
       [156, "preModelProviderTemplates"],
+      [157, "preGcpWorkloadIdentity"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7083,6 +7088,7 @@ test(
       [154, "preOAuthModelProviders"],
       [155, "preRetireSavedRepositoryPolicy"],
       [156, "preModelProviderTemplates"],
+      [157, "preGcpWorkloadIdentity"],
     ]) {
       assert.ok(Object.hasOwn(catalogs, history), `Missing catalog for ${history}`);
       histories.set(prefix, history);
@@ -7937,6 +7943,7 @@ test(
       [154, "preOAuthModelProviders"],
       [155, "preRetireSavedRepositoryPolicy"],
       [156, "preModelProviderTemplates"],
+      [157, "preGcpWorkloadIdentity"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -8189,6 +8196,11 @@ test(
           // Interrupt the revision constraint replacement after the catalog and Agent link exist.
           failAt =
             "IF to_regclass('occ.model_providers') IS NULL OR NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'occ.agents'::regclass AND attname = 'model_provider_id') THEN RETURN; END IF;";
+        } else if (history === "preGcpWorkloadIdentity") {
+          // The second ALTER installs the Source constraint. Fail after it to roll back both tables.
+          rollbackEvent = "ddl_command_end";
+          failAt =
+            "IF NOT EXISTS (SELECT FROM pg_constraint WHERE conname='credential_sources_workload_identity_valid') THEN RETURN; END IF;";
         } else if (history === "preOAuthModelProviders") {
           // Fail before the new FK is installed. Rollback must restore the static-only reference.
           failAt =

@@ -1,6 +1,6 @@
 ---
 status: Proposed
-implementation_status: Not implemented
+implementation_status: Partially implemented
 author: stevenlee-oai
 ---
 
@@ -145,6 +145,11 @@ identity access, verify issuance, then retire the API identity's grants.
 
 ## Delivery and verification
 
-The implementation plan should cover OCC TokenService, Helm and the saved
-provider workflow together. All three criteria need live verification on
+[The provider API](https://github.com/openclaw/openclaw-enterprise/pull/8917)
+now uses `connectionTemplateIds` instead of a provider-wide `credentialType`.
+The selected Source determines the authentication method.
+
+The [implementation plan](../plans/20261218-gcp-workload-identity.md) tracks
+[Vertex AI setup](../../docs/guides/console/google-workload-identity.md) and the
+remaining federation source check. All three criteria need live verification on
 both cluster types with test identities and a real Google project.

@@ -1297,6 +1297,7 @@ function assertCredentialSource(source: CredentialSource): void {
       Object.values(backendRef).every((value) => typeof value === "string" && value.length > 0));
   const validOwner =
     (source.type === "static" ||
+      source.type === "gcp-workload-identity" ||
       source.type === "oauth2-refresh-token" ||
       (source.type === "github-app-installation" &&
         typeof source.credentialClientId === "string" &&
@@ -1776,11 +1777,11 @@ function repositories(
     version: ConnectionTemplateVersion,
   ) => {
     validateConnectionTemplateDestinations(version);
-    if (version.mode !== "static" && version.configured && !version.useSharedCallback) {
+    if ("issuer" in version && version.configured && !version.useSharedCallback) {
       const path = connectionCallbackPath(version);
       for (const existing of snapshot.connectionTemplateVersions.values()) {
         if (
-          existing.mode !== "static" &&
+          "issuer" in existing &&
           existing.configured &&
           connectionCallbackPath(existing) === path &&
           (existing.issuer !== version.issuer ||
@@ -1795,7 +1796,8 @@ function repositories(
     }
     if (
       version.templateId !== template.id ||
-      (version.mode === "static") !== (template.current.mode === "static")
+      (version.mode !== template.current.mode &&
+        (!("issuer" in version) || !("issuer" in template.current)))
     ) {
       throw new ResourceStateConflictError(
         "The version must match the template identity and authentication method.",
@@ -2179,7 +2181,7 @@ function repositories(
     },
     findOAuthConnectionTemplateVersion: async (templateId, version) => {
       const found = snapshot.connectionTemplateVersions.get(versionKey(templateId, version));
-      return found === undefined || found.mode === "static" ? undefined : immutableCopy(found);
+      return found === undefined || !("issuer" in found) ? undefined : immutableCopy(found);
     },
     lockConnectionTemplate: findConnectionTemplate,
     createConnectionTemplate: async (template) => {
@@ -2260,7 +2262,7 @@ function repositories(
       !template ||
       (template.namespaceId !== undefined && template.namespaceId !== record.namespaceId) ||
       !version ||
-      version.mode === "static" ||
+      !("issuer" in version) ||
       !client ||
       client.cleanupAfter !== undefined ||
       client.kind !== "oauth2" ||
@@ -2346,10 +2348,10 @@ function repositories(
       [...snapshot.credentialSources.values()]
         .filter(
           (s) =>
-            s.type === "oauth2-refresh-token" &&
+            (s.type === "gcp-workload-identity" ||
+              (s.type === "oauth2-refresh-token" && !s.consent.revocationRequestedBy)) &&
             s.tokenServiceInstanceId === tokenServiceInstanceId &&
             s.state === "ready" &&
-            !s.consent.revocationRequestedBy &&
             s.id > (afterSourceId ?? "") &&
             (snapshot.connectionTokenCustody.get(agentKey(s.namespaceId, s.id))?.nextRefreshAt ??
               "~") <= new Date().toISOString(),
@@ -2944,7 +2946,8 @@ function repositories(
           (template.namespaceId !== undefined && template.namespaceId !== source.namespaceId) ||
           (source.type === "static" &&
             Object.hasOwn(source.config, SOURCE_PROVIDER_PRESET_CONFIG_KEY)) ||
-          (source.type === "static") !== (template.current.mode === "static")
+          source.type !==
+            ("issuer" in template.current ? "oauth2-refresh-token" : template.current.mode)
         ) {
           throw new ResourceStateConflictError(
             "The Source Template is unavailable or incompatible.",
@@ -2962,7 +2965,7 @@ function repositories(
           const client = snapshot.clientRegistrations.get(source.credentialClientId);
           if (
             !version ||
-            version.mode === "static" ||
+            !("issuer" in version) ||
             !client ||
             client.kind !== "oauth2" ||
             client.cleanupAfter !== undefined ||

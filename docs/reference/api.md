@@ -2810,7 +2810,7 @@ List all Installation-wide and Namespace-scoped connection templates
 | --- | --- | --- | --- |
 | `data` | `array<Connection template>` | Yes | — |
 | `data[].createdAt` | `string` | Yes | — |
-| `data[].current` | `OAuth connection template version or OAuth JWT Bearer template version or Static-key connection template version` | Yes | — |
+| `data[].current` | `OAuth connection template version or OAuth JWT Bearer template version or Static key or Google workload identity template version` | Yes | — |
 | **`data[].current`: OAuth connection template version** | — | — | Fields below apply to this variant. |
 | `data[].current.authorizationParameters` | `object<string, string>` | Yes | max properties: 32 |
 | `data[].current.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
@@ -2870,14 +2870,14 @@ List all Installation-wide and Namespace-scoped connection templates
 | `data[].current.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data[].current.type` | `"oauth2"` | Yes | — |
 | `data[].current.version` | `integer` | Yes | minimum: 1 |
-| **`data[].current`: Static-key connection template version** | — | — | Fields below apply to this variant. |
+| **`data[].current`: Static key or Google workload identity template version** | — | — | Fields below apply to this variant. |
 | `data[].current.createdAt` | `string` | Yes | — |
 | `data[].current.destinations` | `array<object>` | Yes | min items: 1; max items: 128 |
 | `data[].current.destinations[].host` | `string` | Yes | min length: 1; max length: 253 |
 | `data[].current.destinations[].method` | `string` | Yes | min length: 1; max length: 16; pattern: ``^[!#$%&'*+.^_`\|~0-9A-Z-]{1,16}$`` |
 | `data[].current.destinations[].path` | `string` | Yes | min length: 1; max length: 512; pattern: `^/` |
 | `data[].current.destinations[].port` | `integer` | Yes | minimum: 1; maximum: 65535 |
-| `data[].current.mode` | `"static"` | Yes | — |
+| `data[].current.mode` | `"static" or "gcp-workload-identity"` | Yes | — |
 | `data[].current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data[].current.version` | `integer` | Yes | minimum: 1 |
 | `data[].displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -2957,7 +2957,7 @@ Create an Installation-wide or Namespace-scoped connection template
 
 **Content type:** `application/json`
 
-**`mode: "static"`**
+**Required fields: `displayName`, `mode`, `destinations`**
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
@@ -2967,7 +2967,7 @@ Create an Installation-wide or Namespace-scoped connection template
 | `destinations[].path` | `string` | Yes | min length: 1; max length: 512; pattern: `^/` |
 | `destinations[].port` | `integer` | Yes | minimum: 1; maximum: 65535 |
 | `displayName` | `string` | Yes | min length: 1; max length: 200 |
-| `mode` | `"static"` | Yes | — |
+| `mode` | `"static" or "gcp-workload-identity"` | Yes | — |
 | `namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
 **`grantType: "jwt_bearer"`**
@@ -3082,7 +3082,7 @@ Example request
 | --- | --- | --- | --- |
 | `data` | `Connection template` | Yes | — |
 | `data.createdAt` | `string` | Yes | — |
-| `data.current` | `OAuth connection template version or OAuth JWT Bearer template version or Static-key connection template version` | Yes | — |
+| `data.current` | `OAuth connection template version or OAuth JWT Bearer template version or Static key or Google workload identity template version` | Yes | — |
 | **`data.current`: OAuth connection template version** | — | — | Fields below apply to this variant. |
 | `data.current.authorizationParameters` | `object<string, string>` | Yes | max properties: 32 |
 | `data.current.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
@@ -3142,14 +3142,14 @@ Example request
 | `data.current.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.type` | `"oauth2"` | Yes | — |
 | `data.current.version` | `integer` | Yes | minimum: 1 |
-| **`data.current`: Static-key connection template version** | — | — | Fields below apply to this variant. |
+| **`data.current`: Static key or Google workload identity template version** | — | — | Fields below apply to this variant. |
 | `data.current.createdAt` | `string` | Yes | — |
 | `data.current.destinations` | `array<object>` | Yes | min items: 1; max items: 128 |
 | `data.current.destinations[].host` | `string` | Yes | min length: 1; max length: 253 |
 | `data.current.destinations[].method` | `string` | Yes | min length: 1; max length: 16; pattern: ``^[!#$%&'*+.^_`\|~0-9A-Z-]{1,16}$`` |
 | `data.current.destinations[].path` | `string` | Yes | min length: 1; max length: 512; pattern: `^/` |
 | `data.current.destinations[].port` | `integer` | Yes | minimum: 1; maximum: 65535 |
-| `data.current.mode` | `"static"` | Yes | — |
+| `data.current.mode` | `"static" or "gcp-workload-identity"` | Yes | — |
 | `data.current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.current.version` | `integer` | Yes | minimum: 1 |
 | `data.displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -3364,7 +3364,7 @@ Get one connection template
 | --- | --- | --- | --- |
 | `data` | `Connection template` | Yes | — |
 | `data.createdAt` | `string` | Yes | — |
-| `data.current` | `OAuth connection template version or OAuth JWT Bearer template version or Static-key connection template version` | Yes | — |
+| `data.current` | `OAuth connection template version or OAuth JWT Bearer template version or Static key or Google workload identity template version` | Yes | — |
 | **`data.current`: OAuth connection template version** | — | — | Fields below apply to this variant. |
 | `data.current.authorizationParameters` | `object<string, string>` | Yes | max properties: 32 |
 | `data.current.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
@@ -3424,14 +3424,14 @@ Get one connection template
 | `data.current.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.type` | `"oauth2"` | Yes | — |
 | `data.current.version` | `integer` | Yes | minimum: 1 |
-| **`data.current`: Static-key connection template version** | — | — | Fields below apply to this variant. |
+| **`data.current`: Static key or Google workload identity template version** | — | — | Fields below apply to this variant. |
 | `data.current.createdAt` | `string` | Yes | — |
 | `data.current.destinations` | `array<object>` | Yes | min items: 1; max items: 128 |
 | `data.current.destinations[].host` | `string` | Yes | min length: 1; max length: 253 |
 | `data.current.destinations[].method` | `string` | Yes | min length: 1; max length: 16; pattern: ``^[!#$%&'*+.^_`\|~0-9A-Z-]{1,16}$`` |
 | `data.current.destinations[].path` | `string` | Yes | min length: 1; max length: 512; pattern: `^/` |
 | `data.current.destinations[].port` | `integer` | Yes | minimum: 1; maximum: 65535 |
-| `data.current.mode` | `"static"` | Yes | — |
+| `data.current.mode` | `"static" or "gcp-workload-identity"` | Yes | — |
 | `data.current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.current.version` | `integer` | Yes | minimum: 1 |
 | `data.displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -3531,7 +3531,7 @@ Rename a connection template or create a version with updated settings
 | `tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `type` | `"oauth2"` | Yes | — |
 
-**`mode: "static"`**
+**Required fields: `mode`, `destinations`**
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
@@ -3541,7 +3541,7 @@ Rename a connection template or create a version with updated settings
 | `destinations[].path` | `string` | Yes | min length: 1; max length: 512; pattern: `^/` |
 | `destinations[].port` | `integer` | Yes | minimum: 1; maximum: 65535 |
 | `displayName` | `string` | No | min length: 1; max length: 200 |
-| `mode` | `"static"` | Yes | — |
+| `mode` | `"static" or "gcp-workload-identity"` | Yes | — |
 
 **`grantType: "authorization_code"`**
 
@@ -3619,7 +3619,7 @@ Example request
 | --- | --- | --- | --- |
 | `data` | `Connection template` | Yes | — |
 | `data.createdAt` | `string` | Yes | — |
-| `data.current` | `OAuth connection template version or OAuth JWT Bearer template version or Static-key connection template version` | Yes | — |
+| `data.current` | `OAuth connection template version or OAuth JWT Bearer template version or Static key or Google workload identity template version` | Yes | — |
 | **`data.current`: OAuth connection template version** | — | — | Fields below apply to this variant. |
 | `data.current.authorizationParameters` | `object<string, string>` | Yes | max properties: 32 |
 | `data.current.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
@@ -3679,14 +3679,14 @@ Example request
 | `data.current.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.type` | `"oauth2"` | Yes | — |
 | `data.current.version` | `integer` | Yes | minimum: 1 |
-| **`data.current`: Static-key connection template version** | — | — | Fields below apply to this variant. |
+| **`data.current`: Static key or Google workload identity template version** | — | — | Fields below apply to this variant. |
 | `data.current.createdAt` | `string` | Yes | — |
 | `data.current.destinations` | `array<object>` | Yes | min items: 1; max items: 128 |
 | `data.current.destinations[].host` | `string` | Yes | min length: 1; max length: 253 |
 | `data.current.destinations[].method` | `string` | Yes | min length: 1; max length: 16; pattern: ``^[!#$%&'*+.^_`\|~0-9A-Z-]{1,16}$`` |
 | `data.current.destinations[].path` | `string` | Yes | min length: 1; max length: 512; pattern: `^/` |
 | `data.current.destinations[].port` | `integer` | Yes | minimum: 1; maximum: 65535 |
-| `data.current.mode` | `"static"` | Yes | — |
+| `data.current.mode` | `"static" or "gcp-workload-identity"` | Yes | — |
 | `data.current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.current.version` | `integer` | Yes | minimum: 1 |
 | `data.displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -4624,7 +4624,7 @@ List connection templates available in this Namespace
 | --- | --- | --- | --- |
 | `data` | `array<Connection template>` | Yes | — |
 | `data[].createdAt` | `string` | Yes | — |
-| `data[].current` | `OAuth connection template version or OAuth JWT Bearer template version or Static-key connection template version` | Yes | — |
+| `data[].current` | `OAuth connection template version or OAuth JWT Bearer template version or Static key or Google workload identity template version` | Yes | — |
 | **`data[].current`: OAuth connection template version** | — | — | Fields below apply to this variant. |
 | `data[].current.authorizationParameters` | `object<string, string>` | Yes | max properties: 32 |
 | `data[].current.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
@@ -4684,14 +4684,14 @@ List connection templates available in this Namespace
 | `data[].current.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data[].current.type` | `"oauth2"` | Yes | — |
 | `data[].current.version` | `integer` | Yes | minimum: 1 |
-| **`data[].current`: Static-key connection template version** | — | — | Fields below apply to this variant. |
+| **`data[].current`: Static key or Google workload identity template version** | — | — | Fields below apply to this variant. |
 | `data[].current.createdAt` | `string` | Yes | — |
 | `data[].current.destinations` | `array<object>` | Yes | min items: 1; max items: 128 |
 | `data[].current.destinations[].host` | `string` | Yes | min length: 1; max length: 253 |
 | `data[].current.destinations[].method` | `string` | Yes | min length: 1; max length: 16; pattern: ``^[!#$%&'*+.^_`\|~0-9A-Z-]{1,16}$`` |
 | `data[].current.destinations[].path` | `string` | Yes | min length: 1; max length: 512; pattern: `^/` |
 | `data[].current.destinations[].port` | `integer` | Yes | minimum: 1; maximum: 65535 |
-| `data[].current.mode` | `"static"` | Yes | — |
+| `data[].current.mode` | `"static" or "gcp-workload-identity"` | Yes | — |
 | `data[].current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data[].current.version` | `integer` | Yes | minimum: 1 |
 | `data[].displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -16051,7 +16051,7 @@ List readable credential sources without revealing credential values
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `data` | `array<object or object or object or object>` | Yes | — |
+| `data` | `array<object or object or object or object or object>` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -16166,6 +16166,17 @@ Register a managed static Source. If you supply connectionTemplateId, OCC valida
 | `secret` | `string` | Yes | min length: 1; max length: 65536; pattern: `^[^\u0000]*$`; Opaque credential value. |
 | `type` | `"static"` | Yes | — |
 
+**RegisterGcpWorkloadIdentitySourceBody (required fields: `name`, `type`, `connectionTemplateId`, `serviceAccountEmail`)**
+
+An Installation administrator selects a workload identity Template and the Google service account OCC impersonates.
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `connectionTemplateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `name` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
+| `serviceAccountEmail` | `string` | Yes | max length: 254; pattern: `^[a-z0-9][-a-z0-9.]*@[a-z0-9][-a-z0-9.]*[.]gserviceaccount[.]com$` |
+| `type` | `"gcp-workload-identity"` | Yes | — |
+
 **RegisterGitHubAppTokenServiceSourceBody (required fields: `name`, `type`, `clientId`, `repositoryRefs`)**
 
 Register a GitHub App installation Source. Select a registered App client. OCC verifies the App, installation and permissions for the selected repositories. Agent access requires a separate grant.
@@ -16210,7 +16221,7 @@ Example request
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `data` | `object or object or object or object` | Yes | — |
+| `data` | `object or object or object or object or object` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -16311,7 +16322,7 @@ Get one readable credential source and its available status
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `data` | `object or object or object or object` | Yes | — |
+| `data` | `object or object or object or object or object` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -16418,7 +16429,7 @@ Example request
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `data` | `object or object or object or object` | Yes | — |
+| `data` | `object or object or object or object or object` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -16485,7 +16496,7 @@ Renew an OAuth or GitHub App installation credential source
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `data` | `object or object or object or object` | Yes | — |
+| `data` | `object or object or object or object or object` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -18468,6 +18479,7 @@ Reusable schema names are referenced by operation request and response tables.
 | --- | --- |
 | `PushAgentCredentialsBody` | `object` |
 | `PushAgentCredentialsResponse` | `object` |
+| `RegisterGcpWorkloadIdentitySourceBody` | `object` |
 | `RegisterGitHubAppTokenServiceSourceBody` | `object` |
 | `RegisterTokenServiceSourceBody` | `object` |
 | `ScimAdministrationError` | `object` |
@@ -18481,7 +18493,7 @@ Reusable schema names are referenced by operation request and response tables.
 | `OAuth connection template version` | `object` |
 | `OAuth JWT Bearer template version` | `object` |
 | `Connection template` | `object` |
-| `Static-key connection template version` | `object` |
+| `Static key or Google workload identity template version` | `object` |
 | `Model offered by this provider` | `object` |
 | `Model Provider` | `object` |
 | `PluginApprovers` | `array<object>` |

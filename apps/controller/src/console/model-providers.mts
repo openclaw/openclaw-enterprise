@@ -12,6 +12,7 @@ import {
   requestFailure,
   refusedAsNonAdministrator,
 } from "./api-client.mjs";
+import { templateChoiceLabel } from "./credential-consent.mjs";
 import { connectionTemplates, openConnectionTemplateEditor } from "./connection-templates.mjs";
 import {
   button,
@@ -258,19 +259,11 @@ export async function providerEnrollmentTemplates(
   const templates = (await context.request(base + "/connection-templates")) as ConnectionTemplate[];
   return templates.filter(
     (t) =>
+      // Only Installation administrators can enroll a Google service account in Credentials.
+      t.current.mode !== "gcp-workload-identity" &&
       provider.connectionTemplateIds.includes(t.id) &&
       modelProviderRequestApproved(provider, t.current),
   );
-}
-
-export function providerTemplateLabel(template: ConnectionTemplate, choices: ConnectionTemplate[]) {
-  const { id, displayName, current } = template;
-  const method = current.mode === "manual" ? "OAuth account" : "API key";
-  const duplicate = choices.some(
-    (other) =>
-      other.id !== id && other.displayName === displayName && other.current.mode === current.mode,
-  );
-  return `${displayName} · ${method}` + (duplicate ? " · " + id : "");
 }
 
 export function renderModelProviders(context: Context) {
@@ -519,7 +512,7 @@ export function openModelProviderEditor(
     const row = element(
       "div",
       {},
-      element("label", {}, checkbox, " " + providerTemplateLabel(template, matching)),
+      element("label", {}, checkbox, " " + templateChoiceLabel(template, matching)),
     );
     const { destinations } = current;
     if (
@@ -607,7 +600,7 @@ export function openModelProviderEditor(
       currentNamespace: null,
       initialAvailability: null,
       lockAvailability: true,
-      lockAuthentication: true,
+      destinationsOnly: true,
       example: {
         displayName: name.value.trim(),
         mode: "static",
@@ -691,7 +684,7 @@ export function openModelProviderEditor(
     element(
       "p",
       { className: "hint" },
-      "Choose which templates Agent creators can use. Create API key templates here or set up OAuth in Credentials.",
+      "Create API key or Google workload identity templates here. Set up OAuth in Credentials.",
     ),
     compatibility,
     element(

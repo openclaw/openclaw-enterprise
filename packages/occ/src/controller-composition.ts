@@ -569,6 +569,8 @@ function createCredentialServices({
     timestamp: resourceValues.timestamp,
   });
   const oauthConsent = createOAuthConsent({
+    installationId,
+    authorizationDecision: authority.authorizationDecision,
     pluginDrivers: () => drivers.enabledPluginDrivers(),
     holdNamespaceAuthority: iamPolicy.holdNamespaceAuthority,
     read: transactions.read,

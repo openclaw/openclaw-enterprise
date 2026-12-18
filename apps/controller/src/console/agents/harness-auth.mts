@@ -8,8 +8,8 @@ import type {
 import { namedDenial, requestFailure, responseFields } from "../api-client.mjs";
 import { button, element, setUnavailable, statusBlock } from "../dom.mjs";
 import { normalizeOpenAiBaseUrl } from "../openai-endpoint-url.mjs";
-import { providerEnrollmentTemplates, providerTemplateLabel } from "../model-providers.mjs";
-import { isOAuthTemplate } from "../credential-consent.mjs";
+import { providerEnrollmentTemplates } from "../model-providers.mjs";
+import { isOAuthTemplate, templateChoiceLabel } from "../credential-consent.mjs";
 import { describeFailure } from "./list.mjs";
 import {
   createFailure,
@@ -183,9 +183,13 @@ export function credentialSourceOperateDenial(cause: unknown, id: string, curren
 /** Model-specific admission candidates; saving still checks exact Source operate. */
 export const modelCredentialSourceSelection = {
   sourceLabel(source: CredentialSourceSummary, purpose: ModelSourcePurpose | undefined) {
-    return typeof purpose === "object"
-      ? source.name + (source.type === "static" ? " · API key" : " · OAuth")
-      : source.name;
+    if (typeof purpose !== "object") {
+      return source.name;
+    }
+    if (source.type === "gcp-workload-identity") {
+      return source.name + " · Google workload identity";
+    }
+    return source.name + (source.type === "static" ? " · API key" : " · OAuth");
   },
   eligible(source: CredentialSourceSummary, purpose: ModelSourcePurpose | undefined) {
     if (source.state !== "ready") {
@@ -196,6 +200,7 @@ export const modelCredentialSourceSelection = {
         source.connectionTemplateId !== undefined &&
         purpose.connectionTemplateIds.includes(source.connectionTemplateId) &&
         (source.type === "static" ||
+          source.type === "gcp-workload-identity" ||
           (source.oauthConsentKind === "connection_template" && !source.reconnectRequired))
       );
     }
@@ -304,7 +309,7 @@ export async function addProviderCredential(
         statusBlock(
           "warning",
           null,
-          "No matching Connection Template is available. Ask an administrator to check the provider.",
+          "No credentials can be added here. Ask an Installation administrator to create one in Credentials.",
         ),
       );
     } else if (templates.length === 1) {
@@ -315,7 +320,7 @@ export async function addProviderCredential(
           "div",
           { className: "stack" },
           element("p", {}, "Choose a Connection Template."),
-          ...templates.map((t) => button(providerTemplateLabel(t, templates), () => enroll(t))),
+          ...templates.map((t) => button(templateChoiceLabel(t, templates), () => enroll(t))),
         ),
       );
     }

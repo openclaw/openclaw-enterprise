@@ -14,11 +14,11 @@ before Harness startup.
 
 ## Entry Points
 
-- Trigger: Source registration, binding, deployment, withdrawal, update, retry or retirement.
+- Trigger: Source lifecycle operation.
 - Source: `packages/occ/src/managed-credential-sources.ts:createManagedCredentialSource`
 - Source: `packages/occ/src/agent-deployment-admission.ts:createAgentDeploymentAdmission`
 - Source: `packages/occ/src/agent-credential-retry.ts:pushAgentCredentials`
-- Context: ready Namespace, TokenService, Sandbox, Credential Proxy and Source permissions.
+- Context: ready Namespace and Source permissions.
 
 ## Flow
 
@@ -63,11 +63,9 @@ graph TD
 
 OCC checks `credential_source:create`, validates any Static Template, grants access, audits creation and returns nonsecret metadata. TokenService [stores the credential](token-service-static-custody.md).
 
-Installation startup rejects retired `credential_gateway` and `credential_refresh`
-Backend members (`packages/occ/src/backends.ts:validateOpenShellBackend`).
+Startup rejects `credential_gateway` and `credential_refresh` (`packages/occ/src/backends.ts:validateOpenShellBackend`).
 
-[Production startup](production-startup.md) accepts OpenShell TokenService. The
-Driver checks the [credential size limit](../reference/credential-sources/openshell.md#static-sources)
+[Production OpenShell TokenService](production-startup.md) checks the [credential size limit](../reference/credential-sources/openshell.md#static-sources)
 before importing profiles or changing Providers.
 
 Public metadata uses a separate Sandbox rule. The [protected metadata Source](../reference/credential-sources/protected-repository-metadata.md) is retired.
@@ -100,7 +98,7 @@ Failed registrations remain unusable but removable.
 
 OCC binds login to actor, Namespace, optional Agent and TokenService, then claims the PostgreSQL session before polling. After exchange, OCC checks Agent and Source permissions, session version, expiry and TokenService ownership before storage. Expired logins cannot publish; closing a completed session keeps the Source available.
 
-GitHub App Sources follow the [issuance and renewal flow](#issue-and-renew-a-github-installation-token).
+See [GitHub App token renewal](#issue-and-renew-a-github-installation-token).
 
 <a id="3-bind-and-admit-an-agent-revision"></a>
 
@@ -218,6 +216,12 @@ With OpenShell custody, TokenService updates the Workspace Provider, the Proxy c
 
 Failed delivery preserves custody. PATCH audits both outcomes (`503 DEPENDENCY_UNAVAILABLE`). OAuth retries until renewal.
 
+#### Issue and renew a Google access token
+
+For [Google workload identity](../guides/console/google-workload-identity.md),
+`issueGoogleAccessToken` impersonates the Source’s service account at registration
+and renewal without a refresh token.
+
 <a id="6-issue-and-renew-a-github-installation-token"></a>
 
 #### Issue and renew a GitHub installation token
@@ -260,7 +264,7 @@ TokenService deletes the Provider and profile.
 
 `packages/occ/src/managed-credential-sources.ts:createManagedCredentialSource`, `packages/occ/src/plugin-discovery.ts:withPluginDiscoveryCredential`, `apps/controller/src/drivers/plugin/hosted-catalog.ts`
 
-Under ordinary Source creation grants, a caller enrolls a static `codex-pat` preset Source in TokenService custody. Hosted Apps resolves it, Plugin Driver verifies the account, and Agent admission records it for Proxy delivery. See [Enroll a Codex PAT Source](../guides/deploy/credential-lifecycle.md#enroll-a-codex-pat-source).
+After [standard Source enrollment](../guides/deploy/credential-lifecycle.md#enroll-a-codex-pat-source), Hosted Apps resolves the static `codex-pat`, Plugin Driver verifies the account and admission records Proxy delivery.
 
 ## Debugging and Verification
 
@@ -283,6 +287,7 @@ Retry audit and `credential.resolution_failed` or `credential.delivery_failed` l
 ## Changelog
 
 - 2026-12-18 07:21: Check the selected Source's own Template. (authoring-run/7e913446-3610-477f-aff5-98deffc6bc52 - 6a093985fca32cfebd22da37421e32d89dfde66d)
+- 2026-12-18 02:19: Trace API workload impersonation and renewal. (authoring-run/0b0de614-2088-433a-8731-0a7050f7d94d - 51700596c318f4ecd76ff0578a4e30d0a95a909a)
 - 2026-12-18 02:12: Consolidate Template checks at admission. (authoring-run/a802a331-c31b-4b98-9497-096865ff9f2e - 667ecd6141a776f297e9cd083e2a487f124cb0ce)
 - 2026-12-17 22:28: Trace inference approval against original consent and current settings. (authoring-run/25cfba32-f5c4-4473-90c2-6b331e3bdb26 - 0086c25c9a736f3f147373cc498689c2171b68d3)
 - 2026-12-16 19:34: Reconcile network and readiness checks. (authoring-run/4dbd5140-d5a7-4f61-abcf-f5ce2bd15be8 - 7a2f6cf2699b63cceb6c66d8faae8c2b0db2ab01)

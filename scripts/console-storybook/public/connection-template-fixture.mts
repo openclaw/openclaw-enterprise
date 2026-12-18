@@ -1,5 +1,11 @@
 import { fixtureError as error, fixtureResponse as response } from "./preview-rules.mts";
-import { previewResearchAccount } from "./scenario-groups/credential-sources.mts";
+import {
+  previewResearchAccount,
+  previewVertexAccount,
+  previewWorkloadIdentity,
+  vertexBaseUrl,
+  vertexDestination,
+} from "./scenario-groups/credential-sources.mts";
 
 function entraEndpoints(audience: string) {
   const base = "https://login.microsoftonline.com/" + audience;
@@ -19,6 +25,7 @@ export function createConnectionTemplateFixture(
   createdAt: string,
   namespaceId: string,
   nextId: (prefix: string) => string,
+  administer: boolean,
 ) {
   const githubAppRegistration = {
     appId: "12345",
@@ -129,7 +136,7 @@ export function createConnectionTemplateFixture(
     };
   }
   function savedSettings(config: Record<string, unknown>) {
-    if (config.mode === "static") {
+    if (config.mode === "static" || config.mode === "gcp-workload-identity") {
       return config;
     }
     if (config.mode === "mcp_discovery") {
@@ -457,6 +464,53 @@ export function createConnectionTemplateFixture(
   }
   const providers = new Map<string, Record<string, unknown>>();
   if (mode === "model-providers") {
+    const vertex = previewVertexAccount.consent;
+    const { connectionTemplateId, type } = previewWorkloadIdentity;
+    templates.push({
+      id: connectionTemplateId,
+      displayName: "Vertex AI",
+      createdAt,
+      current: {
+        templateId: connectionTemplateId,
+        version: 1,
+        createdAt,
+        mode: type,
+        destinations: [{ ...vertexDestination, method: "POST" }],
+      },
+    });
+    templates.push({
+      id: previewVertexAccount.connectionTemplateId,
+      displayName: "Vertex sign-in",
+      createdAt,
+      current: {
+        ...existingGoogle.current,
+        ...callbackSettings(false, vertex.issuer),
+        templateId: previewVertexAccount.connectionTemplateId,
+        scopes: vertex.requestedScopes,
+        destinations: vertex.destinations,
+      },
+    });
+    oauthClients.push({
+      kind: "oauth2",
+      id: vertex.oauthClientId,
+      displayName: "Vertex client",
+      namespaceId,
+      issuer: vertex.issuer,
+      allowedTokenUrls: [vertex.tokenUrl],
+      clientId: vertex.clientId,
+      tokenEndpointAuthMethod: "client_secret_post",
+      createdAt,
+    });
+    const vertexId = "mpr_00000000-0000-4000-8000-000000000031";
+    providers.set(vertexId, {
+      id: vertexId,
+      displayName: "Vertex AI",
+      connectionTemplateIds: [connectionTemplateId, previewVertexAccount.connectionTemplateId],
+      baseUrl: vertexBaseUrl.href,
+      protocol: "openai-completions",
+      models: [{ id: "google/gemini-2.5-flash", name: "Gemini Flash" }],
+      settingsFingerprint: "31".repeat(32),
+    });
     const port = 8443;
     const { consent } = previewResearchAccount;
     const researchHost = "inference.research.example";
@@ -590,6 +644,7 @@ export function createConnectionTemplateFixture(
           (template) =>
             (!template.namespaceId || template.namespaceId === namespaceId) &&
             isRecord(template.current) &&
+            (administer || template.current.mode !== "gcp-workload-identity") &&
             (!pluginId ||
               (query?.get("slotId") === "account" &&
                 accountPlugins.get(String(template.id)) === pluginId)),
@@ -812,8 +867,8 @@ export function createConnectionTemplateFixture(
           template.displayName = displayName;
         }
         const sameStaticSettings =
-          config.mode === "static" &&
-          template.current.mode === "static" &&
+          (config.mode === "static" || config.mode === "gcp-workload-identity") &&
+          template.current.mode === config.mode &&
           JSON.stringify(config.destinations) === JSON.stringify(template.current.destinations);
         if (config.mode !== undefined && !sameStaticSettings) {
           template.current = {

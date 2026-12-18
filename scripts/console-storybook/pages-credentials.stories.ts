@@ -96,3 +96,5 @@ export const GitHubAppVerificationFailed = story("credentialsGitHubAppVerificati
 export const RotateGitHubAppKey = story("credentialsRotateGitHubApp");
 export const RotateAfterApprovalChange = story("credentialsRotateAfterApprovalChange");
 export const MemberAccess = story("credentialsMemberAccess");
+
+export const CredentialsWorkloadIdentity = story("credentialsWorkloadIdentity");

@@ -1,7 +1,7 @@
 ---
 created: 2026-11-25
-updated: 2026-12-10
-last_updated_session: authoring-run/60329860-9d80-4706-9de8-dcbf76b589c3
+updated: 2026-12-18
+last_updated_session: authoring-run/0b0de614-2088-433a-8731-0a7050f7d94d
 ---
 
 # Console Credential Source discovery and creation
@@ -62,6 +62,13 @@ The dialog lists built-in OpenAI API key, Codex PAT, Codex OAuth, and plain stat
 or a plain static credential. These pickers need no Template discovery.
 Cancel discards the value and keeps the previous selection.
 
+For [Google workload identity](../../guides/console/google-workload-identity.md),
+the Console sends the Template ID, Source name and service account email.
+OCC rechecks Installation administration before the API exchanges its workload
+identity through the Google SDK. The Source appears only after the first
+token enters custody. If issuance fails, check Google IAM and the API Pod
+identity. The Console never receives a token.
+
 For a static choice, Console sends the name and write-only value to the Source POST route, then clears the value field. OpenAI and Codex PAT include their approved model preset; a static Template includes its Template ID; plain static includes neither. The API checks Source `create`, Template availability when selected, and TokenService support. Console verifies the returned public identity, state, preset, and Template association, then selects the new Source in the calling picker. On the Credentials page, `credential-sources.mts:refreshCreated` refreshes the inventory instead. A confirmed Source may still be unreadable. A denied or uncertain result blocks resubmission; a `409` can occur after custody begins. Refresh checks the inventory, and an absent Source requires operator inspection before retry.
 
 ### 4. Complete Template OAuth consent
@@ -106,6 +113,7 @@ The next owner is [Agent creation](agent-creation.md), which lists compatible sa
 
 ## Changelog
 
+- 2026-12-18 02:19: Document Google account enrollment. (authoring-run/0b0de614-2088-433a-8731-0a7050f7d94d - 51700596c318f4ecd76ff0578a4e30d0a95a909a)
 - 2026-12-10 16:38: Document the shared create dialog and caller-specific result. (authoring-run/60329860-9d80-4706-9de8-dcbf76b589c3 - 066513055089a6f5f3123afedfd881fd00e3934d)
 - 2026-12-04 23:33: Describe the Source collection as the Credentials inventory. (authoring-run/bb321b99-dc14-445a-b6d1-6f09838da4ba - aaf482fc9c7fca05a96a50d53f22b18891680724)
 

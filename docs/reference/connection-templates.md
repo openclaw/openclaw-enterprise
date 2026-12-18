@@ -1,15 +1,14 @@
 # Connection templates and OAuth clients
 
-Installation administrators manage Static and OAuth Templates for an Installation
-or Namespace under **Credentials → Connection templates**.
+Installation administrators manage Templates under **Credentials → Connection templates**.
 
 [Saved Model Providers](drivers/kubernetes-compute/model-provider.md#saved-model-providers)
-can offer multiple Installation-wide Static or manual OAuth Templates.
+can offer multiple Installation-wide Templates: Static, manual OAuth or
+[Google workload identity](../guides/console/google-workload-identity.md).
 Each must approve the inference `POST`, not discovery’s `GET`.
 
 For OAuth, [save the Template](#create-a-template), [register the callback](#register-the-callback)
-with the provider and register a compatible Client in OCC. At sign-in, select
-an Installation Client or one in the current Namespace.
+and register a compatible Client. At sign-in, select an Installation or Namespace Client.
 
 ## Register a client
 
@@ -78,14 +77,14 @@ Plugin examples are available only from
 [plugin details or **Connect account**](../guides/topics/openclaw-plugins.md#select-a-plugin-and-account).
 
 **Template availability** defaults to the current readable Namespace, if any.
-Choose **Installation-wide** to share across Namespaces. You cannot change availability
-or authentication method (**Static Template** or **OAuth**) after creation.
+Choose **Installation-wide** to share across Namespaces. Availability and
+authentication method are immutable.
 
-Select **Static Template** for a credential an operator supplies and replaces.
+Choose **Static Template** for an operator-supplied key or **Google workload identity** for impersonation.
 Enter the **Template name** and add each allowed **Method**, **Host**, **Port**
 and **Path** under **API destinations**. A terminal `/**` includes the path
 subtree. Choose **Create template**. Use **Edit** and **Save changes** to
-rename the Template or change destinations. Static Templates need no Client.
+rename the Template or change destinations. Neither needs a Client.
 
 New Installations have no Google Template. The
 [Google Workspace example](../guides/console/secrets.md#share-one-sign-in-across-google-mcp-servers)
@@ -248,6 +247,7 @@ Connect through the API in three steps.
    with Namespace `credential_source:create` permission. For manual OAuth plugin slots,
    supply `pluginId` and `slotId` to list manual Templates permitting at least one slot request.
    Unknown or ambiguous slots return no matches. A single parameter returns `400`.
+   Only Installation administrators see Google workload identity Templates here.
    For sign-in, choose `current.grantType: authorization_code` with `current.redirectUri`.
 2. List compatible clients with `GET /namespaces/{namespaceId}/connections/oauth-clients`
    and the `connectionTemplateId` query parameter. Send the chosen template and

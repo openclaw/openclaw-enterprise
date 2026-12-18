@@ -33,15 +33,18 @@ a Harness.
 
 Check the preview. Select one or more Installation-wide Connection Templates.
 Each must approve the inference POST, including the host, port and path.
-For example, offer both options below for the same endpoint and model list:
+Choose the methods your endpoint accepts:
 
 - **API key**: Select or create a Static Template. Use a DNS name or a
   [private IPv4 address](../../credential-sources/managed-static.md#custom-openai-compatible-endpoints).
+- **[Google workload identity](../../../guides/console/google-workload-identity.md)**:
+  An Installation administrator creates the Namespace Source in **Credentials**.
+  OCC TokenService impersonates the Google service account on that Source.
 - **OAuth account**: [Set up a manual OAuth Template and Client](../../connection-templates.md)
   first. Use a DNS name and explicitly select `POST` for the inference path.
 
-In **Create Agent**, select an existing **Model credential** or **Add new credential…**.
-Only a new credential needs a Template choice, and only if several match.
+In **Create Agent**, select one **Model credential**. To add a key or sign in,
+select **Add new credential…**. Choose a Template if several support enrollment here.
 
 For OAuth, both the Template at sign-in and its current version must approve
 the request. Reconnect if the issuer or token URL changes, or if the original

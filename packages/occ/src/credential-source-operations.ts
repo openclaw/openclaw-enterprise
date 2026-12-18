@@ -11,6 +11,7 @@ import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
 import {
   credentialSourceMetadata,
+  workloadIdentityMetadata,
   githubAppCredentialSourceMetadata,
   oauthCredentialSourceMetadata,
   type CredentialSourceManagementMetadata,
@@ -118,7 +119,7 @@ export function createCredentialSourceOperations(dependencies: CredentialSourceD
       }
       if (source.type === "static" || source.state !== "ready") {
         throw new ResourceStateConflictError(
-          "Only a ready TokenService OAuth or GitHub App installation Source can be renewed.",
+          "Only a ready, renewable TokenService Source can be renewed.",
         );
       }
       return source;
@@ -136,6 +137,9 @@ export function createCredentialSourceOperations(dependencies: CredentialSourceD
         );
         if (current === undefined || current.type !== source.type || current.state !== "ready") {
           throw new ResourceStateConflictError("The credential Source was retired during renewal.");
+        }
+        if (current.type === "gcp-workload-identity") {
+          return workloadIdentityMetadata(current);
         }
         return current.type === "github-app-installation"
           ? githubAppCredentialSourceMetadata(current)
@@ -186,6 +190,9 @@ export function createCredentialSourceOperations(dependencies: CredentialSourceD
       }
       return source;
     });
+    if (source.type === "gcp-workload-identity") {
+      return workloadIdentityMetadata(source);
+    }
     if (source.type === "static") {
       return credentialSourceMetadata(source);
     }
@@ -241,6 +248,9 @@ export function createCredentialSourceOperations(dependencies: CredentialSourceD
           sources.map(async (source) => {
             if (source.type === "github-app-installation") {
               return githubAppCredentialSourceMetadata(source);
+            }
+            if (source.type === "gcp-workload-identity") {
+              return workloadIdentityMetadata(source);
             }
             const metadata =
               source.type === "static"

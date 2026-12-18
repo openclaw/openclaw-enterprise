@@ -187,19 +187,34 @@ export function createSourceForm(
     help: multiline ? "Spaces kept; line breaks normalized." : "Enter a single-line value.",
   });
   value.before(reveal);
+  const account = element("input", {
+    id: "credential-source-service-account",
+    type: "email",
+    required: true,
+    autocomplete: "off",
+    placeholder: "vertex@project.iam.gserviceaccount.com",
+  });
+  const accountField = field({
+    label: "Google service account email",
+    control: account,
+    help: "Only Installation administrators can create this Source. Grant the API workload identity access to impersonate this account.",
+  });
+  let workloadIdentity = false;
+  const valueHint = element(
+    "p",
+    { className: "hint" },
+    picker
+      ? "This Source stays in Credentials even if you cancel setup. You cannot read the value back."
+      : "The value is write-only and cannot be read back.",
+  );
   const staticFields = element(
     "div",
     { className: "stack" },
     field({ label: "Source name", control: name }),
     valueField,
+    accountField,
     picker?.deliveryHint ? element("div", { className: "hint" }, picker.deliveryHint) : null,
-    element(
-      "p",
-      { className: "hint" },
-      picker
-        ? "This Source stays in Credentials even if you cancel setup. You cannot read the value back."
-        : "The value is write-only and cannot be read back.",
-    ),
+    valueHint,
   );
   const details = element("div", { className: "stack" });
   const result = element("div", { role: "status" });
@@ -238,7 +253,12 @@ export function createSourceForm(
   function updateSubmit(disabled = false) {
     submit.disabled = pending || submissionBlocked || disabled;
   }
-  function showStatic(templateId?: string) {
+  function showStatic(templateId?: string, useWorkloadIdentity = false) {
+    workloadIdentity = useWorkloadIdentity;
+    valueField.hidden = workloadIdentity;
+    accountField.hidden = !workloadIdentity;
+    account.value = "";
+    valueHint.hidden = workloadIdentity;
     details.append(staticFields);
     if (templateId) {
       details.append(
@@ -266,7 +286,10 @@ export function createSourceForm(
         : choice.value === "model:codex-pat"
           ? "codex-pat"
           : undefined;
-    if ((!preset && !templateId && choice.value !== "plain") || !validateFields([name, value])) {
+    if (
+      (!preset && !templateId && choice.value !== "plain") ||
+      !validateFields([name, workloadIdentity ? account : value])
+    ) {
       return;
     }
     const sourceName = name.value.trim();
@@ -276,6 +299,7 @@ export function createSourceForm(
     submit.disabled = true;
     name.disabled = true;
     choice.disabled = true;
+    account.disabled = true;
     value.disabled = true;
     reveal.disabled = true;
     result.replaceChildren(element("p", {}, "Creating Source…"));
@@ -294,16 +318,23 @@ export function createSourceForm(
         {
           method: "POST",
           expectedStatus: 201,
-          body: {
-            name: sourceName,
-            type: "static",
-            ...(preset
-              ? { config: { provider_preset: preset } }
-              : templateId
-                ? { connectionTemplateId: templateId }
-                : {}),
-            secret: value.value,
-          },
+          body: workloadIdentity
+            ? {
+                name: sourceName,
+                type: "gcp-workload-identity",
+                connectionTemplateId: templateId,
+                serviceAccountEmail: account.value.trim(),
+              }
+            : {
+                name: sourceName,
+                type: "static",
+                ...(preset
+                  ? { config: { provider_preset: preset } }
+                  : templateId
+                    ? { connectionTemplateId: templateId }
+                    : {}),
+                secret: value.value,
+              },
         },
       );
       value.value = "";
@@ -313,7 +344,8 @@ export function createSourceForm(
       if (
         !source ||
         source.name !== sourceName ||
-        source.type !== "static" ||
+        source.type !== (workloadIdentity ? "gcp-workload-identity" : "static") ||
+        (workloadIdentity && source.serviceAccountEmail !== account.value.trim()) ||
         source.state !== "ready" ||
         source.modelPreset !== preset ||
         returnedPreset !== preset ||
@@ -358,6 +390,7 @@ export function createSourceForm(
       cancel.disabled = false;
       name.disabled = false;
       choice.disabled = !!picker;
+      account.disabled = false;
       value.disabled = false;
       reveal.disabled = false;
       if (created) {

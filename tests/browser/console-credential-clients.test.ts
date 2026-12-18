@@ -658,19 +658,26 @@ test("an administrator publishes a model provider with a matching static templat
   assert.ok(await editor.getByRole("radio", { name: "All discovered models" }).isChecked());
   const discoveryPreview = editor.getByText("GET https://10.42.0.12:8443/team/ai/models");
   await discoveryPreview.waitFor();
-  await editor.getByRole("button", { name: "Create connection template" }).click();
-  const template = dialog(page, "Create connection template");
-  assert.equal(await template.getByLabel("Authentication method").isDisabled(), true);
-  const creatingTemplate = responseTo(page, "POST", fixture.origin + "/connection-templates");
-  await template.getByRole("button", { name: "Create template" }).click();
-  const created = await creatingTemplate;
-  assert.equal(created.status(), 201, await created.text());
-  const approved = (await created.json()).data;
-  assert.equal(approved.namespaceId, undefined);
-  assert.deepEqual(approved.current.destinations, [
-    { method: "POST", host: "10.42.0.12", port: 8443, path: "/team/ai/responses" },
-  ]);
-  await template.waitFor({ state: "hidden" });
+  for (const mode of ["static", "gcp-workload-identity"]) {
+    await editor.getByRole("button", { name: "Create connection template" }).click();
+    const template = dialog(page, "Create connection template");
+    const method = template.getByLabel("Authentication method");
+    assert.equal(await method.locator("option:checked").textContent(), "Static Template");
+    if (mode !== "static") {
+      await method.selectOption({ label: "Google workload identity" });
+    }
+    const creatingTemplate = responseTo(page, "POST", fixture.origin + "/connection-templates");
+    await template.getByRole("button", { name: "Create template" }).click();
+    const created = await creatingTemplate;
+    assert.equal(created.status(), 201, await created.text());
+    const approved = (await created.json()).data;
+    assert.equal(approved.namespaceId, undefined);
+    assert.equal(approved.current.mode, mode);
+    assert.deepEqual(approved.current.destinations, [
+      { method: "POST", host: "10.42.0.12", port: 8443, path: "/team/ai/responses" },
+    ]);
+    await template.waitFor({ state: "hidden" });
+  }
 
   // Chat Completions on the same host needs a different request authorization.
   const format = editor.getByLabel("API format", { exact: true });
@@ -700,14 +707,26 @@ test("an administrator publishes a model provider with a matching static templat
   assert.ok(await edit.getByRole("radio", { name: "Specific models" }).isChecked());
   assert.ok(await edit.getByRole("checkbox", { name: /Show only models/ }).isChecked());
   assert.equal(await edit.getByLabel("Default model", { exact: true }).inputValue(), "qwen3-32b");
-  const choice = edit.getByRole("checkbox", { name: "Team gateway · API key" });
-  assert.ok(await choice.isChecked());
-  await choice.uncheck();
+  for (const name of ["Team gateway · API key", "Team gateway · Google workload identity"]) {
+    const choice = edit.getByRole("checkbox", { name });
+    assert.ok(await choice.isChecked());
+    await choice.uncheck();
+  }
   await edit.getByRole("button", { name: "Save provider" }).click();
   await edit.getByText("Choose at least one matching connection template.").waitFor();
 
-  // The same member can create Agents in only one of two readable Namespaces.
+  // Both Templates inherit the provider name. An admin must be able to tell them apart.
   const team = await fixture.createNamespace("Research", { ready: true });
+  await page.goto(fixture.origin + credentialsUrl(team));
+  await page.getByRole("button", { name: "Create Credential Source", exact: true }).click();
+  const source = dialog(page, "Create Credential Source");
+  const method = source.getByLabel("Preset or Connection Template");
+  await method.selectOption({ label: "Team gateway · Google workload identity" });
+  await source.getByLabel("Google service account email").waitFor();
+  await method.selectOption({ label: "Team gateway · API key" });
+  await source.getByLabel("Credential value", { exact: true }).waitFor();
+
+  // The same member can create Agents in only one of two readable Namespaces.
   const other = await fixture.createNamespace("Operations", { ready: true });
   const member = await fixture.createNamespaceMember("provider-reader", team.id, MEMBER_WRITE);
   grantRole(fixture.policy, member.principal.id, {

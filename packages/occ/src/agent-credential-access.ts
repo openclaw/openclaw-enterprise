@@ -463,6 +463,14 @@ export function createAgentCredentialAccess({
       );
     }
     const current = template.current;
+    if (source.type === "gcp-workload-identity") {
+      if (label !== "model" || current.mode !== source.type) {
+        throw new ResourceStateConflictError(
+          "Select a Model Provider with the same Google workload identity Template.",
+        );
+      }
+      return { template };
+    }
     if (source.type === "static") {
       if (current.mode !== "static") {
         throw new ResourceStateConflictError(
@@ -472,7 +480,7 @@ export function createAgentCredentialAccess({
       return { template };
     }
     if (
-      current.mode === "static" ||
+      !("issuer" in current) ||
       source.type !== "oauth2-refresh-token" ||
       source.consent.kind !== "connection_template" ||
       source.consent.revocationRequestedBy !== undefined ||
@@ -547,6 +555,11 @@ export function createAgentCredentialAccess({
     plannedApiKey = false,
   ) {
     if (id === undefined) {
+      if (source?.type === "gcp-workload-identity") {
+        throw new ResourceStateConflictError(
+          "Select a Model Provider for this Google workload identity.",
+        );
+      }
       if (
         source?.type === "oauth2-refresh-token" &&
         source.consent.kind === "connection_template"

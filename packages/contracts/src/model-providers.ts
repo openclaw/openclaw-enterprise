@@ -125,7 +125,7 @@ export function modelProviderRequestApproved(
     const prefix = destination.path.slice(0, -3);
     return request.path === prefix || request.path.startsWith(prefix + "/");
   }
-  if (template.mode === "static") {
+  if (!("issuer" in template)) {
     return template.destinations.some((row) => row.method === request.method && matches(row));
   }
   return (

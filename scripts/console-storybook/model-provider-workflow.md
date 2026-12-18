@@ -70,6 +70,11 @@ sign-in.
 In **Pages/Agent detail → Change provider authentication**, replace the draft key
 with **Research account**.
 
+In **Pages/Credentials → Google workload identity**, create **Research Vertex**
+with `vertex@example.iam.gserviceaccount.com`, without a key.
+In **Pages/Create Agent → Vertex AI with Google workload identity**, switch from
+**Vertex account** to **Research Vertex**. Select **Gemini Flash**.
+
 In **Proxy without saved model providers**, check that **Research shared** and
 **Add model provider** are unavailable. For the built-in **OpenAI** provider,
 check that you can still select **Research model** as the API key credential.
