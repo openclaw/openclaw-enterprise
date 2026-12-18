@@ -1777,8 +1777,10 @@ test(
     const sandboxOnlyApp = createApp(await selectedController(sandboxOnly));
     const unpaired = await request("GET", "/installation", undefined, 200, sandboxOnlyApp);
     assert.equal(unpaired.capabilities.dedicatedModelDelivery, undefined);
+    assert.equal(unpaired.capabilities.savedModelProviders, undefined);
     const paired = await request("GET", "/installation", undefined, 200);
     assert.equal(paired.capabilities.dedicatedModelDelivery, "proxy");
+    assert.equal(paired.capabilities.savedModelProviders, true);
 
     const setNetworkingAdditions = async (
       agentId: string,

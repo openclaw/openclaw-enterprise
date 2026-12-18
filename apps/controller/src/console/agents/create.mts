@@ -3436,6 +3436,7 @@ function renderAgentForm(
   }
   const usesModelSourcePicker = () => !binding;
   const dedicatedModelDelivery = () => installationCapabilities?.dedicatedModelDelivery;
+  const supportsSavedProviders = () => installationCapabilities?.savedModelProviders === true;
   function modelDeliveryRefusal() {
     if (!capabilityDiscoveryDone) {
       return "The Console must check model credential delivery before you can add a credential.";
@@ -3717,7 +3718,7 @@ function renderAgentForm(
     providerActions.hidden =
       context.installationAdmin !== true ||
       Boolean(binding) ||
-      dedicatedModelDelivery() !== "proxy" ||
+      !supportsSavedProviders() ||
       namespacePermissions?.agents?.create === false;
     addProvider.disabled = nativeProvider.disabled;
     addProvider.setAttribute("aria-busy", String(loadingProviderTemplates));
@@ -3782,7 +3783,7 @@ function renderAgentForm(
           : " Choose OpenAI with the Codex harness, or ask an operator to change that setting.";
     }
     const modeRefusal =
-      named && (!provider || dedicatedModelDelivery() !== "proxy")
+      named && (!provider || !supportsSavedProviders())
         ? "The saved provider is unavailable. Choose another provider or refresh the page."
         : named && harness.selectedOptions[0]?.disabled
           ? "This Harness cannot use the saved provider. Choose a compatible Harness or another provider."
@@ -4181,7 +4182,7 @@ function renderAgentForm(
       return {
         purpose: provider,
         preset: undefined,
-        available: dedicatedModelDelivery() === "proxy",
+        available: supportsSavedProviders(),
       };
     }
     return modelCredentialPolicy(
@@ -4453,11 +4454,7 @@ function renderAgentForm(
     }
   }
   function afterCapabilities() {
-    if (
-      !binding &&
-      dedicatedModelDelivery() === "proxy" &&
-      namespacePermissions?.agents?.create !== false
-    ) {
+    if (!binding && supportsSavedProviders() && namespacePermissions?.agents?.create !== false) {
       void loadProviders();
     }
     // A mode the form chose but the Installation refuses becomes the usable one, if any.

@@ -174,6 +174,7 @@ export interface ControllerOptions extends CredentialDeliveryPolicy {
     owner: TokenServiceDriver,
   ) => boolean;
   readonly modelCredentialSourcePresets?: InstallationCapabilities["modelCredentialSourcePresets"];
+  readonly supportsSavedModelProviders?: boolean;
   readonly agentModelGrant?: AgentModelGrant;
   readonly modelCredentialPreset?: (
     input: ModelCredentialPresetInput,
@@ -826,6 +827,7 @@ export function createControllerComposition(
   }
   const configuredServiceAccountDriverId = options.configuredServiceAccountDriverId;
   const installationCapabilityQueries = createInstallationCapabilityQueries({
+    supportsSavedModelProviders: options.supportsSavedModelProviders === true,
     dedicatedModelDelivery: (sandbox) => {
       const delivery = options.dedicatedModelDelivery?.(sandbox);
       return delivery === "proxy" && !drivers.hasSelection("credential_proxy")

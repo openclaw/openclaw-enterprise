@@ -28,7 +28,7 @@ export function namedProviderChoices(
   const group = element("optgroup", { label: "Saved providers" });
   // A restored draft must never fall back to OpenAI while the catalog is loading.
   if (restoredId?.startsWith("mpr_")) {
-    group.append(element("option", { value: restoredId }, "Loading saved provider…"));
+    group.append(element("option", { value: restoredId, disabled: true }, "Saved provider"));
     picker.append(group);
   }
   async function load(dedicatedOpenClaw: boolean) {

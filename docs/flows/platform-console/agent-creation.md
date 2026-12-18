@@ -1,7 +1,7 @@
 ---
 created: 2026-10-20
-updated: 2026-12-17
-last_updated_session: authoring-run/25cfba32-f5c4-4473-90c2-6b331e3bdb26
+updated: 2026-12-18
+last_updated_session: authoring-run/a802a331-c31b-4b98-9497-096865ff9f2e
 ---
 
 # Console Agent creation
@@ -69,14 +69,19 @@ filtering is local. Credential, provider, and Harness changes invalidate pending
 Catalog `403` clears cached choices, details, setup, and pagination but retains the draft and query. The refusal shows the request ID and **Load plugins**.
 Check Namespace Agent `create` or hosted Credential Source `operate`. Submission checks still apply.
 
-`credential-source-picker.mts:createCredentialSourcePicker` discovers readable Sources in the Agent Namespace. Selection retains the canonical ID; the save checks exact Source `operate`. Discovery failure does not prove that a known Source is missing. Credential and Harness changes clear incompatible choices and pending discovery.
+`credential-source-picker.mts:createCredentialSourcePicker` lists readable Namespace Sources.
+Selection retains the canonical ID. Failed discovery does not invalidate known IDs.
+Credential or Harness changes clear incompatible choices and pending discovery.
 
 ### 2. Choose a model and starter Configuration
 
-On Dedicated proxy installations, `create.mts:addModelProvider` opens the
-provider editor for Installation administrators. After a confirmed save,
-`agents/named-provider-choices.mts:namedProviderChoices` reloads the Namespace
-catalog and selects the provider if it supports an available Harness.
+Create Agent and the credential editor offer saved providers only when
+`installation-capabilities.ts:readModelCapabilities` reports `savedModelProviders`.
+Proxy delivery alone is insufficient.
+
+`create.mts:addModelProvider` opens the editor for Installation administrators.
+After save, `namedProviderChoices` reloads the Namespace catalog and selects
+the provider if a compatible Harness exists.
 
 `create.mts:updateModelConfiguration` preserves `plugins.allow` and
 `plugins.deny`. Missing or empty allowlists remain unrestricted. Dedicated
@@ -90,8 +95,8 @@ Configuration unchanged. See [runtime admission](../../reference/harness-executi
 checks access and destination before and after TokenService resolves the credential.
 OCC [lists models](../../../apps/controller/src/connections/model-discovery.ts)
 and filters them by [provider mode](../../reference/drivers/kubernetes-compute/model-provider.md#saved-model-providers).
-If `applyDiscoveredModels` cannot update the draft, the form keeps the JSON
-and its Undo history. Correct the draft and select **Retry model discovery**.
+If `applyDiscoveredModels` fails, JSON and Undo history survive.
+Correct the draft and select **Retry model discovery**.
 
 Saved providers show checklists; built-ins offer **Choose multiple models**.
 `applyModelChoices` updates catalog and policies. Default selection sets
@@ -262,6 +267,7 @@ Switching methods hides that feedback without changing the lookup or saved choic
 
 ## Changelog
 
+- 2026-12-18 02:10: Check saved provider support before account enrollment. (authoring-run/a802a331-c31b-4b98-9497-096865ff9f2e - 667ecd6141a776f297e9cd083e2a487f124cb0ce)
 - 2026-12-17 22:28: Trace account selection for a saved Model Provider. (authoring-run/25cfba32-f5c4-4473-90c2-6b331e3bdb26 - 0086c25c9a736f3f147373cc498689c2171b68d3)
 - 2026-12-17 19:31: Trace model lookup in OCC. (authoring-run/75931e4d-87bc-4be2-a0f7-f0fe3d50ea07 - 211ac0b8321dea31c0534ef95c3d87302aad26fb)
 - 2026-12-16 11:23: Trace adding a provider before choosing its models and default. (authoring-run/2d546e68-2ce6-4639-91fc-91997c9781c5 - 296f1f205e)

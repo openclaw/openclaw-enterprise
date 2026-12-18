@@ -9,6 +9,7 @@ export const AddModelProviderTemplatesUnavailable = story("addModelProviderTempl
 export const CreateSavedProvider = story("createSavedProvider");
 export const CreateOAuthModelProvider = story("createOAuthModelProvider");
 export const CreateOAuthModelProviderDenied = story("createOAuthModelProviderDenied");
+export const CreatePresetOnlyProxy = story("createPresetOnlyProxy");
 export const CreateModelDiscoveryLoading = story("createModelDiscoveryLoading");
 export const CreateModelDiscoveryDenied = story("createModelDiscoveryDenied");
 export const CreateModelDiscoveryEmpty = story("createModelDiscoveryEmpty");

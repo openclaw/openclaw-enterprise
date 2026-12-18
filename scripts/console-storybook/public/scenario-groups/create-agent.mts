@@ -58,6 +58,7 @@ type CreateAgentScenario = {
   initialCredentialSources?: readonly CredentialSourceResponse["data"][];
   deviceAuthorization?: true;
   dedicatedModelDelivery?: "direct" | "interceptor" | "proxy";
+  savedModelProviders?: boolean;
   modelCredentialSourcePresets?: InstallationCapabilities["modelCredentialSourcePresets"];
   namespaceStatus?: NamespaceStatus;
   namespaceRechecks?: readonly (NamespaceStatus | "missing" | number)[];
@@ -493,6 +494,19 @@ export const createAgentFormScenarios = {
       "No compatible account is available and the operator cannot create a Credential Source.",
     actions: [...oauthProviderForm.actions, { selector: "#agent-model-credential", value: "new" }],
     rules: [{ suffix: "/connection-templates", status: 403, code: "FORBIDDEN" }],
+  },
+  createPresetOnlyProxy: {
+    ...providerForm,
+    name: "Proxy without saved model providers",
+    savedModelProviders: false,
+    nativeWorkerSupport: false,
+    openclawExecutionModes: [],
+    description:
+      "The catalog includes Research OAuth, but this proxy supports only the built-in OpenAI preset.",
+    steps: [
+      "Check that Provider offers no saved providers and Add model provider is hidden.",
+      "Choose Research model under Model credential. Check that Codex uses an OpenAI API key.",
+    ],
   },
   createModelDiscoveryLoading: {
     ...providerWithKey,

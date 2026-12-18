@@ -67,6 +67,10 @@ check the model list. The preview simulates a connected account and discovery.
 In **Connect model account denied**, check that the permission error prevents
 sign-in.
 
+In **Proxy without saved model providers**, check that **Research OAuth** and
+**Add model provider** are unavailable. For the built-in **OpenAI** provider,
+check that you can still select **Research model** as the API key credential.
+
 Open **Pages/Create Agent → Add a model provider in Create Agent**. Register a
 Chat Completions endpoint with its matching template and **All discovered models**. Save the
 provider and check that it is selected in the Agent draft. The Agent name

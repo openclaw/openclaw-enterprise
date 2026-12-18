@@ -20126,7 +20126,8 @@
                                 "type": "object"
                               },
                               "type": "array"
-                            }
+                            },
+                            "savedModelProviders": { "const": true, "type": "boolean" }
                           },
                           "type": "object"
                         },
@@ -21854,7 +21855,8 @@
                                 "type": "object"
                               },
                               "type": "array"
-                            }
+                            },
+                            "savedModelProviders": { "const": true, "type": "boolean" }
                           },
                           "type": "object"
                         },
@@ -24814,7 +24816,8 @@
                                 "type": "object"
                               },
                               "type": "array"
-                            }
+                            },
+                            "savedModelProviders": { "const": true, "type": "boolean" }
                           },
                           "type": "object"
                         }
@@ -42982,7 +42985,8 @@
                               },
                               "required": ["executionModes"],
                               "type": "object"
-                            }
+                            },
+                            "savedModelProviders": { "const": true, "type": "boolean" }
                           },
                           "type": "object"
                         },
