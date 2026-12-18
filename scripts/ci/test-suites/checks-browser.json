@@ -713,6 +713,7 @@
           "generated: tests/browser/console-namespace-not-ready.test.ts :: `with only a ${status} Namespace, the pick names it and offers no wait`": "console/navigate",
           "a return to the Agents list and Create Agent shows a Namespace that became ready": "installation/create-namespace",
           "the Agents list sees its Namespace become ready without a Refresh": "installation/create-namespace",
+          "a foreground rebuild returns focus from Namespace help to the matching control": "installation/create-namespace",
           "generated: tests/browser/console-namespace-not-ready.test.ts :: `the Agents list turns its gate off when its Namespace turns ${status}`": "installation/create-namespace",
           "the Agents list names a Namespace that left the list while it waited": "installation/create-namespace",
           "the Agents list keeps checking its Namespace after a failed read": "installation/create-namespace",
