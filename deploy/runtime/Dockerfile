@@ -161,13 +161,14 @@ ENV OPENCLAW_PREFER_PNPM=1
 WORKDIR /source
 COPY deploy/runtime/openclaw-source.json /tmp/openclaw-source.json
 COPY scripts/lib/openclaw-source.ts /tmp/lib/openclaw-source.ts
+COPY scripts/ci/download-pinned.sh /tmp/download-pinned.sh
 RUN --mount=type=secret,id=build-ca,required=false \
     set -eu; \
     node /tmp/lib/openclaw-source.ts verify /tmp/openclaw-source.json; \
     if [ -f /run/secrets/build-ca ]; then export CURL_CA_BUNDLE=/run/secrets/build-ca; fi; \
-    curl --fail --location --silent --show-error \
-      "https://codeload.github.com/openclaw/openclaw/tar.gz/${GIT_COMMIT}" -o /tmp/openclaw-source.tar.gz; \
-    printf '%s  /tmp/openclaw-source.tar.gz\n' "$OPENCLAW_SOURCE_SHA256" | sha256sum --check --strict; \
+    bash /tmp/download-pinned.sh \
+      "https://codeload.github.com/openclaw/openclaw/tar.gz/${GIT_COMMIT}" \
+      /tmp/openclaw-source.tar.gz "$OPENCLAW_SOURCE_SHA256"; \
     tar -xzf /tmp/openclaw-source.tar.gz --strip-components=1; \
     rm /tmp/openclaw-source.tar.gz
 # Record every patch applied here in appliedPatches in scripts/build-runtime-assets.ts,

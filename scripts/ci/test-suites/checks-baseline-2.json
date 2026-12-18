@@ -1925,7 +1925,7 @@
           "Agent repository access preserves request order when the Driver returns bindings in another order": "drivers/repo/git-access",
           "Provisioning refuses repository bindings on a topology Agent create refuses before queueing": "drivers/repo/git-access",
           "the SandboxPolicy read shows only current Namespace repository approvals": "drivers/sandbox/openshell/enforce-policy",
-          "the SandboxPolicy read preserves saved grants when the built-in repository owner fails": "drivers/sandbox/openshell/enforce-policy",
+          "the SandboxPolicy read hides the ceiling when the built-in repository owner fails": "drivers/sandbox/openshell/enforce-policy",
           "the policy worker fails a Driver's named policy refusal at once": "drivers/sandbox/openshell/enforce-policy",
           "the policy worker fails a gateway policy rejection permanently without retrying and preserves closed diagnostics": "drivers/sandbox/openshell/enforce-policy",
           "the policy worker does not dispatch a write at a known stale provider version": "drivers/sandbox/openshell/enforce-policy",

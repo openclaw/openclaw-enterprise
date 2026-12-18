@@ -4,6 +4,8 @@ import {
   prepareGitHubRepositorySource,
   resolveGitHubRepositorySourceBinding,
 } from "./github-repository-admission.ts";
+import { KubernetesManifestPlatformDriver } from "../drivers/platform/manifest.ts";
+import type { PlatformRegistration, PlatformBinding } from "@openclaw-enterprise/contracts";
 import type { ChannelProviderDriver } from "@openclaw-enterprise/contracts";
 import {
   BUNDLED_CHANNEL_DRIVERS,
@@ -201,6 +203,7 @@ export interface InstallationStartupConfiguration {
     readonly credential_proxy?: SelectedDriverConfiguration;
     readonly token_service?: SelectedDriverConfiguration;
     readonly plugin?: readonly SelectedDriverConfiguration[];
+    readonly platform?: readonly PlatformRegistration[];
     /** Resolved bundled Channel Drivers; an omitted list selects every bundled Driver. */
     readonly channel: readonly SelectedDriverConfiguration[];
     readonly service_account?: { readonly id: string };
@@ -266,6 +269,7 @@ export function installationControllerOptions(
   | "iamConfiguration"
   | "nativeWorkerSupport"
   | "modelCredentialSourcePresets"
+  | "supportsSavedModelProviders"
   | "agentModelGrant"
   | "modelCredentialPreset"
   | "repositoryCredentialAdmission"
@@ -286,6 +290,8 @@ export function installationControllerOptions(
   return {
     dedicatedModelDelivery,
     modelCredentialSourcePresets,
+    // Proxy delivery alone does not imply support for a Template-defined model route.
+    supportsSavedModelProviders: pair?.kind === "openshell",
     modelCredentialPreset: resolveModelCredentialPreset,
     repositoryCredentialAdmission: (input) => {
       if (!pair || input.sandbox !== pair.sandbox) {
@@ -364,6 +370,7 @@ export type ServiceAccountDriverFactory = (
 ) => void;
 
 export interface InstallationRuntimeDrivers {
+  readonly platformDrivers?: readonly PlatformBinding[];
   readonly channelDrivers?: readonly ChannelProviderDriver[];
   readonly defaultPresets?: readonly PresetDraftDefinition[];
   /** Bundled defaults replaced by a same-named `presets.files` entry; startup warns once each. */
@@ -1173,6 +1180,7 @@ async function composeInstallationConfiguration(
       "credential_proxy",
       "token_service",
       "plugin",
+      "platform",
       "channel",
       "service_account",
       "repo",
@@ -1294,6 +1302,14 @@ async function composeInstallationConfiguration(
     const config = selected(selection, "plugin", implementation, Driver, path);
     return { config, driver: new Driver(config.configuration, config) };
   });
+  const registrations = drivers.platform === undefined ? [] : drivers.platform;
+  if (!Array.isArray(registrations) || registrations.length > 32) {
+    throw new Error("Invalid drivers.platform.");
+  }
+  const platformDrivers = registrations.map((value) => new KubernetesManifestPlatformDriver(value));
+  if (new Set(platformDrivers.map((d) => d.id)).size !== platformDrivers.length) {
+    throw new Error("Duplicate Platform Driver ID.");
+  }
   const channels = channelSelections(drivers.channel);
   for (const [capability, selection] of [
     ["configuration", configurationSelection],
@@ -1913,6 +1929,7 @@ async function composeInstallationConfiguration(
         : { credential_proxy: credentialProxySelection }),
       ...(tokenServiceSelection === undefined ? {} : { token_service: tokenServiceSelection }),
       plugin: plugins.map(({ config }) => config),
+      platform: platformDrivers.map((d) => d.registration),
       channel: channels,
       ...(serviceAccount === undefined ? {} : { service_account: serviceAccount }),
     }),
@@ -1995,6 +2012,7 @@ async function composeInstallationConfiguration(
       id: compute.id,
       implementation: compute.implementation,
       lifecycleDrivers: [configurationDriver],
+      platformPolicy: configuration.platformPolicy,
       channelDrivers,
       // Admission sizes the same Gateway document without the worker's enrollment credentials.
       gatewayRuntimeAuditEnabled: privateGatewayRuntimeAudit,
@@ -2091,6 +2109,7 @@ async function composeInstallationConfiguration(
   }
   const { repositoryPolicy: _repositoryPolicy, ...repositoryServices } = repositoryRuntime ?? {};
   return Object.freeze({
+    platformDrivers,
     channelDrivers,
     defaultPresets: Object.freeze(defaultPresets),
     shadowedDefaultPresets: Object.freeze(shadowedDefaultPresets),

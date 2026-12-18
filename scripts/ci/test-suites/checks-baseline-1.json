@@ -161,7 +161,8 @@
     "tests/integration/refusal-answers.test.ts",
     "tests/integration/namespace-deletion-console-api.test.ts",
     "tests/integration/github-selected-repositories.test.ts",
-    "tests/integration/sandbox-policy-capacity.test.mjs"
+    "tests/integration/sandbox-policy-capacity.test.mjs",
+    "tests/conformance/platform-driver.test.ts"
   ],
   "files": [
     {
@@ -526,6 +527,7 @@
           "dedicated Gateway waits for its own audit grant and reuses the winning Secret on retry": "observability/trace-audit",
           "staged Codex account and PAT authentication use fixed routing while static OpenAI retains provider settings": "agent/switch-model",
           "generated: tests/conformance/kubernetes-compute.test.mjs :: `Compute selects native ${name} startup for an admitted Codex model`": "agent/switch-model",
+          "saved OAuth model providers use API-key startup on both dedicated Harnesses": "agent/switch-model",
           "staged Repository Compute freezes and revalidates dedicated Harness runtime inputs": "drivers/repo/git-access",
           "dedicated Gateway refuses a revision audit Secret owned by another revision": "observability/trace-audit",
           "dedicated Gateway suspends the audit grant on stop and retires the owned Secret": "observability/trace-audit",
@@ -2052,9 +2054,8 @@
           "every /api/auth operation that takes a body answers the 400, 413 and 415 it lists": "identity/sign-in",
           "untrusted cookie mutations do not clean up an expired session": "identity/sign-in",
           "deployment delivers a Channel Source only through the captured validator": "drivers/channel/deliver",
-          "Console hides foreign Repository delegation and checks saved policy authority": "drivers/repo/git-access",
-          "Channel deployment guards the bound Source across policy refusal and receipt replay": "drivers/channel/deliver",
-          "deploy refuses empty and nonempty saved repository policies without native delivery": "drivers/repo/git-access",
+          "Console hides foreign Repository delegation": "drivers/repo/git-access",
+          "Channel deployment guards the bound Source across authorization denial and receipt replay": "drivers/channel/deliver",
           "public Agent revisions return the selected binding without private credential resolution metadata": "credentials/manage-source",
           "native browser access accepts operate while administer answers remain exact": "agent/open-native-admin",
           "an IAM failure on any caller permission decision fails the whole answer instead of reading as a denial": "drivers/iam/grant-access",
@@ -2996,6 +2997,12 @@
       "path": "tests/integration/channel-egress-upgrade.test.ts",
       "ownership": {
         "scenario": "installation/upgrade"
+      }
+    },
+    {
+      "path": "tests/conformance/platform-driver.test.ts",
+      "ownership": {
+        "scenario": "drivers/platform/customize-gateway"
       }
     }
   ]

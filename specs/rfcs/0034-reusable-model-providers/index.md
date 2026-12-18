@@ -1,12 +1,15 @@
 ---
 status: Proposed
-implementation_status: Partially implemented
+implementation_status: Implemented
 author: stevenlee-oai
 ---
 
 # RFC-0034 · Reusable model providers
 
-[Implementation plan](../../plans/0034-reusable-model-providers.md)
+[Implementation plan](../../plans/0034-reusable-model-providers.md) · [OAuth model credentials](oauth-model-credentials.md)
+
+[Saved providers](../../../docs/reference/drivers/kubernetes-compute/model-provider.md#saved-model-providers)
+support static keys and connected accounts. See [verification and limits](../../plans/0034-reusable-model-providers.md#verification).
 
 An admin should be able to set up an inference endpoint once and give several teams an **Internal vLLM** option in **Create Agent**. Today an Installation has one [default model provider](../0028-shared-model-provider.md), and each deployment can supply an [inline override](../0030-agent-harness-overrides.md). We propose replacing the per-Agent URL override with a saved Model Provider. The admin configures the endpoint and API format once. Agent creators select the provider by name.
 

@@ -255,7 +255,7 @@ export function postgresConnectionTemplates(
           (error.code === "23001" || error.code === "23503") &&
           "constraint" in error &&
           (error.constraint === "authentication_states_template_version" ||
-            error.constraint === "model_providers_connection_template_id_fkey" ||
+            error.constraint === "model_provider_templates_connection_template_id_fkey" ||
             error.constraint === "credential_sources_connection_template_id_fkey" ||
             error.constraint === "credential_sources_oauth_template_version")
         ) {

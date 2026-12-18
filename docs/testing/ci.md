@@ -444,6 +444,56 @@ users and a live Agent. Select `automation/manage-schedule` to credit the
 automation alone. All five children must still finish. For diagnosis, use
 `--file tests/integration/oidc-agent-chat-k3d-real.test.ts`.
 
+### Platform Driver
+
+Run both [Platform Driver](../reference/drivers/platform.md) cases on disposable
+[Kubernetes infrastructure](kubernetes.md#kubernetes-model-turns-and-secrets).
+Prepare the Gateway routing lane with Codex seccomp support, a fresh migrated
+database and an authorized model. Use its environment for the native case.
+
+```sh
+OCC_TEST_QA_MATRIX=1 OCC_TEST_QA_INSTALLATION=kubernetes \
+OCC_TEST_QA_PRESET=Codex OCC_TEST_QA_SCENARIOS=platform-driver \
+node --test tests/integration/qa-matrix-real.test.mjs
+```
+
+Repeat with `OCC_TEST_QA_SCENARIOS=platform-driver-openshell` in the prepared
+[OpenShell lane](openshell.md). Use a separate database. Both cases must pass
+without skips and complete teardown. The [QA planner](#select-qa-advisory-by-feature)
+selects both with `--paths drivers/platform`. On a single k3s server,
+leave `OCC_TEST_KUBERNETES_PLUGIN_STATUS_PROXY_CIDRS` unset to discover
+the API server's Pod proxy source on `cni0`. The grant covers only that
+IPv4 address. An explicit setting takes precedence.
+
+#### Check the results
+
+Both cases use real model turns. Check that the Gateway reads a fresh
+service receipt and cannot write the shared output. The dedicated Harness
+must receive no Platform files. The broker checks projected identity with
+Kubernetes TokenReview. Broker data is synthetic. Qualify Kerberos separately.
+Check stored deployment audit events in both cases. Guarded receipt replay
+must produce no second success event.
+
+The native case also verifies rotation, expiry, probes, denied routes and
+revision cleanup. It disables a disposable human account through the account
+API. It uses local passwords and does not contact an external identity provider.
+
+- During a Worker outage longer than 150 seconds, remove only the deployer's
+  `deploy` grant. A new deployment must fail. The serving Gateway must
+  answer a model turn after a sidecar restart.
+- On recovery, verify refusal of the queued detach and a successful
+  maintenance pass on the same revision. Check the Gateway Pod UID,
+  container ID and another model turn. Disable the account separately
+  while a replacement waits. Check refusal and continued service again.
+- Revoke a required Source grant on a different Agent. Verify that only
+  that revision drains. Withdraw a startup Source on its successor. Verify
+  that Stop retires the credential.
+- Remove a registration and hold a revision ConfigMap with a finalizer.
+  Release it and verify retry removes the copy and grant. Check failed and
+  stale candidate cleanup, successor survival and detach. Preserve operator
+  inputs. Check selection and cleanup IDs, redaction and a single cleanup
+  event after repeated retirement.
+
 ### Measure QA Advisory time
 
 For a full selection, check **Select advisory QA**, **Build ordinary CI runtime**

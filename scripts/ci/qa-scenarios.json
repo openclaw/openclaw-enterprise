@@ -34,6 +34,7 @@
     "drivers/configuration/apply",
     "drivers/credential-proxy/authorize",
     "drivers/iam/grant-access",
+    "drivers/platform/customize-gateway",
     "drivers/plugin/approve-action",
     "drivers/plugin/publish",
     "drivers/plugin/use-tool",

@@ -20,6 +20,7 @@ export async function startPrivateModel({
   network,
   image,
   credential,
+  account,
   harnessId,
   applyManifest,
   kubectl,
@@ -30,6 +31,7 @@ export async function startPrivateModel({
   network: string;
   image: string;
   credential: string;
+  account: { access: string; renewed: string };
   harnessId: "codex" | "openclaw";
 }) {
   const name = `private-model-${harnessId}`;
@@ -43,7 +45,12 @@ export async function startPrivateModel({
   assert.match(network, /^k3d-[a-z0-9-]+$/);
   assertDockerImageId(image, "OCC_DOCKER_RUNTIME_IMAGE");
   const salt = randomBytes(16);
-  const digest = scryptSync(credential, salt, 32).toString("hex");
+  const digest = (value: string) => scryptSync(value, salt, 32).toString("hex");
+  const hashes = {
+    static: digest(credential),
+    access: digest(account.access),
+    renewed: digest(account.renewed),
+  };
   const owner = `org.openclaw.test.private-model=${namespace}`;
   const launch = runDocker([
     "run",
@@ -65,7 +72,7 @@ export async function startPrivateModel({
     "--env",
     `PROBE_ENDPOINT_CREDENTIAL_SALT=${salt.toString("hex")}`,
     "--env",
-    `PROBE_ENDPOINT_CREDENTIAL_HASHES=${JSON.stringify({ "private-model": digest })}`,
+    `PROBE_ENDPOINT_CREDENTIAL_HASHES=${JSON.stringify(hashes)}`,
     "--entrypoint",
     "sh",
     image,
@@ -162,16 +169,21 @@ export async function startPrivateModel({
   );
   await waitForDockerLog(container, /"event":"listening"/);
 
-  async function checkedRequests() {
+  async function readEvents() {
     const { stdout } = await runDocker(["logs", container]);
-    const events = jsonLines(stdout, { strict: true }).map(requireLogRecord);
+    return jsonLines(stdout, { strict: true }).map(requireLogRecord);
+  }
+  async function checkedRequests() {
+    const events = await readEvents();
     for (const event of events) {
       if (event.event === "private-request") {
-        assert.ok(
-          event.host === ip + ":8443" || event.host === service + ":8443",
-          "No HTTP request should reach the alias missing from the certificate.",
+        const connected = event.caller !== "static";
+        assert.equal(event.host, (connected ? service : ip) + ":8443");
+        assert.equal(event.method, "POST");
+        assert.equal(
+          event.path,
+          connected && harnessId === "openclaw" ? "/v1/chat/completions" : "/v1/responses",
         );
-        assert.equal(event.approvedRoute, true, "Only POST /v1/responses should reach the model.");
         assert.equal(event.authenticated, true, "Expected the enrolled Bearer key at the model.");
       }
     }
@@ -183,9 +195,14 @@ export async function startPrivateModel({
     untrustedUrl: `https://${alias}:8443/v1`,
     unreachableUrl: `https://${service}:9443/v1`,
     prompt: "OCE_PRIVATE_TOOL",
-    async assertToolRoundTrip(baseUrl: string) {
+    async authenticatedRequests() {
+      return (await readEvents()).filter((event) => event.authenticated).length;
+    },
+    async assertToolRoundTrip(baseUrl: string, caller: keyof typeof hashes) {
       const host = new URL(baseUrl).host;
-      const events = (await checkedRequests()).filter((event) => event.host === host);
+      const events = (await checkedRequests()).filter(
+        (event) => event.host === host && event.caller === caller,
+      );
       const call = events.findLast((event) => event.event === "private-call");
       assert.ok(call, `Model received no tool turn at ${host}.`);
       assert.ok(

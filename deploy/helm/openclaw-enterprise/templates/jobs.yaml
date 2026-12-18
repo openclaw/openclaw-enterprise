@@ -81,6 +81,12 @@ spec:
               - {key: ca.crt, path: ca.crt}
         {{- end }}
         # The installation-check container reads what API startup reads from these.
+        {{- with $.Values.installation.platformManifestConfigMap }}
+        - name: platform-manifests
+          configMap:
+            name: {{ . | quote }}
+            defaultMode: 0444
+        {{- end }}
         - name: installation-startup
           secret:
             secretName: {{ .Values.installation.secretName | quote }}
@@ -164,6 +170,11 @@ spec:
             {{- if .Values.tracing.caConfigMap }}
             - name: trace-ca
               mountPath: /etc/openclaw/trace-ca
+              readOnly: true
+            {{- end }}
+            {{- if $.Values.installation.platformManifestConfigMap }}
+            - name: platform-manifests
+              mountPath: /etc/oce/platform
               readOnly: true
             {{- end }}
             - name: installation-startup

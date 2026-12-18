@@ -63,10 +63,11 @@ const fields = {
       description: "Preferred model if available. List this ID unless discovery is set to 'all'.",
     }),
   ),
-  connectionTemplateId: Type.String({
-    ...ConnectionTemplateId,
+  connectionTemplateIds: Type.Array(ConnectionTemplateId, {
+    minItems: 1,
+    uniqueItems: true,
     description:
-      "Installation-wide static-key Connection Template that approves the inference request.",
+      "Installation Connection Templates for inference. The Namespace catalog includes only Templates that approve the inference POST.",
   }),
 };
 const settingsFingerprint = Type.String({
@@ -80,7 +81,11 @@ export const UpdateModelProviderBody = Type.Object(
 );
 export const ModelProviderParams = Type.Object({ modelProviderId: ModelProviderId }, strict);
 export const ModelProviderSchema = Type.Object(
-  { id: ModelProviderId, ...fields, settingsFingerprint },
+  {
+    id: ModelProviderId,
+    ...fields,
+    settingsFingerprint,
+  },
   { ...strict, $id: "ModelProvider", title: "Model Provider" },
 );
 const provider = Type.Ref("ModelProvider");
