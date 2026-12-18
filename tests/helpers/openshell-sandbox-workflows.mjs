@@ -109,7 +109,7 @@ const codexImage =
   process.env.OCC_TEST_KUBERNETES_AGENT_IMAGE ??
   process.env.OCC_TEST_KUBERNETES_CODEX_IMAGE ??
   runtimeImage;
-const databaseUrl = process.env.OCC_TEST_DATABASE_URL;
+const fileDatabaseUrl = process.env.OCC_TEST_DATABASE_URL;
 const openShellGatewayImage = process.env.OCC_TEST_OPENSHELL_GATEWAY_IMAGE;
 const openShellSandboxImage = process.env.OCC_TEST_OPENSHELL_SANDBOX_IMAGE;
 const openShellSupervisorImage = process.env.OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE;
@@ -150,7 +150,7 @@ const selected =
     kubernetesContext,
     gatewayImage,
     codexImage,
-    databaseUrl,
+    fileDatabaseUrl,
     openShellGatewayImage,
     openShellSandboxImage,
     openShellSupervisorImage,
@@ -192,7 +192,7 @@ const fixture = createOpenShellKubernetesFixture({
   kubernetesContext,
   gatewayImage,
   codexImage,
-  databaseUrl,
+  databaseUrl: fileDatabaseUrl,
   openShellGatewayImage,
   openShellSandboxImage,
   openShellSupervisorImage,
@@ -925,6 +925,7 @@ async function prepareProductionInstallation(
     withUpstream = false,
     withPrivateModel = false,
     withScratch = false,
+    databaseUrl = fileDatabaseUrl,
     platform,
   } = {},
 ) {
@@ -5749,7 +5750,21 @@ export function registerGatewayToolPolicyTest() {
 }
 
 export async function deployPlatformOpenShell(context, platform) {
+  // Withdrawal leaves Sources registered to its Secret store. The Platform case
+  // creates a new store, so bootstrap its Installation from the empty lane template.
+  const statePath = process.env.OPENCLAW_ENTERPRISE_CI_STATE;
+  assert.ok(statePath, "The Platform case requires the prepared OpenShell lane.");
+  const { prepareFile } = await import("../../scripts/ci/prepare.ts");
+  const { env, cleanup } = await prepareFile({
+    lane: process.env.OCC_CI_SUITE_VIEW === "full-integration" ? "openshell-policy" : "openshell",
+    file: "tests/integration/openshell-withdrawal-real.test.ts",
+    statePath,
+  });
+  assert.ok(cleanup);
+  context.after(cleanup);
+  assert.ok(env.OCC_TEST_DATABASE_URL);
   const topology = await prepareProductionInstallation(context, {
+    databaseUrl: env.OCC_TEST_DATABASE_URL,
     harnessId: "codex",
     withTokenService: true,
     platform,
