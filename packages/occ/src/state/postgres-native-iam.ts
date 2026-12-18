@@ -56,31 +56,66 @@ export interface NativeIAMReadContext {
   nativeIAM: { readonly state: PersistedNativeIAMState; readonly statement: number } | undefined;
 }
 
-export async function readNativeIAMState(
+export class NativeIAMReader {
+  private scimGroupsPresent = false;
+
+  private async hasScimGroups(client: PostgresQueryClient): Promise<boolean> {
+    if (this.scimGroupsPresent) {
+      return true;
+    }
+
+    // Bootstrap also runs against pre-SCIM schemas. Don't cache absence across an upgrade.
+    const [row] = decodeQueryRows(
+      await client.query("SELECT pg_catalog.to_regclass('occ.scim_groups') IS NOT NULL AS present"),
+    );
+    if (!row) {
+      throw new DependencyUnavailableError(
+        "Cannot determine whether the SCIM Groups table exists.",
+      );
+    }
+    const present = boolean(row, "present");
+    if (present) {
+      this.scimGroupsPresent = true;
+    }
+    return present;
+  }
+
+  async read(
+    context: NativeIAMReadContext,
+    currentInstallation: () => Promise<Readonly<Installation> | undefined>,
+    installationId?: string,
+  ): Promise<PersistedNativeIAMState> {
+    const installation = await currentInstallation();
+    if (installation === undefined) {
+      throw new DependencyUnavailableError("The platform Installation has not been initialized.");
+    }
+    if (installationId !== undefined && installation.id !== installationId) {
+      throw new ScopeViolationError("IAM state belongs to another Installation.");
+    }
+
+    // Read the policy once per unit of work, not once per decision. A READ ONLY REPEATABLE
+    // READ unit sees one snapshot and writes nothing, so its policy cannot change. Any other
+    // unit reuses the policy only while no statement has been issued since it was read, so
+    // its own IAM writes (and anything else it does) are always seen. A commit by another
+    // unit, even one nested in this unit's callback, is not a statement here: back-to-back
+    // decisions do not see it, as if it had committed just after them. Nothing outlives the
+    // unit: a new unit always reads again.
+    const cached = context.nativeIAM;
+    if (cached !== undefined && (context.readOnly || cached.statement === context.statements)) {
+      return cached.state;
+    }
+
+    return readPolicySnapshot(context, await this.hasScimGroups(context.client));
+  }
+}
+
+async function readPolicySnapshot(
   context: NativeIAMReadContext,
-  currentInstallation: () => Promise<Readonly<Installation> | undefined>,
-  installationId?: string,
+  hasScimGroups: boolean,
 ): Promise<PersistedNativeIAMState> {
-  const installation = await currentInstallation();
-  if (installation === undefined) {
-    throw new DependencyUnavailableError("The platform Installation has not been initialized.");
-  }
-  if (installationId !== undefined && installation.id !== installationId) {
-    throw new ScopeViolationError("IAM state belongs to another Installation.");
-  }
-
-  // Read the policy once per unit of work, not once per decision. A READ ONLY REPEATABLE
-  // READ unit sees one snapshot and writes nothing, so its policy cannot change. Any other
-  // unit reuses the policy only while no statement has been issued since it was read, so
-  // its own IAM writes (and anything else it does) are always seen. A commit by another
-  // unit, even one nested in this unit's callback, is not a statement here: back-to-back
-  // decisions do not see it, as if it had committed just after them. Nothing outlives the
-  // unit: a new unit always reads again.
-  const cached = context.nativeIAM;
-  if (cached !== undefined && (context.readOnly || cached.statement === context.statements)) {
-    return cached.state;
-  }
-
+  const linked = hasScimGroups
+    ? "EXISTS (SELECT FROM occ.scim_groups WHERE iam_group_id=g.id)"
+    : "false";
   // One statement gives the borrowed READ COMMITTED unit one policy snapshot.
   const pending = context.client.query(`SELECT
       COALESCE((SELECT jsonb_agg(v ORDER BY id) FROM
@@ -91,7 +126,7 @@ export async function readNativeIAMState(
         '[]'::jsonb) AS roles,
       COALESCE((SELECT jsonb_agg(v ORDER BY id) FROM
         (SELECT id, namespace_id, name,
-           EXISTS (SELECT FROM occ.scim_groups WHERE iam_group_id=g.id) AS directory_linked
+           ${linked} AS directory_linked
          FROM occ.iam_groups g) v),
         '[]'::jsonb) AS groups,
       COALESCE((SELECT jsonb_agg(v ORDER BY group_id, principal_id) FROM
