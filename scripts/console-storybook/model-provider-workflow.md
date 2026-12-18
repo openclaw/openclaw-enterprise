@@ -35,7 +35,7 @@ fixes the Source.
 **Pages/Settings → Shared model provider** remains a read-only view of Installation
 startup configuration; Source creation does not change that configuration.
 
-## Reuse an Installation provider
+## Reuse a saved provider
 
 Open **Pages/Model providers → Agent Creator**. Select **Agents** and return
 through **Model providers** in the sidebar. In Engineering, check that
@@ -46,12 +46,13 @@ where the member cannot create Agents. The provider list should disappear.
 Switch back to Engineering to restore it. In **Creator Unavailable**,
 retry the request and check that the providers appear.
 
-Open **Pages/Model providers → Administrator**. Edit **Team gateway**. Check
-that the POST request uses `10.42.0.12:8443` and that the form lists Dedicated
-OpenClaw for Chat Completions. Cancel. Select **Add model provider** and
-enter a name and `https://models.example.com/team/ai/`. For **OpenAI Responses**,
+Open **Pages/Model providers → Administrator**. Edit **Team gateway**.
+Check that **Provider availability** is fixed to Engineering. Verify that
+the POST request uses `10.42.0.12:8443` and that the form lists Dedicated
+OpenClaw for Chat Completions. Cancel. Select **Add model provider**.
+Choose Research under **Provider availability**. Enter a name and `https://models.example.com/team/ai/`. For **OpenAI Responses**,
 check that the preview shows `POST https://models.example.com/team/ai/responses`.
-Select **Create connection template** and verify the host, port 443 and the same
+Select **Create connection template** and verify the Research scope, host, port 443 and the same
 POST path. Save the Template. Select **Specific models**, enter a model ID,
 choose the default and save the provider.
 Reopen the provider and change **API format** to **OpenAI Chat Completions**.
@@ -74,7 +75,8 @@ In **Proxy without saved model providers**, check that **Research shared** and
 **Add model provider** are unavailable. For the built-in **OpenAI** provider,
 check that you can still select **Research model** as the API key credential.
 
-Open **Pages/Create Agent → Add a model provider in Create Agent**. Register a
+Open **Pages/Create Agent → Add a model provider in Create Agent**. Choose
+Engineering under **Provider availability**. Register a
 Chat Completions endpoint with its matching template and **All discovered models**. Save the
 provider and check that it is selected in the Agent draft. The Agent name
 stays in place. Choose **Team inference key**, then check a discovered model.

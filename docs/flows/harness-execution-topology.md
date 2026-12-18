@@ -1,7 +1,7 @@
 ---
 created: 2026-08-21
-updated: 2026-12-17
-last_updated_session: authoring-run/25cfba32-f5c4-4473-90c2-6b331e3bdb26
+updated: 2026-12-18
+last_updated_session: authoring-run/28dc5844-626b-4863-a457-028ffb5669c2
 ---
 
 # Harness Execution Topology Flow
@@ -66,10 +66,10 @@ Compute and Agent ServicePrincipal. OCC verifies static Gateway Sources and reco
 their TokenService instance. In [Embedded testing](../reference/drivers/kubernetes-compute/gateway-credentials.md#embedded-openclaw),
 Gateway tools can read the key. Custom images declare native-worker support.
 
-For [saved providers](../reference/drivers/kubernetes-compute/model-provider.md),
-OCC checks Template identity and POST approval. `packages/occ/src/configured-harness.ts:resolveModelProvider`
-resolves primary, fallbacks and alternatives without discovery. Only all mode
-permits unlisted IDs. `apps/controller/src/drivers/compute/model-provider.ts:renderKubernetesModelProvider`
+`packages/occ/src/agent-credential-access.ts:selectedModelProvider` checks
+[provider](../reference/drivers/kubernetes-compute/model-provider.md) scope, Template identity and POST approval. `packages/occ/src/configured-harness.ts:resolveModelProvider`
+resolves primary, fallbacks and alternatives without discovery (unlisted IDs
+require `all`). `apps/controller/src/drivers/compute/model-provider.ts:renderKubernetesModelProvider`
 renders models, URL and protocol. OCC snapshots provider ID, settings and policies.
 [`stagedModelLogin`](../../apps/controller/src/drivers/compute/staged-codex-login.ts)
 matches binding and Source snapshot. Saved providers use `OPENAI_API_KEY`.
@@ -354,6 +354,8 @@ removal.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-18 08:27: Check provider scope. (authoring-run/28dc5844-626b-4863-a457-028ffb5669c2 - b995cec7fdc05f6da0e3dc5ea7259f3f5ba2e0ac)
 
 - 2026-12-17 22:28: Distinguish provider OAuth from Codex account login. (authoring-run/25cfba32-f5c4-4473-90c2-6b331e3bdb26 - 0086c25c9a736f3f147373cc498689c2171b68d3)
 - 2026-12-16 00:59: Trace provider overrides at revision creation. (authoring-run/46423dec-5bd5-493a-afd7-0d630b9364d5 - 623c10cd610c076886fc5076b44753ed5d72a080)

@@ -759,6 +759,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
   ) {
     const selection = await dependencies.credentialAccess.selectedModelProvider(
       state,
+      agent.namespaceId,
       agent.modelProviderId,
       modelSource,
     );

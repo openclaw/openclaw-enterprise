@@ -4,6 +4,7 @@ import type {
   ModelProviderModel,
   ModelProviderSettings,
   ModelProviderView,
+  Namespace,
 } from "@openclaw-enterprise/contracts";
 
 import { usableProviders } from "./agents/named-provider-choices.mjs";
@@ -12,7 +13,13 @@ import {
   requestFailure,
   refusedAsNonAdministrator,
 } from "./api-client.mjs";
-import { connectionTemplates, openConnectionTemplateEditor } from "./connection-templates.mjs";
+import {
+  availabilitySelect,
+  availabilityNamespace,
+  installationWide,
+  connectionTemplates,
+  openConnectionTemplateEditor,
+} from "./connection-templates.mjs";
 import {
   button,
   element,
@@ -29,7 +36,11 @@ import {
 } from "./model-provider-contract.mjs";
 import { providerSupportsCodex } from "./model-provider-options.mjs";
 import { oauthCatalog } from "./oauth-catalog.mjs";
-import { oauthFailure } from "./oauth-client-registration.mjs";
+import {
+  availabilityLabel,
+  availableInNamespace,
+  oauthFailure,
+} from "./oauth-client-registration.mjs";
 import type { ConsolePageContext } from "./page-context.mjs";
 
 type Context = Pick<ConsolePageContext, "request" | "isCurrent">;
@@ -168,13 +179,18 @@ function formatLink(path: string, text: string) {
 
 function providerCatalog(add: HTMLButtonElement | null) {
   return oauthCatalog(add ? "Saved providers" : "Available providers", add, "Provider", [
+    ...(add ? ["Availability"] : []),
     "Models",
     "API format",
     "Endpoint",
   ]);
 }
 
-function providerRow(provider: ModelProviderView, actions: HTMLButtonElement[] = []) {
+function providerRow(
+  provider: ModelProviderView,
+  actions: HTMLButtonElement[] = [],
+  namespaces?: readonly Namespace[],
+) {
   const models =
     provider.discovery === "all"
       ? [
@@ -199,7 +215,12 @@ function providerRow(provider: ModelProviderView, actions: HTMLButtonElement[] =
   }
   return {
     name: provider.displayName,
-    details: [element("div", {}, ...models), formats[provider.protocol], provider.baseUrl],
+    details: [
+      ...(namespaces ? [availabilityLabel(provider, namespaces)] : []),
+      element("div", {}, ...models),
+      formats[provider.protocol],
+      provider.baseUrl,
+    ],
     actions,
   };
 }
@@ -246,10 +267,6 @@ export function renderAvailableProviders(
   return section;
 }
 
-export async function providerTemplates(context: Context) {
-  return (await connectionTemplates(context)).filter((t) => !t.namespaceId);
-}
-
 export async function providerEnrollmentTemplates(
   context: Context,
   base: string,
@@ -273,7 +290,7 @@ export function providerTemplateLabel(template: ConnectionTemplate, choices: Con
   return `${displayName} · ${method}` + (duplicate ? " · " + id : "");
 }
 
-export function renderModelProviders(context: Context) {
+export function renderModelProviders(context: Context, namespaces: readonly Namespace[]) {
   let templates: ConnectionTemplate[] = [];
   const add = button("Add model provider", () => edit(), { tone: "primary", size: "sm" });
   const { section, list, notice, showRows } = providerCatalog(add);
@@ -286,7 +303,7 @@ export function renderModelProviders(context: Context) {
         context.request("/model-providers", INSTALLATION_ADMINISTRATION) as Promise<
           ModelProviderView[]
         >,
-        providerTemplates(context),
+        connectionTemplates(context),
       ]);
       if (!context.isCurrent()) {
         return;
@@ -294,19 +311,23 @@ export function renderModelProviders(context: Context) {
       templates = available;
       showRows(
         providers.map((provider) =>
-          providerRow(provider, [
-            button("Edit", () => edit(provider), {
-              size: "sm",
-              "aria-label": "Edit " + provider.displayName,
-            }),
-          ]),
+          providerRow(
+            provider,
+            [
+              button("Edit", () => edit(provider), {
+                size: "sm",
+                "aria-label": "Edit " + provider.displayName,
+              }),
+            ],
+            namespaces,
+          ),
         ),
       );
       notice.textContent =
         saved ||
         (providers.length
           ? ""
-          : "Add a provider to share a model catalog and endpoint across Namespaces. Each team supplies its own credential.");
+          : "Share a provider with one Namespace or the whole Installation. Each team supplies its own credential.");
       add.disabled = false;
     } catch (error) {
       if (!context.isCurrent() || refusedAsNonAdministrator(error)) {
@@ -320,6 +341,7 @@ export function renderModelProviders(context: Context) {
   function edit(provider?: ModelProviderView) {
     openModelProviderEditor(context, {
       parent: section,
+      namespaces,
       templates,
       provider,
       onReload: () => void load(),
@@ -334,12 +356,14 @@ export function openModelProviderEditor(
   context: Context,
   {
     parent,
+    namespaces,
     templates,
     provider,
     onReload,
     onSaved,
   }: {
     parent: HTMLElement;
+    namespaces: readonly Namespace[];
     templates: ConnectionTemplate[];
     provider?: ModelProviderView | undefined;
     onReload(): void;
@@ -356,6 +380,10 @@ export function openModelProviderEditor(
     maxLength: 200,
     value: provider?.displayName ?? "",
   });
+  const scope = availabilitySelect(namespaces, null, provider);
+  if (!provider) {
+    scope.value = installationWide;
+  }
   const baseUrl = element("input", {
     type: "url",
     required: true,
@@ -557,7 +585,14 @@ export function openModelProviderEditor(
             destination.method + " " + new URL(current.baseUrl).origin + destination.path,
           ),
         );
-        matching.push(...templates.filter((t) => modelProviderRequestApproved(current, t.current)));
+        const namespaceId = availabilityNamespace(scope) ?? null;
+        matching.push(
+          ...templates.filter(
+            (t) =>
+              availableInNamespace(t, namespaceId) &&
+              modelProviderRequestApproved(current, t.current),
+          ),
+        );
       } catch {
         baseUrl.setCustomValidity(
           "Enter an HTTPS base URL without credentials, a query, or a fragment.",
@@ -594,6 +629,7 @@ export function openModelProviderEditor(
   }
   baseUrl.addEventListener("input", syncTemplates);
   protocol.addEventListener("change", syncTemplates);
+  scope.addEventListener("change", syncTemplates);
   syncTemplates();
 
   function createTemplate() {
@@ -603,9 +639,9 @@ export function openModelProviderEditor(
     const current = route();
     openConnectionTemplateEditor(context, {
       parent: dialog,
-      namespaces: [],
+      namespaces,
       currentNamespace: null,
-      initialAvailability: null,
+      initialAvailability: availabilityNamespace(scope) ?? null,
       lockAvailability: true,
       lockAuthentication: true,
       example: {
@@ -657,6 +693,7 @@ export function openModelProviderEditor(
       "div",
       { className: "provider-fields" },
       field({ label: "Provider name", control: name }),
+      field({ label: "Provider availability", control: scope }),
       field({ label: "API format", control: protocol }),
     ),
     element(
@@ -691,7 +728,7 @@ export function openModelProviderEditor(
     element(
       "p",
       { className: "hint" },
-      "Choose which templates Agent creators can use. Create API key templates here or set up OAuth in Credentials.",
+      "New API key templates use the provider’s availability. You can also reuse shared templates. Set up OAuth in Credentials.",
     ),
     compatibility,
     element(
@@ -734,7 +771,9 @@ export function openModelProviderEditor(
     }
     const defaultModelId = all.checked ? preferred.value.trim() : defaultModel.value;
     const mode = discovery();
+    const namespaceId = availabilityNamespace(scope);
     const body = {
+      ...(!provider && namespaceId && { namespaceId }),
       displayName: name.value.trim(),
       ...(mode ? { discovery: mode } : {}),
       ...route(),
@@ -759,7 +798,7 @@ export function openModelProviderEditor(
       if (!context.isCurrent() || !dialog.open) {
         return;
       }
-      if (!confirmsProvider(result, body, provider?.id)) {
+      if (!confirmsProvider(result, body, provider?.id) || result.namespaceId !== namespaceId) {
         throw Error("Unconfirmed provider");
       }
       dialog.close();

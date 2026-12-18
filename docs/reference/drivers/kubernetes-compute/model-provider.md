@@ -3,14 +3,18 @@
 ## Saved Model Providers
 
 Open **Model providers** in the Console sidebar. If you can create Agents in
-the selected Namespace, you can browse saved providers, model names, IDs and
-defaults without a credential. A provider appears while at least one of its
+the selected Namespace, you can browse shared providers and those published
+to this Namespace without a credential. A provider appears while at least one of its
 Connection Templates approves the inference request. Your credential determines
 which models you can use.
 
 Installation administrators see the full catalog, including providers that
-need a Template update. To publish a provider, choose **Add model provider**,
-name the endpoint and enter the server’s HTTPS base URL. Use the host root
+need a Template update. Choose **Add model provider**. Under **Provider availability**,
+keep **Installation-wide** or select one Namespace. You cannot change this choice
+after saving. To limit availability through `POST /model-providers`, include
+`namespaceId`. Omit it for a shared provider.
+
+Name the endpoint and enter the server’s HTTPS base URL. Use the host root
 (for example, `https://models.example.com`) or include the server’s base path.
 Include `/v1` only if the server uses it. Omit the operation path. The Console
 appends it to the base URL when you choose the API format.
@@ -22,7 +26,7 @@ you can browse the catalog, but Create Agent does not offer saved providers.
 
 On supported Installations, administrators can also select
 **Create Agent → Basics → Add model provider**.
-The same editor publishes to the Installation catalog.
+Choose the current Namespace or the whole Installation.
 The form selects the provider if it is available to the Namespace and supports
 a Harness.
 
@@ -31,8 +35,10 @@ a Harness.
 | `POST /responses` with `input`           | [OpenAI Responses](https://platform.openai.com/docs/api-reference/responses/create)   | Codex or OpenClaw              |
 | `POST /chat/completions` with `messages` | [OpenAI Chat Completions](https://platform.openai.com/docs/api-reference/chat/create) | OpenClaw                       |
 
-Check the preview. Select one or more Installation-wide Connection Templates.
-Each must approve the inference POST, including the host, port and path.
+Check the preview. Choose one or more Connection Templates. Each must approve
+the inference POST, including the host, port and path. Shared providers require
+shared Templates. A provider for one Namespace can use shared Templates, that
+Namespace’s Templates, or both. New Templates inherit the provider’s availability.
 For example, offer both options below for the same endpoint and model list:
 
 - **API key**: Select or create a Static Template. Use a DNS name or a
@@ -72,8 +78,9 @@ The provider API reads and writes `connectionTemplateIds`. The Namespace
 catalog omits IDs of Templates that no longer approve the request.
 
 To create or provision an Agent, send `modelProviderId` and one Namespace Source
-in `harnessAuth.sourceId`. OCC checks that Source's own Template. Another
-Template cannot authorize the Source, even for the same URL. On update, omit
+in `harnessAuth.sourceId`. OCC checks both provider availability and the
+Source's own Template. Another Template cannot authorize the Source, even
+for the same URL. On update, omit
 `modelProviderId` to keep the selection or send `null` to clear it. If you clear
 a provider that uses OAuth, replace or remove its account binding in the same update.
 
@@ -81,7 +88,13 @@ On each deployment, OCC resolves the selected IDs and current settings
 without listing models again.
 Removing a selected model or the Source's Template can block the next deployment.
 OCC does not switch credentials. Running revisions keep their saved route and models.
-A named provider rejects inline Harness overrides.
+A named provider rejects inline Harness overrides. Provider availability limits
+catalog selection. It does not restrict what a key can access in other configurations.
+
+You cannot delete a saved provider. A provider that references a Namespace
+Template can block deletion of the Template and its Namespace. A provider
+that uses only shared Templates can remain in the administrator catalog after
+Namespace deletion.
 
 ## Defaults without a saved provider
 

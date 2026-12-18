@@ -1932,6 +1932,7 @@ test(
       [154, "preOAuthModelProviders"],
       [155, "preRetireSavedRepositoryPolicy"],
       [156, "preModelProviderTemplates"],
+      [157, "preNamespaceModelProviders"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3992,6 +3993,7 @@ test(
       [154, "preOAuthModelProviders"],
       [155, "preRetireSavedRepositoryPolicy"],
       [156, "preModelProviderTemplates"],
+      [157, "preNamespaceModelProviders"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -4423,9 +4425,13 @@ test(
           await assertOAuthSourcePublicationUpgrade(db, namespaceId, upgrade);
         } else if (
           history === "preOAuthModelProviders" ||
-          history === "preModelProviderTemplates"
+          history === "preModelProviderTemplates" ||
+          history === "preNamespaceModelProviders"
         ) {
-          // Moving the Template reference must preserve the catalog and its exact credential link.
+          // Providers saved before Namespace publication stay shared. Before 0159,
+          // the same Template link lived on the provider rather than in a join table.
+          const separateLinks = history === "preNamespaceModelProviders";
+          const templateId = `ctp_${randomUUID()}`;
           const providerId = `mpr_${randomUUID()}`;
           const before = await db.app.query(
             `WITH template AS (
@@ -4437,18 +4443,65 @@ test(
                SELECT id,1,'[{"method":"POST","host":"models.example.test","port":443,"path":"/responses"}]',now()
                FROM template RETURNING template_id
              )
-             INSERT INTO occ.model_providers (id,display_name,base_url,protocol,models,connection_template_id,discovery)
-             SELECT $2,'Team','https://models.example.test','openai-responses','[]',template_id,'all'
+             INSERT INTO occ.model_providers
+               (id,display_name,base_url,protocol,models,discovery${separateLinks ? "" : ",connection_template_id"})
+             SELECT $2,'Team','https://models.example.test','openai-responses','[]','all'${separateLinks ? "" : ",template_id"}
              FROM version RETURNING *`,
-            [`ctp_${randomUUID()}`, providerId],
+            [templateId, providerId],
+          );
+          if (separateLinks) {
+            await db.app.query(
+              "INSERT INTO occ.model_provider_templates (model_provider_id,connection_template_id) VALUES($1,$2)",
+              [providerId, templateId],
+            );
+          }
+          // Bind the shared provider and its key to an existing draft before upgrading.
+          const sourceId = `cs_${randomUUID()}`;
+          const instanceId = randomUUID();
+          await db.app.query(
+            `INSERT INTO occ.token_service_instances(installation_id,id,driver_id,store_identity)
+             SELECT id,$1,'fixture-token-service','fixture-store' FROM occ.installation`,
+            [instanceId],
+          );
+          await db.app.query(
+            `INSERT INTO occ.credential_sources
+             (id,namespace_id,name,type,config,state,created_at,token_service_instance_id,connection_template_id)
+             VALUES ($1,$2,'Inference key','static','{}','ready',now(),$3,$4)`,
+            [sourceId, namespaceId, instanceId, templateId],
+          );
+          const agent = await db.app.query(
+            `UPDATE occ.agents SET model_provider_id=$2,harness_auth=$3,credential_sources=$4
+             WHERE namespace_id=$1 RETURNING id`,
+            [
+              namespaceId,
+              providerId,
+              { method: "credential_source", sourceId },
+              JSON.stringify([{ sourceId }]),
+            ],
           );
           await upgrade();
+          const { PostgresPlatformState } =
+            await import("../../packages/occ/src/state/postgres-state.ts");
+          await withPool(db.applicationUrl, async (pool) => {
+            const state = new PostgresPlatformState(pool);
+            await state.read(async (view) => {
+              const draft = await view.agents.findAgent(namespaceId, agent.rows[0].id);
+              assert.equal(draft?.modelProviderId, providerId);
+              assert.deepEqual(draft.harnessAuth, { method: "credential_source", sourceId });
+              const saved = await view.modelProviders.findModelProvider(draft.modelProviderId);
+              assert.ok(saved);
+              assert.equal(saved.namespaceId, undefined);
+              assert.deepEqual(saved.connectionTemplateIds, [templateId]);
+            });
+          });
           const after = await db.app.query(
             `SELECT p.*, t.connection_template_id FROM occ.model_providers p
              JOIN occ.model_provider_templates t ON t.model_provider_id = p.id WHERE p.id = $1`,
             [providerId],
           );
-          assert.deepEqual(after.rows, before.rows);
+          assert.deepEqual(after.rows, [
+            { ...before.rows[0], namespace_id: null, connection_template_id: templateId },
+          ]);
         } else if (!beforeTemplates && !beforeNetwork) {
           await upgrade();
         }
@@ -6832,6 +6885,7 @@ test(
       [154, "preOAuthModelProviders"],
       [155, "preRetireSavedRepositoryPolicy"],
       [156, "preModelProviderTemplates"],
+      [157, "preNamespaceModelProviders"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7083,6 +7137,7 @@ test(
       [154, "preOAuthModelProviders"],
       [155, "preRetireSavedRepositoryPolicy"],
       [156, "preModelProviderTemplates"],
+      [157, "preNamespaceModelProviders"],
     ]) {
       assert.ok(Object.hasOwn(catalogs, history), `Missing catalog for ${history}`);
       histories.set(prefix, history);
@@ -7937,6 +7992,7 @@ test(
       [154, "preOAuthModelProviders"],
       [155, "preRetireSavedRepositoryPolicy"],
       [156, "preModelProviderTemplates"],
+      [157, "preNamespaceModelProviders"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -8016,6 +8072,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [157, "CREATE TRIGGER"],
                 [150, "ALTER TABLE"],
                 [148, "ALTER TABLE"],
                 [147, "GRANT"],

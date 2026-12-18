@@ -17,7 +17,7 @@ import {
   ScopeViolationError,
 } from "./errors.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
-import { exactNamespace } from "./resource-scope.ts";
+import { availableInNamespace, exactNamespace, lockCatalogScope } from "./resource-scope.ts";
 
 function settingsFingerprint(provider: Readonly<ModelProvider>) {
   // JSONB can reorder object keys between a write and the next read.
@@ -34,7 +34,7 @@ export function providerTemplateApproved(
 ): boolean {
   return (
     template !== undefined &&
-    template.namespaceId === undefined &&
+    availableInNamespace(template, provider.namespaceId) &&
     modelProviderRequestApproved(provider, template.current)
   );
 }
@@ -66,12 +66,15 @@ export function createModelProviderOperations({
       });
     }
     return transactions.read(async (state) => {
-      if (namespaceId !== undefined) {
-        await exactNamespace(state, namespaceId);
+      if (namespaceId === undefined) {
+        return (await state.modelProviders.listModelProviders()).map(providerView);
       }
-      const providers = (await state.modelProviders.listModelProviders()).map(providerView);
-      if (namespaceId === undefined || !providers.length) {
-        return providers;
+      await exactNamespace(state, namespaceId);
+      const providers = (await state.modelProviders.listModelProviders()).filter((provider) =>
+        availableInNamespace(provider, namespaceId),
+      );
+      if (!providers.length) {
+        return [];
       }
       // Template edits can withdraw one approval without disabling the others.
       const ids = providers.flatMap((provider) => provider.connectionTemplateIds);
@@ -84,7 +87,7 @@ export function createModelProviderOperations({
           providerTemplateApproved(provider, templates.get(id)),
         );
         if (connectionTemplateIds.length) {
-          views.push({ ...provider, connectionTemplateIds });
+          views.push({ ...providerView(provider), connectionTemplateIds });
         }
       }
       return views;
@@ -111,11 +114,14 @@ export function createModelProviderOperations({
   ): Promise<ModelProviderView> {
     return transactions.transact(async (state) => {
       await authorizeAdministration(principalId);
+      const { namespaceId: requestedNamespace, ...settings } = input;
+      let namespaceId = requestedNamespace;
       if (previous) {
         const current = await state.modelProviders.lockModelProvider(previous.id);
         if (!current) {
           throw new ScopeViolationError("The model provider does not exist.");
         }
+        namespaceId = current.namespaceId;
         if (settingsFingerprint(current) !== previous.expectedSettingsFingerprint) {
           throw new ResourceStateConflictError(
             "Another administrator changed this model provider. Reload the settings before saving.",
@@ -123,6 +129,7 @@ export function createModelProviderOperations({
           );
         }
       }
+      await lockCatalogScope(state, namespaceId);
       const displayName = input.displayName.trim();
       if (!displayName) {
         throw new ModelProviderValidationError("displayName", "Enter a model provider name.");
@@ -143,7 +150,8 @@ export function createModelProviderOperations({
         }
       }
       const provider = {
-        ...input,
+        ...settings,
+        ...(namespaceId !== undefined && { namespaceId }),
         // Canonical order keeps fingerprints stable and concurrent saves lock Templates in the same order.
         connectionTemplateIds: [...input.connectionTemplateIds].sort(),
         displayName,
@@ -154,7 +162,7 @@ export function createModelProviderOperations({
         const template = await state.connectionTemplates.lockConnectionTemplate(id);
         if (!providerTemplateApproved(provider, template)) {
           throw new ResourceStateConflictError(
-            "Choose Installation static or manual OAuth Connection Templates that each approve this inference POST.",
+            "Choose Connection Templates that approve this inference POST and are available throughout the provider’s scope.",
             [
               {
                 path: `/connectionTemplateIds/${input.connectionTemplateIds.indexOf(id)}`,

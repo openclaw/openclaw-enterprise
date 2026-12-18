@@ -322,7 +322,7 @@ test(
 );
 
 test(
-  "Agent creators see shared model providers only while the static or OAuth Template approves the route",
+  "Agent creators see shared and same-Namespace providers with current Template approval",
   requiresPostgres,
   async (t) => {
     const { app, controller, inject, pool, principal, state } = await createPostgresAgentApp(
@@ -357,9 +357,15 @@ test(
       defaultModelId: "chat",
       connectionTemplateIds: [sharedId],
     };
-    // A matching Namespace template cannot authorize an Installation-wide provider.
+    const peer = await inject("POST", "/namespaces", { name: `Peer ${randomUUID()}` });
+    assert.equal(peer.statusCode, 201, peer.body);
+    const peerId = peer.json().data.id;
+    await controller.handleNamespaceLifecycle(principal.id, peerId, "ready");
+    // One invalid Template blocks publication even when another is approved.
+    const mixed = [sharedId, scoped.json().data.id];
     for (const change of [
-      { connectionTemplateIds: [sharedId, scoped.json().data.id] },
+      { connectionTemplateIds: mixed },
+      { namespaceId: peerId, connectionTemplateIds: mixed },
       { baseUrl: "https://models.example.test/api" },
       { protocol: "openai-completions" },
     ]) {
@@ -378,6 +384,25 @@ test(
       const invalid = await inject("POST", "/model-providers", { ...provider, ...change });
       assert.equal(invalid.statusCode, 400, invalid.body);
     }
+    const teamSettings = {
+      ...provider,
+      displayName: "Team only",
+      connectionTemplateIds: mixed,
+    };
+    const team = await inject("POST", "/model-providers", { ...teamSettings, namespaceId });
+    assert.equal(team.statusCode, 201, team.body);
+    const teamProvider = team.json().data;
+    const teamPath = `/model-providers/${teamProvider.id}`;
+    const edit = {
+      ...teamSettings,
+      displayName: "Team gateway",
+      expectedSettingsFingerprint: teamProvider.settingsFingerprint,
+    };
+    assert.equal((await inject("PUT", teamPath, { ...edit, namespaceId: peerId })).statusCode, 400);
+    const updated = await inject("PUT", teamPath, edit);
+    assert.equal(updated.statusCode, 200, updated.body);
+    assert.equal(updated.json().data.namespaceId, namespaceId);
+
     // "all" can suggest a default without publishing any model overrides.
     const discovering = { ...provider, discovery: "all", models: [] };
     const saved = await inject("POST", "/model-providers", {
@@ -400,7 +425,13 @@ test(
         "INSERT INTO occ.model_provider_templates (model_provider_id, connection_template_id) VALUES ($1, $2)",
         [id, scoped.json().data.id],
       ),
-      { code: "23503" },
+      { code: "23514" },
+    );
+
+    // The application role cannot move a provider after validating its Template links.
+    await assert.rejects(
+      pool.query("UPDATE occ.model_providers SET namespace_id=$1 WHERE id=$2", [peerId, id]),
+      { code: "42501" },
     );
 
     // Replacement can clear the default. An older editor must reload instead of overwriting it.
@@ -456,17 +487,33 @@ test(
     assert.equal(eligible.statusCode, 200, eligible.body);
     const byId = (entry: { id: string }) => entry.id === id;
     assert.deepEqual(eligible.json().data.find(byId), replaced.json().data);
+    const teamOnly = (entry: { id: string }) => entry.id === teamProvider.id;
+    assert.deepEqual(eligible.json().data.find(teamOnly), updated.json().data);
+    const peerList = await inject("GET", `/namespaces/${peerId}/model-providers`);
+    assert.equal(peerList.statusCode, 200, peerList.body);
+    assert.equal(peerList.json().data.some(teamOnly), false);
+    assert.equal(peerList.json().data.some(byId), true);
     assert.equal(
       (await app.inject({ method: "PUT", url: path, headers, payload: update })).statusCode,
       403,
     );
+
+    // A shared Template must not allow publication after Namespace teardown starts.
+    assert.equal((await inject("DELETE", `/namespaces/${peerId}`)).statusCode, 202);
+    const publishToPeer = () =>
+      inject("POST", "/model-providers", { ...provider, namespaceId: peerId });
+    assert.equal((await publishToPeer()).statusCode, 409);
+    await controller.handleNamespaceLifecycle(principal.id, peerId, "deleted");
+    assert.equal((await publishToPeer()).statusCode, 404);
 
     const revoked = await inject("PATCH", templatePath, {
       ...settings,
       destinations: [{ ...settings.destinations[0], path: "/api/v1/chat/completions" }],
     });
     assert.equal(revoked.statusCode, 200, revoked.body);
-    assert.equal((await list()).json().data.some(byId), false);
+    const remaining = (await list()).json().data;
+    assert.equal(remaining.some(byId), false);
+    assert.deepEqual(remaining.find(teamOnly).connectionTemplateIds, [scoped.json().data.id]);
     assert.deepEqual(
       (await inject("GET", "/model-providers")).json().data.find(byId),
       replaced.json().data,

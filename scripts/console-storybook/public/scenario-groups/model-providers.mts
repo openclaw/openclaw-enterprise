@@ -35,14 +35,14 @@ export const modelProviderScenarios = {
     ...catalog,
     name: "Administrator",
     description:
-      "An administrator manages Installation providers that use API keys or OAuth accounts.",
+      "An administrator manages shared and Engineering providers that use API keys or OAuth accounts.",
     steps: [
       "Edit Research inference. Select Research sign-in too. Save and reopen. Both templates should be checked.",
       "Clear both templates and try to save. Choose at least one matching template or cancel.",
-      "Edit Team gateway. Check the private IPv4 address and port 8443 in the POST request. Chat Completions supports OpenClaw. Cancel.",
+      "Edit Team gateway. Verify that Provider availability is fixed to Engineering. Check the private IPv4 address and port 8443 in the POST request. Chat Completions supports OpenClaw. Cancel.",
       "Edit Research inference. Change the API format to Chat Completions. Check the request path and the warning for Codex. The previous template no longer matches.",
-      "Cancel and choose Add model provider. Enter a name and use https://models.example.com/team/ai/ as the base URL. Check that the preview and Create connection template both show POST /team/ai/responses.",
-      "Check the separate GET /team/ai/models preview. Save the template and choose Specific models. Add two model IDs and select a default.",
+      "Cancel and choose Add model provider. Select Research under Provider availability. Enter a name and use https://models.example.com/team/ai/ as the base URL. Check that the preview and Create connection template both show POST /team/ai/responses.",
+      "Check the separate GET /team/ai/models preview. Confirm that the new template is scoped to Research. Save the template and choose Specific models. Add two model IDs and select a default.",
       "Turn credential filtering off to remove the GET preview, then turn it on, save and reopen the provider.",
     ],
   },

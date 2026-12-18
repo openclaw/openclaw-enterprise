@@ -4,17 +4,20 @@ import type { ModelProviderRepository } from "../ports/model-providers.ts";
 import { decodeQueryRows, optionalText, text, type PostgresRow } from "./postgres-row-helpers.ts";
 import type { PostgresQueryClient } from "./postgres-work-queue.ts";
 
-const columns = "id, display_name, base_url, protocol, models, default_model_id, discovery";
+const columns =
+  "id, display_name, base_url, protocol, models, default_model_id, discovery, namespace_id";
 const selectProviders = `SELECT ${columns},
   ARRAY(SELECT connection_template_id FROM occ.model_provider_templates
         WHERE model_provider_id = p.id ORDER BY connection_template_id COLLATE "C") AS template_ids
   FROM occ.model_providers p`;
 
 function providerFromRow(row: PostgresRow): Readonly<ModelProvider> {
+  const namespaceId = optionalText(row, "namespace_id");
   const defaultModelId = optionalText(row, "default_model_id");
   const discovery = optionalText(row, "discovery") as ModelProvider["discovery"];
   return immutableCopy({
     id: text(row, "id"),
+    ...(namespaceId === undefined ? {} : { namespaceId }),
     displayName: text(row, "display_name"),
     baseUrl: text(row, "base_url"),
     protocol: text(row, "protocol") as ModelProvider["protocol"],
@@ -69,8 +72,8 @@ export function postgresModelProviders(
       await requireInitialized();
       await client.query(
         `INSERT INTO occ.model_providers (${columns})
-         VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7)`,
-        parameters(provider),
+         VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8)`,
+        [...parameters(provider), provider.namespaceId ?? null],
       );
       await insertTemplates(provider);
     },

@@ -166,7 +166,6 @@ Stores the scope, authentication method, and current version of each Connection 
 - `namespace_id`
 - `display_name`
 - `current_version`, `static_key`
-- `installation_template_id` (generated reference for shared providers)
 - `current_oauth_version`, `current_static_version` (generated current-version references)
 - `created_at`
 
@@ -174,12 +173,12 @@ Stores the scope, authentication method, and current version of each Connection 
 
 Stores each Model Provider's inference endpoint, API format and model catalog.
 
-- `id`, `display_name`, `base_url`, `protocol`
+- `id`, `namespace_id` (null for shared providers), `display_name`, `base_url`, `protocol`
 - `discovery`, `models`, `default_model_id`
 
 ### `model_provider_templates`
 
-Lists the Installation Connection Templates that each Model Provider accepts.
+Lists the shared or same-Namespace Connection Templates that each Model Provider accepts.
 
 - `model_provider_id`, `connection_template_id`
 

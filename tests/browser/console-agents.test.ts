@@ -2668,6 +2668,7 @@ test("Create Agent registers a Chat Completions provider with a custom base path
   const editor = page.getByRole("dialog", { name: "Add model provider" });
   await editor.getByRole("button", { name: "Cancel", exact: true }).click();
   await add.click();
+  await editor.getByLabel("Provider availability").selectOption(namespace.id);
   await editor.getByLabel("Provider name").fill("Private chat");
   await editor.getByLabel("API format").selectOption("openai-completions");
   await editor.getByLabel("Inference base URL").fill(`https://${host}:8443/team/inference`);
@@ -2691,6 +2692,7 @@ test("Create Agent registers a Chat Completions provider with a custom base path
   assert.equal(provider.status, 200, JSON.stringify(provider.body));
   assert.equal(provider.data.baseUrl, `https://${host}:8443/team/inference`);
   assert.equal(provider.data.protocol, "openai-completions");
+  assert.equal(provider.data.namespaceId, namespace.id);
   assert.deepEqual(provider.data.connectionTemplateIds, [template.data.id]);
   const sourceId = credential.data.id;
   await page.getByLabel("Model credential", { exact: true }).selectOption(sourceId);

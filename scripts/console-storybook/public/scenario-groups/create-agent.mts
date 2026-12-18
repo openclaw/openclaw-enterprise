@@ -446,7 +446,7 @@ export const createAgentFormScenarios = {
     description:
       "Register an endpoint and choose the Namespace key without leaving the Agent draft.",
     steps: [
-      "Select Add model provider. Enter a name and https://10.42.0.12:8443/v1.",
+      "Select Add model provider. Under Provider availability, choose Engineering. Enter a name and https://10.42.0.12:8443/v1.",
       "Select OpenAI Chat Completions. Check the request preview and select Team gateway's template.",
       "Keep All discovered models. Check the GET /v1/models preview and save the provider.",
       "Check that the provider is selected and Dedicated OpenClaw is the Harness. Choose Team inference key and check a discovered model.",

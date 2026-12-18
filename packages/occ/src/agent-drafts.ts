@@ -483,6 +483,7 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
           );
     const selection = await dependencies.credentialAccess.selectedModelProvider(
       state,
+      namespaceId,
       providerId,
       source,
       auth?.method === "planned" && auth.loginMode === "api_key",

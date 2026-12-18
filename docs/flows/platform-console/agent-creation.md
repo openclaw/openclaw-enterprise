@@ -1,7 +1,7 @@
 ---
 created: 2026-10-20
 updated: 2026-12-18
-last_updated_session: authoring-run/7e913446-3610-477f-aff5-98deffc6bc52
+last_updated_session: authoring-run/28dc5844-626b-4863-a457-028ffb5669c2
 ---
 
 # Console Agent creation
@@ -79,9 +79,10 @@ Create Agent and the credential editor offer saved providers only when
 `installation-capabilities.ts:readModelCapabilities` reports `savedModelProviders`.
 Proxy delivery alone is insufficient.
 
-`create.mts:addModelProvider` opens the editor for Installation administrators.
-After save, `namedProviderChoices` reloads the Namespace catalog and selects
-the provider if a compatible Harness exists.
+Installation administrators publish through `create.mts:addModelProvider`.
+`namedProviderChoices` reloads shared and same-Namespace providers with approved
+Templates from `packages/occ/src/model-provider-operations.ts:listModelProviders`
+and selects the new provider if a Harness supports it.
 
 `create.mts:updateModelConfiguration` preserves `plugins.allow` and
 `plugins.deny`. Missing or empty allowlists remain unrestricted. Dedicated
@@ -92,7 +93,7 @@ Configuration unchanged. See [runtime admission](../../reference/harness-executi
 
 [Changing Sources](../../../apps/controller/src/console/agents/named-provider-choices.mts) cancels pending lookups.
 [`SetupDiscovery.discoverAgentModels`](../../../packages/occ/src/setup-discovery.ts)
-checks access and destination before and after TokenService resolves the credential.
+checks access, provider scope and destination before and after TokenService resolves the credential.
 OCC [lists models](../../../apps/controller/src/connections/model-discovery.ts)
 and filters them by [provider mode](../../reference/drivers/kubernetes-compute/model-provider.md#saved-model-providers).
 If `applyDiscoveredModels` fails, JSON and Undo history survive.
@@ -123,8 +124,7 @@ Before a rewrite or save, `readModelConfiguration` rejects infinite values such 
 `1e400` that serialization would replace with `null`. The form keeps the draft
 and focuses **Configuration JSON**. Enter a finite value and retry.
 
-Submission still matches the primary Configuration model to `model.value` and
-uses the normal server validation.
+Submission checks the primary model against `model.value` before server validation.
 
 `configurationTemplate` enables Control UI with loopback origins on port 18789.
 Compute supplies gateway authentication; Presets replace the starter unchanged.
@@ -264,6 +264,8 @@ Switching methods hides that feedback without changing the lookup or saved choic
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-18 08:27: Trace provider scope. (authoring-run/28dc5844-626b-4863-a457-028ffb5669c2 - b995cec7fdc05f6da0e3dc5ea7259f3f5ba2e0ac)
 
 - 2026-12-18 07:21: Choose a Template only for enrollment. (authoring-run/7e913446-3610-477f-aff5-98deffc6bc52 - 6a093985fca32cfebd22da37421e32d89dfde66d)
 - 2026-12-18 02:10: Check saved provider support before account enrollment. (authoring-run/a802a331-c31b-4b98-9497-096865ff9f2e - 667ecd6141a776f297e9cd083e2a487f124cb0ce)

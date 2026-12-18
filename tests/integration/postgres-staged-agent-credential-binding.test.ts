@@ -7080,7 +7080,19 @@ test(
             })),
           };
           const selectedModels = settings.models.slice(0, 2);
-          const provider = await request("POST", "/model-providers", settings, 201);
+          // Both providers share the same Template. It cannot grant access to the peer's catalog.
+          const provider = await request(
+            "POST",
+            "/model-providers",
+            { ...settings, namespaceId },
+            201,
+          );
+          const peer = await request(
+            "POST",
+            "/model-providers",
+            { ...settings, namespaceId: otherNamespaceId },
+            201,
+          );
           // Only the inference POST is approved for the Agent. The controller uses
           // the selected Source to fetch this team's catalog before an Agent exists.
           const discoveryPath = `${base}/agents/models`;
@@ -7102,6 +7114,7 @@ test(
             { ...lookup, baseUrl: "https://elsewhere.example.test" },
             400,
           );
+          await request("POST", discoveryPath, { ...lookup, modelProviderId: peer.id }, 409);
           const padded = await createStaticSource("Key with trailing newline", {
             secret: key + "\n",
             connectionTemplateId: template.id,
@@ -7210,9 +7223,11 @@ test(
             configurationId: codex.id,
             credentialSources: [{ sourceId: source.id }],
           };
+          await request("POST", `${base}/agents`, { ...input, modelProviderId: peer.id }, 409);
           const first = await request("POST", `${base}/agents`, input, 201);
           assert.equal(first.modelProviderId, provider.id);
           const path = `${base}/agents/${first.id}`;
+          await request("PATCH", path, { modelProviderId: peer.id }, 409);
           // The same URL on another template cannot authorize this provider.
           const other = await createTemplate("Different authority", undefined, destinations);
           const wrong = await createStaticSource("Other key", { connectionTemplateId: other.id });

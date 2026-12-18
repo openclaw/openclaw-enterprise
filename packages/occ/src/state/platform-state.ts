@@ -1,5 +1,6 @@
 import type { InstallationSandboxNetworkPolicyCeiling } from "@openclaw-enterprise/contracts";
 import { BackgroundAuditDelivery } from "@openclaw-enterprise/audit";
+import { availableInNamespace } from "../resource-scope.ts";
 import { GIT_SOURCE_GRACE_MS } from "../ports/credential-sources.ts";
 import { canonicalProvisioningJson } from "../agent-provisioning.ts";
 import { connectionCallbackPath, matchesOAuthTemplate } from "../oauth-template.ts";
@@ -2136,9 +2137,9 @@ function repositories(
   const storeProvider = (provider: ModelProvider) => {
     for (const id of provider.connectionTemplateIds) {
       const template = snapshot.connectionTemplates.get(id);
-      if (!template || template.namespaceId !== undefined) {
+      if (!template || !availableInNamespace(template, provider.namespaceId)) {
         throw new ScopeViolationError(
-          "The model provider needs Installation Connection Templates.",
+          "The Connection Template is unavailable in this model provider’s scope.",
         );
       }
     }

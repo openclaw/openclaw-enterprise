@@ -1,6 +1,6 @@
 import type { Agent, Namespace } from "@openclaw-enterprise/contracts";
 import { isNonEmptyString } from "@openclaw-enterprise/utils";
-import { ScopeViolationError } from "./errors.ts";
+import { ResourceStateConflictError, ScopeViolationError } from "./errors.ts";
 import { publicNamespaceShape } from "./ports/namespaces.ts";
 import type { PlatformReadView } from "./ports/platform-read-view.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
@@ -8,6 +8,26 @@ import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 export function namespaceIdentity(namespaceId: string): void {
   if (!isNonEmptyString(namespaceId)) {
     throw new ScopeViolationError("The exact Namespace identity is missing.");
+  }
+}
+
+export function availableInNamespace(
+  resource: { readonly namespaceId?: string },
+  namespaceId: string | undefined,
+) {
+  return resource.namespaceId === undefined || resource.namespaceId === namespaceId;
+}
+
+/** Keep scoped catalog writes from racing the start of Namespace deletion. */
+export async function lockCatalogScope(
+  state: Pick<PlatformUnitOfWork, "namespaces">,
+  namespaceId: string | undefined,
+) {
+  if (
+    namespaceId !== undefined &&
+    (await lockNamespace(state, namespaceId)).status === "deleting"
+  ) {
+    throw new ResourceStateConflictError("The Namespace is being deleted.");
   }
 }
 

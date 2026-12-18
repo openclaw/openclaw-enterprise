@@ -147,8 +147,8 @@ operation was not authorized.`
   requires `agent:create` in the Namespace, or `agent:update` or
   `configuration:update` on the exact edit target, plus `credential_source:operate`
   on the exact same-Namespace bot Source.
-- Listing or editing the Installation [Model Provider catalog](../drivers/kubernetes-compute/model-provider.md#saved-model-providers) requires
-  `installation:administer`. Listing usable providers requires `agent:create`
+- Managing the [Model Provider catalog](../drivers/kubernetes-compute/model-provider.md#saved-model-providers) requires
+  `installation:administer`. Listing shared and Namespace providers requires `agent:create`
   in the Namespace. Binding a key also requires `credential_source:operate`.
 - [Model discovery](../api.md#post-namespacesnamespaceidagentsmodels) requires
   `agent:create` in the Namespace. For a saved provider, it also requires

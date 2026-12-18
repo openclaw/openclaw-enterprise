@@ -243,6 +243,7 @@ export class SetupDiscovery {
         }
         const selection = await this.dependencies.selectedModelProvider(
           state,
+          namespaceId,
           input.modelProviderId,
           source,
         );

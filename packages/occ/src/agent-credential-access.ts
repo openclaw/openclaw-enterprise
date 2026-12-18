@@ -42,6 +42,7 @@ import {
   ResourceStateConflictError,
   ScopeViolationError,
 } from "./errors.ts";
+import { availableInNamespace } from "./resource-scope.ts";
 import { providerTemplateApproved } from "./model-provider-operations.ts";
 import { mcpDestinations, selectedMcpServers } from "./oauth-template.ts";
 import { iamPolicyOperation, type IAMPolicyOperations } from "./iam-policy-operations.ts";
@@ -542,6 +543,7 @@ export function createAgentCredentialAccess({
   /** One recipient check for discovery, draft selection and deployment. */
   async function selectedModelProvider(
     state: PlatformReadView,
+    namespaceId: string,
     id: string | undefined,
     source: Readonly<CredentialSource> | undefined,
     plannedApiKey = false,
@@ -556,7 +558,7 @@ export function createAgentCredentialAccess({
       return undefined;
     }
     const provider = await state.modelProviders.findModelProvider(id);
-    if (!provider) {
+    if (!provider || !availableInNamespace(provider, namespaceId)) {
       throw new ResourceStateConflictError("The selected Model Provider is unavailable.");
     }
     if (plannedApiKey) {

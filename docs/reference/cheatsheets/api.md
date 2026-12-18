@@ -80,7 +80,7 @@
 ### Installation
 
 - [`listInstallationPluginReleases`](../api.md#get-pluginreleases): List bundled plugins and Installation releases.
-- [`listModelProviders`](../api.md#get-modelproviders): List Installation model providers.
+- [`listModelProviders`](../api.md#get-modelproviders): List all model providers across the Installation.
 - [`listUsableModelProviders`](../api.md#get-namespacesnamespaceidmodelproviders): List the model providers available when creating an Agent.
 - [`discoverInstallationConfigurations`](../api.md#get-installationdriverconfigurations): Inspect selected Driver accepted startup values and configuration schemas.
 - [`getInstallation`](../api.md#get-installation): Get the singleton Installation.
@@ -94,7 +94,7 @@
 - [`getModelProvider`](../api.md#get-modelprovidersmodelproviderid): Read a model provider.
 - [`getObservability`](../api.md#get-observability): Get the configured external observability destination.
 - [`bootstrapInstallation`](../api.md#post-installationbootstrap): Bootstrap the singleton Installation.
-- [`createModelProvider`](../api.md#post-modelproviders): Create an Installation model provider.
+- [`createModelProvider`](../api.md#post-modelproviders): Create a model provider for one Namespace or the whole Installation.
 - [`updateInstallationAuditCapturePolicy`](../api.md#put-installationauditcapturepolicy): Set explicit Installation audit capture bounds.
 - [`updateInstallationAuditRetentionPolicy`](../api.md#put-installationauditretentionpolicy): Set version-checked audit metadata retention.
 - [`updateInstallationSandboxNetworkPolicyCeiling`](../api.md#put-installationsandboxnetworkpolicyceiling): Update the Installation network policy ceiling.

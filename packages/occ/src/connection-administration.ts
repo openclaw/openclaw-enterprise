@@ -19,7 +19,7 @@ import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
 import { ResourceStateConflictError, ScopeViolationError } from "./errors.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
-import { lockNamespace } from "./resource-scope.ts";
+import { lockCatalogScope } from "./resource-scope.ts";
 
 interface OAuthTemplateSettings {
   readonly scopes: readonly string[];
@@ -294,15 +294,6 @@ export function createConnectionAdministration({
     return discover(input.serverUrl, input.issuer);
   }
 
-  async function lockTemplateScope(state: PlatformUnitOfWork, namespaceId?: string) {
-    if (
-      namespaceId !== undefined &&
-      (await lockNamespace(state, namespaceId)).status === "deleting"
-    ) {
-      throw new ResourceStateConflictError("The Namespace is being deleted.");
-    }
-  }
-
   async function createConnectionTemplate(
     principalId: string,
     input: CreateConnectionTemplateInput,
@@ -314,7 +305,7 @@ export function createConnectionAdministration({
     const values = await effectiveConnectionTemplate(input, discover);
     return transact(async (state) => {
       await authorizeAdministration(principalId);
-      await lockTemplateScope(state, input.namespaceId);
+      await lockCatalogScope(state, input.namespaceId);
       const templateId = `ctp_${crypto.randomUUID()}`;
       const createdAt = timestamp();
       const template = await state.connectionTemplates.createConnectionTemplate({

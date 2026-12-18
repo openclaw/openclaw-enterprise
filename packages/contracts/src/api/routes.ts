@@ -878,7 +878,7 @@ export const occApiRoutes = [
     iamAction: "administer",
     resourceKind: "installation",
     authorizationTarget: "installation",
-    summary: "List Installation model providers",
+    summary: "List all model providers across the Installation",
     tags: ["Installation"],
     schema: {
       querystring: EmptyQuery,
@@ -909,7 +909,7 @@ export const occApiRoutes = [
     iamAction: "administer",
     resourceKind: "installation",
     authorizationTarget: "installation",
-    summary: "Create an Installation model provider",
+    summary: "Create a model provider for one Namespace or the whole Installation",
     tags: ["Installation"],
     schema: {
       querystring: EmptyQuery,

@@ -3,7 +3,7 @@ import {
   MODEL_PROVIDER_MODEL_ID_MAX_LENGTH,
   MODEL_PROVIDER_MODEL_ID_PATTERN,
 } from "../model-providers.ts";
-import { ConnectionTemplateId, ModelProviderId, RequestId } from "./common.ts";
+import { ConnectionTemplateId, ModelProviderId, NamespaceId, RequestId } from "./common.ts";
 
 export const InferenceBaseUrlSchema = Type.String({
   maxLength: 2048,
@@ -67,14 +67,24 @@ const fields = {
     minItems: 1,
     uniqueItems: true,
     description:
-      "Installation Connection Templates for inference. The Namespace catalog includes only Templates that approve the inference POST.",
+      "Connection Templates available throughout the provider’s scope. The Namespace catalog includes only Templates that approve the inference POST.",
   }),
 };
 const settingsFingerprint = Type.String({
   pattern: "^[a-f0-9]{64}$",
   description: "Fingerprint of the saved settings, used for conditional updates.",
 });
-export const ModelProviderBody = Type.Object(fields, strict);
+const creationFields = {
+  ...fields,
+  namespaceId: Type.Optional(
+    Type.String({
+      ...NamespaceId,
+      description:
+        "Offer this provider only in this Namespace. Omit for Installation-wide availability. Fixed at creation.",
+    }),
+  ),
+};
+export const ModelProviderBody = Type.Object(creationFields, strict);
 export const UpdateModelProviderBody = Type.Object(
   { ...fields, expectedSettingsFingerprint: settingsFingerprint },
   strict,
@@ -83,7 +93,7 @@ export const ModelProviderParams = Type.Object({ modelProviderId: ModelProviderI
 export const ModelProviderSchema = Type.Object(
   {
     id: ModelProviderId,
-    ...fields,
+    ...creationFields,
     settingsFingerprint,
   },
   { ...strict, $id: "ModelProvider", title: "Model Provider" },
