@@ -7085,7 +7085,7 @@ test(
           const nextHost = "192.168.57.12";
           const chatPath = "/team/ai/chat/completions";
           const destinations = [post(host, 443, "/**"), post(nextHost, 8443, chatPath)];
-          const template = await createTemplate("Inference", undefined, destinations);
+          const template = await createTemplate("Inference", namespaceId, destinations);
           const key = randomUUID();
           const source = await createStaticSource("Inference key", {
             secret: key,
@@ -7182,16 +7182,14 @@ test(
               },
             };
           };
-          await request(
-            "POST",
-            `${base}/agents/validate`,
-            {
-              ...selection,
-              configuration: configuration("codex"),
-              harnessAuth: { method: "api_key" },
-            },
-            204,
-          );
+          // Before enrollment there is no Source. The planned key still needs a Template in scope.
+          const planned = {
+            ...selection,
+            configuration: configuration("codex"),
+            harnessAuth: { method: "api_key" },
+          };
+          await request("POST", `${base}/agents/validate`, planned, 204);
+          await request("POST", `${otherBase}/agents/validate`, planned, 409);
           // Every selected row needs catalog metadata, including a non-default choice.
           const unknown = await inject(
             "POST",
@@ -7247,16 +7245,18 @@ test(
           const wrong = await createStaticSource("Other key", { connectionTemplateId: other.id });
           await request("POST", discoveryPath, { ...lookup, sourceId: wrong.id }, 409);
           assert.equal(requests.length, 3);
-          await request(
-            "PATCH",
-            path,
-            {
-              configurationId: codex.id,
-              harnessAuth: { method: "credential_source", sourceId: wrong.id },
-              credentialSources: [{ sourceId: wrong.id }],
-            },
-            409,
-          );
+          const refuseKeyChange = (sourceId: string) =>
+            request(
+              "PATCH",
+              path,
+              {
+                configurationId: codex.id,
+                harnessAuth: { method: "credential_source", sourceId },
+                credentialSources: [{ sourceId }],
+              },
+              409,
+            );
+          await refuseKeyChange(wrong.id);
           await assertRefused(
             first.id,
             responses(settings.baseUrl),
@@ -7275,6 +7275,37 @@ test(
             modelBinding(source.id, "codex", route),
           ]);
 
+          // Removing the only link blocks new uses, including a saved Agent's next deployment.
+          const unpublished = await request(
+            "PUT",
+            `/model-providers/${provider.id}`,
+            {
+              ...settings,
+              connectionTemplateIds: [],
+              expectedSettingsFingerprint: provider.settingsFingerprint,
+            },
+            200,
+          );
+          // The draft can keep the unavailable provider and key while editing other settings.
+          const readAgent = () => request("GET", path, undefined, 200);
+          assert.equal((await readAgent()).modelProviderUnpublished, true);
+          const edited = await request("PATCH", path, { gatewayManagedMode: false }, 200);
+          assert.partialDeepStrictEqual(edited, {
+            gatewayManagedMode: false,
+            modelProviderId: provider.id,
+            modelProviderUnpublished: true,
+            harnessAuth: selection.harnessAuth,
+          });
+          // Explicit selection still needs a published provider, even with the same ID or Template.
+          await request("PATCH", path, { modelProviderId: provider.id }, 409);
+          const alternate = await createStaticSource("Alternate key", {
+            connectionTemplateId: template.id,
+          });
+          await refuseKeyChange(alternate.id);
+          await request("POST", `${base}/agents/validate`, planned, 409);
+          await request("POST", discoveryPath, lookup, 409);
+          await request("POST", `${path}/deploy`, {}, 409);
+
           // An Agent saved before a catalog edit cannot deploy a model the admin has removed.
           const changed = await request(
             "PUT",
@@ -7282,10 +7313,11 @@ test(
             {
               ...settings,
               models: [{ id: "replacement" }],
-              expectedSettingsFingerprint: provider.settingsFingerprint,
+              expectedSettingsFingerprint: unpublished.settingsFingerprint,
             },
             200,
           );
+          assert.equal((await readAgent()).modelProviderUnpublished, undefined);
           const refused = remember(await inject("POST", `${path}/deploy`, {}, nativeApp));
           assert.equal(refused.statusCode, 400, refused.body);
           assert.match(refused.json().error.message, /must be offered by the named Model Provider/);

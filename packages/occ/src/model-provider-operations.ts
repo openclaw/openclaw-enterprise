@@ -28,13 +28,14 @@ function providerView(provider: Readonly<ModelProvider>): ModelProviderView {
   return { ...provider, settingsFingerprint: settingsFingerprint(provider) };
 }
 
-export function providerTemplateApproved(
+export function providerTemplateAvailable(
+  namespaceId: string,
   provider: ModelProviderSettings,
   template: Readonly<ConnectionTemplate> | undefined,
 ): boolean {
   return (
     template !== undefined &&
-    template.namespaceId === undefined &&
+    (template.namespaceId === undefined || template.namespaceId === namespaceId) &&
     modelProviderRequestApproved(provider, template.current)
   );
 }
@@ -69,9 +70,9 @@ export function createModelProviderOperations({
       if (namespaceId !== undefined) {
         await exactNamespace(state, namespaceId);
       }
-      const providers = (await state.modelProviders.listModelProviders()).map(providerView);
+      const providers = await state.modelProviders.listModelProviders();
       if (namespaceId === undefined || !providers.length) {
-        return providers;
+        return providers.map(providerView);
       }
       // Template edits can withdraw one approval without disabling the others.
       const ids = providers.flatMap((provider) => provider.connectionTemplateIds);
@@ -81,10 +82,11 @@ export function createModelProviderOperations({
       const views = [];
       for (const provider of providers) {
         const connectionTemplateIds = provider.connectionTemplateIds.filter((id) =>
-          providerTemplateApproved(provider, templates.get(id)),
+          providerTemplateAvailable(namespaceId, provider, templates.get(id)),
         );
         if (connectionTemplateIds.length) {
-          views.push({ ...provider, connectionTemplateIds });
+          // An editor cannot replace links it never saw with a filtered catalog entry.
+          views.push(providerView({ ...provider, connectionTemplateIds }));
         }
       }
       return views;
@@ -152,9 +154,9 @@ export function createModelProviderOperations({
       };
       for (const id of provider.connectionTemplateIds) {
         const template = await state.connectionTemplates.lockConnectionTemplate(id);
-        if (!providerTemplateApproved(provider, template)) {
+        if (!template || !modelProviderRequestApproved(provider, template.current)) {
           throw new ResourceStateConflictError(
-            "Choose Installation static or manual OAuth Connection Templates that each approve this inference POST.",
+            "Choose Connection Templates that each approve this inference POST.",
             [
               {
                 path: `/connectionTemplateIds/${input.connectionTemplateIds.indexOf(id)}`,

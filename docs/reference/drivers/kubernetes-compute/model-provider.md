@@ -4,8 +4,8 @@
 
 Open **Model providers** in the Console sidebar. If you can create Agents in
 the selected Namespace, you can browse saved providers, model names, IDs and
-defaults without a credential. A provider appears while at least one of its
-Connection Templates approves the inference request. Your credential determines
+defaults without a credential. A provider appears if a Template available to
+that Namespace approves the inference request. Your credential determines
 which models you can use.
 
 Installation administrators see the full catalog, including providers that
@@ -31,8 +31,10 @@ a Harness.
 | `POST /responses` with `input`           | [OpenAI Responses](https://platform.openai.com/docs/api-reference/responses/create)   | Codex or OpenClaw              |
 | `POST /chat/completions` with `messages` | [OpenAI Chat Completions](https://platform.openai.com/docs/api-reference/chat/create) | OpenClaw                       |
 
-Check the preview. Select one or more Installation-wide Connection Templates.
-Each must approve the inference POST, including the host, port and path.
+Check the preview. Select one or more Connection Templates. Each must approve
+the inference POST, including the host, port and path. An Installation-wide
+Template makes the provider available to all Namespaces. To offer the same
+catalog to two teams only, select a Template from each team's Namespace instead.
 For example, offer both options below for the same endpoint and model list:
 
 - **API key**: Select or create a Static Template. Use a DNS name or a
@@ -75,7 +77,21 @@ be reachable from that Pod for discovery to work. OCC rejects redirects and
 limits the lookup to 10 seconds, 4 MiB per response, 10 pages and 10,000 IDs.
 
 The provider API reads and writes `connectionTemplateIds`. The Namespace
-catalog omits IDs of Templates that no longer approve the request.
+catalog omits Templates from other Namespaces and those that no longer
+approve the request. To edit, use the full provider and `settingsFingerprint`
+from `GET /model-providers/{modelProviderId}`, not the Namespace catalog.
+
+To remove all links, choose **Unpublish provider** or send
+`connectionTemplateIds: []` on update. Only Installation administrators can
+see the unpublished provider. They can publish it again by linking a matching
+Template. Unpublishing blocks selection, discovery and new deployments. It does
+not stop running Agents or [withdraw credentials](../../credential-sources/withdrawal.md).
+Remove other references before you delete a Template or its Namespace.
+
+An existing Agent keeps its provider and credential. The Console warns you
+but lets you edit the draft. To save other settings through the API, omit
+`modelProviderId` and `harnessAuth`. Sending either field checks the selection
+again, even if you send the same ID.
 
 To create or provision an Agent, send `modelProviderId` and one Namespace Source
 in `harnessAuth.sourceId`. OCC checks that Source's own Template. Another

@@ -483,7 +483,7 @@ export const createAgentFormScenarios = {
     description: "Select a key or an OAuth account for the same provider.",
     steps: [
       "Choose Research key · 32B only. Switch to Research account in the same picker. Three models replace one.",
-      "Choose Add new credential… and Research sign-in. Select Research client. Cancel before sign-in.",
+      "Choose Add new credential… and compare the Installation-wide key with Research sign-in for this Namespace. Choose Research sign-in, select Research client and cancel before sign-in.",
       "Switch to Research inference. Check that the picker now offers only keys.",
     ],
   },

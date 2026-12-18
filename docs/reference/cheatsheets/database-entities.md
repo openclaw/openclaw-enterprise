@@ -166,7 +166,6 @@ Stores the scope, authentication method, and current version of each Connection 
 - `namespace_id`
 - `display_name`
 - `current_version`, `static_key`
-- `installation_template_id` (generated reference for shared providers)
 - `current_oauth_version`, `current_static_version` (generated current-version references)
 - `created_at`
 
@@ -179,7 +178,7 @@ Stores each Model Provider's inference endpoint, API format and model catalog.
 
 ### `model_provider_templates`
 
-Lists the Installation Connection Templates that each Model Provider accepts.
+Links each Model Provider to the Installation and Namespace Connection Templates it accepts.
 
 - `model_provider_id`, `connection_template_id`
 

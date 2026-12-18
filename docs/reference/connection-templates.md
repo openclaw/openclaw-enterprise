@@ -4,7 +4,7 @@ Installation administrators manage Static and OAuth Templates for an Installatio
 or Namespace under **Credentials → Connection templates**.
 
 [Saved Model Providers](drivers/kubernetes-compute/model-provider.md#saved-model-providers)
-can offer multiple Installation-wide Static or manual OAuth Templates.
+can combine Installation and Namespace Templates (Static or manual OAuth).
 Each must approve the inference `POST`, not discovery’s `GET`.
 
 For OAuth, [save the Template](#create-a-template), [register the callback](#register-the-callback)

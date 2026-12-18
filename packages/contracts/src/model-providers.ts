@@ -57,6 +57,7 @@ export interface ModelProviderSettings {
   readonly discovery?: "all" | "specific";
   readonly models: readonly ModelProviderModel[];
   readonly defaultModelId?: string;
+  /** An empty list unpublishes the provider without deleting its settings. */
   readonly connectionTemplateIds: readonly string[];
 }
 
@@ -64,7 +65,7 @@ export interface ModelProvider extends ModelProviderSettings {
   readonly id: string;
 }
 
-/** The API includes a fingerprint of the saved settings for conditional replacement. */
+/** Use the complete Installation view’s fingerprint for conditional replacement. */
 export interface ModelProviderView extends ModelProvider {
   readonly settingsFingerprint: string;
 }

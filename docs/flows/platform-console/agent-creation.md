@@ -1,7 +1,7 @@
 ---
 created: 2026-10-20
 updated: 2026-12-18
-last_updated_session: authoring-run/c96d95a6-ef87-4bc9-9b1a-6cab6cce10d7
+last_updated_session: authoring-run/d31eded1-074b-4d45-acb7-320a6ee01d4f
 ---
 
 # Console Agent creation
@@ -75,13 +75,18 @@ Credential or Harness changes clear incompatible choices and pending discovery.
 
 ### 2. Choose a model and starter Configuration
 
-Create Agent and the credential editor offer saved providers only when
-`installation-capabilities.ts:readModelCapabilities` reports `savedModelProviders`.
+With `savedModelProviders`, Create Agent and the credential editor offer saved
+providers. For administrators, `applyVertexPreset` previews the
+[Vertex AI endpoint](../../reference/drivers/kubernetes-compute/model-provider.md#vertex-ai-with-openai-chat-completions)
+and matching Templates. After save, `namedProviderChoices` refreshes the Namespace
+catalog. `model-provider-operations.ts:listModelProviders` omits ineligible Templates
+and providers without eligible Templates.
 
-`create.mts:addModelProvider` opens the editor for Installation administrators.
-`model-providers.mts:applyVertexPreset` previews the [Vertex AI endpoint](../../reference/drivers/kubernetes-compute/model-provider.md#vertex-ai-with-openai-chat-completions)
-and matching Templates. After save, `namedProviderChoices` reloads the Namespace
-catalog and selects the provider if compatible.
+When administrators unlink all Templates, Agent detail and update return
+`modelProviderUnpublished`. `detail.mts` warns editors and disables deployment.
+[`prepareUpdateAgent`](../../../packages/occ/src/agent-drafts.ts) retains unchanged
+bindings and checks Source permissions. Selection, key preflight and deployment
+check Template scope in `agent-credential-access.ts:selectedModelProvider`.
 
 `create.mts:updateModelConfiguration` preserves `plugins.allow` and
 `plugins.deny`. Missing or empty allowlists remain unrestricted. Dedicated
@@ -162,9 +167,8 @@ Retrying after a failed job returns `409` uses a new ID.
 Preflight and save send `modelProviderId`. [OCC resolves models and endpoint](../harness-execution-topology.md#1-freeze-gateway-and-harness-settings).
 Provider limits [override saved windows](../../../packages/occ/src/configured-harness.ts).
 
-For a saved provider, **Model credential** lists readable, ready Namespace
-Sources from any of its approved Templates. Only **Add new credential…**
-loads the Templates and asks which to use if several match. For manual OAuth,
+**Model credential** lists readable, ready Namespace Sources from approved
+Templates. Only **Add new credential…** loads matching Templates for selection. For manual OAuth,
 [`harness-auth.mts`](../../../apps/controller/src/console/agents/harness-auth.mts)
 offers browser consent and selects the returned Source. Other Sources follow
 [delivery profile rules](../../reference/credential-sources/managed-static.md#console).
@@ -214,16 +218,17 @@ it. **Cancel** also leaves it saved. An uncertain Source write clears the key an
 
 ### 5. Delegate credential access and edit authentication
 
-Deployment admission checks the caller's exact Source `operate` and, with transactional native IAM, delegates that exact access to the Agent principal. Direct model and Configuration bindings use this owner; the Console sends no direct Source grant mutation. Preserve the existing managed Proxy grant and retry workflow where the profile requires explicit Agent access. An administrator verifies the freshly read Agent principal before that grant. A denied Restriction can still prevent use.
+For direct model and Configuration bindings, deployment admission checks Source
+`operate`. Transactional native IAM delegates that access to the Agent principal;
+the Console never grants it directly. For managed Proxy profiles requiring explicit
+access, an administrator verifies the current Agent principal, grants access and
+retries. Restrictions still apply.
 
-After a refused Installation read, **Your access** shows whether Agent `create`
-is allowed, refused, or unchecked. When allowed,
-`create.mts:loadNamespaceCapabilities` reads `GET /namespaces/:namespaceId/agent-capabilities`.
-`packages/occ/src/installation-capabilities.ts:getNamespaceAgentCapabilities` checks
-[Agent `create` on the requested collection](../../reference/authorization.md#authorization-decisions)
-before resolving that Namespace by ID. The API returns `403` on denial and `404`
-if an authorized request names a missing Namespace. The lookup needs no
-Namespace `read` grant.
+After Installation read denial, **Your access** shows the Agent `create` decision.
+If allowed, `create.mts:loadNamespaceCapabilities` calls `GET /namespaces/:namespaceId/agent-capabilities`.
+`getNamespaceAgentCapabilities` checks [Agent `create`](../../reference/authorization.md#authorization-decisions)
+before Namespace lookup: `403` for denial, `404` for a missing Namespace.
+It requires no Namespace `read`.
 
 The form applies these capabilities as it applies the Installation's. The
 Namespace response retains the selected model delivery hint, `modelCredentialSourcePresets` and device authorization, but
@@ -261,6 +266,8 @@ Switching methods hides that feedback without changing the lookup or saved choic
 
 ## Changelog
 
+- 2026-12-18 22:44: Trace draft edits after unpublishing. (authoring-run/d31eded1-074b-4d45-acb7-320a6ee01d4f - 72adc96964ec494875f0e9fa0882c1cc81f48da1)
+- 2026-12-18 19:36: Trace Namespace Templates, preflight and unpublishing. (authoring-run/42647bb7-cede-48d2-b1c8-60817adda464 - 4aa53620347a06f21b361243c7f980b55b63a559)
 - 2026-12-18 19:07: Trace discovered context windows. (authoring-run/c96d95a6-ef87-4bc9-9b1a-6cab6cce10d7 - 06c49030fdd42d2549ff092d72e1b504aa42d230)
 - 2026-12-18 18:19: Trace the Vertex AI preset. (authoring-run/51ab5de0-be2b-4c0c-ad50-16dae15a0847 - bf76f022b3232e8466f68cae2fb2b82603a7cf05)
 - 2026-12-18 07:21: Choose a Template only for enrollment. (authoring-run/7e913446-3610-477f-aff5-98deffc6bc52 - 6a093985fca32cfebd22da37421e32d89dfde66d)

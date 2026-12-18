@@ -64,7 +64,9 @@ import {
   staticCredentialSourceSelection,
 } from "../credential-source-picker.mjs";
 import { providerSupportsCodex } from "../model-provider-options.mjs";
-import { openModelProviderEditor, providerTemplates } from "../model-providers.mjs";
+import { openModelProviderEditor } from "../model-providers.mjs";
+import { connectionTemplates } from "../connection-templates.mjs";
+import { availableInNamespace } from "../oauth-client-registration.mjs";
 import { namedProviderChoices, providerModelTable } from "./named-provider-choices.mjs";
 import { openStaticCredentialSourceDialog } from "../credential-source-dialog.mjs";
 import { type DeviceLogin, createDeviceLogin, deviceLoginOffered } from "./device-login.mjs";
@@ -4434,7 +4436,7 @@ function renderAgentForm(
     providerActionStatus.textContent = "Loading Connection Templates…";
     updateControls();
     try {
-      const templates = await providerTemplates(context);
+      const templates = await connectionTemplates(context);
       if (!isCurrent()) {
         return;
       }
@@ -4444,7 +4446,8 @@ function renderAgentForm(
       }
       openModelProviderEditor(context, {
         parent: context.view,
-        templates,
+        namespaces: context.namespace ? [context.namespace] : [],
+        templates: templates.filter((t) => availableInNamespace(t, namespaceId)),
         onReload: () => void loadProviders(),
         async onSaved(saved) {
           const selected = await loadProviders(saved.id);

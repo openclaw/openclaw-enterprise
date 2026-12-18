@@ -6112,7 +6112,7 @@ List Installation model providers
 | --- | --- | --- | --- |
 | `data` | `array<Model Provider>` | Yes | — |
 | `data[].baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation. |
-| `data[].connectionTemplateIds` | `array<string>` | Yes | min items: 1; unique items: true; Installation Connection Templates for inference. The Namespace catalog includes only Templates that approve the inference POST. |
+| `data[].connectionTemplateIds` | `array<string>` | Yes | unique items: true; Installation or Namespace Templates for inference. On update, send [] to unpublish. The Namespace catalog shows only eligible Templates that approve the inference POST. |
 | `data[].defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Preferred model if available. List this ID unless discovery is set to 'all'. |
 | `data[].discovery` | `"all" or "specific"` | No | Show all discovered models or only those in the configured list. Omit to use the list without discovery. |
 | `data[].displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -6192,7 +6192,7 @@ Create an Installation model provider
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation. |
-| `connectionTemplateIds` | `array<string>` | Yes | min items: 1; unique items: true; Installation Connection Templates for inference. The Namespace catalog includes only Templates that approve the inference POST. |
+| `connectionTemplateIds` | `array<string>` | Yes | min items: 1; unique items: true; Select at least one Installation or Namespace Template that approves the inference POST. |
 | `defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Preferred model if available. List this ID unless discovery is set to 'all'. |
 | `discovery` | `"all" or "specific"` | No | Show all discovered models or only those in the configured list. Omit to use the list without discovery. |
 | `displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -6247,7 +6247,7 @@ Example request
 | --- | --- | --- | --- |
 | `data` | `Model Provider` | Yes | — |
 | `data.baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation. |
-| `data.connectionTemplateIds` | `array<string>` | Yes | min items: 1; unique items: true; Installation Connection Templates for inference. The Namespace catalog includes only Templates that approve the inference POST. |
+| `data.connectionTemplateIds` | `array<string>` | Yes | unique items: true; Installation or Namespace Templates for inference. On update, send [] to unpublish. The Namespace catalog shows only eligible Templates that approve the inference POST. |
 | `data.defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Preferred model if available. List this ID unless discovery is set to 'all'. |
 | `data.discovery` | `"all" or "specific"` | No | Show all discovered models or only those in the configured list. Omit to use the list without discovery. |
 | `data.displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -6330,7 +6330,7 @@ Read a model provider
 | --- | --- | --- | --- |
 | `data` | `Model Provider` | Yes | — |
 | `data.baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation. |
-| `data.connectionTemplateIds` | `array<string>` | Yes | min items: 1; unique items: true; Installation Connection Templates for inference. The Namespace catalog includes only Templates that approve the inference POST. |
+| `data.connectionTemplateIds` | `array<string>` | Yes | unique items: true; Installation or Namespace Templates for inference. On update, send [] to unpublish. The Namespace catalog shows only eligible Templates that approve the inference POST. |
 | `data.defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Preferred model if available. List this ID unless discovery is set to 'all'. |
 | `data.discovery` | `"all" or "specific"` | No | Show all discovered models or only those in the configured list. Omit to use the list without discovery. |
 | `data.displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -6404,7 +6404,7 @@ Replace model provider settings if the saved fingerprint matches
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation. |
-| `connectionTemplateIds` | `array<string>` | Yes | min items: 1; unique items: true; Installation Connection Templates for inference. The Namespace catalog includes only Templates that approve the inference POST. |
+| `connectionTemplateIds` | `array<string>` | Yes | unique items: true; Installation or Namespace Templates for inference. On update, send [] to unpublish. The Namespace catalog shows only eligible Templates that approve the inference POST. |
 | `defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Preferred model if available. List this ID unless discovery is set to 'all'. |
 | `discovery` | `"all" or "specific"` | No | Show all discovered models or only those in the configured list. Omit to use the list without discovery. |
 | `displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -6461,7 +6461,7 @@ Example request
 | --- | --- | --- | --- |
 | `data` | `Model Provider` | Yes | — |
 | `data.baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation. |
-| `data.connectionTemplateIds` | `array<string>` | Yes | min items: 1; unique items: true; Installation Connection Templates for inference. The Namespace catalog includes only Templates that approve the inference POST. |
+| `data.connectionTemplateIds` | `array<string>` | Yes | unique items: true; Installation or Namespace Templates for inference. On update, send [] to unpublish. The Namespace catalog shows only eligible Templates that approve the inference POST. |
 | `data.defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Preferred model if available. List this ID unless discovery is set to 'all'. |
 | `data.discovery` | `"all" or "specific"` | No | Show all discovered models or only those in the configured list. Omit to use the list without discovery. |
 | `data.displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -6544,7 +6544,7 @@ List the model providers available when creating an Agent
 | --- | --- | --- | --- |
 | `data` | `array<Model Provider>` | Yes | — |
 | `data[].baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation. |
-| `data[].connectionTemplateIds` | `array<string>` | Yes | min items: 1; unique items: true; Installation Connection Templates for inference. The Namespace catalog includes only Templates that approve the inference POST. |
+| `data[].connectionTemplateIds` | `array<string>` | Yes | unique items: true; Installation or Namespace Templates for inference. On update, send [] to unpublish. The Namespace catalog shows only eligible Templates that approve the inference POST. |
 | `data[].defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Preferred model if available. List this ID unless discovery is set to 'all'. |
 | `data[].discovery` | `"all" or "specific"` | No | Show all discovered models or only those in the configured list. Omit to use the list without discovery. |
 | `data[].displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -8687,6 +8687,7 @@ Example request
 | `data.harnessAuth` | `object or object or object or null` | Yes | — |
 | `data.id` | `string` | Yes | pattern: `^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.modelProviderId` | `string` | No | pattern: `^mpr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.modelProviderUnpublished` | `true` | No | Agent detail and update report this when the saved provider has no Template links. You can edit the draft but cannot deploy it. |
 | `data.name` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
 | `data.namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.networkProxy` | `object` | No | — |
@@ -10121,6 +10122,7 @@ Begin or retry deletion of the requested Agent and its Agent revisions
 | `data.harnessAuth` | `object or object or object or null` | Yes | — |
 | `data.id` | `string` | Yes | pattern: `^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.modelProviderId` | `string` | No | pattern: `^mpr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.modelProviderUnpublished` | `true` | No | Agent detail and update report this when the saved provider has no Template links. You can edit the draft but cannot deploy it. |
 | `data.name` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
 | `data.namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.networkProxy` | `object` | No | — |
@@ -10365,6 +10367,7 @@ Example request
 | `data.harnessAuth` | `object or object or object or null` | Yes | — |
 | `data.id` | `string` | Yes | pattern: `^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.modelProviderId` | `string` | No | pattern: `^mpr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.modelProviderUnpublished` | `true` | No | Agent detail and update report this when the saved provider has no Template links. You can edit the draft but cannot deploy it. |
 | `data.name` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
 | `data.namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.networkProxy` | `object` | No | — |
@@ -13917,6 +13920,7 @@ Example request
 | `data.harnessAuth` | `object or object or object or null` | Yes | — |
 | `data.id` | `string` | Yes | pattern: `^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.modelProviderId` | `string` | No | pattern: `^mpr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.modelProviderUnpublished` | `true` | No | Agent detail and update report this when the saved provider has no Template links. You can edit the draft but cannot deploy it. |
 | `data.name` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
 | `data.namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.networkProxy` | `object` | No | — |
@@ -14135,6 +14139,7 @@ Stop one Agent and keep its saved Agent revision and persistent state
 | `data.harnessAuth` | `object or object or object or null` | Yes | — |
 | `data.id` | `string` | Yes | pattern: `^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.modelProviderId` | `string` | No | pattern: `^mpr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.modelProviderUnpublished` | `true` | No | Agent detail and update report this when the saved provider has no Template links. You can edit the draft but cannot deploy it. |
 | `data.name` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
 | `data.namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.networkProxy` | `object` | No | — |

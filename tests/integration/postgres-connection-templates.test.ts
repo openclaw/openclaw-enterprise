@@ -351,6 +351,7 @@ test(
     const scoped = await inject("POST", "/connection-templates", { ...settings, namespaceId });
     assert.equal(scoped.statusCode, 201, scoped.body);
     const sharedId = shared.json().data.id;
+    const scopedId = scoped.json().data.id;
     const provider = {
       displayName: "Team provider",
       baseUrl: "https://models.example.test/api/v1",
@@ -360,11 +361,9 @@ test(
         { id: "code", maxTokens: 1024 },
       ],
       defaultModelId: "chat",
-      connectionTemplateIds: [sharedId],
+      connectionTemplateIds: [sharedId, scopedId].sort(),
     };
-    // A matching Namespace template cannot authorize an Installation-wide provider.
     for (const change of [
-      { connectionTemplateIds: [sharedId, scoped.json().data.id] },
       { baseUrl: "https://models.example.test/api" },
       { protocol: "openai-completions" },
     ]) {
@@ -399,14 +398,8 @@ test(
     });
     const templatePath = `/connection-templates/${sharedId}`;
     assert.equal((await inject("DELETE", templatePath)).statusCode, 409);
-    // A direct insert cannot bypass the Installation boundary.
-    await assert.rejects(
-      pool.query(
-        "INSERT INTO occ.model_provider_templates (model_provider_id, connection_template_id) VALUES ($1, $2)",
-        [id, scoped.json().data.id],
-      ),
-      { code: "23503" },
-    );
+    const scopedPath = `/connection-templates/${scopedId}`;
+    assert.equal((await inject("DELETE", scopedPath)).statusCode, 409);
 
     // Replacement can clear the default. An older editor must reload instead of overwriting it.
     const { defaultModelId: _default, ...withoutDefault } = provider;
@@ -466,18 +459,48 @@ test(
       403,
     );
 
+    // The same provider in a different Namespace cannot expose this team's Template.
+    const other = await inject("POST", "/namespaces", { name: `Other ${randomUUID()}` });
+    assert.equal(other.statusCode, 201, other.body);
+    const otherId = other.json().data.id;
+    await controller.handleNamespaceLifecycle(principal.id, otherId, "ready");
+    const otherProvider = async () =>
+      (await inject("GET", `/namespaces/${otherId}/model-providers`)).json().data.find(byId);
+    const partial = await otherProvider();
+    assert.deepEqual(partial.connectionTemplateIds, [sharedId]);
+    // Even an administrator must read the full provider before replacing its links.
+    const partialSave = await inject("PUT", path, {
+      ...update,
+      connectionTemplateIds: partial.connectionTemplateIds,
+      expectedSettingsFingerprint: partial.settingsFingerprint,
+    });
+    assert.equal(partialSave.statusCode, 409, partialSave.body);
+
     const revoked = await inject("PATCH", templatePath, {
       ...settings,
       destinations: [{ ...settings.destinations[0], path: "/api/v1/chat/completions" }],
     });
     assert.equal(revoked.statusCode, 200, revoked.body);
-    assert.equal((await list()).json().data.some(byId), false);
+    assert.deepEqual((await list()).json().data.find(byId).connectionTemplateIds, [scopedId]);
+    assert.equal(await otherProvider(), undefined);
     assert.deepEqual(
       (await inject("GET", "/model-providers")).json().data.find(byId),
       replaced.json().data,
     );
 
-    // Add OAuth alongside the key. Neither Template can borrow the other's approval.
+    // Unpublish without a replacement Template. The admin can still edit the saved catalog.
+    const unpublished = await inject("PUT", path, {
+      ...update,
+      connectionTemplateIds: [],
+      expectedSettingsFingerprint: replaced.json().data.settingsFingerprint,
+    });
+    assert.equal(unpublished.statusCode, 200, unpublished.body);
+    assert.deepEqual(unpublished.json().data.connectionTemplateIds, []);
+    assert.deepEqual((await inject("GET", path)).json().data, unpublished.json().data);
+    assert.equal((await list()).json().data.some(byId), false);
+    assert.equal((await inject("DELETE", scopedPath)).statusCode, 204);
+
+    // Republish with OAuth alongside the key. Neither can borrow the other's approval.
     assert.equal((await inject("PATCH", templatePath, settings)).statusCode, 200);
     const destination = { host: "models.example.test", path: "/api/**" };
     const oauth = await inject("POST", "/connection-templates", {
@@ -489,7 +512,7 @@ test(
     const changeAuth = {
       ...provider,
       connectionTemplateIds: [connectionTemplateId, sharedId],
-      expectedSettingsFingerprint: replaced.json().data.settingsFingerprint,
+      expectedSettingsFingerprint: unpublished.json().data.settingsFingerprint,
     };
     const editMethods = async (methods: string[]) => {
       const edited = await inject("PATCH", `/connection-templates/${connectionTemplateId}`, {
@@ -513,6 +536,9 @@ test(
       (await inject("DELETE", `/connection-templates/${connectionTemplateId}`)).statusCode,
       409,
     );
+    const deletion = await inject("DELETE", `/namespaces/${namespaceId}`);
+    assert.equal(deletion.statusCode, 202, deletion.body);
+    await controller.handleNamespaceLifecycle(principal.id, namespaceId, "deleted");
   },
 );
 

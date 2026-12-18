@@ -41,18 +41,16 @@ Open **Pages/Model providers → Agent Creator**. Select **Agents** and return
 through **Model providers** in the sidebar. In Engineering, check that
 **Research inference** offers all discovered models and prefers `qwen3-8b`.
 **Team gateway** lists specific models with **Filtered by credential**.
-The page has no **Add model provider** or **Edit** buttons. Switch to Research,
-where the member cannot create Agents. The provider list should disappear.
-Switch back to Engineering to restore it. In **Creator Unavailable**,
-retry the request and check that the providers appear.
+Check that **Add model provider** and **Edit** are absent. In Research, without
+Agent creation rights, the list disappears. Return to Engineering to restore it.
+In **Creator Unavailable**, retry to load providers.
 
 In **Pages/Model providers → Administrator**, edit **Team gateway**.
 Check the POST to `10.42.0.12:8443` and Dedicated OpenClaw for Chat Completions.
-Cancel. In **Add model provider**, enter a name and
-`https://models.example.com/team/ai/`. For **OpenAI Responses**, expect
-`POST https://models.example.com/team/ai/responses`. Choose **Create connection template**.
-Verify the host, port 443 and POST path. Save the Template.
-Under **Specific models**, enter a default model ID and save.
+Cancel. Add a provider with base URL `https://models.example.com/team/ai/`.
+For **OpenAI Responses**, create a **Namespace · Engineering** Template.
+Check the host, port 443 and `POST /team/ai/responses`. Save the Template.
+Under **Specific models**, add a default model and save.
 Reopen and switch to **OpenAI Chat Completions**.
 `/team/ai/chat/completions` no longer matches the Template. Cancel.
 
@@ -60,17 +58,23 @@ Open **Add model provider → Presets**. Choose **Google Vertex AI**, enter
 `demo-project` and select **Apply preset**. Check the global Chat Completions
 POST and the starter model without discovery. Cancel.
 
-Edit **Research inference**. Select both templates, save and reopen. Both
-should stay checked. Clear both and verify that you cannot save.
+Edit **Research inference**. Add **Research sign-in** for Engineering to the
+Installation-wide key. Save and reopen. Clear both selections and choose
+**Unpublish provider**. Check **Unpublished** in the list. Reopen, select
+a Template and choose **Publish provider**.
 
 In **Pages/Create Agent → Saved provider with a key and an account**, switch
 from **Research key · 32B only** to **Research account** in **Model credential**.
-Three models replace one. Choose **Add new credential…**, **Research sign-in**
-and **Research client**. Cancel before sign-in.
+Three models replace one. Choose **Add new credential…** and compare the
+Installation-wide key with **Research sign-in** for this Namespace. Select
+**Research sign-in** and **Research client**. Cancel before sign-in.
 In **Connect model account denied**, check that the permission error prevents
 sign-in.
 In **Pages/Agent detail → Change provider authentication**, replace the draft key
 with **Research account**.
+
+In **Unpublished model provider**, change Gateway managed mode. The draft saves,
+the warning persists and **Deploy new version** stays disabled.
 
 In **Proxy without saved model providers**, check that **Research shared** and
 **Add model provider** are unavailable. For the built-in **OpenAI** provider,

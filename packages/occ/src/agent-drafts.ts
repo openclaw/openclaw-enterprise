@@ -483,6 +483,7 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
           );
     const selection = await dependencies.credentialAccess.selectedModelProvider(
       state,
+      namespaceId,
       providerId,
       source,
       auth?.method === "planned" && auth.loginMode === "api_key",
@@ -980,12 +981,21 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
         input.modelProviderId === undefined
           ? agent.modelProviderId
           : (input.modelProviderId ?? undefined);
-      const modelProvider =
-        requestedAuth !== undefined ||
-        input.modelProviderId !== undefined ||
-        agent.modelProviderId !== undefined
-          ? await authorizeDraftModel(state, principalId, namespace.id, auth, providerId)
-          : undefined;
+      // Retaining a binding is not a new selection. Deployment always checks the
+      // selected Source's current Template, even if the draft has not changed.
+      let modelProvider;
+      if (requestedAuth !== undefined || input.modelProviderId !== undefined) {
+        modelProvider = await authorizeDraftModel(
+          state,
+          principalId,
+          namespace.id,
+          auth,
+          providerId,
+        );
+      } else if (providerId) {
+        modelProvider = await state.modelProviders.findModelProvider(providerId);
+      }
+      const unpublished = modelProvider?.connectionTemplateIds.length === 0;
       let sources =
         requestedSources === undefined
           ? undefined
@@ -1152,7 +1162,7 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
         {
           executionMode: input.executionMode ?? agent.executionMode,
           harnessAuth: auth,
-          modelProvider,
+          modelProvider: unpublished ? undefined : modelProvider,
           repositoryAccess: repositoryAccess ?? agent.repositoryAccess,
           workspaceSetup:
             workspaceSetup !== undefined && (!workspaceSetup.completed || topologyChanged),
@@ -1210,7 +1220,7 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
         repositoryAccess !== undefined,
         input.repositoryStandingApproval,
       );
-      return updated;
+      return unpublished ? { ...updated, modelProviderUnpublished: true as const } : updated;
     };
     return () => dependencies.transactions.transact(save);
   }

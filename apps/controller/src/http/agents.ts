@@ -74,6 +74,7 @@ function clientAgent(agent: Readonly<AgentRead>): Record<string, unknown> {
     platformDrivers: agent.platformDrivers ?? [],
     networkProxy: agent.networkProxy,
     modelProviderId: agent.modelProviderId,
+    modelProviderUnpublished: agent.modelProviderUnpublished,
     plugins: agent.plugins,
     pluginApprovers: agent.pluginApprovers,
     ...clientRepositoryAssignment(agent.repositoryAccess),

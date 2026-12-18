@@ -4,6 +4,7 @@ import type {
   ModelProviderModel,
   ModelProviderSettings,
   ModelProviderView,
+  Namespace,
 } from "@openclaw-enterprise/contracts";
 
 import { usableProviders } from "./agents/named-provider-choices.mjs";
@@ -33,7 +34,7 @@ import {
 } from "./model-provider-contract.mjs";
 import { providerSupportsCodex } from "./model-provider-options.mjs";
 import { oauthCatalog } from "./oauth-catalog.mjs";
-import { oauthFailure } from "./oauth-client-registration.mjs";
+import { availabilityLabel, oauthFailure } from "./oauth-client-registration.mjs";
 import type { ConsolePageContext } from "./page-context.mjs";
 
 type Context = Pick<ConsolePageContext, "request" | "isCurrent">;
@@ -129,6 +130,9 @@ function modelRow(initial: ModelProviderModel | undefined, remove: () => void) {
 }
 
 function confirmsProvider(saved: ModelProviderView, expected: ModelProviderSettings, id?: string) {
+  if (!Array.isArray(saved.connectionTemplateIds)) {
+    return false;
+  }
   const templates = new Set(saved.connectionTemplateIds);
   return (
     saved.id &&
@@ -262,7 +266,9 @@ function providerRow(provider: ModelProviderView, actions: HTMLButtonElement[] =
     models.push(element("div", { className: "hint" }, "Filtered by credential"));
   }
   return {
-    name: provider.displayName,
+    name: provider.connectionTemplateIds.length
+      ? provider.displayName
+      : provider.displayName + " (Unpublished)",
     details: [element("div", {}, ...models), formats[provider.protocol], provider.baseUrl],
     actions,
   };
@@ -310,10 +316,6 @@ export function renderAvailableProviders(
   return section;
 }
 
-export async function providerTemplates(context: Context) {
-  return (await connectionTemplates(context)).filter((t) => !t.namespaceId);
-}
-
 export async function providerEnrollmentTemplates(
   context: Context,
   base: string,
@@ -327,17 +329,28 @@ export async function providerEnrollmentTemplates(
   );
 }
 
-export function providerTemplateLabel(template: ConnectionTemplate, choices: ConnectionTemplate[]) {
+export function providerTemplateLabel(
+  template: ConnectionTemplate,
+  choices: ConnectionTemplate[],
+  namespaces?: readonly Namespace[],
+) {
   const { id, displayName, current } = template;
   const { credential } = templateAuthentication[current.mode];
+  const scope =
+    !namespaces && template.namespaceId
+      ? "This Namespace"
+      : availabilityLabel(template, namespaces ?? []);
   const duplicate = choices.some(
     (other) =>
-      other.id !== id && other.displayName === displayName && other.current.mode === current.mode,
+      other.id !== id &&
+      other.namespaceId === template.namespaceId &&
+      other.displayName === displayName &&
+      other.current.mode === current.mode,
   );
-  return `${displayName} · ${credential}` + (duplicate ? " · " + id : "");
+  return `${displayName} · ${credential} · ${scope}` + (duplicate ? " · " + id : "");
 }
 
-export function renderModelProviders(context: Context) {
+export function renderModelProviders(context: Context, namespaces: readonly Namespace[]) {
   let templates: ConnectionTemplate[] = [];
   const add = button("Add model provider", () => edit(), { tone: "primary", size: "sm" });
   const { section, list, notice, showRows } = providerCatalog(add);
@@ -350,7 +363,7 @@ export function renderModelProviders(context: Context) {
         context.request("/model-providers", INSTALLATION_ADMINISTRATION) as Promise<
           ModelProviderView[]
         >,
-        providerTemplates(context),
+        connectionTemplates(context),
       ]);
       if (!context.isCurrent()) {
         return;
@@ -384,10 +397,17 @@ export function renderModelProviders(context: Context) {
   function edit(provider?: ModelProviderView) {
     openModelProviderEditor(context, {
       parent: section,
+      namespaces,
       templates,
       provider,
       onReload: () => void load(),
-      onSaved: (saved) => void load("Saved " + saved.displayName + "."),
+      onSaved(saved) {
+        if (provider?.connectionTemplateIds.length && !saved.connectionTemplateIds.length) {
+          void load("Unpublished " + saved.displayName + ".");
+        } else {
+          void load("Saved " + saved.displayName + ".");
+        }
+      },
     });
   }
   void load();
@@ -398,12 +418,14 @@ export function openModelProviderEditor(
   context: Context,
   {
     parent,
+    namespaces,
     templates,
     provider,
     onReload,
     onSaved,
   }: {
     parent: HTMLElement;
+    namespaces: readonly Namespace[];
     templates: ConnectionTemplate[];
     provider?: ModelProviderView | undefined;
     onReload(): void;
@@ -481,11 +503,47 @@ export function openModelProviderEditor(
   const addRow = button("Add model", () => addModel().focus(), { size: "sm" });
   const templateChecks = new Map<string, HTMLInputElement>();
   const choices = element("div");
-  choices.addEventListener("change", () => setFieldError(choices, ""));
+  const templateHint = element("p", { className: "hint", role: "status" });
+  const save = element("button", {
+    type: "submit",
+    form: "provider-editor",
+    className: "button button--primary",
+  });
+  // Unpublishing is a separate action, never an implicit submit after editing a field.
+  const unpublish = button(
+    "Unpublish provider",
+    () => {
+      if (provider) {
+        const { id: _id, settingsFingerprint: _fingerprint, ...saved } = provider;
+        void saveProvider({ ...saved, connectionTemplateIds: [] });
+      }
+    },
+    { tone: "danger" },
+  );
+  choices.addEventListener("change", syncPublication);
   const create = button("Create connection template", createTemplate, { size: "sm" });
   const preview = element("span");
   const compatibility = element("p", { className: "hint", role: "status" });
   const status = element("p", { className: "hint", role: "status" });
+
+  function syncPublication() {
+    setFieldError(choices, "");
+    const linked = !!choices.querySelector("input:checked");
+    const unpublished = provider?.connectionTemplateIds.length === 0;
+    save.hidden = !!provider && !unpublished && !linked;
+    unpublish.hidden = !save.hidden;
+    save.textContent = unpublished && linked ? "Publish provider" : "Save provider";
+    if (save.hidden) {
+      templateHint.textContent =
+        "Unpublishing removes all template links and blocks new deployments with this provider. It does not save other edits.";
+    } else if (unpublished && !linked) {
+      templateHint.textContent =
+        "Unpublished. Select a template to make this provider available to Agent creators again.";
+    } else {
+      templateHint.textContent =
+        "Agent creators see this provider only where a selected template is available. Create API key templates here or set up OAuth in Credentials.";
+    }
+  }
 
   function showDiscovery() {
     lookup.hidden = !discovery();
@@ -585,7 +643,7 @@ export function openModelProviderEditor(
     const row = element(
       "div",
       {},
-      element("label", {}, checkbox, " " + providerTemplateLabel(template, matching)),
+      element("label", {}, checkbox, " " + providerTemplateLabel(template, matching, namespaces)),
     );
     const { destinations } = current;
     if (
@@ -631,7 +689,6 @@ export function openModelProviderEditor(
         );
       }
     }
-    setFieldError(choices, "");
     choices.replaceChildren(...matching.map((t) => templateChoice(t, matching)));
     if (!matching.length) {
       choices.append(
@@ -648,15 +705,19 @@ export function openModelProviderEditor(
       (id) => !matching.some((t) => t.id === id),
     );
     if (removed?.length && baseUrl.value && baseUrl.validity.valid) {
-      const names = removed.map((id) => templates.find((t) => t.id === id)?.displayName ?? id);
+      const names = removed.map((id) => {
+        const template = templates.find((t) => t.id === id);
+        return template ? providerTemplateLabel(template, templates, namespaces) : id;
+      });
       choices.append(
         element(
           "p",
           { className: "hint" },
-          "Saving removes templates that no longer match: " + names.join(", ") + ".",
+          "These templates no longer match and will be removed: " + names.join(", ") + ".",
         ),
       );
     }
+    syncPublication();
     showDiscovery();
   }
   baseUrl.addEventListener("input", syncTemplates);
@@ -691,10 +752,9 @@ export function openModelProviderEditor(
     const current = route();
     openConnectionTemplateEditor(context, {
       parent: dialog,
-      namespaces: [],
+      namespaces,
       currentNamespace: null,
       initialAvailability: null,
-      lockAvailability: true,
       lockAuthentication: true,
       example: {
         displayName: name.value.trim(),
@@ -707,6 +767,7 @@ export function openModelProviderEditor(
         const added = templateChecks.get(saved.id);
         if (added) {
           added.checked = true;
+          syncPublication();
           status.textContent = "";
           added.focus();
         } else {
@@ -726,11 +787,6 @@ export function openModelProviderEditor(
     onReload();
   });
   reload.hidden = true;
-  const save = element(
-    "button",
-    { type: "submit", form: "provider-editor", className: "button button--primary" },
-    "Save provider",
-  );
   const fields = element(
     "fieldset",
     { className: "connection-template-fields" },
@@ -776,11 +832,7 @@ export function openModelProviderEditor(
       ),
       create,
     ),
-    element(
-      "p",
-      { className: "hint" },
-      "Choose which templates Agent creators can use. Create API key templates here or set up OAuth in Credentials.",
-    ),
+    templateHint,
     compatibility,
     element(
       "fieldset",
@@ -802,16 +854,16 @@ export function openModelProviderEditor(
   );
   const form = element("form", { id: "provider-editor" }, fields, status);
   validateOnSubmit(form);
-  form.addEventListener("submit", async (event) => {
+  form.addEventListener("submit", (event) => {
     event.preventDefault();
-    if (save.disabled) {
+    if (save.disabled || save.hidden) {
       return;
     }
     const connectionTemplateIds = Array.from(
       choices.querySelectorAll<HTMLInputElement>("input:checked"),
       (input) => input.value,
     );
-    if (!connectionTemplateIds.length) {
+    if (!provider && !connectionTemplateIds.length) {
       setFieldError(choices, "Choose at least one matching connection template.");
       (choices.querySelector("input") ?? create).focus();
       return;
@@ -822,15 +874,18 @@ export function openModelProviderEditor(
     }
     const defaultModelId = all.checked ? preferred.value.trim() : defaultModel.value;
     const mode = discovery();
-    const body = {
+    void saveProvider({
       displayName: name.value.trim(),
       ...(mode ? { discovery: mode } : {}),
       ...route(),
       models: rows.map((row) => row.read()),
       ...(defaultModelId ? { defaultModelId } : {}),
       connectionTemplateIds,
-    };
-    fields.disabled = save.disabled = cancel.disabled = true;
+    });
+  });
+
+  async function saveProvider(body: ModelProviderSettings) {
+    fields.disabled = save.disabled = unpublish.disabled = cancel.disabled = true;
     status.textContent = "Saving provider…";
     try {
       const result = (await context.request(
@@ -859,9 +914,9 @@ export function openModelProviderEditor(
       status.scrollIntoView({ block: "nearest" });
     } finally {
       fields.disabled = cancel.disabled = false;
-      save.disabled = !reload.hidden;
+      save.disabled = unpublish.disabled = !reload.hidden;
     }
-  });
+  }
   dialog.addEventListener("cancel", (event) => {
     if (fields.disabled) {
       event.preventDefault();
@@ -884,7 +939,7 @@ export function openModelProviderEditor(
       provider ? null : providerPresets({ "Google Vertex AI": vertexPreset(applyVertexPreset) }),
       form,
     ),
-    element("div", { className: "dialog-actions" }, cancel, reload, save),
+    element("div", { className: "dialog-actions" }, cancel, reload, save, unpublish),
   );
   parent.append(dialog);
   dialog.showModal();

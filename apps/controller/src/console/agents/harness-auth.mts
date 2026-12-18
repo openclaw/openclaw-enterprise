@@ -319,10 +319,10 @@ export async function addProviderCredential(
       enroll(first);
     } else {
       dialog.body.replaceChildren(
+        element("p", {}, "Choose a Connection Template."),
         element(
           "div",
-          { className: "stack" },
-          element("p", {}, "Choose a Connection Template."),
+          { className: "form-actions credential-actions" },
           ...templates.map((t) => button(providerTemplateLabel(t, templates), () => enroll(t))),
         ),
       );
