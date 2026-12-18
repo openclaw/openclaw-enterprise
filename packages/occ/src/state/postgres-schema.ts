@@ -318,6 +318,11 @@ export const agents = occSchema.table(
     }),
     backendId: text("backend_id"),
     executionMode: text("execution_mode").$type<HarnessExecutionMode>().notNull(),
+    platformState: jsonb("platform_state").notNull().default({ withdrawn: [] }),
+    platformDrivers: text("platform_drivers")
+      .array()
+      .notNull()
+      .default(sql`ARRAY[]::text[]`),
     gatewayManagedMode: boolean("gateway_managed_mode").notNull().default(true),
     networkProxyUrl: text("network_proxy_url"),
     networkProxyCredentialSourceId: text("network_proxy_credential_source_id"),
@@ -345,6 +350,11 @@ export const agents = occSchema.table(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
+    check("agents_platform_ids", sql`occ.platform_ids_valid(${table.platformDrivers})`),
+    check(
+      "agents_platform_state",
+      sql`jsonb_typeof(${table.platformState}->'withdrawn') = 'array' AND ${table.platformState} ? 'withdrawn'`,
+    ),
     check(
       "agents_network_proxy_shape",
       sql`(${table.networkProxyUrl} IS NULL AND ${table.networkProxyCredentialSourceId} IS NULL) OR (${table.networkProxyUrl} IS NOT NULL AND length(${table.networkProxyUrl}) <= 2048 AND ${table.networkProxyUrl} ~ '^https?://[^/@[:space:]]+$' AND (${table.networkProxyCredentialSourceId} IS NULL OR ${table.networkProxyCredentialSourceId} ~ ${identifierPatterns.credentialSource}))`.inlineParams(),
@@ -712,12 +722,14 @@ export const agentRevisions = occSchema.table(
     networkProxyUrl: text("network_proxy_url"),
     networkProxyCredentialSourceId: text("network_proxy_credential_source_id"),
     firstDeploymentDigest: text("first_deployment_digest"),
+    platform: jsonb("platform").notNull().default([]),
     networkProxyAdmission: text("network_proxy_admission"),
     networkProxyTokenServiceInstanceId: uuid("network_proxy_token_service_instance_id"),
     admittedSpec: jsonb("admitted_spec").$type<Record<string, unknown>>().notNull(),
     admittedAt: timestamp("admitted_at", { withTimezone: true }).notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
+    check("revisions_platform_array", sql`jsonb_typeof(${table.platform}) = 'array'`),
     check(
       "agent_revisions_network_proxy_shape",
       sql`(${table.networkProxyUrl} IS NULL AND ${table.networkProxyCredentialSourceId} IS NULL) OR (${table.networkProxyUrl} IS NOT NULL AND length(${table.networkProxyUrl}) <= 2048 AND ${table.networkProxyUrl} ~ '^https?://[^/@[:space:]]+$' AND (${table.networkProxyCredentialSourceId} IS NULL OR ${table.networkProxyCredentialSourceId} ~ ${identifierPatterns.credentialSource}))`.inlineParams(),
@@ -2974,8 +2986,7 @@ export const sandboxPolicies = occSchema.table(
       .onUpdate("restrict"),
     check(
       "sandbox_policies_document_valid",
-      sql`occ.sandbox_policy_is_valid(${table.document} - 'repositoryNetworkPolicy', ${table.id}, ${table.namespaceId}, ${table.agentId}, ${table.version})
-        AND (NOT (${table.document} ? 'repositoryNetworkPolicy') OR occ.sandbox_repository_grants_are_valid(${table.document}->'repositoryNetworkPolicy'))`,
+      sql`occ.sandbox_policy_is_valid(${table.document}, ${table.id}, ${table.namespaceId}, ${table.agentId}, ${table.version})`,
     ),
   ],
 );
@@ -3171,8 +3182,8 @@ export const connectionTemplates = occSchema.table(
     displayName: collatedText("display_name").notNull(),
     currentVersion: integer("current_version").notNull(),
     staticKey: boolean("static_key").notNull().default(false),
-    installationStaticTemplateId: text("installation_static_template_id")
-      .generatedAlwaysAs(sql`CASE WHEN namespace_id IS NULL AND static_key THEN id END`)
+    installationTemplateId: text("installation_template_id")
+      .generatedAlwaysAs(sql`CASE WHEN namespace_id IS NULL THEN id END`)
       .unique(),
     currentOAuthVersion: integer("current_oauth_version").generatedAlwaysAs(
       sql`CASE WHEN NOT static_key THEN current_version END`,
@@ -3220,9 +3231,6 @@ export const modelProviders = occSchema.table(
     discovery: text("discovery").$type<NonNullable<ModelProvider["discovery"]>>(),
     models: jsonb("models").$type<ModelProvider["models"]>().notNull(),
     defaultModelId: text("default_model_id"),
-    connectionTemplateId: text("connection_template_id")
-      .notNull()
-      .references(() => connectionTemplates.installationStaticTemplateId, { onDelete: "restrict" }),
   },
   (table): PgTableExtraConfigValue[] => [
     check("model_providers_id_check", sql`${table.id} ~ ${identifierPatterns.modelProvider}`),
@@ -3251,6 +3259,19 @@ export const modelProviders = occSchema.table(
       )`,
     ),
   ],
+);
+
+export const modelProviderTemplates = occSchema.table(
+  "model_provider_templates",
+  {
+    modelProviderId: text("model_provider_id")
+      .notNull()
+      .references(() => modelProviders.id, { onDelete: "cascade" }),
+    connectionTemplateId: text("connection_template_id")
+      .notNull()
+      .references(() => connectionTemplates.installationTemplateId, { onDelete: "restrict" }),
+  },
+  (table) => [primaryKey({ columns: [table.modelProviderId, table.connectionTemplateId] })],
 );
 
 export const staticKeyTemplateVersions = occSchema.table(

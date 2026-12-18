@@ -123,6 +123,11 @@ export type PrepareStagedRepositorySource = (input: {
     }
   | undefined;
 
+export interface StagedRepositorySelection {
+  readonly source: Readonly<GitHubAppInstallationCredentialSource>;
+  readonly grants: readonly RepositoryNetworkGrant[];
+}
+
 export type StagedRepositoryCredentialAdmission = (input: {
   readonly namespaceId: string;
   readonly source: Readonly<GitHubAppInstallationCredentialSource>;
@@ -826,7 +831,7 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
 
   function stagedRepositoryAuthority(
     namespaceId: string,
-    source: Readonly<GitHubAppInstallationCredentialSource>,
+    { source, grants: selectedGrants }: StagedRepositorySelection,
     repository: NonNullable<ReturnType<typeof resolveRepositoryBindings>>,
     live?: LiveRepositoryPolicy,
   ) {
@@ -843,6 +848,7 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
     const approvesAll = (grants: readonly RepositoryNetworkGrant[]) =>
       (admit(grants)?.credentialRequests.length ?? 0) > 0;
     return {
+      grants: selectedGrants,
       ceiling: projectCeiling ? projectCeiling({ ...selection, ceiling: configured }) : configured,
       admit,
       authority: projectCeiling
@@ -948,10 +954,7 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
     harness: RevisionHarnessDescriptor,
     sandboxDriverId: string | undefined,
     admittedAtWallMs: number,
-    staged?: {
-      readonly source: Readonly<GitHubAppInstallationCredentialSource>;
-      readonly grants: readonly RepositoryNetworkGrant[];
-    },
+    staged?: StagedRepositorySelection,
     live?: LiveRepositoryPolicy,
   ) {
     const resolved = resolveRepositoryBindings(
@@ -967,7 +970,7 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
     validateRepositoryDeliveryProfiles(resolved.resolution.bindings);
     let stagedAdmission: ReturnType<StagedRepositoryCredentialAdmission>;
     const stagedPolicy =
-      staged && stagedRepositoryAuthority(agent.namespaceId, staged.source, resolved, live);
+      staged && stagedRepositoryAuthority(agent.namespaceId, staged, resolved, live);
     if (staged) {
       if (
         staged.source.namespaceId !== agent.namespaceId ||
@@ -984,7 +987,7 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
       stagedAdmission = stagedPolicy?.admit(staged.grants);
       if (!stagedAdmission?.credentialRequests.length || !resolved.unchanged()) {
         throw new ResourceStateConflictError(
-          "The staged repository Source and saved grants cannot be admitted.",
+          "The selected Repository Source and repository grants cannot be admitted.",
         );
       }
     } else {
@@ -1265,7 +1268,7 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
         repositoryGrantAuthority(namespaceId, admission?.policy, owner?.unchanged),
       );
     } catch {
-      // Owner lookup can fail before projection. Keep saved grants readable for withdrawal.
+      // Do not advertise repository access if the policy owner is unavailable.
       return [];
     }
   }
@@ -1283,8 +1286,6 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
     prepareRepositorySource,
     validateRepositoryClientSelection,
     namespaceRepositoryNetworkPolicyCeiling,
-    repositoryNetworkPolicyCeiling: dependencies.repositoryNetworkPolicyCeiling,
-    repositoryGrantAuthority: readGrantAuthority,
     bindInstallation,
     hasBuiltInRepositoryPolicy,
     builtInBackendDriver,

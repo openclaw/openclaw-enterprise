@@ -29,7 +29,7 @@ import { productionTuiProxyCommand, productionTuiProxyData } from "./production-
 import { createProductionTuiRequest, ProductionTuiRequestError } from "./production-tui-request.ts";
 import { createUpgradeResponseProxy } from "./channel-upgrade-response-proxy.ts";
 import { availablePort } from "./available-port.ts";
-import { protectedText } from "./qa-secrets.ts";
+import { readHelmTeamsCredentials } from "./qa-secrets.ts";
 
 function object(value: unknown): Record<string, unknown> {
   const result = asRecord(value);
@@ -57,6 +57,10 @@ function httpsProxy(env: Record<string, unknown>[]) {
 }
 
 export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgrade: boolean }) {
+  const teams = upgrade ? undefined : await readHelmTeamsCredentials(process.env);
+  if (!upgrade && teams === undefined) {
+    t.diagnostic("No Teams bot selected. Helm will check Slack only.");
+  }
   const { context } = boundedTeardown(t, { label: "Helm channel proof cleanup" });
   const selection = {
     kubeconfigPath: process.env.OCC_TEST_KUBERNETES_KUBECONFIG,
@@ -92,20 +96,6 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
   };
   for (const value of Object.values(slack)) {
     assert.ok(value);
-  }
-  // The fresh install deploys Teams; OCC validates its bot credentials before deployment.
-  const teams = upgrade
-    ? undefined
-    : {
-        appId: process.env.OCC_TEST_TEAMS_APP_ID,
-        tenantId: process.env.OCC_TEST_TEAMS_TENANT_ID,
-        password: await protectedText(
-          process.env.OCC_TEST_TEAMS_APP_PASSWORD_FILE,
-          "Teams test bot password",
-        ),
-      };
-  for (const id of teams === undefined ? [] : [teams.appId, teams.tenantId]) {
-    assert.match(id ?? "", /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i);
   }
   const targetIdentity = await slackApi("auth.test", slack.botToken);
   const senderIdentity = await slackApi("auth.test", slack.senderBotToken);
@@ -1557,18 +1547,24 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
     object(JSON.parse(await kubectl("get", "envoypatchpolicies", "-n", namespace, "-o", "json")))
       .items,
   );
-  assert.ok(
-    !slots.some((slot) => {
-      const value = asRecord(object(slot.metadata).annotations)?.[
-        "openclaw.dev/channel-egress-binding"
-      ];
-      return (
-        typeof value === "string" &&
-        value !== "idle" &&
-        (value.includes(agentId) || (teamsAgentId !== undefined && value.includes(teamsAgentId)))
-      );
-    }),
-  );
+  const assertListenerRetired = (id: string) => {
+    assert.ok(
+      !slots.some((slot) => {
+        const value = asRecord(object(slot.metadata).annotations)?.[
+          "openclaw.dev/channel-egress-binding"
+        ];
+        return typeof value === "string" && value !== "idle" && value.includes(id);
+      }),
+    );
+  };
+  assertListenerRetired(agentId);
+  if (teams !== undefined) {
+    // The runner retains named test results even when it omits passing diagnostics.
+    await t.test("Helm retires the listener after Teams-only and combined isolation checks", () => {
+      assert.ok(teamsAgentId);
+      assertListenerRetired(teamsAgentId);
+    });
+  }
   t.diagnostic(
     upgrade
       ? "Historical Slack proof ended at Stop; the unrelated channel-free upgrade completed."

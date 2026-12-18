@@ -102,7 +102,9 @@
     "OCC_TEST_QA_CONTAINER_ENGINE",
     "OCC_TEST_QA_SANDBOX_DRIVER",
     "OCC_TEST_SANDBOX_NETWORK_INPUT_FILE",
-    "OCC_TEST_SANDBOX_ACTIONS_INPUT_FILE"
+    "OCC_TEST_SANDBOX_ACTIONS_INPUT_FILE",
+    "OCC_TEST_KUBERNETES_PLUGIN_STATUS_PROXY_CIDRS",
+    "OCC_TEST_KUBERNETES_CODEX_SECCOMP_PROFILE"
   ],
   "prepare": {
     "sourceBuildFiles": [
@@ -285,6 +287,18 @@
             "scenario": "identity/provision-staging",
             "targetWorkflow": "end2end",
             "otherConfigurations": ["staging/controller"],
+            "fullIntegration": []
+          },
+          "platform-driver": {
+            "aliasOf": "tests/integration/platform-driver-real.test.ts",
+            "via": "verifyPlatformDriver",
+            "otherConfigurations": ["kubernetes/Codex"],
+            "fullIntegration": []
+          },
+          "platform-driver-openshell": {
+            "aliasOf": "tests/integration/openshell-withdrawal-real.test.ts",
+            "via": "verifyPlatformDriver",
+            "otherConfigurations": ["kubernetes/Codex/OpenShell"],
             "fullIntegration": []
           }
         }

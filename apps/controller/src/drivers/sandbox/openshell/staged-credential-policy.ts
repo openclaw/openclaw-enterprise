@@ -1,11 +1,15 @@
-import { hostPatternsMayOverlap } from "@openclaw-enterprise/contracts";
+import { isDeepStrictEqual } from "node:util";
 import {
+  hostPatternsMayOverlap,
   validRequestPath,
   validateSandboxDeploymentNetworkGrants,
   type AgentRevision,
   type SandboxPolicySnapshot,
 } from "@openclaw-enterprise/contracts";
-import { SandboxNetworkPolicyConflictError } from "@openclaw-enterprise/occ";
+import {
+  sandboxPolicyForLiveEdit,
+  SandboxNetworkPolicyConflictError,
+} from "@openclaw-enterprise/occ";
 import { asRecord, sha256Hex } from "@openclaw-enterprise/utils";
 
 import {
@@ -24,6 +28,7 @@ import {
   AGENT_POLICY_PREFIX,
   OPEN_SHELL_EXTRA_RULE_PREFIX,
   OPEN_SHELL_STAGED_HTTP_RULE_PREFIX,
+  isAgentNetworkRule,
   openShellEffectiveAgentRules,
   openShellNetworkRouteMayOverlap,
   sameOpenShellPolicy,
@@ -54,7 +59,14 @@ export function stagedCredentialPolicies(
   activeBindingRefs?: ReadonlySet<string>,
   nativeSourceOwner = false,
 ) {
-  const deployment = revision.credentialDeployment;
+  const initial = revision.sandboxPolicy ?? snapshot;
+  // Reapplying the same saved version can change address scope under a new ceiling.
+  const liveEdit =
+    initial.version !== snapshot.version ||
+    !isDeepStrictEqual(initial.publicOnlyAdditions, snapshot.publicOnlyAdditions);
+  const deployment = liveEdit
+    ? sandboxPolicyForLiveEdit(revision, snapshot)
+    : revision.credentialDeployment;
   if (!deployment) {
     credentialPolicyFailure();
   }
@@ -123,7 +135,12 @@ export function stagedCredentialPolicies(
         !Object.hasOwn(defaults, name),
     ),
   );
-  const { rules: additions, replaced } = openShellEffectiveAgentRules(snapshot, deployment);
+  // At deployment a credential route can take the name of a narrowed grant.
+  // That name stays with the route, even when an editor removes or reuses the ID.
+  const { rules, replaced } = openShellEffectiveAgentRules(initial, revision.credentialDeployment);
+  const additions = liveEdit
+    ? openShellEffectiveAgentRules(snapshot, deployment, undefined, replaced).rules
+    : rules;
   if (Object.keys(additions).some((name) => Object.hasOwn(defaults, name))) {
     credentialPolicyFailure();
   }
@@ -212,7 +229,7 @@ export function stagedCredentialPolicies(
     ...publicRoutes,
   ];
   function stagedRuleName(route: (typeof compiled)[number], index: number) {
-    const matching = snapshot.additions.filter(
+    const matching = initial.additions.filter(
       (grant) =>
         grant.binary === route.binary &&
         grant.host.toLowerCase() === route.host.toLowerCase() &&
@@ -369,7 +386,28 @@ export function stagedCredentialPolicies(
     admitted: { ...policy, network_policies: admitted },
     repositoryPublicRuleNames,
     deploymentRuleBindings,
+    activeRoutes: activeBindingRefs
+      ? routes.filter(({ binding }) => activeBindingRefs.has(binding.bindingRef))
+      : routes,
   };
+}
+
+// A Worker can lose its lease after OpenShell accepts a write. Withdrawal must
+// remove the credential even then, without restoring or granting any Agent rule.
+export function withLoadedAgentRules(
+  { admitted, ordinary }: ReturnType<typeof stagedCredentialPolicies>,
+  current: Readonly<Record<string, unknown>>,
+) {
+  const networks = { ...admitted.network_policies };
+  for (const name of Object.keys(ordinary)) {
+    delete networks[name];
+  }
+  for (const [name, rule] of Object.entries(asRecord(current.network_policies) ?? {})) {
+    if (!Object.hasOwn(networks, name) && isAgentNetworkRule(name, rule)) {
+      networks[name] = rule;
+    }
+  }
+  return { ...admitted, network_policies: networks };
 }
 
 /** Withdraw only the selected binding. Never restore a route already removed by another withdrawal. */

@@ -385,6 +385,8 @@ export interface InstallationCapabilities {
   readonly deviceAuthorization?: true;
   /** Placement selected by the Installation. Admission checks each Agent and Source. */
   readonly dedicatedModelDelivery?: "direct" | "interceptor" | "proxy";
+  /** The selected delivery profile can use a saved Model Provider for inference. */
+  readonly savedModelProviders?: true;
   /** Model presets that enroll credentials through the selected TokenService and native delivery. */
   readonly modelCredentialSourcePresets?: readonly import("./model-providers.ts").SourceProviderPresetId[];
   /** Plugin catalogs by Harness. */
@@ -1216,6 +1218,7 @@ export type AgentDesiredRuntimeState = "running" | "stopped";
  */
 export type AgentStatus = "active" | "deleting";
 export interface Agent extends Scope {
+  readonly platformDrivers?: readonly string[];
   /** Upstream proxy for Gateway channel traffic on future deployments. */
   readonly networkProxy?: AgentNetworkProxy;
   /** Installation provider selected for future deployments. */
@@ -1309,6 +1312,7 @@ export interface RevisionHarnessDescriptor extends HarnessDescriptor {
 }
 
 export interface AgentRevision extends Scope {
+  readonly platform?: readonly import("./drivers/platform/index.ts").PlatformSnapshot[];
   /** Gateway channel proxy selection saved for this deployment. */
   readonly networkProxy?: AgentNetworkProxy;
   /** Private selected owner for this revision's upstream proxy Source. */
@@ -1379,6 +1383,7 @@ export type AgentRevisionMetadata = Pick<
  */
 export type AgentRevisionSummary = AgentRevisionMetadata &
   Pick<AgentRevision, "configurationId" | "configurationGeneration" | "networkProxy"> & {
+    readonly platformDrivers?: readonly string[];
     readonly harness: RevisionHarnessDescriptor;
   };
 
@@ -1396,6 +1401,7 @@ export type AgentRevisionRead =
 export function freezeAgentRevision(revision: AgentRevision): Readonly<AgentRevision> {
   return Object.freeze({
     ...revision,
+    ...(revision.platform && { platform: immutableCopy(revision.platform) }),
     ...(revision.credentialDeployment === undefined
       ? {}
       : { credentialDeployment: immutableCopy(revision.credentialDeployment) }),
@@ -2061,3 +2067,18 @@ export {
   sandboxDeploymentNetworkRequests,
   validateSandboxDeploymentNetworkGrants,
 } from "./sandbox-deployment-network.ts";
+
+export { PlatformManifestSchema, PlatformRegistrationSchema } from "./drivers/platform/index.ts";
+export type {
+  PlatformBinding,
+  PlatformDriver,
+  PlatformRegistration,
+  PlatformRevisionContext,
+  PlatformManifest,
+  PlatformSnapshot,
+  PlatformConsumer,
+  PlatformContainer,
+  PlatformMount,
+  PlatformVolume,
+  GatewayContribution,
+} from "./drivers/platform/index.ts";

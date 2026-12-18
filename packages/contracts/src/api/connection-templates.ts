@@ -3,11 +3,7 @@ import { STANDARD_HTTP_METHODS, staticKeyHttpMethodPattern } from "../connection
 import { ConnectionTemplateId, Meta, NamespaceId } from "./common.ts";
 import { HttpsUrl, OAuthScope } from "./oauth.ts";
 
-const StandardHttpMethodSchema = Type.Union(
-  STANDARD_HTTP_METHODS.map((method) => Type.Literal(method)),
-);
-
-const ConnectionDestinationMethodsSchema = Type.Array(StandardHttpMethodSchema, {
+const ConnectionDestinationMethodsSchema = Type.Array(Type.Enum(STANDARD_HTTP_METHODS), {
   minItems: 1,
   maxItems: STANDARD_HTTP_METHODS.length,
   uniqueItems: true,

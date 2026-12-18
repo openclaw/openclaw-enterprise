@@ -32,8 +32,7 @@ import {
 } from "./errors.ts";
 import { exactNamespace } from "./resource-scope.ts";
 import { driverOperation } from "./driver-operation.ts";
-import { selectedModelProvider } from "./agent-harness-topology.ts";
-import { providerTemplateApproved } from "./model-provider-operations.ts";
+import type { AgentCredentialAccess } from "./agent-credential-access.ts";
 import { credentialSourceRef } from "./credential-source-metadata.ts";
 import { CHANNEL_SOURCE_RESOLUTION_TIMEOUT_MS } from "./channel-secret-bindings.ts";
 
@@ -69,6 +68,7 @@ interface SetupDiscoveryDependencies {
     agentId: string,
     facet: SandboxFacet,
   ) => Promise<{ readonly configuration: DriverConfigurationDescriptor | undefined }>;
+  readonly selectedModelProvider: AgentCredentialAccess["selectedModelProvider"];
   readonly ownedTokenServiceDriver: (instanceId: string) => TokenServiceDriver;
   readonly channelDriver: (provider: string) => ChannelDriver | undefined;
   readonly requireGatewaySourceDelivery: (instanceId: string) => {
@@ -238,17 +238,16 @@ export class SetupDiscovery {
           namespaceId,
           input.sourceId,
         );
-        if (source?.state !== "ready" || source.type !== "static") {
-          throw new ResourceStateConflictError("Select a ready static Credential Source.");
+        if (source?.state !== "ready") {
+          throw new ResourceStateConflictError("Select a ready Credential Source.");
         }
-        const provider = await selectedModelProvider(state, input.modelProviderId, source);
-        if (
-          !provider?.discovery ||
-          !providerTemplateApproved(
-            provider,
-            await state.connectionTemplates.findConnectionTemplate(provider.connectionTemplateId),
-          )
-        ) {
+        const selection = await this.dependencies.selectedModelProvider(
+          state,
+          input.modelProviderId,
+          source,
+        );
+        const provider = selection?.provider;
+        if (!provider?.discovery) {
           throw new ResourceStateConflictError("Discovery is unavailable for this Model Provider.");
         }
         return { provider, source, owner: ownedTokenServiceDriver(source.tokenServiceInstanceId) };

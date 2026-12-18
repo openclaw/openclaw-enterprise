@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
-updated: 2026-12-16
-last_updated_session: authoring-run/f9585022-ec97-4655-89a6-574d56b5765e
+updated: 2026-12-17
+last_updated_session: authoring-run/4211d8eb-45c9-4ae9-b086-2aba8668a6c3
 ---
 
 # Controller Worker Flow
@@ -152,8 +152,8 @@ rechecks each managed credential's frozen Backend binding; the
 [Backend-managed credential delivery flow](service-account-driver-credential-delivery.md#bind-the-source-and-deploy)
 owns these checks.
 
-For a deployment with an explicit [repository network policy](../reference/sandbox-policies.md#repository-network-policy),
-including `[]`, the worker also rechecks the original actor’s `read` and `update`
+When the revision includes a [repository network policy](../reference/sandbox-policies.md#repository-network-policy),
+the worker also rechecks the original actor’s `read` and `update`
 on the exact SandboxPolicy and `manage_policy` on the Agent. For native Git,
 it checks the target revision's scope, current repository access and Compute
 support. Earlier revisions do not determine Git eligibility.
@@ -432,6 +432,7 @@ runtime on failure). So does a deployment whose predecessor stop yielded
 
 ## Changelog
 
+- 2026-12-17 23:40: Clarify which repository grants require permission checks at dispatch. (authoring-run/4211d8eb-45c9-4ae9-b086-2aba8668a6c3 - f20897d66e18902b7a3c40992f2158f769be7ea7)
 - 2026-12-16 00:53: Count unfinished stops. (authoring-run/f9585022-ec97-4655-89a6-574d56b5765e - a59dd81c5d51c654d5a7c8ced28e92a264073156)
 
 - 2026-12-14 13:23: Check current native Git authority. (authoring-run/ef12d718-a611-455f-ac60-a0b127205b17 - 16cde93432)
