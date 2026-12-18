@@ -1,5 +1,5 @@
 diff --git a/docs/cli/node.md b/docs/cli/node.md
-index 422d37ea4..b58ac401f 100644
+index fec0582d9ef1bd65311b57e3f9e48f6d4d5e154c..daa60f2208ae5d09be59ae6d2384b0792553d1d2 100644
 --- a/docs/cli/node.md
 +++ b/docs/cli/node.md
 @@ -136,6 +136,13 @@ openclaw node run --pair "oc-pair://<setup-code>"
@@ -76,28 +76,25 @@ index 422d37ea4..b58ac401f 100644
  paired Gateway, without sending the local Gateway's password on restart.
  
 diff --git a/docs/plugins/sdk-runtime/gateway-and-nodes.md b/docs/plugins/sdk-runtime/gateway-and-nodes.md
-index 9adaf16cd..20eb3ce0e 100644
+index 9c87c40fd50052ba49bb02fbc9decb92e94e6a04..2d6f2dfa2b02073754ca76ea227aac911c4894c8 100644
 --- a/docs/plugins/sdk-runtime/gateway-and-nodes.md
 +++ b/docs/plugins/sdk-runtime/gateway-and-nodes.md
-@@ -646,8 +646,14 @@ applicable policy also requires fresh publication admission.
-     Shared preparation callbacks run once per node registry initialization, not
-     per invocation or reconnect. Optional providers should retain a known
-     unavailable state on expected preparation failure and let `isAvailable`
--    withhold their commands; throwing aborts node startup. Use `watchAvailability`
--    for later availability changes and `onDisconnect` for execution cleanup.
-+    withhold their commands; throwing aborts node startup. A successful preparation
-+    may return an idempotent teardown callback for its acquired resources. Core
-+    awaits it on startup rollback and shutdown, after active work and watchers
-+    settle. A failing preparation must release its own partial acquisitions;
-+    cleanup failures are reported alongside the original startup error.
-+    Use `watchAvailability` for later availability changes and `onDisconnect`
-+    for execution cleanup.
+@@ -536,7 +536,13 @@ admission.
+     node host awaits it once, before connecting to the Gateway; plugin
+     registration stays synchronous. On an expected failure, keep an unavailable
+     state and let `isAvailable` hide the commands; throwing aborts node startup.
++    A successful preparation may return an idempotent teardown callback for
++    its acquired resources. Core awaits it on startup rollback and shutdown,
++    after active work and watchers settle. A failing preparation must release
++    its own partial acquisitions; cleanup failures are reported alongside the
++    original startup error.
+     Use `watchAvailability` for later changes and `onDisconnect` for cleanup.
 +    Shared watcher callbacks are acquired once for the selected command set.
-     The cleanup callback returned by `watchAvailability` may return a promise.
-     Node shutdown awaits that callback and reports cleanup failures.
+     The cleanup callback returned by `watchAvailability` may return a promise,
+     which node shutdown awaits.
  
 diff --git a/node-host-launcher.mjs b/node-host-launcher.mjs
-index e827ce64b..6e272477d 100644
+index e827ce64b39e9648499570f9d2702e25d69a80ba..6e272477d0fb248f48d071c04c5cccfdcab29927 100644
 --- a/node-host-launcher.mjs
 +++ b/node-host-launcher.mjs
 @@ -22,12 +22,16 @@ import { resolveOpenClawCliInvocation } from "./cli-invocation.mjs";
@@ -217,7 +214,7 @@ index e827ce64b..6e272477d 100644
              return;
            }
 diff --git a/packages/gateway-client/src/client-device-auth.ts b/packages/gateway-client/src/client-device-auth.ts
-index 4accee89f..249d6673a 100644
+index 4accee89fa0651f8aa9a9a742597c1b9e1e46509..249d6673aabc0900bf0f03aa60e1d66c90b7eab9 100644
 --- a/packages/gateway-client/src/client-device-auth.ts
 +++ b/packages/gateway-client/src/client-device-auth.ts
 @@ -63,7 +63,7 @@ export class GatewayClientDeviceAuth {
@@ -249,7 +246,7 @@ index 4accee89f..249d6673a 100644
  
    clear(
 diff --git a/packages/gateway-client/src/client.device-auth.test.ts b/packages/gateway-client/src/client.device-auth.test.ts
-index 1363c8836..dc004f669 100644
+index 1363c8836c7f97a19dfde37e6cd0261b3469e472..dc004f669ae9972a3458b43b99e37d3085cf9c4b 100644
 --- a/packages/gateway-client/src/client.device-auth.test.ts
 +++ b/packages/gateway-client/src/client.device-auth.test.ts
 @@ -85,9 +85,9 @@ function connectionAuthority() {
@@ -1283,7 +1280,7 @@ index 1363c8836..dc004f669 100644
      ["grant-revoked", false],
 diff --git a/packages/gateway-client/src/client.node-invocation.test.ts b/packages/gateway-client/src/client.node-invocation.test.ts
 new file mode 100644
-index 000000000..53feb1f39
+index 0000000000000000000000000000000000000000..53feb1f394560f4c837f633984c370879661cf53
 --- /dev/null
 +++ b/packages/gateway-client/src/client.node-invocation.test.ts
 @@ -0,0 +1,212 @@
@@ -1500,7 +1497,7 @@ index 000000000..53feb1f39
 +  }
 +});
 diff --git a/packages/gateway-client/src/client.ts b/packages/gateway-client/src/client.ts
-index 33db0f785..e8b7fb8ee 100644
+index 33db0f78591d27b33e8da2445a23f7172a33f9d9..e8b7fb8ee7e9a3ddcd09d7cf2f278433a90eba02 100644
 --- a/packages/gateway-client/src/client.ts
 +++ b/packages/gateway-client/src/client.ts
 @@ -15,6 +15,7 @@ import {
@@ -2212,7 +2209,7 @@ index 33db0f785..e8b7fb8ee 100644
      const rawUrl = this.opts.url ?? "ws://127.0.0.1:18789";
      try {
 diff --git a/packages/gateway-client/src/connect-auth.ts b/packages/gateway-client/src/connect-auth.ts
-index a5aab8dc4..15d9020c6 100644
+index a5aab8dc484de5522cd69085ab74c6f6c7256da9..15d9020c63a122138757efda79a40f3902222a75 100644
 --- a/packages/gateway-client/src/connect-auth.ts
 +++ b/packages/gateway-client/src/connect-auth.ts
 @@ -105,16 +105,22 @@ export function shouldRetryGatewayWithDeviceToken(params: {
@@ -2246,7 +2243,7 @@ index a5aab8dc4..15d9020c6 100644
    }
    const advice = readConnectErrorRecoveryAdvice(params.errorDetails);
 diff --git a/packages/gateway-client/src/protocol-client.ts b/packages/gateway-client/src/protocol-client.ts
-index bd666fd2a..9cee0e9f2 100644
+index bd666fd2a1e660421fd552461974356ebe794d64..9cee0e9f2ac27dd13194d8431f0718b2d66d6a05 100644
 --- a/packages/gateway-client/src/protocol-client.ts
 +++ b/packages/gateway-client/src/protocol-client.ts
 @@ -406,8 +406,8 @@ export class GatewayProtocolClient<TPlan> {
@@ -2261,7 +2258,7 @@ index bd666fd2a..9cee0e9f2 100644
          this.#connectFailure = undefined;
          this.reconnectSupervisor.reset();
 diff --git a/packages/gateway-client/src/reconnect-policy.ts b/packages/gateway-client/src/reconnect-policy.ts
-index 4b7fa49dc..5046fbdaf 100644
+index 4b7fa49dc1d485125037c343bb750b7653be6180..5046fbdaf3aef3c027dddea64aaa25871b11a8dd 100644
 --- a/packages/gateway-client/src/reconnect-policy.ts
 +++ b/packages/gateway-client/src/reconnect-policy.ts
 @@ -30,6 +30,7 @@ const NON_RECOVERABLE_AUTH_ERRORS = new Set<string>([
@@ -2283,7 +2280,7 @@ index 4b7fa49dc..5046fbdaf 100644
      return !params.deviceTokenRetryPending;
    }
 diff --git a/packages/gateway-protocol/src/frame-guards.ts b/packages/gateway-protocol/src/frame-guards.ts
-index 9c3d89acd..8753f51bf 100644
+index 3a5bf75524d2a6113f3f1193657e9a79435e770a..2f26a78ee96ee8b19f8681c614c430ea914e0613 100644
 --- a/packages/gateway-protocol/src/frame-guards.ts
 +++ b/packages/gateway-protocol/src/frame-guards.ts
 @@ -1,6 +1,12 @@
@@ -2300,7 +2297,7 @@ index 9c3d89acd..8753f51bf 100644
  export { GATEWAY_SERVER_CAPS } from "./server-capabilities.js";
  export { MAX_PREAUTH_PAYLOAD_BYTES } from "./payload-limits.js";
  export type {
-@@ -55,3 +61,9 @@ export function isGatewayResponseFrame(value: unknown): value is ResponseFrame {
+@@ -48,3 +54,9 @@ export function isGatewayResponseFrame(value: unknown): value is ResponseFrame {
    }
    return value.error === undefined || isGatewayErrorShape(value.error);
  }
@@ -2311,7 +2308,7 @@ index 9c3d89acd..8753f51bf 100644
 +  return Value.Check(HelloOkSchema, value);
 +}
 diff --git a/src/cli/connect-cli.reconnect.test.ts b/src/cli/connect-cli.reconnect.test.ts
-index 7ca390492..b76156576 100644
+index 7ca3904920c711c645f70ba53329f9c0f0440400..b76156576c6a05dab7466ed32d32750281c9469a 100644
 --- a/src/cli/connect-cli.reconnect.test.ts
 +++ b/src/cli/connect-cli.reconnect.test.ts
 @@ -1,24 +1,47 @@
@@ -4095,7 +4092,7 @@ index 7ca390492..b76156576 100644
      { name: "manual session host", token: true, wrongGateway: false, args: ["--session-host"] },
      { name: "manual service", token: true, wrongGateway: false, args: ["--service"] },
 diff --git a/src/cli/connect-cli.test.ts b/src/cli/connect-cli.test.ts
-index 299af7c3a..02417bc30 100644
+index 9e839d27ea4d6b26a8c1b4604fd1eda36d8c1d74..1d046d691d292fcac3edd73bd7320b5f453097b4 100644
 --- a/src/cli/connect-cli.test.ts
 +++ b/src/cli/connect-cli.test.ts
 @@ -57,6 +57,16 @@ const payload = {
@@ -4341,7 +4338,7 @@ index 299af7c3a..02417bc30 100644
      await runConnect([`http://127.0.0.1/j/${"a".repeat(22)}`]);
  
 diff --git a/src/cli/connect-cli.ts b/src/cli/connect-cli.ts
-index 4a53d51de..371f898eb 100644
+index 261dbb8bc796dc58d59e756c1886300b1239e4a7..6d891fbc7e13656f7a676fd2867e0adbfb36bd4c 100644
 --- a/src/cli/connect-cli.ts
 +++ b/src/cli/connect-cli.ts
 @@ -4,6 +4,7 @@ import { readRegularFile } from "@openclaw/fs-safe/advanced";
@@ -4486,7 +4483,7 @@ index 4a53d51de..371f898eb 100644
            await mutateConfigFileWithRetry({
              writeOptions: {
 diff --git a/src/cli/node-cli/daemon.test.ts b/src/cli/node-cli/daemon.test.ts
-index 1fae81675..6e5c68c2d 100644
+index 1fae81675aba63d47e313be31323653d6ebaf5b6..6e5c68c2da022b97acd47b1527667093b5aaac62 100644
 --- a/src/cli/node-cli/daemon.test.ts
 +++ b/src/cli/node-cli/daemon.test.ts
 @@ -1,7 +1,7 @@
@@ -4499,7 +4496,7 @@ index 1fae81675..6e5c68c2d 100644
    vi.fn<() => DaemonRuntimePinSnapshot>(() => ({ revision: "empty", stored: false })),
  );
 diff --git a/src/cli/node-cli/daemon.ts b/src/cli/node-cli/daemon.ts
-index 077ca738b..f5b179dc8 100644
+index 077ca738b9ec1c352196733ded5e153f4ed9bdc6..f5b179dc86d57080a7e2c36ccff5c5727b904453 100644
 --- a/src/cli/node-cli/daemon.ts
 +++ b/src/cli/node-cli/daemon.ts
 @@ -41,6 +41,7 @@ import { loadDeviceIdentityIfPresentAsync } from "../../infra/device-identity-as
@@ -4519,7 +4516,7 @@ index 077ca738b..f5b179dc8 100644
  type NodeDaemonInstallOptions = Parameters<typeof resolveNodeGatewayOptions>[0] & {
    nodeId?: string;
 diff --git a/src/cli/node-cli/gateway-options.test.ts b/src/cli/node-cli/gateway-options.test.ts
-index 2d7155123..1ed7bd861 100644
+index 2d715512370f06243e7703a441bbbde49be37912..1ed7bd8617815c1ab10bbbf3aa4c40993d33c0b7 100644
 --- a/src/cli/node-cli/gateway-options.test.ts
 +++ b/src/cli/node-cli/gateway-options.test.ts
 @@ -1,6 +1,7 @@
@@ -4865,7 +4862,7 @@ index 2d7155123..1ed7bd861 100644
 +  },
 +);
 diff --git a/src/cli/node-cli/gateway-options.ts b/src/cli/node-cli/gateway-options.ts
-index d039b8727..d110f9646 100644
+index d039b872760b7c736b79b1d9016ad16a3ee80301..d110f964614b2719c9d0082953a52f77a1bd4d6c 100644
 --- a/src/cli/node-cli/gateway-options.ts
 +++ b/src/cli/node-cli/gateway-options.ts
 @@ -1,20 +1,8 @@
@@ -4969,7 +4966,7 @@ index d039b8727..d110f9646 100644
 -  };
 -}
 diff --git a/src/cli/node-cli/register.test.ts b/src/cli/node-cli/register.test.ts
-index 12f57734c..1da7ed021 100644
+index 12f57734cab59c8690473b00a9f0f9b5abacf091..1da7ed021bbc43d068652ae63c741dd4385bb678 100644
 --- a/src/cli/node-cli/register.test.ts
 +++ b/src/cli/node-cli/register.test.ts
 @@ -1,5 +1,5 @@
@@ -5132,7 +5129,7 @@ index 12f57734c..1da7ed021 100644
 +  },
 +);
 diff --git a/src/cli/node-cli/register.ts b/src/cli/node-cli/register.ts
-index 76f93022b..53fbb468b 100644
+index 76f93022b1ef16ce4cd6c5f588470855fc47198f..53fbb468b67342f30ab120fe1500c5902f817487 100644
 --- a/src/cli/node-cli/register.ts
 +++ b/src/cli/node-cli/register.ts
 @@ -5,13 +5,14 @@ import { loadDeviceIdentityIfPresentAsync } from "../../infra/device-identity-as
@@ -5256,10 +5253,10 @@ index 76f93022b..53fbb468b 100644
          parentStdin: opts.parentStdin,
          commands: opts.commands ?? inheritOptionFromParent<string[]>(command, "commands"),
 diff --git a/src/daemon/program-args.test.ts b/src/daemon/program-args.test.ts
-index c19836291..2c676fb6a 100644
+index aa230c27405461151db83aab102eb9c680571c1a..a44357f8dc020274a715d6ace8c338cf1a3bb6dd 100644
 --- a/src/daemon/program-args.test.ts
 +++ b/src/daemon/program-args.test.ts
-@@ -343,6 +343,7 @@ describe("resolveNodeProgramArguments", () => {
+@@ -338,6 +338,7 @@ describe("resolveNodeProgramArguments", () => {
        host: "gateway.example",
        port: 18789,
        displayName: "Fixture Node",
@@ -5267,7 +5264,7 @@ index c19836291..2c676fb6a 100644
        installedAppsSharing: false,
        runtime: "node" as const,
      };
-@@ -363,8 +364,8 @@ describe("resolveNodeProgramArguments", () => {
+@@ -358,8 +359,8 @@ describe("resolveNodeProgramArguments", () => {
        expect(replaced?.programArguments).toEqual(
          expect.arrayContaining([
            "--all-commands",
@@ -5279,7 +5276,7 @@ index c19836291..2c676fb6a 100644
          ]),
        );
 diff --git a/src/daemon/program-args.ts b/src/daemon/program-args.ts
-index a097e0770..71786710d 100644
+index a097e07703ac6ac3f31ef430c509007983dd8742..71786710dd90163efdc24789f68246238e2ed5f2 100644
 --- a/src/daemon/program-args.ts
 +++ b/src/daemon/program-args.ts
 @@ -342,10 +342,10 @@ export async function resolveNodeProgramArguments(params: {
@@ -5296,7 +5293,7 @@ index a097e0770..71786710d 100644
    if (params.installedAppsSharing !== undefined) {
      args.push(params.installedAppsSharing ? "--share-installed-apps" : "--no-share-installed-apps");
 diff --git a/src/gateway/desktop/computer.worker.ts b/src/gateway/desktop/computer.worker.ts
-index 1dfd6b9b1..1ff61d354 100644
+index 1dfd6b9b1d430912aca7f2d054f5bf901c4201b3..1ff61d3542249f3d7da06b1e547afcccd65f7cdd 100644
 --- a/src/gateway/desktop/computer.worker.ts
 +++ b/src/gateway/desktop/computer.worker.ts
 @@ -10,7 +10,7 @@ import {
@@ -5358,7 +5355,7 @@ index 1dfd6b9b1..1ff61d354 100644
        })();
        void startup.catch(stopAfterError);
 diff --git a/src/gateway/node-registry-pairing.test.ts b/src/gateway/node-registry-pairing.test.ts
-index b982f6ff6..273df9208 100644
+index b982f6ff6d0ddeab91aa077b70a8833d4162b97b..273df9208dd0013112b12f86d572c268c0f771c5 100644
 --- a/src/gateway/node-registry-pairing.test.ts
 +++ b/src/gateway/node-registry-pairing.test.ts
 @@ -31,6 +31,129 @@ afterEach(() => {
@@ -5492,7 +5489,7 @@ index b982f6ff6..273df9208 100644
    "uses the published pairing authority after a delayed read (%s)",
    async (publication) => {
 diff --git a/src/gateway/node-registry.ts b/src/gateway/node-registry.ts
-index 627af1a0b..05a2de2ca 100644
+index 627af1a0b0a8074962fde2a6bf1fb7455a85328d..05a2de2caa90a46b70fe758f4227a8b79338039e 100644
 --- a/src/gateway/node-registry.ts
 +++ b/src/gateway/node-registry.ts
 @@ -152,6 +152,7 @@ export class NodeRegistry {
@@ -5562,7 +5559,7 @@ index 627af1a0b..05a2de2ca 100644
  
      return node;
 diff --git a/src/gateway/server-methods/nodes.pairing.ts b/src/gateway/server-methods/nodes.pairing.ts
-index 5107f3991..498eb02df 100644
+index 5107f39910ada3a40cde8aacfdc6d6ccc70664ce..498eb02df9c6adfd4986b783ed69cc9749f21915 100644
 --- a/src/gateway/server-methods/nodes.pairing.ts
 +++ b/src/gateway/server-methods/nodes.pairing.ts
 @@ -26,6 +26,7 @@ import type { NodeSession } from "../node-session.types.js";
@@ -5587,7 +5584,7 @@ index 5107f3991..498eb02df 100644
          const notified = await context.nodeRegistry.sendEventForPairingIdentity({
            nodeId: updatedNode.nodeId,
 diff --git a/src/gateway/server-methods/nodes.read.ts b/src/gateway/server-methods/nodes.read.ts
-index d838ab5ce..9dc9b0ee7 100644
+index d838ab5ce503af42d0a4335a994e356a8513e85b..9dc9b0ee7a1520c5c9963029846bd79a5ef588aa 100644
 --- a/src/gateway/server-methods/nodes.read.ts
 +++ b/src/gateway/server-methods/nodes.read.ts
 @@ -226,6 +226,9 @@ export const nodeReadHandlers: GatewayRequestHandlers = {
@@ -5601,7 +5598,7 @@ index d838ab5ce..9dc9b0ee7 100644
              ? { active: true }
              : {}),
 diff --git a/src/gateway/server.auth.openclaw-id-node-host.test.ts b/src/gateway/server.auth.openclaw-id-node-host.test.ts
-index dba74a064..ad6d9faa9 100644
+index dba74a0647ca846c449c58dbd34fca2daa993970..ad6d9faa9f99c0e3aad1bff806b953677befece5 100644
 --- a/src/gateway/server.auth.openclaw-id-node-host.test.ts
 +++ b/src/gateway/server.auth.openclaw-id-node-host.test.ts
 @@ -328,7 +328,6 @@ describe.skipIf(!hasBinding)("native OpenClaw ID node transport", () => {
@@ -5613,7 +5610,7 @@ index dba74a064..ad6d9faa9 100644
      client.start();
      try {
 diff --git a/src/gateway/server.node-bootstrap-reconnect.test.ts b/src/gateway/server.node-bootstrap-reconnect.test.ts
-index 2127fd6bb..27171ad93 100644
+index 2127fd6bb312981b0a55f74047b765d51fe775ed..27171ad9379350da0785c343c0a6d27c0b8a2713 100644
 --- a/src/gateway/server.node-bootstrap-reconnect.test.ts
 +++ b/src/gateway/server.node-bootstrap-reconnect.test.ts
 @@ -1,69 +1,430 @@
@@ -6088,7 +6085,7 @@ index 2127fd6bb..27171ad93 100644
    });
  });
 diff --git a/src/node-host/codex-node-plugin.integration.test.ts b/src/node-host/codex-node-plugin.integration.test.ts
-index 535dd3201..6b739e372 100644
+index 535dd32012c4e21e1f188ee95ef057c30e142ab9..6b739e3729dfeb944ecb7dda7ca16b470802c355 100644
 --- a/src/node-host/codex-node-plugin.integration.test.ts
 +++ b/src/node-host/codex-node-plugin.integration.test.ts
 @@ -35,14 +35,20 @@ describe("Codex node command availability", () => {
@@ -6117,7 +6114,7 @@ index 535dd3201..6b739e372 100644
      },
    );
 diff --git a/src/node-host/config-shared.ts b/src/node-host/config-shared.ts
-index ff6b0df6d..81aed4ade 100644
+index ff6b0df6d900077a47dcf2310e42001e8c7894b2..81aed4adefba81393ce17f1f4d68dd11bf327fe8 100644
 --- a/src/node-host/config-shared.ts
 +++ b/src/node-host/config-shared.ts
 @@ -152,3 +152,15 @@ export type PreparedNodeHostConfig = {
@@ -6137,7 +6134,7 @@ index ff6b0df6d..81aed4ade 100644
 +  };
 +}
 diff --git a/src/node-host/connection.test.ts b/src/node-host/connection.test.ts
-index c9e7dcd81..0ae250a46 100644
+index c9e7dcd818f8daaa392a855ee1c074b951175de4..0ae250a468f98a3e320d75d91b853682c784f27b 100644
 --- a/src/node-host/connection.test.ts
 +++ b/src/node-host/connection.test.ts
 @@ -157,6 +157,7 @@ function startConnectionFixture(
@@ -6149,7 +6146,7 @@ index c9e7dcd81..0ae250a46 100644
    };
    const writeStderrLine = vi.fn();
 diff --git a/src/node-host/gateway-auth.ts b/src/node-host/gateway-auth.ts
-index c3f893f76..7aa6a91e1 100644
+index c3f893f76e332457059727ca1f02a05d449d1992..7aa6a91e1ae0b7efd27ae212bac7206e782a57ea 100644
 --- a/src/node-host/gateway-auth.ts
 +++ b/src/node-host/gateway-auth.ts
 @@ -1,28 +1,45 @@
@@ -6210,7 +6207,7 @@ index c3f893f76..7aa6a91e1 100644
    );
  }
 diff --git a/src/node-host/gateway-candidate-connection.test.ts b/src/node-host/gateway-candidate-connection.test.ts
-index 8a4dc6783..4a28e4ee5 100644
+index 8a4dc67834ec00ce40c22b29dcb7731a0ab8f86f..4a28e4ee5395e6495dac49a5c52de43dfab3990d 100644
 --- a/src/node-host/gateway-candidate-connection.test.ts
 +++ b/src/node-host/gateway-candidate-connection.test.ts
 @@ -1,5 +1,7 @@
@@ -6357,7 +6354,7 @@ index 8a4dc6783..4a28e4ee5 100644
 -  expect(mocks.clients[1]?.stopAndWait).toHaveBeenCalledOnce();
  });
 diff --git a/src/node-host/gateway-candidate-connection.ts b/src/node-host/gateway-candidate-connection.ts
-index 022810c81..bae8e4367 100644
+index 022810c81b7ac5bec5b2e8a7703c743ff28ab530..bae8e4367c76d0b355fecc36d1d6b4d7a1bb9da2 100644
 --- a/src/node-host/gateway-candidate-connection.ts
 +++ b/src/node-host/gateway-candidate-connection.ts
 @@ -26,10 +26,16 @@ type CandidateConnectionOptions = Omit<
@@ -6515,7 +6512,7 @@ index 022810c81..bae8e4367 100644
        });
        return stopPromise;
 diff --git a/src/node-host/gateway-cloudflare-access.test.ts b/src/node-host/gateway-cloudflare-access.test.ts
-index 876e55d85..aee0e9a86 100644
+index 876e55d850d1be873aeeea31216f9c1107e00188..aee0e9a862452443d07a036a7e45e13a9cc2525a 100644
 --- a/src/node-host/gateway-cloudflare-access.test.ts
 +++ b/src/node-host/gateway-cloudflare-access.test.ts
 @@ -4,6 +4,7 @@ import { resetSecretRedactionRegistryForTest } from "../logging/secret-redaction
@@ -6543,7 +6540,7 @@ index 876e55d85..aee0e9a86 100644
      const gateway = { host: "gateway.example", port: 443, tls: true };
      expect(nodeHostGatewayMatchesUrl(gateway, new URL("https://gateway.example/j/code"))).toBe(
 diff --git a/src/node-host/gateway-cloudflare-access.ts b/src/node-host/gateway-cloudflare-access.ts
-index 96f49e719..1cf044a7f 100644
+index 96f49e71990d50051ca4e16f7a476dc6922a7085..1cf044a7f9aefe8998016ca95950d533ffac22c0 100644
 --- a/src/node-host/gateway-cloudflare-access.ts
 +++ b/src/node-host/gateway-cloudflare-access.ts
 @@ -1,13 +1,18 @@
@@ -6626,7 +6623,7 @@ index 96f49e719..1cf044a7f 100644
  }
 diff --git a/src/node-host/gateway-options.ts b/src/node-host/gateway-options.ts
 new file mode 100644
-index 000000000..f3ccfbecc
+index 0000000000000000000000000000000000000000..f3ccfbecc848bbd211023750cea01cd7a0475a65
 --- /dev/null
 +++ b/src/node-host/gateway-options.ts
 @@ -0,0 +1,124 @@
@@ -6755,7 +6752,7 @@ index 000000000..f3ccfbecc
 +  };
 +}
 diff --git a/src/node-host/launcher-client.ts b/src/node-host/launcher-client.ts
-index b75cc6a62..a8c4deace 100644
+index b75cc6a622681ddaef37c5eb8121e5464014c8f0..a8c4deace56e5e803747392b0ae49bda6725a691 100644
 --- a/src/node-host/launcher-client.ts
 +++ b/src/node-host/launcher-client.ts
 @@ -3,6 +3,7 @@ import type { EventEmitter } from "node:events";
@@ -6796,7 +6793,7 @@ index b75cc6a62..a8c4deace 100644
  }
  
 diff --git a/src/node-host/node-worker-journal.worker.ts b/src/node-host/node-worker-journal.worker.ts
-index 7ed7eed96..3a042aabd 100644
+index 7ed7eed966803a35e42a1af03ca3d969831b5010..3a042aabde83d343a04b30cc445b0bde3b3d647f 100644
 --- a/src/node-host/node-worker-journal.worker.ts
 +++ b/src/node-host/node-worker-journal.worker.ts
 @@ -12,6 +12,7 @@ import type {
@@ -6826,7 +6823,7 @@ index 7ed7eed96..3a042aabd 100644
          },
          input.updatedAtMs,
 diff --git a/src/node-host/plugin-node-host.test.ts b/src/node-host/plugin-node-host.test.ts
-index 729ee56a8..f233c58c5 100644
+index 729ee56a8d2086d2b197b1a97ec73719aef10e2b..f233c58c5b0c605e4c501ac2e2928d890ad9eff6 100644
 --- a/src/node-host/plugin-node-host.test.ts
 +++ b/src/node-host/plugin-node-host.test.ts
 @@ -10,7 +10,7 @@ import {
@@ -6862,7 +6859,7 @@ index 729ee56a8..f233c58c5 100644
      expect(cleanup).toHaveBeenCalledTimes(2);
    } finally {
 diff --git a/src/node-host/plugin-node-host.ts b/src/node-host/plugin-node-host.ts
-index fea82af90..92dbab42e 100644
+index fea82af90aa62c8b9bec2b26565cff531206055c..92dbab42e1336b354eb0f12387116813900fa768 100644
 --- a/src/node-host/plugin-node-host.ts
 +++ b/src/node-host/plugin-node-host.ts
 @@ -47,7 +47,7 @@ export async function ensureNodeHostPluginRegistry(params: {
@@ -7005,7 +7002,7 @@ index fea82af90..92dbab42e 100644
  export async function notifyRegisteredNodeHostCommandDisconnect(): Promise<void> {
 diff --git a/src/node-host/runner-lifecycle-lock.test.ts b/src/node-host/runner-lifecycle-lock.test.ts
 new file mode 100644
-index 000000000..4937d53d4
+index 0000000000000000000000000000000000000000..4937d53d4cd0cb1709f7b51b0b395686d68b26e7
 --- /dev/null
 +++ b/src/node-host/runner-lifecycle-lock.test.ts
 @@ -0,0 +1,247 @@
@@ -7257,7 +7254,7 @@ index 000000000..4937d53d4
 +  getCliProcessTestTimeout(CHILD_TIMEOUT_MS),
 +);
 diff --git a/src/node-host/runner.auto-update.test.ts b/src/node-host/runner.auto-update.test.ts
-index 6760022ed..decd22755 100644
+index 6760022ed7f21b9cf93a9f444bd0b2ea501da290..decd227558d5a37206be22e6c79431948c9f5bb2 100644
 --- a/src/node-host/runner.auto-update.test.ts
 +++ b/src/node-host/runner.auto-update.test.ts
 @@ -16,8 +16,18 @@ const updateMocks = vi.hoisted(() => ({
@@ -7364,7 +7361,7 @@ index 6760022ed..decd22755 100644
                ],
              },
 diff --git a/src/node-host/runner.shutdown.test.ts b/src/node-host/runner.shutdown.test.ts
-index 91bf6b7fd..7cc0e1d76 100644
+index 91bf6b7fdf1949450e061f8ae3a8f812eefb1295..7cc0e1d760e7093c33829a7bac90ab451ef8d4e1 100644
 --- a/src/node-host/runner.shutdown.test.ts
 +++ b/src/node-host/runner.shutdown.test.ts
 @@ -26,7 +26,7 @@ describe("node runner shutdown", () => {
@@ -7444,7 +7441,7 @@ index 91bf6b7fd..7cc0e1d76 100644
      const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
      try {
 diff --git a/src/node-host/runner.test-support.ts b/src/node-host/runner.test-support.ts
-index 2d1d36394..e947faa1b 100644
+index 2d1d36394c488c15ec2fb4ef17a09c2d3cb59a14..e947faa1bbba44faea2252a56e396f89da5b816d 100644
 --- a/src/node-host/runner.test-support.ts
 +++ b/src/node-host/runner.test-support.ts
 @@ -1,7 +1,10 @@
@@ -7562,7 +7559,7 @@ index 2d1d36394..e947faa1b 100644
  }
  
 diff --git a/src/node-host/runner.test.ts b/src/node-host/runner.test.ts
-index 18d326be3..cefc05796 100644
+index 18d326be39f7d79e1e0d59abca952dff2db2e2fa..cefc0579666fe4784ad25e3e8de34d88c1ee988d 100644
 --- a/src/node-host/runner.test.ts
 +++ b/src/node-host/runner.test.ts
 @@ -1,3 +1,5 @@
@@ -8321,7 +8318,7 @@ index 18d326be3..cefc05796 100644
      },
    );
 diff --git a/src/node-host/runner.ts b/src/node-host/runner.ts
-index 9069f27c2..e9bfae71d 100644
+index 9069f27c2aeac5dda3e84874dfc6d80b114cb7c6..e9bfae71d4b40d337d01ea7776627a5c4ec80097 100644
 --- a/src/node-host/runner.ts
 +++ b/src/node-host/runner.ts
 @@ -1,7 +1,12 @@
@@ -9676,7 +9673,7 @@ index 9069f27c2..e9bfae71d 100644
    }
  }
 diff --git a/src/node-host/runtime.test-support.ts b/src/node-host/runtime.test-support.ts
-index 494e64a12..1d1b64485 100644
+index 494e64a123db97b849e45d4d8c93d3819c44a262..1d1b644855f7bd16df810eca0678efa31c0c94f4 100644
 --- a/src/node-host/runtime.test-support.ts
 +++ b/src/node-host/runtime.test-support.ts
 @@ -59,7 +59,7 @@ vi.mock("./node-worker-workspace.js", () => ({
@@ -9701,7 +9698,7 @@ index 494e64a12..1d1b64485 100644
  
  // mock-isolation: runtime lifecycle tests have no host skills to discover.
 diff --git a/src/node-host/runtime.test.ts b/src/node-host/runtime.test.ts
-index 0e332afb7..a4fb7b96a 100644
+index 0e332afb7f9d7421bc1354768414c5d9150ea739..a4fb7b96a2fb4bf82414558a0c9cd70093e4734b 100644
 --- a/src/node-host/runtime.test.ts
 +++ b/src/node-host/runtime.test.ts
 @@ -28,10 +28,10 @@ it.each([NODE_WORKER_BUNDLE_INSTALL_COMMAND, NODE_WORKER_WORKSPACE_PREPARE_COMMA
@@ -9718,7 +9715,7 @@ index 0e332afb7..a4fb7b96a 100644
      const held = holdInvoke();
      const onManifestChanged = vi.fn();
 diff --git a/src/node-host/runtime.ts b/src/node-host/runtime.ts
-index 80e68b38a..a0baacd21 100644
+index 5a5ea38407ba2373851790b9943edba478b14fe3..2f9ea16c6a650837171e2f240d00caff03681bd2 100644
 --- a/src/node-host/runtime.ts
 +++ b/src/node-host/runtime.ts
 @@ -1,6 +1,6 @@
@@ -9738,7 +9735,7 @@ index 80e68b38a..a0baacd21 100644
  } from "./plugin-node-host.js";
  import {
    requireRequestedCommands,
-@@ -150,605 +150,712 @@ export async function prepareNodeHostRuntime(params?: {
+@@ -150,604 +150,711 @@ export async function prepareNodeHostRuntime(params?: {
    const config = params?.config ?? (await captureRuntimeConfigAsyncReader()());
    const env = params?.env ?? process.env;
    const platform = process.platform;
@@ -9767,10 +9764,9 @@ index 80e68b38a..a0baacd21 100644
 -  let workerRunsEnabled =
 -    !commandAllowlist &&
 -    (params?.forceWorkerRuns === true || config.nodeHost?.workerRuns?.enabled === true);
+-  const containerIsolation = config.nodeHost?.workerRuns?.isolation === "container";
 -  const dedicatedNodeExecution =
--    workerRunsEnabled &&
--    params?.ephemeral === true &&
--    config.nodeHost?.workerRuns?.isolation !== "container";
+-    workerRunsEnabled && params?.ephemeral === true && !containerIsolation;
 -  const managedIdentityTransport = dedicatedNodeExecution
 -    ? captureNodeWorkerManagedIdentityTransport(env)
 -    : undefined;
@@ -9782,6 +9778,7 @@ index 80e68b38a..a0baacd21 100644
 +  const closePluginPreparation = await ensureNodeHostPluginRegistry({
 +    config,
      env,
+-    containerIsolation,
 -    gatewayProxyEnv: dedicatedNodeExecution ? env : undefined,
 -    filesystemIsolation: config.nodeHost?.workerRuns?.isolation === "filesystem",
 -    ephemeral: params?.ephemeral,
@@ -9824,7 +9821,7 @@ index 80e68b38a..a0baacd21 100644
 -      await disablePreparedWorkerHosting(error);
 -    }
 -  }
--  if (workerRunsEnabled && config.nodeHost?.workerRuns?.isolation === "container") {
+-  if (workerRunsEnabled && containerIsolation) {
 -    try {
 -      if (platform === "win32") {
 -        throw new Error(
@@ -9858,10 +9855,9 @@ index 80e68b38a..a0baacd21 100644
 +      !commandAllowlist &&
 +      (params?.forceWorkerRuns === true || config.nodeHost?.workerRuns?.enabled === true);
 +    // Provider transport belongs to this dedicated node, not the Gateway or a paired host.
++    const containerIsolation = config.nodeHost?.workerRuns?.isolation === "container";
 +    const dedicatedNodeExecution =
-+      workerRunsEnabled &&
-+      params?.ephemeral === true &&
-+      config.nodeHost?.workerRuns?.isolation !== "container";
++      workerRunsEnabled && params?.ephemeral === true && !containerIsolation;
 +    const managedIdentityTransport = dedicatedNodeExecution
 +      ? captureNodeWorkerManagedIdentityTransport(env)
 +      : undefined;
@@ -9871,6 +9867,7 @@ index 80e68b38a..a0baacd21 100644
 +      : undefined;
 +    const workspaceOptions = {
 +      env,
++      containerIsolation,
 +      gatewayProxyEnv: dedicatedNodeExecution ? env : undefined,
 +      filesystemIsolation: config.nodeHost?.workerRuns?.isolation === "filesystem",
 +      ephemeral: params?.ephemeral,
@@ -9933,8 +9930,7 @@ index 80e68b38a..a0baacd21 100644
 -      await disablePreparedWorkerHosting(error);
      }
 -  }
--  const subprocessWorkers =
--    workerRunsEnabled && config.nodeHost?.workerRuns?.isolation !== "container";
+-  const subprocessWorkers = workerRunsEnabled && !containerIsolation;
 -  const localMcpEnabled =
 -    params?.receivesLocalMcpPolicy === true &&
 -    subprocessWorkers &&
@@ -10026,7 +10022,7 @@ index 80e68b38a..a0baacd21 100644
 -        publishContainerCapacity = onRunnerCapacityChanged;
 -        if (preparedContainerCapacity) {
 -          onRunnerCapacityChanged?.(preparedContainerCapacity);
-+    if (workerRunsEnabled && config.nodeHost?.workerRuns?.isolation === "container") {
++    if (workerRunsEnabled && containerIsolation) {
 +      try {
 +        if (platform === "win32") {
 +          throw new Error(
@@ -10064,8 +10060,7 @@ index 80e68b38a..a0baacd21 100644
 -        const supervisor = workerSupervisor;
 -        if (!supervisor || closing) {
 +    }
-+    const subprocessWorkers =
-+      workerRunsEnabled && config.nodeHost?.workerRuns?.isolation !== "container";
++    const subprocessWorkers = workerRunsEnabled && !containerIsolation;
 +    const localMcpEnabled =
 +      params?.receivesLocalMcpPolicy === true &&
 +      subprocessWorkers &&
@@ -11011,7 +11006,7 @@ index 80e68b38a..a0baacd21 100644
 +  }
  }
 diff --git a/src/node-host/runtime.worker-hosting.test.ts b/src/node-host/runtime.worker-hosting.test.ts
-index bfe4a15b7..b1ba714e0 100644
+index bfe4a15b7ede6032d64666054945188dbf0c7d68..b1ba714e0a3b9d24bea56608a999c47783f1c7ed 100644
 --- a/src/node-host/runtime.worker-hosting.test.ts
 +++ b/src/node-host/runtime.worker-hosting.test.ts
 @@ -10,6 +10,7 @@ import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
@@ -11151,7 +11146,7 @@ index bfe4a15b7..b1ba714e0 100644
    it("retries non-container reconciliation after a bounded delay before publishing capacity", async () => {
      vi.useFakeTimers();
 diff --git a/src/node-host/runtime.worker-supervisor.test.ts b/src/node-host/runtime.worker-supervisor.test.ts
-index a845172ea..2da57566e 100644
+index a845172ead4924b622d9a511fd3556dc4b4d499a..2da57566e157510dc969677d5b791f94794ff63e 100644
 --- a/src/node-host/runtime.worker-supervisor.test.ts
 +++ b/src/node-host/runtime.worker-supervisor.test.ts
 @@ -33,11 +33,14 @@ vi.mock("./mcp.js", () => ({
@@ -11172,7 +11167,7 @@ index a845172ea..2da57566e 100644
    invokeRegisteredNodeHostCommand: vi.fn(async () => null),
  }));
 diff --git a/src/node-host/startup-state-readiness.test.ts b/src/node-host/startup-state-readiness.test.ts
-index c0a2efa8c..3db5008b2 100644
+index c0a2efa8cbbe0bdac8c3042bb83a647e98816931..3db5008b24adc060a94a96498b785a778de53a50 100644
 --- a/src/node-host/startup-state-readiness.test.ts
 +++ b/src/node-host/startup-state-readiness.test.ts
 @@ -54,7 +54,12 @@ import { runNodeHostWorker } from "./worker.js";
@@ -11190,7 +11185,7 @@ index c0a2efa8c..3db5008b2 100644
  ];
  const run = entrypoints[0]!.run;
 diff --git a/src/node-host/worker-runtime.test.ts b/src/node-host/worker-runtime.test.ts
-index 9a00d99fc..7aecdc05c 100644
+index 9a00d99fc0bb3fa73ca115607f956e276a26a1c8..7aecdc05c8fd92ce232b623b8db6a60e779ec572 100644
 --- a/src/node-host/worker-runtime.test.ts
 +++ b/src/node-host/worker-runtime.test.ts
 @@ -54,12 +54,12 @@ vi.mock("./mcp.js", async (importOriginal) => ({
@@ -11225,7 +11220,7 @@ index 9a00d99fc..7aecdc05c 100644
      }));
      await withWorker(
 diff --git a/src/node-host/worker.ts b/src/node-host/worker.ts
-index b8688f8cf..cc3aa64e0 100644
+index b8688f8cfda2593bc2bff554b3b5de3bcb042a87..cc3aa64e0a6b6544249b570586924c9e7b4cf997 100644
 --- a/src/node-host/worker.ts
 +++ b/src/node-host/worker.ts
 @@ -31,124 +31,136 @@ export async function runNodeHostWorker(
@@ -11474,7 +11469,7 @@ index b8688f8cf..cc3aa64e0 100644
    }
  }
 diff --git a/src/plugins/types.node-host.ts b/src/plugins/types.node-host.ts
-index 4c291cda2..2e22ca5a6 100644
+index 4c291cda230a3a256bf4e96fd946f695685cce95..2e22ca5a6fa4f8729c81326a0e28bb6597959512 100644
 --- a/src/plugins/types.node-host.ts
 +++ b/src/plugins/types.node-host.ts
 @@ -54,7 +54,15 @@ type OpenClawPluginNodeHostCommandBase = {
@@ -11495,7 +11490,7 @@ index 4c291cda2..2e22ca5a6 100644
    watchAvailability?: (
      context: OpenClawPluginNodeHostCommandAvailabilityContext,
 diff --git a/test/node-host-launcher.test.ts b/test/node-host-launcher.test.ts
-index 925f2d170..ecb775e10 100644
+index 925f2d1701f89f6597d7c37cde525fa406116eeb..ecb775e10ce56d886630851f1d6ba1b16abec699 100644
 --- a/test/node-host-launcher.test.ts
 +++ b/test/node-host-launcher.test.ts
 @@ -1,5 +1,5 @@
