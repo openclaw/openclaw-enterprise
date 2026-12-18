@@ -131,8 +131,9 @@ details.
 
 On an authorized Agent browser request, OCC signs the account's name and
 verified email for that user and Gateway revision. When enrollment creates the
-account, these values come from the identity provider's signed claims. A usable
-pair needs a name distinct from the email.
+account, these values come from the identity provider's signed claims. Profile
+can show a verified email on its own. Git co-author credit needs a usable name
+distinct from the address.
 
 In the Agent UI, open **Settings → Profile** to see the verified full name and
 read-only SSO email. Existing custom display names are preserved. The SSO email

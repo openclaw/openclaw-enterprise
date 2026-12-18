@@ -11,6 +11,7 @@ import { injectJson as inject } from "../helpers/inject-json.ts";
 import {
   publicOrigin,
   assertNativeGitCoauthorClaim,
+  nativeBrowserCredential,
   nativeGatewayApiKey,
   requiresPostgres,
   ensureBootstrap,
@@ -122,7 +123,7 @@ async function openNativeAdminSocketScenario(
     upgrade.headers["x-openclaw-scopes"],
     options.mode === "chat" ? "operator.sessions.write" : "operator.admin",
   );
-  assert.equal(upgrade.headers["x-occ-browser-key"], "server-browser-credential");
+  assert.equal(upgrade.headers["x-occ-browser-key"], nativeBrowserCredential);
   await waitForAuditActions(apiA.pool, namespace.id, agent.id, [
     "openclaw.agents.native_admin.websocket.connect",
   ]);
@@ -201,7 +202,7 @@ test(
       "x-occ-git-coauthor-email-verified": "true",
       "x-occ-git-coauthor-assertion": "untrusted",
     };
-    const assertCredit = async (expected?: { name: string; email: string }) => {
+    const assertCredit = async (expected?: { name: string | null; email: string }) => {
       const response = await inject(apiB.app, "GET", "/settings/profile", {
         headers: browserHeaders,
       });
@@ -219,6 +220,12 @@ test(
     );
     assert.equal(unverified.rowCount, 1);
     await assertCredit();
+    const emailOnly = await apiA.pool.query(
+      'UPDATE occ."user" SET name = email, email_verified = true WHERE email = $1',
+      [contributor.credentials.email],
+    );
+    assert.equal(emailOnly.rowCount, 1);
+    await assertCredit({ name: null, email: contributor.credentials.email });
     const contributorName = "José 山田";
     const verified = await apiA.pool.query(
       'UPDATE occ."user" SET name = $1, email_verified = true WHERE email = $2',

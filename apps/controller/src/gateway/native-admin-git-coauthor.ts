@@ -53,24 +53,24 @@ export function nativeAdminGitCoauthor(
     return { strip };
   }
 
-  const name = account.name.trim();
   const email = account.email.trim().toLowerCase();
-  // An account with no display name carries its email as its name.
-  if (
-    !name ||
-    name.toLowerCase() === email ||
-    !name.isWellFormed() ||
-    name.length > 256 ||
-    /[<>\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(name) ||
-    email.length > 254 ||
-    !/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+$/u.test(email)
-  ) {
+  if (email.length > 254 || !/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+$/u.test(email)) {
     return { strip };
   }
+  const name = account.name.trim();
+  // Enrollment falls back to the email when the IdP supplies no name.
+  const verifiedName =
+    name &&
+    name.toLowerCase() !== email &&
+    name.isWellFormed() &&
+    name.length <= 256 &&
+    !/[<>\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(name)
+      ? name
+      : null;
 
   // OpenClaw's delegation verifier authenticates this envelope for the same
   // revision credential and subject before handing the pair to the importer.
-  const payload = Buffer.from(JSON.stringify([name, email]), "utf8").toString("base64url");
+  const payload = Buffer.from(JSON.stringify([verifiedName, email]), "utf8").toString("base64url");
   const mac = createHmac("sha256", Buffer.from(key, "hex"))
     .update(JSON.stringify(["oce-git-coauthor:v1", transport.subject, payload]))
     .digest("hex");

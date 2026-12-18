@@ -79,7 +79,7 @@ const authBaseURL = publicOrigin;
 const cookieDomain = "example.test";
 export const nativeDomain = `native-pg.${cookieDomain}`;
 export const nativeGatewayApiKey = `native-postgres-gateway-key-${randomUUID()}`;
-const nativeBrowserCredential = randomBytes(32).toString("hex");
+export const nativeBrowserCredential = randomBytes(32).toString("hex");
 // Production renews every 25 s and bounds each renewal at 5 s, which is the documented
 // 30 s revocation bound. A short interval proves the same renewal path without the wait.
 const leaseIntervalMs = 500;
@@ -92,7 +92,7 @@ export const requiresPostgres = {
 
 export function assertNativeGitCoauthorClaim(
   headers: IncomingHttpHeaders,
-  expected?: { name: string; email: string },
+  expected?: { name: string | null; email: string },
 ) {
   assert.equal(headers["x-occ-git-coauthor-name"], undefined);
   assert.equal(headers["x-occ-git-coauthor-email"], undefined);
