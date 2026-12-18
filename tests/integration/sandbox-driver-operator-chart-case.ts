@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 
-import type { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+import type { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { buildSandboxInstallation } from "./sandbox-driver-startup-installation-fixture.ts";
 import type {
   kubernetesObjectClient as makeKubernetesObjectClient,

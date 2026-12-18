@@ -69,8 +69,6 @@ type FixtureRevision = AgentRevision & {
   configuration: { agents: { defaults: { model: string } } };
 };
 type RevisionContext = Parameters<KubernetesComputeDriver["prepareRevision"]>[1];
-type Harness = AgentRevision["harness"];
-type Compute = AgentRevision["compute"];
 
 const resource: <K extends string>(
   kind: K,
@@ -93,6 +91,7 @@ const revision = createFixtureRevision as (
   owner: Namespace,
   agentId: string,
   number: number,
+  mode?: "dedicated" | "embedded",
 ) => FixtureRevision;
 const createDriver: (
   overrides: Partial<KubernetesComputeDriverOptions>,
@@ -451,9 +450,6 @@ test(
         "RuntimeDefault",
       );
       const container = deployment.spec.template.spec.containers[0];
-      const harnessAuth = revisionContext(candidate)?.harnessAuth;
-      assert.ok(harnessAuth?.method === "api_key" && "backendRef" in harnessAuth);
-      const sourceName = harnessAuth.backendRef.name;
       const mountedSecrets = [
         ...(deployment.spec.template.spec.volumes ?? []).flatMap((volume) => [
           volume.secret?.secretName,
@@ -467,13 +463,12 @@ test(
           ...(entry.envFrom ?? []).map((env) => env.secretRef?.name),
         ]),
       ].filter(Boolean);
-      assert.equal(
-        mountedSecrets.includes(sourceName),
-        false,
-        "shared placement must deliver a scoped projection rather than mount canonical sources",
-      );
       const projectionName = `harness-secrets-${hash(candidate.agentId)}-${hash(candidate.id)}`;
-      assert.ok(mountedSecrets.includes(projectionName));
+      assert.deepEqual(
+        [...new Set(mountedSecrets)],
+        [projectionName],
+        "only the revision copy can reach the Harness",
+      );
       const harnessProjection = await resource("secret", projectionName, placement);
       assert.equal(Object.keys(harnessProjection.data).length, 1);
       assert.equal(Object.hasOwn(harnessProjection.data, "gateway-password"), false);
@@ -835,31 +830,7 @@ test(
     await assertReadyGateway(owned[0], secondaryAgent, first.id);
 
     const embeddedAgent = `agt_${randomUUID()}`;
-    const embeddedRevision: Omit<FixtureRevision, "harness" | "compute"> & {
-      harness: Harness & { configuration: Harness["configuration"] };
-      compute: { -readonly [K in keyof Compute]: Compute[K] };
-    } = {
-      ...revision(driver, first, embeddedAgent, 1),
-      harness: {
-        id: "openclaw",
-        version: "1.0.0",
-        mode: "embedded",
-        overrides: {},
-        configuration: {},
-      },
-    };
-    embeddedRevision.configuration.agents.defaults.model = "openai/gpt-5";
-    embeddedRevision.harness.configuration = driver.resolveHarnessConfiguration(
-      embeddedRevision.harness,
-      embeddedRevision.harnessAuth,
-      embeddedRevision.configuration,
-    );
-    const admission = driver.admitRevision(embeddedRevision);
-    if (admission === undefined) {
-      delete embeddedRevision.compute.admission;
-    } else {
-      embeddedRevision.compute.admission = admission;
-    }
+    const embeddedRevision = revision(driver, first, embeddedAgent, 1, "embedded");
     await waitFor(`embedded AgentRevision ${embeddedRevision.id} to become ready`, async () => {
       const observation = await driver.prepareRevision(
         embeddedRevision,

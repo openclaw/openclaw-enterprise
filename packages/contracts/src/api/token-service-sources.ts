@@ -1,19 +1,21 @@
 import { Type } from "typebox";
 
-import { CredentialSourceConfig, Name, SecretValue } from "./common.ts";
+import {
+  ConnectionTemplateId,
+  CredentialClientId,
+  CredentialSourceConfig,
+  GitHubNumericId,
+  Name,
+  RepositoryBindingRequestSchema,
+  SecretValue,
+} from "./common.ts";
 
-const material = Type.Record(Type.String(), SecretValue, {
-  minProperties: 1,
-  maxProperties: 1,
-  writeOnly: true,
-  description:
-    "Write-only: one opaque credential value. The field name does not grant destination authority.",
-});
+const material = { ...SecretValue, writeOnly: true, description: "Opaque credential value." };
 
 const managedConfig = {
   ...CredentialSourceConfig,
   description:
-    "Non-secret configuration. provider_preset selects the approved permitted-use preset outside TokenService: openai for a model key, or github for one fine-grained personal access token. A github Source also requires repositories, a comma-separated repository ceiling of owner/name:read or owner/name:write entries.",
+    "Non-secret configuration. Use openai or codex-pat for a model credential. For Git-only repository access through OCC TokenService, use github and supply repositories as comma-separated lowercase owner/name:read or owner/name:write entries.",
 };
 
 export const RegisterTokenServiceSourceBody = Type.Object(
@@ -21,13 +23,44 @@ export const RegisterTokenServiceSourceBody = Type.Object(
     name: Name,
     type: Type.Literal("static"),
     config: Type.Optional(managedConfig),
+    connectionTemplateId: Type.Optional(ConnectionTemplateId),
     secret: material,
   },
   {
     $id: "RegisterTokenServiceSourceBody",
     additionalProperties: false,
     description:
-      "Register a managed static Source. OCC allocates its identity and selects the TokenService owner.",
+      "Register a managed static Source. If you supply connectionTemplateId, OCC validates the static Template before TokenService takes custody.",
+  },
+);
+
+export const RegisterGitHubAppTokenServiceSourceBody = Type.Object(
+  {
+    name: Name,
+    type: Type.Literal("github-app-installation"),
+    clientId: {
+      ...CredentialClientId,
+      description:
+        "Use the GitHub App Credential Client’s id (ccr_…) returned by OCC. The separate registrationId UUID identifies a registration attempt.",
+    },
+    installationId: Type.Optional({
+      ...GitHubNumericId,
+      description:
+        "For Console-managed Git, supply an approved GitHub installation ID. OCC checks the current policy before publishing the Source.",
+    }),
+    repositoryRefs: Type.Array(RepositoryBindingRequestSchema.properties.repositoryRef, {
+      minItems: 1,
+      maxItems: 16,
+      uniqueItems: true,
+      description:
+        "For Console-managed Git, supply the approved numeric repository IDs. For configured Git, supply registry references.",
+    }),
+  },
+  {
+    $id: "RegisterGitHubAppTokenServiceSourceBody",
+    additionalProperties: false,
+    description:
+      "Register a GitHub App installation Source. Select a registered App client. OCC verifies the App, installation and permissions for the selected repositories. Agent access requires a separate grant.",
   },
 );
 
@@ -38,7 +71,7 @@ export const UpdateTokenServiceSourceBody = Type.Object(
     minProperties: 1,
     additionalProperties: false,
     description:
-      "Update a managed static Source through its persisted owner. Supply at least one of config or secret. Omitted fields retain their values. An effective provider_preset change or removal combined with replacement credential material returns 409 RESOURCE_CONFLICT. Repeating the current preset with replacement material is allowed. The github preset cannot be added or removed after registration. A github Source's config update must repeat repositories with the preset; its repositories change only separately from material and while the Source is unbound.",
+      "Update a managed static Source through its persisted owner. Supply at least one of config or secret. Omitted fields retain their values. An effective provider_preset change or removal combined with replacement credential material returns 409 RESOURCE_CONFLICT. Repeating the current preset with replacement material is allowed.",
   },
 );
 

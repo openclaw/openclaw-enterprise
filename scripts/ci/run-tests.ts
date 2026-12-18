@@ -4,7 +4,7 @@ import { availableParallelism, cpus } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import type { RequireJournal } from "./cleanup.ts";
+import { advisoryJournal, type RequireJournal } from "./cleanup.ts";
 import { sanitizeError } from "./failure-redaction.ts";
 import { startAgentNamespaceCapture } from "./k3d-diagnostics.ts";
 import { isOpenShellLane } from "./openshell-full-integration.ts";
@@ -54,6 +54,7 @@ import {
   cleanupLimitMs,
   fileTimeout,
   laneDeadlineIssue,
+  watchStartDeadlineMs,
   laneDeadlinePassed,
   loadPrepare,
   preparationFailureText,
@@ -113,8 +114,6 @@ function imageDigests(env: NodeJS.ProcessEnv) {
     runtime: "OCC_TEST_KUBERNETES_RUNTIME_IMAGE",
     controllerUpgrade: "OCC_TEST_PRODUCTION_UPGRADE_CONTROLLER_IMAGE",
     runtimeUpgrade: "OCC_TEST_PRODUCTION_UPGRADE_RUNTIME_IMAGE",
-    nativeBaselineController: "OCC_TEST_NATIVE_BASELINE_CONTROLLER_IMAGE",
-    nativeBaselineRuntime: "OCC_TEST_NATIVE_BASELINE_RUNTIME_IMAGE",
     repositoryCredentials: "OCC_TEST_REPOSITORY_CREDENTIALS_IMAGE",
     postgres: "OCC_TEST_PRODUCTION_POSTGRES_IMAGE",
     node: "OCC_TEST_PRODUCTION_NODE_IMAGE",
@@ -285,6 +284,7 @@ async function runFile(
   let timeout: ReturnType<typeof fileTimeout> | undefined;
   let case2Directory: Case2Directory | undefined;
   let case2Phase: ReturnType<typeof readK3dCase2Phase>;
+  let reporterRoot = root;
   try {
     if (issues.length === 0) {
       // An externally prepared release case has no diagnostic collection state.
@@ -294,6 +294,7 @@ async function runFile(
           lane: lane.name,
           file: relativePath,
           preparationId,
+          laneDeadline: watchStartDeadlineMs(),
         }).catch(() => {
           console.error(
             `[run:${lane.name}] Agent namespace activity unavailable for ${relativePath}`,
@@ -317,6 +318,15 @@ async function runFile(
       if (installationProgress) {
         env.OCC_TEST_OPENSHELL_INSTALLATION_PROGRESS = "1";
       }
+      // Node reports physical case locations but names its file wrapper after the argument.
+      reporterRoot = await realpath(root);
+      // Watch startup can consume the last of the lane. Recheck after the final
+      // asynchronous setup step, before fileTimeout applies its one-second floor.
+      if (laneDeadlinePassed()) {
+        issues.push(laneDeadlineIssue(relativePath));
+      }
+    }
+    if (issues.length === 0) {
       const nodeStarted = performance.now();
       timeout = fileTimeout();
       const args = ["--test", "--test-reporter", reporterPath];
@@ -329,8 +339,6 @@ async function runFile(
         const escaped = testName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
         args.push("--test-name-pattern", new RegExp(`^${escaped}$`).toString());
       }
-      // Node reports physical case locations but names its file wrapper after the argument.
-      const reporterRoot = await realpath(root);
       args.push(absolutePath);
       nodeResult = await runNode(args, {
         cwd: root,
@@ -365,6 +373,7 @@ async function runFile(
           relativePath,
           laneName: lane.name,
           expectedTests: file.expectedTests,
+          ownership: file.ownership,
           env,
           focused: testName !== undefined,
         },
@@ -681,18 +690,12 @@ async function runLane(
               ({ code, status }) => code === "expected-test-not-passed" && status === "failed",
             )
           ) {
-            if (failure.kind === "native-first-agent-proof") {
+            process.stderr.write(
+              `::notice title=Native first-Agent proof failure::The registered native redeployment case reported a failure at proof stage ${failure.failureStage}.\n`,
+            );
+            if (failure.modelPhase) {
               process.stderr.write(
-                `::notice title=Native first-Agent proof failure::The registered native redeployment case reported a failure at proof stage ${failure.failureStage}.\n`,
-              );
-              if (failure.modelPhase) {
-                process.stderr.write(
-                  `::notice title=Native first-Agent model-outcome phase::The registered native redeployment case reported a model-outcome failure during its ${failure.modelPhase} proof.\n`,
-                );
-              }
-            } else {
-              process.stderr.write(
-                `::notice title=OpenShell credential replacement failure::The registered credential replacement case reported a failure at stage ${failure.stage}.\n`,
+                `::notice title=Native first-Agent model-outcome phase::The registered native redeployment case reported a model-outcome failure during its ${failure.modelPhase} proof.\n`,
               );
             }
           }
@@ -903,7 +906,11 @@ async function completePhaseChild() {
       "prepareFailureReason" in error
     ) {
       const reason = error.prepareFailureReason;
-      if (reason === "docker-subnet-exhausted" || reason === "postgres-connection-refused") {
+      if (
+        reason === "docker-subnet-exhausted" ||
+        reason === "postgres-connection-refused" ||
+        reason === "workspace-node-check-failed"
+      ) {
         phaseError.reason = reason;
       }
     }
@@ -1008,6 +1015,15 @@ async function main() {
     if (!laneName || !options.state || !options.results) {
       throw new Error(`run requires <lane>, --state, and --results\n${usage()}`);
     }
+    const job = await advisoryJournal(laneName, options.state, options.results);
+    function requireAdvisoryJournal(present: boolean) {
+      if (!present) {
+        throw new Error("Missing Advisory journal");
+      }
+    }
+    if (job) {
+      requireAdvisoryJournal(job.present);
+    }
     return runLane(
       root,
       manifest,
@@ -1016,6 +1032,8 @@ async function main() {
       resolve(root, options.results),
       options.file,
       testName,
+      // Keep an empty journal through per-file cleanup for the final bound cleanup.
+      job ? requireAdvisoryJournal : undefined,
     );
   }
 

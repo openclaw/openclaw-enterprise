@@ -4,36 +4,59 @@ import type { SandboxPolicyReadRepository, WorkspaceSetupReadRepository } from "
 import type { AuthenticationStateReadRepository } from "./authentication-states.ts";
 import type { ConfigurationReadRepository } from "./configurations.ts";
 import type { ConnectionTemplateReadRepository } from "./connection-templates.ts";
+import type { CredentialClientReadRepository } from "./credential-clients.ts";
 import type { CredentialSourceReadRepository } from "./credential-sources.ts";
 import type { InstallationReadRepository } from "./installations.ts";
+import type { ModelProviderReadRepository } from "./model-providers.ts";
 import type { NamespaceReadRepository } from "./namespaces.ts";
 import type { PlatformOperationReadRepository } from "./platform-operations.ts";
+import type { PluginReleaseReadRepository } from "./plugin-releases.ts";
 import type { PresetReadRepository } from "./presets.ts";
 import type { RepositorySessionReadRepository } from "./repository-sessions.ts";
-import type { SavedConnectionReadRepository } from "./saved-connections.ts";
-import type { SecretReadRepository } from "./secrets.ts";
+import type { OAuthCredentialReadRepository } from "./oauth-credentials.ts";
 import type { ServiceAccountReadRepository } from "./service-accounts.ts";
-import type { IAMPolicyReadRepository } from "@openclaw-enterprise/contracts";
+import type {
+  AccessBinding,
+  IAMPolicyReadRepository,
+  ResourceKind,
+  Role,
+} from "@openclaw-enterprise/contracts";
 import { deepFreeze } from "@openclaw-enterprise/utils";
 import { bindRepository } from "./repository-factory.ts";
 import type { RepositoryTransactionLifetime } from "./transaction.ts";
 
+export interface BindingTarget {
+  readonly resourceKind: ResourceKind;
+  readonly resourceId: string;
+}
+
+// OCC can narrow a list at the store before presenting a read view to the IAM Driver.
+export interface PlatformIAMPolicyReadRepository extends IAMPolicyReadRepository {
+  listRoles(namespaceId: string, ids?: ReadonlySet<string>): Promise<readonly Readonly<Role>[]>;
+  listAccessBindings(
+    namespaceId: string,
+    target?: BindingTarget,
+  ): Promise<readonly Readonly<AccessBinding>[]>;
+}
+
 export interface PlatformReadView {
   readonly sandboxPolicies: SandboxPolicyReadRepository;
   readonly installations: InstallationReadRepository;
+  readonly modelProviders: ModelProviderReadRepository;
   readonly namespaces: NamespaceReadRepository;
   readonly configurations: ConfigurationReadRepository;
   readonly connectionTemplates: ConnectionTemplateReadRepository;
-  readonly savedConnections: SavedConnectionReadRepository;
+  readonly credentialClients: CredentialClientReadRepository;
+  readonly oauthCredentials: OAuthCredentialReadRepository;
   readonly presets: PresetReadRepository;
+  readonly pluginReleases: PluginReleaseReadRepository;
   readonly authenticationStates: AuthenticationStateReadRepository;
-  readonly secrets: SecretReadRepository;
   readonly credentialSources: CredentialSourceReadRepository;
   readonly serviceAccounts: ServiceAccountReadRepository;
   readonly agents: AgentReadRepository;
   readonly workspaceSetups: WorkspaceSetupReadRepository;
   readonly revisions: AgentRevisionReadRepository;
-  readonly iamPolicy: IAMPolicyReadRepository;
+  readonly iamPolicy: PlatformIAMPolicyReadRepository;
   readonly repositorySessions: RepositorySessionReadRepository;
   readonly provisioning: AgentProvisioningReadRepository;
   readonly operations: PlatformOperationReadRepository;
@@ -49,47 +72,45 @@ export const platformReadMethods = deepFreeze({
     "hasRepositoryExecutionRedeployRequired",
     "hasOutstandingCredentialWithdrawalWork",
   ],
-  installations: ["findInstallation", "getInstallation"],
-  namespaces: ["findNamespace", "listNamespaces"],
+  installations: [
+    "findInstallation",
+    "getInstallation",
+    "getBootstrapActor",
+    "getSandboxNetworkPolicyCeiling",
+  ],
+  modelProviders: ["findModelProvider", "listModelProviders"],
+  namespaces: ["findNamespace", "listNamespaces", "findNamespaceRecord"],
   configurations: ["findConfiguration"],
   presets: ["findPreset", "listPresets", "listPresetSummaries"],
+  pluginReleases: ["findPinned", "findPublished", "list", "listScope"],
   connectionTemplates: [
     "findConnectionTemplate",
     "listConnectionTemplates",
-    "hasOtherConnectionIssuer",
     "countNamespaceConnectionTemplates",
     "findOAuthConnectionTemplateVersion",
-    "listOAuthClientCleanups",
-    "listOAuthClients",
-    "countNamespaceOAuthClients",
-    "findOAuthClient",
   ],
-  savedConnections: [
-    "findTokenCustody",
-    "listDueConnectionTokens",
-    "findSavedConnection",
-    "listNamespaceConnections",
-    "listRevokingConnections",
-  ],
+  credentialClients: ["githubPolicy", "list", "countNamespace", "find", "listCleanups"],
+  oauthCredentials: ["findTokenCustody", "listDueOAuthSources", "listRevokingOAuthSources"],
   authenticationStates: ["findDevice"],
-  secrets: ["findSecret", "listSecrets", "listReferences"],
   credentialSources: [
-    "findEgressInstallation",
-    "findRevisionEgressInstallation",
-    "listCredentialPolicyReductions",
-    "isEgressMaterialRejected",
+    "repositoryTokenCopyCanWrite",
+    "listInactiveRepositoryTokenCopies",
+    "findRepositoryTokenCopy",
     "findCredentialSource",
     "listCredentialSources",
+    "scanReadyTokenServiceSourceIds",
     "findCredentialWithdrawal",
     "listCredentialWithdrawals",
   ],
   serviceAccounts: [
     "findServiceAccount",
     "listServiceAccounts",
+    "findServiceAccountByCredentialSource",
     "findServiceAccountBackendBinding",
   ],
   workspaceSetups: ["find"],
   agents: [
+    "platformState",
     "findPredecessorReplacement",
     "findAgent",
     "listAgents",
@@ -104,6 +125,8 @@ export const platformReadMethods = deepFreeze({
     "listRevisions",
     "findRevisionForBrowsing",
     "listRevisionsForBrowsing",
+    "staticReplacementTargets",
+    "hasConflictingCredentialProxyRevision",
     "listRevisionMetadata",
     "pageRevisionSummaries",
   ],
@@ -150,25 +173,27 @@ export function createPlatformReadView(
     keys: readonly Key[],
   ) => bindRepository(repository, lifetime, keys);
   return Object.freeze({
-    sandboxPolicies: Object.freeze({
-      ...bind(repositories.sandboxPolicies, methods.sandboxPolicies),
-      ...(repositories.sandboxPolicies.supportsRepositoryNetworkPolicy === true
-        ? { supportsRepositoryNetworkPolicy: true as const }
-        : {}),
-    }),
+    sandboxPolicies: bind(repositories.sandboxPolicies, methods.sandboxPolicies),
     operations: bind(repositories.operations, methods.operations),
     installations: bind(repositories.installations, methods.installations),
+    modelProviders: bind(repositories.modelProviders, methods.modelProviders),
     namespaces: bind(repositories.namespaces, methods.namespaces),
     configurations: bind(repositories.configurations, methods.configurations),
     presets: bind(repositories.presets, methods.presets),
+    pluginReleases: bind(repositories.pluginReleases, methods.pluginReleases),
     connectionTemplates: bind(repositories.connectionTemplates, methods.connectionTemplates),
-    savedConnections: bind(repositories.savedConnections, methods.savedConnections),
+    credentialClients: bind(repositories.credentialClients, methods.credentialClients),
+    oauthCredentials: bind(repositories.oauthCredentials, methods.oauthCredentials),
     authenticationStates: bind(repositories.authenticationStates, methods.authenticationStates),
-    secrets: bind(repositories.secrets, methods.secrets),
     credentialSources: bind(repositories.credentialSources, methods.credentialSources),
     serviceAccounts: bind(repositories.serviceAccounts, methods.serviceAccounts),
     workspaceSetups: bind(repositories.workspaceSetups, methods.workspaceSetups),
-    agents: bind(repositories.agents, methods.agents),
+    agents: Object.freeze({
+      ...bind(repositories.agents, methods.agents),
+      ...(typeof repositories.agents.hasDeletedAgent === "function"
+        ? bind(repositories.agents, ["hasDeletedAgent"])
+        : {}),
+    }),
     revisions: bind(repositories.revisions, methods.revisions),
     iamPolicy: bind(repositories.iamPolicy, methods.iamPolicy),
     repositorySessions: bind(repositories.repositorySessions, methods.repositorySessions),

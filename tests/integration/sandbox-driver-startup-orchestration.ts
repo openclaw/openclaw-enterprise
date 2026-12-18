@@ -6,7 +6,8 @@ import {
 import { ObjectSerializer } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/serializer.js";
 import { RUNTIME_WRAPPER_COMMAND } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import { nodeProgramArguments } from "../../apps/controller/src/drivers/compute/node-program.ts";
-import type { OpenShellServiceResponse } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import type { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
+import type { OpenShellServiceResponse } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import type { Namespace } from "../../packages/contracts/src/index.ts";
 import { storedSandbox } from "./sandbox-driver-gateway-response-fixture.ts";
 import { makeStructuralRefusal } from "./sandbox-driver-installation-fixture.ts";
@@ -70,7 +71,7 @@ export function kubernetesObjectClient(
 
 /** A dedicated Codex revision on `driver`; `n` is the 12-digit tail of its ids. */
 export function dedicatedRevision(
-  driver: { readonly id: string },
+  driver: Pick<OpenShellSandboxDriver, "id" | "admitNetworkPolicy">,
   context: Pick<NamespaceContext, "namespace">,
   n: string,
 ): SandboxFixtureRevision {
@@ -80,6 +81,7 @@ export function dedicatedRevision(
     agentId: `agt_00000000-0000-4000-8000-${n}`,
     harness: { id: "codex", version: "1.0.0", mode: "dedicated" },
     sandboxDriverId: driver.id,
+    sandboxPolicy: driver.admitNetworkPolicy([], 1),
   };
 }
 
@@ -89,7 +91,7 @@ export function ownedWorkspace(name: string, namespaceId: string) {
     "app.kubernetes.io/managed-by": "openclaw-enterprise",
     "openclaw.dev/namespace-id": namespaceId,
   };
-  return { name, labels, phase: "WORKSPACE_PHASE_ACTIVE" };
+  return { id: crypto.randomUUID(), name, labels, phase: "WORKSPACE_PHASE_ACTIVE" };
 }
 
 /** A live Sandbox record by name, as GetSandbox reports one without its Harness service. */

@@ -78,17 +78,17 @@ The Compute-owned tenant gateway and Agent, controller API, controller worker,
 and initialization Pod templates apply the same restricted Pod and container
 settings:
 
-- `runAsNonRoot: true` with user and group `1000`.
-- Pod `seccompProfile.type: RuntimeDefault`; only the dedicated Codex Agent
-  container can use a configured Localhost seccomp profile.
+- `runAsNonRoot: true`. OCE requests user and group `1000` unless the operator
+  [delegates Pod identity to cluster admission](../guides/deploy/openshift.md#let-openshift-assign-pod-identity).
+- Pod `seccompProfile.type: RuntimeDefault`. The dedicated Codex Agent container
+  can use a configured Localhost profile only with explicit Pod identity.
 - `allowPrivilegeEscalation: false`.
 - `capabilities.drop: ["ALL"]`.
 - `readOnlyRootFilesystem: true`.
 - Explicit CPU and memory requests and limits for each container.
 
-Tenant Gateway and Agent Pods that set `fsGroup: 1000` for private state
-(including the Harness workspace and node-state claims) also set
-`fsGroupChangePolicy: OnRootMismatch`. The kubelet then changes volume ownership
+Tenant Gateway and Agent Pods with private state volumes, including the Harness
+workspace and node-state claims, set `fsGroupChangePolicy: OnRootMismatch`. The kubelet then changes volume ownership
 only when the volume root does not already match, instead of walking every file
 on each Pod start.
 
@@ -243,11 +243,14 @@ to the Collector, and responses carry `Cache-Control: no-store`.
   never granted by bootstrap. A `read_logs` Restriction also blocks
   `administer`. Every poll is authorized again; a denial is audited and reaches
   no Driver.
-- **Audit.** OCC writes `openclaw.agents.runtime_logs.view` before the first log
-  read of a view, and `openclaw.agents.runtime_logs.download` before every
-  download, both with audit kind `access`. If that write fails the request returns `503` with no content.
-  A download is the same sanitized page in a text serializer; it needs the
-  same grants and is not stored on the server.
+- **Audit.** OCC attempts to record `openclaw.agents.runtime_logs.view` before the first
+  log read of a view and `openclaw.agents.runtime_logs.download` before reading
+  logs for each download. Both events have kind `access`. An authorized read can
+  succeed even when OCC loses the observation. When automatic container
+  log selection finds no Pod, the download returns only a header, without a
+  download access event. A selected Pod can also return zero records after
+  the audit. A [download](../guides/topics/agent-logs.md#download) uses the same
+  grants and serializes the sanitized page as text. OCC does not store the file.
 - **Content.** An allowlist classifier keeps only operational wrapper, Gateway,
   Codex tracing and short plain-text lines. Codex message text is kept only from
   reviewed operational targets (app server, login, CA setup, plugin manifests)

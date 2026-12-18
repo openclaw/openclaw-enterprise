@@ -1,9 +1,9 @@
+import { repositoryAccessSelections } from "../../packages/contracts/src/index.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
 import {
   AgentResponse,
-  SecretResponse,
   type ComputeDriver,
   type ConfigurationDriver,
   type SecretDriver,
@@ -27,16 +27,16 @@ import {
   OpenClawController,
   PostgresPlatformState,
 } from "../../packages/occ/src/index.ts";
-import { grantAgentSecretOperate } from "../helpers/postgres-harness-auth.ts";
 import { databaseUrl, requiresPostgres, testPool } from "../helpers/postgres-database.mjs";
 import { ensurePostgresAgentBootstrap } from "../helpers/postgres-agent-app.mjs";
 import { createFixtureResponse } from "../helpers/console-fixture-response.ts";
 import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
-import { createTestSecretDriver } from "../helpers/secret-driver.mjs";
-import { createReadyComputeDriver } from "../helpers/development.mjs";
-import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.mjs";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
-import { cookieHeaderFromSetCookie, signInToControllerApp } from "../helpers/auth-session.mjs";
+import { ensureStaticTokenService } from "../helpers/static-token-service.ts";
+import { createTestSecretDriver } from "../helpers/secret-driver.ts";
+import { createReadyComputeDriver } from "../helpers/development.ts";
+import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
+import { cookieHeaderFromSetCookie, signInToControllerApp } from "../helpers/auth-session.ts";
 import { injectJson } from "../helpers/inject-json.ts";
 import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
 import {
@@ -152,6 +152,7 @@ test(
         3600,
       );
       const options = {
+        gatewayStartupSourceDelivery: () => true,
         state,
         now: () => new Date(controllerTime ?? Date.now()),
         backends: [backend],
@@ -193,6 +194,9 @@ test(
         controller.registerDriver(d);
         controller.selectDriver(d.capability, d.id);
       }
+      // Direct fixture composition must initialize persisted limits before admitting deployment.
+      await controller.initializeSandboxNetworkPolicyCeiling();
+      await ensureStaticTokenService(controller, state, secrets.id);
       app = createFastifyApp({
         controller,
         iamDriver: iam,
@@ -250,18 +254,17 @@ test(
     });
     assert.equal(cfg.statusCode, 201, cfg.body);
     const configurationId = cfg.json().data.id;
-    const secret = await request("POST", `/namespaces/${namespaceId}/secrets`, {
+    const enrolled = await request("POST", `/namespaces/${namespaceId}/credential-sources`, {
       name: "Standing fixture key",
-      value: "synthetic-not-a-provider-key",
+      type: "static",
+      secret: "synthetic-not-a-provider-key",
     });
-    const {
-      data: { ref: secretRef },
-    } = fixtureResponse(
-      { status: secret.statusCode, body: secret.json<unknown>() },
-      201,
-      SecretResponse,
-      "create harness Secret",
-    );
+    assert.equal(enrolled.statusCode, 201, enrolled.body);
+    const sourceId = String(enrolled.json().data.id);
+    const model = {
+      harnessAuth: { method: "credential_source", sourceId },
+      credentialSources: [{ sourceId }],
+    };
 
     await t.test(
       "selected repository approval persists exact permissions and fences withdrawal",
@@ -285,11 +288,13 @@ test(
           const created = await request("POST", `/namespaces/${namespaceId}/agents`, {
             name: "Selected repository approval",
             configurationId,
-            harnessAuth: { method: "api_key", source: secretRef },
-            repositoryBindings: [{ repositoryRef: "project", profile: "github-repository" }],
+            ...model,
+            repositoryAccess: {
+              defaultProfile: "git-write",
+              repositories: [{ repositoryRef: "project", profile: "github-repository" }],
+            },
           });
           const agent = createdAgent(created);
-          await grantAgentSecretOperate(pool, agent, secretRef.id);
           const path = `/namespaces/${namespaceId}/agents/${agent.id}`;
           const preview = await request("GET", path + "/repository-approval-scopes");
           assert.equal(preview.statusCode, 200, preview.body);
@@ -327,7 +332,7 @@ test(
           );
           assert.equal(stored!.id, approvalId);
           assert.deepEqual(stored!.scope, scope.scope);
-          const deployed = await request("POST", path + "/deploy");
+          const deployed = await request("POST", path + "/deploy", { development: true });
           assert.equal(deployed.statusCode, 202, deployed.body);
           const revision = await state.read((v) =>
             v.revisions.findRevision(namespaceId, agent.id, deployed.json().data.id),
@@ -342,7 +347,7 @@ test(
           // another deployment using it, even though the exact finite grant is unchanged.
           const { allowStandingApprovals: _standing, ...finite } = selectedRegistry;
           await selectRepo(finite, "registry", { bundled: true });
-          const denied = await request("POST", path + "/deploy");
+          const denied = await request("POST", path + "/deploy", { development: true });
           assert.equal(denied.statusCode, 409, denied.body);
           assert.equal(denied.json().error.message, STANDING_APPROVAL_POLICY_CHANGED);
           await selectRepo(selectedRegistry, "registry", { bundled: true });
@@ -363,10 +368,13 @@ test(
           const multi = await request("POST", `/namespaces/${namespaceId}/agents`, {
             name: "Finite selected repositories",
             configurationId,
-            repositoryBindings: selectedRegistry.repositories.map(({ repositoryRef }) => ({
-              repositoryRef,
-              profile: "github-repository",
-            })),
+            repositoryAccess: {
+              defaultProfile: "git-write",
+              repositories: selectedRegistry.repositories.map(({ repositoryRef }) => ({
+                repositoryRef,
+                profile: "github-repository",
+              })),
+            },
           });
           assert.equal(multi.statusCode, 201, multi.body);
           const multiPath = `/namespaces/${namespaceId}/agents/${multi.json().data.id}`;
@@ -516,16 +524,19 @@ test(
       const bindings = [{ repositoryRef: "project", profile: "git-write" }];
       const created = await request("POST", `/namespaces/${namespaceId}/agents`, {
         name: "Bound repository save",
-        harnessAuth: { method: "api_key", source: secretRef },
+        ...model,
         configurationId,
-        repositoryBindings: bindings,
+        repositoryAccess: { defaultProfile: "git-write", repositories: bindings },
       });
       assert.equal(created.statusCode, 201, created.body);
       const savePath = `/namespaces/${namespaceId}/agents/${created.json().data.id}`;
       assert.equal(bound.mock.callCount(), 1);
       assert.equal(legacy.mock.callCount(), 0);
       assert.deepEqual(bound.mock.calls[0]?.arguments, [{ namespaceId, bindings }]);
-      assert.deepEqual((await request("GET", savePath)).json().data.repositoryBindings, bindings);
+      assert.deepEqual(
+        repositoryAccessSelections((await request("GET", savePath)).json().data.repositoryAccess),
+        bindings,
+      );
 
       const access = {
         defaultProfile: "git-write",
@@ -541,7 +552,7 @@ test(
       assert.equal(legacy.mock.callCount(), 0);
       assert.deepEqual(bound.mock.calls[1]?.arguments, [{ namespaceId, bindings: inherited }]);
       const saved = (await request("GET", savePath)).json().data;
-      assert.deepEqual(saved.repositoryBindings, inherited);
+      assert.deepEqual(repositoryAccessSelections(saved.repositoryAccess), inherited);
       assert.deepEqual(saved.repositoryAccess, access);
 
       const unchanged = await request("PATCH", savePath, { configurationId });
@@ -553,7 +564,10 @@ test(
       // The actual bound policy refuses an unapproved profile; do not synthesize its error.
       const denied = await request("PATCH", savePath, {
         configurationId,
-        repositoryBindings: [{ repositoryRef: "project-two", profile: "git-read" }],
+        repositoryAccess: {
+          defaultProfile: "git-write",
+          repositories: [{ repositoryRef: "project-two", profile: "git-read" }],
+        },
       });
       assert.equal(denied.statusCode, 400, denied.body);
       assert.equal(bound.mock.callCount(), 3);
@@ -620,12 +634,14 @@ test(
           }
           const created = await request("POST", `/namespaces/${namespaceId}/agents`, {
             name: `Finite ${route}`,
-            harnessAuth: { method: "api_key", source: secretRef },
+            ...model,
             configurationId,
-            repositoryBindings: [{ repositoryRef: "project", profile: "git-write" }],
+            repositoryAccess: {
+              defaultProfile: "git-write",
+              repositories: [{ repositoryRef: "project", profile: "git-write" }],
+            },
           });
           const finiteAgent = createdAgent(created);
-          await grantAgentSecretOperate(pool, finiteAgent, secretRef.id);
           const finitePath = `/namespaces/${namespaceId}/agents/${finiteAgent.id}`;
           assert.deepEqual(
             await state.read((v) =>
@@ -649,13 +665,13 @@ test(
               : undefined;
           calls = 0;
           // Count only deployment admission; Agent save is checked separately above.
-          const deployed = await request("POST", finitePath + "/deploy");
+          const deployed = await request("POST", finitePath + "/deploy", { development: true });
           assert.equal(deployed.statusCode, 202, deployed.body);
           const revision = await state.read((v) =>
             v.revisions.findRevision(namespaceId, finiteAgent.id, deployed.json().data.id),
           );
           const snapshot = revision?.repositoryCredentials;
-          assert.ok(snapshot);
+          assert.ok(snapshot && snapshot.authorization !== "credential_source");
           assert.equal(calls, route === "bundled" || route === "built-in" ? 0 : 1);
           assert.equal(snapshot.standingApprovalId, undefined);
           if (route === "legacy") {
@@ -720,7 +736,7 @@ test(
               const unavailable = await request("GET", pickerPath);
               assert.equal(unavailable.statusCode, 503, unavailable.body);
               assert.equal(unavailable.json().data, undefined);
-              const refused = await request("POST", finitePath + "/deploy");
+              const refused = await request("POST", finitePath + "/deploy", { development: true });
               assert.equal(refused.statusCode, 503, refused.body);
               assert.equal(refused.json().error.code, "DEPENDENCY_UNAVAILABLE");
               await assert.rejects(controller.validateBackendConfiguration(), {
@@ -742,7 +758,10 @@ test(
             const before = (await request("GET", finitePath)).json().data;
             const denied = await request("PATCH", finitePath, {
               configurationId,
-              repositoryBindings: [{ repositoryRef: "project", profile: "git-read" }],
+              repositoryAccess: {
+                defaultProfile: "git-write",
+                repositories: [{ repositoryRef: "project", profile: "git-read" }],
+              },
             });
             assert.equal(denied.statusCode, 400, denied.body);
             assert.deepEqual((await request("GET", finitePath)).json().data, before);
@@ -775,7 +794,7 @@ test(
             controller.registerDriver(replacement);
             controller.selectDriver("repo", replacement.id);
             const deploy = t.mock.method(controller, "deployAgentWithAuthorization");
-            const denied = await request("POST", finitePath + "/deploy");
+            const denied = await request("POST", finitePath + "/deploy", { development: true });
             assert.equal(denied.statusCode, 503, denied.body);
             assert.equal(denied.json().error.code, "DEPENDENCY_UNAVAILABLE");
             assert.equal(deploy.mock.callCount(), 1);
@@ -804,7 +823,7 @@ test(
             assert.equal(snapshot.bindings[0]?.grant.grantId, "custom-finite-grant");
             assert.equal(snapshot.deadlineWallMs, controllerTime + 47_000);
             refuse = true;
-            const denied = await request("POST", finitePath + "/deploy");
+            const denied = await request("POST", finitePath + "/deploy", { development: true });
             assert.equal(denied.statusCode, 409, denied.body);
             assert.equal(calls, 2, "the in-process extension still decides refusal");
             assert.equal(
@@ -822,12 +841,14 @@ test(
     await selectRepo(registry);
     const created = await request("POST", `/namespaces/${namespaceId}/agents`, {
       name: "Approval source",
-      harnessAuth: { method: "api_key", source: secretRef },
+      ...model,
       configurationId,
-      repositoryBindings: [{ repositoryRef: "project", profile: "git-write" }],
+      repositoryAccess: {
+        defaultProfile: "git-write",
+        repositories: [{ repositoryRef: "project", profile: "git-write" }],
+      },
     });
     const agent = createdAgent(created);
-    await grantAgentSecretOperate(pool, agent, secretRef.id);
     const path = `/namespaces/${namespaceId}/agents/${agent.id}`;
     const read = async () => {
       const r = await request("GET", path + "/repository-approvals");
@@ -889,7 +910,7 @@ test(
         const created = await request("POST", `/namespaces/${namespaceId}/agents`, {
           name: "Bound standing approval",
           configurationId,
-          repositoryBindings: agent.repositoryBindings,
+          repositoryAccess: agent.repositoryAccess,
         });
         assert.equal(created.statusCode, 201, created.body);
         const boundAgent = created.json().data;
@@ -977,7 +998,7 @@ test(
             assert.equal(bound.mock.callCount(), 1);
             assert.equal(adapter.mock.callCount(), 0);
             assert.deepEqual(bound.mock.calls[0]?.arguments, [
-              { namespaceId, bindings: agent.repositoryBindings },
+              { namespaceId, bindings: repositoryAccessSelections(agent.repositoryAccess) },
             ]);
             const saved = await request("PATCH", boundPath, approval);
             assert.equal(saved.statusCode, 200, saved.body);
@@ -1115,7 +1136,7 @@ test(
           locked.rows[0].pid,
           "the HTTP request to wait on our Namespace lock",
           {
-            queryLike: "%FROM occ.namespaces%FOR UPDATE%",
+            queryLike: "%FROM occ.namespaces%FOR NO KEY UPDATE%",
             timeoutMs: 10_000,
           },
         );
@@ -1166,23 +1187,32 @@ test(
       "lost ACK retry preserves approval",
     );
     assert.deepEqual(await read(), [first]);
-    assert.ok(agent.repositoryBindings, "the finite Agent retains its saved repository binding");
+    assert.ok(
+      repositoryAccessSelections(agent.repositoryAccess),
+      "the finite Agent retains its saved repository binding",
+    );
     const secondBinding = { repositoryRef: "project-two", profile: "git-write" };
     const addBinding = await request("PATCH", path, {
       configurationId,
-      repositoryBindings: [...agent.repositoryBindings, secondBinding],
+      repositoryAccess: {
+        defaultProfile: "git-write",
+        repositories: [...repositoryAccessSelections(agent.repositoryAccess), secondBinding],
+      },
     });
     assert.equal(addBinding.statusCode, 409, addBinding.body);
     assert.equal(addBinding.json().error.message, STANDING_APPROVAL_BINDING_LOCKED);
     assert.deepEqual(
-      (await request("GET", path)).json().data.repositoryBindings,
-      agent.repositoryBindings,
+      repositoryAccessSelections((await request("GET", path)).json().data.repositoryAccess),
+      repositoryAccessSelections(agent.repositoryAccess),
       "adding a second binding rolls back atomically",
     );
     const multi = await request("POST", `/namespaces/${namespaceId}/agents`, {
       name: "Finite multibinding source",
       configurationId,
-      repositoryBindings: [...agent.repositoryBindings, secondBinding],
+      repositoryAccess: {
+        defaultProfile: "git-write",
+        repositories: [...repositoryAccessSelections(agent.repositoryAccess), secondBinding],
+      },
     });
     assert.equal(multi.statusCode, 201, multi.body);
     const multiPath = `/namespaces/${namespaceId}/agents/${multi.json().data.id}`;
@@ -1200,7 +1230,7 @@ test(
     );
     for (const eligibility of [false, "absent"] as const) {
       await selectRepo(registry, eligibility);
-      const denied = await request("POST", path + "/deploy");
+      const denied = await request("POST", path + "/deploy", { development: true });
       assert.equal(denied.statusCode, 409, denied.body);
       assert.equal(denied.json().error.message, STANDING_APPROVAL_POLICY_CHANGED);
       assert.deepEqual(await read(), [first], "deploy refusal does not rewrite approval");
@@ -1211,12 +1241,14 @@ test(
       );
     }
     await selectRepo(registry, true);
-    const deployment = await request("POST", path + "/deploy");
+    const deployment = await request("POST", path + "/deploy", { development: true });
     assert.equal(deployment.statusCode, 202, deployment.body);
     const revision = await state.read((v) =>
       v.revisions.findRevision(namespaceId, agent.id, deployment.json().data.id),
     );
     assert.ok(revision?.repositoryCredentials);
+    const repositoryCredentials = revision.repositoryCredentials;
+    assert.ok(repositoryCredentials.authorization !== "credential_source");
     assert.equal(revision.repositoryCredentials.standingApprovalId, first.id);
     assert.equal(revision.repositoryCredentials.standingApprovalGeneration, 1);
     assert.equal(
@@ -1251,7 +1283,7 @@ test(
           state.read((v) => v.repositorySessions.listStandingApprovals(namespaceId, agent.id));
         const beforeRevisionIds = await revisionIds();
         const beforeApprovals = await approvals();
-        const denied = await request("POST", path + "/deploy");
+        const denied = await request("POST", path + "/deploy", { development: true });
         assert.equal(resolutions, 2);
         assert.equal(denied.statusCode, 409, denied.body);
         assert.equal(denied.json().error.message, STANDING_APPROVAL_POLICY_CHANGED);
@@ -1282,18 +1314,21 @@ test(
       });
       const positive = await request("POST", `/namespaces/${namespaceId}/agents`, {
         name: "Finite preparation control",
-        harnessAuth: { method: "api_key", source: secretRef },
+        ...model,
         configurationId,
-        repositoryBindings: [{ repositoryRef: "project", profile: "git-write" }],
+        repositoryAccess: {
+          defaultProfile: "git-write",
+          repositories: [{ repositoryRef: "project", profile: "git-write" }],
+        },
       });
       const finiteAgent = createdAgent(positive);
-      await grantAgentSecretOperate(pool, finiteAgent, secretRef.id);
       unconfiguredAgentId = finiteAgent.id;
       statusCalls.length = 0;
       provisionCalls.length = 0;
       const deployed = await request(
         "POST",
         `/namespaces/${namespaceId}/agents/${finiteAgent.id}/deploy`,
+        { development: true },
       );
       assert.equal(deployed.statusCode, 202, deployed.body);
       assert.deepEqual(statusCalls, [finiteAgent.id]);
@@ -1341,7 +1376,7 @@ test(
       );
       statusCalls.length = 0;
       provisionCalls.length = 0;
-      const denied = await request("POST", path + "/deploy");
+      const denied = await request("POST", path + "/deploy", { development: true });
       assert.deepEqual(statusCalls, [], "late veto precedes credential status inspection");
       assert.deepEqual(provisionCalls, [], "late veto precedes credential provisioning");
       assert.deepEqual(await operations(), beforeOperations, "no work added in this Namespace");
@@ -1388,7 +1423,7 @@ test(
         return result;
       });
       try {
-        const changed = await request("POST", path + "/deploy");
+        const changed = await request("POST", path + "/deploy", { development: true });
         assert.equal(changed.statusCode, 503, changed.body);
         assert.ok(controller.selectedDriver("repo") === other);
         assert.equal(
@@ -1420,7 +1455,7 @@ test(
         repositoryRef: "project",
         admissionId: openingId,
         durationSeconds: 3600,
-        deadlineWallMs: revision.repositoryCredentials!.deadlineWallMs,
+        deadlineWallMs: repositoryCredentials.deadlineWallMs,
         createdAt: new Date().toISOString(),
       }),
     );
@@ -1432,7 +1467,7 @@ test(
     assert.equal(broaden.json().error.message, STANDING_APPROVAL_SCOPE_CHANGED);
     assert.deepEqual(await read(), [first]);
     // Deploy refuses the approval that no longer matches policy and says how to recover.
-    const staleDeploy = await request("POST", path + "/deploy");
+    const staleDeploy = await request("POST", path + "/deploy", { development: true });
     assert.equal(staleDeploy.statusCode, 409, staleDeploy.body);
     assert.equal(staleDeploy.json().error.message, STANDING_APPROVAL_POLICY_CHANGED);
     assert.doesNotMatch(staleDeploy.body, new RegExp(approvalId));
@@ -1440,9 +1475,6 @@ test(
     const savedConfig = configuration.stored({ namespaceId, id: configurationId });
     assert.ok(savedConfig, "Expected the stored Configuration");
     await configuration.delete({ namespaceId, id: configurationId });
-    secrets.setResolveOverride(() => {
-      throw new Error("Synthetic Secret unavailable");
-    });
     const patchRemoval = await request("PATCH", path, {
       configurationId,
       repositoryStandingApproval: {
@@ -1483,7 +1515,6 @@ test(
     assert.equal(removed.statusCode, 204, removed.body);
     assert.equal((await remove()).statusCode, 204, "lost removal ACK is idempotent");
     await configuration.create(savedConfig);
-    secrets.setResolveOverride(undefined);
     assert.equal(
       (
         await request("POST", path + `/repository-approvals/${approvalId}/remove`, {
@@ -1643,7 +1674,7 @@ test(
     const contender = await request("POST", `/namespaces/${namespaceId}/agents`, {
       name: "Standing approval grant contention",
       configurationId,
-      repositoryBindings: agent.repositoryBindings,
+      repositoryAccess: agent.repositoryAccess,
     });
     assert.equal(contender.statusCode, 201, contender.body);
     const contenderId = contender.json().data.id;

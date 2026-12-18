@@ -1,3 +1,4 @@
+import type { SelectedPluginBinding } from "../plugin-credential-bindings.ts";
 import type {
   AgentReadRepository,
   AgentRevisionReadRepository,
@@ -14,9 +15,9 @@ import type {
   HarnessExecutionMode,
   PluginApprovers,
   PluginDesiredState,
+  PluginDriver,
   PluginDriverIdentity,
   RepositoryAccess,
-  RepositoryBindingSelection,
   SandboxPolicy,
   WorkspaceSetup,
 } from "@openclaw-enterprise/contracts";
@@ -36,7 +37,6 @@ export interface WorkspaceSetupRepository extends WorkspaceSetupReadRepository {
 }
 
 export interface SandboxPolicyReadRepository {
-  readonly supportsRepositoryNetworkPolicy?: true;
   find(namespaceId: string, agentId: string): Promise<Readonly<SandboxPolicy> | undefined>;
 }
 
@@ -49,6 +49,11 @@ export interface SandboxPolicyRepository extends SandboxPolicyReadRepository {
 
 export interface AgentRepository extends AgentReadRepository {
   /** Caller holds the Namespace and Agent locks. Never reopens a committed stop. */
+  savePlatformState(
+    namespaceId: string,
+    agentId: string,
+    state: import("../ports/agent-reads.ts").PlatformAgentState,
+  ): Promise<void>;
   recordPredecessorReplacement(
     namespaceId: string,
     agentId: string,
@@ -75,13 +80,14 @@ export interface AgentRepository extends AgentReadRepository {
     harnessAuth?: HarnessAuthBinding | null,
     backendId?: string | null,
     plugins?: PluginDesiredState,
-    repositoryBindings?: readonly RepositoryBindingSelection[],
     pluginApprovers?: PluginApprovers | null,
     repositoryAccess?: RepositoryAccess | null,
     credentialSources?: readonly AgentCredentialSourceBinding[],
     gatewayManagedMode?: boolean,
     pluginDriver?: PluginDriverIdentity | null,
     networkProxy?: AgentNetworkProxy | null,
+    modelProviderId?: string | null,
+    platformDrivers?: readonly string[],
   ): Promise<Readonly<Agent> | undefined>;
   compareAndSetActiveRevision(
     namespaceId: string,
@@ -125,5 +131,7 @@ export interface AgentRevisionRepository extends AgentRevisionReadRepository {
   createRevision(
     revision: AgentRevision,
     firstDeploymentDigest?: string,
+    selectedPluginBindings?: readonly SelectedPluginBinding[],
+    revisionSelections?: PluginDriver["revisionSelections"],
   ): Promise<Readonly<AgentRevision>>;
 }

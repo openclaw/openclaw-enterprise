@@ -8,7 +8,7 @@ author: freeqaz-openai
 
 - **ID:** RFC-20261119-repository-network-policy
 - **Created:** 2026-11-19
-- **Last updated:** 2026-11-23
+- **Last updated:** 2026-12-06
 - **RFC PR:** [#6531](https://github.com/openclaw/openclaw-enterprise/pull/6531), originally submitted under RFC-0017.
 - **Related:** [Agent egress](0017-agent-egress-0x/index.md), [Driver configuration](0022-driver-configuration-contributions.md), [repository credentials](../../docs/reference/repository-credentials.md).
 
@@ -22,7 +22,7 @@ Native GitHub App delivery supports pull requests (PRs). [REST Write grants](#pl
 
 ## Motivation
 
-A host grant cannot distinguish A, B and C. OpenShell combines matching allows, so adding narrower rules leaves the [installation Provider’s](../../apps/controller/src/drivers/egress-proxy/openshell-prepared-git-provider.ts) wildcard routes effective. An endpointless Provider leaves network access to the Sandbox policy.
+A host grant cannot distinguish A, B and C. OpenShell combines matching allows, so adding narrower rules leaves the [installation Provider’s](https://github.com/openclaw/openclaw-enterprise/blob/67865414220f9d67820f165fe932fe23df025322/apps/controller/src/drivers/egress-proxy/openshell-prepared-git-provider.ts) wildcard routes effective. An endpointless Provider leaves network access to the Sandbox policy.
 
 <a id="scope"></a>
 
@@ -110,7 +110,7 @@ sequenceDiagram
   end
 ```
 
-**Git.** For approved executable paths on `github.com`, Read allows GET `/{owner}/{repo}.git/info/refs?service=git-upload-pack` and POST `/{owner}/{repo}.git/git-upload-pack`. Write adds the corresponding `git-receive-pack` requests without requiring an assigned branch. Reject mixed services. Normalization and redirects must preserve the grant boundary. The [stock matcher](https://github.com/ai-openshell/openshell/blob/ce58cf8e9b953281352d98a637e41616295b1318/crates/openshell-supervisor-network/data/sandbox-policy.rego#L761-L817) accepts HEAD for GET, repeated identical service values and extra keys. Check their effects under AC-3.
+**Git.** For every process in the Sandbox (`/**`) on `github.com`, Read allows GET `/{owner}/{repo}.git/info/refs?service=git-upload-pack` and POST `/{owner}/{repo}.git/git-upload-pack`. Write adds the corresponding `git-receive-pack` requests without requiring an assigned branch. Reject mixed services. Normalization and redirects must preserve the grant boundary. The [stock matcher](https://github.com/ai-openshell/openshell/blob/ce58cf8e9b953281352d98a637e41616295b1318/crates/openshell-supervisor-network/data/sandbox-policy.rego#L761-L817) accepts HEAD for GET, repeated identical service values and extra keys. Check their effects under AC-3. A revision admitted earlier with named Git executables keeps them until a new revision replaces it.
 
 ### What can the Agent do on GitHub?
 
@@ -131,7 +131,7 @@ With only Issues read, B can still push and open PRs, but cannot create issues.
 
 **Earlier REST support.** [#7118](https://github.com/openclaw/openclaw-enterprise/pull/7118) required `scopedRest: "v1"` and excluded issue creation. [#6864](https://github.com/openclaw/openclaw-enterprise/pull/6864) removed that setting and added the issue POST.
 
-The [registration and GitHub App](../../docs/reference/repository-credentials/access-levels.md#native-git-delivery) must allow `issues` for issue reads and `pull_requests` for PR reads. PR creation requires `pull_requests: write` and Write on the target. Under `/repos/{owner}/{repo}`, the [rules](../../apps/controller/src/drivers/sandbox/openshell-git-network-policy.ts) allow GET on `/issues`, `/pulls` and their numbered detail paths, plus eligible POSTs to either collection. Issue reads can return PRs. PR updates, merges and GraphQL remain unavailable.
+The [registration and GitHub App](https://github.com/openclaw/openclaw-enterprise/blob/a0d583bb7bdb4c2dd5ae43897926c037acfbf0be/docs/reference/repository-credentials/access-levels.md#native-git-delivery) must allow `issues` for issue reads and `pull_requests` for PR reads. PR creation requires `pull_requests: write` and Write on the target. Under `/repos/{owner}/{repo}`, the [rules](../../apps/controller/src/drivers/sandbox/openshell/git-network-policy.ts) allow GET on `/issues`, `/pulls` and their numbered detail paths, plus eligible POSTs to either collection. Issue reads can return PRs. PR updates, merges and GraphQL remain unavailable.
 
 **What creation permits.** The rule checks the destination of [PR creation](https://docs.github.com/en/rest/pulls/pulls#create-a-pull-request). It leaves query parameters and JSON fields unrestricted.
 

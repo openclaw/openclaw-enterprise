@@ -1,8 +1,8 @@
 import { availableParallelism, loadavg } from "node:os";
 import { Type, type Static, type TSchema } from "typebox";
 import { Check } from "typebox/value";
-import { cpuScaledImageTimeoutMs, imageSmokeTimeoutMultiplier } from "./image-smoke-timeout.mjs";
-import { jsonLines } from "./json-lines.mjs";
+import { cpuScaledImageTimeoutMs, imageSmokeTimeoutMultiplier } from "./image-smoke-timeout.ts";
+import { jsonLines } from "./json-lines.ts";
 import { commandOutput, failureTail, runDocker, waitForDockerLog } from "./runtime-image-docker.ts";
 
 type DockerFailure = Error & { stdout?: string | Buffer; stderr?: string | Buffer };
@@ -171,6 +171,17 @@ export async function listGatewayPlugins(containerName: string): Promise<unknown
 
 export function jsonLogEntries(output: string): Record<string, unknown>[] {
   return jsonLines(output, { lenient: true });
+}
+
+export function hasDeferredAgentIntegrityGate(output: string, hostname?: string): boolean {
+  return jsonLogEntries(output).some(
+    (entry) =>
+      (hostname === undefined || entry.hostname === hostname) &&
+      typeof entry.message === "string" &&
+      /^agent database integrity gate for main: reason=[a-z-]+, mode=deferred, outcome=pending(?:,|$)/.test(
+        entry.message,
+      ),
+  );
 }
 
 // OpenClaw's /readyz turns green before it logs "gateway ready": each place that logs it first

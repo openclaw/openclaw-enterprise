@@ -1,45 +1,38 @@
-import type { CredentialPolicyReductionState } from "./credential-policy-reduction.ts";
-import type {
-  CredentialSource,
-  CredentialWithdrawal,
-  EgressInstallation,
-  EgressMaterialEvidence,
-  ProtectedEgressSource,
-  SecretReference,
-} from "@openclaw-enterprise/contracts";
+import type { CredentialSource, CredentialWithdrawal } from "@openclaw-enterprise/contracts";
 
-/** Identity of one installed copy of a repository token Source; never a value. */
-export interface RepositorySourceCopy {
-  readonly namespaceId: string;
-  readonly credentialSourceId: string;
-  readonly tokenServiceInstanceId: string;
-  readonly agentId: string;
-  readonly revisionId: string;
-}
+/** Allow deployment to save its first reference, or interrupted registration to finish. */
+export const GIT_SOURCE_GRACE_MS = 5 * 60_000;
 
 export type StoredCredentialWithdrawal = CredentialWithdrawal;
 
+export type RepositoryTokenCopyRef = {
+  readonly namespaceId: string;
+  readonly credentialSourceId: string;
+  readonly agentId: string;
+  readonly revisionId: string;
+};
+
 export interface CredentialSourceReadRepository {
-  listCredentialPolicyReductions(
+  repositoryTokenCopyCanWrite(ref: RepositoryTokenCopyRef): Promise<boolean>;
+  listInactiveRepositoryTokenCopies(limit: number): Promise<readonly RepositoryTokenCopyRef[]>;
+  findRepositoryTokenCopy(
     namespaceId: string,
-    revisionId: string,
-  ): Promise<readonly CredentialPolicyReductionState[]>;
-  isEgressMaterialRejected(evidence: EgressMaterialEvidence): Promise<boolean>;
-  findEgressInstallation(
-    senderId: string,
-    sandboxId: string,
-  ): Promise<Readonly<EgressInstallation> | undefined>;
-
-  findRevisionEgressInstallation(
-    namespaceId: string,
-    revisionId: string,
-  ): Promise<Readonly<EgressInstallation> | undefined>;
-
+    sourceId: string,
+    onlyUnsettled: boolean,
+  ): Promise<RepositoryTokenCopyRef | undefined>;
   findCredentialSource(
     namespaceId: string,
     credentialSourceId: string,
   ): Promise<Readonly<CredentialSource> | undefined>;
+  /** Namespace inventory for every Source owner. Callers enforce resource authorization. */
   listCredentialSources(namespaceId: string): Promise<readonly Readonly<CredentialSource>[]>;
+  /** Page across ready Namespaces by Source ID for maintenance by the selected owner. */
+  scanReadyTokenServiceSourceIds(
+    type: CredentialSource["type"],
+    tokenServiceInstanceId: string,
+    limit: number,
+    afterId?: string,
+  ): Promise<readonly { namespaceId: string; id: string }[]>;
   findCredentialWithdrawal(
     namespaceId: string,
     revisionId: string,
@@ -54,37 +47,38 @@ export interface CredentialSourceReadRepository {
 export type CredentialSourceBlockingReference = "reference" | "withdrawal_work";
 
 export interface CredentialSourceRepository extends CredentialSourceReadRepository {
-  rejectEgressMaterial(evidence: EgressMaterialEvidence): Promise<void>;
-  recordEgressInstallation(installation: EgressInstallation): Promise<void>;
-  retireEgressInstallation(namespaceId: string, revisionId: string): Promise<void>;
-  saveCredentialPolicyReduction(
-    namespaceId: string,
-    revisionId: string,
-    sourceId: string,
-    expected: CredentialPolicyReductionState | undefined,
-    next: CredentialPolicyReductionState,
+  beginRepositoryTokenWrite(ref: RepositoryTokenCopyRef, version: string): Promise<boolean>;
+  settleRepositoryTokenWrite(
+    ref: RepositoryTokenCopyRef,
+    version: string,
+    provider?: string,
   ): Promise<boolean>;
-  admitEgressSource(
-    namespaceId: string,
-    sourceId: string,
-    expectedGeneration: number,
-    egress: ProtectedEgressSource,
-  ): Promise<Readonly<CredentialSource> | undefined>;
-
+  confirmRepositoryTokenCopy(ref: RepositoryTokenCopyRef, version: string): Promise<boolean>;
+  deferRepositoryTokenRetirement(ref: RepositoryTokenCopyRef): Promise<void>;
+  retireRepositoryTokenCopy(ref: RepositoryTokenCopyRef): Promise<boolean>;
+  requestOAuthRevocation(namespaceId: string, sourceId: string, principalId: string): Promise<void>;
+  confirmOAuthRevocation(namespaceId: string, sourceId: string, at: string): Promise<void>;
   lockCredentialSource(
     namespaceId: string,
     credentialSourceId: string,
   ): Promise<Readonly<CredentialSource> | undefined>;
-  createCredentialSource(source: CredentialSource): Promise<Readonly<CredentialSource>>;
-  /**
-   * Points each existing Secret input field at a replacement same-Namespace Secret. The field
-   * set is fixed by the source type; only the referenced Secret IDs change.
-   */
-  replaceCredentialSourceSecrets(
+  /** Deployment-owned Git Sources can be retired after their final reference clears. */
+  listDueGitSources(
+    instanceId: string,
+    now: string,
+    limit: number,
+  ): Promise<readonly { namespaceId: string; id: string }[]>;
+  /** Extend a deployment reservation, or claim a due check under the Namespace and Source locks. */
+  deferGitSourceCleanup(
     namespaceId: string,
-    credentialSourceId: string,
-    secrets: Readonly<Record<string, SecretReference>>,
-  ): Promise<Readonly<CredentialSource> | undefined>;
+    id: string,
+    next: string,
+    dueBy?: string,
+  ): Promise<boolean>;
+  createCredentialSource(
+    source: CredentialSource,
+    deployment?: boolean,
+  ): Promise<Readonly<CredentialSource>>;
   /** Moves a registering source to `ready` after the owner confirms registration. */
   markCredentialSourceReady(
     namespaceId: string,
@@ -112,27 +106,6 @@ export interface CredentialSourceRepository extends CredentialSourceReadReposito
     namespaceId: string,
     credentialSourceId: string,
   ): Promise<CredentialSourceBlockingReference | undefined>;
-  /**
-   * Records the native Git Provider copy of a repository token Source that a deployment admits,
-   * before the deployment is queued. The Worker completes and retires it.
-   */
-  recordRepositorySourceCopy(copy: RepositorySourceCopy): Promise<void>;
-  /**
-   * The copies of the source that the Worker has not confirmed retired, oldest first, with the
-   * reason the Worker's last attempt kept each one when it recorded one.
-   */
-  findUnretiredRepositorySourceCopies(
-    namespaceId: string,
-    credentialSourceId: string,
-  ): Promise<
-    readonly Readonly<
-      RepositorySourceCopy & {
-        readonly retirementBlocked?: string;
-        /** The Worker recorded a Provider write of the Source whose outcome is unknown. */
-        readonly unreconciledWrite?: true;
-      }
-    >[]
-  >;
   /** Records a pending withdrawal, or returns the existing one for the same revision and source. */
   requestCredentialWithdrawal(
     withdrawal: CredentialWithdrawal,

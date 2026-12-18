@@ -28,30 +28,25 @@ export const range = (count: number) => Array.from({ length: count }, (_, index)
 export const rowIds = (page: PageRecords) =>
   lineRecords(page).map(({ message }) => {
     const match = /^(?:\[info\] )?row=(\d+);/.exec(message);
-    assert.ok(match, `not a row line: ${message.slice(0, 80)}`);
+    assert.ok(match, "expected a row marker");
     return Number(match[1]);
   });
 export const iso = (milliseconds: number) => new Date(milliseconds).toISOString();
 
 export async function readPage(route: LogRoute, query: LogQuery, message?: string) {
   const response = await route.read(query);
-  assert.equal(response.status, 200, message ?? response.text.slice(0, 200));
+  assert.equal(response.status, 200, message ?? "expected a successful log page");
   const { body } = response;
   assert.ok(Check(AgentRuntimeLogsResponse, body), "expected a runtime log response");
+  assert.ok(Buffer.byteLength(response.text, "utf8") <= 512 * 1024, "log page exceeds 512 KiB");
   return { ...response, body, data: body.data };
 }
 
 export type WireResponse = Awaited<ReturnType<typeof readPage>>;
 
-// One page of the route's response, within the 512 KiB response bound.
-export async function boundedPage(route: LogRoute, query: LogQuery, message?: string) {
-  const response = await readPage(route, query, message);
-  assert.ok(Buffer.byteLength(response.text, "utf8") <= 512 * 1024);
-  return response;
-}
 // A first page that the response bound cut.
 export async function cutPage(route: LogRoute, query: LogQuery) {
-  const response = await boundedPage(route, query);
+  const response = await readPage(route, query);
   assert.equal(response.data.truncated, true);
   return response;
 }

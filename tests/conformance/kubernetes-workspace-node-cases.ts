@@ -460,7 +460,7 @@ export async function checkActivationWorkspaceNodeRefusals() {
     ...admitted,
     configuration: admitLoggingConfiguration(admitted.configuration, "info"),
   };
-  const context = { ...authContext(revision), secretEnvironment: [] };
+  const context = authContext(revision);
   const namespace = kubernetesNamespaceName(revision.namespaceId);
   let secret:
     | (ReturnType<KubernetesComputeDriver["manifest"]> & { data: Record<string, string> })
@@ -482,7 +482,7 @@ export async function checkActivationWorkspaceNodeRefusals() {
     namespace: { name: kubernetesNamespaceName(tenant.id), plane: "control" },
     images: { runtime: options().images.gateway, workspaceSetup: options().images.gateway },
     serviceAccountName: gatewayName,
-    role: "gateway",
+    program: { kind: "gateway" },
     environment: {},
     loggingLevel: "info",
     configuration: driver["gatewayConfiguration"](revision, "previous-device", {

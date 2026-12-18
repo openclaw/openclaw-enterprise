@@ -1,6 +1,4 @@
 import type {
-  AdmittedRepositoryBinding,
-  AgentRevision,
   RepositoryApiLevel,
   RepositoryApiLimits,
   RepositoryApiMaximum,
@@ -14,6 +12,22 @@ export type RepositoryGitRestAuthority = readonly Readonly<{
   readPullRequests?: true;
   createPullRequests?: true;
 }>[];
+
+/** A PR may name another repository covered by the same installation token as its head. */
+export function restrictRepositoryPullRequestCreation(
+  authority: RepositoryGitRestAuthority,
+  credentialRepositories: readonly Readonly<{ repository: string }>[],
+  grants: readonly RepositoryNetworkGrant[],
+): RepositoryGitRestAuthority {
+  const granted = new Set(grants.map(({ repository }) => repository.toLowerCase()));
+  if (
+    credentialRepositories.length > 0 &&
+    credentialRepositories.every(({ repository }) => granted.has(repository.toLowerCase()))
+  ) {
+    return authority;
+  }
+  return Object.freeze(authority.map(({ createPullRequests, ...rest }) => Object.freeze(rest)));
+}
 
 export function limitRepositoryApi(
   limits: RepositoryApiLimits | undefined,
@@ -56,41 +70,3 @@ export function repositoryGitRestOperations(
     }),
   );
 }
-
-/** Nonsecret delivery scope resolved by Repo, independently of token issuance or transport. */
-export interface RepositoryGitDeliveryBinding {
-  readonly binding: AdmittedRepositoryBinding;
-  readonly delivery:
-    | {
-        readonly scope: "github-repository";
-        readonly repository?: never;
-        readonly installationId: string;
-        readonly credentialSource?: never;
-        readonly repositories: readonly Readonly<{ repositoryId: string; repository: string }>[];
-        readonly nativeGit?: "v1";
-        readonly scopedRest?: RepositoryGitRestAuthority;
-        readonly permissions: Readonly<Record<string, string>>;
-      }
-    | {
-        readonly scope: "github-repository";
-        readonly repository?: never;
-        readonly installationId?: never;
-        /** The registration's TokenService Source ID: native Git only, lent rather than issued. */
-        readonly credentialSource: string;
-        readonly repositories: readonly Readonly<{ repositoryId: string; repository: string }>[];
-        readonly nativeGit: "v1";
-        readonly scopedRest?: never;
-        readonly permissions: Readonly<Record<string, string>>;
-      }
-    | { readonly repository: string; readonly installationId?: never }
-    | { readonly repository?: never; readonly installationId: string };
-  readonly repository?: {
-    readonly pushRef: string;
-    readonly draftPullRequest: boolean;
-    readonly pullRequestBase?: string;
-  };
-}
-
-export type RepositoryGitDeliveryResolver = (
-  revision: Readonly<AgentRevision>,
-) => RepositoryGitDeliveryBinding;

@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { requiresPostgres } from "../helpers/postgres-platform-state.ts";
+import {
+  caseDatabasesAvailable,
+  prepareCaseDatabase,
+  requiresPostgres,
+} from "../helpers/postgres-platform-state.ts";
 import {
   persistNamespaceLifecycle,
   refuseUninitializedInstallation,
@@ -14,8 +18,8 @@ import { verifyPostgresStateConformance } from "./postgres-state-conformance-cas
 import { persistGuardedDeployment } from "./postgres-state-guarded-deployment-case.ts";
 import { persistPluginState } from "./postgres-state-plugin-case.ts";
 import {
-  persistRepositoryNetworkPolicy,
-  verifyMemoryRepositoryPolicyPersistence,
+  persistSandboxPolicyAndRevisionHistory,
+  verifyMemorySandboxPolicy,
 } from "./postgres-state-repository-network-policy-case.ts";
 import {
   checkpointProvisioning,
@@ -61,13 +65,13 @@ test(
   persistPluginState,
 );
 test(
-  "memory State admits both execution modes with repository network policy",
-  verifyMemoryRepositoryPolicyPersistence,
+  "memory State rejects repository grants in network edits and live applications",
+  verifyMemorySandboxPolicy,
 );
 test(
-  "PostgreSQL saves repository network policy and binds reader markers for both execution modes",
+  "PostgreSQL isolates live network applications and preserves retired revision history",
   requiresPostgres,
-  persistRepositoryNetworkPolicy,
+  persistSandboxPolicyAndRevisionHistory,
 );
 test(
   "PostgreSQL browsing isolates unreadable saved Agent and revision configuration",
@@ -96,12 +100,25 @@ test(
 );
 test(
   "PostgreSQL guarded first deployment persists one private receipt and one reconcile work",
-  requiresPostgres,
-  persistGuardedDeployment,
+  {
+    skip:
+      requiresPostgres.skip ||
+      (caseDatabasesAvailable
+        ? false
+        : "Run the prepared guarded receipt workflow in docs/testing/postgresql.md#other-postgresql-suites."),
+  },
+  async (context) => {
+    // Admitted revisions retain their Source, so this case must own its Installation and custody.
+    const databaseUrl = await prepareCaseDatabase(context, {
+      lane: "postgres-platform",
+      testFile: import.meta.url,
+    });
+    assert.ok(databaseUrl);
+    await persistGuardedDeployment(context, databaseUrl);
+  },
 );
-
 test(
-  "PostgreSQL pins managed sources to a durable TokenService instance and keeps OAuth sources unpinned",
+  "PostgreSQL pins managed sources to a durable TokenService instance",
   requiresPostgres,
   async (context) => {
     const [{ randomUUID }, { Pool }, { PostgresPlatformState }, { databaseUrl }] =
@@ -158,8 +175,6 @@ test(
         name: "Managed source",
         type: "static",
         config: {},
-        secrets: {},
-        ownerCapability: "token_service",
         tokenServiceInstanceId: selected.id,
         state: "ready",
         createdAt,
@@ -168,12 +183,9 @@ test(
     const ready = await state.read((view) =>
       view.credentialSources.findCredentialSource(namespaceId, sourceId),
     );
-    assert.equal(ready?.ownerCapability, "token_service");
+    assert.ok(ready);
     assert.equal(ready?.state, "ready");
-    assert.equal(
-      ready?.ownerCapability === "token_service" ? ready.tokenServiceInstanceId : undefined,
-      selected.id,
-    );
+    assert.equal(ready?.tokenServiceInstanceId, selected.id);
     await assert.rejects(
       state.transact((unit) =>
         unit.installations.selectTokenServiceInstance({
@@ -184,33 +196,12 @@ test(
       ),
       /still has registrations/,
     );
-    const oauthId = `cs_${randomUUID()}`;
-    // Existing consent first reserves an unpinned OAuth source; adding managed storage must not alter it.
-    const oauth = await state.transact((unit) =>
-      unit.credentialSources.createCredentialSource({
-        id: oauthId,
-        namespaceId,
-        name: "OAuth reservation",
-        type: "oauth2-refresh-token",
-        config: {},
-        secrets: {},
-        ownerCapability: "token_service",
-        state: "registering",
-        createdAt,
-      }),
-    );
-    assert.equal(
-      oauth.ownerCapability === "token_service" ? oauth.tokenServiceInstanceId : undefined,
-      undefined,
-    );
     await state.transact(async (unit) => {
       await unit.credentialSources.markCredentialSourceDeleting(namespaceId, sourceId);
       assert.equal(
         await unit.credentialSources.deleteCredentialSource(namespaceId, sourceId),
         true,
       );
-      await unit.credentialSources.markCredentialSourceDeleting(namespaceId, oauthId);
-      await unit.credentialSources.deleteCredentialSource(namespaceId, oauthId);
     });
     const replacement = {
       id: randomUUID(),

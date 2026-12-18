@@ -5,22 +5,24 @@ import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 import { after } from "node:test";
 import { startApi, startupFailureFields } from "../../apps/controller/src/api-startup.ts";
-import { humanLoginConfiguration } from "../../apps/controller/src/auth/index.ts";
+import {
+  humanLoginConfiguration,
+  type OidcSignInConfiguration,
+} from "../../apps/controller/src/auth/index.ts";
 import {
   bootstrapConfiguration,
   bootstrapFailureCode,
 } from "../../scripts/lib/bootstrap-configuration.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
-import { compileCacheEnvironment } from "../helpers/compile-cache.mjs";
+import { compileCacheEnvironment } from "../helpers/compile-cache.ts";
 import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
-import { settled } from "../helpers/child-processes.mjs";
-import { jsonLines } from "../helpers/json-lines.mjs";
+import { settled } from "../helpers/child-processes.ts";
+import { jsonLines } from "../helpers/json-lines.ts";
 import type { ChartValues } from "../helpers/production-chart-network-fixture.ts";
 import {
   chartRefusal,
   chartTooling,
   deploymentEnv,
-  loginEgress,
   renderChart,
   repository,
   signInSettings,
@@ -45,9 +47,10 @@ export const googleParsed = {
   recoveryUserId,
 };
 
-const fixtureSecrets: Readonly<Record<string, string>> = secrets;
-
-export function resolveSecrets(settings: SignInSettings): Record<string, string> {
+export function resolveSecrets(
+  settings: SignInSettings,
+  fixtureSecrets: Readonly<Record<string, string>> = secrets,
+): Record<string, string> {
   return Object.fromEntries(
     Object.entries(settings).map(([name, value]) => {
       if (typeof value === "string") {
@@ -89,7 +92,8 @@ async function limited<T>(task: () => Promise<T>): Promise<T> {
     }
   }
 }
-export const render = (values: ChartValues) => limited(() => renderChart(values));
+export const render = (values: ChartValues, valuesFiles: readonly string[] = []) =>
+  limited(() => renderChart(values, valuesFiles));
 export const refusal = (values: ChartValues) => limited(() => chartRefusal(values));
 
 // One workspace for every API start: the Installation file, the gateway key the chart mounts,
@@ -234,31 +238,12 @@ export async function startsUp(environment: NodeJS.ProcessEnv, label?: string) {
 }
 
 // Renders `values` and checks what the chart gives the API: exactly `settings`, a default
-// login egress per listed provider (any address except link-local, on TCP 443 only), and no
+// no
 // sign-in or trusted-proxy setting for the worker. Returns the API's env.
-export async function renders(
-  label: string,
-  values: ChartValues,
-  settings: SignInSettings,
-  egress: readonly ("google" | "oidc")[],
-) {
+export async function renders(label: string, values: ChartValues, settings: SignInSettings) {
   const objects = await render(values);
   const rendered = signInSettings(deploymentEnv(objects, "api"));
   assert.deepEqual(rendered, settings, label);
-  const policies = loginEgress(objects);
-  assert.deepEqual(policies.map(({ provider }) => provider).sort(), egress, label);
-  for (const { provider, rules } of policies) {
-    assert.deepEqual(
-      rules,
-      [
-        {
-          to: [{ ipBlock: { cidr: "0.0.0.0/0", except: ["169.254.0.0/16"] } }],
-          ports: [{ protocol: "TCP", port: 443 }],
-        },
-      ],
-      `${label}: ${provider}`,
-    );
-  }
   assert.ok(
     !deploymentEnv(objects, "worker").some(({ name }) =>
       /^OCC_AUTH_(GITHUB_|GOOGLE_|OIDC_|TRUSTED_PROXY_|CLIENT_IP_HEADER)/.test(name),
@@ -268,6 +253,11 @@ export async function renders(
   return resolveSecrets(rendered);
 }
 
+export type ExpectedOidc = Omit<OidcSignInConfiguration, "tokenUrl" | "jwksUrl"> & {
+  tokenUrl: string;
+  jwksUrl: string;
+};
+
 // Each accepted case renders as `settings`, parses as `parsed` and starts the API.
 export type AcceptedSignInCase = {
   label: string;
@@ -275,22 +265,15 @@ export type AcceptedSignInCase = {
   settings: SignInSettings;
   parsed: {
     google?: ReturnType<typeof humanLoginConfiguration>["google"];
-    oidc?: Omit<
-      NonNullable<ReturnType<typeof humanLoginConfiguration>["oidc"]>,
-      "tokenUrl" | "jwksUrl"
-    > & {
-      tokenUrl: string;
-      jwksUrl: string;
-    };
+    oidcProviders?: { route: string; config: ExpectedOidc }[];
     passwordSignIn?: "recovery-only";
   };
-  egress: readonly ("google" | "oidc")[];
 };
 
 export function acceptsEach(cases: readonly AcceptedSignInCase[]) {
   return settle(
-    cases.map(async ({ label, values, settings, parsed, egress }) => {
-      const environment = await renders(label, values, settings, egress);
+    cases.map(async ({ label, values, settings, parsed }) => {
+      const environment = await renders(label, values, settings);
       assert.deepEqual(humanLoginConfiguration(environment), parsed, label);
       await startsUp(environment, label);
     }),

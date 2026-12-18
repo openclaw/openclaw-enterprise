@@ -20,7 +20,7 @@ export const runtimeImageSmokeTests = Object.freeze([
   "tests/integration/runtime-image-state-migration.test.ts",
   "tests/integration/runtime-image-managed-files.test.ts",
   "tests/integration/runtime-image-native-listener.test.ts",
-  "tests/integration/runtime-image-startup-probe.test.mjs",
+  "tests/integration/runtime-image-startup-probe.test.ts",
   "tests/integration/runtime-image-codex-readiness.test.ts",
   "tests/integration/runtime-image-startup-termination.test.ts",
   "tests/integration/runtime-image-gateway-unclean-restart.test.ts",
@@ -31,6 +31,7 @@ export const runtimeImageSmokeTests = Object.freeze([
   "tests/integration/runtime-image-node-state-permissions.test.ts",
   "tests/integration/runtime-image-node-state-lock.test.ts",
   "tests/integration/runtime-image-codex-local-plugins.test.ts",
+  "tests/integration/runtime-image-config-schema.test.ts",
   "tests/integration/sandbox-driver-startup.test.ts",
   "tests/integration/sandbox-driver-workspace-admission.test.ts",
   "tests/integration/sandbox-driver-startup-validation.test.ts",
@@ -122,7 +123,7 @@ export async function smoke(directory: string | undefined, env: NodeJS.ProcessEn
         "--test",
         "--test-concurrency=1",
         ...(env.IMAGE === "controller"
-          ? ["tests/integration/production-image-startup.test.mjs"]
+          ? ["tests/integration/production-image-startup.test.ts"]
           : runtimeImageSmokeTests),
       ],
       {

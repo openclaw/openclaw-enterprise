@@ -6,7 +6,10 @@ import {
 } from "/console/agents/plugin-fields.production.mjs";
 import { scenarios } from "/storybook-fixtures/scenarios.mjs";
 
-export { isPluginSelections } from "/console/agents/plugin-fields.production.mjs";
+export {
+  bindPluginAccount,
+  isPluginSelections,
+} from "/console/agents/plugin-fields.production.mjs";
 
 type DiscoveryPreview = {
   pages?: {

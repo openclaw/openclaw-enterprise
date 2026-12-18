@@ -1,7 +1,7 @@
 import { GATEWAY_STOP_TIMEOUT_MS } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import { nodeProgramArguments } from "../../apps/controller/src/drivers/compute/node-program.ts";
 import { cleanupRepositoryJourney } from "./repository-remote-cleanup.ts";
-import { captureChild } from "./child-processes.mjs";
+import { captureChild, type CaptureChildTextOptions } from "./child-processes.ts";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { lookup } from "node:dns/promises";
@@ -13,7 +13,7 @@ import {
   REPOSITORY_CONTROL_SOCKET,
 } from "../../scripts/lib/prepared-repository-installation.ts";
 import { verifyNativeRepositoryJourney } from "./repository-native-journey.mjs";
-import type { deployQaAgentAndWait } from "./qa-installation.mjs";
+import type { deployQaAgentAndWait, QaAgentLifecycle } from "./qa-agent-deployment.ts";
 import { createGitHubAppRepositoryObserver } from "./github-app-observer.ts";
 import {
   createRepositoryObserver,
@@ -70,7 +70,7 @@ type QaRuntimePod = QaPod & {
   metadata: { namespace: string; name: string; uid: string };
   spec: { containers: { env?: { name: string }[] }[] };
 };
-type QaStopAgent = { id: string; namespaceId: string; stopCalls?: number; stopped?: boolean };
+type QaStopAgent = QaAgentLifecycle & { id: string; namespaceId: string; stopCalls?: number };
 type QaAgent = QaStopAgent & {
   preset: string;
   configuration: { id: string };
@@ -202,7 +202,7 @@ function captureQaChild(
   args: string[],
   options: { env?: NodeJS.ProcessEnv | undefined; timeout: number },
 ): ReturnType<typeof captureChild> {
-  const captureOptions = { encoding: "utf8", ...options };
+  const captureOptions: CaptureChildTextOptions = { encoding: "utf8", ...options };
   return captureChild(program, args, captureOptions);
 }
 
@@ -1048,9 +1048,58 @@ export const QA_STOP_TIMEOUT_MS = GATEWAY_STOP_TIMEOUT_MS + 10_000 + 3 * 60_000;
 // lines name the work it waits for (finding 1076).
 export const QA_SLOW_STOP_MS = 60_000;
 
+async function postStop(f: Pick<QaStopFixture, "api">, agent: QaStopAgent) {
+  assert.ok(!agent.qaPending, "unresolved QA Agent request");
+  agent.qaPending = "stop";
+  if (agent.stopped) {
+    agent.stopped = false;
+  }
+  await f.api("POST", `/namespaces/${agent.namespaceId}/agents/${agent.id}/stop`);
+}
+
+// HTTP chat needs the response while the stream is open. Waiting for the
+// drain here would change the interruption probe.
+export async function requestQaAgentStop(f: Pick<QaStopFixture, "api">, agent: QaStopAgent) {
+  assert.ok(!agent.qaOwner?.closed, "QA worker already closed");
+  const stopRequestedAt = Date.now();
+  await postStop(f, agent);
+  agent.qaPending = { stopRequestedAt };
+}
+
+// Both scenario and installation cleanup use this path. A lost response
+// or failed observation leaves the installation available for recovery.
+export async function stopQaAgentForCleanup(
+  f: QaStopFixture & { retained: boolean },
+  agent: QaStopAgent,
+) {
+  if (agent.stopped) {
+    return false;
+  }
+  if (typeof agent.qaPending === "string") {
+    f.retained = true;
+    return false;
+  }
+  try {
+    await stopAndObserve(f, agent);
+    return true;
+  } catch (error) {
+    f.retained = true;
+    throw error;
+  }
+}
+
 // `now` is the clock for both the slow-stop threshold and the timeout; tests pass a
 // fake one with `interval: 0`, so neither bound costs real time.
 export async function stopQaAgent(
+  f: QaStopFixture,
+  agent: QaStopAgent,
+  timing?: StopTiming,
+): Promise<void> {
+  assert.ok(!agent.qaOwner?.closed, "QA worker already closed");
+  await stopAndObserve(f, agent, timing);
+}
+
+async function stopAndObserve(
   f: QaStopFixture,
   agent: QaStopAgent,
   {
@@ -1063,8 +1112,13 @@ export async function stopQaAgent(
   // Evidence files are created exclusively: a repeated stop of one Agent gets its own names.
   agent.stopCalls = (agent.stopCalls ?? 0) + 1;
   const label = agent.stopCalls === 1 ? agent.id : `${agent.id}-${agent.stopCalls}`;
-  const startedAt = now();
-  await f.api("POST", `/namespaces/${agent.namespaceId}/agents/${agent.id}/stop`);
+  const requested = typeof agent.qaPending === "object" ? agent.qaPending : undefined;
+  const startedAt = requested?.stopRequestedAt ?? now();
+  if (requested) {
+    agent.qaPending = "stop";
+  } else {
+    await postStop(f, agent);
+  }
   let last: StopObservation | undefined;
   let slow: SlowStop | undefined;
   try {
@@ -1131,6 +1185,7 @@ export async function stopQaAgent(
     );
   }
   agent.stopped = true;
+  delete agent.qaPending;
 }
 
 async function captureSlowStop(
@@ -1561,7 +1616,10 @@ export async function verifyQaRepository(
   }
   await f.api("PATCH", path, {
     configurationId: agent.configuration.id,
-    repositoryBindings: [{ repositoryRef: entry.repositoryRef, profile: "git-write" }],
+    repositoryAccess: {
+      defaultProfile: "git-write",
+      repositories: [{ repositoryRef: entry.repositoryRef, profile: "git-write" }],
+    },
   });
   let workFailure: unknown;
   let remoteEvidence: { commitSha?: string } | undefined;

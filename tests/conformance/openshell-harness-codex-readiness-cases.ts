@@ -1,3 +1,4 @@
+import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import assert from "node:assert/strict";
 import { EventEmitter, once } from "node:events";
 import { createServer, request as httpRequest } from "node:http";
@@ -6,10 +7,9 @@ import { createServer as createTcpServer, Socket } from "node:net";
 import { Writable } from "node:stream";
 import test, { type TestContext } from "node:test";
 import type { TLSSocket } from "node:tls";
-import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
-import { OpenShellGateway } from "../../apps/controller/src/backends/openshell.ts";
-import { OpenShellServiceTransportError } from "../../apps/controller/src/drivers/sandbox/openshell-service-transport.ts";
+import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
+import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
+import { OpenShellServiceTransportError } from "../../apps/controller/src/backends/openshell/service-transport.ts";
 import type {
   AgentRevision,
   SandboxHarnessStatusContext,
@@ -189,15 +189,14 @@ export function registerOpenShellCodexReadinessCases(token: string, serviceUrl: 
       url: `https://codex.example.test:${advertisedPort}/`,
       advertisedUrl: `https://codex.example.test:${advertisedPort}/`,
     });
-    const driver = new OpenShellSandboxDriver(
+    const driver = new ManagedOpenShellSandbox(
       {
-        integrationMode: "legacy",
         gateway: {},
         kubernetes: {
           serviceAccount: { mode: "gatewayConfigured" },
           sandboxDataMount: {
             subPath: "workspace",
-            mountPath: "/sandbox/enterprise",
+            mountPath: "/sandbox/oce/workspace",
             readOnly: false,
           },
         },
@@ -233,25 +232,32 @@ export function registerOpenShellCodexReadinessCases(token: string, serviceUrl: 
     } satisfies SandboxHarnessStatusContext["namespace"];
     const harnessAuth = {
       method: "credential_source",
-      loginMode: "codex_pat",
+      startup: { delivery: "direct", loginMode: "codex_pat" },
       sourceId: "cs_00000000-0000-4000-8000-000000000001",
-      credentialGatewayId: "openshell-credentials",
-      sourceType: "codex-pat",
     } satisfies AgentRevision["harnessAuth"];
     const context: SandboxHarnessStatusContext = {
       namespace,
-      revision: completeSandboxRevision(
-        {
-          id: "rev_00000000-0000-4000-8000-000000000003",
-          agentId: "agt_00000000-0000-4000-8000-000000000003",
-          namespaceId: namespace.id,
-          sandboxDriverId: driver.id,
-          harness: { id: "codex", mode: "dedicated", version: "0.164.0" },
-        },
-        harnessAuth,
-      ),
+      revision: {
+        ...completeSandboxRevision(
+          {
+            id: "rev_00000000-0000-4000-8000-000000000003",
+            agentId: "agt_00000000-0000-4000-8000-000000000003",
+            namespaceId: namespace.id,
+            sandboxDriverId: driver.id,
+            harness: { id: "codex", mode: "dedicated", version: "0.164.0" },
+          },
+          harnessAuth,
+        ),
+        credentialSources: [
+          {
+            sourceId: harnessAuth.sourceId,
+            sourceType: "static",
+            tokenServiceInstanceId: "00000000-0000-4000-8000-000000000001",
+          },
+        ],
+      },
       requirements: {
-        loginMode: harnessAuth.loginMode,
+        loginMode: harnessAuth.startup.loginMode,
         image: "fixture-codex:0.164.0",
         command: ["codex", "app-server"],
         retainedDirectories: [],
@@ -313,8 +319,7 @@ export function registerOpenShellCodexReadinessCases(token: string, serviceUrl: 
         ...context.revision,
         harnessAuth: {
           ...harnessAuth,
-          loginMode: "api_key",
-          sourceType: "openai",
+          startup: { delivery: "direct", loginMode: "api_key" },
         },
       },
     };
@@ -531,7 +536,6 @@ export function registerOpenShellCodexReadinessCases(token: string, serviceUrl: 
             endedAt = performance.now();
           }),
         );
-        const started = performance.now();
         const reading = client.serviceCodexReadinessStatus(
           serviceUrl,
           token,
@@ -549,13 +553,14 @@ export function registerOpenShellCodexReadinessCases(token: string, serviceUrl: 
                   ? error === reason
                   : error instanceof OpenShellServiceTransportError && error.reason === "timeout",
               );
-        await Promise.all([verified, ended]);
+        // A timed-out read has already waited one interval before normal Close begins.
+        const [settledAt] = await Promise.all([verified.then(() => performance.now()), ended]);
         assert.equal(closeCode, 1000);
         assert.ok(
           endedAt !== undefined && closeReceivedAt !== undefined,
           "expected both close timestamps",
         );
-        assert.ok(endedAt - started >= 950, "normal Close must get its cleanup interval");
+        assert.ok(endedAt - settledAt >= 950, "normal Close must get its cleanup interval");
         assert.ok(endedAt - closeReceivedAt < 1_500, "detached socket exceeded cleanup deadline");
       });
     }

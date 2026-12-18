@@ -21,10 +21,6 @@ If a dedicated Codex Agent on OpenShell reports `Codex did not grant the request
 
 Login, source readiness, and a model reply under another profile cannot prove compatibility. Use an approved compatible credential or policy change. [Update copied API-key or PAT sources](../../reference/credential-sources.md#update-a-source). For device login, sign in again and replace the Agent binding. Redeploy, then [verify a model response from the Agent](../operate/model-verification.md). Keep the Gateway permission check and OpenShell isolation in place.
 
-## Deploy requires a Sandbox Driver that supports protected Codex artifact admission
-
-OCE stops before creating an Agent version when the selected Sandbox Driver cannot validate artifact access for protected Codex repositories. Ask your Installation administrator to check the `drivers.sandbox` selection and whether the installed Driver version provides [protected Codex artifact admission](../../reference/drivers/sandbox.md#methods). For OpenShell, see [how to configure the artifact rules](../../reference/drivers/openshell-sandbox.md#protected-codex-artifact-rules).
-
 ## The configured model is unavailable
 
 Open the failed version in the Agent’s **Deployment** tab. If the startup model check reports an unavailable model, [choose a model ID for the same credential](../operate/model-verification.md#choose-a-model-for-dedicated-codex).
@@ -50,16 +46,20 @@ Then refresh and confirm the Namespace is `ready`.
 
 ## Deployment is blocked or has no selected version
 
-`active` is the Agent lifecycle, not workload health. An Agent can be
-`active` without a selected version. If you did not retain the version ID,
-inspect the latest deployment you can read:
+If `400 INVALID_REQUEST` names a
+[Gateway setting](../../reference/drivers/compute-admission.md#gateway-tools-and-skills),
+fix it. If it says the
+[Gateway ConfigMap exceeds 1 MiB](../../reference/drivers/compute-admission.md#gateway-configmap-size),
+shorten the Configuration. In either case, OCC saves no new version. Deploy again.
+
+An `active` Agent can lack a selected version or healthy workload.
+Without a version ID, check the latest deployment you can read:
 
 ```bash
 occ --namespace NAMESPACE_ID agent deployment-status AGENT_ID --output json
 ```
 
-Inspect the deployment error before changing credentials. See the
-[deployment status reference](../../reference/agents.md#deployment-status).
+Check the [deployment error](../../reference/agents.md#deployment-status) before changing credentials.
 
 On Kubernetes, open the Agent's **Open draft** draft, then
 **Credentials**. Select **Reload authentication source**, then confirm under
@@ -83,15 +83,26 @@ GET /namespaces/:namespaceId/agents/:agentId/deployments/:revisionId
 | `failed`    | Follow the next step in `error.message`. If it names an administrator or operator, give them the error code and version ID.    |
 | `succeeded` | The requested work completed; this does not establish live model availability. Verify a model response separately.             |
 
-For Kubernetes workload problems, operators can use the
+For Kubernetes workload issues, see
 [Compute failure checks](../../reference/drivers/kubernetes-compute.md#failure-conditions).
-When a Kubernetes deployment fails with `DEPENDENCY_UNAVAILABLE` after its
-retries, the worker log's `worker.compute-prepare-failed` events for that
-version name the code, preparation step and reason. The log Collector exports
-the code but not the step or reason. `KUBERNETES_OWNERSHIP_CONFLICT` means the
+For `DEPENDENCY_UNAVAILABLE` or failed repair, check `worker.compute-prepare-failed`
+events (the Collector omits step and reason). For `KUBERNETES_CONFIGURATION_INVALID`
+at `gateway_config_map` naming 1 MiB, shorten the Configuration and redeploy
+(complete Stop first for active staged managed-credential revisions).
+
+`INVALID_GATEWAY_CONFIGURATION` fails a saved version without retries.
+When preparation fails, `worker.compute-prepare-failed` names the setting.
+Correct the Configuration and deploy again.
+
+`KUBERNETES_OWNERSHIP_CONFLICT` means the
 driver refused an object it does not own, such as a Deployment with the Agent's
 workload name but no OCE ownership labels. The driver never adopts it; delete
 it, then deploy again.
+
+`REVISION_SNAPSHOT_CONFLICT` means the immutable ConfigMap differs from the
+current rendering, for example after `network.gatewayTrustedProxyCidrs` changed.
+The worker fails without retrying. Deploy a new version. During preparation,
+`worker.compute-prepare-failed` reports that code and names the ConfigMap.
 
 For a dedicated Agent, a connected workspace node alone does not establish
 enrollment: OCC must record its device through setup handoff. If deployment
@@ -256,54 +267,68 @@ not establish that the certificate covers the advertised hostname. Keep
 hostname verification enabled; correct the owning network or certificate
 configuration, then [verify a model response](../operate/model-verification.md).
 
-On OpenShell, OCE asks the gateway to restart the Harness whenever its process
-exits. `occ agent runtime AGENT_ID` shows
-`Harness Sandbox: starting (HARNESS_RESTARTING, last exit code N, restart N)` for
-the few seconds this takes, then `running`; chat usually answers again within a
-minute. A plain `starting`, with no code, is a first start. A Harness that keeps
-exiting stays `HARNESS_RESTARTING` with a growing restart number while OpenShell
-backs off (up to three minutes between attempts), and the version's diagnostics
-lead with a failed `agent` `sandbox` check with that code. Read the [Sandbox
-logs](agent-logs.md#sandbox-source) for the cause.
+OCE asks OpenShell to restart an exited Harness. `occ agent runtime AGENT_ID`
+briefly shows `Harness Sandbox: starting (HARNESS_RESTARTING, last exit code N, restart N)`,
+then `running`. Chat usually recovers within a minute. Repeated exits increase
+the restart count and delay (up to three minutes). Diagnostics flag the failed
+`agent` `sandbox` check. Read [Sandbox logs](agent-logs.md#sandbox-source).
+Plain `starting` can mean the Harness has yet to start.
 
-OCE does not replace a Sandbox whose Pod was deleted or evicted, or that a node
-restart stopped. The Agent stays `active` while every chat fails. `occ agent get`
-and `occ agent runtime` show `Harness Sandbox: lost (CODE)` (`SANDBOX_FAILED`
-here, `SANDBOX_STOPPED` after a node restart or supervisor Pod deletion, or
-`HARNESS_EXITED` for an older version whose Harness exited), the Console's
-**Live serving** shows **Sandbox lost**, and the version's diagnostics lead with
-a failed `agent` `sandbox` check carrying the same code. Deploy the Agent again
-(`occ agent deploy AGENT_ID`): the new version replaces the old Sandbox.
-`unknown (UNAVAILABLE)` means OCC could not read the Sandbox record.
+OCE leaves the Agent `active` after Sandbox loss, but chat fails. Console
+**Live serving** shows **Sandbox lost**. `occ agent get` and `occ agent runtime`
+show `Harness Sandbox: lost (CODE)`. Diagnostics report the same code on the
+failed `agent` `sandbox` check.
 
-If a controller upgrade changes an older development Sandbox's immutable
-command, exact-content adoption can fail; deploy the Agent again.
+- `SANDBOX_FAILED` follows Harness Pod deletion or eviction.
+- `SANDBOX_STOPPED` follows node restart or supervisor Pod deletion.
+- `HARNESS_EXITED` indicates an exited Harness on older versions.
+
+Deploy again (`occ agent deploy AGENT_ID`) to replace a lost Sandbox, or if a
+controller upgrade prevents adoption of an older development Sandbox by changing
+its immutable command. `unknown (UNAVAILABLE)` means OCC couldn't read the
+Sandbox record.
 
 ## Read OpenShell sandbox and supervisor logs
 
-The [Sandbox source](agent-logs.md#sandbox-source) shows only what the OpenShell
-gateway recorded. An operator with `pods/log` access to the Agent's Kubernetes
-namespace can read the Harness output and the supervisor's own log. Each
-version's Sandbox has two Pods that share an `openshell.ai/sandbox-id`: the
-Harness Pod, which keeps OCC's `openclaw.dev/revision` label, and the
-supervisor Pod, labeled `openshell.ai/boundary-role=supervisor`:
+[Sandbox logs](agent-logs.md#sandbox-source) show only gateway records.
+Set `NS` to the Agent's Kubernetes execution namespace and `REVISION_ID` to
+its version ID. You need read access to Pods, Pod logs, Sandboxes and events
+there. Kubernetes output bypasses OCC redaction. Treat it as sensitive.
 
 ```bash
-REVISION_ID=<revision-id>
-HARNESS_SELECTOR="openclaw.dev/workload-role=agent,openclaw.dev/revision=$REVISION_ID"
-NS="$(kubectl get pod -A -l "$HARNESS_SELECTOR" \
-  -o jsonpath='{.items[*].metadata.namespace}' | cut -d' ' -f1)"
-SANDBOX_ID="$(kubectl -n "${NS:?no Harness Pod for this revision}" get pod -l "$HARNESS_SELECTOR" \
-  -o jsonpath='{.items[*].metadata.annotations.openshell\.ai/sandbox-id}' | cut -d' ' -f1)"
-kubectl -n "$NS" logs --all-containers --tail=200 -l "$HARNESS_SELECTOR"
-kubectl -n "$NS" logs --all-containers --tail=200 \
-  -l "openshell.ai/sandbox-id=${SANDBOX_ID:?no Sandbox ID on the Harness Pod},openshell.ai/boundary-role=supervisor"
+(
+  set -eu
+  harness="openclaw.dev/workload-role=agent,openclaw.dev/revision=${REVISION_ID:?}"
+  id=$(kubectl -n "${NS:?}" get pods -l "$harness" \
+    -o jsonpath='{.items[*].metadata.annotations.openshell\.ai/sandbox-id}') || exit 1
+  pair="openshell.ai/sandbox-id=${id:?missing Sandbox ID}"
+  supervisor="$pair,openshell.ai/boundary-role=supervisor"
+  kubectl -n "$NS" get sandbox,pod -l "$pair" -o wide
+  kubectl -n "$NS" describe pod -l "$supervisor"
+  kubectl -n "$NS" logs --all-containers --tail=200 -l "$harness"
+  kubectl -n "$NS" logs --all-containers --tail=200 -l "$supervisor"
+)
 ```
 
-`no Harness Pod for this revision` means the version never started a Sandbox or
-its Pods are gone; read the
-[deployment status](../../reference/agents.md#deployment-status) instead.
+For `missing Sandbox ID`, check [deployment status](../../reference/agents.md#deployment-status).
+Check permissions for `Forbidden`.
 
-`kubectl -n "$NS" get sandbox,pod -l "openshell.ai/sandbox-id=$SANDBOX_ID"`
-shows the Sandbox and its supervisor Pod. This output bypasses OCC's log
-redaction, so handle it as sensitive.
+For `FailedMount` naming `csi.spiffe.io`, the cluster operator needs read
+access to Nodes, CSINodes and RuntimeClasses. Check
+`kubectl get csinode NODE -o yaml` on every eligible node. Select a RuntimeClass with a compatible handler and `scheduling.nodeSelector`
+restricted to nodes with working SPIFFE mounts.
+
+```yaml
+gatewayConfig:
+  openshell.drivers.kubernetes:
+    supervisor_runtime_class_name: openshell-identity-supervisor
+```
+
+Have the release owner upgrade the [OpenShell release](../deploy/eks-openshell-installation.md)
+with that class name in its Helm values. Preserve the Harness class. This
+restarts the gateway and affects all new dedicated supervisors.
+Wait for a successful gateway rollout and failed deployment cleanup before
+redeploying. Verify the
+replacement supervisor's `runtimeClassName`, node and readiness, then
+[verify a model response](../operate/model-verification.md).
+A manually replaced supervisor Pod can lack its bootstrap Secret.

@@ -14,9 +14,9 @@ Run live Slack integration checks with the [Kubernetes runtime](kubernetes.md#ku
 
 Run the credential-free final-authority filter proof with Docker:
 `OCC_TEST_CHANNEL_ENVOY_REAL=1 node --test tests/integration/channel-egress-envoy-authority-real.test.ts`.
-It executes the product filter chain in the pinned Envoy image and checks CIDR,
-excluded-IP, and alternate numeric authority denials before proxy contact. It
-does not prove an Agent deployment or a live Slack connection.
+The pinned Envoy image checks CIDR, excluded-IP and alternate numeric authority
+denials. It also checks the [Slack and Teams listener rules](teams.md#managed-egress-on-helm)
+against a loopback proxy. No request reaches a provider.
 
 The [QA matrix](ci/qa-advisory.md) checks live ingress and a threaded reply. The focused test below checks root replies, credential placement, proxy isolation, and Socket Mode. Prepare an authorized model credential.
 
@@ -35,6 +35,11 @@ chart's tenant roles, uses a permitted HTTPS operator peer, and exercises dedica
 model turns across revision cutover plus Slack delivery. PostgreSQL uses the
 repository's pinned fixture image unless `OCC_TEST_PRODUCTION_POSTGRES_IMAGE`
 selects another qualified immutable reference.
+
+On a fresh installation, the Helm case configures both Channel Drivers and checks
+that the Slack Gateway cannot reach the Teams storage host. Hosted Slack Live
+has no Teams bot. To check the Teams-only and combined deployments, follow
+[Managed egress on Helm](teams.md#managed-egress-on-helm).
 
 Before provisioning the Slack-enabled topology or posting, the test uses the Gateway bot's `conversations.info` response to identify the exact public or private channel. The response must explicitly report `false` for both `is_im` and `is_mpim`, including for legacy private channels. The Gateway bot's paginated `conversations.members` response must include both bot users. The distinct sender must independently read channel history. The sender does not need channel-read scope.
 
@@ -81,17 +86,10 @@ The [ServiceAccount Driver conformance suite](../../tests/conformance/service-ac
 covers the provider contract with synthetic data. The
 [ServiceAccount HTTP suite](../../tests/integration/occ-service-account-lifecycle.test.ts)
 covers native accounts, credential privacy, and Namespace access.
-The [PostgreSQL compensation suite](../../tests/integration/postgres-service-account-compensation.test.ts)
-checks forced deletion and audit details with PostgreSQL and loopback HTTPS
-fixtures. It requires `openssl`. Use the [PostgreSQL setup](postgresql.md).
-Live provider revocation and model turns require separate verification.
-
-[`postgres-service-account-issuance-recovery.test.ts`](../../tests/integration/postgres-service-account-issuance-recovery.test.ts)
-runs the ChatGPT ServiceAccount Driver through OCC over PostgreSQL after an
-issuance that never committed. The next issuance and account deletion reclaim
-the leftover Secret and credential. Ending a session during reclamation must
-preserve a later issuance. The provider and Secret store are in-memory; conformance
-tests cover their behavior. Use the [PostgreSQL setup](postgresql.md).
+The [PostgreSQL issuance case](../../tests/integration/postgres-service-account-compensation.test.ts)
+checks fresh PAT enrollment, Source binding, and independent issuer revocation
+with loopback HTTPS. Use the [PostgreSQL setup](postgresql.md). Live provider
+revocation and model execution require separate verification.
 
 ## One-off channel upgrade proof
 

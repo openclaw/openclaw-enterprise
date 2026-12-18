@@ -1,14 +1,17 @@
+import { isDeepStrictEqual } from "node:util";
+import { ResourceStateConflictError } from "./errors.ts";
 import type { AgentRevision } from "@openclaw-enterprise/contracts";
 import type { AuthorizationSnapshot, ControllerAuthority } from "./controller-authority.ts";
 
 export interface DeployAgentInput {
-  readonly expectedRepositoryPolicyVersion?: number | null | undefined;
+  readonly development?: boolean | undefined;
   readonly harnessOverrides?: Readonly<Record<string, unknown>> | undefined;
   readonly namespaceId: string;
   readonly agentId: string;
 }
 
 export type NormalizedDeploymentInput = DeployAgentInput & {
+  readonly development: boolean;
   readonly harnessOverrides: Readonly<Record<string, unknown>>;
 };
 
@@ -16,14 +19,24 @@ export type NormalizedDeploymentInput = DeployAgentInput & {
 export interface FirstDeploymentIntent {
   readonly key: string;
   readonly expectedConfigurationId: string;
+  readonly expectedPlatformDrivers?: readonly string[];
   readonly expectedGeneration: number;
+}
+
+export function requireExpectedPlatformDrivers(
+  intent: FirstDeploymentIntent,
+  current?: readonly string[],
+) {
+  if (!isDeepStrictEqual(intent.expectedPlatformDrivers ?? [], current ?? [])) {
+    throw new ResourceStateConflictError(
+      "The Platform Driver selection changed. Recover the original first-deployment receipt after an uncertain result, then review the current selection.",
+    );
+  }
 }
 
 export interface AuthorizedAgentDeployment {
   readonly revision: Readonly<AgentRevision>;
   readonly authorization: Readonly<AuthorizationSnapshot>;
-  /** The Source the repository registry selected for the revision's Git credential; never a value. */
-  readonly repositoryCredentialSourceId?: string;
 }
 
 export async function authorizeFirstDeploymentReceipt(

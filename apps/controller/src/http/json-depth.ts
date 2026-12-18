@@ -31,6 +31,26 @@ const TAB = 0x09;
 const LINE_FEED = 0x0a;
 const CARRIAGE_RETURN = 0x0d;
 
+/** Whether the object key at this wire span decodes to name. */
+function keyIs(text: string, start: number, end: number | undefined, name: string) {
+  // A matching code unit takes at most six wire characters as a JSON escape.
+  if (end === undefined || end - start > 6 * name.length + 2) {
+    return false;
+  }
+  if (end - start === name.length + 2 && text.startsWith(name, start + 1)) {
+    return true;
+  }
+  const wireKey = text.slice(start, end);
+  if (!wireKey.includes("\\")) {
+    return false;
+  }
+  try {
+    return JSON.parse(wireKey) === name;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Finds the first value in raw JSON `text` that sits more than `maxDepth` levels below the
  * root, in document order, before anything parses the text: building the objects of a deeply
@@ -38,10 +58,13 @@ const CARRIAGE_RETURN = 0x0d;
  * the stack. One pass, with state bounded by `maxDepth`. Returns that value's JSON Pointer
  * (keys cut to MAX_KEY_LENGTH characters), or undefined. It does not check syntax; invalid
  * text that it passes still fails to parse.
+ *
+ * `extraLevelBelow` allows one more level under an exact pair of object keys from the root.
  */
 export function tooDeepJsonPath(
   text: string,
   maxDepth: number = MAX_JSON_BODY_DEPTH,
+  extraLevelBelow?: readonly [string, string],
 ): string | undefined {
   // For each open container, outermost first: whether it is an array, and the position of the
   // entry being read (an array index, or where an object's current key starts and ends).
@@ -52,6 +75,8 @@ export function tooDeepJsonPath(
   let depth = 0;
   // Whether a string here would be an object key (after "{" or "," in an object).
   let expectKey = false;
+  // Remember the matching wire keys so a wide value decodes its ancestors only once.
+  let checkedKeyStarts: readonly [number, number] | undefined;
   for (let at = 0; at < text.length; at += 1) {
     const code = text.charCodeAt(at);
     switch (code) {
@@ -79,7 +104,27 @@ export function tooDeepJsonPath(
     // A key is not a value: the value after its colon is checked.
     const key = code === QUOTE && expectKey && depth > 0;
     if (!key && depth > maxDepth) {
-      return pathAt(text, depth, isArray, index, keyStart, keyEnd);
+      // Only inspect the two ancestor keys when a value reaches the extra level.
+      const firstKeyStart = keyStart[0];
+      const secondKeyStart = keyStart[1];
+      const alreadyChecked =
+        firstKeyStart === checkedKeyStarts?.[0] && secondKeyStart === checkedKeyStarts?.[1];
+      if (
+        depth !== maxDepth + 1 ||
+        extraLevelBelow === undefined ||
+        isArray[0] !== false ||
+        isArray[1] !== false ||
+        firstKeyStart === undefined ||
+        secondKeyStart === undefined ||
+        (!alreadyChecked &&
+          (!keyIs(text, secondKeyStart, keyEnd[1], extraLevelBelow[1]) ||
+            !keyIs(text, firstKeyStart, keyEnd[0], extraLevelBelow[0])))
+      ) {
+        return pathAt(text, depth, isArray, index, keyStart, keyEnd);
+      }
+      if (!alreadyChecked) {
+        checkedKeyStarts = [firstKeyStart, secondKeyStart];
+      }
     }
     if (code === QUOTE) {
       const start = at;

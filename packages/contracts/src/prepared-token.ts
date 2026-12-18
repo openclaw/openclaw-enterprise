@@ -1,13 +1,25 @@
 import type { CredentialRefreshStatus } from "./drivers/token-service/index.ts";
-import type { Secret } from "./index.ts";
-import type {
-  CredentialReadLifetime,
-  CredentialSourceControl,
-  EgressRef,
-  EgressRoute,
-  EgressSourceKey,
-} from "./drivers/credential-proxy/index.ts";
 import type { GitHubMetadataGrant } from "./prepared-github-egress.ts";
+
+/** Configuration generations never advance merely because Secret material rotates. */
+export interface EgressRef {
+  readonly id: string;
+  readonly generation: number;
+}
+
+export interface EgressSourceKey {
+  readonly installationId: string;
+  readonly namespaceId: string;
+  readonly source: EgressRef;
+  readonly backend: EgressRef;
+  readonly provider: EgressRef;
+}
+
+/** Cancellation and the absolute bound for one credential read. */
+export interface CredentialReadLifetime {
+  readonly signal: AbortSignal;
+  readonly deadlineAt: string;
+}
 
 /** Scope normalized by the issuer, always isolated to one dedicated execution's Agent. */
 export interface PreparedTokenGrant {
@@ -76,15 +88,6 @@ export interface PreparedTokenIssuer {
   admission(
     config: Readonly<Record<string, string>>,
   ): Pick<PreparedTokenSource, "origin" | "grant" | "schemaVersion">;
-  sourceFromRoute(
-    route: EgressRoute,
-    control: Pick<CredentialSourceControl, "sender" | "resolver">,
-  ): PreparedTokenSource | undefined;
-  configure(
-    source: PreparedTokenSource,
-    issuer: Readonly<Secret>,
-    signal: AbortSignal,
-  ): Promise<void>;
   withdraw(source: PreparedTokenSource, signal: AbortSignal): Promise<void>;
   ready(source: PreparedTokenSource, signal: AbortSignal): Promise<boolean>;
   resolve(
@@ -100,12 +103,6 @@ export interface TokenResolveOptions extends CredentialReadLifetime {
 
 export type PreparedTokenKind = "github_app_installation" | "prepared_source";
 
-export interface PreparedTokenRegistration {
-  readonly kind: PreparedTokenKind;
-  readonly source: PreparedTokenSource;
-  readonly secret: Readonly<Secret>;
-}
-
 /** The installed provider generation and admitted grant remain bound to this handle across renewal. */
 export interface PreparedTokenRef {
   readonly kind: PreparedTokenKind;
@@ -114,76 +111,48 @@ export interface PreparedTokenRef {
 
 /** Registration binds an immutable grant to its issuer secret. Its reference survives renewal. */
 export interface TokenService {
-  register(
-    registration: OAuthRefreshTokenRegistration,
-    signal: AbortSignal,
-  ): Promise<OAuthAccountRef>;
-  register(registration: PreparedTokenRegistration, signal: AbortSignal): Promise<PreparedTokenRef>;
-  resolve(
-    reference: OAuthAccountRef,
-    options: TokenResolveOptions,
-  ): Promise<OAuthConnectionAccessToken | undefined>;
   resolve(
     reference: PreparedTokenRef,
     options: TokenResolveOptions,
   ): Promise<PreparedTokenSelection | undefined>;
-  resolve(
-    reference: PreparedTokenRef | OAuthAccountRef,
-    options: TokenResolveOptions,
-  ): Promise<ResolvedToken | undefined>;
-  issuer(
-    kind: OAuthAccountRef["kind"],
-  ): Pick<OAuthRefreshTokenIssuer, "status" | "maintain" | "retire"> | undefined;
-  issuer(provider: EgressRef): Omit<PreparedTokenIssuer, "configure" | "resolve"> | undefined;
+  issuer(provider: EgressRef): Omit<PreparedTokenIssuer, "resolve"> | undefined;
 }
 
-/** Stable reference to a saved account. Its private grant can rotate between resolutions. */
+/** Private OAuth lifecycle reference derived from a Source identity. */
 export interface OAuthAccountRef {
   readonly kind: "oauth_refresh_token";
   readonly namespaceId: string;
   readonly sourceId: string;
 }
 
-/** OCC supplies the template version and the client registration the person approved at consent. */
-export interface OAuthRefreshTokenRegistration extends OAuthAccountRef {
-  readonly approval: {
-    readonly connectionTemplateId: string;
-    readonly connectionTemplateVersion: number;
-    readonly oauthClientId: string;
-  };
-  readonly grant: OAuthConnectionGrant;
-}
-
-/** The installed owner of saved OAuth grants. OCC and the worker use its lifecycle operations. */
-export interface OAuthRefreshTokenIssuer {
-  readonly tokenKind: OAuthAccountRef["kind"];
-  register(
-    registration: OAuthRefreshTokenRegistration,
-    signal: AbortSignal,
-  ): Promise<OAuthAccountRef>;
-  resolve(
-    ref: OAuthAccountRef,
-    options: TokenResolveOptions,
-  ): Promise<OAuthConnectionAccessToken | undefined>;
-  status(ref: OAuthAccountRef, signal: AbortSignal): Promise<OAuthConnectionStatus>;
-  maintain(ref: OAuthAccountRef, signal: AbortSignal): Promise<OAuthConnectionStatus | undefined>;
-  retire(ref: OAuthAccountRef, signal: AbortSignal): Promise<void>;
-}
-
 /** The client and provider destination pinned when the account was connected. */
 export interface OAuthConnectionRegistration {
   readonly issuer: string;
   readonly tokenUrl: string;
-  readonly oauthClientId: string;
   readonly tokenEndpointAuthMethod: "none" | "client_secret_post" | "client_secret_basic";
   readonly resource?: string;
+  /** Repeated OAuth resource indicators for one explicitly shared account. */
+  readonly resources?: readonly string[];
   readonly clientId: string;
+}
+
+/** A refresh transport must win custody and mark the first possible write before sending. */
+export interface OAuthRefreshAttempt {
+  /** Wait for the exclusive grant claim once the connection is ready. */
+  claim(): Promise<void>;
+  /** Call synchronously before writing. A refusal must stop the request. */
+  sending(): void;
 }
 
 /** Server-owned registration and its private credential reader, resolved for one account. */
 export interface OAuthConnectionClient {
   readonly registration: OAuthConnectionRegistration;
   readonly readSecret?: (signal: AbortSignal) => Promise<string>;
+  /** Sends only to the token endpoint vetted for the original consent version. */
+  readonly fetchToken: (request: {
+    readonly init: RequestInit;
+    readonly attempt: OAuthRefreshAttempt;
+  }) => Promise<Response>;
 }
 
 /** Trusted handoff from code exchange. The Token Service retains the reusable grant. */

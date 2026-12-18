@@ -56,6 +56,8 @@ export async function standInChart(
   );
   const key = yqRaw(yqOr(optionalField(installation, "key"), "installation.yaml"));
   const image = yqRaw(optionalField(optionalField(values, "images"), "controller"));
+  const admissionIdentity =
+    optionalField(optionalField(values, "controlPlane"), "podIdentity") === "admission";
   const deployment = (component: "api" | "worker", placement: "containers" | "initContainers") => ({
     apiVersion: "apps/v1",
     kind: "Deployment",
@@ -80,6 +82,10 @@ export async function standInChart(
                   name: "OCC_CONFIG_PATH",
                   value: "/etc/openclaw/installation/installation.yaml",
                 },
+                // The successor chart shares this input with its Installation check.
+                ...(installationCheck
+                  ? [{ name: "OCC_CHART_OPENSHELL_OPERATOR_DIR", value: "" }]
+                  : []),
               ],
               volumeMounts: [
                 {
@@ -141,10 +147,10 @@ export async function standInChart(
                 }
               : {}),
             securityContext: {
-              runAsUser: 1000,
-              runAsGroup: 1000,
+              ...(!admissionIdentity && { runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000 }),
               runAsNonRoot: true,
               seccompProfile: { type: "RuntimeDefault" },
+              fsGroupChangePolicy: "OnRootMismatch",
             },
             containers: [
               {
@@ -166,6 +172,7 @@ export async function standInChart(
                           name: "OCC_CONFIG_PATH",
                           value: "/etc/openclaw/installation/installation.yaml",
                         },
+                        { name: "OCC_CHART_OPENSHELL_OPERATOR_DIR", value: "" },
                       ],
                       volumeMounts: [
                         {
@@ -219,8 +226,8 @@ export async function standInChart(
 
 type PreflightDatabase = { url: string; secretName: string; appUrlKey: string };
 
-// Starts the preflight Pod's container once with its Secret/ConfigMap volumes and literal
-// environment and fixture database Secret. Other cluster inputs (CA and token volumes) are
+// Starts the preflight Pod's container once with its Secret/ConfigMap volumes, literal
+// environment and fixture Secrets. Other cluster inputs (CA and token volumes) are
 // not provided; chart cases point Compute at the test's Kubernetes API through an
 // explicit kubeconfig instead of the Pod's service account. The container runs in
 // OCC_TEST_PRODUCTION_IMAGE when set, otherwise as this checkout's source (the
@@ -362,20 +369,23 @@ export async function runPreflight(
   const env: [name: string, value: string][] = [];
   for (const item of list(variables ?? [], "preflight environment")) {
     const ref = optionalField(field(item, "valueFrom"), "secretKeyRef");
-    // Resolve only the fixture-owned application Secret through the rendered reference.
-    // The generated program still connects through the production pool.
-    const literal =
-      database &&
-      optionalField(ref, "name") === database.secretName &&
-      field(ref, "key") === database.appUrlKey
-        ? database.url
-        : field(item, "value");
-    if (typeof literal !== "string") {
+    let value = field(item, "value");
+    if (ref) {
+      // Secret values reach the container without Kubernetes literal expansion.
+      const secret = String(field(ref, "name"));
+      const key = String(field(ref, "key"));
+      value =
+        database && secret === database.secretName && key === database.appUrlKey
+          ? database.url
+          : optionalField(optionalField(state.environmentSecrets, secret), key);
+    } else if (typeof value === "string") {
+      value = value.replace(/\$\$|\$\(([A-Za-z_][A-Za-z0-9_]*)\)/g, (match, name: string) =>
+        match === "$$" ? "$" : (expanded.get(name) ?? match),
+      );
+    }
+    if (typeof value !== "string") {
       continue;
     }
-    const value = literal.replace(/\$\$|\$\(([A-Za-z_][A-Za-z0-9_]*)\)/g, (match, name: string) =>
-      match === "$$" ? "$" : (expanded.get(name) ?? match),
-    );
     const name = String(field(item, "name"));
     expanded.set(name, value);
     env.push([name, value]);
@@ -389,6 +399,9 @@ export async function runPreflight(
       .join(cwd + "/packages/");
   let result: Awaited<ReturnType<typeof spawnResult>>;
   if (image) {
+    if (typeof state.openShellTestToken === "string") {
+      mounts.push([state.openShellTestToken, state.openShellTestToken]);
+    }
     const entrypoint = field(field(container, "command"), 0);
     assert.ok(
       typeof entrypoint === "string" && entrypoint,

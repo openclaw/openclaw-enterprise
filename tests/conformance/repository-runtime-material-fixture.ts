@@ -1,4 +1,10 @@
-import { admitRevisionHarness as admitRevisionHarnessJs } from "../helpers/kubernetes-routed-scenarios.mjs";
+import {
+  startupSource,
+  apiKeyAuth,
+  authContext,
+  embeddedAuth,
+  admitRevisionHarness as admitRevisionHarnessJs,
+} from "../helpers/kubernetes-routed-scenarios.mjs";
 import assert from "node:assert/strict";
 import {
   KubernetesComputeDriver,
@@ -6,22 +12,20 @@ import {
   type KubernetesComputeDriverOptions,
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { encodeRepositoryCredentialSessionFiles } from "../../apps/controller/src/drivers/repo/github/access/client/config.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 
 import type {
   AgentRevision,
   ComputeAgentBinding,
   ComputeRevisionContext,
-  LegacyEgressProxyDriver,
   HarnessExecutionMode,
   OpenClawConfigurationValue,
   RepositoryCredentialRuntimeBinding,
   RepositoryCredentialSessionFiles,
-  SandboxDriver,
+  RepositoryRevisionState,
 } from "../../packages/contracts/src/index.ts";
 import type { GatewayNodeEnrollment } from "../../apps/controller/src/gateway/node-enrollment-client.ts";
 import type { PluginRuntimeSpec } from "../../apps/controller/src/drivers/compute/plugin-runtime.ts";
-import type { CodexLaunch } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import {
   createKubernetesMaterialFixture,
   type KubernetesMaterialClients,
@@ -31,11 +35,8 @@ import {
 } from "./repository-runtime-material-kubernetes-fixture.ts";
 
 type Mutable<T> = { -readonly [Key in keyof T]: T[Key] };
-type MutableBindings = Omit<
-  Mutable<NonNullable<AgentRevision["repositoryCredentials"]>>,
-  "bindings"
-> & {
-  bindings: Mutable<NonNullable<AgentRevision["repositoryCredentials"]>["bindings"][number]>[];
+type MutableBindings = Omit<Mutable<RepositoryRevisionState>, "bindings"> & {
+  bindings: Mutable<RepositoryRevisionState["bindings"][number]>[];
 };
 export type MaterialRevision = Omit<
   Mutable<AgentRevision>,
@@ -44,7 +45,7 @@ export type MaterialRevision = Omit<
   compute: Mutable<AgentRevision["compute"]>;
   configuration: MaterialConfiguration;
   repositoryCredentials?: MutableBindings;
-  harnessAuth: Extract<AgentRevision["harnessAuth"], { method: "api_key" }>;
+  harnessAuth: typeof embeddedAuth | typeof apiKeyAuth;
 };
 
 export interface MaterialConfiguration {
@@ -96,7 +97,6 @@ interface ComputeFixturePorts {
     network: Mutable<KubernetesComputeDriverOptions["network"]>;
   };
   apiClients: Promise<KubernetesMaterialClients>;
-  readonly proxyDriver: LegacyEgressProxyDriver | undefined;
   waitBeforeRetry: () => Promise<void>;
   sandboxDriver:
     | {
@@ -119,11 +119,6 @@ interface ComputeFixturePorts {
     ownership: ReturnType<ComputeFixturePorts["pluginRuntimeOwnership"]>,
     namespace: { name: string; plane: "execution" },
   ): Omit<FixtureSecret, "data">;
-  validateRevisionExecution(
-    revision: AgentRevision,
-    context?: Pick<ComputeRevisionContext, "currentEgressInstallation">,
-  ): void;
-  codexLaunch(revision: AgentRevision, sandbox: SandboxDriver | undefined): CodexLaunch;
   pluginRuntimeSnapshot(
     revision: AgentRevision,
   ): { runtime: PluginRuntimeSpec; name: string } | undefined;
@@ -140,11 +135,6 @@ export function computeFixturePorts(driver: KubernetesComputeDriver): ComputeFix
     "pluginRuntimeOwnership" in instance && typeof instance.pluginRuntimeOwnership === "function",
   );
   assert.ok("manifest" in instance && typeof instance.manifest === "function");
-  assert.ok(
-    "validateRevisionExecution" in instance &&
-      typeof instance.validateRevisionExecution === "function",
-  );
-  assert.ok("codexLaunch" in instance && typeof instance.codexLaunch === "function");
   assert.ok(
     "pluginRuntimeSnapshot" in instance && typeof instance.pluginRuntimeSnapshot === "function",
   );
@@ -342,6 +332,7 @@ export async function fixture(
     id: "revision-repository-material",
     namespaceId: "namespace-repository-material",
     agentId: "agent-repository-material",
+    development: true,
     revision: 1,
     backendId: null,
     configurationId: "configuration-repository-material",
@@ -376,13 +367,9 @@ export async function fixture(
       overrides: {},
       configuration: {},
     },
-    harnessAuth: {
-      method: "api_key",
-      source: { kind: "secret", namespaceId: "namespace-repository-material", id: "model-key" },
-      secretDriverId: "kubernetes-secret",
-    },
+    harnessAuth: mode === "dedicated" ? apiKeyAuth : embeddedAuth,
+    credentialSources: [startupSource],
     compute: { id: driver.id, implementation: driver.implementation },
-    executionAdmission: { version: 2, mode: "unprotected" },
     servicePrincipalId: "principal-repository-material",
     createdAt: "2026-09-18T00:00:00.000Z",
     repositoryCredentials: {
@@ -441,16 +428,6 @@ export async function fixture(
     },
     status: { phase: "Active" },
   });
-  save({
-    apiVersion: "v1",
-    kind: "Secret",
-    metadata: {
-      name: "model-key",
-      namespace: kubernetesNamespaceName(revision.namespaceId),
-      uid: "model-key-uid",
-    },
-    data: { value: Buffer.from("fixture-key").toString("base64") },
-  });
   ports.apiClients = Promise.resolve(clients);
   const preparedNamespace = await driver.ensureNamespace({
     id: revision.namespaceId,
@@ -490,16 +467,7 @@ export async function fixture(
   const context = (
     bindings: ComputeRevisionContext["repositoryCredentials"],
   ): ComputeRevisionContext => ({
-    secretEnvironment: [],
-    harnessAuth: {
-      ...revision.harnessAuth,
-      backendRef: {
-        namespaceName: kubernetesNamespaceName(revision.namespaceId),
-        name: "model-key",
-        key: "value",
-        uid: "model-key-uid",
-      },
-    },
+    ...authContext(revision),
     ...(bindings === undefined ? {} : { repositoryCredentials: bindings }),
   });
   const deployments = transport.deployments;

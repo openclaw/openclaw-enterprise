@@ -1,27 +1,27 @@
 ---
 created: 2026-09-21
-updated: "2026-11-23 01:11"
-last_updated_session: "authoring-run/815d54c2-4420-4421-8561-9b92e61353c1"
+updated: "2026-12-08"
+last_updated_session: "authoring-run/a5d8ca00-2bdb-4799-9c34-fa6e7efff059"
 ---
 
 # Container publication flow
 
 ## Overview
 
-Manual publication verifies Linux amd64 and arm64 controller and runtime images
-and publishes their indexes to public GHCR packages. Image-only is the default.
-With `publish_chart: true`, a separate protected job tags both indexes with
-the OCE version and publishes the Helm chart.
+**Publish OCE images** checks Linux AMD64 and ARM64 controller and runtime images
+and publishes their indexes to GHCR. **Enterprise Containers** can also publish
+a versioned Helm chart. [Release OCE](release-oce.md) uses the same image
+publisher to move the aliases after the chart and CLI publish.
 
 ## Entry Points
 
+- `.github/workflows/publish-oce-images.yml:jobs.validate` selects the successful
+  push CI for the selected commit in `main` history on a direct dispatch.
 - `.github/workflows/container-publish.yml:jobs.validate`: manual dispatch on
   `main` with its exact source SHA, successful main-push CI run ID, publish flag,
   optional mutable image tag, and opt-in chart flag.
 - `scripts/ci/container-release.ts:main`: validation, smoke, seal, and publication
   commands called by the workflow.
-- `scripts/ci/chart-release.ts:publish`: version-tag and chart publication after
-  the image receipt exists.
 - Publication requires pre-existing public packages. The manual dispatch
   authorizes publication without a separate environment approval. GitHub grants
   manual dispatch to repository writers, including maintainers.
@@ -51,24 +51,21 @@ graph TD
   M --> N["Pull chart, verify bytes and write release receipt"]
 ```
 
-Source review does not prove a hosted build or registry transfer succeeded.
-
 ## Execution Trace
 
 ### 1. Admit the source and initialize preparation
 
-`scripts/ci/container-release/admission.ts:validate` checks the trusted workflow, exact
-main SHA, successful CI identity, approved Node base digest, and [optional image alias](../release/containers.md#prepare-and-publish).
-A blank alias selects `latest`. Invalid or reserved aliases stop preparation.
-No-push preparation accepts private and public source only when `PUBLISH` is
-exactly `"false"`. Publication and recovery require the public Enterprise
-repository and public packages. Publication checks the main-only environment
-branch policy. No-push preparation lacks package write permission and
-protected-environment credentials.
+`scripts/ci/container-release/admission.ts:validate` checks source ancestry, push CI,
+the approved Node base digest, and the [image alias](../release/containers.md#prepare-and-publish).
+Direct dispatch builds the selected commit with tools from `main`. Receipts record both commits.
+A blank alias selects `latest`. Invalid aliases stop preparation.
 
-`.github/workflows/container-publish.yml:jobs.prepare` calls the reusable
-`.github/workflows/container-check.yml:jobs.prepare` image/architecture matrix. Controller and runtime each build on native AMD64 and ARM64 Linux runners.
-See [shared CI settings](../release/configuration.md#build-settings) for native runner defaults and overrides.
+**Enterprise Containers** permits private source for no-push preparation.
+Publication and recovery require the public repository, public packages, and a main-only
+environment. Preparation has read-only access.
+
+The [native build matrix](../../.github/workflows/container-check.yml) builds the controller
+and runtime on AMD64 and ARM64 Linux. See [runner settings](../release/configuration.md#build-settings).
 
 ### Runtime source verification
 
@@ -110,17 +107,21 @@ service retains its original base.
 Both bases apply updates from mutable Debian repositories, even with pinned image digests.
 Every index refresh uses
 `apt-get update --error-on=any` to stop builds on incomplete downloads.
+These package steps run only in the `debian-*` stages and `curl-packages`.
+Build arguments select the base of the other stages; see
+[Build images on another base](../guides/deploy/image-bases.md).
 
 The `inventory` command records the installed Node executable digest in
-`downloadClients`, with the other native download clients. Native qualification
+`downloadClients`, with the other native download clients. It records apt's
+HTTP methods when the base has apt. Native qualification
 requires packaged Gateway shutdown and restart tests. Stock Node 24.22.1 can
 abort the Gateway if worker termination interrupts synchronous ESM loading;
 see the [runtime limits](../../deploy/runtime/README.md#build-a-local-runtime-image).
 
-`deploy/runtime/Dockerfile` and `deploy/runtime/repository-credentials/Dockerfile.client`
-retry pinned GitHub CLI archive and manifest downloads up to six times, including partial
-transfers and permanent errors. Curl resets partial files. Before extraction or execution,
-both recipes check the pinned manifest digest, then its archive checksum.
+The Agent runtime installs stock GitHub CLI. `deploy/runtime/Dockerfile`
+retries the archive and manifest downloads up to six times, including partial
+transfers and permanent errors. Curl resets partial files. Before extraction
+or execution, the build checks the pinned manifest digest and the archive checksum.
 Exhausted retries or a checksum failure stop the build immediately.
 
 Publication builds use the default package registries. Operators building from
@@ -163,7 +164,7 @@ The runtime disables npm background update checks. See the
 and SHA-256 for the selected architecture and [tool paths](../../deploy/runtime/README.md#select-optional-native-tools).
 `scripts/ci/download-pinned.sh` rejects failed downloads and checksum mismatches.
 `deploy/runtime/native-tools/install.sh` installs the verified files offline.
-Cargo adds `gcc` and `libc6-dev` from signed Debian repositories.
+For Cargo, `debian-runtime-base` adds `gcc` and `libc6-dev` from signed Debian repositories.
 
 `scripts/build-runtime-assets.ts` packages the pruned tree. After normalizing
 permissions, its `inventory` command records the path and SHA-256 of each
@@ -196,7 +197,7 @@ with Bun. Success writes `platform.json`, binding source, workflow, run/attempt,
 CI, image, base and platform digest. Failure blocks `platform-*` uploads.
 Recovery requires both runtime smoke jobs to pass.
 
-`.github/workflows/container-publish.yml:jobs.assemble` downloads both qualified
+`.github/workflows/container-check.yml:jobs.assemble` downloads both qualified
 platform artifacts from this run/attempt. `scripts/ci/container-release/oci.ts:assemble`
 rejects receipt, platform, size or hash mismatches before linking blobs into one
 OCI layout. Descriptors retain media type, digest, size and platform, excluding
@@ -215,12 +216,10 @@ the runner remains available; runner loss can prevent cleanup.
 
 `scripts/ci/container-release/publication.ts:seal` rechecks the platform contents and records
 the archive hash, index digest, each platform’s manifest and config digests,
-source, workflow run and attempt, CI identity, and approved base. Both prepared artifacts must exist
-before `.github/workflows/container-publish.yml:jobs.publish` can start. The
-publish job runs only when the operator selected `publish: true`.
+source, workflow run and attempt, CI identity, and approved base. Both prepared artifacts must exist before **Publish OCE images** publishes.
+**Enterprise Containers** calls the publisher when the operator selects `publish: true`.
 
-No-push runs end with artifacts. See [operator instructions](../release/containers.md)
-for retention and package access.
+For artifact retention and package access, see [operator instructions](../release/containers.md).
 
 ### 4. Publish and hand off immutable references
 
@@ -236,23 +235,17 @@ The custom alias replaces `latest` for that dispatch; recovery does not move an
 alias. Aliases update separately. Failure can leave one on the previous build.
 The receipt follows verification of both aliases.
 
-Package metadata must report the expected name and public visibility. Reported
-repository linkage must match the public Enterprise repository. Omitted linkage
-is accepted without review-history lookups; package setup owns that connection.
+Package names, public visibility, and any reported repository linkage must
+match. Deploy using each verified index digest. The container runtime selects
+its architecture. After a partial failure, recovery uses the original
+multi-platform archives and producer identity. It rejects older amd64-only seals.
 
-Each remote index digest must match before the receipt is written. Deployment
-uses that index digest, letting the container runtime select its architecture.
-A partial failure leaves existing published bytes intact. Recovery consumes the
-same retained multi-platform archives and original producer identity; it does
-not rebuild them. Old amd64-only seals cannot satisfy this platform contract.
-
-The optional `jobs.publish-chart` downloads this run/attempt's image receipt only
-after `jobs.publish` succeeds. `scripts/ci/chart-release.ts` requires
-both entries to match the current source, producer run, CI run, package names,
-and immutable digests. Root `package.json`, the chart version, and appVersion
-must agree before a version tag is written. The staged chart carries the source
-SHA and both digest references in annotations; its default controller image is
-the verified controller digest. Operator values can override that default.
+For an optional chart, `scripts/ci/prepare-release-chart.ts:stageReleaseChart`
+packages both image digests and the source SHA in chart annotations. The
+controller digest is the default image. Operator values can override it.
+After image publication, `scripts/ci/chart-release.ts:publishChart` checks the prepared chart and
+image receipt against the source, CI run, producer, package names, and digests.
+It requires matching package, chart, and appVersion values before writing tags.
 
 The [client projection](../guides/deploy/published-images.md#read-runtime-download-client-identities)
 checks image and executable provenance against the authenticated receipt.
@@ -314,6 +307,16 @@ owns package-write access and coordination.
 
 ## Changelog
 
+- 2026-12-08 20:19: Keep Debian package steps in the Debian base stages and let build arguments select other bases. (authoring-run/a5d8ca00-2bdb-4799-9c34-fa6e7efff059 - 01cf4118cbabe03edf2aed3c19c16bfa93d4e3a2)
+- 2026-12-04 22:37: Keep the pinned GitHub CLI download in the Agent runtime only. (authoring-run/32facce4-0e97-4c9c-b7b6-ac4950680c7c - 0b8e7c19939df7eb55cbeca2acb45f5ee2a384fc)
+- 2026-11-30 12:24: Trace standalone image preparation from an earlier main commit. (authoring-run/01a22e05-ea40-7e62-9a83-4c8f9d51c05e - eb35f28e88d7286c99f813110830189c4ed4b32f)
+
+- 2026-11-30 11:25: Trace the direct and reusable image publication workflow. (authoring-run/fbf671d4-c85d-476e-8f47-dd38bba3fe58 - c2fb1e773d579148c35fa33872ddd3dabaf69fd5)
+
+- 2026-11-25 08:08: Link the Release OCE image-only path to native preparation. (authoring-run/7c685762-5846-42ed-80aa-4038fc0856b2 - 67865414220f9d67820f165fe932fe23df025322)
+
+- 2026-11-24 11:32: Trace shared native assembly and chart preparation. (authoring-run/90c31b49-3d89-43f7-922e-ba48b6f34371 - 6908216b29038bd850b44f084b07ba7f886614d5)
+
 - 2026-11-23 01:11: Correct alias digest verification. (authoring-run/815d54c2-4420-4421-8561-9b92e61353c1 - b4f0775e12dcd79f2ee4724d8b73baeda139f6db)
 
 - 2026-11-19 18:56: Remove the custom Node build and worker-termination patch; use stock Node from the pinned bases. (01a1f528-3827-7cb0-9d72-19b91cbb6f69 - 32662b9d2)
@@ -351,13 +354,5 @@ owns package-write access and coordination.
 - 2026-11-05 20:42: Document the source-built Node termination repair, final executable provenance and native full/slim verification. (authoring-run/e800e024-db39-481b-a057-372ef95213de - 0eab6d6c320f8f4e522ccb1b1ebfd3ad7e400e6a)
 
 - 2026-11-05 19:00: Categorize named-profile refusals without exposing profile values. (authoring-run/d159cc84-e825-40d4-a8db-8adc7ca9ce42 - 0ecbe50bfe)
-
-- 2026-11-04 22:30: Document the Debian curl CONNECT-authentication backport and package verification. (authoring-run/2811a56d-1652-4ba4-bb5f-a5be2e647c16 - 80b9e2c5238385ff8a8f52e9ab047b76da4c8fb4)
-
-- 2026-10-30 10:12: Document the private-store bridge and its offline owning tests. (authoring-run/9d2efbc4-c4d4-4678-a191-7b23d350a008 - 319e24a88facddd38a883bdfd5b226652d2a6e26)
-
-- 2026-10-26 10:23: Read OpenClaw source metadata from one manifest; validate build arguments and provenance. (authoring-run/3032d748-8d18-4cef-a903-f9a72ed8cda9 - 37d28e211ed5831dc201433d36bb23eadd834f6b)
-
-- 2026-10-23 15:28: Require patched Node 24.22.1 bases before controller and runtime preparation (authoring-run/9b2870c6-312f-48b7-a654-186ae5ec4668 - 5370e972f8b1d51222d79b64c375e8e13a2bd452)
 
 [Container publication documentation history](container-publication/history.md) preserves the older dated entries.

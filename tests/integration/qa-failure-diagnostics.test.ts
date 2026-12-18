@@ -8,6 +8,8 @@ import { inspect } from "node:util";
 import { failingQaCommand } from "../fixtures/qa-error-redaction-child.ts";
 import { listen } from "../helpers/listen.ts";
 import { createNativePluginAssertions } from "../helpers/native-plugin-assertions.ts";
+import { runNamespaceGatewayTurn } from "../helpers/namespace-gateway-turn.ts";
+import { waitForResult } from "../helpers/wait-for.ts";
 import { redactQaError, redactedQaTail, registerQaSecret } from "../helpers/qa-secrets.ts";
 
 type NativePluginOptions = Parameters<typeof createNativePluginAssertions>[0];
@@ -541,6 +543,176 @@ test("failed native Gateway turns capture private bounded logs for the original 
         mode === "success" ? ["close"] : ["record", "close"],
         "diagnostics must run before Gateway cleanup completes",
       );
+    });
+  }
+});
+
+test("Namespace Gateway turns keep the first failure through log collection and shutdown", async (t) => {
+  for (const [scenario, expected] of [
+    ["connect", "default Namespace model turn: connect failed (HTTP 403)"],
+    [
+      "upgrade",
+      "later Namespace model turn: connect failed (WebSocket upgrade rejected (HTTP 403))",
+    ],
+    ["node.list", "later Namespace model turn: node.list failed (HTTP 403)"],
+    ["chat.send", "later Namespace model turn: chat.send failed (HTTP 403)"],
+    ["agent.wait", "later Namespace model turn: agent.wait failed (HTTP 403)"],
+    ["chat.history", "later Namespace model turn: chat.history failed (HTTP 403)"],
+    ["undefined reply", "later Namespace model turn: chat.send failed (missing run ID)"],
+    ["false reply", "later Namespace model turn: chat.send failed (missing run ID)"],
+    ["missing run", "later Namespace model turn: chat.send failed (missing run ID)"],
+    ["terminal timeout", "later Namespace model turn: agent.wait failed (run timed out)"],
+    [
+      "run error",
+      "later Namespace model turn: agent.wait failed (run did not succeed, message mentions rate limit)",
+    ],
+    [
+      "missing reply",
+      "later Namespace model turn: chat.history failed (assistant reply missing the expected nonce)",
+    ],
+    ["shutdown", "later Namespace model turn: stopAndWait failed"],
+    ["success", undefined],
+  ] as const) {
+    await t.test(scenario, async () => {
+      const privateText = `private-fixture-${randomUUID()}`;
+      const refusal = Object.assign(
+        new Error(`forbidden ${privateText}`, {
+          cause: new Error(privateText),
+        }),
+        { code: "UNAVAILABLE", details: { httpStatus: 403 } },
+      );
+      const sent: Record<string, unknown>[] = [];
+      let waits = 0;
+      let stops = 0;
+      let reads = 0;
+      let reply = "";
+      let nodeReads = 0;
+      const run = () =>
+        runNamespaceGatewayTurn({
+          name: scenario === "connect" ? "default" : "later",
+          workspaceNodeId: privateText,
+          waitFor: (description, read) =>
+            waitForResult(description, read, { timeoutMs: 500, intervalMs: 1 }),
+          createClient: ({ onHelloOk, onConnectError }) => ({
+            start() {
+              if (scenario === "upgrade") {
+                onConnectError(
+                  Object.assign(
+                    new Error(`gateway rejected websocket upgrade (HTTP 403): ${privateText}`),
+                    { code: "UNAVAILABLE" },
+                  ),
+                );
+                return;
+              }
+              onConnectError(
+                scenario === "connect"
+                  ? refusal
+                  : { code: "UNAVAILABLE", details: { httpStatus: 503 } },
+              );
+              onHelloOk();
+            },
+            async request(method, params) {
+              if (method === scenario) {
+                throw refusal;
+              }
+              switch (method) {
+                case "node.list":
+                  if (++nodeReads === 1) {
+                    return {
+                      nodes: [
+                        { nodeId: "other", paired: true, connected: true },
+                        { nodeId: privateText, paired: true, connected: false },
+                      ],
+                    };
+                  }
+                  return { nodes: [{ nodeId: privateText, paired: true, connected: true }] };
+                case "chat.send":
+                  sent.push({ ...params });
+                  if (sent.length === 1) {
+                    if (scenario === "undefined reply") {
+                      return undefined;
+                    }
+                    if (scenario === "false reply") {
+                      return false;
+                    }
+                    throw Object.assign(new Error(privateText), {
+                      gatewayCode: "UNAVAILABLE",
+                      retryable: true,
+                      details: { reason: "startup-sidecars" },
+                    });
+                  }
+                  reply = String(params.message);
+                  return scenario === "missing run" ? {} : { runId: privateText };
+                case "agent.wait":
+                  waits++;
+                  if (scenario === "run error") {
+                    return { status: "error", error: `rate limit ${privateText} ${reply}` };
+                  }
+                  return scenario === "terminal timeout"
+                    ? { status: "timeout", endedAt: 1, error: privateText }
+                    : { status: "ok" };
+                case "chat.history":
+                  // A nonce in the user's prompt alone never proves a model reply.
+                  return {
+                    messages: [
+                      { role: "user", content: reply },
+                      {
+                        role: "assistant",
+                        content: scenario === "missing reply" ? privateText : reply,
+                      },
+                    ],
+                  };
+              }
+            },
+            async stopAndWait() {
+              stops++;
+              if (scenario !== "success") {
+                throw new Error(privateText);
+              }
+            },
+          }),
+          async *gatewayLogs() {
+            reads++;
+            if (scenario === "node.list") {
+              throw new Error(privateText);
+            }
+            // Two matching Pods could previously evict the primary failure from the tail.
+            const logs = `rejectUnauthorized=true proxy error ${privateText} ${reply}\n`.repeat(
+              150,
+            );
+            yield logs;
+            yield logs;
+          },
+        });
+      if (expected === undefined) {
+        await run();
+        assert.equal(nodeReads, 2, "wait for the enrolled node itself to connect");
+        assert.equal(sent.length, 2);
+        assert.deepEqual(sent[0], sent[1], "startup refusal must preserve the turn identity");
+      } else {
+        await assert.rejects(run, (error: unknown) => {
+          assert.ok(error instanceof Error);
+          assert.equal(error.cause, undefined);
+          const output = inspect(error, { depth: null });
+          assert.ok(!output.includes(privateText) && !output.includes("namespace-proof-"));
+          assert.match(error.message, /stopAndWait failed/);
+          // The outer QA reporter drops whole lines containing credential header names.
+          const report = redactedQaTail(error.message, {}, { lines: 1, lineChars: 8000 }).join("");
+          assert.ok(report.startsWith(expected), report);
+          if (scenario !== "shutdown") {
+            assert.match(error.message, scenario === "node.list" ? /unavailable/ : /proxy/);
+          }
+          assert.doesNotMatch(error.message, /access refusal/);
+          assert.ok(error.message.length < 300);
+          return true;
+        });
+      }
+      if (scenario === "undefined reply" || scenario === "false reply") {
+        assert.equal(sent.length, 1);
+        assert.equal(waits, 0);
+      }
+      assert.equal(stops, 1);
+      assert.equal(reads, scenario === "success" || scenario === "shutdown" ? 0 : 1);
     });
   }
 });

@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, stat, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { Type } from "typebox";
@@ -18,7 +18,7 @@ import {
 } from "../helpers/production-tui-proxy.ts";
 import { createProductionTuiRequest } from "../helpers/production-tui-request.ts";
 import { observeControllerEndpoints } from "../helpers/controller-endpoint-observation.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { installProductionHelmControlPlane } from "../helpers/production-helm-real.ts";
 import {
   createKubernetesClient,
@@ -48,6 +48,7 @@ import {
   readGatewayContinuity,
   readImmutableInstallationSecret,
   rehearsePopulatedReturn,
+  selectIndependentUpgradeImages,
   selectRehearsalControllers,
 } from "../helpers/staging-upgrade-return.ts";
 import { rehearseOnlineMigration } from "../helpers/staging-online-migration.ts";
@@ -78,6 +79,12 @@ const fixtureObject = Type.Object({
   }),
   immutable: Type.Optional(Type.Boolean()),
 });
+
+function exactReplyPrompt(nonce) {
+  // OpenClaw appends runtime facts to the first user message. Give the nonce
+  // a clear end so the model does not copy those facts into its reply.
+  return `Reply with exactly ${nonce} and no other text.`;
+}
 
 function selectedTestTitle() {
   if (signinSelected) {
@@ -191,27 +198,9 @@ test(
       postgres: importedImage("postgres", "OCC_TEST_PRODUCTION_POSTGRES_IMAGE"),
       node: importedImage("node", "OCC_TEST_PRODUCTION_NODE_IMAGE"),
     };
-    const upgradeImageVariables = {
-      controller: "OCC_TEST_PRODUCTION_UPGRADE_CONTROLLER_IMAGE",
-      runtime: "OCC_TEST_PRODUCTION_UPGRADE_RUNTIME_IMAGE",
-    };
-    const upgradeImages = Object.fromEntries(
-      Object.entries(upgradeImageVariables).map(([name, variable]) => [
-        name,
-        process.env[variable],
-      ]),
-    );
-    const upgradeSelected = !rehearsalSelected && Object.values(upgradeImages).some(Boolean);
-    if (upgradeSelected) {
-      for (const [name, value] of Object.entries(upgradeImages)) {
-        assert.match(
-          value ?? "",
-          /^\S+@sha256:[a-f0-9]{64}$/,
-          `${upgradeImageVariables[name]} must select a real immutable image`,
-        );
-        assert.notEqual(value, images[name], `${name} upgrade image must change the digest`);
-      }
-    }
+    const upgradeImages = rehearsalSelected
+      ? undefined
+      : selectIndependentUpgradeImages(images, process.env);
     if (!rehearsalSelected) {
       assert.ok(process.env.OPENAI_API_KEY, "A real model credential is required");
     }
@@ -413,7 +402,7 @@ test(
         const object = protectedJSON(options.input);
         assert.ok(Check(fixtureObject, object), "Expected a protected Kubernetes fixture object");
         if (
-          (rehearsalSelected || upgradeSelected) &&
+          (rehearsalSelected || upgradeImages) &&
           object.kind === "Secret" &&
           object.metadata.name === "occ-installation-startup"
         ) {
@@ -565,7 +554,12 @@ test(
           metadata: { name, labels: { "oce-test": suffix } },
         });
       }
-      if (upgradeSelected) {
+      if (upgradeImages) {
+        assert.match(
+          (await run("helm", ["version", "--template", "{{.Version}}"])).trim(),
+          /^v4\./u,
+          "The distinct-image qualification requires Helm 4",
+        );
         // The initial Helm install uses the incumbent image. The forward upgrade
         // will use the chart from the candidate release checkout.
         const { initialUpgradeChart, inspectWorkerProbe } =
@@ -642,6 +636,10 @@ test(
         codexImage: images.runtime,
         cluster: `production-tui-${suffix}`,
       });
+      if (!rehearsal) {
+        // Only the TUI scenario creates a model Credential Source on this Installation.
+        Object.assign(configuration.drivers, { token_service: { id: "occ", configuration: {} } });
+      }
       // The native TUI runs as a second OpenClaw process inside the gateway container.
       configuration.drivers.compute.configuration.resources.gateway.limits.memory =
         productionGatewayMemoryLimit;
@@ -1050,13 +1048,16 @@ test(
         { kind: "agent", values: nativeConfiguration },
         201,
       );
-      const modelSecret = await api(
+      const modelSource = await api(
         "POST",
-        `/namespaces/${namespace.id}/secrets`,
-        { name: `model-${suffix}`, value: process.env.OPENAI_API_KEY },
+        `/namespaces/${namespace.id}/credential-sources`,
+        { name: `model-${suffix}`, type: "static", secret: process.env.OPENAI_API_KEY },
         201,
       );
-      const harnessAuth = { method: "api_key", source: modelSecret.ref };
+      const modelBindings = {
+        harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+        credentialSources: [{ sourceId: modelSource.id }],
+      };
       const agent = await api(
         "POST",
         `/namespaces/${namespace.id}/agents`,
@@ -1064,7 +1065,7 @@ test(
           name: `tui-${suffix}`,
           configurationId: agentConfiguration.id,
           executionMode: "embedded",
-          harnessAuth,
+          ...modelBindings,
         },
         201,
       );
@@ -1075,7 +1076,7 @@ test(
           name: `stopped-${suffix}`,
           configurationId: agentConfiguration.id,
           executionMode: "embedded",
-          harnessAuth,
+          ...modelBindings,
         },
         201,
       );
@@ -1086,33 +1087,11 @@ test(
           name: `secondary-${suffix}`,
           configurationId: agentConfiguration.id,
           executionMode: "embedded",
-          harnessAuth,
-        },
-        201,
-      );
-      const secretOperator = await api(
-        "POST",
-        `/namespaces/${namespace.id}/iam/roles`,
-        {
-          name: `Model Secret operator ${suffix}`,
-          permissions: [{ action: "operate", resourceKind: "secret" }],
+          ...modelBindings,
         },
         201,
       );
       for (const target of [agent, stoppedAgent, secondaryAgent]) {
-        // Each Agent service principal needs exact authority over its selected model Secret.
-        await api(
-          "POST",
-          `/namespaces/${namespace.id}/iam/access-bindings`,
-          {
-            subjectKind: "identity",
-            subjectId: target.servicePrincipalId,
-            roleId: secretOperator.id,
-            resourceKind: "secret",
-            resourceId: modelSecret.id,
-          },
-          201,
-        );
         // The Compute Driver, rather than this fixture, owns transport credential materialization.
         assert.deepEqual(
           await api(
@@ -1177,13 +1156,13 @@ test(
       const secondaryRevision = await api(
         "POST",
         `/namespaces/${namespace.id}/agents/${secondaryAgent.id}/deploy`,
-        undefined,
+        { development: true },
         202,
       );
       const stoppedRevision = await api(
         "POST",
         `/namespaces/${namespace.id}/agents/${stoppedAgent.id}/deploy`,
-        undefined,
+        { development: true },
         202,
       );
       await waitFor(
@@ -1201,7 +1180,7 @@ test(
         300_000,
       );
       let stoppedWork;
-      if (upgradeSelected) {
+      if (upgradeImages) {
         const gateway = await readyGateway(stoppedAgent.id, stoppedRevision.id);
         const digest = runningGatewayDigest(gateway, images.runtime);
         const turn = await restart.start(gateway.metadata.name);
@@ -1215,7 +1194,7 @@ test(
         return (
           current.desiredRuntimeState === "stopped" &&
           current.activeRevisionId === undefined &&
-          (!upgradeSelected || (await agentPods(stoppedAgent.id)).length === 0)
+          (!upgradeImages || (await agentPods(stoppedAgent.id)).length === 0)
         );
       });
       return {
@@ -1357,7 +1336,7 @@ test(
         const revision = await api(
           "POST",
           `/namespaces/${namespace.id}/agents/${agent.id}/deploy`,
-          undefined,
+          { development: true },
           202,
         );
         const configMap = `gateway-${agentHash}-rev-${hash(revision.id)}`;
@@ -1402,7 +1381,7 @@ test(
         finalRevision = revision.id;
         if (round === 1) {
           const nonce = `DENIED_${suffix}`;
-          const prompt = `Reply exactly: ${nonce}`;
+          const prompt = exactReplyPrompt(nonce);
           const output = await run("python3", [
             "tests/helpers/tui-pty.py",
             "expect-failure",
@@ -1432,8 +1411,8 @@ test(
         }
         const first = `TUI_${round}_A_${randomBytes(8).toString("hex")}`;
         const second = `TUI_${round}_B_${randomBytes(8).toString("hex")}`;
-        const firstPrompt = `Reply exactly: ${first}`;
-        const secondPrompt = `Reply exactly: ${second}`;
+        const firstPrompt = exactReplyPrompt(first);
+        const secondPrompt = exactReplyPrompt(second);
         const output = await run(
           "python3",
           [
@@ -1614,7 +1593,7 @@ test(
     }
 
     async function exerciseIndependentImageUpgrades(finalGateway) {
-      if (!upgradeSelected) {
+      if (!upgradeImages) {
         context.diagnostic(
           "SKIP distinct-image lifecycle and independent upgrade checks: set both OCC_TEST_PRODUCTION_UPGRADE_*_IMAGE values",
         );
@@ -1624,8 +1603,27 @@ test(
       assert.ok(stoppedWork, "The stopped Agent must have cancelled a turn before the upgrade");
 
       const sourceRevision = (await run("git", ["rev-parse", "HEAD"], { timeout: 30_000 })).trim();
-      const valuesPath = join(directory, "values.json");
-      const installationPath = join(directory, "installation.json");
+      const valuesPath = join(directory, "values.yaml");
+      const installationPath = join(directory, "installation.yaml");
+      await writeFile(valuesPath, await readFile(join(directory, "values.json")), { mode: 0o600 });
+      await writeFile(installationPath, await readFile(join(directory, "installation.json")), {
+        mode: 0o600,
+      });
+      const upgradeProfile = join(directory, "controller-upgrade.json");
+      await writeFile(
+        upgradeProfile,
+        JSON.stringify({
+          kubeconfig: resolve(selection.kubeconfigPath),
+          context: selection.kubernetesContext,
+          namespace: system,
+          release,
+          installationDirectory: directory,
+          sourceRevision,
+          images: { controller: upgradeImages.controller },
+          occ: occCli,
+        }),
+        { mode: 0o600 },
+      );
       const installationKubeArgs = [...kubeArgs, "--namespace", system];
       const readInstallation = (name) =>
         readImmutableInstallationSecret(run, installationKubeArgs, name);
@@ -1661,6 +1659,41 @@ test(
       context.diagnostic(
         `Controller upgrade observations: ${join(directory, "forward-api-availability.json")}`,
       );
+      const releaseMetadata = JSON.parse(
+        await run("helm", [
+          "get",
+          "metadata",
+          release,
+          "--kubeconfig",
+          selection.kubeconfigPath,
+          "--kube-context",
+          selection.kubernetesContext,
+          "--namespace",
+          system,
+          "--output",
+          "json",
+        ]),
+      );
+      assert.equal(
+        releaseMetadata.applyMethod,
+        "ssa",
+        "The incumbent release must use server-side apply",
+      );
+      await record("Incumbent Helm release uses server-side apply", {
+        applyMethod: releaseMetadata.applyMethod,
+      });
+      const writers = [
+        "deployment/openclaw-enterprise-api",
+        "deployment/openclaw-enterprise-worker",
+      ];
+      await kubectl(
+        "-n",
+        system,
+        "annotate",
+        ...writers,
+        "--field-manager=other-operator",
+        "upgrade-observation=retained",
+      );
       const upgradeController = () =>
         measureUpgradeAvailability(
           externalRequest,
@@ -1668,28 +1701,17 @@ test(
           directory,
           () =>
             run(
-              "scripts/upgrade-production-images",
+              occCli,
               [
-                "--kubeconfig",
-                selection.kubeconfigPath,
-                "--context",
-                selection.kubernetesContext,
-                "--namespace",
-                system,
-                "--release",
-                release,
-                "--values",
-                valuesPath,
-                "--installation",
-                installationPath,
-                "--controller-image",
-                upgradeImages.controller,
-                "--source-revision",
-                sourceRevision,
+                "installation",
+                "upgrade",
+                "apply",
+                "--profile",
+                upgradeProfile,
                 "--evidence-dir",
                 controllerEvidence,
-                "--occ",
-                occCli,
+                "--auto-approve",
+                "--",
                 "--verify-agent",
                 agent.id,
                 "--verify-agent-namespace",
@@ -1718,15 +1740,40 @@ test(
       for (const component of ["api", "worker"]) {
         const deployment = `openclaw-enterprise-${component}`;
         await kubectl("-n", system, "rollout", "status", `deployment/${deployment}`);
-        const observed = await kubectl(
-          "-n",
-          system,
-          "get",
-          `deployment/${deployment}`,
-          "-o",
-          `jsonpath={.spec.template.spec.containers[?(@.name=='${component}')].image}`,
+        const observed = JSON.parse(
+          await kubectl(
+            "-n",
+            system,
+            "get",
+            `deployment/${deployment}`,
+            "--show-managed-fields",
+            "-o",
+            "json",
+          ),
         );
-        assert.equal(observed, upgradeImages.controller);
+        assert.equal(observed.spec.replicas, 1);
+        assert.equal(
+          observed.spec.template.spec.containers.find((container) => container.name === component)
+            .image,
+          upgradeImages.controller,
+        );
+        assert.equal(observed.metadata.annotations["upgrade-observation"], "retained");
+        assert.ok(
+          observed.metadata.managedFields.some(
+            (entry) =>
+              entry.manager === "other-operator" &&
+              entry.fieldsV1["f:metadata"]?.["f:annotations"]?.["f:upgrade-observation"],
+          ),
+        );
+        assert.ok(
+          observed.metadata.managedFields.some(
+            (entry) =>
+              entry.manager === "helm" &&
+              entry.operation === "Apply" &&
+              entry.fieldsV1["f:spec"]?.["f:replicas"],
+          ),
+          `Helm must own replicas after restoring ${deployment}`,
+        );
       }
       assertInstallationSecretRetained(
         await readInstallation(originalSecret.metadata.name),
@@ -1762,8 +1809,7 @@ test(
         ...gatewayContinuity,
       });
 
-      // Configure a curated catalog and an unused documentation-range proxy in
-      // the reviewed candidate; the live baseline remains unchanged until upgrade.
+      // Select hosted discovery only in the candidate, preserving the live baseline.
       const candidateValuesPath = join(directory, "candidate-values.json");
       const candidateInstallationPath = join(directory, "candidate-installation.json");
       const candidateValues = JSON.parse(await run("yq", ["-o=json", ".", valuesPath]));
@@ -1774,7 +1820,7 @@ test(
       candidateInstallation.drivers.plugin = [
         {
           id: "codex-plugin",
-          configuration: { catalogSource: "openai-curated" },
+          configuration: { catalogSource: "hosted" },
         },
       ];
       // Stage the final runtime configuration before stopping either controller.
@@ -1937,10 +1983,7 @@ test(
         "/etc/openclaw/installation/installation.yaml",
       );
       const upgradedInstallation = JSON.parse(await run("yq", ["-o=json", ".", installationPath]));
-      assert.equal(
-        upgradedInstallation.drivers.plugin[0].configuration.catalogSource,
-        "openai-curated",
-      );
+      assert.equal(upgradedInstallation.drivers.plugin[0].configuration.catalogSource, "hosted");
       for (const component of ["api", "worker"]) {
         const observed = await kubectl(
           "-n",
@@ -1987,8 +2030,8 @@ test(
 
       const firstNonce = `UPGRADE_A_${randomBytes(8).toString("hex")}`;
       const secondNonce = `UPGRADE_B_${randomBytes(8).toString("hex")}`;
-      const firstPrompt = `Reply exactly: ${firstNonce}`;
-      const secondPrompt = `Reply exactly: ${secondNonce}`;
+      const firstPrompt = exactReplyPrompt(firstNonce);
+      const secondPrompt = exactReplyPrompt(secondNonce);
       const modelOutput = await run(
         "python3",
         [
@@ -2030,7 +2073,7 @@ test(
         revisions.map(({ id }) => id),
         [stoppedBaselineRevision],
       );
-      const resumed = await api("POST", `${stoppedAgentPath}/deploy`, undefined, 202);
+      const resumed = await api("POST", `${stoppedAgentPath}/deploy`, { development: true }, 202);
       assert.notEqual(resumed.id, stoppedBaselineRevision);
       await waitFor("the explicit deployment to select its ready revision", async () => {
         const current = await api("GET", stoppedAgentPath);

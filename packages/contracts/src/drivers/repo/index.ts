@@ -1,4 +1,3 @@
-import type { RepositoryGitDeliveryProfile } from "../credential-proxy/index.ts";
 import type { Driver } from "../index.ts";
 
 /** Opaque, nonempty identities: at most 512 UTF-8 bytes each, without ASCII controls. */
@@ -38,7 +37,27 @@ export interface RepositoryBindingSelection {
 /** Desired editing intent; admission always resolves concrete binding profiles. */
 export interface RepositoryAccess {
   readonly defaultProfile: string;
-  readonly repositories: readonly RepositoryBindingRequest[];
+  readonly githubAppClientId?: string;
+  readonly githubInstallationId?: string;
+  /** Server-owned version of a saved live GitHub account assignment. */
+  readonly assignmentVersion?: string;
+  readonly repositories: readonly (RepositoryBindingRequest & {
+    readonly access?: "read" | "write";
+    /** Reviewed GitHub path and policy fingerprint for a live selection. */
+    readonly repository?: string;
+    readonly review?: string;
+  })[];
+}
+
+export function repositoryAccessSelections(
+  access: Readonly<RepositoryAccess> | undefined,
+): readonly RepositoryBindingSelection[] {
+  return access
+    ? access.repositories.map(({ repositoryRef, profile }) => ({
+        repositoryRef,
+        profile: profile ?? access.defaultProfile,
+      }))
+    : [];
 }
 
 export interface RepositoryOption {
@@ -70,6 +89,7 @@ export interface RepositoryExecutionIdentity {
 }
 
 export interface RepositoryRevisionState {
+  readonly authorization?: never;
   /** Nonempty opaque values use the same 512-byte, no-control bound as grant identities. */
   readonly driver: { readonly id: string; readonly implementation: string };
   /** Present only after an explicit, attributable standing approval. The retained
@@ -79,6 +99,17 @@ export interface RepositoryRevisionState {
   readonly standingApprovalScopeFingerprint?: string;
   readonly deadlineWallMs: number;
   readonly bindings: readonly AdmittedRepositoryBinding[];
+}
+
+/** A native Repository binding uses the revision's selected TokenService Source. */
+export interface SourceBackedRepositoryRevisionState {
+  readonly authorization: "credential_source";
+  readonly driver: RepositoryRevisionState["driver"];
+  readonly bindings: RepositoryRevisionState["bindings"];
+  readonly deadlineWallMs?: never;
+  readonly standingApprovalId?: never;
+  readonly standingApprovalGeneration?: never;
+  readonly standingApprovalScopeFingerprint?: never;
 }
 
 export interface OpenRepositorySessionInput {
@@ -177,9 +208,12 @@ export type RepositoryCredentialRuntimeBinding = RepositoryCredentialMaterialRef
     | { readonly kind: "retained" }
   );
 
+export type RepositoryGitDeliveryProfile =
+  "repository_git" | "github_installation" | "github_repository";
+
 /** The Repo contract owns the mapping from admitted profiles to sender requirements. */
 export function repositoryGitDeliveryProfile(
-  repository: RepositoryRevisionState | undefined,
+  repository: Pick<RepositoryRevisionState, "bindings"> | undefined,
 ): RepositoryGitDeliveryProfile | undefined {
   if (
     repository?.bindings?.length &&

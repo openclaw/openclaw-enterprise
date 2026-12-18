@@ -5,6 +5,7 @@ import type {
   Role,
   ServicePrincipal,
 } from "@openclaw-enterprise/contracts";
+import { failure } from "./errors.ts";
 import type { ResourceHandlers } from "./types.ts";
 
 // Audit details name what a policy mutation granted or removed, by identifier.
@@ -57,7 +58,8 @@ function clientIAMServicePrincipal(
 
 export const iamHandlers = {
   async listIAMRoles({ controller, context, request, reply, namespaceId }) {
-    const roles = await controller.listIAMRoles(context.actorId, namespaceId);
+    const { ids } = request.query as { ids?: string };
+    const roles = await controller.listIAMRoles(context.actorId, namespaceId, ids?.split(","));
     reply.send({ data: roles.map(clientIAMRole), meta: { requestId: request.id } });
   },
   async createIAMRole({
@@ -115,7 +117,18 @@ export const iamHandlers = {
     reply.status(204).send();
   },
   async listIAMAccessBindings({ controller, context, request, reply, namespaceId }) {
-    const bindings = await controller.listIAMAccessBindings(context.actorId, namespaceId);
+    const { resourceKind, resourceId } = request.query as {
+      resourceKind?: ResourceKind;
+      resourceId?: string;
+    };
+    if ((resourceKind === undefined) !== (resourceId === undefined)) {
+      throw failure(400, "INVALID_REQUEST", "Supply resourceKind and resourceId together.");
+    }
+    const bindings = await controller.listIAMAccessBindings(
+      context.actorId,
+      namespaceId,
+      resourceKind && resourceId ? { resourceKind, resourceId } : undefined,
+    );
     reply.send({
       data: bindings.map(clientIAMAccessBinding),
       meta: { requestId: request.id },

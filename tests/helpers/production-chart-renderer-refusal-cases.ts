@@ -9,7 +9,6 @@ const executionKubeconfigValues = {
   "executionCluster.enabled": "true",
   "executionCluster.apiKubeconfigSecretName": "execution-api",
   "executionCluster.workerKubeconfigSecretName": "execution-worker",
-  "executionCluster.apiCidrs[0]": "10.44.0.2/32",
 };
 
 const googleRecoveryValues = {
@@ -130,24 +129,7 @@ export function productionChartRendererRefusalCases({
       "retired ChatGPT integration key",
       {
         "integrations.chatgpt.enabled": "true",
-        "integrations.chatgpt.providerCidr": "198.51.100.25/32",
       },
-    ],
-    [
-      "unrestricted ChatGPT provider egress",
-      { ...chatgptValues, "backend.chatgpt.providerCidr": "0.0.0.0/0" },
-    ],
-    [
-      "ChatGPT provider host that is not an IPv4 address",
-      { ...chatgptValues, "backend.chatgpt.providerCidr": "999.1.2.3/32" },
-    ],
-    [
-      "ChatGPT provider host with a leading-zero octet",
-      { ...chatgptValues, "backend.chatgpt.providerCidr": "01.2.3.4/32" },
-    ],
-    [
-      "ChatGPT Backend without an approved provider host",
-      { ...chatgptValues, "backend.chatgpt.providerCidr": "" },
     ],
     [
       "ChatGPT admin key shared with installation configuration",
@@ -217,7 +199,7 @@ export function productionChartRendererRefusalCases({
       "private Envoy Gateway without an existing GatewayClass",
       {
         "gatewayRouting.enabled": "true",
-        "gatewayRouting.apiKeySecretName": "occ-gateway-api-key",
+        "gatewayRouting.private.apiKeySecretName": "occ-gateway-api-key",
       },
     ],
     [
@@ -226,63 +208,66 @@ export function productionChartRendererRefusalCases({
     ],
     [
       "private Envoy Gateway without an operator-created API-key Secret",
-      { ...gatewayRoutingValues, "gatewayRouting.apiKeySecretName": "" },
+      { ...gatewayRoutingValues, "gatewayRouting.private.apiKeySecretName": "" },
     ],
     [
       "private Envoy Gateway sharing the Better Auth Secret",
-      { ...gatewayRoutingValues, "gatewayRouting.apiKeySecretName": "occ-auth" },
+      { ...gatewayRoutingValues, "gatewayRouting.private.apiKeySecretName": "occ-auth" },
     ],
     [
       "private Envoy Gateway with manual CA trust but generated issuer",
       {
         ...gatewayRoutingValues,
-        "gatewayRouting.caSecretName": "occ-private-ca",
-        "gatewayRouting.caSecretKey": "ca.crt",
+        "gatewayRouting.private.caSecretName": "occ-private-ca",
+        "gatewayRouting.private.caSecretKey": "ca.crt",
       },
     ],
     [
       "private Envoy Gateway with an incomplete private CA Secret",
-      { ...externalGatewayRoutingValues, "gatewayRouting.caSecretName": "occ-private-ca" },
+      { ...externalGatewayRoutingValues, "gatewayRouting.private.caSecretName": "occ-private-ca" },
     ],
     secretKeyCase(
       "private Envoy Gateway with an invalid external CA Secret key",
-      "gatewayRouting.caSecretKey",
+      "gatewayRouting.private.caSecretKey",
       "bad/key",
-      { ...externalGatewayRoutingValues, "gatewayRouting.caSecretName": "occ-private-ca" },
+      { ...externalGatewayRoutingValues, "gatewayRouting.private.caSecretName": "occ-private-ca" },
     ),
     [
       "private Envoy Gateway with leaf TLS colliding with installation Secret",
-      { ...gatewayRoutingValues, "gatewayRouting.tlsSecretName": "occ-installation-startup" },
+      {
+        ...gatewayRoutingValues,
+        "gatewayRouting.private.tlsSecretName": "occ-installation-startup",
+      },
     ],
     [
       "private Envoy Gateway with leaf TLS colliding with database Secret",
-      { ...gatewayRoutingValues, "gatewayRouting.tlsSecretName": "occ-database" },
+      { ...gatewayRoutingValues, "gatewayRouting.private.tlsSecretName": "occ-database" },
     ],
     [
       "private Envoy Gateway with leaf TLS colliding with Better Auth Secret",
-      { ...gatewayRoutingValues, "gatewayRouting.tlsSecretName": "occ-auth" },
+      { ...gatewayRoutingValues, "gatewayRouting.private.tlsSecretName": "occ-auth" },
     ],
     [
       "private Envoy Gateway with leaf TLS colliding with ChatGPT provider Secret",
       {
         ...gatewayRoutingValues,
         ...chatgptValues,
-        "gatewayRouting.tlsSecretName": "occ-chatgpt-admin",
+        "gatewayRouting.private.tlsSecretName": "occ-chatgpt-admin",
       },
     ],
     [
       "private Envoy Gateway with external CA trust colliding with leaf TLS Secret",
       {
         ...externalGatewayRoutingValues,
-        "gatewayRouting.caSecretName": "oce-agent-gateways-tls",
-        "gatewayRouting.caSecretKey": "ca.crt",
+        "gatewayRouting.private.caSecretName": "oce-agent-gateways-tls",
+        "gatewayRouting.private.caSecretKey": "ca.crt",
       },
     ],
     [
       "private Envoy Gateway with generated root CA colliding with leaf TLS Secret",
       {
         ...gatewayRoutingValues,
-        "gatewayRouting.tlsSecretName": gatewayRootSecret,
+        "gatewayRouting.private.tlsSecretName": gatewayRootSecret,
       },
     ],
     [
@@ -290,8 +275,8 @@ export function productionChartRendererRefusalCases({
       { ...gatewayRoutingValues, "gatewayRouting.tenantGatewayPort": "0" },
     ],
     [
-      "private Envoy Gateway with an invalid Envoy HTTPS target port",
-      { ...gatewayRoutingValues, "gatewayRouting.envoyHttpsTargetPort": "0" },
+      "private Envoy Gateway with an explicit Pod port",
+      { ...gatewayRoutingValues, "gatewayRouting.private.targetPort": "10443" },
     ],
   ];
 }

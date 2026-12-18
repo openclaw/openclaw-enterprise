@@ -9,6 +9,7 @@ import {
   access,
   chmod,
   lstat,
+  mkdtemp,
   open,
   readFile,
   readdir,
@@ -17,15 +18,18 @@ import {
   rmdir,
   writeFile,
 } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startObservabilityPhase } from "./observability-phase-notice.ts";
+import { advisoryOwner } from "./resource-names.ts";
 import { withStateLock } from "./state-lock.ts";
 import { quoteIdentifier, runPostgresAdmin } from "./postgres-admin.ts";
 import { runCommand } from "./command-supervision.ts";
 
 const repositoryRoot = resolve(fileURLToPath(new URL("../..", import.meta.url)));
-const composePostgresFile = join(repositoryRoot, "compose.postgres.yaml");
+const composePostgresFile = join(repositoryRoot, "compose.postgres.ci.yaml");
+const retainedComposePostgresFile = join(repositoryRoot, "compose.postgres.yaml");
 type CleanupResource = Record<string, unknown>;
 type K3dCleanupIdentity = {
   cluster: string;
@@ -293,14 +297,19 @@ function assertOwnedK3dFilesystem(
 
 function composeArgs(resource: CleanupResource, state: CleanupState, ...args: string[]) {
   assertResourceOwner(resource, state);
-  if (resource.composeFile !== composePostgresFile) {
+  if (
+    resource.composeFile !== composePostgresFile &&
+    resource.composeFile !== retainedComposePostgresFile
+  ) {
     throw new Error(`Refusing cleanup with unexpected Compose file: ${resource.composeFile}`);
   }
   assertOwnedName("openclaw_ci_pg_", resource.name, "Compose PostgreSQL project");
   if (Number(resource.port) === 55432) {
     throw new Error("Refusing to clean developer PostgreSQL port 55432.");
   }
-  return ["compose", "-f", resource.composeFile, "-p", resource.name, ...args];
+  // Retained journals can name the old shared file. The CI file keeps the same
+  // project, service and volume names, without applying developer port settings.
+  return ["compose", "-f", composePostgresFile, "-p", resource.name, ...args];
 }
 
 async function cleanupComposePostgres(
@@ -349,9 +358,12 @@ async function cleanupComposePostgres(
       `Refusing unconfirmed PostgreSQL bootstrap SQL ownership: ${resource.directory}`,
     );
   }
-  await execFile(process.env.OCC_DOCKER_BIN ?? "docker", args, {
+  const engine = process.env.OCC_DOCKER_BIN ?? "docker";
+  // The journal uses 0 until discovery succeeds, including on Podman.
+  const port = resource.port === 0 && basename(engine) === "podman" ? "" : String(resource.port);
+  await execFile(engine, args, {
     env: {
-      OCC_POSTGRES_PORT: String(resource.port),
+      OPENCLAW_CI_POSTGRES_PORT: port,
       ...(resource.directory === undefined
         ? {}
         : { OPENCLAW_CI_POSTGRES_INIT_SQL: join(resource.directory, "init-local.sql") }),
@@ -455,6 +467,66 @@ async function emptyK3dSharedStorage(resource: CleanupResource & { directory: st
   ]);
 }
 
+// k3d cluster delete rewrites the active kubeconfig and removes its per-cluster
+// kubeconfig under XDG_CONFIG_HOME. Give both writes private temporary targets
+// so cleanup never modifies ~/.kube/config or fails on a read-only KUBECONFIG.
+async function deleteK3dClusterWithPrivateConfig(
+  k3d: string,
+  clusterName: string,
+  run: CommandRunner,
+) {
+  const parent = resolve(tmpdir());
+  if (parent.includes(delimiter)) {
+    throw new Error(
+      `Temporary directory for k3d cluster deletion contains the kubeconfig path list separator "${delimiter}". ` +
+        `Set TMPDIR to the absolute path of a writable directory with no "${delimiter}" in the path. Then retry cleanup.`,
+    );
+  }
+  const dir = await mkdtemp(join(parent, "occ-ci-k3d-delete-"));
+  let deleteError: unknown;
+  let failed = false;
+  try {
+    await chmod(dir, 0o700);
+    const config = join(dir, "kubeconfig");
+    const file = await open(
+      config,
+      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+      0o600,
+    );
+    try {
+      await file.writeFile("apiVersion: v1\nkind: Config\n", "utf8");
+      await file.chmod(0o600);
+    } finally {
+      await file.close();
+    }
+    await run(k3d, ["cluster", "delete", clusterName], {
+      env: {
+        ...process.env,
+        KUBECONFIG: config,
+        XDG_CONFIG_HOME: dir,
+      },
+    });
+  } catch (error) {
+    deleteError = error;
+    failed = true;
+  }
+  try {
+    await rm(dir, { recursive: true, force: true });
+  } catch (removeError) {
+    if (failed) {
+      throw new AggregateError(
+        [deleteError, removeError],
+        `k3d cluster delete failed and removing private temporary directory failed: ${String(errorMessage(deleteError) ?? deleteError)}`,
+        { cause: removeError },
+      );
+    }
+    throw removeError;
+  }
+  if (failed) {
+    throw deleteError;
+  }
+}
+
 // Delete an owned cluster and its exact cluster-labelled Docker resources, and
 // verify none remain. Preparation also calls this to discard a cluster whose
 // create timed out before it retries; it keeps the cluster's directory.
@@ -485,7 +557,7 @@ async function deleteOwnedK3dCluster(
     return clusters;
   };
   if ((await listClusters()).some((cluster) => cluster.name === resource.name)) {
-    await run(k3d, ["cluster", "delete", resource.name]);
+    await deleteK3dClusterWithPrivateConfig(k3d, resource.name, run);
   }
   if ((await listClusters()).some((cluster) => cluster.name === resource.name)) {
     throw new Error(`Owned k3d cluster remains after deletion: ${resource.name}`);
@@ -931,13 +1003,17 @@ async function dropDatabases(
   return results;
 }
 
-async function readStateIfPresent(
-  path: string,
-  { requireJournal, expectedStateSha256, expectedCleanupOwner }: CleanupAuthority,
-) {
+async function readStateIfPresent(path: string, authority: CleanupAuthority) {
+  const { requireJournal, expectedStateSha256, expectedCleanupOwner } = authority;
   requireJournal?.(true);
   try {
-    return await readState(path, expectedStateSha256, expectedCleanupOwner !== undefined);
+    const state = await readState(path, expectedStateSha256, expectedCleanupOwner !== undefined);
+    if (expectedCleanupOwner !== undefined) {
+      assert.equal(state.cleanupOwner, expectedCleanupOwner, "CI cleanup owner mismatch");
+      assert.equal(state.statePath, path, "CI cleanup state path mismatch");
+      assert.equal(state.lane, authority.expectedCleanupLane, "CI cleanup lane mismatch");
+    }
+    return state;
   } catch (error) {
     if (errorCode(error) === "ENOENT") {
       requireJournal?.(false);
@@ -945,6 +1021,19 @@ async function readStateIfPresent(
     }
     throw error;
   }
+}
+
+// Validate before the runner opens environment or provenance files, and before
+// cleanup can attribute a failure to a sibling's result. Cleanup checks again
+// under the journal lock before acting on any resources.
+export async function advisoryJournal(lane: string, path: string, results?: string) {
+  const owner = advisoryOwner(lane, path, results);
+  if (owner === undefined) {
+    return undefined;
+  }
+  const authority = { expectedCleanupOwner: owner, expectedCleanupLane: lane };
+  const state = await readStateIfPresent(path, authority);
+  return { authority, present: state !== undefined };
 }
 
 async function stateExists(path: string, regularFile = false) {
@@ -974,11 +1063,6 @@ async function cleanupLockedResourceIds(
   if (!state) {
     assert.equal(authority.expectedStateSha256, undefined, "bound cleanup state is missing");
     return false;
-  }
-  if (authority.expectedCleanupOwner !== undefined) {
-    assert.equal(state.cleanupOwner, authority.expectedCleanupOwner, "CI cleanup owner mismatch");
-    assert.equal(state.statePath, path, "CI cleanup state path mismatch");
-    assert.equal(state.lane, authority.expectedCleanupLane, "CI cleanup lane mismatch");
   }
   if (authority.k3dIdentity) {
     assert.equal(state.resources.length, 1, "bound cleanup requires exactly one cluster resource");
@@ -1066,6 +1150,12 @@ async function main() {
   if (!args.state) {
     throw new Error("--state is required.");
   }
+  const job = await advisoryJournal(basename(args.state, ".json"), args.state, args.results);
+  if (job && !job.present) {
+    // Setup may have failed before creating a journal. Never certify existing results then.
+    assert.ok(!args.results || !(await stateExists(args.results)), "Missing Advisory journal");
+    return;
+  }
   // Match the composite's lane paths even when preparation left no journal.
   const runnerTemp = process.env.RUNNER_TEMP;
   const finishTiming =
@@ -1082,8 +1172,8 @@ async function main() {
   try {
     let processedState: boolean;
     try {
-      const owner = args["cleanup-owner"];
-      const lane = args.lane;
+      const owner = job?.authority.expectedCleanupOwner ?? args["cleanup-owner"];
+      const lane = job?.authority.expectedCleanupLane ?? args.lane;
       assert.equal(
         owner !== undefined,
         lane !== undefined,

@@ -1,6 +1,8 @@
 package occcli
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -147,7 +149,6 @@ func TestMissingCommandsPointAtWhatOCCOffers(t *testing.T) {
 		{[]string{"configuration", "list"}, `unknown command "list" for "occ configuration". occ has no configuration list; the CONFIGURATION column of "occ agent list" shows each Agent's Configuration ID.`},
 		// A one-letter typo of a subcommand gets a suggestion (finding D765).
 		{[]string{"agent", "lst"}, `unknown command "lst" for "occ agent"; did you mean "occ agent list"?`},
-		{[]string{"secrets"}, `unknown command "secrets" for "occ"; did you mean "occ secret"?`},
 		{[]string{"agent", "gat"}, `unknown command "gat" for "occ agent"; did you mean "occ agent get"?`},
 		// A prefix suggests only one unambiguous command, and only from two characters.
 		{[]string{"agent", "up"}, `unknown command "up" for "occ agent"; did you mean "occ agent update"?`},
@@ -176,7 +177,6 @@ func TestEmptyListsSayTheyAreFilteredByReadAccess(t *testing.T) {
 		responses map[string]string
 		want      string
 	}{
-		{[]string{"secret", "list"}, map[string]string{namespacePath + "/secrets": `[]`}, "No Secrets you can read.\n"},
 		{[]string{"agent", "list"}, map[string]string{namespacePath + "/agents": `[]`}, "No Agents you can read.\n"},
 		{[]string{"service-account", "list"}, map[string]string{namespacePath + "/service-accounts": `[]`}, "No ServiceAccounts you can read.\n"},
 		{
@@ -191,15 +191,16 @@ func TestEmptyListsSayTheyAreFilteredByReadAccess(t *testing.T) {
 		}
 	}
 	// Structured output stays an empty array.
-	out, _, err := runOCC(t, map[string]string{"GET /namespaces/" + testNamespaceID + "/secrets": `[]`}, "--namespace", testNamespaceID, "secret", "list", "-o", "json")
+	out, _, err := runOCC(t, map[string]string{"GET /namespaces/" + testNamespaceID + "/agents": `[]`}, "--namespace", testNamespaceID, "agent", "list", "-o", "json")
 	if err != nil || strings.TrimSpace(out) != "[]" {
-		t.Errorf("secret list -o json = %q, %v", out, err)
+		t.Errorf("agent list -o json = %q, %v", out, err)
 	}
 }
 
 func TestDeployNamesANewRevisionTheDeployerCannotRead(t *testing.T) {
 	agentPath := "/namespaces/" + testNamespaceID + "/agents/" + testAgentID
-	revision := `{"id":"` + testRevision1ID + `","revision":2,"agentId":"` + testAgentID + `","configurationId":"cfg_77777777-7777-4777-8777-777777777777"}`
+	const configurationID = "cfg_77777777-7777-4777-8777-777777777777"
+	revision := `{"id":"` + testRevision1ID + `","revision":2,"namespaceId":"` + testNamespaceID + `","agentId":"` + testAgentID + `","configurationId":"` + configurationID + `"}`
 	notice := "notice: you cannot read new revision " + testRevision1ID + ", so deployment-status and logs cannot show its outcome. Ask an Installation administrator for AgentRevision read on it.\n"
 	for _, test := range []struct {
 		name   string
@@ -212,8 +213,8 @@ func TestDeployNamesANewRevisionTheDeployerCannotRead(t *testing.T) {
 		out, errOut, requested, err := runOCCWithNotices(t, map[string]string{
 			"POST " + agentPath + "/deploy":                        revision,
 			"GET " + agentPath + "/deployments/" + testRevision1ID: test.status,
-		}, "--namespace", testNamespaceID, "agent", "deploy", testAgentID)
-		if err != nil || !strings.Contains(out, testRevision1ID) {
+		}, "--namespace", testNamespaceID, "agent", "deploy", testAgentID, "-o", "json")
+		if err != nil || !strings.Contains(out, testRevision1ID) || !strings.Contains(out, configurationID) {
 			t.Fatalf("%s: deploy = %q, %v", test.name, out, err)
 		}
 		if errOut != test.want {
@@ -228,8 +229,199 @@ func TestDeployNamesANewRevisionTheDeployerCannotRead(t *testing.T) {
 func TestOrdinaryDeployLostResponseAdvisesCheckingRevisions(t *testing.T) {
 	path := "/namespaces/" + testNamespaceID + "/agents/" + testAgentID + "/deploy"
 	notices := runOCCWithDroppedReply(t, path, "--namespace", testNamespaceID, "agent", "deploy", testAgentID)
-	if !strings.Contains(notices, "agent revisions "+testAgentID) || !strings.Contains(notices, "agent deployment-status "+testAgentID+" REVISION_ID") || strings.Contains(notices, "recover-first-deployment") {
+	assertOrdinaryDeployRecovery(t, notices)
+}
+
+func assertOrdinaryDeployRecovery(t *testing.T, notices string) {
+	t.Helper()
+	prefix := "occ --namespace " + testNamespaceID + " agent "
+	if !strings.Contains(notices, prefix+"revisions "+testAgentID) ||
+		!strings.Contains(notices, prefix+"deployment-status "+testAgentID+" REVISION_ID") ||
+		strings.Contains(notices, "recover-first-deployment") {
 		t.Errorf("stderr = %q, want guidance to check the Agent's revisions", notices)
+	}
+}
+
+func TestOrdinaryDeployHTTPFailure(t *testing.T) {
+	const path = "/namespaces/" + testNamespaceID + "/agents/" + testAgentID + "/deploy"
+	const unknown = "The operation outcome is unknown. Do not retry automatically; inspect current state before a deliberate new action."
+	const revision = `{"data":{"id":"` + testRevision1ID + `","namespaceId":"` + testNamespaceID + `","agentId":"` + testAgentID + `"},"meta":{"requestId":"untrusted-value"}}`
+	const failure = `{"error":{"code":"FORBIDDEN","message":"untrusted-value"}}`
+	for _, test := range []struct {
+		status      int
+		body        string
+		delay       time.Duration
+		want        string
+		badChecksum bool
+	}{
+		{408, "", 0, "HTTP 408", false},
+		{502, "Bad Gateway", 67 * time.Second, "HTTP 502", false},
+		{503, `{"error":{"code":"DEPENDENCY_UNAVAILABLE","message":"` + unknown + `"}}`, 67 * time.Second, "HTTP 503): DEPENDENCY_UNAVAILABLE: " + unknown, false},
+		{429, `{"error":{"code":"RATE_LIMITED","message":"Too many requests."}}`, 67 * time.Second, "HTTP 429): RATE_LIMITED: Too many requests.", false},
+		{502, failure, 67 * time.Second, "HTTP 502", true},
+		{408, failure, 0, "HTTP 408", true},
+		{202, revision, 67 * time.Second, "HTTP 202", true},
+	} {
+		name := http.StatusText(test.status)
+		if test.badChecksum {
+			name += " with invalid gzip checksum"
+		}
+		t.Run(name, func(t *testing.T) {
+			body := []byte(test.body)
+			if test.badChecksum {
+				var buf bytes.Buffer
+				compressed := gzip.NewWriter(&buf)
+				if _, err := compressed.Write(body); err != nil {
+					t.Fatal(err)
+				}
+				if err := compressed.Close(); err != nil {
+					t.Fatal(err)
+				}
+				// The reader can return the entire JSON document before rejecting the checksum.
+				body = buf.Bytes()
+				body[len(body)-8] ^= 1
+			}
+			var calls atomic.Int32
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if r.Method != http.MethodPost || r.URL.RequestURI() != path {
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.RequestURI())
+				}
+				if test.delay > 0 {
+					w.Header().Set("Retry-After", "67")
+				}
+				if test.badChecksum {
+					w.Header().Set("Content-Encoding", "gzip")
+				}
+				w.WriteHeader(test.status)
+				_, _ = w.Write(body)
+			})
+			out, notices, err := runOCCAgainst(t, handler, "--ca-bundle=", "--namespace", testNamespaceID, "agent", "deploy", testAgentID, "-o", "json")
+			var apiErr *occclient.APIError
+			if !errors.As(err, &apiErr) || apiErr.Status != test.status || apiErr.RetryAfter != test.delay || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("error = %v, want %q with delay %v", err, test.want, test.delay)
+			}
+			if test.badChecksum && (!errors.Is(err, gzip.ErrChecksum) || apiErr.Code != "" || strings.Contains(notices+err.Error(), "untrusted-value")) {
+				t.Errorf("want checksum failure without response data: %q, %v", notices, err)
+			}
+			if out != "" || calls.Load() != 1 {
+				t.Fatalf("stdout = %q, requests = %d, want no output and one POST", out, calls.Load())
+			}
+			if test.status == http.StatusTooManyRequests {
+				if notices != "" || err.Error() != apiErr.Error() || !strings.Contains(err.Error(), "Retry after 67s.") {
+					t.Errorf("rate limit lost its usual guidance: %q, %v", notices, err)
+				}
+				return
+			}
+			assertOrdinaryDeployRecovery(t, notices)
+			diagnostic := notices + err.Error()
+			if !strings.Contains(notices, "Do not retry") || strings.Contains(diagnostic, "Retry after ") {
+				t.Errorf("want guidance against retrying the deploy: %q", diagnostic)
+			}
+			if strings.Contains(diagnostic, "Retry-After delay of 67s") != (test.delay > 0) {
+				t.Errorf("want only the reported delay, without a retry instruction: %q", diagnostic)
+			}
+		})
+	}
+}
+
+func TestOrdinaryDeployAuditLookup(t *testing.T) {
+	const id = "req_11111111-1111-4111-8111-111111111111"
+	const other = "req_22222222-2222-4222-8222-222222222222"
+	const contentType = "application/json; charset=utf-8"
+	const message = "A required platform dependency is unavailable."
+	const problem = `"error":{"code":"DEPENDENCY_UNAVAILABLE","message":"` + message + `"}`
+	const field = `"requestId":"` + id + `"`
+	const body = `{` + problem + `,"meta":{` + field + `}}`
+	for _, test := range []struct {
+		name        string
+		status      int
+		contentType string
+		ids         []string
+		body        string
+		wantHint    bool
+	}{
+		{"matching reply", 503, contentType, []string{id}, body, true},
+		{"no header", 503, contentType, nil, body, false},
+		{"no metadata", 503, contentType, []string{id}, `{` + problem + `}`, false},
+		{"different request", 503, contentType, []string{other}, body, false},
+		{"duplicate header", 503, contentType, []string{id, id}, body, false},
+		{"conflicting trailer", 503, contentType, []string{id}, body, false},
+		{"duplicate member", 503, contentType, []string{id}, `{` + problem + `,"meta":{` + field + `,"request\u0049d":"` + id + `"}}`, false},
+		{"invalid ID", 503, contentType, []string{"private-value"}, strings.Replace(body, id, "private-value", 1), false},
+		{"message at limit", 503, contentType, []string{id}, strings.Replace(body, message, strings.Repeat("é", 256), 1), true},
+		{"oversized message", 503, contentType, []string{id}, strings.Replace(body, message, strings.Repeat("a", 257), 1), false},
+		{"control in message", 503, contentType, []string{id}, strings.Replace(body, message, `line\nbreak`, 1), false},
+		{"unexpected metadata", 503, contentType, []string{id}, strings.Replace(body, field, field+`,"extra":"private-value"`, 1), false},
+		{"conflicting success", 503, contentType, []string{id}, `{"data":{},` + body[1:], false},
+		{"unexpected details", 503, contentType, []string{id}, strings.Replace(body, problem, problem[:len(problem)-1]+`,"details":null}`, 1), false},
+		{"truncated", 503, contentType, []string{id}, body[:len(body)-1], false},
+		{"gateway page", 503, "text/html", []string{id}, body, false},
+		{"other error", 503, contentType, []string{id}, strings.Replace(body, "DEPENDENCY_UNAVAILABLE", "NOT_IMPLEMENTED", 1), false},
+		{"other status", 502, contentType, []string{id}, body, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var calls atomic.Int32
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if r.Method != http.MethodPost || r.URL.RequestURI() != "/namespaces/"+testNamespaceID+"/agents/"+testAgentID+"/deploy" {
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.RequestURI())
+				}
+				w.Header().Set("Content-Type", test.contentType)
+				for _, value := range test.ids {
+					w.Header().Add("X-Request-ID", value)
+				}
+				w.WriteHeader(test.status)
+				_, _ = io.WriteString(w, test.body)
+				if test.name == "conflicting trailer" {
+					w.(http.Flusher).Flush()
+					w.Header().Set(http.TrailerPrefix+"X-Request-ID", other)
+				}
+			})
+			out, notices, err := runOCCAgainst(t, handler, "--ca-bundle=", "--namespace", testNamespaceID, "agent", "deploy", testAgentID, "-o", "json")
+			if err == nil || out != "" || calls.Load() != 1 {
+				t.Fatalf("stdout = %q, error = %v, requests = %d", out, err, calls.Load())
+			}
+			assertOrdinaryDeployRecovery(t, notices)
+			if strings.Contains(notices, "audit lookup hint") != test.wantHint ||
+				strings.Contains(notices, id) != test.wantHint ||
+				strings.Contains(notices, other) || strings.Contains(notices+err.Error(), "private-value") {
+				t.Errorf("unexpected lookup guidance: %q, %v", notices, err)
+			}
+		})
+	}
+}
+
+func TestOrdinaryDeployRejectsUnconfirmedRevision(t *testing.T) {
+	post := "POST /namespaces/" + testNamespaceID + "/agents/" + testAgentID + "/deploy"
+	const id = `"id":"` + testRevision1ID + `"`
+	const namespace = `"namespaceId":"` + testNamespaceID + `"`
+	const agent = `"agentId":"` + testAgentID + `"`
+	for _, test := range []struct {
+		name string
+		data string
+	}{
+		{"malformed", `{"private":"untrusted-value"`},
+		{"null", `null`},
+		{"missing revision", `{` + namespace + `,` + agent + `}`},
+		{"invalid revision", `{"id":"rev_untrusted-value",` + namespace + `,` + agent + `}`},
+		{"missing Namespace", `{` + id + `,` + agent + `}`},
+		{"different Namespace", `{` + id + `,"namespaceId":"ns_66666666-6666-4666-8666-666666666666",` + agent + `}`},
+		{"missing Agent", `{` + id + `,` + namespace + `}`},
+		{"different Agent", `{` + id + `,` + namespace + `,"agentId":"agt_66666666-6666-4666-8666-666666666666"}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			out, notices, requests, err := runOCCWithNotices(t, map[string]string{
+				post: `raw:202 {"data":` + test.data + `,"meta":{"requestId":"untrusted-value"}}`,
+			}, "--namespace", testNamespaceID, "agent", "deploy", testAgentID, "-o", "json")
+			if err == nil || out != "" || !slices.Equal(requests, []string{post}) {
+				t.Fatalf("error = %v, stdout = %q, requests = %v; want failure after one POST with no output", err, out, requests)
+			}
+			if strings.Contains(notices+err.Error(), "untrusted-value") {
+				t.Fatal("invalid deployment response leaked")
+			}
+			assertOrdinaryDeployRecovery(t, notices)
+		})
 	}
 }
 
@@ -293,6 +485,10 @@ func TestOrdinaryDeployRefusalKeepsAPIError(t *testing.T) {
 	assertMutationRefusalKeepsAPIError(t, post, "--namespace", testNamespaceID, "agent", "deploy", testAgentID)
 }
 
+func TestOrdinaryStopRefusalKeepsAPIError(t *testing.T) {
+	assertMutationRefusalKeepsAPIError(t, stopRequest, "--namespace", testNamespaceID, "agent", "stop", testAgentID)
+}
+
 func TestNamespaceCreateRefusalKeepsAPIError(t *testing.T) {
 	assertMutationRefusalKeepsAPIError(t, "POST /namespaces", "namespace", "create", "team-support")
 }
@@ -308,34 +504,6 @@ func assertMutationRefusalKeepsAPIError(t *testing.T, post string, args ...strin
 	}
 	if out != "" || notices != "" {
 		t.Errorf("stdout = %q, stderr = %q; a refusal should carry only the API error", out, notices)
-	}
-}
-
-func TestStopOnAnAgentThatNeverRanSaysNothingRuns(t *testing.T) {
-	agentPath := "/namespaces/" + testNamespaceID + "/agents/" + testAgentID
-	stopped := `{"id":"` + testAgentID + `","name":"draft","namespaceId":"` + testNamespaceID + `","desiredRuntimeState":"stopped"}`
-	deploy := `"occ --namespace ` + testNamespaceID + ` agent deploy ` + testAgentID + `"`
-	for _, test := range []struct {
-		name   string
-		before string
-		want   string
-	}{
-		{"never ran", stopped, "notice: No version is running, so there is nothing to stop. Run " + deploy + " to start the Agent.\n"},
-		// A first deployment in progress has no active revision yet, but it runs.
-		{"first deploy", `{"id":"` + testAgentID + `","desiredRuntimeState":"running"}`, "notice: stop requested; run " + deploy + " to start the Agent again\n"},
-		// A second stop while the first still shuts down says so (finding D765).
-		// The earlier stop may still run or may have failed, so the notice claims neither.
-		{"stopping", `{"id":"` + testAgentID + `","desiredRuntimeState":"stopped","activeRevisionId":"` + testRevision1ID + `"}`, "notice: a stop of Agent " + testAgentID + ` was already requested and has not finished; run "occ --namespace ` + testNamespaceID + ` agent get ` + testAgentID + `" to see its state, or ` + deploy + " to start it again\n"},
-		// A caller who cannot read the Agent learns nothing from the read.
-		{"unreadable", `raw:403 {"error":{"code":"FORBIDDEN","message":"Not authorized: this needs Agent read on Agent ` + testAgentID + `."}}`, "notice: stop requested; run " + deploy + " to start the Agent again\n"},
-	} {
-		_, errOut, _, err := runOCCWithNotices(t, map[string]string{
-			"GET " + agentPath:            test.before,
-			"POST " + agentPath + "/stop": stopped,
-		}, "--namespace", testNamespaceID, "agent", "stop", testAgentID)
-		if err != nil || errOut != test.want {
-			t.Errorf("%s: stop = %q, %v; want %q", test.name, errOut, err, test.want)
-		}
 	}
 }
 

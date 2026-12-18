@@ -1,15 +1,12 @@
-import {
-  SOURCE_PROVIDER_PRESET_CONFIG_KEY,
-  type SourceProviderPresetId,
-} from "./model-providers.ts";
+import { SOURCE_PROVIDER_PRESET_CONFIG_KEY } from "./model-providers.ts";
 import {
   parseRepositoryNetworkPolicyCeiling,
   RepositoryNetworkPolicyAdmissionError,
   type RepositoryNetworkPolicyCeiling,
 } from "./repository-network-policy.ts";
 
-/** The managed static Source preset for a GitHub repository token. It is not a model credential. */
-export const GITHUB_SOURCE_PRESET_ID = "github" satisfies SourceProviderPresetId;
+/** The managed static Source preset for GitHub repository access. */
+export const GITHUB_SOURCE_PRESET_ID = "github";
 
 /**
  * The `github` Source's repository ceiling: `owner/name:read` or `owner/name:write` entries,
@@ -30,13 +27,14 @@ export function isRepositoryTokenSource(source: {
 // The documented prefix of a GitHub fine-grained personal access token.
 const FINE_GRAINED_TOKEN_PREFIX = "github_pat_";
 
-/**
- * Whether a value carries the fine-grained personal access token prefix. It reads only the
- * prefix and the length; no other character is returned or retained.
- */
+/** Check the token class and the material limits for delivery through OpenShell. */
 export function isGitHubFineGrainedToken(value: string): boolean {
   return (
-    value.length > FINE_GRAINED_TOKEN_PREFIX.length && value.startsWith(FINE_GRAINED_TOKEN_PREFIX)
+    value.length > FINE_GRAINED_TOKEN_PREFIX.length &&
+    value.length <= 16_384 &&
+    value.startsWith(FINE_GRAINED_TOKEN_PREFIX) &&
+    !/[^!-~]/.test(value) &&
+    !value.includes("openshell:resolve:")
   );
 }
 

@@ -1,3 +1,4 @@
+import { waitUntil } from "../helpers/wait-for.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
@@ -28,7 +29,9 @@ export function registerRepositoryCleanupAuthorityCases(): void {
       `failed Agent stop protects later admissions while Agent is ${desiredState}`,
       requiresPostgres,
       async (context) => {
-        const { pool, queue } = await dependencies(context);
+        const { pool, queue, waitForAudit } = await dependencies(context, {
+          controlPlaneAuditEnabled: true,
+        });
         const {
           namespaceId,
           agents: [agentId, unrelatedAgentId],
@@ -68,10 +71,29 @@ export function registerRepositoryCleanupAuthorityCases(): void {
           await readQueueRow(pool, repositoryCleanupKey(later.revisionId, sourceKey)),
           undefined,
         );
-        assert.equal(
-          (await readQueueRow(pool, repositoryCleanupKey(old.revisionId, sourceKey)))?.actor_id,
-          "principal-stop-source",
+        const cleanupKey = repositoryCleanupKey(old.revisionId, sourceKey);
+        assert.equal((await readQueueRow(pool, cleanupKey))?.actor_id, "principal-stop-source");
+        // The failed work creates a new cleanup job. Its queue event belongs to the exact
+        // retained revision and does not inherit the failed Stop claim as its own attempt.
+        await waitForAudit();
+        const recorded = await pool.query(
+          `SELECT actor_id, namespace_id, resource_kind, resource_id, outcome,
+                  details->>'agentId' AS agent_id, details->>'attemptId' AS attempt_id
+           FROM occ.audit_events WHERE action = 'openclaw.controller_work.queued'
+             AND details->>'workId' = $1 AND details->>'reasonCode' = 'REPOSITORY_CLEANUP_QUEUED'`,
+          [cleanupKey],
         );
+        assert.deepEqual(recorded.rows, [
+          {
+            actor_id: "principal-stop-source",
+            namespace_id: namespaceId,
+            resource_kind: "agent_revision",
+            resource_id: old.revisionId,
+            outcome: "success",
+            agent_id: agentId,
+            attempt_id: null,
+          },
+        ]);
         await completeCleanupWork(queue, old.revisionId, sourceKey);
       },
     );
@@ -302,7 +324,7 @@ export function registerRepositoryCleanupAuthorityCases(): void {
     "maintenance continuation and successor enqueue commit together or preserve existing sessions on rollback",
     requiresPostgres,
     async (context) => {
-      const { pool, queue, PostgresWorkQueue } = await dependencies(context);
+      const { pool, queue, waitForAudit, state } = await dependencies(context);
       const {
         namespaceId,
         agents: [agentId],
@@ -322,45 +344,42 @@ export function registerRepositoryCleanupAuthorityCases(): void {
         actorId: "principal-conflicting-successor",
       });
       const before = await readRepositoryAttempts(pool, owner.revisionId);
-      const client = await pool.connect();
-      try {
-        await client.query<never>("BEGIN");
-        const transactionQueue = new PostgresWorkQueue(client);
-        await transactionQueue.fail(
-          claim,
-          { code: "MAINTENANCE_OUTAGE" },
-          { continuingRevision: true },
-        );
-        await assert.rejects(
-          transactionQueue.enqueue(
+      await assert.rejects(
+        state.transactWithQueue(async (_unit, transactionQueue) => {
+          await transactionQueue.fail(
+            claim,
+            { code: "MAINTENANCE_OUTAGE" },
+            { continuingRevision: true },
+          );
+          await transactionQueue.enqueue(
             revisionWork(namespaceId, successorKey, agentId, owner.revisionId),
-          ),
-          {
-            name: "ResourceConflictError",
-            message:
-              "The controller work idempotency key already belongs to another owner or actor.",
-          },
-        );
-        await client.query<never>("ROLLBACK");
-        assert.equal((await readQueueRow(pool, sourceKey))?.state, "claimed");
-        assert.deepEqual(await readRepositoryAttempts(pool, owner.revisionId), before);
-        assert.equal(
-          await readQueueRow(
-            pool,
-            repositoryCleanupKey(owner.revisionId, sourceKey, "terminal-runtime"),
-          ),
-          undefined,
-        );
-        assert.equal(
-          (
-            await pool.query<{ id: string }>(
-              "SELECT id FROM occ.audit_events WHERE resource_id = $1 AND details->>'reasonCode' = 'MAINTENANCE_OUTAGE'",
-              [owner.revisionId],
-            )
-          ).rowCount,
-          0,
-        );
-        await client.query<never>("BEGIN");
+          );
+        }),
+        {
+          name: "ResourceConflictError",
+          message: "The controller work idempotency key already belongs to another owner or actor.",
+        },
+      );
+      await waitForAudit();
+      assert.equal((await readQueueRow(pool, sourceKey))?.state, "claimed");
+      assert.deepEqual(await readRepositoryAttempts(pool, owner.revisionId), before);
+      assert.equal(
+        await readQueueRow(
+          pool,
+          repositoryCleanupKey(owner.revisionId, sourceKey, "terminal-runtime"),
+        ),
+        undefined,
+      );
+      assert.equal(
+        (
+          await pool.query<{ id: string }>(
+            "SELECT id FROM occ.audit_events WHERE resource_id = $1 AND details->>'reasonCode' = 'MAINTENANCE_OUTAGE'",
+            [owner.revisionId],
+          )
+        ).rowCount,
+        0,
+      );
+      await state.transactWithQueue(async (_unit, transactionQueue) => {
         await transactionQueue.fail(
           claim,
           { code: "MAINTENANCE_OUTAGE" },
@@ -374,10 +393,7 @@ export function registerRepositoryCleanupAuthorityCases(): void {
             owner.revisionId,
           ),
         );
-        await client.query<never>("COMMIT");
-      } finally {
-        client.release();
-      }
+      });
       assert.equal((await readQueueRow(pool, sourceKey))?.state, "failed_permanent");
       assert.deepEqual(await readRepositoryAttempts(pool, owner.revisionId), before);
       assert.equal(
@@ -391,6 +407,7 @@ export function registerRepositoryCleanupAuthorityCases(): void {
         (await readQueueRow(pool, `agent_revision:${owner.revisionId}:maintenance:3`))?.actor_id,
         claim.actorId,
       );
+      await waitForAudit();
       assert.equal(
         (
           await pool.query<{ id: string }>(
@@ -523,7 +540,9 @@ export function registerRepositoryCleanupAuthorityCases(): void {
     "a still-current Namespace deletion claim requeues completed cleanup for a later closing obligation",
     requiresPostgres,
     async (context) => {
-      const { pool, queue } = await dependencies(context);
+      const { pool, queue, state, auditPool, waitForAudit } = await dependencies(context, {
+        controlPlaneAuditEnabled: true,
+      });
       const {
         namespaceId,
         agents: [agentId],
@@ -538,9 +557,40 @@ export function registerRepositoryCleanupAuthorityCases(): void {
       const sourceKey = `queue-delete-register:${randomUUID()}`;
       await queue.enqueue(namespaceWork(namespaceId, sourceKey, new Date(0), "deleted"));
       const source = await claimExpected(queue, sourceKey);
-      const registered = await queue.enqueueRepositoryCleanup(source, owner);
-      assert.ok(registered);
+      const cleanupKey = repositoryCleanupKey(owner.revisionId, sourceKey);
+      const queuedRecordCount = async () =>
+        (
+          await pool.query(
+            `SELECT id FROM occ.audit_events WHERE action = 'openclaw.controller_work.queued'
+               AND details->>'workId' = $1 AND details->>'attemptId' IS NULL`,
+            [cleanupKey],
+          )
+        ).rowCount;
+
+      // Limit only the writer connection. Registration must persist while the
+      // real PostgreSQL capacity guard is still rejecting queued observations.
+      await waitForAudit();
+      const before = state.auditDelivery.health().failedDeliveries;
+      await auditPool.query("SET occ.control_plane_audit_max_bytes = '1'");
+      let registered;
+      try {
+        registered = await queue.enqueueRepositoryCleanup(source, owner);
+        assert.ok(registered);
+        await waitUntil(
+          "capacity rejection",
+          () => state.auditDelivery.health().failedDeliveries > before,
+        );
+        assert.equal((await readQueueRow(pool, cleanupKey))?.state, "queued");
+        assert.equal(await queuedRecordCount(), 0);
+      } finally {
+        await auditPool.query("RESET occ.control_plane_audit_max_bytes");
+      }
+      await waitForAudit();
+      assert.equal(await queuedRecordCount(), 1);
+      assert.equal((await queue.enqueueRepositoryCleanup(source, owner))?.state, "queued");
       const cleanup = await claimExpected(queue, registered.idempotencyKey);
+      assert.equal((await queue.enqueueRepositoryCleanup(source, owner))?.state, "claimed");
+      assert.equal(await queuedRecordCount(), 1);
       const [closingAdmissionId, lateAdmissionId] = owner.admissionIds;
       assert.ok(closingAdmissionId && lateAdmissionId);
       await pool.query<never>(
@@ -560,6 +610,8 @@ export function registerRepositoryCleanupAuthorityCases(): void {
       assert.equal(requeued.state, "queued");
       assert.equal(requeued.actorId, source.actorId);
       assert.equal((await readQueueRow(pool, registered.idempotencyKey))?.completed_at, null);
+      await waitForAudit();
+      assert.equal(await queuedRecordCount(), 2, "new closing work needs a new queue record");
       const replay = await claimExpected(queue, registered.idempotencyKey);
       await pool.query<never>(
         "UPDATE occ.repository_session_attempts SET phase = 'disposed', updated_at = clock_timestamp() WHERE admission_id = $1",

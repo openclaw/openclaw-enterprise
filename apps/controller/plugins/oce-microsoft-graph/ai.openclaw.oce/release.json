@@ -1,0 +1,57 @@
+{
+  "placement": {
+    "harnessId": "openclaw",
+    "mode": "dedicated",
+    "computeImplementations": ["occ/kubernetes", "kubernetes-local"]
+  },
+  "skill": "oce-microsoft-graph",
+  "skillSha256": "f678573a29e84b3b5f3ac1f4af7eb63ed4be67315126a6854f9f56ffdaf9a89e",
+  "credentials": {
+    "account": {
+      "label": "Microsoft account",
+      "delivery": {
+        "role": "harness",
+        "env": "MICROSOFT_GRAPH_TOKEN",
+        "presentation": "bearer"
+      }
+    }
+  },
+  "requests": [
+    {
+      "binary": "/**",
+      "method": "GET",
+      "host": "graph.microsoft.com",
+      "path": "/**"
+    },
+    {
+      "binary": "/**",
+      "method": "POST",
+      "host": "graph.microsoft.com",
+      "path": "/**"
+    },
+    {
+      "binary": "/**",
+      "method": "PUT",
+      "host": "graph.microsoft.com",
+      "path": "/**"
+    },
+    {
+      "binary": "/**",
+      "method": "PATCH",
+      "host": "graph.microsoft.com",
+      "path": "/**"
+    },
+    {
+      "binary": "/**",
+      "method": "DELETE",
+      "host": "graph.microsoft.com",
+      "path": "/**"
+    },
+    {
+      "binary": "/**",
+      "method": "HEAD",
+      "host": "graph.microsoft.com",
+      "path": "/**"
+    }
+  ]
+}

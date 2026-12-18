@@ -13,6 +13,9 @@ Choose [local tests](local.md) to check a change, or open the
 each result proves. Run commands from the repository root. This page links test
 suites and setup for dependencies such as databases, clusters, and providers.
 
+When you add a test, [choose its scenario](scenario-taxonomy.md) and
+[register it in CI](ci.md#register-a-test-under-a-scenario).
+
 | Test                  | Purpose                                               | Location                                                                    |
 | --------------------- | ----------------------------------------------------- | --------------------------------------------------------------------------- |
 | Conformance           | Unit-style domain and Driver contract checks.         | [`tests/conformance`](../../tests/conformance)                              |
@@ -114,7 +117,7 @@ only resources created by the run.
 - [Populated controller return](populated-controller-return.md) checks that the previous controller can read a draft saved by the candidate after a database restore.
 - [OpenShell](openshell.md)
 - [Protected inference](static-egress.md): source checks, PostgreSQL proof, and prepared OpenShell qualification.
-- [Protected repository custody](protected-repository-custody.md): qualify dispatch and response handling on an installed controller and OpenShell pair.
+- [Protected repository custody](protected-repository-custody.md): historical dispatch and response custody checks.
 - [SSH](ssh.md)
 - [Agent plugins](plugins.md)
 - [Repository credentials](repository-credentials.md)

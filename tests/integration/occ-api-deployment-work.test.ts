@@ -146,6 +146,7 @@ async function admittedDeploymentFixture(
   const response = await controller.request(
     "POST",
     `/namespaces/${namespace.id}/agents/${agent.id}/deploy`,
+    { body: { development: true } },
   );
   const body = checkedInjectedBody(response, 202, AgentRevisionResponse);
   const admitted = { ...response, body, data: body.data };
@@ -305,10 +306,8 @@ test("Agent deployment status polls the admitted revision work with exact read a
     progress: null,
   });
 
-  const missing = await controller.request(
-    "GET",
-    `/namespaces/${namespace.id}/agents/${agent.id}/deployments/${missingRevisionId}`,
-  );
+  const missingPath = `/namespaces/${namespace.id}/agents/${agent.id}/deployments/${missingRevisionId}`;
+  const missing = await controller.request("GET", missingPath);
   assertApiError(missing, 404, "NOT_FOUND");
 
   const { principal: revisionReader } = await fixture.createAuthPrincipal(
@@ -326,8 +325,13 @@ test("Agent deployment status polls the admitted revision work with exact read a
     subjectKind: "identity",
     subjectId: revisionReader.id,
     roleId: "role-deployment-status-reader",
+    resourceKind: "agent_revision",
+    resourceId: admitted.data.id,
   });
   const readerApp = fixture.createApp(revisionReader);
+  // A reader granted one revision cannot tell whether a different revision exists.
+  const unbound = await injectedRequest(readerApp, "GET", missingPath);
+  assertApiError(unbound, 403, "FORBIDDEN");
   const parentDenied = await injectedRequest(
     readerApp,
     "GET",
@@ -451,6 +455,7 @@ test("a refused deployment's status names its cause and remedy without naming pr
     REPOSITORY_CREDENTIAL_DEADLINE_EXCEEDED:
       "This revision's repository access deadline, fixed when the revision was admitted, has passed. Deploy again to admit a revision with a new deadline.",
     DEPENDENCY_UNAVAILABLE: DEPLOYMENT_FAILED.DEPENDENCY_UNAVAILABLE,
+    INVALID_GATEWAY_CONFIGURATION: DEPLOYMENT_FAILED.INVALID_GATEWAY_CONFIGURATION,
     LEASE_EXPIRED:
       "The controller worker stopped or lost its claim during this deployment's last attempt. Deploy again.",
     // Held runtime failures name the next step too, so occ and HTTP clients get
@@ -474,9 +479,9 @@ test("a refused deployment's status names its cause and remedy without naming pr
     INVALID_REVISION_OWNER:
       "The stored records for this version are inconsistent with its Agent or Namespace, so the controller did not start it and it has no runtime logs. Ask an Installation administrator to check the controller worker log for this deployment.",
     INVALID_HARNESS_AUTH:
-      "This version's Harness authentication cannot be used: its Secret or ServiceAccount is outside the Agent's Namespace, or its method is not supported. Choose the Harness authentication again in the Agent's Credentials, then deploy a new version.",
+      "This version's Harness authentication cannot be used: its Credential Source or ServiceAccount is outside the Agent's Namespace, or its method is not supported. Choose the Harness authentication again in the Agent's Credentials, then deploy a new version.",
     EXECUTION_ADMISSION_UNAVAILABLE:
-      "This version was admitted for protected execution that the Installation can no longer provide, for example after its Credential Proxy changed. Deploy again; if the deploy is refused, ask an Installation administrator to check the Credential Proxy.",
+      "The Installation cannot run this version with its saved execution settings. Deploy a new version. If deployment fails again, ask an Installation administrator to check the Compute and credential delivery Drivers.",
     REPOSITORY_PROXY_ADMISSION_MISMATCH:
       "This version's repository access no longer matches the Credential Proxy delivery it was admitted with. Deploy again to admit a version with the current repository access.",
   };

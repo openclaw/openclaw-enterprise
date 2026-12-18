@@ -1,22 +1,24 @@
 import type { PluginApprovers } from "@openclaw-enterprise/contracts";
 import { element } from "../dom.mjs";
-import { createSlackDirectoryField, type SlackDirectoryContext } from "./slack-directory.mjs";
+import { createChannelDirectoryField, type ChannelDirectoryContext } from "./channel-directory.mjs";
+import { SLACK_DIRECTORY } from "./slack-directory-provider.mjs";
 
 export function createSlackApproverField({
   context,
   label,
-  getSecretId,
+  getSourceId,
   agentId,
   getValue,
   onChange,
-  inheritedLabel = "Inherit Agent default",
+  inheritedLabel,
   allowInherit = true,
   lazyNames = false,
   directorySetup = null,
+  onDirectoryVisibilityChange,
 }: {
-  context: SlackDirectoryContext;
+  context: ChannelDirectoryContext;
   label: string;
-  getSecretId(): string | null | undefined;
+  getSourceId(): string | null | undefined;
   agentId?: string;
   getValue(): PluginApprovers | undefined;
   onChange(approvers: PluginApprovers | undefined): void;
@@ -24,25 +26,43 @@ export function createSlackApproverField({
   allowInherit?: boolean;
   lazyNames?: boolean;
   directorySetup?: HTMLElement | null;
+  onDirectoryVisibilityChange?(visible: boolean): void;
 }) {
+  const inheritedCopy =
+    inheritedLabel === undefined
+      ? {
+          label: "Use OpenClaw routing",
+          hint: "No default approver list is set.",
+          chosenHint: "No Slack users selected. OpenClaw routing will apply.",
+        }
+      : {
+          label: inheritedLabel,
+          hint: `${inheritedLabel}. No approver list is set at this level.`,
+          chosenHint: "Select people to replace the inherited approvers.",
+        };
+  const id = `slack-approvers-${crypto.randomUUID()}`;
+  const helper = element("p", { className: "hint", id: `${id}-hint` });
   const select = element(
     "select",
-    { "aria-label": `${label} mode` },
-    ...(allowInherit ? [element("option", { value: "inherit" }, inheritedLabel)] : []),
+    { "aria-label": `${label} mode`, "aria-describedby": helper.id },
+    ...(allowInherit ? [element("option", { value: "inherit" }, inheritedCopy.label)] : []),
     element("option", { value: "none" }, "No Slack approvers"),
     element("option", { value: "chosen" }, "Selected Slack users"),
   );
-  const helper = element("p", { className: "hint" });
   const control = element("input", {
-    id: `slack-approvers-${crypto.randomUUID()}`,
+    id,
     type: "hidden",
   });
-  const picker = createSlackDirectoryField({
+  const picker = createChannelDirectoryField({
     context,
+    provider: SLACK_DIRECTORY,
     kind: "users",
     control,
     label: `${label} people`,
-    getSecretId,
+    lookupInput: () => {
+      const sourceId = getSourceId();
+      return sourceId ? { sourceId } : null;
+    },
     agentId,
     qualifyUsers: true,
     lazyNames,
@@ -74,8 +94,8 @@ export function createSlackApproverField({
     helper.textContent =
       current === undefined
         ? select.value === "chosen"
-          ? "Select people to replace the inherited approvers."
-          : `${inheritedLabel}. No approver list is set at this level.`
+          ? inheritedCopy.chosenHint
+          : inheritedCopy.hint
         : select.value === "none"
           ? `No Slack user can approve.${otherCount ? ` ${otherCount} other channel entries are preserved.` : ""}`
           : current.length === 0
@@ -85,6 +105,7 @@ export function createSlackApproverField({
     if (directorySetup) {
       directorySetup.hidden = picker.hidden;
     }
+    onDirectoryVisibilityChange?.(!picker.hidden);
   }
   function refresh() {
     const current = getValue();
@@ -97,16 +118,28 @@ export function createSlackApproverField({
     render();
     picker.refreshValue();
   }
+  const caption = document.createTextNode(label);
+  const modeLabel = element("label");
+  modeLabel.append(caption, select);
   const field = element(
     "div",
     { className: "slack-approver-field" },
-    element("label", {}, label, select),
+    modeLabel,
     helper,
     directorySetup,
     picker,
   );
   refresh();
   return Object.assign(field, {
+    isCurrent: picker.isCurrent,
+    setLabel(value: string) {
+      if (caption.data === value) {
+        return;
+      }
+      caption.data = value;
+      select.setAttribute("aria-label", `${value} mode`);
+      picker.setLabel(`${value} people`);
+    },
     refreshValue: refresh,
     refreshDirectory: picker.refreshValue,
     refreshNames() {

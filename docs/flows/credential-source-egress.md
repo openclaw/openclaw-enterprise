@@ -1,37 +1,63 @@
 ---
 created: "2026-10-14"
-updated: 2026-11-19
-last_updated_session: authoring-run/8062b878-7f8a-4aa8-a012-826e230839f4
+updated: "2026-12-16"
+last_updated_session: "authoring-run/3712984b-4a6d-4dcc-982e-2e105e5bca2f"
 ---
 
 # Protected credential request flow
 
 ## Overview
 
-OpenClaw Control Plane (OCC) authorizes the supervisor to release GitHub identity replies. See the [legacy supervisor cutoff](../reference/credential-sources/protected-inference.md#execution-admission-cutoff)
-and [threat model](../reference/security/credential-proxy.md).
+Current releases refuse the protected exchanges described below.
+For managed credentials, see [Credential delivery](credential-source-lifecycle.md#3-prepare-credential-delivery).
+For public metadata, an admitted Sandbox rule permits a GET that returns the upstream response.
+
+### Current execution admission
+
+`packages/occ/src/agent-deployment-admission.ts:admitPreparedDeployment` records
+Source snapshots and, for staged delivery, `credentialDeployment` with the approved bindings.
+Before PostgreSQL inserts the revision, OCC applies the same credential checks
+it uses when reading revisions. For Repository bindings, the saved policy must
+identify the same Sandbox Driver as the revision. OCC rejects a mismatch before
+it can enter the history that later deployments read.
+See `packages/occ/src/state/platform-state.ts:revisionCredentialSnapshotIssue`.
+
+Once [legacy delivery is settled](../guides/deploy/production-upgrade-credentials.md),
+the [upgrade](../../migrations/0147_retire_protected_revision_settings.sql)
+clears the network proxy fields of each retired `protected` revision.
+It replaces `admitted_spec` with `retired: true`, the Configuration ID and
+generation, and the Harness ID, version and mode.
+For each such revision, `packages/occ/src/state/postgres-revisions.ts:revisionForBrowsingFromRow`
+returns [metadata and a settings error](../reference/agents.md#unreadable-saved-settings).
+OCC counts it when numbering new versions. If work targets a retired
+revision, the Worker reports `EXECUTION_ADMISSION_UNAVAILABLE` before Compute
+prepares a workload.
+
+For staged delivery, `apps/controller/src/worker/revision-inputs.ts:validateExecutionAdmission`
+checks that the selected credential delivery Driver matches the saved Driver.
+
+The remaining trace and source pointers describe **earlier releases** of
+OpenClaw Control Plane (OCC). See the [historical threat model](../reference/security/credential-proxy.md).
 
 ## Entry Points
 
 - Deployment establishes a [source route](../reference/credential-sources.md#bind-a-source-to-an-agent);
   current enforcement evidence is required.
-- The supervisor opens
-  `HttpInstallationExchange.Exchange`, for credential resolution, send
-  authorization and response release
-  (`apps/controller/src/drivers/egress-proxy/openshell-authority.ts:createOpenShellEgressAuthority`).
+- The supervisor opened `HttpInstallationExchange.Exchange` for credential
+  resolution, send authorization and response release. See
+  [`openshell-authority.ts:createOpenShellEgressAuthority`](https://github.com/openclaw/openclaw-enterprise/blob/0799a22b596b49dda05ec8fbd99237fff49a997f/apps/controller/src/drivers/sandbox/openshell-middleware/openshell-authority.ts#L158).
 
 ## Flow
 
 ### Follow the metadata GET
 
-For an admitted `github-app-metadata` route to repository `12345`,
+For an admitted `credential-free-repository-metadata` route to repository `12345`,
 `acme/widgets`, at `https://api.github.com`:
 
 1. **Match.** The supervisor binds the bodyless `GET /repos/acme/widgets` reply
    to its exchange. The adapter checks method, URL, headers and body against the route.
-2. **Resolve.** OCC authorizes the Agent and registered grant. The Token Service
-   starts or joins issuance; OCC rechecks authority and token version before returning the header.
-3. **Permit.** OCC rechecks the same-stream binding. Sending must start by the permit deadline.
+2. **Resolve.** OCC authorizes the Agent and registered grant. It records `no_material_required` and selects the admitted operation.
+3. **Permit.** OCC rechecks access and the same-stream binding. The sender starts the GET without a credential header before the permit deadline.
 4. **Release.** The adapter requires complete `200` JSON, at most 64 KiB, matching
    the admitted ID and name (ASCII case may differ). The caller receives `200`,
    `Content-Type: application/json`, `Cache-Control: no-store` and only this body.
@@ -40,15 +66,14 @@ For an admitted `github-app-metadata` route to repository `12345`,
 { "id": 12345, "full_name": "acme/widgets" }
 ```
 
-ID `67890` under the same name is withheld after GitHub receives the request.
-The credential-free profile applies the same filters, records
-`no_material_required` and sends no credential header.
-[GitHub metadata adapter](https://github.com/openclaw/openclaw-enterprise/blob/0418ef3a2c116b73f025281395d92477daf665d2/apps/controller/src/drivers/egress-proxy/github-metadata.ts)
+The sender withholds ID `67890` even if GitHub returns it under the same name.
+The [metadata adapter](https://github.com/openclaw/openclaw-enterprise/blob/67865414220f9d67820f165fe932fe23df025322/apps/controller/src/drivers/egress-proxy/github-metadata.ts)
+defines the request and response checks.
 
 ```mermaid
 graph TD
-  A["<b>Resolve token</b><br/>Match route and access"] -->|Denied| X["Refuse before send"]
-  A -->|Header ready| B["<b>Authorize send</b><br/>Recheck grant and version"]
+  A["<b>Resolve operation</b><br/>Match route and access"] -->|Denied| X["Refuse before send"]
+  A -->|No material required| B["<b>Authorize send</b><br/>Recheck current access"]
   B -->|Denied| X
   B -->|Permit| C["<b>Send GET</b><br/>Hold GitHub's reply"]
   C --> D{"Valid identity<br/>and live caller?"}
@@ -60,21 +85,14 @@ graph TD
 
 ### 1. Admit source and install the revision plan
 
-Bundled OpenShell rejects new static OpenAI use via
-`InstalledDriver.assertNewStaticProviderUse`: source refusal precedes material
-reads; deployment refusal precedes counterpart probes. Retained revisions keep
-their provider, authorization, withdrawal and cleanup under the
-[current Sandbox contract](../reference/credential-sources/protected-inference.md#bundled-openshell-admission).
+The legacy OpenShell Driver stopped admitting new protected OpenAI Sources
+before the exchange was retired. Only the original release could run the
+[retained profile](../reference/credential-sources/protected-inference.md#bundled-openshell-admission).
 
-Static admission hides incompatible types from capabilities. Creation and adoption
-return 409 on mismatch; refused adoption preserves the Gateway copy.
-`packages/occ/src/credential-egress-admission.ts:admitStaticEgressSource` rechecks both declarations before reading and injecting material.
-
-OCC checks source and Secret grants; adoption requires consent. Version 3 binds
-Sandbox and Proxy to one Driver. `admitProxyPlan` derives routes from Harness
-settings and consent; empty routes deny all. Plans pin execution, digest, grant
-and source generation. Deployment rechecks the unique compatible provider before
-provisioning transport credentials and saving the revision.
+For a qualifying installed sender, OCC checks Source and Secret grants.
+Version 3 binds Sandbox and protected Proxy to one Driver. `admitProxyPlan`
+pins execution, digest, grant and Source generation. An empty protected plan
+denies all. Deployment rechecks the selected provider before provisioning.
 `packages/occ/src/credential-egress-authority.ts:createEgressAuthority` rechecks
 source ownership before reading material and loads fresh policy before each send.
 `apps/controller/src/console/agents/detail.mts:requestedHarnessOverrides` captures
@@ -88,7 +106,7 @@ release or custody settlement.
 
 Compute's `validateExecutionAdmission` requires pairing only for protected
 revisions. Workers recheck before launch. PostgreSQL rejects unknown decisions
-and mixed v2/v3 fields. Upgrade all writers before admitting v3.
+and mixed v2/v3 fields.
 
 For each route, `apps/controller/src/drivers/compute/kubernetes/index.ts:preparedEgressReady`
 selects the issuer, projects the admitted source and checks readiness. Compute has
@@ -98,22 +116,19 @@ owners refuse release; cold sources remain pending.
 Deploy returns `409` for missing Git delivery profiles
 (`REPOSITORY_GIT_PROFILE_UNSUPPORTED`), bundled `git-write`
 (`REPOSITORY_GIT_SENDER_UNQUALIFIED`), unadmitted bindings, and Installation limits.
-Agents with ordinary Gateway sources and no protected sources or Git bindings
-need no Proxy plan. Agents with no sources retain selected Proxy admission.
-`packages/occ/src/credential-egress-admission.ts:admitProxyPlan` checks availability before saving an
-empty protected plan; Kubernetes uses it for runtime-authenticated Dedicated
-Codex without inference access. Preparation repeats both Git refusals.
+`packages/occ/src/credential-egress-admission.ts:admitProxyPlan` checks
+availability before saving an empty protected plan. Kubernetes uses that plan
+for runtime-authenticated Dedicated Codex without inference access.
+Preparation repeats both Git refusals.
 [Protected repository Git](../reference/drivers/selection.md#select-a-protected-sender)
 uses a separate worker binding and requires proof of the recipient before release.
 
-Compute passes Credential Proxy wiring to Sandbox. Protected sources require
-admission, API-key login and an exact source-key match. Only Gateway-owned sources
-receive their exact Gateway attachment and authentication environment.
+Compute passes the protected Proxy wiring to Sandbox. Retained protected
+inference uses its admitted Source and API-key login.
 `apps/controller/src/drivers/egress-proxy/openshell.ts:openShellEgressConfiguration`
-emits `/**` on inference routes so any verified executable in the admitted
-execution can reach the model endpoint through credential middleware.
-The egress Driver compares the full prepared policy against the plan, including
-the explicit matcher.
+emits `/**` on retained inference routes. The egress Driver compares the
+prepared policy against the admitted plan, including that executable matcher.
+Managed model Sources follow the [native delivery flow](credential-source-lifecycle.md#3-prepare-credential-delivery).
 
 Authenticated [V1 evidence](../reference/credential-sources/protected-inference.md#loaded-enforcement)
 binds both policies to the Sandbox, instance, policy version, configuration and
@@ -153,9 +168,9 @@ its supervisor with 32 random bytes. Up to 1,024 openings, 256 per Sandbox, wait
 for acceptance, closure or a 30-second deadline. The owner rechecks the bearer,
 gateway-signed `exchange_key` and supervisor Ed25519 signature over
 `openshell-exchange-v1`, zero byte, challenge and binary opening. Request JSON
-cannot supply a key; bearer-only calls refuse. Online authorization
-(`apps/controller/src/drivers/egress-proxy/openshell-online-authority.ts:createAuthority`)
-has the same capacity limits.
+cannot supply a key; bearer-only calls refuse. The
+[online authorization handler](https://github.com/openclaw/openclaw-enterprise/blob/0799a22b596b49dda05ec8fbd99237fff49a997f/apps/controller/src/drivers/sandbox/openshell-middleware/openshell-online-authority.ts#L225)
+used the same capacity limits.
 
 Before awaiting work, the adapter copies the request and binds a private capability
 to the stream. Credential Proxy bounds body size, reserves capacity and copies
@@ -191,24 +206,11 @@ without material.
 
 ### 3. Resolve versioned material and authorize its sole send
 
-The Secret Driver verifies ownership and reads authoritative UID/resourceVersion.
-Static and prepared GitHub reads share one `{ signal, deadlineAt }` lifetime through
-namespace verification, GET and retries. Child scopes inherit cancellation and the earliest
-deadline. Each HTTP dispatch checks expiry independently of timers. Invalid deadlines
-fail closed; per-attempt timeouts cannot extend the lifetime.
-GitHub acquisition validation, transport and metadata injection share a wire check:
-1–16,384 bytes of nonspace printable ASCII, not authentication.
-
-`apps/controller/src/drivers/repo/github/access/prepared-lifecycle.ts:resolve` checks source registration and token lifetime, reading ciphertext only for the selected issuer, attempt and version. Decryption rechecks deadline and cancellation. Without a timely eligible token, OCC withholds the header. Background cleanup can access retired material.
-
-Before send, `packages/occ/src/state/prepared-github-state.ts:postgresPreparedGitHubProof`
-queries current material metadata in the active platform transaction, without another
-checkout. Lifecycle issuer/trust identity, shared metadata predicates and exact evidence
-fence stale selections. The port exposes neither ciphertext nor caller-supplied SQL.
-Statement and lock timeouts respect tighter caller limits. Successful SQL restores the
-original settings in the same unit before rechecking cancellation and absolute expiry;
-SQL errors leave rollback to the transaction owner. OCC checks withdrawal, rejection
-and binding in that unit.
+For a credential-bearing static request, the Secret Driver verifies ownership and
+reads the authoritative UID and resource version. Resolution and dispatch share
+one `{ signal, deadlineAt }` lifetime. Child scopes inherit cancellation and the
+earliest deadline. A credential-free metadata read skips the material lookup and
+records an empty injection digest.
 
 Same-stream authorization echoes the original deadline, evidence and injection digest.
 The registry reserves the handle; `packages/occ/src/egress-send-receipts.ts:EgressSendReceipts.begin`
@@ -263,20 +265,21 @@ Only this exchange can claim the response. `EgressSendReceipts.observe` atomical
 the decision and any exact rejection fence without bodies, headers, credentials or handles.
 Failure withholds bytes; success still requires checking cancellation and deadline.
 
-Structured OpenAI `invalid_api_key` can establish rejection; a bare 401 cannot. At
-its next scheduled check, the prepared owner excludes a positively rejected version.
-Concurrent owners coalesce replacement; uncertain issuance blocks it; late feedback
-cannot invalidate its successor. GitHub metadata has no positive rejection classifier.
+Structured OpenAI `invalid_api_key` can establish credential rejection. A bare
+`401` is insufficient. The rejection applies to the exact observed version.
 
 Erase material after response handling or at deadline. Only a refusal before
 permission can settle as undispatched. After possible permission, inspect the
 exact attempt without retrying; returning bytes does not prove delivery.
 
-### 5. Configure the regular Harness caller
+<a id="5-configure-the-regular-harness-caller"></a>
+<a id="5-run-a-retained-protected-inference-caller"></a>
 
-`apps/controller/src/drivers/compute/plugin-runtime.ts:codexToml` selects HTTP
-Responses with local tools. It disables provider tools, WebSockets, and retries.
-Startup probes also disable retries.
+### 5. Historical inference caller
+
+In the retired profile, `apps/controller/src/drivers/compute/plugin-runtime.ts:codexToml`
+selected HTTP Responses with local tools. It disabled provider tools,
+WebSockets and retries. Startup probes also disabled retries.
 
 `apps/controller/src/drivers/egress-proxy/openai-provider.ts:createOpenAiStaticProvider`
 applies the [request policy](../reference/credential-sources/protected-inference.md#static-source-and-response-policy)
@@ -316,10 +319,8 @@ another worker's persisted route before credential access. `verifyExecution`
 refuses historical installation-wide renewal. `retireExpiredRepositoryAccess`
 settles the original fenced detach.
 
-Before transport startup, `openshell-repository-git-evidence.ts:openShellGitRecipientEvidence`
-checks discovered sessions. Issuance requires selected online delivery or explicit
-observed-hook preview. Historical v4 and installation-wide v5 cannot issue.
-See [restart behavior](../reference/repository-credentials/protected-openshell-git.md#route-state-restarts-and-recovery).
+Earlier senders checked the recipient before issuing Git credentials.
+See [historical restart behavior](../reference/repository-credentials/protected-openshell-git.md#route-state-restarts-and-recovery).
 
 Deletion retains custody but stops use.
 `apps/controller/src/drivers/egress-proxy/openshell-git-route-store.ts:confirmDetached`
@@ -327,7 +328,7 @@ verifies the original fence, recipient, material, policy and request without rea
 
 ## Debugging and Verification
 
-Follow the [testing guide](../testing/static-egress.md) to qualify model execution,
+On the earlier release, follow the [testing guide](../testing/static-egress.md) to qualify model execution,
 response custody and NetworkPolicy; observe origin and caller separately.
 `openclaw.egress.authorize` rows describe attempts. Pre-reservation refusals
 can reuse `requestId`; correlate actor, source, revision and time.
@@ -351,6 +352,16 @@ Caller refusals stay generic.
 None.
 
 ## Changelog
+
+- 2026-12-16 04:59: Trace the credential snapshot check before insertion. (authoring-run/3712984b-4a6d-4dcc-982e-2e105e5bca2f - 4afa940e7b4e69dcc613fe4949e6934ae8a049b7)
+- 2026-12-16 00:21: Describe current admission without execution modes. (authoring-run/90742a0c-83ff-45c0-bf50-0488906ae75c - 3115e35ba8476b7b49a147e0fe13b4b6a1fe61d9)
+- 2026-12-14 13:23: Retain version identity after automatic settings cleanup. (authoring-run/ef12d718-a611-455f-ac60-a0b127205b17 - 16cde93432)
+
+- 2026-12-14 12:50: Keep revision history without decoding protected plans. (authoring-run/8962eef1-7419-4574-a323-f1084dcda107 - 5a0251b9a9)
+- 2026-12-14 12:22: Separate current execution admission from the retired protected exchange. (authoring-run/87a4d8e9-0945-4eaa-889e-9e3df9523f2d - 50a8b078fc)
+- Removed the remaining legacy protected execution paths. (NOT_IN_SPEC)
+
+- 2026-12-03 16:36: Link the retired exchanges to their implementation before removal. (authoring-run/e811ce1e-6f29-4994-a09e-3de4034d7f62 - 7ec128c324a6908da0f182cba1022a9318cbd559)
 
 - 2026-11-19 10:37: Check admitted provider identity. (authoring-run/8062b878-7f8a-4aa8-a012-826e230839f4 - 6ff25175b)
 - 2026-11-19 09:31: Check static source lifecycles. (authoring-run/176872aa-dcf6-4c9b-9f11-31d19a4c5dcf - d3749595bd)

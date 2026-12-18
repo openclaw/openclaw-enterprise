@@ -42,6 +42,8 @@ export type ConfigurationContext =
 export interface DriverConfigurationDescriptor {
   readonly capability: DriverCapability;
   readonly driverId: string;
+  /** Installation selector ID when the runtime uses a different revision identity. */
+  readonly configuredDriverId?: string;
   readonly implementation: string;
   readonly scope: "installation" | "agent";
   readonly key: string;

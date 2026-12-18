@@ -76,15 +76,19 @@ export async function credentialWithdrawalCompanionRevisions(
   return companions;
 }
 
-/** The revision was admitted with the source, as its Harness authentication or in its list. */
+/** The revision was admitted with the Source for a Harness, Proxy, or Gateway binding. */
 function revisionHoldsCredentialSource(
   revision: Readonly<AgentRevision>,
   credentialSourceId: string,
 ): boolean {
   return (
+    revision.networkProxy?.credentialSourceId === credentialSourceId ||
     (revision.harnessAuth.method === "credential_source" &&
       revision.harnessAuth.sourceId === credentialSourceId) ||
-    (revision.credentialSources ?? []).some(({ sourceId }) => sourceId === credentialSourceId)
+    (revision.credentialSources ?? []).some(({ sourceId }) => sourceId === credentialSourceId) ||
+    Object.values(revision.secretBindings ?? {}).some(
+      ({ source }) => source.id === credentialSourceId,
+    )
   );
 }
 

@@ -1,6 +1,9 @@
 import type { NativeRepositoryWithdrawalSession } from "../drivers/repo/github/access/prepared-repository-git.ts";
 import { sameBinding } from "../drivers/repo/access/grant-identity.ts";
-import { protectedRepositoryGitAdmission } from "@openclaw-enterprise/contracts";
+import {
+  assertExecutionAdmission,
+  isNativeStagedRepositoryRevision,
+} from "@openclaw-enterprise/contracts";
 import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import type {
@@ -20,6 +23,7 @@ import {
   repositoryCleanupRevisionId,
   repositoryApprovalFingerprint,
   revisionAdmittedBeforeWork,
+  RepositoryCredentialAuthorityError,
   WorkClaimLostError,
   RepositoryExecutionRequiresRedeployError,
   type ClaimedWork,
@@ -32,21 +36,13 @@ import {
   type RepositorySessionPhase,
 } from "@openclaw-enterprise/occ";
 
+export { RepositoryCredentialAuthorityError };
+
 type Queue = Pick<PostgresWorkQueue, keyof PostgresWorkQueue>;
 type Attempt = Readonly<RepositorySessionAttempt>;
 type Revision = Readonly<AgentRevision>;
 type RevisionIdentity = Pick<Revision, "id" | "namespaceId" | "agentId">;
 type CleanupContext = Attempt["cleanupContext"];
-
-export class RepositoryCredentialAuthorityError extends Error {
-  readonly code: string;
-
-  constructor(code: string) {
-    super(code);
-    this.code = code;
-    this.name = "RepositoryCredentialAuthorityError";
-  }
-}
 
 /** Authority is closed. The existing cleanup owner still has to confirm disposal. */
 export class StandingRepositorySessionDisposingError extends Error {}
@@ -160,9 +156,10 @@ export class RepositoryCredentialLifecycle {
     const snapshot = revision.repositoryCredentials;
     const sender = this.dependencies.nativeSender;
     return (
-      revision.executionAdmission.mode === "unprotected" &&
+      revision.credentialDeployment === undefined &&
       revision.sandboxDriverId === undefined &&
       snapshot !== undefined &&
+      snapshot.authorization !== "credential_source" &&
       snapshot.standingApprovalId === undefined &&
       snapshot.bindings.length > 0 &&
       snapshot.bindings.every(({ profile }) => profile === "git-write") &&
@@ -231,20 +228,25 @@ export class RepositoryCredentialLifecycle {
     });
   }
 
-  validate(revision: Revision): number | undefined {
+  validate(
+    revision: Revision,
+    live?: Extract<NonNullable<Dependencies["repository"]>, { kind: "bound" }>["policy"],
+  ): number | undefined {
     const snapshot = revision.repositoryCredentials;
     if (snapshot === undefined) {
       return undefined;
     }
-    const protectedGit = protectedRepositoryGitAdmission(revision.executionAdmission);
-    if (
-      (!protectedGit &&
-        snapshot.bindings.some((binding) => isInstallationRepositoryProfile(binding.profile))) ||
-      (protectedGit && !isDeepStrictEqual(revision.egressPlan?.repositoryGit, snapshot))
-    ) {
+    try {
+      assertExecutionAdmission(revision);
+    } catch {
+      throw new RepositoryCredentialAuthorityError("REPOSITORY_RUNTIME_UNSUPPORTED");
+    }
+    if (snapshot.bindings.some((binding) => isInstallationRepositoryProfile(binding.profile))) {
       throw new RepositoryCredentialAuthorityError("REPOSITORY_PROXY_ADMISSION_MISMATCH");
     }
-    const repository = this.dependencies.repository;
+    const repository = live
+      ? { kind: "bound" as const, policy: live }
+      : this.dependencies.repository;
     const selected = snapshot.driver;
     if (
       !repository ||
@@ -254,7 +256,18 @@ export class RepositoryCredentialLifecycle {
     ) {
       throw new RepositoryCredentialAuthorityError("REPOSITORY_DRIVER_MISMATCH");
     }
-    if (snapshot.standingApprovalId === undefined && Date.now() >= snapshot.deadlineWallMs) {
+    if (
+      (revision.credentialDeployment !== undefined ||
+        snapshot.authorization === "credential_source") &&
+      !isNativeStagedRepositoryRevision(revision)
+    ) {
+      throw new RepositoryCredentialAuthorityError("REPOSITORY_RUNTIME_UNSUPPORTED");
+    }
+    if (
+      snapshot.authorization !== "credential_source" &&
+      snapshot.standingApprovalId === undefined &&
+      Date.now() >= snapshot.deadlineWallMs
+    ) {
       throw new RepositoryCredentialAuthorityError("REPOSITORY_CREDENTIAL_DEADLINE_EXCEEDED");
     }
     if (snapshot.standingApprovalId !== undefined) {
@@ -327,6 +340,9 @@ export class RepositoryCredentialLifecycle {
     if (revision.repositoryCredentials === undefined) {
       return [];
     }
+    if (revision.repositoryCredentials.authorization === "credential_source") {
+      throw new RepositoryCredentialAuthorityError("REPOSITORY_RUNTIME_UNSUPPORTED");
+    }
     await this.authorize(claim, revision);
     const prepared: RepositoryCredentialRuntimeBinding[] = [];
     for (const binding of revision.repositoryCredentials.bindings) {
@@ -361,20 +377,15 @@ export class RepositoryCredentialLifecycle {
           (attempt.phase === "opening" || attempt.phase === "open"),
       );
       if (existing?.phase === "open" && existing.sessionId !== undefined) {
-        const status =
-          existing.brokerProtocol === 2
-            ? {
-                state: "OPEN" as const,
-                sessionId: existing.sessionId,
-                binding: binding.grant,
-                deadlineWallMs: existing.deadlineWallMs,
-              }
-            : await this.dependencies.effect(claim, (signal) =>
-                this.driverFor(revision.repositoryCredentials?.driver).status(
-                  existing.sessionId!,
-                  signal,
-                ),
-              );
+        if (existing.brokerProtocol === 2) {
+          throw new RepositoryCredentialAuthorityError("REPOSITORY_RUNTIME_UNSUPPORTED");
+        }
+        const status = await this.dependencies.effect(claim, (signal) =>
+          this.driverFor(revision.repositoryCredentials?.driver).status(
+            existing.sessionId!,
+            signal,
+          ),
+        );
         if (status === undefined) {
           await this.advance(claim, existing, "invalidated");
         } else {
@@ -427,23 +438,6 @@ export class RepositoryCredentialLifecycle {
     binding: RepositoryCredentialMaterialRef & { readonly deadlineWallMs: number },
   ): Promise<void> {
     await this.authorizedTransaction(claim, revision, async ({ repositorySessions }) => {
-      if (protectedRepositoryGitAdmission(revision.executionAdmission)) {
-        const { sessionId, repositoryRef, deadlineWallMs } = binding;
-        const [attempt] = (
-          await repositorySessions.listRevisionAttempts(revisionOwner(revision))
-        ).filter(
-          (a) =>
-            a.phase === "open" &&
-            a.brokerProtocol === 2 &&
-            a.sessionId === sessionId &&
-            a.repositoryRef === repositoryRef &&
-            a.deadlineWallMs === deadlineWallMs,
-        );
-        if (!attempt || deadlineWallMs <= Date.now()) {
-          throw new RepositoryCredentialAuthorityError("REPOSITORY_SESSION_NO_LONGER_CURRENT");
-        }
-        return;
-      }
       const receipt = await repositorySessions.findBrokerReceiptBySession(binding.sessionId);
       const attempt = receipt && (await repositorySessions.findAttempt(receipt.admissionId));
       if (
@@ -815,17 +809,20 @@ export class RepositoryCredentialLifecycle {
     revision: Revision,
     binding: AdmittedRepositoryBinding,
   ): Promise<RepositoryCredentialRuntimeBinding> {
-    const proxy = protectedRepositoryGitAdmission(revision.executionAdmission);
-    const driver = proxy ? undefined : this.driverFor(revision.repositoryCredentials?.driver);
-    if (driver && driver.durableBrokerReceipts !== true) {
+    const snapshot = revision.repositoryCredentials;
+    if (snapshot === undefined || snapshot.authorization === "credential_source") {
+      throw new RepositoryCredentialAuthorityError("REPOSITORY_RUNTIME_UNSUPPORTED");
+    }
+    const driver = this.driverFor(snapshot.driver);
+    if (driver.durableBrokerReceipts !== true) {
       throw new RepositoryCredentialAuthorityError("REPOSITORY_PREPARED_ADMISSION_UNAVAILABLE");
     }
-    if (driver && driver.checkAdmissionReady !== undefined) {
+    if (driver.checkAdmissionReady !== undefined) {
       await this.dependencies.effect(claim, (signal) =>
         driver.checkAdmissionReady!(AbortSignal.any([signal, AbortSignal.timeout(2000)])),
       );
     }
-    const standing = revision.repositoryCredentials?.standingApprovalId !== undefined;
+    const standing = snapshot.standingApprovalId !== undefined;
     const predecessor = standing
       ? await this.dependencies.state.read(async (v) =>
           (await v.repositorySessions.listRevisionAttempts(revisionOwner(revision)))
@@ -840,14 +837,14 @@ export class RepositoryCredentialLifecycle {
       const openedAt = Date.now();
       const deadlineWallMs = predecessor
         ? openedAt + this.validate(revision)! * 1000
-        : revision.repositoryCredentials!.deadlineWallMs;
+        : snapshot.deadlineWallMs;
       const durationSeconds = predecessor
         ? this.validate(revision)!
         : Math.min(this.validate(revision)!, Math.floor((deadlineWallMs - Date.now()) / 1000));
       if (durationSeconds < 1) {
         throw new RepositoryCredentialAuthorityError("REPOSITORY_CREDENTIAL_DEADLINE_EXCEEDED");
       }
-      const attempt = await unit.repositorySessions.createAttempt({
+      return unit.repositorySessions.createAttempt({
         ...revisionOwner(revision),
         ...(predecessor
           ? {
@@ -860,24 +857,12 @@ export class RepositoryCredentialLifecycle {
         durationSeconds,
         deadlineWallMs,
         createdAt: new Date(openedAt).toISOString(),
-        brokerProtocol: proxy ? 2 : 3,
+        brokerProtocol: 3,
       });
-      // OCC creates the opaque session ID and commits both states together. No secret exists
-      // here. Preparation requires the active execution and the verified installation separately.
-      return proxy ? this.advanceIn(unit, attempt, "open", randomUUID()) : attempt;
     });
-    if (proxy) {
-      return {
-        kind: "retained",
-        repositoryRef: binding.repositoryRef,
-        sessionId: attempt.sessionId!,
-        deadlineWallMs: attempt.deadlineWallMs,
-        admissionId: attempt.admissionId,
-      };
-    }
     await this.authorize(claim, revision);
     const opened = await this.dependencies.effect(claim, (signal) =>
-      driver!.open(this.input(attempt, binding), signal),
+      driver.open(this.input(attempt, binding), signal),
     );
     if (opened.kind === "missing") {
       await this.advance(claim, attempt, "invalidated");

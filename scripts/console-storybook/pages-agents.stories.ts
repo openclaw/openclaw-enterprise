@@ -8,7 +8,7 @@ export const DeploymentFailurePhone = story("agentsDeploymentFailed", {
   frameWidth: "390px",
   frameHeight: "844px",
 });
-export const RowNavigation = story("agentsRowNavigation");
+export const RowNavigation = story("agentsRowNavigation", { openInNewTab: true });
 export const NamespaceFocusDuringRefresh = {
   ...story("agentsNamespaceFocusDuringRefresh"),
   name: "Namespace focus during list refresh",
@@ -72,6 +72,8 @@ export const RowDeleteDenied = story("agentsRowDeleteDenied");
 export const RowDeleteRefusedOther = story("agentsRowDeleteRefusedOther");
 export const RowRefocusDeleting = story("agentsRowRefocusDeleting");
 export const RowRefocusStopped = story("agentsRowRefocusStopped");
+export const RefocusReplacement = story("agentsRefocusReplacement", { openInNewTab: true });
+export const RefocusSameDeployment = story("agentsRefocusSameDeployment", { openInNewTab: true });
 export const RowStopUnknown = story("agentsRowStopUnknown");
 export const RowStopPermissionDuringConfirmation = story(
   "agentsRowStopPermissionDuringConfirmation",

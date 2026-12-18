@@ -1,0 +1,156 @@
+import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
+import assert from "node:assert/strict";
+import test from "node:test";
+import { ConfigurationValidationError } from "../../packages/contracts/src/index.ts";
+import {
+  checkDedicatedHarnessClaim,
+  checkScratchRequirements,
+} from "./kubernetes-workspace-storage-cases.ts";
+import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
+import { podTemplate } from "../helpers/kubernetes-rendered-resources.ts";
+
+import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
+import { routedRevision, tenant } from "../helpers/kubernetes-routed-scenarios.mjs";
+
+const nodeName = "workspace-node-111111111111-222222222222";
+const owner = { namespaceId: "ns-test", agentId: "agent-test", revisionId: "revision-test" };
+const setup = {
+  id: "setup-test",
+  namespaceId: owner.namespaceId,
+  agentId: owner.agentId,
+  completed: false,
+};
+
+const render: Parameters<typeof checkDedicatedHarnessClaim>[1] = (
+  loginMode,
+  node,
+  initialSetup,
+  environment = {},
+  scratch,
+) => {
+  const driver = createTestKubernetesComputeDriver("harness-workspace", { channelRuntime: true });
+  const revision = routedRevision(driver, {
+    id: owner.revisionId,
+    agentId: owner.agentId,
+    namespaceId: owner.namespaceId,
+  });
+  const deployment = driver["deployment"]({
+    name: "test-agent",
+    ownership: owner,
+    namespace: { name: "test", plane: "control" },
+    images: { runtime: "agent:local", workspaceSetup: driver["options"].images.gateway },
+    serviceAccountName: "agent",
+    environment,
+    loggingLevel: "info",
+    harnessAuth: { loginMode, environment: [] },
+    enabledChannels: [],
+    workspaceSetup: initialSetup ? setup : undefined,
+    program: { kind: "codex-app-server" },
+    node: driver["harnessNode"](
+      revision,
+      "codex-app-server",
+      "kubernetes",
+      node === "none" ? undefined : { name: nodeName },
+    ),
+    scratch,
+  });
+  return { driver, pod: podTemplate(deployment).spec };
+};
+
+test("dedicated Harness shares one claim while preserving private subpaths", (t) =>
+  checkDedicatedHarnessClaim(t, render, nodeName));
+
+// The shared launch description supplies operator-mode mounts directly, without
+// reconstructing them from a Kubernetes Deployment. Keep scratch on a separate PVC.
+test("scratch requirements keep the durable workspace and exact admitted writable claim", () =>
+  checkScratchRequirements(render, owner, (driver, ownership) => {
+    const launch = driver["harnessLaunch"]({
+      name: "test-agent",
+      ownership,
+      image: "agent:local",
+      serviceAccountName: "agent",
+      environment: {},
+      loggingLevel: "info",
+      auth: { loginMode: "api_key", environment: [] },
+      program: { kind: "codex-app-server" },
+      owner: "sandbox",
+    });
+    return (scratch) => driver["sandboxRequirements"](launch, ownership.agentId, scratch);
+  }));
+
+function scratchCompute(
+  bindings: NonNullable<Parameters<typeof createTestKubernetesComputeDriver>[1]>["scratchVolumes"],
+) {
+  const sandbox = new ManagedOpenShellSandbox(
+    {
+      gateway: {},
+      kubernetes: {
+        userNamespaces: false,
+        serviceAccount: { mode: "gatewayConfigured" },
+        sandboxDataMount: {
+          subPath: "workspace",
+          mountPath: "/sandbox/oce/workspace",
+          readOnly: false,
+        },
+      },
+      policy: {
+        process: { runAsUser: "1000", runAsGroup: "1000" },
+        networkPolicies: [
+          {
+            name: "model-egress",
+            endpoints: [{ host: "api.openai.com", ports: [443] }],
+            binaries: [{ path: "/usr/local/bin/node" }],
+          },
+        ],
+      },
+    },
+    {
+      id: "scratch-openshell",
+      backend: {
+        id: "openshell",
+        drivers: { sandbox: "scratch-openshell" },
+        client: new OpenShellGateway({ serviceName: "openshell-gateway" }, {}),
+      },
+    },
+  );
+  return createTestKubernetesComputeDriver("scratch-compute", {
+    gatewayRuntime: true,
+    sandboxDriver: sandbox,
+    scratchVolumes: bindings,
+  });
+}
+
+const operatorBinding = {
+  namespaceId: tenant.id,
+  agentId: "agent-routed",
+  namespace: "tenant-execution",
+  claimName: "operator-scratch",
+  claimUid: "operator-claim-uid",
+};
+
+test("scratch configuration rejects shared allocation and malformed identity before admission", () => {
+  for (const bindings of [
+    [operatorBinding, { ...operatorBinding, claimName: "another", claimUid: "another-uid" }],
+    [operatorBinding, { ...operatorBinding, agentId: "another" }],
+    [{ ...operatorBinding, namespace: "wrong/namespace" }],
+    [{ ...operatorBinding, claimUid: "" }],
+    [{ ...operatorBinding, claimName: "workspace-aaaaaaaaaaaa" }],
+  ]) {
+    assert.throws(
+      () => scratchCompute(bindings),
+      (error) => {
+        assert.ok(error instanceof ConfigurationValidationError);
+        assert.ok(
+          error.error.details.some(({ path }) => path.startsWith("/runtime/scratchVolumes")),
+          JSON.stringify(error.error.details),
+        );
+        return true;
+      },
+    );
+  }
+  const driver = createTestKubernetesComputeDriver("scratch-compute", {
+    gatewayRuntime: true,
+    scratchVolumes: [operatorBinding],
+  });
+  assert.throws(() => routedRevision(driver), /dedicated OpenShell Harness/);
+});

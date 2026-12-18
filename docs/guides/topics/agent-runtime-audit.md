@@ -1,0 +1,94 @@
+# Tool, approval, and send audit
+
+Use the [Agent audit API](audit-log.md#read-an-agents-audit-events) to trace
+tool calls, policy reviews, network decisions, and authorized sends. See
+[Agent runtime activity](audit-log.md#agent-runtime-activity) for session, turn,
+and model records.
+
+## Tools, approvals, and policy
+
+Follow a tool call by revision, session, turn, and `toolCallId` (for example, a
+[hosted MCP plugin](plugins-configure.md#configure-a-hosted-mcp-plugin) set to
+**Every action** approval). Without a verified turn, a managed MCP call carries
+revision scope only; without a verified native ID, its `local-` ID groups one
+dispatch. Historical and legacy runtime actions use the `openclaw.runtime.` prefix; new managed-tool authorization uses `agent.tool_attempt.authorized`.
+
+| Action                          | Recorded fact                                                                                      |
+| ------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `tool_call.requested`           | Caller requested the named tool.                                                                   |
+| `policy.decided`                | Policy allowed, required review, or refused the request.                                           |
+| `approval.requested`            | Review opened (`approvalId`).                                                                      |
+| `approval.resolved`             | Review decision (human decisions may include `reviewerId`).                                        |
+| `tool_attempt.admitted`         | Historical durable admission under the legacy contract.                                            |
+| `agent.tool_attempt.authorized` | The managed MCP policy owner authorized the attempt; this does not prove execution or persistence. |
+| `tool_attempt.started`          | Managed policy began dispatch, or the runtime reported start.                                      |
+| `tool_attempt.completed`        | Outcome for that `attemptId`.                                                                      |
+| `tool_content.linked`           | Eligible history link; read via the [content request](audit-log.md#open-the-message-for-a-turn).   |
+
+`observedBy` names the reporter: `managed_mcp` (managed MCP policy),
+`gateway_hook` (pre-dispatch check), or `runtime` (runtime observations; the
+only source permitted to emit automatic reviews). Missing start or completion
+leaves execution or outcome unknown. The known-duplicate native attempt guard
+continues to refuse duplicate execution; it does not fabricate a policy denial.
+Human decisions come from OpenClaw’s private decision event or the managed MCP
+approval dialog. Native call IDs are caller-supplied; Codex omits internal retries.
+
+All covered paths deliver observations asynchronously. Actual tool policy and
+required human approval still control dispatch. A missing or full audit queue
+cannot refuse a permitted tool. Dedicated OpenClaw Sandbox tools are observed
+by the runtime; Gateway-hosted tools and managed MCP emit only the facts their
+interfaces expose. Wrapper Code Mode `exec` starts are omitted on dedicated
+OpenClaw workers; inner calls keep separate records.
+
+Automatic reviews set `reviewTrigger` (`unavailable` when omitted, including
+Codex Guardian). Identical automatic verdicts deduplicate; a `classifierReason`
+link appears only when one matching automatic `approval.resolved` row exists for
+that revision, call, tool, and `approvalId` with matching status and no conflict.
+
+## Linked tool content and filtering
+
+With direct `read_audit` and `read_audit_content` grants on the Agent, fetch
+`tool_content.linked` fields via the
+[content request](audit-log.md#open-the-message-for-a-turn):
+
+- **`arguments`:** `path` for file tools (`read`, `write`, `edit`, `delete`,
+  `read_file`, `write_file`, `delete_file`), or simple file commands (`cat`,
+  `ls`, `head`, `tail`, `stat`, `wc`, `pwd`, `rm`, `touch`, `mkdir`, `rmdir`,
+  `cp`, `mv`, plus Codex `bash -c` wrappers) and optional `cwd` for `exec`
+  (Codex `bash`/`exec_command` normalize to `exec`).
+- **`classifierReason`:** trimmed rationale from a terminal automatic review
+  (`approved`, `denied`, `timed_out`, `aborted`) in the last 16 reviews on a
+  `toolResult`, max 2,000 UTF-16 code units.
+
+Fields are capped at 4 KiB (UTF-8), checked raw and NFKC-normalized (after
+`Denied: `), and withheld when matching:
+
+- `[A-Za-z0-9+_-]{20,}` mixing case and digits; 32–64-char hex keys mixing
+  letters and digits; or non-path ≥36-char base64 tokens with ≤2 `/` (AWS-style
+  keys) mixing case and digits.
+- Bearer/Basic headers, PEM private-key headers, prefixed API tokens, or control
+  characters.
+- Credential words (`password`, `passwd`, `secret`, `token`, `api key`,
+  `access key`, `private key`) in prose, or credential substrings in paths or
+  commands (e.g. `api_token.txt`).
+- URLs (`scheme://`), flags other than `--help`/`--version`, or structured,
+  escaped, or URL-encoded delimiters (`:`, `=`, `{`, `}`, `["`, `['`, escapes,
+  `%22`/`%27`/`%3a`/`%3d`/`%5c`/`%7b`/`%7d`, colon lookalikes).
+
+No filter catches every secret in prose; restrict `read_audit_content`. A file
+path does not prove Sandbox access succeeded.
+
+<a id="recover-local-tool-audit-state"></a>
+
+On `Runtime audit could not start`, tool execution continues and observations may be missing. Fix the queue directory or permissions and restart;
+see [Recover delayed runtime events](audit-log.md#recover-delayed-runtime-events).
+
+## Network decisions and external sends
+
+The bundled OpenShell Sandbox Driver does not export [network decisions](openshell-audit.md).
+
+For Repository broker requests, use the `receiptId` from a `repository_send`
+observation to check the outcome with the broker. Earlier `egress_send` events
+identify sends through the retired Proxy by `senderId`, `senderGeneration`,
+`instanceId`, `useId`, and `attemptId`. Native Credential Proxy requests do not
+produce these events.

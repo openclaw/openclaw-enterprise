@@ -50,7 +50,8 @@ export async function trackSettledFetches(page: Page): Promise<void> {
         record();
         throw error;
       }
-      if (response.body === null) {
+      // Chromium can expose an empty stream for 204. The Console correctly skips the body read.
+      if (response.status === 204 || response.body === null) {
         finish();
       }
       let readClaimed = false;

@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import pg from "pg";
 
 // Real PostgreSQL tests run only when OCC_TEST_DATABASE_URL selects a migrated disposable
@@ -9,45 +10,36 @@ export const requiresPostgres = {
     : "Set OCC_TEST_DATABASE_URL to a migrated disposable PostgreSQL database (docs/testing/postgresql.md).",
 };
 
+// CI exports the selected application URL, not a migration URL. The disposable local
+// fixtures use these provisioned roles; preserve the selected host, dynamic port and database.
+export function localMigratorDatabaseUrl(applicationUrl) {
+  const selected = new URL(applicationUrl);
+  if (
+    !["postgres:", "postgresql:"].includes(selected.protocol) ||
+    !["127.0.0.1", "localhost", "[::1]"].includes(selected.hostname) ||
+    selected.username !== "occ_app" ||
+    selected.password !== "occ-app-local"
+  ) {
+    throw new Error("The migrator fixture requires the selected local occ_app database URL.");
+  }
+  selected.username = "occ_migrator";
+  selected.password = "occ-migrator-local";
+  return selected.toString();
+}
+
 // Pool.end() resolves once its idle clients are removed, before their sessions close. This
 // ends `pool` and then waits for each client's own end, so the server holds none of its sessions
 // when it returns: maintenance commands that refuse while another client is connected can run
 // right after, and a database drop cannot end a session still closing, whose 57P01 would reach
 // the pool with no error listener and fail the test in its teardown (finding 2379).
-//
-// Pool.end() also waits for every checked-out client, and after hooks run in the order they were
-// registered: a client released in a hook registered after the pool's would never be returned.
-// The close is bounded so that such a leak fails the test with this message, not at the lane
-// deadline.
-const closeTimeoutMs = 30_000;
 function closer(pool) {
-  const clients = [];
   const closed = [];
-  pool.on("connect", (client) => {
-    clients.push(client);
-    closed.push(new Promise((resolve) => client.once("end", resolve)));
-  });
+  pool.on("connect", (client) =>
+    closed.push(new Promise((resolve) => client.once("end", resolve))),
+  );
   return async () => {
-    let timer;
-    const stuck = new Promise((_, reject) => {
-      timer = setTimeout(() => {
-        const held = pool.totalCount - pool.idleCount;
-        // End the leaked sessions too, so that the test process can still exit.
-        for (const client of clients) {
-          client.end().catch(() => {});
-        }
-        reject(
-          new Error(
-            `the test pool did not close within ${closeTimeoutMs} ms; ${held} client(s) were still checked out`,
-          ),
-        );
-      }, closeTimeoutMs);
-    });
-    try {
-      await Promise.race([pool.end().then(() => Promise.all(closed)), stuck]);
-    } finally {
-      clearTimeout(timer);
-    }
+    await pool.end();
+    await Promise.all(closed);
   };
 }
 
@@ -70,10 +62,47 @@ export async function withPool(url, work, { max = 4 } = {}) {
 }
 
 // A pg.Pool with `config` for the rest of the test: `context` (a test context, or anything
-// with `after`) closes it in an after hook registered now (see `closer`), so release the
-// pool's clients in the test itself.
+// with `after`) closes it in an after hook registered now (see `closer`).
 export function testPool(context, config) {
   const pool = new pg.Pool(config);
   context.after(closer(pool));
   return pool;
+}
+
+/**
+ * Verifies that `databaseUrl` and `migrationUrl` point at the same loopback disposable CI
+ * database matching `databasePattern`, with `occ_app` and `occ_migrator` roles respectively.
+ * @param {string | undefined} migrationUrl
+ * @param {RegExp} databasePattern
+ * @param {string} [message]
+ * @param {string} [appUrl] Dedicated fixture URL when different from databaseUrl.
+ * @returns {string}
+ */
+export function disposableMigrationUrl(
+  migrationUrl,
+  databasePattern,
+  message = "Both roles must use the same disposable PostgreSQL database.",
+  appUrl = databaseUrl,
+) {
+  assert.ok(appUrl && migrationUrl, "The test needs app and migrator URLs.");
+  assert.ok(URL.canParse(appUrl) && URL.canParse(migrationUrl), "Invalid fixture URLs.");
+  const appTarget = new URL(appUrl);
+  const migratorTarget = new URL(migrationUrl);
+  assert.ok(
+    [appTarget, migratorTarget].every(
+      (url) =>
+        url.protocol === "postgresql:" &&
+        url.hostname === "127.0.0.1" &&
+        url.port !== "" &&
+        databasePattern.test(url.pathname) &&
+        url.search === "" &&
+        url.hash === "",
+    ) &&
+      appTarget.port === migratorTarget.port &&
+      appTarget.pathname === migratorTarget.pathname &&
+      appTarget.username === "occ_app" &&
+      migratorTarget.username === "occ_migrator",
+    message,
+  );
+  return migrationUrl;
 }

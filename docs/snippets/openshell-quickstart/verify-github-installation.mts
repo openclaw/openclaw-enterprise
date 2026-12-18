@@ -7,9 +7,9 @@ import { TLSSocket } from "node:tls";
 import { createGitHubKeyOwner } from "/app/apps/controller/src/drivers/repo/github/access/material.ts";
 import { createSystemClock } from "/app/apps/controller/src/drivers/repo/access/clock.ts";
 import {
+  requireGitHubApp,
   validateGitHubRepositoryRegistry,
   resolveGitHubRepositoryBinding,
-  requireGitHubApp,
   resolveSelectedRepositoryGrant,
 } from "/app/apps/controller/src/drivers/repo/github/access/registry.ts";
 import {
@@ -212,9 +212,6 @@ async function verify() {
     "installation-read-preflight",
     [binding],
   );
-  if ("credentialSource" in grant) {
-    throw new Error("This check reads through the GitHub App; the registration names a Source.");
-  }
   const scope = prepareProviderScope("https://api.github.com", grant);
   const ca = issuerCaPath ? readFileSync(issuerCaPath) : undefined;
   const bytes = readFileSync("/etc/openclaw/prepared-repository/private-key.pem");

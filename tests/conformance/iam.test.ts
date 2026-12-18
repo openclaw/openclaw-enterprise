@@ -374,7 +374,7 @@ test("managed memory policy resolves identities enrolled after construction with
   }
 });
 
-test("managed Namespace Roles grant only Namespace read so a Namespace binding cannot delete it", async () => {
+test("managed Namespace Roles can read and publish plugins in the bound Namespace and cannot delete it", async () => {
   const platform = new InMemoryPlatformState({ iamIdentities: identities });
   const native = managedNamespaceDriver(platform, () => identities);
   await platform.transact((unit) => createInstallationNamespaces(unit));
@@ -404,14 +404,21 @@ test("managed Namespace Roles grant only Namespace read so a Namespace binding c
           role(`namespace-${action}`, permissions),
         ),
       ),
-      /managed Namespace Role permissions support only read/,
+      {
+        name: "TypeError",
+        message:
+          "Invalid native IAM state: managed Namespace Roles can read the Namespace or publish plugins",
+      },
     );
     // The State writer independently refuses to persist the Role.
     await assert.rejects(
       platform.transact((unit) =>
         unit.iamPolicy.createRole(role(`namespace-${action}-state`, permissions)),
       ),
-      { name: "ScopeViolationError", message: /support only Namespace read/ },
+      {
+        name: "ScopeViolationError",
+        message: "Namespace IAM Roles can read the Namespace or publish plugins in it.",
+      },
     );
   }
   assert.deepEqual(await platform.read((unit) => unit.iamPolicy.listRoles("namespace-a")), []);
@@ -419,8 +426,9 @@ test("managed Namespace Roles grant only Namespace read so a Namespace binding c
   await platform.transact((unit) =>
     native.createNamespaceRole(
       { policy: unit.iamPolicy },
-      role("namespace-reader-agent-deleter", [
+      role("namespace-publisher-agent-deleter", [
         { action: "read", resourceKind: "namespace" },
+        { action: "publish_plugins", resourceKind: "namespace" },
         { action: "delete", resourceKind: "agent" },
       ]),
     ),
@@ -433,7 +441,7 @@ test("managed Namespace Roles grant only Namespace read so a Namespace binding c
         namespaceId: "namespace-a",
         subjectKind: "identity",
         subjectId: "principal-unbound",
-        roleId: "namespace-reader-agent-deleter",
+        roleId: "namespace-publisher-agent-deleter",
         resourceKind: "namespace",
         resourceId: "namespace-a",
       },
@@ -448,6 +456,7 @@ test("managed Namespace Roles grant only Namespace read so a Namespace binding c
       })
     ).allowed;
   assert.equal(await decide("read"), true);
+  assert.equal(await decide("publish_plugins"), true);
   assert.equal(await decide("delete"), false);
 });
 
@@ -805,7 +814,11 @@ test("identity access coverage counts Agent administer for a delegated read_logs
 });
 
 test("identity access coverage counts only direct human Agent audit grants", async () => {
-  const auditPermission: Permission = { action: "read_audit", resourceKind: "agent" };
+  const auditActions = ["read_audit", "read_audit_content", "delete_audit"] as const;
+  const auditPermissions = auditActions.map((action): Permission => ({
+    action,
+    resourceKind: "agent",
+  }));
   const readPermission: Permission = { action: "read", resourceKind: "agent" };
   const agentA: BindingScope = {
     namespaceId: "namespace-a",
@@ -814,9 +827,9 @@ test("identity access coverage counts only direct human Agent audit grants", asy
   };
   const driver = createDriver({
     roles: [
-      { id: "audit-only", permissions: [auditPermission] },
+      { id: "audit-only", permissions: auditPermissions },
       { id: "read-only", permissions: [readPermission] },
-      { id: "read-and-audit", permissions: [readPermission, auditPermission] },
+      { id: "read-and-audit", permissions: [readPermission, ...auditPermissions] },
     ],
     bindings: [
       coverageBinding("direct", "principal-reader-a", "read-and-audit", agentA),
@@ -843,12 +856,25 @@ test("identity access coverage counts only direct human Agent audit grants", asy
   assert.equal(await covers("principal-reader-a", "principal-reader-a"), true);
   assert.equal(await covers("principal-reader-b", "principal-reader-a"), false);
   assert.equal(await covers("principal-group-reader", "principal-reader-a"), false);
-  const unscoped = await driver.authorize({
-    principalId: "principal-unbound",
-    action: "read_audit",
-    resource: { kind: "agent", id: "agent-a" },
-  });
-  assert.equal(unscoped.allowed, false);
+  for (const action of auditActions) {
+    const resource = { kind: "agent", id: "agent-a", namespaceId: "namespace-a" } as const;
+    for (const principalId of [
+      "principal-reader-a",
+      "principal-reader-b",
+      "principal-group-reader",
+      "service-principal-reader-a",
+      "principal-unbound",
+    ]) {
+      const decision = await driver.authorize({ principalId, action, resource });
+      assert.equal(decision.allowed, principalId === "principal-reader-a");
+    }
+    const unscoped = await driver.authorize({
+      principalId: "principal-unbound",
+      action,
+      resource: { kind: "agent", id: "agent-a" },
+    });
+    assert.equal(unscoped.allowed, false);
+  }
 });
 
 // The Driver's decisions before it indexed policies: linear scans over a validated state,
@@ -908,7 +934,6 @@ const reference = (() => {
       "configuration",
       "preset",
       "service_account",
-      "secret",
       "credential_source",
       "sandbox_policy",
     ].includes(request.resource.kind) ||
@@ -962,7 +987,9 @@ const reference = (() => {
     const roleIds: string[] = [];
     const grantingGroupIds: string[] = [];
     const candidates =
-      request.action === "read_audit"
+      request.action === "read_audit" ||
+      request.action === "read_audit_content" ||
+      request.action === "delete_audit"
         ? auditBindings(state, identity).filter(
             (binding) =>
               resource.kind === "agent" &&
@@ -1107,7 +1134,9 @@ const reference = (() => {
           resourceId: binding.resourceId,
           permissions: role.permissions.filter(
             (permission) =>
-              (permission.action !== "read_audit" ||
+              ((permission.action !== "read_audit" &&
+                permission.action !== "read_audit_content" &&
+                permission.action !== "delete_audit") ||
                 (permission.resourceKind === "agent" && directAuditBindings.includes(binding))) &&
               (binding.resourceKind === undefined ||
                 permission.resourceKind === binding.resourceKind ||
@@ -1309,7 +1338,7 @@ function randomPolicies(seed: number) {
         namespaceId === undefined &&
         ["configuration", "preset", "service_account"].some((kind) => kind === resourceKind)
       ) {
-        resourceKind = "secret";
+        resourceKind = "credential_source";
       }
       let resourceId = resourceKind === undefined ? undefined : pickRequired(resourceIds);
       if (resourceKind === "namespace" && namespaceId !== undefined) {
