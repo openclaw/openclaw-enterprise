@@ -703,6 +703,14 @@ export const requestExamples = {
   confirmNamedOidcSignIn: { attemptId: "example".padEnd(43, "0") },
 };
 
+const serviceKey = {
+  id: "key-docs-automation",
+  name: "Documentation automation",
+  namespaceId,
+  servicePrincipalId: principal.id,
+  expiresAt: "2026-10-02T12:00:00.000Z",
+};
+
 const idleCleanup = {
   state: "idle",
   lastSuccessAt: time,
@@ -1334,14 +1342,8 @@ export const responseExamples = {
     methodId: "method-recovery-password",
     principalId: "principal-recovery-administrator",
   },
-  createServiceKey: {
-    id: "key-docs-automation",
-    name: "Documentation automation",
-    key: "example-key-not-valid-for-authentication",
-    namespaceId,
-    servicePrincipalId: principal.id,
-    expiresAt: "2026-10-02T12:00:00.000Z",
-  },
+  listServiceKeys: { available: true, keys: [serviceKey] },
+  createServiceKey: { ...serviceKey, key: "example-key-not-valid-for-authentication" },
   revokeServiceKey: { id: "key-docs-automation", revoked: true },
   startGoogleSignIn: {
     attemptId: "example".padEnd(43, "0"),

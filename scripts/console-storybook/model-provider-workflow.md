@@ -39,7 +39,8 @@ startup configuration; Source creation does not change that configuration.
 
 Open **Pages/Model providers → Agent Creator**. Select **Agents** and return
 through **Model providers** in the sidebar. In Engineering, check that
-**Research inference** lists `qwen3-8b` as the default and `qwen3-32b` by ID.
+**Research inference** offers all discovered models and prefers `qwen3-8b`.
+**Team gateway** lists specific models with **Filtered by credential**.
 The page has no **Add model provider** or **Edit** buttons. Switch to Research,
 where the member cannot create Agents. The provider list should disappear.
 Switch back to Engineering to restore it. In **Creator Unavailable**,
@@ -51,15 +52,16 @@ OpenClaw for Chat Completions. Cancel. Select **Add model provider** and
 enter a name and `https://models.example.com/team/ai/`. For **OpenAI Responses**,
 check that the preview shows `POST https://models.example.com/team/ai/responses`.
 Select **Create connection template** and verify the host, port 443 and the same
-POST path. Save the Template. Add a model, choose the default and save the provider.
+POST path. Save the Template. Select **Specific models**, enter a model ID,
+choose the default and save the provider.
 Reopen the provider and change **API format** to **OpenAI Chat Completions**.
 Check that the path changes to `/team/ai/chat/completions` and that the previous
 Template no longer matches.
 
 Open **Pages/Create Agent → Add a model provider in Create Agent**. Register a
-Chat Completions endpoint with its matching template and model. Save the
+Chat Completions endpoint with its matching template and **All discovered models**. Save the
 provider and check that it is selected in the Agent draft. The Agent name
-stays in place. Choose a matching key, then check the model you added.
+stays in place. Choose **Team inference key**, then check a discovered model.
 In **Retry loading model provider templates**, retry the first
 failed template read and check that the provider editor opens.
 

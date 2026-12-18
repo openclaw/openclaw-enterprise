@@ -1952,7 +1952,7 @@ preflight_startup() {
       die "cannot count rendered Certificates for preflight; no ${writer_qualifier}OCC writer was stopped."
     if ((certificate_count > 0)); then
       # Server-side apply sends even unchanged objects for admission. Ignore field
-      # ownership conflicts in the dry-run only; Helm does not use server-side apply.
+      # ownership conflicts here to check Certificate admission independently of Helm's apply method.
       # Allow the webhook's maximum 30s deadline plus time for the API response.
       "${kube[@]}" --request-timeout=45s --namespace "$namespace" apply --dry-run=server \
         --server-side --force-conflicts --field-manager=occ-upgrade-preflight \
@@ -3402,6 +3402,7 @@ if ((helm_complete == 0)); then
     require_migration_handoff
   fi
   unconfirmed_worker_stop=$(unconfirmed_worker_stop_message "$upgrade_migration")
+  writer_stop_manager="occ-upgrade-writer-stop"
   scale_writer() {
     local component=$1
     shift
@@ -3445,7 +3446,7 @@ if ((helm_complete == 0)); then
   observe_stopped_writer() {
     local component=$1 deployment="openclaw-enterprise-$1"
     quiescence_remaining
-    "${kube[@]}" --request-timeout="${remaining_seconds}s" --namespace "$namespace" get "deployment/$deployment" --output json \
+    "${kube[@]}" --request-timeout="${remaining_seconds}s" --namespace "$namespace" get "deployment/$deployment" --output json --show-managed-fields \
       >"$evidence_dir/quiescence-$component-deployment.json" || return "$?"
     jq -es --arg deployment "$deployment" --slurpfile observed "$evidence_dir/observed-$component-deployment.json" '
       length == 1 and (.[0] |
@@ -3481,7 +3482,7 @@ if ((helm_complete == 0)); then
     writer_stop_patch "$component" >"$preview_patch"
     preview=$(
       "${kube[@]}" --request-timeout="${remaining_seconds}s" --namespace "$namespace" patch "deployment/$deployment" \
-        --type json --patch-file "$preview_patch" \
+        --type json --patch-file "$preview_patch" --field-manager="$writer_stop_manager" \
         --dry-run=server --output 'jsonpath={.spec.replicas}' 2>>"$evidence_dir/$preview_error"
     ) || die "Server-side dry-run of the $label stop failed for $namespace/$deployment. No OCC writer was stopped by this attempt. Inspect $preview_error in the evidence directory.${recovery_note:+ $recovery_note}" "$?"
     [[ "$preview" == 0 ]] ||
@@ -3563,7 +3564,7 @@ if ((helm_complete == 0)); then
     writer_stop_patch "$component" >"$evidence_dir/quiescence-$component-patch.json"
     native_output quiescence-scale "$component" "quiescence-$component.txt" \
       scale_writer "$component" "${kube[@]}" --request-timeout="${remaining_seconds}s" --namespace "$namespace" patch "deployment/$deployment" \
-      --type json --patch-file "$evidence_dir/quiescence-$component-patch.json"
+      --type json --patch-file "$evidence_dir/quiescence-$component-patch.json" --field-manager="$writer_stop_manager"
     if [[ "$component" == worker ]]; then
       python3 - "$worker_stop_receipt" "$evidence_dir/current-worker-deployment.json" "$worker_stop_attempt" \
         3<<<"$worker_stop_response" 2>/dev/null <<'PYTHON' ||
@@ -3637,6 +3638,39 @@ PYTHON
       migration_instruction="Repeat the original scripts/upgrade-channel-egress run command with --migration-apply-only and without --resume, preserving all original inputs."
     fi
     die "API and worker stopped for the separate database deployment. Keep other writers and autoscalers stopped. $migration_instruction After verification, resume the original run with --migration-history-checked. The Helm hook independently requires the complete candidate schema." 3
+  fi
+
+  if jq -e '.apply_method == "ssa"' "$evidence_dir/current-helm-status.json" >/dev/null; then
+    # A JSON patch transfers replica ownership to the stop manager. Leave both
+    # writers at zero and let Helm claim that field when it restores the release.
+    for component in api worker; do
+      deployment="openclaw-enterprise-$component"
+      ownership_patch="$evidence_dir/quiescence-$component-release-replicas.json"
+      jq --arg manager "$writer_stop_manager" '
+        . as $deployment |
+        [(.metadata.managedFields // []) | to_entries[] | select(
+          .value.manager == $manager and .value.operation == "Update" and
+          .value.apiVersion == "apps/v1" and (.value.subresource // "") == "" and
+          (.value.fieldsV1."f:spec" | has("f:replicas"))
+        )] |
+        if length == 0 then []
+        elif length == 1 and .[0].value.fieldsType == "FieldsV1" and
+          .[0].value.fieldsV1 == {"f:spec": {"f:replicas": {}}} then
+          .[0] | ("/metadata/managedFields/" + (.key | tostring)) as $path |
+          [{op: "test", path: "/metadata/uid", value: $deployment.metadata.uid},
+           {op: "test", path: "/spec/replicas", value: 0},
+           {op: "test", path: $path, value: .value},
+           {op: "remove", path: $path}]
+        else error("unexpected writer stop field ownership") end
+      ' "$evidence_dir/quiescence-$component-deployment.json" >"$ownership_patch" ||
+        die "Could not identify the writer stop manager's replica field on $deployment. Preserve the evidence before resuming."
+      if jq -e 'length > 0' "$ownership_patch" >/dev/null; then
+        quiescence_remaining
+        native_output quiescence-release-replicas "$component" "quiescence-$component-release-replicas.txt" \
+          "${kube[@]}" --request-timeout="${remaining_seconds}s" --namespace "$namespace" patch "deployment/$deployment" \
+          --type json --patch-file "$ownership_patch" --field-manager="$writer_stop_manager"
+      fi
+    done
   fi
 
   if [[ "$repository_enabled" == true ]]; then

@@ -492,14 +492,21 @@ export const SecretValue = Type.String({
 
 export const AgentRuntimeCredentialsBody = Type.Object({}, { additionalProperties: false });
 
-export const DiscoverAgentModelsBody = Type.Object(
-  {
-    provider: Type.Union([Type.Literal("openai"), Type.Literal("anthropic")]),
-    authMethod: Type.Union([Type.Literal("api_key"), Type.Literal("codex_pat")]),
-    apiKey: Type.String({ minLength: 1, maxLength: 8192, pattern: "\\S", writeOnly: true }),
-  },
-  { additionalProperties: false },
-);
+export const DiscoverAgentModelsBody = Type.Union([
+  Type.Object(
+    { modelProviderId: ModelProviderId, sourceId: CredentialSourceId },
+    { additionalProperties: false, title: "Saved Model Provider and Namespace Credential Source" },
+  ),
+  Type.Object(
+    {
+      provider: Type.Union([Type.Literal("openai"), Type.Literal("anthropic")]),
+      authMethod: Type.Union([Type.Literal("api_key"), Type.Literal("codex_pat")]),
+      apiKey: Type.String({ minLength: 1, maxLength: 8192, pattern: "\\S", writeOnly: true }),
+    },
+    { additionalProperties: false, title: "Built-in provider and supplied credential" },
+  ),
+]);
+export type DiscoverAgentModelsBody = Type.Static<typeof DiscoverAgentModelsBody>;
 
 export const PLUGIN_CATALOG_HARNESSES = ["openclaw", "codex"] as const;
 export const PluginCatalogHarnessId = Type.Union(

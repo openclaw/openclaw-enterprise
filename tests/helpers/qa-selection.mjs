@@ -22,6 +22,7 @@ const scenarioPresets = {
   "git-write": ["Codex"],
   "git-push-denied": ["Codex"],
   slack: ["Codex"],
+  teams: ["Codex"],
   "gateway-startup-credentials": ["Codex"],
   "vault-gateway-startup-credentials": ["Codex"],
 };
@@ -234,7 +235,9 @@ export function selectQaMatrix(env = process.env) {
   const applies = (scenario, installation, preset) =>
     scenarioPresets[scenario].includes(preset) &&
     (scenario !== "agent-audit" || installation === "compose") &&
-    (!["gateway-startup-credentials", "vault-gateway-startup-credentials"].includes(scenario) ||
+    (!["teams", "gateway-startup-credentials", "vault-gateway-startup-credentials"].includes(
+      scenario,
+    ) ||
       installation === "kubernetes");
   for (const name of scenarios) {
     assert.ok(

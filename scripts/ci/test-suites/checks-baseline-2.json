@@ -63,6 +63,7 @@
     "tests/integration/password-sign-in-admission.test.ts",
     "tests/integration/google-login-transport.test.ts",
     "tests/conformance/slack-channel-directory.test.ts",
+    "tests/integration/teams-directory.test.ts",
     "tests/integration/channel-driver-startup.test.ts",
     "tests/conformance/bounded-response-reads.test.ts",
     "tests/conformance/repository-credentials-github.test.ts",
@@ -169,11 +170,22 @@
   },
   "files": [
     {
+      "path": "tests/integration/teams-directory.test.ts",
+      "ownership": {
+        "cases": {
+          "Teams rejects an invalid bot password before the Agent deploys": "drivers/channel/change-proxy",
+          "Teams deploy check without managed egress refuses before Microsoft": "drivers/channel/change-proxy",
+          "Agent-scoped Teams lookup uses the authorized password and Team roster": "drivers/channel/lookup-directory",
+          "Teams lookup bounds pagination, rejects foreign continuations, and reports missing consent without changing access": "drivers/channel/lookup-directory"
+        }
+      }
+    },
+    {
       "path": "tests/integration/channel-driver-startup.test.ts",
       "ownership": {
         "cases": {
           "Installation startup installs every bundled Channel Driver when drivers.channel is omitted": "drivers/channel/deliver",
-          "drivers.channel selects the installed providers": "drivers/channel/deliver",
+          "drivers.channel selects the installed providers and owns Teams storage hosts": "drivers/channel/deliver",
           "drivers.channel rejects unknown, duplicate and malformed selections at startup": "drivers/channel/deliver",
           "Agent configuration save refuses Slack when drivers.channel installs no Slack Driver": "drivers/channel/deliver",
           "SSH Compute deployment refuses an enabled channel without an installed Channel Driver": "drivers/channel/deliver",
@@ -2257,10 +2269,19 @@
         "operator forwarder shutdown waits for normal closure and can repeat",
         "operator forwarder shutdown escalates a stubborn child before returning",
         "operator forwarder shutdown refuses an exited child with an open inherited pipe",
-        "forwarder launch failure remains available after confirmed cleanup"
+        "forwarder launch failure remains available after confirmed cleanup",
+        "forwarder readiness uses only a complete loopback announcement on stdout",
+        "OpenShell port-forward rejects incomplete output even when another listener accepts"
       ],
       "ownership": {
-        "scenario": "tooling/select-tests"
+        "cases": {
+          "operator forwarder shutdown waits for normal closure and can repeat": "tooling/select-tests",
+          "operator forwarder shutdown escalates a stubborn child before returning": "tooling/select-tests",
+          "operator forwarder shutdown refuses an exited child with an open inherited pipe": "tooling/select-tests",
+          "forwarder launch failure remains available after confirmed cleanup": "tooling/select-tests",
+          "forwarder readiness uses only a complete loopback announcement on stdout": "installation/initialize",
+          "OpenShell port-forward rejects incomplete output even when another listener accepts": "installation/initialize"
+        }
       }
     },
     {

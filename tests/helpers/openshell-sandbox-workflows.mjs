@@ -980,9 +980,11 @@ async function prepareProductionInstallation(
   const privateModel = withPrivateModel
     ? await startPrivateModel({
         ...gatewayHelpers,
+        context,
         namespace: platformNamespace,
         issuerName: workspaceGateway.caIssuerName,
-        image: gatewayImage,
+        network: kubernetesContext,
+        image: process.env.OCC_DOCKER_RUNTIME_IMAGE,
         harnessId,
         credential,
       })

@@ -3985,6 +3985,7 @@ export class ControllerWorker {
           queueOptions: this.queueOptions,
           driver: this.sandbox,
           compute: this.compute,
+          credentialDeliveryRef: this.credentialDeliveryRegistration?.ref,
           iam: this.iam,
           installationId: this.installation!.id,
           configurations: this.configurations,

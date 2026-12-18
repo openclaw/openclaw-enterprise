@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
 updated: 2026-12-16
-last_updated_session: authoring-run/bfeb1fad-badb-4bec-a9db-e41ded62f87e
+last_updated_session: authoring-run/3e2b577d-7b95-44e8-aaec-b3eda456102b
 ---
 
 # Production image upgrade flow
@@ -176,12 +176,10 @@ Job failure override Pod success; refusals report an unstarted Pod's last Warnin
 labels. Separate mode (`--require-current`) requires `migration.checked-for-installation`.
 After cleanup, rechecked migrator and CA Secret identities are recorded.
 
-`--check` and `--check-for-installation` call `scripts/migration-history.mjs:migrateWithHistory`.
-Read-only [preflight](production-startup.md) checks cutover, OAuth, legacy Proxy
-settlement and policy reset eligibility. It lists Agents due for automatic cleanup.
-On confirmed refusal, `scripts/migration-history-preflight.ts:retirementReport`
-lists validated IDs and [actions](../guides/deploy/production-upgrade-credentials.md).
-Apply rechecks under lock.
+`migrateWithHistory` checks [readiness](production-startup.md) and reports
+[credential cleanup](../guides/deploy/production-upgrade-credentials.md).
+Migration 0153 rechecks binding and TokenService Source identities under lock.
+It converts saved revisions in one transaction and preserves startup settings.
 
 Rehearsal and initial apply invoke `apps/controller/src/auth/index.ts:humanLoginConfiguration`
 with Kubernetes-resolved `process.env` Secret references; import or parse failure
@@ -279,6 +277,8 @@ PATCHes test UID, fresh resource version, and replicas; `observe_stopped_writer`
 confirms zero original API replicas before Worker shutdown (conflicts may leave
 API stopped). Worker acknowledgment requires UID, next generation, and zero
 replicas; recheck Deployments and receipt after drain.
+
+On a server-side apply release, the helper releases its replica-only field entry before Helm submission. The patch checks the Deployment UID, zero replicas and the exact entry. Both writers stay stopped until Helm restores them.
 
 Separate mode verifies Secrets, records writer UIDs/generations, and exits 3
 (keep writers stopped and Secrets unchanged; recheck generations before Helm).
@@ -409,6 +409,8 @@ requires no Agents or Secrets.
 
 ## Changelog
 
+- 2026-12-16 15:47: Hand replica ownership back to Helm after stopping writers. (authoring-run/3e2b577d-7b95-44e8-aaec-b3eda456102b - 04327622a2f13dd2ebb99e14f453ae5d57c19263)
+
 - 2026-12-16 11:42: Defer SCC-set fields on the retained initializer Pod in admission mode. (authoring-run/bfeb1fad-badb-4bec-a9db-e41ded62f87e - 9a76b2ebe404bd8207512b5aaf765aecb60023c4)
 
 - 2026-12-14 13:32: Identify blocked deliveries and policy resets. (authoring-run/ef12d718-a611-455f-ac60-a0b127205b17 - 16cde93432)
@@ -434,13 +436,5 @@ requires no Agents or Secrets.
 - 2026-12-07 02:42: Verify both writers before completion. (authoring-run/0c893570-4707-4a65-b452-4b0c753de9bf - ff6135a9cb7a57753599d763a305df4b844fe512)
 
 - 2026-12-06 11:35: Trace the shared fleet deadline. (authoring-run/275e08e2-59f2-4dbf-8d0d-a0d32e0096b0 - 2101621165cbf746928e07ce0b195b7a63ec27ff)
-
-- 2026-12-06 03:04: Verify the deployment identity before saving a poll result. (authoring-run/53138a6b-663a-4686-8320-df5a0836f13e - 410ca7c18e41cc4a0ae7b9bfb615bbc27355f053)
-
-- 2026-12-05 00:00: Compare empty environment values as Kubernetes serializes them. (authoring-run/4effca0d-ab31-4bb9-aacc-26a6a096655a - 75de38be88c9c451b162e32906ebeaa245062f57)
-
-- 2026-12-04 14:58: Reuse the checked routing conversion in protected comparisons. (authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2 - f76f20ffbdbcb1d8567cfdfa300601158ee74efb)
-
-- 2026-12-04 04:42: Keep the legacy delivery check before shutdown. (authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832 - 645f15fb7aac940e796b84c6c0ed609d96cb7834)
 
 [History](coordinated-production-upgrade/history.md)
