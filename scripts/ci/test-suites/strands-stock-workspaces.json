@@ -13,11 +13,15 @@
     "OCC_TEST_STRANDS_TENANT_UID",
     "OCC_TEST_STRANDS_WORKSPACE_RECEIPT"
   ],
+  "optionalEnv": ["OCC_TEST_STRANDS_STOCK_SOURCE_ID", "OCC_TEST_STRANDS_STOCK_GATEWAY"],
   "prepare": {},
   "files": [
     {
       "path": "tests/integration/strands-stock-workspaces-real.test.ts",
-      "expectedTests": ["two stock Box Agents keep separate workspaces across redeployments"]
+      "expectedTests": ["two stock Box Agents keep separate workspaces across redeployments"],
+      "ownership": {
+        "scenario": "drivers/sandbox/strands-box/isolate-workspace"
+      }
     }
   ]
 }

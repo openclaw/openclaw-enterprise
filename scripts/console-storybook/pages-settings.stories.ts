@@ -90,3 +90,32 @@ export const StorageUnavailable = {
   ...story("settingsStorageUnavailable"),
   name: "Browser storage unavailable",
 };
+
+export const CeilingEmpty = { ...story("ceilingEmpty") };
+
+export const CeilingLoading = { ...story("ceilingLoading") };
+
+export const CeilingForbidden = { ...story("ceilingForbidden") };
+
+export const CeilingUnavailable = { ...story("ceilingUnavailable") };
+
+export const CeilingReview = { ...story("ceilingReview") };
+
+export const CeilingSaved = { ...story("ceilingSaved") };
+
+export const CeilingInvalid = { ...story("ceilingInvalid") };
+
+export const CeilingConflict = { ...story("ceilingConflict") };
+
+export const CeilingUncertain = { ...story("ceilingUncertain") };
+
+export const CeilingPermissionLost = { ...story("ceilingPermissionLost") };
+
+export const ServiceKeys = story("serviceKeys");
+export const ServiceKeysSearch = story("serviceKeysSearch");
+export const ServiceKeysPaginated = story("serviceKeysPaginated");
+export const ServiceKeysManual = story("serviceKeysManual");
+export const ServiceKeysEmpty = story("serviceKeysEmpty");
+export const ServiceKeysLoading = story("serviceKeysLoading");
+export const ServiceKeysUnavailable = story("serviceKeysUnavailable");
+export const ServiceKeysGrantDenied = story("serviceKeysGrantDenied");

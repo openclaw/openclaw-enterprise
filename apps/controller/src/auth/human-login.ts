@@ -653,6 +653,7 @@ export function createHumanLogin(
                     providerId: provider.providerId,
                     subject: exchange.subject,
                     groupIds: enrollment.groupIds,
+                    groupMappings: enrollment.groupMappings,
                     role: enrollment.createAccount.role,
                     policyId: enrollment.policyId,
                     attemptCreatedAt: attempt.createdAt,

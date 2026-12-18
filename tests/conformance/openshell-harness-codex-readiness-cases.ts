@@ -232,25 +232,32 @@ export function registerOpenShellCodexReadinessCases(token: string, serviceUrl: 
     } satisfies SandboxHarnessStatusContext["namespace"];
     const harnessAuth = {
       method: "credential_source",
-      loginMode: "codex_pat",
+      startup: { delivery: "direct", loginMode: "codex_pat" },
       sourceId: "cs_00000000-0000-4000-8000-000000000001",
-      credentialGatewayId: "openshell-credentials",
-      sourceType: "codex-pat",
     } satisfies AgentRevision["harnessAuth"];
     const context: SandboxHarnessStatusContext = {
       namespace,
-      revision: completeSandboxRevision(
-        {
-          id: "rev_00000000-0000-4000-8000-000000000003",
-          agentId: "agt_00000000-0000-4000-8000-000000000003",
-          namespaceId: namespace.id,
-          sandboxDriverId: driver.id,
-          harness: { id: "codex", mode: "dedicated", version: "0.164.0" },
-        },
-        harnessAuth,
-      ),
+      revision: {
+        ...completeSandboxRevision(
+          {
+            id: "rev_00000000-0000-4000-8000-000000000003",
+            agentId: "agt_00000000-0000-4000-8000-000000000003",
+            namespaceId: namespace.id,
+            sandboxDriverId: driver.id,
+            harness: { id: "codex", mode: "dedicated", version: "0.164.0" },
+          },
+          harnessAuth,
+        ),
+        credentialSources: [
+          {
+            sourceId: harnessAuth.sourceId,
+            sourceType: "static",
+            tokenServiceInstanceId: "00000000-0000-4000-8000-000000000001",
+          },
+        ],
+      },
       requirements: {
-        loginMode: harnessAuth.loginMode,
+        loginMode: harnessAuth.startup.loginMode,
         image: "fixture-codex:0.164.0",
         command: ["codex", "app-server"],
         retainedDirectories: [],
@@ -312,8 +319,7 @@ export function registerOpenShellCodexReadinessCases(token: string, serviceUrl: 
         ...context.revision,
         harnessAuth: {
           ...harnessAuth,
-          loginMode: "api_key",
-          sourceType: "openai",
+          startup: { delivery: "direct", loginMode: "api_key" },
         },
       },
     };

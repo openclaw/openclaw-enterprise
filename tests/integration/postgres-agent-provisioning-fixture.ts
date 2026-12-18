@@ -449,9 +449,11 @@ export async function createProvisioningFixture<Compute extends FixtureDrivers["
     };
   }
 
-  async function bootstrapNamespace(): Promise<FixtureNamespace> {
+  async function bootstrapNamespace(
+    name = `agent-provisioning-${randomUUID().slice(0, 8)}`,
+  ): Promise<FixtureNamespace> {
     const namespace = await requestChecked(NamespaceResponse, "POST", "/namespaces", {
-      body: { name: `agent-provisioning-${randomUUID().slice(0, 8)}` },
+      body: { name },
     });
     assert.equal(namespace.status, 201, JSON.stringify(namespace.body));
     await startWorker();

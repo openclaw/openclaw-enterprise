@@ -198,7 +198,12 @@ export function registerDeploymentCases(): void {
       });
     const asciiRefusal =
       "controlPlane.authBaseUrl host must not percent-encode an ASCII byte; the chart's URL parser rejects it.";
-    for (const authBaseUrl of ["https://ex%61mple.com", "https://example.com%2e"]) {
+    for (const authBaseUrl of [
+      "https://ex%61mple.com",
+      "https://example.com%2e",
+      // Node normalizes this path to /. Its @ must not hide the encoded hostname.
+      "https://ex%61mple.com\\@foo\\..",
+    ]) {
       // A real process, so the refusal's exit status is checked.
       const error = await renderError(() => renderCli("codex", asciiEncoded(authBaseUrl)));
       assert.equal(propertyAt(error, "status"), 1);
@@ -216,7 +221,7 @@ export function registerDeploymentCases(): void {
       );
     }
 
-    // A % that decodes to an IPv4 address stays on ipv4HostKept's existing origin refusal.
+    // A rewritten IPv4 address gets the origin error before the percent-encoding error.
     const rewrittenIpv4 = await renderError(() =>
       render(
         "codex",

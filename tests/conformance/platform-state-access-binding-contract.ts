@@ -80,7 +80,6 @@ export async function verifyDeletedResourceAccessBindingContract(
     name: "Bound source " + randomUUID(),
     type: "static",
     config: { provider_preset: "openai" },
-    ownerCapability: "token_service",
     tokenServiceInstanceId,
     state: "ready",
     createdAt,

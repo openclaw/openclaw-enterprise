@@ -3,11 +3,7 @@ import { STANDARD_HTTP_METHODS, staticKeyHttpMethodPattern } from "../connection
 import { ConnectionTemplateId, Meta, NamespaceId } from "./common.ts";
 import { HttpsUrl, OAuthScope } from "./oauth.ts";
 
-const StandardHttpMethodSchema = Type.Union(
-  STANDARD_HTTP_METHODS.map((method) => Type.Literal(method)),
-);
-
-const ConnectionDestinationMethodsSchema = Type.Array(StandardHttpMethodSchema, {
+const ConnectionDestinationMethodsSchema = Type.Array(Type.Enum(STANDARD_HTTP_METHODS), {
   minItems: 1,
   maxItems: STANDARD_HTTP_METHODS.length,
   uniqueItems: true,
@@ -91,6 +87,22 @@ const manual = {
 };
 const mcp = { mode: Type.Literal("mcp_discovery"), serverUrl: HttpsUrl, issuer: HttpsUrl };
 const strict = { additionalProperties: false };
+const serverScopes = {
+  serverUrl: HttpsUrl,
+  scopes: Type.Array(OAuthScope, { minItems: 1, uniqueItems: true }),
+};
+const sharedMcp = {
+  mode: Type.Literal("mcp_discovery"),
+  issuer: HttpsUrl,
+  authorizationParameters: Type.Optional(Parameters),
+  mcpServers: Type.Array(Type.Object(serverScopes, strict), {
+    minItems: 2,
+    maxItems: 16,
+    description:
+      "The Installation administrator approves these MCP servers to share an OAuth grant. A selected scope includes every server that lists it. Each selected server can receive the token with all granted scopes.",
+  }),
+};
+const expectedVersion = Type.Integer({ minimum: 1 });
 const create = { displayName: DisplayName, namespaceId: Type.Optional(NamespaceId) };
 const rename = { displayName: Type.Optional(DisplayName) };
 export const CreateConnectionTemplateBody = Type.Union([
@@ -103,6 +115,7 @@ export const CreateConnectionTemplateBody = Type.Union([
   ),
   Type.Object({ ...create, ...fields, ...manual }, strict),
   Type.Object({ ...create, ...fields, ...mcp }, strict),
+  Type.Object({ ...create, ...sharedMcp }, strict),
 ]);
 export const UpdateConnectionTemplateBody = Type.Union([
   Type.Object({ displayName: DisplayName }, strict),
@@ -113,8 +126,15 @@ export const UpdateConnectionTemplateBody = Type.Union([
     },
     strict,
   ),
-  Type.Object({ ...rename, ...fields, ...manual }, strict),
-  Type.Object({ ...rename, ...fields, ...mcp }, strict),
+  Type.Object(
+    { ...rename, ...fields, ...manual, expectedVersion: Type.Optional(expectedVersion) },
+    strict,
+  ),
+  Type.Object(
+    { ...rename, ...fields, ...mcp, expectedVersion: Type.Optional(expectedVersion) },
+    strict,
+  ),
+  Type.Object({ ...rename, ...sharedMcp, expectedVersion }, strict),
 ]);
 export const ConnectionTemplateParams = Type.Object(
   { connectionTemplateId: ConnectionTemplateId },
@@ -156,6 +176,14 @@ export const OAuthConnectionTemplateVersionSchema = Type.Object(
     scopes: Scopes,
     authorizationParameters: Parameters,
     mcp: Type.Optional(Type.Object({ serverUrl: HttpsUrl, resource: HttpsUrl }, strict)),
+    mcpServers: Type.Optional(
+      Type.Array(
+        Type.Object(
+          { ...serverScopes, resource: HttpsUrl, requestedScopes: Type.Array(OAuthScope) },
+          strict,
+        ),
+      ),
+    ),
     observed: Type.Optional(Observed),
     useSharedCallback: Type.Boolean({
       readOnly: true,

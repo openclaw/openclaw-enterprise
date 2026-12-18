@@ -32,8 +32,8 @@ import {
   expireSessionsWhenSettled,
   holdRequests,
   login,
-  setSlackSelection,
-  slackSelectionValue as readSlackSelection,
+  setDirectorySelection,
+  directorySelectionValue as readSlackSelection,
   nativeValues,
   newPage,
   nonAuthWriteRequests,
@@ -135,7 +135,7 @@ function slackSettings(value: unknown): Record<string, unknown> {
   return record(record(channels).slack);
 }
 
-async function slackSelectionValue(locator: Locator): Promise<string> {
+async function directorySelectionValue(locator: Locator): Promise<string> {
   return text(await readSlackSelection(locator));
 }
 
@@ -1610,9 +1610,9 @@ export function registerSettingsRefocusAndTabsCases(detailApp: ReturnType<typeof
         exact: true,
       });
       const allowEveryone = dialog.getByLabel("Who can use the agent in these channels?");
-      assert.equal(await slackSelectionValue(allowedUsers), "UKEEP123");
+      assert.equal(await directorySelectionValue(allowedUsers), "UKEEP123");
       assert.equal(await allowEveryone.inputValue(), "selected");
-      await setSlackSelection(
+      await setDirectorySelection(
         dialog.getByRole("combobox", { name: "Channels", exact: true }),
         "CKEEP123, CNEW123",
       );
@@ -2665,7 +2665,7 @@ export function registerSharingCredentialsAndChannelsCases(
       ).map((item) => item.id),
       [agent.id],
     );
-    await panel.getByRole("button", { name: "Refresh sharing" }).click();
+    await panel.getByRole("button", { name: "Retry" }).click();
     await panel.getByText("Current policy loaded.", { exact: false }).waitFor();
     assert.equal(writes().length, 4);
     await panel.getByRole("button", { name: "Share Agent", exact: true }).click();
@@ -2677,10 +2677,10 @@ export function registerSharingCredentialsAndChannelsCases(
       records((await fixture.request("GET", `${policyPath}/access-bindings`)).data).length,
       2,
     );
-    // A sharing read must preserve global expiry handling, including private panel removal. A late
-    // read that found the expiry first would remove the panel before the Refresh click.
+    // Returning to Access must preserve global expiry handling, including private panel removal.
+    await page.getByRole("tab", { name: "Configuration", exact: true }).click();
     await expireSessionsWhenSettled(page, fixture);
-    await panel.getByRole("button", { name: "Refresh sharing" }).click();
+    await page.getByRole("tab", { name: "Access", exact: true }).click();
     await page.getByText("Your session has expired").waitFor();
     await page.getByRole("button", { name: "Sign in", exact: true }).waitFor();
     assert.equal(await panel.count(), 0);
@@ -3361,6 +3361,7 @@ export function registerSharingCredentialsAndChannelsCases(
     await panel.getByRole("checkbox").check();
     await panel.getByRole("button", { name: "Share Agent", exact: true }).click();
     await panel.getByText("not an email address", { exact: false }).waitFor();
+    assert.equal(await panel.getByRole("button", { name: "Retry", exact: true }).count(), 0);
     assert.equal(writes().length, 0);
 
     await principal.fill("prn_00000000-0000-4000-8000-000000000000");
@@ -3465,12 +3466,10 @@ export function registerSharingCredentialsAndChannelsCases(
       broaderDiscoveryRole,
       () => share.click(),
     );
-    await panel
-      .getByText(/Refresh sharing to inspect current policy before another change/)
-      .waitFor();
+    await panel.getByText(/Select Retry to read current policy before another change/).waitFor();
     assert.equal(await share.isDisabled(), true);
     // An explicit refresh and retry can reuse the narrow role that actually committed.
-    await panel.getByRole("button", { name: "Refresh sharing" }).click();
+    await panel.getByRole("button", { name: "Retry" }).click();
     await share.click();
     await panel.getByText("Agent access is shared.", { exact: false }).waitFor();
 
@@ -3933,7 +3932,7 @@ export function registerSharingCredentialsAndChannelsCases(
     await page.clock.runFor(300);
     assert.equal(directoryBodies.filter((body) => body.query === "general").length, 2);
     await page.clock.resume();
-    assert.equal(await slackSelectionValue(channelSearch), "CEXIST123");
+    assert.equal(await directorySelectionValue(channelSearch), "CEXIST123");
     assert.equal(await page.getByRole("dialog").count(), 1);
     assert.ok(directoryBodies.some((body) => body.query === "general" && !body.ids));
     await channelSearch.press("ArrowUp");
@@ -3978,7 +3977,7 @@ export function registerSharingCredentialsAndChannelsCases(
     assert.equal(await channelSearch.getAttribute("aria-expanded"), "false");
     assert.equal(await channelSearch.getAttribute("aria-activedescendant"), null);
     assert.equal(await channelSearch.evaluate((input) => input === document.activeElement), false);
-    assert.equal(await slackSelectionValue(channelSearch), "CEXIST123");
+    assert.equal(await directorySelectionValue(channelSearch), "CEXIST123");
     assert.deepEqual(
       nonAuthWriteRequests(requests).filter((request) => request.path !== directoryPath),
       [],
@@ -4008,7 +4007,7 @@ export function registerSharingCredentialsAndChannelsCases(
     // A provider scan without matches still permits continuing to a later matching channel.
     await channelPicker.getByRole("button", { name: "Next page" }).click();
     await channelPicker.getByRole("option", { name: /GENERALX.*CUPPER123/ }).click();
-    assert.equal(await slackSelectionValue(channelSearch), "CEXIST123, CUPPER123");
+    assert.equal(await directorySelectionValue(channelSearch), "CEXIST123, CUPPER123");
     const channelLookup = {
       provider: "slack",
       sourceId: botSource.id,
@@ -4030,7 +4029,7 @@ export function registerSharingCredentialsAndChannelsCases(
     await channelSearch.press("ArrowDown");
     await channelSearch.press("Enter");
     assert.equal(await channelSearch.inputValue(), "");
-    assert.equal(await slackSelectionValue(channelSearch), "CEXIST123, CTEST456");
+    assert.equal(await directorySelectionValue(channelSearch), "CEXIST123, CTEST456");
     // Clearing specific people must not turn channel access into Everyone.
     await channelDialog
       .getByLabel("Who can use the agent in these channels?")
@@ -4039,7 +4038,7 @@ export function registerSharingCredentialsAndChannelsCases(
       name: "Allowed people in these channels",
       exact: true,
     });
-    await setSlackSelection(people, "UTEST123");
+    await setDirectorySelection(people, "UTEST123");
     await people
       .locator("..")
       .locator("..")
@@ -4071,7 +4070,7 @@ export function registerSharingCredentialsAndChannelsCases(
     await page.getByRole("button", { name: "Edit Slack" }).click();
     await page
       .getByRole("dialog", { name: "Edit Slack" })
-      .locator('.slack-directory-chip[data-value="CTEST456"]')
+      .locator('.channel-directory-chip[data-value="CTEST456"]')
       .getByText("#release-room")
       .waitFor();
   });
@@ -4147,7 +4146,7 @@ export function registerSharingCredentialsAndChannelsCases(
     async function expectSavedTargets() {
       const selected = async (name: string) => {
         const input = dialog.getByRole("combobox", { name, exact: true });
-        return (await slackSelectionValue(input)).split(", ");
+        return (await directorySelectionValue(input)).split(", ");
       };
       assert.deepEqual(await selected("Channels"), channelIds);
       assert.deepEqual(
@@ -4166,7 +4165,10 @@ export function registerSharingCredentialsAndChannelsCases(
       await search.focus();
       await search.locator("..").locator("..").getByRole("option", { name: candidate }).click();
     }
-    assert.equal(await dialog.locator('.slack-directory-chip[data-value="CEXIST123"]').count(), 0);
+    assert.equal(
+      await dialog.locator('.channel-directory-chip[data-value="CEXIST123"]').count(),
+      0,
+    );
     await expectSavedTargets();
     await dialog.getByLabel("Require a mention").uncheck();
     const configurationPath = `/namespaces/${namespace.id}/configurations/${agent.configurationId}`;
@@ -4400,14 +4402,14 @@ export function registerSharingCredentialsAndChannelsCases(
       false,
     );
     // No grant lets the Agent operate this source yet: the administrator's tab reads the IAM policy,
-    // names the step that grants it and holds Deploy (finding 2260).
+    // names the immediate grant step and leaves admission to OCC.
     await page
       .getByText(
-        "This Agent has no access to its authentication credential source, so deploying it would be refused. Select Save authentication source to grant it.",
+        "This Agent lacks access to its authentication Credential Source. Deployment checks Credential Source access. If the Agent lacks access, ask an Installation administrator to grant it. Select Save authentication source to grant access now.",
         { exact: true },
       )
       .waitFor();
-    assert.equal(await page.getByRole("button", { name: "Deploy new version" }).isDisabled(), true);
+    await waitForEnabled(page.getByRole("button", { name: "Deploy new version" }));
     const granted = page.waitForResponse(
       (response) =>
         response.request().method() === "POST" && response.url().endsWith("/access-bindings"),

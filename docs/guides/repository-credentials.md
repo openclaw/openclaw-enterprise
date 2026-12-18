@@ -69,33 +69,36 @@ Client with the key file. **Rotate** replaces the key and keeps the approved URL
 
 1. Open a repository, such as `acme/site`. A Namespace Client shows its own
    Namespace. For a shared Client, add each Namespace that needs access.
-2. Choose **Read** or **Write** for each Namespace. The GitHub App permissions
-   and [optional Installation limits](../reference/repository-credentials/access-levels.md#optional-installation-limit-across-clients)
-   can restrict the available choices. With **Write**,
-   select pull request creation if the Agent needs to open pull requests. Select
-   **Save repository access**. This changes grants through this Client and
-   GitHub account only.
+2. Choose **Read** or **Write** for each Namespace. **Write** adds push.
+   Where permitted, Agents can file or edit issues and open, review, approve
+   or merge pull requests. Check the
+   [Write limits](../reference/repository-credentials/access-levels.md#writing-issues-and-pull-requests).
+   [Installation limits](../reference/repository-credentials/access-levels.md#optional-installation-limit-across-clients)
+   can restrict the available choices. Select **Save repository access**.
 3. As an Installation administrator, open **Repositories** on a new or existing
    Agent draft. Choose the account and Client. To let an editor pick repositories
    later, check **Assign this account to the Agent** and save the draft. This
    assignment alone grants no access through that account.
 4. Select repositories by name or ask the authorized editor to select them.
-   Check each [selection](../reference/console/repository-access.md) before saving.
-   New selections start at **Read/write Git** when available.
-   Use one account and the same access for every selection. Choose **Read-only Git**
-   for read access. For **Read/write Git**, every repository must grant the
-   Namespace **Write** and have the same pull request creation setting. With
-   OCC TokenService and App **Issues** write access, **Read/write Git** also
-   lets the Agent file issues.
+   Under **Selected repositories**, choose **Git access for all selected repositories**
+   and review the list before saving. See [selection limits and defaults](../reference/console/repository-access.md).
 5. Save the draft. If the Agent is running, select **Stop** and wait until it has
    no active revision. Select **Deploy new version**. If access changed, review
    the current choices. Remove obsolete selections and explicitly select any
    replacements. Verify Git access from the deployed Agent.
 
-If saving repository access reports that the GitHub account assignment changed
-(`409 RESOURCE_CONFLICT`), select **Reload draft**. Review the current assignment
-and choose repositories again before saving. The refused save leaves the current
-assignment and selection intact.
+For [API edits to saved assignments](../reference/api.md#patch-namespacesnamespaceidagentsagentid),
+copy `data.repositoryAssignmentVersion` from the reviewed draft to the top-level
+`expectedRepositoryAssignmentVersion`. Ordinary saves can omit it. Update or
+retire scripts that do. If grants still permit writes, a delayed save can
+replace **Read-only Git** with **Read/write Git**.
+
+Clearing the account requires its version and an Installation administrator.
+Coordinate first assignments because unassigned drafts lack this version.
+
+On an assignment conflict (`409 RESOURCE_CONFLICT`), select **Reload draft**
+or reread the Agent. Review the saved assignment and grants before rebuilding
+the rejected edit.
 
 To remove a grant, choose **No grant** for the Namespace and save. If GitHub
 is unavailable, open **Review saved access** first. Existing access can continue

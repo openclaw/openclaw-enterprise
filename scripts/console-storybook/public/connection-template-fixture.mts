@@ -1,4 +1,5 @@
 import { fixtureError as error, fixtureResponse as response } from "./preview-rules.mts";
+import { previewResearchAccount } from "./scenario-groups/credential-sources.mts";
 
 function entraEndpoints(audience: string) {
   const base = "https://login.microsoftonline.com/" + audience;
@@ -30,7 +31,12 @@ export function createConnectionTemplateFixture(
     accountLogin,
     accountId: String(3200 + i),
     accountType: "Organization",
-    permissions: { contents: "write", metadata: "read", pull_requests: "write" },
+    permissions: {
+      contents: "write",
+      metadata: "read",
+      pull_requests: "write",
+      issues: i === 0 ? "write" : "read",
+    },
     suspended: i === 2,
     tokenUrl: `https://api.github.com/app/installations/${67890 + i}/access_tokens`,
   }));
@@ -85,13 +91,60 @@ export function createConnectionTemplateFixture(
     destinations: [{ host: "mcp.example.com", port: 443, path: "/mcp" }],
     observed,
   };
+  function serverSettings(url: unknown) {
+    if (typeof url !== "string" || url === observed.serverUrl) {
+      return discoveredSettings;
+    }
+    const { hostname, port, pathname } = new URL(url);
+    const destinations = [{ host: hostname, port: Number(port || 443), path: pathname }];
+    if (!mode?.startsWith("google-workspace")) {
+      return {
+        ...discoveredSettings,
+        mcp: { serverUrl: url, resource: url },
+        destinations,
+        observed: { ...observed, serverUrl: url, resource: url, requestedScopes: [] },
+      };
+    }
+    const issuer = "https://accounts.google.com";
+    const authorizationUrl = issuer + "/o/oauth2/v2/auth";
+    const tokenUrl = "https://oauth2.googleapis.com/token";
+    return {
+      issuer,
+      authorizationUrl,
+      tokenUrl,
+      ...callbackSettings(true, issuer),
+      mcp: { serverUrl: url, resource: url },
+      destinations,
+      observed: {
+        serverUrl: url,
+        resource: url,
+        issuer,
+        issuers: [issuer],
+        authorizationUrl,
+        tokenUrl,
+        requestedScopes: [],
+        tokenEndpointAuthMethods: ["client_secret_basic", "client_secret_post"],
+        authorizationResponseIssParameterSupported: true,
+      },
+    };
+  }
   function savedSettings(config: Record<string, unknown>) {
     if (config.mode === "static") {
       return config;
     }
     if (config.mode === "mcp_discovery") {
-      const { serverUrl: _, ...settings } = config;
-      return { ...settings, ...discoveredSettings };
+      const { serverUrl, mcpServers, ...settings } = config;
+      if (Array.isArray(mcpServers)) {
+        const rows = mcpServers.filter(isRecord);
+        return {
+          ...settings,
+          ...serverSettings(rows[0]?.serverUrl),
+          mcpServers: rows.map((row) => ({ ...row, resource: row.serverUrl, requestedScopes: [] })),
+          scopes: [...new Set(rows.flatMap((row) => row.scopes))],
+          destinations: rows.flatMap((row) => serverSettings(row.serverUrl).destinations),
+        };
+      }
+      return { ...settings, ...serverSettings(serverUrl) };
     }
     return {
       ...config,
@@ -149,8 +202,8 @@ export function createConnectionTemplateFixture(
   }
   const googleTemplateId = "ctp_00000000-0000-4000-8000-000000000003";
   // Fixture responses for the account slot. OCC owns the real compatibility check.
-  const accountPlugins = new Map([[googleTemplateId, "occ-plugin:google@1.1.2"]]);
-  templates.unshift({
+  const accountPlugins = new Map<string, string>();
+  const existingGoogle = {
     id: googleTemplateId,
     displayName: "Google OAuth",
     createdAt,
@@ -173,7 +226,10 @@ export function createConnectionTemplateFixture(
       ],
       createdAt,
     },
-  });
+  };
+  if (mode === "ready" || mode === "unconfirmed-save") {
+    templates.unshift(existingGoogle);
+  }
   if (mode === "manual-shared") {
     templates.push({
       id: templateId,
@@ -241,6 +297,53 @@ export function createConnectionTemplateFixture(
         },
       ]
     : [];
+  const sharedScope = mode === "google-workspace-shared-scope";
+  const workspaceScopes = mode === "google-workspace-scopes" || sharedScope;
+  if (workspaceScopes || mode === "google-workspace-no-client") {
+    const scopes = sharedScope
+      ? {
+          gmail: ["userinfo.email"],
+          drive: ["userinfo.email"],
+          calendar: ["calendar.events.readonly"],
+        }
+      : {
+          gmail: ["gmail.messages.readonly", "gmail.modify"],
+          drive: ["drive.readonly", "drive"],
+          calendar: ["calendar.events.readonly", "calendar.events"],
+        };
+    templates.push({
+      id: googleTemplateId,
+      displayName: "Team Workspace",
+      namespaceId,
+      createdAt,
+      current: {
+        templateId: googleTemplateId,
+        version: 1,
+        createdAt,
+        ...savedSettings({
+          mode: "mcp_discovery",
+          authorizationParameters: { access_type: "offline", prompt: "consent", hd: "example.com" },
+          mcpServers: Object.entries(scopes).map(([id, offered]) => ({
+            serverUrl: `https://${id}mcp.googleapis.com/mcp/v1`,
+            scopes: offered.map((scope) => "https://www.googleapis.com/auth/" + scope),
+          })),
+        }),
+      },
+    });
+  }
+  if (workspaceScopes) {
+    oauthClients.push({
+      kind: "oauth2",
+      id: "ccr_00000000-0000-4000-8000-000000000010",
+      displayName: "Team Google client",
+      namespaceId,
+      issuer: "https://accounts.google.com",
+      allowedTokenUrls: ["https://oauth2.googleapis.com/token"],
+      clientId: "google-demo",
+      tokenEndpointAuthMethod: "client_secret_post",
+      createdAt,
+    });
+  }
   if (mode === "microsoft-graph") {
     const tenant = entraEndpoints("00000000-0000-4000-8000-000000000001");
     const accounts = [
@@ -307,19 +410,22 @@ export function createConnectionTemplateFixture(
       tokenEndpointAuthMethod: "client_secret_basic",
     });
   }
-  if (discovery && (mode === "discovery-manage" || openShell)) {
+  const releaseClientId = "ccr_00000000-0000-4000-8000-000000000008";
+  if (discovery && (mode === "discovery-manage" || mode === "discovery-rotate" || openShell)) {
+    const installations = accounts.slice(0, mode === "discovery-rotate" ? 2 : 1);
     oauthClients.push({
       kind: "github-app",
-      id: "ccr_00000000-0000-4000-8000-000000000008",
+      id: releaseClientId,
       displayName: "Release automation",
       appId: "12345",
       createdAt,
-      installations: [accounts[0]],
+      installations,
       ...(openShell && { namespaceId }),
-      allowedTokenUrls: [accounts[0]!.tokenUrl],
+      allowedTokenUrls: installations.map((item) => item.tokenUrl),
     });
-    assignments.set("ccr_00000000-0000-4000-8000-000000000008/67890/7101", [
-      { namespaceId, access: "read" },
+    // Manage shows a Write grant saved before Write included PR writes.
+    assignments.set(releaseClientId + "/67890/7101", [
+      { namespaceId, access: mode === "discovery-manage" ? "write" : "read" },
     ]);
   }
   if (mode === "github-app-namespaces") {
@@ -344,12 +450,130 @@ export function createConnectionTemplateFixture(
       },
     );
   }
+  const providers = new Map<string, Record<string, unknown>>();
+  if (mode === "model-providers") {
+    const port = 8443;
+    const { consent } = previewResearchAccount;
+    const researchHost = "inference.research.example";
+    const researchOAuth = {
+      mode: "manual",
+      ...callbackSettings(false, consent.issuer),
+      issuer: consent.issuer,
+      authorizationUrl: consent.issuer + "/authorize",
+      tokenUrl: consent.tokenUrl,
+      scopes: consent.requestedScopes,
+      authorizationParameters: {},
+      destinations: consent.destinations,
+    };
+    oauthClients.push({
+      kind: "oauth2",
+      id: consent.oauthClientId,
+      displayName: "Research client",
+      namespaceId,
+      issuer: consent.issuer,
+      allowedTokenUrls: [consent.tokenUrl],
+      clientId: consent.clientId,
+      tokenEndpointAuthMethod: "none",
+      createdAt,
+    });
+    for (const [suffix, displayName, host, method, models, oauth] of [
+      ["24", "Research inference", researchHost, "responses", []],
+      [
+        "25",
+        "Team gateway",
+        "10.42.0.12",
+        "chat/completions",
+        [{ id: "llama-3.3-70b", name: "Llama 3.3 70B" }, { id: "mistral-small" }],
+      ],
+      ["27", "Research shared", researchHost, "responses", [], researchOAuth],
+    ] as const) {
+      const uuid = "00000000-0000-4000-8000-0000000000" + suffix;
+      const connectionTemplateId = "ctp_" + uuid;
+      const id = "mpr_" + uuid;
+      templates.push({
+        id: connectionTemplateId,
+        displayName: oauth ? "Research sign-in" : displayName + " API",
+        createdAt,
+        current: {
+          templateId: connectionTemplateId,
+          version: 1,
+          createdAt,
+          ...(oauth ?? {
+            mode: "static",
+            destinations: [{ method: "POST", host, port, path: "/v1/" + method }],
+          }),
+        },
+      });
+      providers.set(id, {
+        id,
+        displayName,
+        connectionTemplateIds: oauth
+          ? ["ctp_00000000-0000-4000-8000-000000000024", connectionTemplateId]
+          : [connectionTemplateId],
+        baseUrl: `https://${host}:${port}/v1`,
+        protocol: method === "responses" ? "openai-responses" : "openai-completions",
+        discovery: method === "responses" ? "all" : "specific",
+        defaultModelId: models[0]?.id ?? "qwen3-8b",
+        models: models.map((model) => ({
+          ...model,
+          contextWindow: 32768,
+          maxTokens: 8192,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        })),
+        settingsFingerprint: suffix.repeat(32),
+      });
+    }
+  }
   return (
     path: string,
     method: string,
     body: unknown,
     query?: URLSearchParams,
   ): Response | undefined => {
+    if (
+      method === "GET" &&
+      (path === "/model-providers" || path === `/namespaces/${namespaceId}/model-providers`)
+    ) {
+      return response([...providers.values()]);
+    }
+    if (
+      path === `/namespaces/${namespaceId}/agents/models` &&
+      method === "POST" &&
+      isRecord(body)
+    ) {
+      if (body.modelProviderId === "mpr_00000000-0000-4000-8000-000000000025") {
+        return response([{ id: "mistral-small", name: "Mistral Small" }]);
+      }
+      const models = [
+        { id: "qwen3-8b", name: "Qwen3 8B" },
+        { id: "qwen3-32b", name: "Qwen3 32B" },
+        { id: "qwen3-coder", name: "Qwen3 Coder" },
+      ];
+      return response(
+        body.sourceId === "cs_00000000-0000-4000-8000-000000000026" ? models.slice(1, 2) : models,
+      );
+    }
+    if (
+      isRecord(body) &&
+      ((path === "/model-providers" && method === "POST") ||
+        (path.startsWith("/model-providers/") && method === "PUT"))
+    ) {
+      const id = method === "POST" ? nextId("mpr") : path.split("/")[2]!;
+      const { expectedSettingsFingerprint, ...settings } = body;
+      if (
+        method === "PUT" &&
+        expectedSettingsFingerprint !== providers.get(id)?.settingsFingerprint
+      ) {
+        return error(409);
+      }
+      const saved = {
+        id,
+        ...settings,
+        settingsFingerprint: crypto.randomUUID().replaceAll("-", "").repeat(2),
+      };
+      providers.set(id, saved);
+      return response(saved, method === "POST" ? 201 : 200);
+    }
     if (path === "/connection-templates" && method === "GET") {
       return response(templates);
     }
@@ -508,7 +732,7 @@ export function createConnectionTemplateFixture(
       if (path === "/connection-templates/discover" && method === "POST") {
         return mode === "error"
           ? error(400, "INVALID_REQUEST", "The MCP server did not return supported metadata.")
-          : response(observed);
+          : response(serverSettings(body.serverUrl).observed);
       }
       if (path === "/credential-clients" && method === "POST") {
         if (body.kind !== "oauth2" && body.kind !== "github-app") {
@@ -559,9 +783,14 @@ export function createConnectionTemplateFixture(
         if (!client) {
           return error(404, "RESOURCE_NOT_FOUND", "The credential client does not exist.");
         }
-        return client.kind === body.kind
-          ? response(client)
-          : error(400, "INVALID_REQUEST", "Select the registered credential client kind.");
+        if (client.kind !== body.kind) {
+          return error(400, "INVALID_REQUEST", "Select the registered credential client kind.");
+        }
+        if (mode === "discovery-rotate" && client.id === releaseClientId) {
+          client.installations = [accounts[0]];
+          client.allowedTokenUrls = [accounts[0]!.tokenUrl];
+        }
+        return response(client);
       }
       if (path.startsWith("/connection-templates/") && method === "PATCH") {
         const template = templates.find((item) => path === "/connection-templates/" + item.id);
@@ -572,7 +801,7 @@ export function createConnectionTemplateFixture(
         ) {
           return error(404, "RESOURCE_NOT_FOUND", "Connection template unavailable.");
         }
-        const { displayName, ...config } = body;
+        const { displayName, expectedVersion: _expectedVersion, ...config } = body;
         if (typeof displayName === "string") {
           template.displayName = displayName;
         }
@@ -606,6 +835,10 @@ export function createConnectionTemplateFixture(
         };
         const template = { id, displayName, namespaceId, current, createdAt };
         templates.push(template);
+        // The two Plugin previews save a matching example and refresh the picker.
+        if (mode === "microsoft-graph") {
+          accountPlugins.set(id, "occ-plugin:microsoft-graph@1.0.1");
+        }
         return response(template, 201);
       }
     }

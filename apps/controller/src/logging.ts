@@ -490,6 +490,39 @@ function sanitizedEvent(
     }
     return result;
   }
+  if (eventName === "audit.otlp_health") {
+    for (const key of [
+      "backlog",
+      "lagSeconds",
+      "overloadedWrites",
+      "failedRequests",
+      "rejectedEvents",
+      "unconfirmedEvents",
+    ]) {
+      const value = event[key];
+      if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) {
+        result[key] = value;
+      }
+    }
+    if (
+      typeof event.latestAcceptance === "string" &&
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(event.latestAcceptance)
+    ) {
+      result.latestAcceptance = event.latestAcceptance;
+    }
+    if (
+      event.code === "AUDIT_OTLP_WORKER_UNAVAILABLE" ||
+      event.code === "AUDIT_OTLP_CONFIGURATION_INVALID" ||
+      event.code === "AUDIT_OTLP_AUTHORITY_UNSUPPORTED" ||
+      event.code === "AUDIT_OTLP_COLLECTOR_WARNING" ||
+      event.code === "AUDIT_OTLP_PERMANENT_REJECTION" ||
+      event.code === "AUDIT_OTLP_PARTIAL_REJECTION" ||
+      event.code === "AUDIT_OTLP_RESPONSE_UNCONFIRMED"
+    ) {
+      result.code = event.code;
+    }
+    return result;
+  }
   for (const [key, value] of Object.entries(event)) {
     if (CODE_FIELDS.has(key)) {
       const code = safeCode(value);
@@ -611,6 +644,7 @@ export function emitOccLogEvent(logger: OccLogger, event: Readonly<Record<string
     eventName.endsWith(".warning") ||
     eventName.endsWith("-warning") ||
     WARNING_EVENTS.has(eventName) ||
+    (eventName === "audit.otlp_health" && record.code !== undefined) ||
     (eventName === "audit.delivery_health" && ["delayed", "gap"].includes(String(record.state)))
   ) {
     logger.warn(record);

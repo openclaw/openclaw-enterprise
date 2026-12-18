@@ -46,14 +46,6 @@ export function oauthFailure(cause: unknown, operation: string) {
   return "Could not confirm " + operation + ". Refresh the catalog before trying again.";
 }
 
-export function sameTokenUrls(saved: readonly string[], expected: readonly string[]) {
-  if (!Array.isArray(saved) || saved.length !== expected.length) {
-    return false;
-  }
-  const remaining = new Set(expected);
-  return saved.every((url) => remaining.delete(url));
-}
-
 // Long endpoints must remain readable and selectable on narrow screens.
 function fixedValue(value: string) {
   const control = element("textarea", {
@@ -82,35 +74,45 @@ export function oauthCallback({ configured, redirectUri }: OAuthTemplate["curren
       "Configure the Installation’s public origin to get this template’s callback URL.",
     );
   }
-  const url = fixedValue(redirectUri);
+  return copyableOAuthField(
+    "Callback URL",
+    "Copy callback URL",
+    redirectUri,
+    "Register this exact URL as a redirect URI with your OAuth provider.",
+  ).row;
+}
+
+export function copyableOAuthField(label: string, copyLabel: string, value: string, help?: string) {
+  const control = fixedValue(value);
   const feedback = element("p", { className: "hint", role: "status", hidden: true });
   const copy = button(
     "Copy",
     async () => {
+      const text = control.value;
       try {
-        await navigator.clipboard.writeText(redirectUri);
-        feedback.textContent = "Callback URL copied.";
+        await navigator.clipboard.writeText(text);
+        feedback.textContent = label + " copied.";
       } catch {
-        if (!url.isConnected || !url.checkVisibility()) {
+        if (!control.isConnected || !control.checkVisibility() || control.value !== text) {
           return;
         }
-        url.focus();
-        url.select();
-        feedback.textContent = "Callback URL selected. Use your copy shortcut to copy it.";
+        control.focus();
+        control.select();
+        feedback.textContent = "Use your copy shortcut to copy the selected text.";
       }
-      feedback.hidden = false;
+      feedback.hidden = control.value !== text;
     },
-    { tone: "secondary", size: "sm", "aria-label": "Copy callback URL" },
+    { tone: "secondary", size: "sm", "aria-label": copyLabel },
   );
-  const row = field({
-    label: "Callback URL",
-    control: url,
-    className: "oauth-callback",
-    help: "Register this exact URL as a redirect URI with your OAuth provider.",
-  });
-  url.after(copy);
+  const row = field({ label, control, className: "oauth-callback", help });
+  control.after(copy);
   row.append(feedback);
-  return row;
+  function setValue(next: string) {
+    control.value = next;
+    feedback.hidden = true;
+    row.hidden = !next;
+  }
+  return { row, setValue };
 }
 
 /** GitHub provides the App signing key as a PEM file. Its contents are never shown in the Console. */
@@ -153,7 +155,7 @@ export function openCredentialClientRegistration(
     githubDiscovery?: GitHubDiscovery;
     githubAppScopes?: readonly ("namespace" | "installation")[];
     currentNamespace?: string | null;
-    onClose: (created?: CredentialClient) => void;
+    onRegistration: (created?: CredentialClient) => void;
   },
 ) {
   const dialog = element("dialog", {
@@ -498,22 +500,6 @@ export function openCredentialClientRegistration(
       if (!dialog.open || !context.isCurrent()) {
         return;
       }
-      const confirmed =
-        !!result.id &&
-        result.displayName === displayName &&
-        result.namespaceId === namespaceId &&
-        (github
-          ? result.kind === "github-app" &&
-            result.appId === github.appId &&
-            sameTokenUrls(result.allowedTokenUrls, [github.tokenUrl])
-          : result.kind === "oauth2" &&
-            result.issuer === issuerUrl &&
-            sameTokenUrls(result.allowedTokenUrls, allowedTokenUrls) &&
-            result.clientId === clientId.value.trim() &&
-            result.tokenEndpointAuthMethod === method.value);
-      if (!confirmed) {
-        throw Error("Unconfirmed client registration");
-      }
       created = result;
       dialog.close();
     } catch (cause) {
@@ -582,9 +568,6 @@ export function openCredentialClientRegistration(
         if (!dialog.open || !context.isCurrent() || request.signal.aborted) {
           return;
         }
-        if (app.appId !== identity.appId || !Array.isArray(app.installations)) {
-          throw new Error("Unconfirmed App identity");
-        }
         name.value = app.appName;
         appId.disabled = scope.disabled = key.disabled = true;
         selection = installationChoices(app.installations);
@@ -627,9 +610,8 @@ export function openCredentialClientRegistration(
       clearFile();
       const registrationId = crypto.randomUUID();
       const displayName = name.value.trim();
-      let result: CredentialClient | undefined;
       try {
-        result = (await context.request("/credential-clients", {
+        created = (await context.request("/credential-clients", {
           method: "POST",
           installationAdministration: "required",
           expectedStatus: 201,
@@ -652,26 +634,13 @@ export function openCredentialClientRegistration(
           installationAdministration: "required",
           expectedStatus: 200,
         })) as CredentialClient[];
-        result = clients.find(
+        created = clients.find(
           (item) => item.kind === "github-app" && item.registrationId === registrationId,
         );
+        if (!created) {
+          throw cause;
+        }
       }
-      if (
-        result?.kind !== "github-app" ||
-        !result.id ||
-        result.registrationId !== registrationId ||
-        result.appId !== identity.appId ||
-        result.namespaceId !== namespaceId ||
-        result.displayName !== displayName ||
-        !sameTokenUrls(
-          result.allowedTokenUrls,
-          installations.map((item) => item.tokenUrl),
-        )
-      ) {
-        uncertain = true;
-        throw new Error("Unconfirmed registration");
-      }
-      created = result;
       dialog.close();
     } catch (cause) {
       if (!dialog.open || request.signal.aborted || !context.isCurrent()) {
@@ -711,8 +680,8 @@ export function openCredentialClientRegistration(
       secret.value = "";
       clearFile();
       dialog.remove();
-      if (context.isCurrent()) {
-        options.onClose(created);
+      if (context.isCurrent() && (created || uncertain)) {
+        options.onRegistration(created);
       }
     },
     { once: true },

@@ -5,7 +5,7 @@ import {
   type CredentialSourceReference,
   type HarnessExecutionMode,
   type OpenClawConfigurationDocument,
-  type StoredCredentialSource,
+  type CredentialSource,
 } from "@openclaw-enterprise/contracts";
 import { enabledChannelEntries } from "./channel-secret-bindings.ts";
 import type { ControllerAuthority } from "./controller-authority.ts";
@@ -64,7 +64,7 @@ export function createNetworkProxySourceAuthorization(dependencies: {
     principalId: string,
     namespaceId: string,
     selection: Readonly<AgentNetworkProxy> | undefined,
-    findSource: (id: string) => Promise<Readonly<StoredCredentialSource> | undefined>,
+    findSource: (id: string) => Promise<Readonly<CredentialSource> | undefined>,
   ): Promise<{ sourceRef: CredentialSourceReference; tokenServiceInstanceId: string } | undefined> {
     const id = selection?.credentialSourceId;
     if (id === undefined) {
@@ -78,11 +78,7 @@ export function createNetworkProxySourceAuthorization(dependencies: {
         "The Network proxy Credential Source does not belong to the exact Namespace.",
       );
     }
-    if (
-      source.ownerCapability !== "token_service" ||
-      source.type !== "static" ||
-      source.state !== "ready"
-    ) {
+    if (source.type !== "static" || source.state !== "ready") {
       throw new ResourceStateConflictError(
         "Network proxy credentials require a ready static TokenService Credential Source.",
       );

@@ -188,7 +188,8 @@ defines each field and its limits.
    does not add existing accounts to the Group. An admitted
    [OIDC enrollment](../../reference/authentication/team-enrollment.md) login can
    add memberships selected by the enrollment policy, including default Groups
-   when `groupIds` is omitted. There is no API, CLI, or console support to add
+   when `groupIds` is omitted. Its `groupMappings` rules can also remove
+   memberships in mapped Groups. There is no API, CLI, or console support to add
    members directly.
 
 To withdraw the Group's create grant, remove its binding from the

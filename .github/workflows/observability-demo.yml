@@ -63,6 +63,7 @@ jobs:
         run: bash scripts/ci/docker-hub-mirror.sh setup
       - uses: ./.github/actions/run-ci-lane
         with:
+          qa-request: observability-demo
           lane: k3d-observability-demo
           profile: k3d
           node-version: "24.22.1"
@@ -71,15 +72,3 @@ jobs:
       - name: Show Docker Hub pull endpoints
         if: ${{ !cancelled() }}
         run: bash scripts/ci/docker-hub-mirror.sh report
-      - name: Upload rendered log dashboard
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: demo-log-dashboard
-          path: |
-            ${{ runner.temp }}/observability-demo/*.png
-            ${{ runner.temp }}/observability-demo/logs-failure.json
-          # Missing dashboard artifacts fail a successful lane, but do not add a
-          # secondary upload error when setup or the browser run already failed.
-          if-no-files-found: ${{ job.status == 'success' && 'error' || 'ignore' }}
-          retention-days: 7

@@ -6,6 +6,11 @@ last_verified: "2026-11-04"
 
 # Manual tests
 
+Review the [Credential Proxy limits](../reference/drivers/credential-proxy.md#limits)
+before supplying any test credentials. Use only synthetic credentials for
+plaintext requests. OpenShell 0.1.11 can inject a credential into a matching
+HTTP request on port 443.
+
 These lanes have no configured recurring GitHub runs and are excluded from
 `ci`, `full`, and Full Integration dispatch. Select a lane explicitly after
 completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#results-and-cleanup).
@@ -28,10 +33,11 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
   checks, remove GitHub passthrough, set `sandboxNetworkPolicyDefaults: []`
   before deploying and set the test variable to `off`.
 
-- For the read-only public Repository metadata case, use two public repositories
-  in the same prepared Installation and add `/usr/bin/curl` and `api.github.com:443`
-  to the Sandbox network ceiling. Use the same model Source, OpenShell, and GitHub App
-  inputs with the write and TCP inputs omitted. Run the named case directly:
+- For [public repository metadata](../reference/repository-credentials/access-levels.md#public-repository-metadata),
+  use two public repositories, an empty Sandbox network ceiling and no ordinary
+  GitHub rules. Reuse the model Source, OpenShell and GitHub App inputs.
+  Omit write and TCP inputs. This case uses curl and Node for the selected GET.
+  It checks denial of `HEAD`, the commits subpath and the other repository.
 
   ```sh
   OCC_TEST_OPENSHELL_TOKEN_SERVICE_GIT_AGENT_PUBLIC_METADATA_REAL=1 \
@@ -105,8 +111,8 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
 
   Use a Namespace with no Agents. Supply its ID, a disposable Source ID and an authorized model in the manifest variables. **Both cases delete the Source during cleanup, even if deployment fails.**
 
-  - **OpenClaw (default)** uses a static OpenAI Source. Admit `api.openai.com:443` for the runtime Node.js executable. The test replaces the Source key with synthetic material after a live turn.
-  - **Codex** uses a disposable account enrolled through device login. In the Installation network ceiling, admit `chatgpt.com:443` for exactly one Codex executable that matches the runtime. Grant the service key access to Sandbox logs. Set `OCC_TEST_OPENSHELL_TOKEN_SERVICE_AGENT_HARNESS=codex`. Put the expected Source owner’s principal ID in `OCC_TEST_OPENSHELL_TOKEN_SERVICE_AGENT_DISPOSABLE_OWNER_PRINCIPAL_ID`. After a live turn, the test forces renewal, checks the updated Provider version on the same Sandbox and verifies another turn with a fresh model request.
+  - **OpenClaw (default)** uses a static OpenAI Source. The [preset](../reference/credential-sources/managed-static.md#openai-api-key) approves the model route without a network ceiling entry. The test replaces the Source key with synthetic material after a live turn.
+  - **Codex** uses a disposable account enrolled through device login. The [built-in model routes](../reference/credential-sources.md#codex-account-model-requests) need no network ceiling entry. Grant the service key access to Sandbox logs. Set `OCC_TEST_OPENSHELL_TOKEN_SERVICE_AGENT_HARNESS=codex`. Put the expected Source owner’s principal ID in `OCC_TEST_OPENSHELL_TOKEN_SERVICE_AGENT_DISPOSABLE_OWNER_PRINCIPAL_ID`. After a live turn, the test forces renewal, checks the updated Provider version on the same Sandbox and verifies another turn with a fresh model request.
 
   The original Codex token may still be valid. To wait for its expiry before the second turn, set `OCC_TEST_OPENSHELL_TOKEN_SERVICE_AGENT_WAIT_FOR_EXPIRY=1` and start within 20 minutes of the first token’s expiry, before automatic renewal.
 
@@ -118,17 +124,29 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
 - [`image-pair-qualification`](../../scripts/ci/test-suites/image-pair-qualification.json): requires staged old and new controller and broker images. See [image-pair qualification](docker.md#repository-image-pair-qualification).
 - [Strands listener replacement](../../scripts/ci/test-suites/strands-listener-replacement.json) requires a disposable, active Strands Agent in a loopback k3d cluster, the standard Helm worker, and an authenticated OCC CLI. The test replaces the Harness Pod, checks that both clients refuse its new certificate, and deploys a fresh revision to restore the Agent.
 - [`strands-stock-workspaces`](../../scripts/ci/test-suites/strands-stock-workspaces.json)
-  redeploys two disposable [dedicated-key Agents](../reference/drivers/strands-box.md#stock-launcher-preview).
-  Use one approved self-managed Installation and one OCE-managed Restricted tenant.
+  redeploys two disposable Codex Agents in one approved Installation and OCE-managed tenant.
   Keep stock admission, pinned images, node profiles and NetworkPolicies enforced.
-  Exclude concurrent writers, grant changes, single-Agent pilots and managed Proxy delivery.
+  Exclude concurrent writers, grant changes and single-Agent pilots.
 
+  - **Default.** Leave both optional inputs unset. Use a self-managed Restricted
+    tenant and [dedicated keys](../reference/drivers/strands-box.md#stock-launcher-preview).
+    Bind each Agent to a separate ready static Source with a distinct synthetic key.
+    Omit provider presets and Connection Templates.
+  - **Shared Source.** Use only a build that supports [managed delivery](../reference/drivers/strands-box.md#use-a-managed-openai-source)
+    in a [commissioned tenant](../reference/drivers/kubernetes-compute/configuration.md#guarded-stock-box-tenant).
+    Independently verify both admission guards, their Deny bindings and writer
+    restrictions on each API server. Use the original approved Deployment for
+    [admission checks](../guides/deploy/strands-box-installation.md).
+    Match server dry runs to audit records. Keep the RuntimeClass exemption off.
+    The test checks the live Namespace, including its UID and v1.36 labels.
+    Set `OCC_TEST_STRANDS_STOCK_SOURCE_ID` to the static OpenAI Source ID shared by both Agents.
+    Set `OCC_TEST_STRANDS_STOCK_GATEWAY` to the Installation's expected Gateway
+    `namespace/name`. Supply both values independently of the observed workloads.
   1. Block external traffic. Serve the stock hostname privately with verified TLS
-     and distinct synthetic keys. Authenticate each Agent and answer readiness
+     and synthetic keys only. Authenticate requests and answer readiness
      probes. Verify arrivals independently.
   2. Enable [file access](../guides/deploy/workspace-routing.md#agent-workspace-files).
-     Bind each Codex Agent to a distinct ready static Source without a
-     provider preset or Connection Template. Seed `USER.md` through
+     Seed `USER.md` through
      `initialWorkspaceFiles` with `Disposable workspace A` or `Disposable workspace B`
      plus one newline. Deploy both.
   3. Supply the manifest inputs, using the peer inputs for B. Use numeric loopback HTTP
@@ -136,7 +154,8 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
      for distinct Namespace service principals. Each needs [read and operate](../reference/agents/workspace-files.md#live-file-access),
      [deploy](../reference/agents/deployment.md#versions-and-deployment), current and
      future revision read, Configuration read and `operate` on its exact model Source.
-     Each Agent principal also needs `operate` on its Source.
+     Shared Source runs also use Agent `operate` to [stop each Agent](../reference/agents/deployment.md#stop-and-resume).
+     Each Agent principal needs `operate` on its Source.
      Exclude access to the other Agent.
   4. Verify the disposable loopback cluster, kubeconfig context and tenant UID.
      The trusted observer reads Pods, Namespace, claims, volumes and listener
@@ -155,9 +174,16 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
     --attempt "${PRIVATE_FRESH_ATTEMPT:?}"
   ```
 
-  Expect `403 FORBIDDEN` for cross-Agent API reads and writes. Match the receipt’s
-  request IDs (eight denials, four writes, two deployments) to audit actors,
-  key IDs, actions and targets. Verify actors against the original key responses.
+  With a shared Source, the test stops one Agent at a time. It sends one Stop
+  with `expectedActiveRevisionId` per original Agent revision. Allow two minutes
+  for OCC to clear `activeRevisionId` and two for the original Pod to disappear.
+  The test checks that the peer still runs and the saved Agent still selects
+  the same Source before each deployment. Allow ten minutes per deployment.
+
+  Expect `403 FORBIDDEN` for cross-Agent API reads and writes. Match 14 distinct
+  request IDs (eight denials, four writes, two deployments) or 16 with a shared
+  Source (two additional Stops) to audit actors, key IDs, actions and targets.
+  Verify actors against the original key responses.
   Each replacement Pod must retain its Agent’s claim, volume and edit before new writes. The [file check](../../tests/helpers/strands-stock-workspaces.ts)
   plants markers and checks separate mounts, local UID 1000 and absent peer
   paths (`ENOENT`) in the file node. Check [other isolation boundaries](../flows/strands-box-companion.md#stock-launcher) separately.
@@ -176,6 +202,11 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
   retirement, revoke test keys and remove owned resources. Check claim and
   volume disposition before retiring the guarded setup.
 
+- Run the [sandbox network policy scenario](sandbox-network-policy.md)
+  separately for each Driver. For a native Box check, use a synthetic key
+  and a controlled receiver. An allowed request outside the credential
+  route can carry the unchanged placeholder. Confirm that the receiver
+  gets no real key.
 - [`sandbox-github-actions`](sandbox-github-actions.md): real OpenShell and Strands Box Agents download logs and artifacts with managed credentials. The runner compares bytes with independent references.
 - Run [`strands-stock-model`](../../scripts/ci/test-suites/strands-stock-model.json)
   on a disposable [stock launcher](../reference/drivers/strands-box.md#stock-launcher-preview)

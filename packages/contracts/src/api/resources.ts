@@ -129,55 +129,264 @@ const PluginCatalogLinkSchema = Type.Object(
   { additionalProperties: false },
 );
 
+const pluginMetadata = {
+  displayName: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
+  description: Type.Optional(Type.String({ minLength: 1, maxLength: 4096 })),
+};
+const componentNames = Type.Array(Type.String({ minLength: 1, maxLength: 128 }), {
+  maxItems: 4096,
+});
+const pluginComponentSelection = Type.Object(
+  { skills: componentNames, mcpServers: componentNames },
+  {
+    additionalProperties: false,
+    description:
+      "Choose at least one skill or MCP server by name. Omit components to import all supported items.",
+  },
+);
+export type PluginComponentSelection = Type.Static<typeof pluginComponentSelection>;
+const packageOptions = { ...pluginMetadata, components: Type.Optional(pluginComponentSelection) };
+const marketplaceEntry = Type.String({ minLength: 1, maxLength: 128 });
 const pluginPackageInput = {
+  ...packageOptions,
   archiveBase64: Type.String({
     minLength: 4,
     maxLength: 4 * Math.ceil((16 * 1024 * 1024) / 3),
     description: "A base64-encoded plugin or marketplace tar archive, optionally gzip-compressed.",
   }),
-  marketplaceEntry: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
+  marketplaceEntry: Type.Optional(marketplaceEntry),
 };
-const pluginDigest = Type.String({ pattern: "^[a-f0-9]{64}$" });
-export const InspectPluginPackageBody = Type.Object(pluginPackageInput, {
-  additionalProperties: false,
+export const pluginDigest = Type.String({ pattern: "^[a-f0-9]{64}$" });
+const githubRepository = Type.String({
+  minLength: 1,
+  maxLength: 1024,
+  description: "Public GitHub repository or marketplace file URL.",
 });
-export const PublishPluginPackageBody = Type.Object(
-  { ...pluginPackageInput, digest: pluginDigest, archiveSha256: pluginDigest },
-  { additionalProperties: false },
+const githubRef = Type.String({ minLength: 1, maxLength: 255 });
+const commit = Type.String({ pattern: "^[0-9a-f]{40}$" });
+const githubSource = { repositoryUrl: githubRepository, ref: Type.Optional(githubRef) };
+const mcpSource = {
+  mcpUrl: Type.String({
+    minLength: 1,
+    maxLength: 2048,
+    description: "Fixed HTTPS MCP endpoint without credentials.",
+  }),
+  ...pluginMetadata,
+};
+const githubPackage = {
+  ...packageOptions,
+  repositoryUrl: githubRepository,
+  marketplaceEntry: pluginPackageInput.marketplaceEntry,
+};
+const approved = { digest: pluginDigest, archiveSha256: pluginDigest };
+const closed = { additionalProperties: false } as const;
+const publicMcpServer = Type.Object({ name: Type.String(), url: Type.String() }, closed);
+const PluginDirectoryScope = Type.Object(
+  {
+    canPublish: Type.Boolean(),
+    canUnpublish: Type.Boolean(),
+    plugins: Type.Array(
+      Type.Object(
+        {
+          id: Type.String(),
+          name: Type.String(),
+          version: Type.Optional(Type.String()),
+          description: Type.Optional(Type.String()),
+          logo: Type.Optional(Type.String()),
+          sourceLabel: Type.Optional(Type.String()),
+          digest: Type.Optional(pluginDigest),
+          bundled: Type.Boolean(),
+          skillNames: Type.Array(Type.String()),
+          mcpServers: Type.Array(publicMcpServer),
+        },
+        closed,
+      ),
+    ),
+  },
+  closed,
 );
-export const PluginPackagePreviewResponse = Type.Object(
+export const PluginDirectoryResponse = Type.Object(
   {
     data: Type.Object(
-      {
-        name: Type.String(),
-        version: Type.Optional(Type.String()),
-        description: Type.Optional(Type.String()),
-        format: Type.Union([
-          Type.Literal("agent-plugins"),
-          Type.Literal("claude"),
-          Type.Literal("codex"),
-        ]),
-        digest: pluginDigest,
-        archiveSha256: pluginDigest,
-        skills: Type.Array(Type.String()),
-        mcpServers: Type.Array(
-          Type.Object(
-            { name: Type.String(), url: Type.String(), bearerEnv: Type.Optional(Type.String()) },
-            { additionalProperties: false },
-          ),
-        ),
-        unsupported: Type.Array(
-          Type.Object(
-            { component: Type.String(), reason: Type.String() },
-            { additionalProperties: false },
-          ),
-        ),
-      },
-      { additionalProperties: false },
+      { ...PluginDirectoryScope.properties, installation: Type.Optional(PluginDirectoryScope) },
+      closed,
     ),
     meta: Meta,
   },
-  { additionalProperties: false },
+  closed,
+);
+export type PluginDirectory = Type.Static<typeof PluginDirectoryResponse>["data"];
+
+// Skill documents, screenshots and skill icons are only returned on the details route.
+export const PluginReleaseDetailsQuery = Type.Object(
+  {
+    pluginId: Type.String({ minLength: 1, maxLength: 256 }),
+    scope: Type.Union([Type.Literal("installation"), Type.Literal("namespace")]),
+  },
+  closed,
+);
+export type PluginReleaseDetailsQuery = Type.Static<typeof PluginReleaseDetailsQuery>;
+const pluginPresentation = Type.Partial(
+  Type.Object({
+    displayName: Type.String(),
+    developerName: Type.String(),
+    shortDescription: Type.String(),
+    longDescription: Type.String(),
+    category: Type.String(),
+    websiteUrl: Type.String(),
+    sourceUrl: Type.String(),
+    prompts: Type.Array(Type.String()),
+    license: Type.String(),
+    logo: Type.String(),
+    logoDark: Type.String(),
+    screenshots: Type.Array(Type.String()),
+    skillIcons: Type.Record(Type.String(), Type.String()),
+  }),
+  closed,
+);
+export const PluginReleaseDetailsResponse = Type.Object(
+  {
+    data: Type.Object(
+      {
+        presentation: Type.Optional(pluginPresentation),
+        skills: Type.Array(
+          Type.Object(
+            {
+              name: Type.String(),
+              description: Type.Optional(Type.String()),
+              instructions: Type.String(),
+            },
+            closed,
+          ),
+        ),
+        mcpServers: Type.Array(
+          Type.Object({ ...publicMcpServer.properties, publicDiscovery: Type.Boolean() }, closed),
+        ),
+      },
+      closed,
+    ),
+    meta: Meta,
+  },
+  closed,
+);
+export type PluginReleaseDetails = Type.Static<typeof PluginReleaseDetailsResponse>["data"];
+
+export const PluginReleaseToolsResponse = Type.Object(
+  {
+    data: Type.Object({ tools: Type.Array(Type.String()) }, closed),
+    meta: Meta,
+  },
+  closed,
+);
+
+export const ListPluginMarketplaceBody = Type.Union([
+  Type.Object(githubSource, closed),
+  Type.Object({ archiveBase64: pluginPackageInput.archiveBase64 }, closed),
+]);
+export const PluginMarketplaceResponse = Type.Object(
+  {
+    data: Type.Object(
+      {
+        commit: Type.Optional(commit),
+        standalone: Type.Optional(Type.Literal(true)),
+        entries: Type.Array(
+          Type.Object(
+            {
+              name: Type.String(),
+              available: Type.Boolean(),
+              description: Type.Optional(Type.String()),
+              unavailableReason: Type.Optional(Type.String()),
+            },
+            closed,
+          ),
+        ),
+      },
+      closed,
+    ),
+    meta: Meta,
+  },
+  closed,
+);
+export type PluginMarketplaceListing = Type.Static<typeof PluginMarketplaceResponse>["data"];
+
+const selection = { marketplaceEntry, ...packageOptions };
+// A marketplace index accepts at most 4,096 entries.
+const selectionCount = { minItems: 1, maxItems: 4096 };
+const selections = Type.Array(Type.Object(selection, closed), selectionCount);
+const approvedSelections = Type.Array(
+  Type.Object({ ...selection, ...approved }, closed),
+  selectionCount,
+);
+export const InspectPluginPackageBody = Type.Union([
+  Type.Object(pluginPackageInput, closed),
+  Type.Object(mcpSource, closed),
+  Type.Object({ ...githubPackage, ref: Type.Optional(githubRef) }, closed),
+  Type.Object({ ...githubPackage, commit }, closed),
+  Type.Object({ archiveBase64: pluginPackageInput.archiveBase64, selections }, closed),
+  Type.Object({ repositoryUrl: githubRepository, commit, selections }, closed),
+]);
+export type InspectPluginPackageBody = Type.Static<typeof InspectPluginPackageBody>;
+export const PublishPluginPackageBody = Type.Union([
+  Type.Object({ ...pluginPackageInput, ...approved }, closed),
+  Type.Object({ ...mcpSource, ...approved }, closed),
+  Type.Object({ ...githubPackage, commit, ...approved }, closed),
+  Type.Object(
+    { archiveBase64: pluginPackageInput.archiveBase64, selections: approvedSelections },
+    closed,
+  ),
+  Type.Object({ repositoryUrl: githubRepository, commit, selections: approvedSelections }, closed),
+]);
+export type PublishPluginPackageBody = Type.Static<typeof PublishPluginPackageBody>;
+const pluginPackagePreview = Type.Object(
+  {
+    id: Type.String(),
+    name: Type.String(),
+    version: Type.Optional(Type.String()),
+    description: Type.Optional(Type.String()),
+    format: Type.Union([
+      Type.Literal("agent-plugins"),
+      Type.Literal("claude"),
+      Type.Literal("codex"),
+      Type.Literal("mcp-url"),
+    ]),
+    commit: Type.Optional(commit),
+    digest: pluginDigest,
+    archiveSha256: pluginDigest,
+    skills: Type.Array(Type.String()),
+    mcpServers: Type.Array(
+      Type.Object(
+        { name: Type.String(), url: Type.String(), bearerEnv: Type.Optional(Type.String()) },
+        { additionalProperties: false },
+      ),
+    ),
+    unsupported: Type.Array(
+      Type.Object(
+        { component: Type.String(), reason: Type.String() },
+        { additionalProperties: false },
+      ),
+    ),
+  },
+  closed,
+);
+export type PluginPackagePreview = Type.Static<typeof pluginPackagePreview>;
+const pluginBatchResult = Type.Object(
+  {
+    marketplaceEntry,
+    preview: Type.Optional(pluginPackagePreview),
+    error: Type.Optional(Type.String()),
+  },
+  closed,
+);
+export type PluginBatchResult = Type.Static<typeof pluginBatchResult>;
+export const PluginPackagePreviewResponse = Type.Object(
+  {
+    data: Type.Union([
+      pluginPackagePreview,
+      Type.Object({ results: Type.Array(pluginBatchResult) }, closed),
+    ]),
+    meta: Meta,
+  },
+  closed,
 );
 
 const PluginCatalogEntrySchema = Type.Object(
@@ -186,6 +395,7 @@ const PluginCatalogEntrySchema = Type.Object(
     name: Type.String(),
     remoteId: Type.Optional(Type.String()),
     logoUrl: Type.Optional(Type.String()),
+    sourceLabel: Type.Optional(Type.String()),
     websiteUrl: Type.Optional(Type.String()),
     privacyPolicyUrl: Type.Optional(Type.String()),
     termsOfServiceUrl: Type.Optional(Type.String()),
@@ -193,6 +403,7 @@ const PluginCatalogEntrySchema = Type.Object(
     available: Type.Optional(Type.Boolean()),
     unavailableReason: Type.Optional(Type.String()),
     unavailableHelp: Type.Optional(PluginCatalogLinkSchema),
+    releaseSha256: Type.Optional(Type.String({ pattern: "^[a-f0-9]{64}$" })),
     selectableWithoutTools: Type.Optional(Type.Boolean()),
     policyScope: Type.Optional(Type.Literal("enablement_only")),
     tools: Type.Union([
@@ -225,6 +436,7 @@ const PluginCredentialSlotSchema = Type.Object(
     label: Type.String(),
     serverUrl: Type.Optional(Type.String()),
     toolDiscovery: Type.Optional(Type.Literal(true)),
+    publicAccess: Type.Optional(Type.Literal(true)),
     issuers: Type.Optional(Type.Array(Type.String())),
     recipient: Type.Optional(
       Type.Union([
@@ -316,6 +528,12 @@ const RuntimeEvidenceTimestamp = Type.String({
 const PluginPolicyCapabilitiesSchema = Type.Object(
   {
     driver: Type.Ref("PluginDriverIdentity"),
+    managedMcp: Type.Optional(
+      Type.Object(
+        { approval: Type.Array(Type.Union([Type.Literal("all_actions"), Type.Literal("none")])) },
+        { additionalProperties: false },
+      ),
+    ),
     policyScopeByPlugin: Type.Optional(
       Type.Record(
         Type.String(),
@@ -354,15 +572,26 @@ const PluginDiscoveryCredentialSchema = Type.Union([
   Type.Literal("none"),
 ]);
 
+const PluginCatalogKind = Type.Union([
+  Type.Literal("default"),
+  Type.Literal("combined"),
+  Type.Literal("namespace"),
+]);
+
+const PluginUnavailableReason = Type.Union([
+  Type.Literal("incompatible_credential"),
+  Type.Literal("credential_required"),
+  Type.Literal("unsupported"),
+]);
+
 export const AgentPluginPolicyCapabilitiesResponse = Type.Object(
   {
     data: Type.Object(
       {
         ...PluginPolicyCapabilitiesSchema.properties,
         discoveryCredential: PluginDiscoveryCredentialSchema,
-        hostedCredential: Type.Optional(
-          Type.Union([Type.Literal("codex_account"), Type.Literal("api_key")]),
-        ),
+        catalog: PluginCatalogKind,
+        discoveryUnavailableReason: Type.Optional(PluginUnavailableReason),
         credentialSlots: Type.Optional(Type.Array(SavedPluginCredentialSlotSchema)),
       },
       { additionalProperties: false },
@@ -373,7 +602,10 @@ export const AgentPluginPolicyCapabilitiesResponse = Type.Object(
 );
 
 const InstallationPluginDiscoverySchema = Type.Object(
-  { credential: PluginDiscoveryCredentialSchema },
+  {
+    credential: PluginDiscoveryCredentialSchema,
+    catalog: PluginCatalogKind,
+  },
   { additionalProperties: false },
 );
 
@@ -384,6 +616,7 @@ const InstallationCapabilitiesSchema = Type.Object(
     dedicatedModelDelivery: Type.Optional(
       Type.Union([Type.Literal("direct"), Type.Literal("interceptor"), Type.Literal("proxy")]),
     ),
+    savedModelProviders: Type.Optional(Type.Literal(true)),
     modelCredentialSourcePresets: Type.Optional(
       Type.Array(Type.Union([Type.Literal("openai"), Type.Literal("codex-pat")])),
     ),
@@ -494,6 +727,7 @@ export const AgentSchema = Type.Object(
     credentialSources: Type.Optional(AgentCredentialSourcesSchema),
     executionMode: HarnessExecutionModeSchema,
     gatewayManagedMode: GatewayManagedModeSchema,
+    platformDrivers: Type.Optional(Type.Array(Type.String())),
     networkProxy: Type.Optional(AgentNetworkProxySchema),
     pluginDriver: Type.Optional(Type.Ref("PluginDriverIdentity")),
     plugins: Type.Optional(Type.Ref("PluginDesiredState")),
@@ -596,6 +830,7 @@ export const PluginDesiredSelectionSchema = Type.Object(
     enabled: Type.Boolean(),
     approvers: Type.Optional(Type.Ref("PluginApprovers")),
     toolDefaults: Type.Optional(Type.Ref("PluginToolDefaults")),
+    releaseSha256: Type.Optional(Type.String({ pattern: "^[a-f0-9]{64}$" })),
     driverPolicy: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
     tools: Type.Optional(PluginToolPolicyMapSchema),
   },
@@ -703,6 +938,14 @@ export const OAuthTemplateSourceConsentSchema = Type.Object(
     destinations: Type.Array(ConnectionDestinationsSchema.items),
     resource: Type.Optional(Type.String()),
     mcpServerUrl: Type.Optional(Type.String()),
+    mcpServers: Type.Optional(
+      Type.Array(
+        Type.Object(
+          { serverUrl: Type.String(), resource: Type.String() },
+          { additionalProperties: false },
+        ),
+      ),
+    ),
   },
   {
     additionalProperties: false,
@@ -871,7 +1114,7 @@ export const AgentCallerPermissionsResponse = Type.Object(
         modelDelivery: Type.Optional(
           Type.Pick(
             InstallationCapabilitiesSchema,
-            ["dedicatedModelDelivery", "deviceAuthorization", "openclaw"],
+            ["dedicatedModelDelivery", "savedModelProviders", "deviceAuthorization", "openclaw"],
             {
               description:
                 "Current model delivery options for callers who can update or deploy this Agent. Each Source operation and deployment still requires authorization.",
@@ -919,6 +1162,10 @@ export const AgentCallerPermissionsResponse = Type.Object(
           description:
             "True if the caller can update the Agent, read its Configuration and saved settings, and operate each Source in the Configuration and credentialSources. OCC also checks operate on the Harness Source, or read on the Harness ServiceAccount. Plugin and network proxy bindings have separate checks. Saving requires credential_source:operate on the current proxy Source even if the request omits it.",
         }),
+        deployGrantsSources: Type.Boolean({
+          description:
+            "True when deployment can grant the Agent operate on referenced Credential Sources that the deployer can operate. Otherwise the Agent needs access before deployment. See deploy for the caller’s permission.",
+        }),
         sandboxPolicyRead: Type.Boolean({
           description:
             "Whether the selected IAM Driver allows read now on the Agent's sandbox policy, which reading its network policy and policy suggestions needs. Advisory only: other required permissions, Sandbox Driver support, or a later authorization decision can still prevent the read.",
@@ -939,10 +1186,60 @@ export const NamespaceAgentCapabilitiesResponse = Type.Object(
   {
     data: Type.Object(
       {
-        capabilities: Type.Omit(InstallationCapabilitiesSchema, ["agentProvisioning"], {
+        capabilities: Type.Object(InstallationCapabilitiesSchema.properties, {
           additionalProperties: false,
           description:
-            "The Installation capabilities that apply to Agent creation in this Namespace, as GET /installation reports them. It includes browser-access availability and omits agentProvisioning, which needs Installation administration.",
+            "The Installation capabilities that apply to Agent creation in this Namespace, as GET /installation reports them, including browser-access availability and guided provisioning.",
+        }),
+      },
+      { additionalProperties: false },
+    ),
+    meta: Meta,
+  },
+  { additionalProperties: false },
+);
+
+// One setting's display hint, as the OpenClaw runtime reports it. OCC passes hints through; a
+// later runtime can add fields.
+const AgentConfigurationUiHint = Type.Object(
+  {
+    advanced: Type.Optional(Type.Boolean()),
+    label: Type.Optional(Type.String()),
+    help: Type.Optional(Type.String()),
+    group: Type.Optional(Type.String()),
+    order: Type.Optional(Type.Number()),
+    sensitive: Type.Optional(Type.Boolean()),
+    placeholder: Type.Optional(Type.String()),
+    docsUrl: Type.Optional(Type.String()),
+    presentation: Type.Optional(Type.String()),
+    inheritedDefault: Type.Optional(Type.Boolean()),
+    tags: Type.Optional(Type.Array(Type.String())),
+  },
+  { additionalProperties: true },
+);
+
+// The configuration JSON Schema of the OpenClaw runtime that this controller's source pins, with
+// the display hints of that runtime's Control UI.
+export const AgentConfigurationSchemaResponse = Type.Object(
+  {
+    data: Type.Object(
+      {
+        runtime: Type.Object(
+          {
+            commit: Type.String({
+              minLength: 1,
+              description: "The OpenClaw source commit the schema and hints describe.",
+            }),
+          },
+          { additionalProperties: false },
+        ),
+        schema: Type.Record(Type.String(), Type.Unknown(), {
+          description:
+            "The JSON Schema (draft-07) that `openclaw config schema` prints at that commit. It describes the native configuration document an Agent Configuration holds in `values`.",
+        }),
+        uiHints: Type.Record(Type.String(), AgentConfigurationUiHint, {
+          description:
+            "The display hints of the OpenClaw Control UI at that commit, keyed by dotted setting path. `*` stands for any map key and `[]` for any list entry, as in `agents.entries.*.model`.",
         }),
       },
       { additionalProperties: false },
@@ -1133,12 +1430,19 @@ export const RepositoryOptionSchema = Type.Object(
         {
           ...RepositoryNetworkGrantSchema.properties,
           apiLimits: Type.Optional(GitHubApiLimits),
+          issueCreation: Type.Optional(
+            Type.Boolean({
+              readOnly: true,
+              description:
+                "True if Write allows the Agent to create issues (and write under /issues/** when pull request writes and reads are also admitted) on this runtime. All selected repositories must have matching Write permissions. Read never allows issue writes. If omitted, issue write access is unknown. Do not send this field when saving.",
+            }),
+          ),
           review: RepositoryReview,
         },
         {
           additionalProperties: false,
           description:
-            "For Console-managed Git, access is the most the editor can select. If apiLimits includes pull_requests, choosing Write also permits opening pull requests. Read never does. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again.",
+            "For Console-managed Git, access is the most the editor can select. On supported runtimes, pull_requests write in apiLimits allows PR creation with Write. Writes under /pulls/** also require issue and PR reads on every selected repository. Writes under /issues/** additionally require issueCreation. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again.",
         },
       ),
     ),
@@ -1479,6 +1783,7 @@ export const AgentRevisionSchema = Type.Object(
       description:
         "Gateway managed mode requested for this Agent version. It does not report Gateway runtime state.",
     }),
+    platformDrivers: Type.Optional(Type.Array(Type.String())),
     networkProxy: Type.Optional(AgentNetworkProxySchema),
     harness: RevisionHarnessSchema,
     compute: Type.Object(
@@ -1585,6 +1890,7 @@ export const AgentRevisionSummarySchema = Type.Object(
       "backendId",
       "configurationId",
       "configurationGeneration",
+      "platformDrivers",
       "networkProxy",
       "createdAt",
     ]).properties,
@@ -2163,6 +2469,7 @@ export type BackendSummaryWire = Type.Static<typeof BackendSummarySchema>;
 export type AgentReadWire = Type.Static<typeof AgentReadSchema>;
 export type AgentRevisionReadWire = Type.Static<typeof AgentRevisionReadSchema>;
 export type AgentRevisionSummaryWire = Type.Static<typeof AgentRevisionSummarySchema>;
+export type PluginUnavailableReason = Type.Static<typeof PluginUnavailableReason>;
 export type AgentReadResponse = Type.Static<typeof AgentReadResponse>;
 export type AgentRevisionReadResponse = Type.Static<typeof AgentRevisionReadResponse>;
 export type AgentWire = Type.Static<typeof AgentSchema>;
@@ -2177,6 +2484,7 @@ export type AgentRevisionWire = Type.Static<typeof AgentRevisionSchema>;
 export type AgentDeploymentStatusWire = Type.Static<typeof AgentDeploymentStatusSchema>;
 export type AgentDeploymentDiagnosticsWire = Type.Static<typeof AgentDeploymentDiagnosticsSchema>;
 export type InstallationResponse = Type.Static<typeof InstallationResponse>;
+export type AgentConfigurationSchemaResponse = Type.Static<typeof AgentConfigurationSchemaResponse>;
 export type NamespaceAgentCapabilitiesResponse = Type.Static<
   typeof NamespaceAgentCapabilitiesResponse
 >;

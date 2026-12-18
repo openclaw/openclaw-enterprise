@@ -6,6 +6,7 @@ import { stat } from "node:fs/promises";
 import { posix } from "node:path";
 import type {
   AgentRevision,
+  ExecutionAdmissionRevision,
   ConfigurationValidationOptions,
   HarnessAuthSnapshot,
   PlannedModelAuth,
@@ -41,6 +42,7 @@ import {
 } from "@openclaw-enterprise/utils";
 import { requireHarnessAuthMethod, type HarnessAuthMethodRule } from "../harness-auth-method.ts";
 import { failureAfterCleanup } from "../cleanup-failure.ts";
+import { openClawProgram } from "../openclaw-program.ts";
 import { ComputeLifecycleDispatcher } from "../lifecycle-hooks.ts";
 import { currentComputeAbortSignal } from "../operation-context.ts";
 import {
@@ -669,7 +671,7 @@ export class SshComputeDriver implements ComputeDriver {
   ): void {
     // The topology first: no authentication method helps another one.
     // TODO: Dedicated Codex requires authenticated transport and separate host credential delivery.
-    if (harness.id !== "openclaw" || harness.mode !== "embedded") {
+    if (openClawProgram(harness) !== "gateway") {
       throw new ConfigurationFailure(
         "SSH Compute supports only embedded OpenClaw; dedicated Codex is not implemented.",
       );
@@ -694,9 +696,7 @@ export class SshComputeDriver implements ComputeDriver {
     }
   }
 
-  validateExecutionAdmission(
-    revision: Pick<AgentRevision, "executionAdmission" | "egressPlan">,
-  ): void {
+  validateExecutionAdmission(revision: ExecutionAdmissionRevision): void {
     assertExecutionReleaseAllowed(revision);
   }
 

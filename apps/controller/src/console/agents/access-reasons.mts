@@ -135,9 +135,17 @@ export const modelCredentialRejectedReadOnly = (access: CredentialFixAccess) =>
 // failure asks for nothing more, of any reader: the draft's authentication settings have changed (D752).
 export const MODEL_CREDENTIAL_REJECTED_REPLACED = `${VERSION_AUTH_FAILURE} The draft's authentication settings have since changed.`;
 
-// Deployment admission checks exact caller and Agent authority on the selected Source.
-export const credentialCheckedAtDeploy = () =>
-  "Deployment checks exact Credential Source operate permission and the Agent's access.";
+export function credentialAccessAtDeploy(
+  permissions: { deployGrantsSources: boolean; deploy: boolean } | null,
+) {
+  if (!permissions?.deployGrantsSources) {
+    return "Deployment checks Credential Source access. If the Agent lacks access, ask an Installation administrator to grant it.";
+  }
+  if (!permissions.deploy) {
+    return "Ask someone who can deploy this Agent and operate the selected Credential Sources to deploy it, or ask an Installation administrator to grant access.";
+  }
+  return "Deployment grants this Agent access to the selected Credential Sources you can operate.";
+}
 
 // The network policy and its suggestions authorize Agent read and SandboxPolicy read on the
 // Agent's own policy; previews and saves authorize Agent manage_policy and SandboxPolicy update.

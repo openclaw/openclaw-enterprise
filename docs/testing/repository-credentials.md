@@ -334,6 +334,27 @@ for fixture setup and expected probe exchanges.
 
 ## Qualify an installed Agent against GitHub
 
+**Manual GitHub App check.** Get approval for writes and cleanup in one
+disposable private repository. Use a Console-managed App with OCC TokenService.
+Confirm [Write](../reference/repository-credentials/access-levels.md#writing-issues-and-pull-requests)
+includes API reads and writes for issues and pull requests (PRs).
+
+Run separately on OpenShell and Strands Box. Record the installed controller
+and runtime image digests. Keep the same Agent, revision and Sandbox
+through both rounds without redeploying.
+
+1. Specify a unique change in each of two issue bodies. Omit details from prompts.
+2. Give the Agent one issue number per round. Ask it to read the issue,
+   commit the fix and push a fresh branch with stock Git. Ask it to open
+   a PR against the approved base and post the PR URL as an issue comment.
+   Use `gh api` with the managed placeholder for API calls.
+3. Independently verify each branch's SHA and expected change on GitHub.
+   Check the PR number, head and base, and the comment link on the correct issue.
+
+Stop on uncertain writes. Reconcile without retrying. Omit credentials
+from evidence. Verify cleanup of only this run's resources.
+Check [Actions downloads](sandbox-github-actions.md) separately.
+
 The former direct `repository-credentials-installed` lane has been removed.
 
 Use the maintained [QA matrix](ci/qa-advisory.md) for an authorized installed

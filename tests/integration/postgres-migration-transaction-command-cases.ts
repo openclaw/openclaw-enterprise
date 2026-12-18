@@ -33,6 +33,7 @@ export type MigrationCommandResult =
         | "MIGRATION_HISTORY_NOT_EMPTY"
         | "MIGRATION_LEGACY_PROXY_REFERENCES"
         | "MIGRATION_LEGACY_CONFIGURATION_BINDINGS"
+        | "MIGRATION_CREDENTIAL_BINDING_UPGRADE"
         | "MIGRATION_REGISTRATION_PENDING"
         | "MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING"
         | "MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED"
@@ -437,9 +438,9 @@ export function registerPostgresMigrationTransactionCommandCases({
       );
       const before = await historySnapshot(db);
 
-      // OCC write transactions start by locking rows with SELECT ... FOR UPDATE / FOR SHARE
-      // (ROW SHARE table lock) before issuing DML. EXCLUSIVE MODE NOWAIT must refuse both.
-      for (const lockClause of ["FOR UPDATE", "FOR SHARE"] as const) {
+      // OCC write transactions start by locking rows with SELECT ... FOR UPDATE, FOR NO KEY UPDATE,
+      // or FOR SHARE (ROW SHARE table lock) before issuing DML. EXCLUSIVE MODE NOWAIT must refuse each.
+      for (const lockClause of ["FOR UPDATE", "FOR NO KEY UPDATE", "FOR SHARE"] as const) {
         await db.app.query("BEGIN");
         try {
           const locked = await db.app.query<{ id: string }>(

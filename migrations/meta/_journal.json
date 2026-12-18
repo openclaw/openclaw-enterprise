@@ -960,6 +960,146 @@
       "when": 1787000000139,
       "tag": "0139_github_write_subtrees",
       "breakpoints": true
+    },
+    {
+      "idx": 140,
+      "version": "7",
+      "when": 1787000000140,
+      "tag": "0140_optional_google_template",
+      "breakpoints": true
+    },
+    {
+      "idx": 141,
+      "version": "7",
+      "when": 1787000000141,
+      "tag": "0141_multi_server_mcp_templates",
+      "breakpoints": true
+    },
+    {
+      "idx": 142,
+      "version": "7",
+      "when": 1787000000142,
+      "tag": "0142_installation_plugin_releases",
+      "breakpoints": true
+    },
+    {
+      "idx": 143,
+      "version": "7",
+      "when": 1787000000143,
+      "tag": "0143_installation_network_policy_ceiling",
+      "breakpoints": true
+    },
+    {
+      "idx": 144,
+      "version": "7",
+      "when": 1787000000144,
+      "tag": "0144_audit_metadata_retention",
+      "breakpoints": true
+    },
+    {
+      "idx": 145,
+      "version": "7",
+      "when": 1787000000145,
+      "tag": "0145_audit_otlp_outbox",
+      "breakpoints": true
+    },
+    {
+      "idx": 146,
+      "version": "7",
+      "when": 1787000000146,
+      "tag": "0146_namespace_no_key_update_locks",
+      "breakpoints": true
+    },
+    {
+      "idx": 147,
+      "version": "7",
+      "when": 1787000000147,
+      "tag": "0147_retire_protected_revision_settings",
+      "breakpoints": true
+    },
+    {
+      "idx": 148,
+      "version": "7",
+      "when": 1787000000148,
+      "tag": "0148_admin_selected_mcp_recipients",
+      "breakpoints": true
+    },
+    {
+      "idx": 149,
+      "version": "7",
+      "when": 1787000000149,
+      "tag": "0149_scim_membership_removal",
+      "breakpoints": true
+    },
+    {
+      "idx": 150,
+      "version": "7",
+      "when": 1787000000150,
+      "tag": "0150_oidc_group_mapping_iat",
+      "breakpoints": true
+    },
+    {
+      "idx": 151,
+      "version": "7",
+      "when": 1787000000151,
+      "tag": "0151_model_providers",
+      "breakpoints": true
+    },
+    {
+      "idx": 152,
+      "version": "7",
+      "when": 1787000000152,
+      "tag": "0152_model_provider_base_paths",
+      "breakpoints": true
+    },
+    {
+      "idx": 153,
+      "version": "7",
+      "when": 1787000000153,
+      "tag": "0153_credential_deployment_bindings",
+      "breakpoints": true
+    },
+    {
+      "idx": 154,
+      "version": "7",
+      "when": 1787000000154,
+      "tag": "0154_shared_sandbox_network_policy",
+      "breakpoints": true
+    },
+    {
+      "idx": 155,
+      "version": "7",
+      "when": 1787000000155,
+      "tag": "0155_model_provider_discovery",
+      "breakpoints": true
+    },
+    {
+      "idx": 156,
+      "version": "7",
+      "when": 1787000000156,
+      "tag": "0156_platform_drivers",
+      "breakpoints": true
+    },
+    {
+      "idx": 157,
+      "version": "7",
+      "when": 1787000000157,
+      "tag": "0157_oauth_model_providers",
+      "breakpoints": true
+    },
+    {
+      "idx": 158,
+      "version": "7",
+      "when": 1787000000158,
+      "tag": "0158_retire_saved_repository_policy",
+      "breakpoints": true
+    },
+    {
+      "idx": 159,
+      "version": "7",
+      "when": 1787000000159,
+      "tag": "0159_model_provider_templates",
+      "breakpoints": true
     }
   ]
 }

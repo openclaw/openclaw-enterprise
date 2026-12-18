@@ -9,7 +9,7 @@ last_verified: "2026-11-02"
 Use the Source-backed Git path to push an empty commit from a dedicated Codex
 Agent to an approved test repository. TokenService holds the GitHub App signing
 key and installation token. OpenShell Credential Proxy injects the token for
-requests allowed by the Agent's saved repository policy.
+requests allowed by the Agent revision's repository policy.
 
 An [isolated run](https://github.com/openclaw/openclaw-enterprise/pull/7224)
 at `a009380c` with OCC custody verified write access, denied a push from a

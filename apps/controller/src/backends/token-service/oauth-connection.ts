@@ -544,7 +544,7 @@ export class OAuthAccountTokens {
         view.credentialSources.findCredentialSource(ref.namespaceId, ref.sourceId),
       ));
     if (
-      source?.ownerCapability !== "token_service" ||
+      source === undefined ||
       source.type !== "oauth2-refresh-token" ||
       source.id !== ref.sourceId ||
       source.namespaceId !== ref.namespaceId ||
@@ -584,10 +584,7 @@ export class OAuthAccountTokens {
           throw new ResourceStateConflictError("The credential source Namespace is not ready.");
         }
         const created = await unit.credentialSources.createCredentialSource(source);
-        if (
-          created.ownerCapability !== "token_service" ||
-          created.type !== "oauth2-refresh-token"
-        ) {
+        if (created.type !== "oauth2-refresh-token") {
           throw new ResourceStateConflictError("The persisted OAuth Source is invalid.");
         }
         await unit.oauthCredentials.createTokenCustody({
@@ -696,7 +693,7 @@ export class OAuthAccountTokens {
         ref.namespaceId,
         ref.sourceId,
       );
-      if (source?.ownerCapability !== "token_service" || source.state !== "ready") {
+      if (source === undefined || source.state !== "ready") {
         return undefined;
       }
       if (
@@ -705,6 +702,7 @@ export class OAuthAccountTokens {
       ) {
         return undefined;
       }
+      let mcpScopes: readonly string[] | undefined;
       if (source.consent.kind === "connection_template") {
         // An upgrade preserves the original grant for retirement. Saving a newer
         // Template cannot authorize credentials issued under its unconfigured version.
@@ -717,11 +715,15 @@ export class OAuthAccountTokens {
         if (!version?.configured) {
           return "reauthorize" as const;
         }
+        if (version.mode === "mcp_discovery") {
+          mcpScopes = source.consent.grantedScopes;
+        }
       }
-      return this.checkCustody(
+      const custody = this.checkCustody(
         ref,
         await view.oauthCredentials.findTokenCustody(ref.namespaceId, ref.sourceId),
       );
+      return custody && { ...custody, mcpScopes };
     });
   }
 
@@ -926,6 +928,20 @@ export class OAuthAccountTokens {
           return undefined;
         }
         if (Date.parse(current.token.expiresAt) <= Date.now() + options.minimumValidityMs) {
+          continue;
+        }
+        // Discovery rechecks the Source after resolution. Publish any MCP scope
+        // reduction before use, even if the original Template had only one server.
+        // Refresh cannot add scopes. Delivery still owns the scheduled version.
+        const { grantedScopes } = current.token;
+        if (
+          purpose === "use" &&
+          active.mcpScopes &&
+          grantedScopes.length < active.mcpScopes.length
+        ) {
+          await this.state.transact(({ oauthCredentials }) =>
+            oauthCredentials.recordGrantedScopes(ref.namespaceId, ref.sourceId, grantedScopes),
+          );
           continue;
         }
         if (canRenew && current.phase === "ready" && current.renewAt! <= Date.now()) {

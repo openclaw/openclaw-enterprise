@@ -1316,8 +1316,10 @@ async function driverUnderTest() {
     target.agent.id,
     target.revisionId,
   );
+  // OCC resolves the Namespace placement before asking the Driver to observe a Harness.
+  assert.ok(typeof fixture.computeDriver.resolveSandboxNamespace === "function");
   const context = {
-    namespace: target.namespace,
+    namespace: await fixture.computeDriver.resolveSandboxNamespace(target.namespace),
     revision,
     signal: AbortSignal.timeout(2_000),
     kubernetes: undefined,
@@ -1343,6 +1345,17 @@ test("the OpenShell Sandbox Driver observes only its own dedicated revisions", a
     await assert.rejects(driver.observeHarness(foreign), /outside its selected dedicated/);
   }
   assert.deepEqual(gateway.requests, [], "a refused observation reads nothing");
+
+  // Another revision can occupy the same Agent Sandbox. Refuse its READY record without retrying.
+  const name = driver.harnessResource(context).resourceName;
+  const workspace = kubernetesNamespaceName(context.namespace.id);
+  gateway.state.sandbox = sandboxRecord("rev_00000000-0000-4000-8000-0000000000ff", {
+    name,
+    phase: "SANDBOX_PHASE_READY",
+  });
+  await assert.rejects(driver.observeHarness(context), /without exact AgentRevision ownership/);
+  assert.deepEqual(gateway.requests, [{ getSandbox: { name, workspace } }]);
+
   gateway.state.sandbox = sandboxRecord(context.revision.id, { phase: "SANDBOX_PHASE_COMPLETED" });
   assert.deepEqual(await driver.observeHarness(context), {
     state: "lost",

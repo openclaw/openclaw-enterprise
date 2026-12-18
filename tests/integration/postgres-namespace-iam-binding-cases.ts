@@ -147,6 +147,10 @@ export async function atomicBindingAudit(context: TestContext) {
     true,
   );
 
+  await waitUntil(
+    "atomic binding audit delivery",
+    () => state.auditDelivery.health().queuedEvents === 0,
+  );
   const audit = await state.transact((unit) => unit.audit.list());
   assert.ok(
     audit.some(
@@ -424,7 +428,6 @@ export async function exactRevisionBinding(context: TestContext) {
         configuration: {},
       },
       compute: { id: "test-compute", implementation: "test" },
-      executionAdmission: { version: 2, mode: "unprotected" },
       harnessAuth: { method: "runtime" },
       servicePrincipalId: agent.servicePrincipalId,
       createdAt: new Date().toISOString(),

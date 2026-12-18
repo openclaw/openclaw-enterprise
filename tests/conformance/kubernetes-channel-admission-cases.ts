@@ -20,17 +20,17 @@ type AdmissionRevision = Pick<AgentRevision, "harnessAuth"> & {
   readonly harness: RevisionHarnessDescriptor;
 };
 
-export function checkChannelBindings(driver: KubernetesComputeDriver, revision: AdmissionRevision) {
-  const envBinding = (id: string) =>
-    ({
-      source: { kind: "credential_source", namespaceId: tenant.id, id },
-      delivery: { type: "env" },
-    }) satisfies SecretBindings[string];
-  const secretBindings = Object.freeze({
-    SLACK_APP_TOKEN: envBinding("cs_00000000-0000-4000-8000-000000000001"),
-    SLACK_BOT_TOKEN: envBinding("cs_00000000-0000-4000-8000-000000000002"),
-  });
+const envBinding = (id: string) =>
+  ({
+    source: { kind: "credential_source", namespaceId: tenant.id, id },
+    delivery: { type: "env" },
+  }) satisfies SecretBindings[string];
+export const secretBindings = Object.freeze({
+  SLACK_APP_TOKEN: envBinding("cs_00000000-0000-4000-8000-000000000001"),
+  SLACK_BOT_TOKEN: envBinding("cs_00000000-0000-4000-8000-000000000002"),
+});
 
+export function checkChannelBindings(driver: KubernetesComputeDriver, revision: AdmissionRevision) {
   const slack = (settings: OpenClawConfigurationDocument) => ({
     agents: { defaults: { model: "codex/gpt-5" } },
     channels: { slack: settings },

@@ -820,7 +820,7 @@ function checkGatewayConfigurationMounts(
         workspaceSetup: driver["options"].images.gateway,
       },
       serviceAccountName: name,
-      role: "gateway",
+      program: { kind: "gateway" },
       environment: {},
       loggingLevel: "info",
       configuration: driver["gatewayConfiguration"](input, undefined, namespace),

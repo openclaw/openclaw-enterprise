@@ -340,6 +340,14 @@
                         "label": "Overview"
                       },
                       {
+                        "page": "guides/topics/audit-storage",
+                        "label": "Manage Audit Storage"
+                      },
+                      {
+                        "page": "guides/topics/audit-export",
+                        "label": "Audit Export"
+                      },
+                      {
                         "page": "guides/topics/agent-runtime-audit",
                         "label": "Tool, Approval, and Send Audit"
                       },
@@ -401,6 +409,7 @@
               "reference/credential-sources/protected-repository-metadata",
               "reference/security/credential-proxy",
               "reference/configuration/secrets",
+              "reference/configuration/runtime-schema",
               "reference/security/runtime-isolation",
               "reference/agents",
               "reference/agents/workspace-files",
@@ -554,6 +563,10 @@
                       {
                         "page": "reference/drivers/slack-channel",
                         "label": "Slack Directory"
+                      },
+                      {
+                        "page": "reference/drivers/teams-channel",
+                        "label": "Teams Directory"
                       }
                     ]
                   },
@@ -641,6 +654,10 @@
                   {
                     "page": "guides/integrations/slack",
                     "label": "Slack"
+                  },
+                  {
+                    "page": "guides/integrations/teams",
+                    "label": "Microsoft Teams"
                   }
                 ]
               }
@@ -711,6 +728,10 @@
                   {
                     "page": "guides/deploy/private-registry-images",
                     "label": "Private Images"
+                  },
+                  {
+                    "page": "guides/deploy/image-bases",
+                    "label": "Image Bases"
                   },
                   {
                     "page": "guides/deploy/eks-private-access",
@@ -1028,6 +1049,10 @@
                     "label": "Manual Tests"
                   },
                   {
+                    "page": "testing/scenario-taxonomy",
+                    "label": "Scenario Taxonomy"
+                  },
+                  {
                     "page": "testing/fixtures-and-scenarios",
                     "label": "Fixtures and Scenarios"
                   }
@@ -1086,10 +1111,12 @@
               "testing/docker",
               "testing/ssh",
               "testing/kubernetes",
+              "testing/openshift-restricted-v2",
               "testing/harness-restart-recovery",
               "testing/native-agent-browser",
               "testing/populated-controller-return",
               "testing/slack",
+              "testing/teams",
               "testing/plugins",
               "testing/openshell",
               "testing/openshell-git-replacement",
@@ -1102,7 +1129,8 @@
               "testing/static-egress",
               "testing/static-egress-upgrade",
               "testing/protected-repository-custody",
-              "testing/sandbox-github-actions"
+              "testing/sandbox-github-actions",
+              "testing/sandbox-network-policy"
             ]
           },
           {
@@ -1195,6 +1223,7 @@
                         "page": "reference/drivers/plugin",
                         "label": "Plugin"
                       },
+                      { "page": "reference/drivers/platform", "label": "Platform" },
                       {
                         "page": "reference/drivers/sandbox",
                         "label": "Sandbox"
@@ -1375,6 +1404,7 @@
               "flows/local-k3d-launcher",
               "flows/common-logging",
               "flows/audit-ledger",
+              "flows/audit-otlp-export",
               "flows/controller-worker",
               "flows/agent-deployment-diagnostics",
               "flows/agent-runtime-logs",
@@ -1389,6 +1419,7 @@
               "flows/platform-console/observability-link",
               "flows/configuration-driver",
               "flows/configuration-driver/persistence-and-revisions",
+              "flows/agent-configuration-schema",
               "flows/local-password-authentication",
               "flows/scim-provisioning",
               "flows/namespace-iam-policy",
@@ -1409,6 +1440,7 @@
               "flows/agent-plugins",
               "flows/agent-channel-directory",
               "flows/channel-egress",
+              "flows/agent-channel-ingress",
               "flows/agent-plugin-approvals",
               "flows/agent-provisioning",
               "flows/agent-native-admin",
@@ -1436,6 +1468,7 @@
               "reference/sandbox-policies",
               "guides/topics/agent-sandbox-policy",
               "flows/agent-sandbox-policy",
+              "reference/settings/installation-network-policy-ceiling",
               "testing/vault"
             ]
           }

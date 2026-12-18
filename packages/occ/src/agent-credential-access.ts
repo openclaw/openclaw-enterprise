@@ -1,10 +1,10 @@
 import { validatePluginCredentialSources } from "./agent-plugin-validation.ts";
 import {
   describePluginBindings,
+  publicMcpEndpoints,
   pluginSourceIds,
   type SelectedPluginBinding,
 } from "./plugin-credential-bindings.ts";
-import { isManagedTokenServiceSource } from "./credential-source-metadata.ts";
 import {
   MAX_AGENT_CREDENTIAL_SOURCES,
   isAllowedDirectCredentialEnvironment,
@@ -16,14 +16,15 @@ import {
   type Agent,
   type AgentCredentialSourceBinding,
   type ComputeDriver,
+  modelProviderRequestApproved,
   type ConnectionEndpoint,
+  type ConnectionTemplate,
   type ConnectionTemplateVersion,
   type CredentialSource,
-  type StoredCredentialSource,
   type CredentialSourceReference,
   type CredentialSourceSnapshot,
   type HarnessAuthBinding,
-  type InspectedPluginPackage,
+  type PluginReleaseMap,
   type OAuthConnectionTemplateVersion,
   type PluginDriver,
   type PluginDeploymentDescription,
@@ -41,6 +42,8 @@ import {
   ResourceStateConflictError,
   ScopeViolationError,
 } from "./errors.ts";
+import { providerTemplateApproved } from "./model-provider-operations.ts";
+import { mcpDestinations, selectedMcpServers } from "./oauth-template.ts";
 import { iamPolicyOperation, type IAMPolicyOperations } from "./iam-policy-operations.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import type { PlatformReadView } from "./ports/platform-read-view.ts";
@@ -287,8 +290,9 @@ export function createAgentCredentialAccess({
     namespaceId: string,
     bindings: readonly AgentCredentialSourceBinding[],
     harnessAuth: HarnessAuthBinding | null | undefined,
+    lockedModelSource?: Readonly<CredentialSource>,
   ): Promise<{
-    readonly sources: readonly StoredCredentialSource[];
+    readonly sources: readonly CredentialSource[];
     readonly directBindings: readonly DirectTemplateCredentialBinding[];
   }> {
     // Authorize operate on every referenced Source before locking or inspecting any metadata,
@@ -296,18 +300,41 @@ export function createAgentCredentialAccess({
     for (const { sourceId } of bindings) {
       await authorizeSourceOperate(principalId, namespaceId, sourceId);
     }
-    const sources: StoredCredentialSource[] = [];
+    return qualifyAttachedSources(state, namespaceId, bindings, harnessAuth, async (sourceId) =>
+      lockedModelSource?.id === sourceId
+        ? lockedModelSource
+        : state.credentialSources.lockCredentialSource(namespaceId, sourceId),
+    );
+  }
+
+  // Policy edits evaluate the constraints of the Agent's existing selections. This read
+  // grants no Source access. Deployment locks the Sources and checks both principals.
+  function networkPolicySources(state: PlatformReadView, agent: Readonly<Agent>) {
+    return qualifyAttachedSources(
+      state,
+      agent.namespaceId,
+      agent.credentialSources ?? [],
+      agent.harnessAuth,
+      (id) => state.credentialSources.findCredentialSource(agent.namespaceId, id),
+    );
+  }
+
+  async function qualifyAttachedSources(
+    state: PlatformReadView,
+    namespaceId: string,
+    bindings: readonly AgentCredentialSourceBinding[],
+    harnessAuth: HarnessAuthBinding | null | undefined,
+    find: (id: string) => Promise<Readonly<CredentialSource> | undefined>,
+  ) {
+    const sources: CredentialSource[] = [];
     const directBindings: DirectTemplateCredentialBinding[] = [];
     for (const binding of bindings) {
       const { sourceId, environment } = binding;
-      const source = await state.credentialSources.lockCredentialSource(namespaceId, sourceId);
+      const source = await find(sourceId);
       if (source === undefined || source.state !== "ready") {
         throw new ScopeViolationError(
           "The credential source is unavailable in the exact Namespace.",
         );
-      }
-      if (!isManagedTokenServiceSource(source)) {
-        throw new ResourceStateConflictError("Re-enroll this credential with TokenService.");
       }
       requireTokenServiceOwner(source.tokenServiceInstanceId);
       if (source.type === "github-app-installation") {
@@ -327,16 +354,8 @@ export function createAgentCredentialAccess({
             "The Harness authentication credential source cannot specify a custom environment variable.",
           );
         }
-        if (
-          source.type !== "static" &&
-          (source.type !== "oauth2-refresh-token" ||
-            source.consent.kind !== "builtin_codex" ||
-            source.connectionTemplateId !== undefined)
-        ) {
-          throw new ResourceStateConflictError(
-            "The Harness requires a static or built-in Codex credential source.",
-          );
-        }
+        // Saved model selection checks OAuth consent against the exact inference
+        // request. Do not project the Template's other destinations as direct grants.
         if (source.type === "static" && source.connectionTemplateId !== undefined) {
           await qualifyStaticModelTemplate(state, namespaceId, source.connectionTemplateId);
         }
@@ -346,12 +365,12 @@ export function createAgentCredentialAccess({
             "A direct template-associated credential source requires an environment variable.",
           );
         }
-        const { current } = await qualifyAssociatedTemplate(state, namespaceId, source, "direct");
+        const { template } = await qualifyAssociatedTemplate(state, namespaceId, source, "direct");
         directBindings.push({
           environment,
           source,
-          template: current,
-          destinations: directTemplateDestinations(current),
+          template: template.current,
+          destinations: directTemplateDestinations(template.current),
         });
       } else {
         if (environment !== undefined) {
@@ -395,7 +414,7 @@ export function createAgentCredentialAccess({
         sourceId,
       );
       if (
-        !isManagedTokenServiceSource(source) ||
+        source === undefined ||
         source.state !== "ready" ||
         source.connectionTemplateId === undefined
       ) {
@@ -421,7 +440,7 @@ export function createAgentCredentialAccess({
     source: Readonly<CredentialSource>,
     label: string,
   ): Promise<{
-    readonly current: ConnectionTemplateVersion;
+    readonly template: Readonly<ConnectionTemplate>;
     readonly consent?: OAuthConnectionTemplateVersion;
   }> {
     if (source.namespaceId !== namespaceId || source.state !== "ready") {
@@ -450,7 +469,7 @@ export function createAgentCredentialAccess({
           `The static ${label} Source requires a Static Template.`,
         );
       }
-      return { current };
+      return { template };
     }
     if (
       current.mode === "static" ||
@@ -489,7 +508,7 @@ export function createAgentCredentialAccess({
         `Reconnect the ${label} Source after its Connection Template mode, issuer, or token endpoint changes.`,
       );
     }
-    return { current, consent };
+    return { template, consent };
   }
 
   /**
@@ -501,13 +520,13 @@ export function createAgentCredentialAccess({
     source: Readonly<CredentialSource>,
   ): Promise<boolean> {
     try {
-      const { current } = await qualifyAssociatedTemplate(
+      const { template } = await qualifyAssociatedTemplate(
         state,
         source.namespaceId,
         source,
         "direct",
       );
-      directTemplateDestinations(current);
+      directTemplateDestinations(template.current);
       return true;
     } catch (error) {
       if (
@@ -520,28 +539,139 @@ export function createAgentCredentialAccess({
     }
   }
 
+  /** One recipient check for discovery, draft selection and deployment. */
+  async function selectedModelProvider(
+    state: PlatformReadView,
+    id: string | undefined,
+    source: Readonly<CredentialSource> | undefined,
+    plannedApiKey = false,
+  ) {
+    if (id === undefined) {
+      if (
+        source?.type === "oauth2-refresh-token" &&
+        source.consent.kind === "connection_template"
+      ) {
+        throw new ResourceStateConflictError("Select a Model Provider for this OAuth account.");
+      }
+      return undefined;
+    }
+    const provider = await state.modelProviders.findModelProvider(id);
+    if (!provider) {
+      throw new ResourceStateConflictError("The selected Model Provider is unavailable.");
+    }
+    if (plannedApiKey) {
+      // Preflight has no Source yet. Saving the Agent checks the actual key's Template below.
+      const templates = await state.connectionTemplates.listConnectionTemplates(
+        provider.connectionTemplateIds,
+      );
+      const template = templates.find(
+        (item) => item.current.mode === "static" && providerTemplateApproved(provider, item),
+      );
+      if (!template) {
+        throw new ResourceStateConflictError(
+          "An inline API key requires a Static Template that approves this Model Provider.",
+        );
+      }
+      return { provider, template: template.current };
+    }
+    if (
+      !source?.connectionTemplateId ||
+      !provider.connectionTemplateIds.includes(source.connectionTemplateId)
+    ) {
+      throw new ResourceStateConflictError(
+        "Choose a Credential Source from one of this Model Provider's Connection Templates.",
+      );
+    }
+    const { template, consent } = await qualifyAssociatedTemplate(
+      state,
+      source.namespaceId,
+      source,
+      "model",
+    );
+    if (!providerTemplateApproved(provider, template)) {
+      throw new ResourceStateConflictError(
+        "The selected model route is not approved by the Harness credential source's Connection Template.",
+      );
+    }
+    // An administrator can narrow a grant, but cannot redirect a connected account
+    // to a new inference route that the owner never authorized.
+    if (consent && !modelProviderRequestApproved(provider, consent)) {
+      throw new ResourceStateConflictError(
+        "Reconnect the model account to approve this inference request.",
+      );
+    }
+    return { provider, template: template.current };
+  }
+
   /** Qualify readable Plugin Source metadata without using its credential. */
   async function qualifyPluginCredentialSource(
     state: PlatformReadView,
     namespaceId: string,
     source: Readonly<CredentialSource>,
   ): Promise<ConnectionTemplateVersion> {
-    const { current, consent } = await qualifyAssociatedTemplate(
+    const { template, consent } = await qualifyAssociatedTemplate(
       state,
       namespaceId,
       source,
       "Plugin",
     );
+    const { current } = template;
+    if (current.mode !== "mcp_discovery") {
+      return current;
+    }
     if (
-      current.mode === "mcp_discovery" &&
-      (!current.mcp ||
-        !consent?.mcp ||
-        current.mcp.resource !== consent.mcp.resource ||
-        current.mcp.serverUrl !== consent.mcp.serverUrl)
+      !consent?.mcp ||
+      !current.mcp ||
+      source.type !== "oauth2-refresh-token" ||
+      source.consent.kind !== "connection_template"
     ) {
+      throw new ResourceStateConflictError("The Plugin Source requires MCP consent.");
+    }
+    // A Template edit cannot extend an existing grant to a new destination.
+    // Also honor removals and narrowed scope limits at the next admission.
+    const { requestedScopes, grantedScopes } = source.consent;
+    const original = selectedMcpServers(consent, requestedScopes) ?? [
+      { ...consent.mcp, scopes: requestedScopes },
+    ];
+    const rows = current.mcpServers ?? [
+      {
+        ...current.mcp,
+        scopes: current.scopes,
+        requestedScopes: current.observed?.requestedScopes ?? [],
+      },
+    ];
+    const approved = rows.filter((row) =>
+      original.some((saved) => {
+        if (row.serverUrl !== saved.serverUrl || row.resource !== saved.resource) {
+          return false;
+        }
+        if (!current.mcpServers && !consent.mcpServers) {
+          return true;
+        }
+        const scopes = saved.scopes.filter((scope) => requestedScopes.includes(scope));
+        return (
+          (scopes.length > 0 || !row.scopes.length) &&
+          scopes.every(
+            (scope) =>
+              grantedScopes.includes(scope) && (!row.scopes.length || row.scopes.includes(scope)),
+          ) &&
+          row.requestedScopes.every((scope) => scopes.includes(scope))
+        );
+      }),
+    );
+    const primary = approved[0];
+    if (!primary) {
       throw new ResourceStateConflictError(
         "The Plugin Source's MCP resource and server URL must match its original consent.",
       );
+    }
+    if (current.mcpServers) {
+      return {
+        ...current,
+        mcp: { serverUrl: primary.serverUrl, resource: primary.resource },
+        mcpServers: approved,
+        destinations: mcpDestinations(current, approved),
+      };
     }
     return current;
   }
@@ -552,8 +682,8 @@ export function createAgentCredentialAccess({
     principalId: string,
     namespaceId: string,
     bindings: readonly SelectedPluginBinding[],
-    resolveSource: (sourceId: string) => Promise<Readonly<StoredCredentialSource> | undefined>,
-    attached: readonly StoredCredentialSource[] = [],
+    resolveSource: (sourceId: string) => Promise<Readonly<CredentialSource> | undefined>,
+    attached: readonly CredentialSource[] = [],
   ) {
     const sources = new Map(attached.map((source) => [source.id, source]));
     const templates = new Map<string, ConnectionTemplateVersion>();
@@ -563,7 +693,7 @@ export function createAgentCredentialAccess({
         await authorizeSourceOperate(principalId, namespaceId, sourceId);
         source = await resolveSource(sourceId);
       }
-      if (!isManagedTokenServiceSource(source)) {
+      if (source === undefined) {
         continue;
       }
       templates.set(sourceId, await qualifyPluginCredentialSource(state, namespaceId, source));
@@ -582,11 +712,9 @@ export function createAgentCredentialAccess({
     harness: RevisionHarnessDescriptor,
     compute: ComputeDriver,
     selected: readonly SelectedPluginBinding[],
-    releases?: Readonly<Record<string, InspectedPluginPackage>>,
-    modelTemplate?: {
-      readonly sourceId: string;
-      readonly version: StaticTemplateVersion;
-    },
+    releases?: PluginReleaseMap,
+    modelSource?: Readonly<CredentialSource>,
+    modelTemplate?: ConnectionTemplateVersion,
   ) {
     const explicit = agent.credentialSources ?? [];
     const auth = agent.harnessAuth;
@@ -607,6 +735,7 @@ export function createAgentCredentialAccess({
             agent.namespaceId,
             explicit,
             agent.harnessAuth,
+            modelSource,
           );
     const directTemplates = new Map(
       attached.directBindings.map(({ source, template }) => [source.id, template]),
@@ -633,7 +762,7 @@ export function createAgentCredentialAccess({
     );
     const staged = selected.filter(({ sourceId }) => plugin.templates.has(sourceId));
     const descriptions =
-      staged.length > 0
+      staged.length || driver?.describeDeployment
         ? await describePluginBindings(driver, agent.plugins, staged, sources, releases)
         : new Map<string, PluginDeploymentDescription>();
     const snapshots: CredentialSourceSnapshot[] = [];
@@ -645,13 +774,10 @@ export function createAgentCredentialAccess({
         id: sourceId,
       });
       compute.validateHarnessCredentialSources?.(harness, [source]);
-      if (!isManagedTokenServiceSource(source)) {
-        throw new ResourceStateConflictError("Re-enroll this credential with TokenService.");
-      }
       const current =
         plugin.templates.get(sourceId) ??
         directTemplates.get(sourceId) ??
-        (modelTemplate?.sourceId === sourceId ? modelTemplate.version : undefined);
+        (modelSource?.id === sourceId ? modelTemplate : undefined);
       snapshots.push({
         sourceId,
         tokenServiceInstanceId: source.tokenServiceInstanceId,
@@ -666,7 +792,7 @@ export function createAgentCredentialAccess({
     // all versions were current between the two passes. Locking Templates here would invert
     // the order used by DELETE, which locks the Template before checking its Sources.
     const admittedTemplateVersions = [
-      ...(modelTemplate ? [modelTemplate.version] : []),
+      ...(modelTemplate ? [modelTemplate] : []),
       ...directTemplates.values(),
       ...plugin.templates.values(),
     ];
@@ -693,7 +819,9 @@ export function createAgentCredentialAccess({
     }
     return {
       snapshots: immutableCopy(snapshots),
-      descriptions,
+      // Public servers use existing network permissions and never require a credential proxy.
+      publicEndpoints: [...descriptions.values()].flatMap(publicMcpEndpoints),
+      descriptions: staged.length ? descriptions : new Map<string, PluginDeploymentDescription>(),
       templates,
       directBindings: attached.directBindings,
       assertTemplatesCurrent,
@@ -859,36 +987,47 @@ export function createAgentCredentialAccess({
       agent,
       missing,
     )) {
-      await state.audit.append({
-        id: `aud_${crypto.randomUUID()}`,
-        installationId,
-        namespaceId: agent.namespaceId,
-        occurredAt: timestamp(),
-        kind: "mutation",
-        actorId: principalId,
-        source: "occ",
-        action: "openclaw.iam.access_bindings.create",
-        resource: {
-          kind: "credential_source",
-          id: binding.resourceId as string,
-          namespaceId: agent.namespaceId,
-        },
-        outcome: "success",
-        details: {
-          bindingId: binding.id,
-          subjectKind: binding.subjectKind,
-          subjectId: binding.subjectId,
-          roleId: binding.roleId,
-          reason: "agent_deploy",
-          agentId: agent.id,
-        },
-      });
+      await auditAgentOperateGrant(state, principalId, agent, binding);
     }
+  }
+
+  async function auditAgentOperateGrant(
+    state: PlatformUnitOfWork,
+    principalId: string,
+    agent: Readonly<Agent>,
+    binding: Readonly<AccessBinding>,
+  ): Promise<void> {
+    await state.audit.append({
+      id: `aud_${crypto.randomUUID()}`,
+      installationId,
+      namespaceId: agent.namespaceId,
+      occurredAt: timestamp(),
+      kind: "mutation",
+      actorId: principalId,
+      source: "occ",
+      action: "openclaw.iam.access_bindings.create",
+      resource: {
+        kind: "credential_source",
+        id: binding.resourceId as string,
+        namespaceId: agent.namespaceId,
+      },
+      outcome: "success",
+      details: {
+        bindingId: binding.id,
+        subjectKind: binding.subjectKind,
+        subjectId: binding.subjectId,
+        roleId: binding.roleId,
+        reason: "agent_deploy",
+        agentId: agent.id,
+      },
+    });
   }
 
   return {
     authorizeBoundCredentialSources,
     authorizeAgentCredentialSources,
+    networkPolicySources,
+    selectedModelProvider,
     authorizePluginCredentialSources,
     qualifyPluginCredentialSource,
     directTemplateCapable,
@@ -896,6 +1035,7 @@ export function createAgentCredentialAccess({
     admitCredentialSources,
     ensureAgentOperateGrants,
     grantSelectedPluginSources,
+    auditAgentOperateGrant,
     grantDeployedAgentSources,
   };
 }

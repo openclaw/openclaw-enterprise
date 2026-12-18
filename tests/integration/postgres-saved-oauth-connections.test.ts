@@ -15,7 +15,7 @@ import { scheduleTokenServiceMaintenance } from "../../apps/controller/src/compo
 import { VaultSecretDriver } from "../../apps/controller/src/drivers/secret/vault.ts";
 import { readTestVaultConfiguration } from "../helpers/vault-configuration.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
-import { managedGoogleInstall as google } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
+import { bundledReleases } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
 import type { ControllerAppOptions } from "../../apps/controller/src/index.ts";
 import type { PrivateSecretRef } from "../../packages/contracts/src/index.ts";
@@ -1005,17 +1005,17 @@ test(
     assert.equal(incompatible.statusCode, 200, incompatible.body);
     // Refresh keeps using the original grant, but a Plugin cannot admit it under a new issuer.
     controller.installPluginDrivers([new OCCPluginDriver()]);
+    const graph = bundledReleases.find(({ id }) => id === "occ-plugin:microsoft-graph@1.0.1");
+    assert.ok(graph);
     const changedIssuer = await inject("POST", `${base}/agents/validate`, {
       configuration: { kind: "agent", values: createHarnessConfiguration("openclaw", "gpt-4.1") },
       executionMode: "dedicated",
       harnessAuth: { method: "api_key" },
       plugins: {
-        [google.id]: {
+        [graph.id]: {
           enabled: true,
-          driverPolicy: {
-            releaseSha256: google.releaseSha256,
-            credentials: { account: defaultsId },
-          },
+          releaseSha256: graph.digest,
+          driverPolicy: { credentials: { account: defaultsId } },
         },
       },
     });
@@ -1195,10 +1195,9 @@ test(
     assert.equal((await reader("DELETE", source)).statusCode, 403);
     const custody = await pool.query<{
       secret_ref: PrivateSecretRef;
-      driver_id: string | null;
       token_service_instance_id: string;
     }>(
-      `SELECT custody.secret_ref, source.driver_id, source.token_service_instance_id FROM occ.connection_token_custody custody
+      `SELECT custody.secret_ref, source.token_service_instance_id FROM occ.connection_token_custody custody
        JOIN occ.credential_sources source ON source.namespace_id = custody.namespace_id AND source.id = custody.credential_source_id
        WHERE custody.namespace_id=$1 AND custody.credential_source_id=$2`,
       [namespaceId, id],
@@ -1206,7 +1205,6 @@ test(
     assert.equal(custody.rowCount, 1);
     const [custodyRow] = custody.rows;
     assert.ok(custodyRow);
-    assert.equal(custodyRow.driver_id, null);
     assert.equal(custodyRow.token_service_instance_id, instanceId);
     const privateRef = custodyRow.secret_ref;
     assert.equal(privateRef.installationId, controller.installation.id);

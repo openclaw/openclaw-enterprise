@@ -1,10 +1,12 @@
-import type { OccApiRoute, ResourceRef } from "@openclaw-enterprise/contracts";
+import { clientCapabilities } from "./installation-handlers.ts";
+import type { ComputeDriver, OccApiRoute, ResourceRef } from "@openclaw-enterprise/contracts";
 import type { OpenClawController } from "@openclaw-enterprise/occ";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { CreateAuditEvent } from "./service-key-routes.ts";
 import type { RequestContext } from "./types.ts";
 
 export interface NamespaceHandlersDeps {
+  readonly computeDriver: Readonly<ComputeDriver> | undefined;
   readonly nativeAdminEnabled: boolean;
   readonly setAuditReadTarget: (request: FastifyRequest, resource: ResourceRef) => void;
   readonly event: CreateAuditEvent;
@@ -93,10 +95,11 @@ export function createNamespaceHandlers(deps: NamespaceHandlersDeps) {
     if (operation.operationId === "getNamespaceAgentCapabilities") {
       reply.send({
         data: {
-          capabilities: {
-            ...(await controller.getNamespaceAgentCapabilities(context.actorId, namespaceId)),
-            ...(deps.nativeAdminEnabled ? { nativeAdmin: true } : {}),
-          },
+          capabilities: clientCapabilities(
+            await controller.getNamespaceAgentCapabilities(context.actorId, namespaceId),
+            deps.computeDriver,
+            deps.nativeAdminEnabled,
+          ),
         },
         meta: { requestId: request.id },
       });

@@ -1576,6 +1576,22 @@ export class KubernetesChannelEgress {
     );
   }
 
+  validatePlatformRoute(cidr: string, ports: readonly number[]) {
+    this.verifyNoDirectPublicPeer({}, { cidr }, undefined);
+    // A CIDR grant cannot prove that it selects only the bound Envoy listener.
+    const { listenerPortStart, listenerPortEnd, inspectionPort, occListenerPort } = this.options;
+    if (
+      ports.some(
+        (port) =>
+          (port >= listenerPortStart && port <= listenerPortEnd) ||
+          port === inspectionPort ||
+          port === occListenerPort,
+      )
+    ) {
+      throw new Error("Platform route conflicts with a protected channel listener.");
+    }
+  }
+
   private verifyNoDirectPublicPeer(
     peer: Record<string, unknown>,
     block: Record<string, unknown> | undefined,

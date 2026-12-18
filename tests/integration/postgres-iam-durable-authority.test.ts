@@ -144,7 +144,7 @@ async function authorityFirst<T>(
       blocked.pid,
       "authority writer reaches its Namespace",
       {
-        queryLike: "%FROM occ.namespaces%FOR UPDATE%",
+        queryLike: "%FROM occ.namespaces%FOR NO KEY UPDATE%",
         timeoutMs: 5000,
       },
     );
@@ -510,7 +510,7 @@ test(
 
     async function connectionEffects(namespaceId: string, expected: 0 | 1) {
       const result = await f.pool.query<{ id: string; state: string }>(
-        "SELECT id,state FROM occ.credential_sources WHERE namespace_id=$1 AND owner_capability='token_service' AND type='oauth2-refresh-token'",
+        "SELECT id,state FROM occ.credential_sources WHERE namespace_id=$1 AND type='oauth2-refresh-token'",
         [namespaceId],
       );
       assert.equal(result.rowCount, expected);

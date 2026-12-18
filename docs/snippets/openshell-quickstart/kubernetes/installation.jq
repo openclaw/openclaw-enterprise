@@ -43,7 +43,7 @@
       {
         "id": "codex-plugin",
         "configuration": {
-          "catalogSource": "openai-curated"
+          "catalogSource": "hosted"
         }
       }
     ],
@@ -108,6 +108,7 @@
           }
         },
         "network": {
+          "excludedCidrs": $excludedCidrs,
           "dns": {
             "namespace": "kube-system",
             "podLabels": {

@@ -391,8 +391,9 @@ test("production image upgrades preserve controller/runtime ownership and wait f
 
   const bin = join(directory, "bin");
   await mkdir(bin);
-  // Use real JSON operations for the comparison files, dispatch journal and receipts.
-  const dispatchJson = `if [[ "$*" == '-e .profiled == true' || "\${!#}" == */before-helm-submission.json || "\${!#}" == */*-guard.json ]]; then
+  // Evaluate the candidate's Sandbox settings before the generic fixture replies for .id.
+  const dispatchJson = `if [[ "$*" == '-e .drivers.sandbox '* || "$*" == '-e .sandboxNetworkPolicyDefaults '* ||
+    "$*" == '-e .profiled == true' || "\${!#}" == */before-helm-submission.json || "\${!#}" == */*-guard.json ]]; then
   PATH="$ORIGINAL_TOOL_PATH" exec jq "$@"
 fi
 if [[ "\${!#}" == */before-helm-status.json || "\${!#}" == */after-helm-status.json || "$*" == *'repositoryWorkerRestart'* || "$*" == *'def identifier:'* || "$*" == '-e .spec.replicas == 1 '* || "$*" == '-e .spec.replicas == 0 '* || "$*" == *'.revisionId'* || "$*" == *'.harness.overrides'* || "$*" == *'revisionId: .activeRevisionId'* || "$*" == *'.evidenceDirectory.path'* || "$*" == *'.dispatchJournal'* || "$*" == *'.agentId, .state'* || "$*" == *'.baselineRevisionId'* || "$*" == *'.preconditions.uid'* || "$*" == *'propagationPolicy'* || "$*" == '-er .metadata.name' || "$*" == '-er .metadata.uid' || "$*" == *'.metadata.ownerReferences'* || "$*" == *'.status.initContainerStatuses'* || "\${!#}" == */preflight-cleanup-dependency.json || "$1" == '-cs' || "$1" == '-ser' || "$1" == '-cser' || "$1" == '-Rse' ]]; then
@@ -911,7 +912,7 @@ fi
   PATH="$ORIGINAL_TOOL_PATH" exec jq "$@"
 fi
 case "\${!#}" in
-  */before-workloads.json|*/observed-api-deployment.json|*/observed-worker-deployment.json|*/current-api-deployment.json|*/current-worker-deployment.json|*/quiescence-api-deployment.json|*/quiescence-worker-deployment.json|*/quiescence-pods.json|*/worker-stop-confirmed.json)
+  */current-helm-status.json|*/before-workloads.json|*/observed-api-deployment.json|*/observed-worker-deployment.json|*/current-api-deployment.json|*/current-worker-deployment.json|*/quiescence-api-deployment.json|*/quiescence-worker-deployment.json|*/quiescence-pods.json|*/worker-stop-confirmed.json)
     PATH="$ORIGINAL_TOOL_PATH" exec jq "$@" ;;
 esac
 if [[ "$*" == '-S '* || "$*" == '-eS '* ]]; then
@@ -1051,19 +1052,19 @@ case "$*" in
       *) exit 91 ;;
     esac
     if [[ "$1" == get ]]; then
-      [[ $# == 4 && "$3" == --output && "$4" == json ]] || exit 91
+      [[ "$3" == --output && "$4" == json && ( $# == 4 || ( $# == 5 && "$5" == --show-managed-fields ) ) ]] || exit 91
       show_writer "$component"
       exit
     fi
-    [[ "$1" == patch && "$3" == --type && "$4" == json && "$5" == --patch-file && -f "$6" && "$6" != -* ]] || exit 91
+    [[ "$1" == patch && "$3" == --type && "$4" == json && "$5" == --patch-file && -f "$6" && "$6" != -* && "$7" == --field-manager=* ]] || exit 91
     preview=0
-    if [[ "$7" == --dry-run=server ]]; then
-      [[ $# == 9 && "$8" == --output && "$9" == 'jsonpath={.spec.replicas}' ]] || exit 91
+    if [[ "$8" == --dry-run=server ]]; then
+      [[ $# == 10 && "$9" == --output && "\${10}" == 'jsonpath={.spec.replicas}' ]] || exit 91
       preview=1
     elif [[ "$component" == worker ]]; then
-      [[ $# == 8 && "$7" == --output && "$8" == 'jsonpath={.metadata.uid}{"\\t"}{.metadata.generation}{"\\t"}{.spec.replicas}' ]] || exit 91
+      [[ $# == 9 && "$8" == --output && "$9" == 'jsonpath={.metadata.uid}{"\\t"}{.metadata.generation}{"\\t"}{.spec.replicas}' ]] || exit 91
     else
-      [[ $# == 6 ]] || exit 91
+      [[ $# == 7 ]] || exit 91
     fi
     read_writer "$component"
     PATH="$ORIGINAL_TOOL_PATH" jq -es --arg uid "fixture-$component" --arg version "$generation" \\
@@ -1490,7 +1491,7 @@ esac
               images: { agent: baselineRuntimeImage, gateway: baselineRuntimeImage },
             },
           },
-          plugin: [{ id: "codex-plugin", configuration: { catalogSource: "openai-curated" } }],
+          plugin: [{ id: "codex-plugin", configuration: { catalogSource: "hosted" } }],
         },
       }),
       { mode: 0o600 },
@@ -1831,8 +1832,11 @@ fi
 `,
     { interpreter: "bash" },
   );
+  // The fixture strips inherited shell options. Exercise allexport and nocasematch explicitly.
+  const bashOptions = ["--noprofile", "--norc", "-a", "-O", "nocasematch"];
   for (const [left, right, status, partial] of [
     ['{"value":"synthetic-private","n":1}', '{"n":1,"value":"synthetic-private"}', 0],
+    ['{"value":"synthetic-private-A"}', '{"value":"synthetic-private-a"}', 1],
     ['{"n":1}', '{"n":2}', 1],
     ["{}", "{}", 0],
     ['{"n":true}', '{"n":"true"}', 1],
@@ -1846,10 +1850,9 @@ fi
   ] satisfies [string, string, number, string?][]) {
     await writeFile(protectedFile, left);
     await writeFile(observedFile, right);
-    // Exercise deliberate allexport without importing ambient shell startup options.
     const result = await execute(
       "bash",
-      ["--noprofile", "--norc", "-a", compareScript, protectedFile, observedFile],
+      [...bashOptions, compareScript, protectedFile, observedFile],
       {
         cwd: repository,
         env: {
@@ -1862,6 +1865,9 @@ fi
     ).then((result) => ({ ...result, code: 0 }), processFailure);
     assert.equal(result.code, status);
     assert.equal(result.stdout, status === 0 ? "Configurations match.\n" : "");
+    if (status === 1) {
+      assert.match(result.stderr, /^Configurations differ:/u);
+    }
     assert.doesNotMatch(result.stderr, /synthetic-private/);
   }
 });

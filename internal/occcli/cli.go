@@ -940,7 +940,9 @@ func (app *application) agentCommand() *cobra.Command {
 			agent, _ := client.GetAgent(namespace, args[0])
 			resource, _ := agent.(map[string]any)
 			if len(args) == 1 {
-				defaultDeploymentNotice(client, command.ErrOrStderr(), namespace, args[0], deploymentID, number, resource)
+				if err := defaultDeploymentNotice(client, command.ErrOrStderr(), namespace, args[0], deploymentID, number, resource); err != nil {
+					return err
+				}
 			}
 			return app.printDeploymentStatus(deployment, resource)
 		},
@@ -1065,14 +1067,18 @@ func readRetainedHarnessOverrides(client *occclient.Client, namespace, agentID, 
 	}
 	recorded, present := summaryHarness["overrides"]
 	if !present {
-		noticef(notices, "notice: revision %s has unreadable saved settings (%s: %s) and records no Harness overrides, so none are retained; the deployment uses current Installation defaults.", revisionID, code, field)
+		if err := noticef(notices, "notice: revision %s has unreadable saved settings (%s: %s) and records no Harness overrides, so none are retained; the deployment uses current Installation defaults.", revisionID, code, field); err != nil {
+			return nil, fmt.Errorf("deployment not submitted: write Harness fallback notice to stderr: %w", err)
+		}
 		return map[string]any{}, nil
 	}
 	overrides, ok := recorded.(map[string]any)
 	if !ok {
 		return nil, fmt.Errorf("revision %s has unreadable saved settings (%s: %s) and invalid recorded Harness overrides; pass them with --harness-overrides instead", revisionID, code, field)
 	}
-	noticef(notices, "notice: revision %s has unreadable saved settings (%s: %s); retaining the Harness overrides that its revision summary records.", revisionID, code, field)
+	if err := noticef(notices, "notice: revision %s has unreadable saved settings (%s: %s); retaining the Harness overrides that its revision summary records.", revisionID, code, field); err != nil {
+		return nil, fmt.Errorf("deployment not submitted: write Harness fallback notice to stderr: %w", err)
+	}
 	return overrides, nil
 }
 
@@ -1165,28 +1171,25 @@ func (app *application) firstDeploymentRecoveryNotice(notices io.Writer, namespa
 // defaultDeploymentNotice says which revision deployment-status chose without
 // an ID. Revision lists are permission-filtered, so the latest revision the
 // caller can read may be an old failed one while the active revision is hidden.
-func defaultDeploymentNotice(client *occclient.Client, notices io.Writer, namespace, agentID, latest string, number float64, resource map[string]any) {
+func defaultDeploymentNotice(client *occclient.Client, notices io.Writer, namespace, agentID, latest string, number float64, resource map[string]any) error {
 	active, _ := resource["activeRevisionId"].(string)
 	switch {
 	case resource == nil:
-		noticef(notices, "notice: showing revision %s, the latest revision you can read", latest)
-		return
+		return noticef(notices, "notice: showing revision %s, the latest revision you can read", latest)
 	case active == "":
-		noticef(notices, "notice: showing revision %s, the latest revision you can read; agent %s has no active revision", latest, agentID)
-		return
+		return noticef(notices, "notice: showing revision %s, the latest revision you can read; agent %s has no active revision", latest, agentID)
 	case active == latest:
-		noticef(notices, "notice: showing the active revision %s", latest)
-		return
+		return noticef(notices, "notice: showing the active revision %s", latest)
 	}
 	order, err := revisionOrder(client, namespace, agentID, active, number)
 	var apiErr *occclient.APIError
 	switch {
 	case order != "":
-		noticef(notices, "notice: showing revision %s, %s than the active revision %s; run \"occ --namespace %s agent deployment-status %s %s\" for the active revision", latest, order, active, namespace, agentID, active)
+		return noticef(notices, "notice: showing revision %s, %s than the active revision %s; run \"occ --namespace %s agent deployment-status %s %s\" for the active revision", latest, order, active, namespace, agentID, active)
 	case errors.As(err, &apiErr) && apiErr.Status == http.StatusForbidden:
-		noticef(notices, "notice: showing revision %s, the latest revision you can read; the active revision %s is not readable with your permissions", latest, active)
+		return noticef(notices, "notice: showing revision %s, the latest revision you can read; the active revision %s is not readable with your permissions", latest, active)
 	default:
-		noticef(notices, "notice: showing revision %s, the latest revision you can read; the active revision is %s", latest, active)
+		return noticef(notices, "notice: showing revision %s, the latest revision you can read; the active revision is %s", latest, active)
 	}
 }
 
@@ -1488,6 +1491,7 @@ func (app *application) validateLocalOptions(command *cobra.Command) error {
 // key; Namespace commands refuse it), so neither is listed. The other string
 // flags refuse an empty value themselves.
 var emptyFlagValues = map[string]string{
+	"cursor":                              "a cursor from a previous page",
 	"facet":                               "a sandbox policy facet such as networking",
 	"file":                                "a JSON document",
 	"if-active-revision":                  "a revision ID",
