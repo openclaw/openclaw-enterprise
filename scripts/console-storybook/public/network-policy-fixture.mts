@@ -1,7 +1,7 @@
 import type {
   SandboxNetworkGrant,
   ConfigurationResult,
-  RepositoryNetworkGrant,
+  RepositoryNetworkPolicyCeiling,
   SandboxPolicy,
   SandboxPolicyApplication,
   OpenClawConfigurationValue,
@@ -160,7 +160,7 @@ export function createNetworkPolicyFixture(
   const repositoryLimits = scenario.policyState === "repositoryLimits";
   const managedModel = scenario.policyState === "protected" || box;
   const protectedExecution = managedModel || repositoryLimits;
-  const repositoryCeiling: readonly RepositoryNetworkGrant[] = repositoryLimits
+  const repositoryCeiling: RepositoryNetworkPolicyCeiling = repositoryLimits
     ? [
         { repository: "example/application", access: "read" },
         { repository: "example/tooling", access: "write" },

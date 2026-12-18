@@ -22,8 +22,6 @@ import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/b
 import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import {
-  verifyStoredRepositoryGrants,
-  verifyEmptyRepositoryPolicyPlacement,
   verifyChannelPolicyHandoff,
   verifyDeploymentAuthorityAfterWait,
 } from "./postgres-state-repository-network-policy-case.ts";
@@ -1793,19 +1791,30 @@ test(
 );
 
 test(
-  "Agent policy HTTP preserves stored repository grants and rejects retired edits",
+  "Agent network policy update permits write without read but rejects repository grants",
   requiresPostgres,
   async (t) => {
-    const fixture = await createPolicyApp(t, true);
-    await verifyStoredRepositoryGrants(fixture, fixture.grant);
-  },
-);
-
-test(
-  "a saved empty repository policy cannot deploy without a native Repository Source",
-  requiresPostgres,
-  async (t) => {
-    await verifyEmptyRepositoryPolicyPlacement(await createPolicyApp(t, true));
+    const { pool, inject, deployAgent, grant } = await createPolicyApp(t);
+    const { namespace, agent } = await deployAgent("Network policy writer");
+    const path = `/namespaces/${namespace.id}/agents/${agent.id}/sandbox-policy/networking`;
+    const enabled = await inject("PATCH", path + "/editing", { enabled: true });
+    assert.equal(enabled.statusCode, 200, enabled.body);
+    const policy = (await inject("GET", path)).json().data.policy;
+    await pool.query(
+      "INSERT INTO occ.iam_restrictions (id,namespace_id,action,resource_kind,resource_id,effect) VALUES ($1,$2,'read','sandbox_policy',$3,'deny')",
+      [`restriction-${randomUUID()}`, namespace.id, policy.id],
+    );
+    assert.equal((await inject("GET", path)).statusCode, 403);
+    const update = { expectedVersion: policy.version, additions: [grant] };
+    const refused = await inject("PUT", path, { ...update, repositoryNetworkPolicy: [] });
+    assert.equal(refused.statusCode, 400, refused.body);
+    const saved = await inject("PUT", path, update);
+    assert.equal(saved.statusCode, 200, saved.body);
+    assert.deepEqual(saved.json().data, {
+      ...policy,
+      version: policy.version + 1,
+      additions: [grant],
+    });
   },
 );
 
@@ -1819,7 +1828,7 @@ test(
 
 for (const boundary of /** @type {const} */ (["channel", "admission"])) {
   test(
-    `scoped deployment ${boundary} observes IAM revocation after the writer lock`,
+    `deployment ${boundary} observes IAM revocation after the writer lock`,
     requiresPostgres,
     async (t) => {
       const fixture = await createPolicyApp(t, true, {

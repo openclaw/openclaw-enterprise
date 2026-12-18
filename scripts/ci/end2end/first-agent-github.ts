@@ -29,6 +29,7 @@ import { protectedText, registerQaSecret } from "../../../tests/helpers/qa-secre
 import { waitFor } from "../../../tests/helpers/qa-wait.ts";
 import { record } from "../records.ts";
 import type { Agent, Fixture } from "./first-agent-api.ts";
+import type { FirstAgentConsole } from "./first-agent-console.ts";
 
 const permissions = { metadata: "read", contents: "read" };
 // The shared PR fixture also serves write tests. The App key stays with the runner
@@ -248,11 +249,49 @@ async function cleanupGithub(f: Fixture, namespaceId: string, github: Github) {
   assert.ok(!(await ownedClient(f, namespaceId, github)), "GitHub Client cleanup failed.");
 }
 
+async function assignGithubInConsole(
+  ui: FirstAgentConsole,
+  agent: Agent,
+  accountLabel: string,
+  repositoryId: string,
+) {
+  const { page } = ui;
+  await ui.openDraft(agent);
+  await page.getByRole("tab", { name: "Repositories", exact: true }).click();
+  const account = page.getByLabel("GitHub account and Client");
+  await account.waitFor();
+  // Keep private names out of Playwright selectors and diagnostics.
+  const index = (await account.locator("option").allTextContents()).indexOf(accountLabel);
+  assert.ok(index >= 0, "The approved GitHub account must be available.");
+  await account.selectOption({ index });
+  const choice = page.locator("#repository-results").getByRole("checkbox");
+  assert.ok((await choice.getAttribute("data-repository-ref")) === repositoryId);
+  await choice.check();
+  const access = page.getByLabel("Git access for all selected repositories");
+  await access.selectOption("read");
+  await page.getByRole("button", { name: "Save repository access" }).click();
+  await page.getByText("Repository access saved.", { exact: true }).waitFor();
+
+  // Reopen the saved draft and wait for live discovery before checking its limits.
+  await page.reload();
+  await choice.waitFor();
+  assert.ok(
+    (await choice.getAttribute("data-repository-ref")) === repositoryId &&
+      (await choice.isChecked()) &&
+      (await access.isEnabled()) &&
+      (await access.inputValue()) === "read" &&
+      (await access.locator('option[value="write"]').isDisabled()),
+    "The draft must retain only read access to the approved repository.",
+  );
+  await ui.capture("github", page.locator(".field").filter({ has: access }));
+}
+
 export async function configureGithub(
   f: Fixture,
   agent: Agent,
   github: Github,
   afterDelete: (cleanup: () => Promise<void>) => void,
+  ui?: FirstAgentConsole,
 ) {
   const { namespaceId } = agent;
   const path = `/namespaces/${namespaceId}/agents/${agent.id}`;
@@ -334,7 +373,12 @@ export async function configureGithub(
       },
     ],
   };
-  await f.api("PATCH", path, { configurationId: before.configurationId, repositoryAccess });
+  if (ui) {
+    const accountLabel = `${installation.accountLogin} · ${client.displayName} · Installation ${github.installationId}`;
+    await assignGithubInConsole(ui, agent, accountLabel, option.repositoryRef);
+  } else {
+    await f.api("PATCH", path, { configurationId: before.configurationId, repositoryAccess });
+  }
   const saved: AgentWire = await f.api("GET", path);
   assert.ok(
     saved.id === agent.id &&

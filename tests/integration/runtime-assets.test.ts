@@ -301,7 +301,8 @@ test("bundled chunks resolve plugin dependencies after relocation without replac
   const core = join(root, "node_modules/shared");
   await mkdir(core, { recursive: true });
   await writeFile(join(core, "index.js"), 'module.exports = "core";');
-  for (const plugin of ["codex", "slack"]) {
+  const plugins = ["codex", "slack", "msteams", "fixture-only"];
+  for (const plugin of plugins) {
     const extension = join(root, "dist/extensions", plugin);
     const name = `@example/${plugin}`;
     await mkdir(join(extension, "node_modules", name), { recursive: true });
@@ -318,19 +319,41 @@ test("bundled chunks resolve plugin dependencies after relocation without replac
   }
   await writeFile(
     join(root, "dist/chunk.cjs"),
-    'console.log(require("shared"), require("@example/codex"), require("@example/slack"));',
+    [
+      `const plugins = ${JSON.stringify(plugins)};`,
+      'console.log(require("shared"), ...plugins.map((name) => require("@example/" + name)));',
+    ].join("\n"),
   );
   const link = fileURLToPath(
     new URL("../../deploy/runtime/image-build/link-plugin-dependencies.mts", import.meta.url),
   );
-  execFileSync(process.execPath, [link], { cwd: root });
+  // Put a loadable plugin beside extensions so a missing manifest cannot explain the refusal.
+  const plugin = join(root, "dist/extensions/fixture-only");
+  const outside = join(root, "dist/fixture-only");
+  await rename(plugin, outside);
+  for (const selection of ["../fixture-only", outside]) {
+    const invalid = spawnSync(process.execPath, [link], {
+      cwd: root,
+      env: { ...process.env, OPENCLAW_PLUGINS: `codex,${selection}` },
+      encoding: "utf8",
+    });
+    assert.equal(invalid.status, 1);
+    assert.match(invalid.stderr, /Invalid OPENCLAW_PLUGINS plugin ID/u);
+    assert.deepEqual(await readdir(join(root, "node_modules")), ["shared"]);
+  }
+  await rename(outside, plugin);
+
+  execFileSync(process.execPath, [link], {
+    cwd: root,
+    env: { ...process.env, OPENCLAW_PLUGINS: plugins.join(",,\t") },
+  });
 
   // The final image copies /source elsewhere. Absolute links would still point at the build stage.
   const installed = join(directory, "installed");
   await rename(root, installed);
   assert.equal(
     execFileSync(process.execPath, ["dist/chunk.cjs"], { cwd: installed, encoding: "utf8" }).trim(),
-    "core codex slack",
+    "core codex slack msteams fixture-only",
   );
 });
 
@@ -465,7 +488,10 @@ packages:
   const refused = spawnSync(
     process.execPath,
     ["scripts/build-runtime-assets.ts", "package", sourceAlias, output, sourceManifest],
-    { encoding: "utf8", env: { ...process.env, GIT_COMMIT: "c".repeat(40) } },
+    {
+      encoding: "utf8",
+      env: { ...process.env, GIT_COMMIT: "c".repeat(40), OPENCLAW_PLUGINS: "codex,slack,msteams" },
+    },
   );
   assert.notEqual(refused.status, 0);
   assert.match(refused.stderr, /GIT_COMMIT must match the OpenClaw source manifest/);
@@ -474,7 +500,7 @@ packages:
     process.execPath,
     ["scripts/build-runtime-assets.ts", "package", sourceAlias, output, sourceManifest],
     {
-      env: { ...process.env, GIT_COMMIT: "a".repeat(40) },
+      env: { ...process.env, GIT_COMMIT: "a".repeat(40), OPENCLAW_PLUGINS: "codex,slack,msteams" },
     },
   );
   for (const name of [

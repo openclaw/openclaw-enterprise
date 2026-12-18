@@ -46,11 +46,11 @@ SandboxPolicy reads and discovery require Agent and SandboxPolicy `read`.
 Preview, save and live application require Agent `manage_policy`, SandboxPolicy
 `update` and enabled editing. Viewing [restricted requests](../sandbox-policies.md#discovery-and-preview)
 also needs read access to the Agent, its Configuration and each draft Source.
-Live application also requires SandboxPolicy `read`. Ordinary deployment and fresh first deployment
-require SandboxPolicy `read` for saved network policy additions or an explicit
-[repository network policy list](../sandbox-policies.md#repository-network-policy), even an empty list. Deploying an explicit list
-also requires Agent `manage_policy` and SandboxPolicy `update` on the exact
-resources. An Agent update that leaves
+Live application also requires SandboxPolicy `read`. Deployment, including the
+first deployment, requires SandboxPolicy `read` for saved network additions or
+[GitHub App repository access](../sandbox-policies.md#repository-network-policy).
+GitHub App access also requires Agent `manage_policy` and SandboxPolicy `update`
+on the exact resources. An Agent update that leaves
 repository bindings requires SandboxPolicy `read` when saved additions exist.
 
 Namespace, Preset, Agent, ServiceAccount, AgentRevision, and credential
@@ -62,7 +62,9 @@ each operation.
 [Sign-in, sign-out, and session lookup](../api.md#authentication) use session
 rules rather than resource permissions. Installation bootstrap and account
 creation require a human session; service-key administration also accepts an
-authorized Installation-scoped service key. A Namespace-scoped key cannot access
+authorized Installation-scoped service key. Listing, issuing, and revoking a key
+require Installation `administer` and coverage of the target ServicePrincipal's
+current grants. A Namespace-scoped key cannot access
 another Namespace or Installation endpoints. An Installation-scoped key still
 needs its principal’s own grants; it does not inherit the issuer’s. See
 [service key scope](../authentication/service-api-keys.md#request-admission-and-scope).
@@ -148,8 +150,10 @@ operation was not authorized.`
 - Listing or editing the Installation [Model Provider catalog](../drivers/kubernetes-compute/model-provider.md#saved-model-providers) requires
   `installation:administer`. Listing usable providers requires `agent:create`
   in the Namespace. Binding a key also requires `credential_source:operate`.
-- Model discovery for Agent creation requires `agent:create` in the exact
-  Namespace. The supplied API key or service account token is used transiently; no resource is created.
+- [Model discovery](../api.md#post-namespacesnamespaceidagentsmodels) requires
+  `agent:create` in the Namespace. For a saved provider, it also requires
+  `credential_source:operate` on the selected Source. Discovery does not save
+  a supplied API key or service account token.
 - [Checking an Agent create](../api.md#post-namespacesnamespaceidagentsvalidate) before saving
   requires `agent:create` in the exact Namespace and `credential_source:operate` on
   each Source submitted for the Harness, a Plugin connection or the Channel proxy. The check creates no resources or grants.

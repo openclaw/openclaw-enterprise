@@ -20,6 +20,7 @@ import { createTestConfigurationDriver } from "../helpers/configuration-driver.t
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import { createStrandsCredentialProxyInstallationConfiguration } from "../helpers/installation-driver-configuration.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
+import { modelAccount } from "../helpers/model-account.ts";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { createRuntimeComputeDriver } from "../integration/postgres-agent-provisioning-transport-fixture.ts";
 import { responseTo } from "./console-action-helpers.ts";
@@ -87,16 +88,18 @@ async function boxFixture(t: TestContext, guidedProvisioning: boolean) {
   if (!guidedProvisioning) {
     Object.assign(computeDriver, { agentProvisioning: undefined });
   }
-  computeDriver.discoverHarnessModels = async () => [];
   // Even an unexpected Kubernetes read cannot initialize an in-cluster client.
   assert.ok(Reflect.set(computeDriver, "apiClients", Promise.resolve({})));
   const configurationDriver = createTestConfigurationDriver({ exact: true });
   const secretDriver = createTestSecretDriver({ id: runtime.secretDriver.id });
   const checkpoints: Checkpoint[] = [];
+  const account = await modelAccount(t);
   let state: PlatformStateStore | undefined;
   let namespaces = 0;
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "Box models", {
     ...installationControllerOptions(runtime),
+    publicOrigin: true,
+    oauthIssuer: account.issuer.operations,
     backends: runtime.installation.backend,
     configurationDriver,
     computeDriver,
@@ -155,6 +158,27 @@ async function boxFixture(t: TestContext, guidedProvisioning: boolean) {
     fixture.controller.selectedDriver("credential_proxy"),
     runtime.nativeCredentialDelivery.proxy,
   );
+  // A valid Responses provider can be browsed on Box, but cannot be used by this launcher.
+  const host = "models.example.com";
+  const template = await fixture.request("POST", "/connection-templates", {
+    body: {
+      ...account.template,
+      destinations: [{ host, port: 443, path: "/responses", methods: ["POST"] }],
+    },
+  });
+  assert.equal(template.status, 201, JSON.stringify(template.body));
+  const provider = await fixture.request("POST", "/model-providers", {
+    body: {
+      displayName: "Research OAuth",
+      baseUrl: "https://" + host,
+      protocol: "openai-responses",
+      connectionTemplateId: template.data.id,
+      models: [{ id: "research" }],
+    },
+  });
+  assert.equal(provider.status, 201, JSON.stringify(provider.body));
+  const catalog = await fixture.request("GET", `/namespaces/${namespaceId}/model-providers`);
+  assert.deepEqual(catalog.data, [provider.data]);
   return { fixture, namespaceId, checkpoints, state, configurationDriver };
 }
 
@@ -186,6 +210,7 @@ async function setup(t: TestContext, role: "admin" | "member", guidedProvisionin
   assert.equal(response.status(), 200);
   const { data }: InstallationResponse | NamespaceAgentCapabilitiesResponse = await response.json();
   assert.equal(data.capabilities?.dedicatedModelDelivery, "proxy");
+  assert.equal(data.capabilities.savedModelProviders, undefined);
   await waitForCreateFormReads(page);
   assert.equal(await page.getByLabel("Harness", { exact: true }).inputValue(), "codex");
   const method = page.getByLabel("Authentication method", { exact: true });
@@ -199,6 +224,11 @@ async function setup(t: TestContext, role: "admin" | "member", guidedProvisionin
   const material = `synthetic-box-${randomUUID()}`;
   const sourceId = await enterModelCredential(page, material);
   const enrolled = await enrollment;
+  assert.equal(await page.getByRole("button", { name: "Add model provider" }).count(), 0);
+  assert.equal(
+    await page.locator("#model-provider option").filter({ hasText: "Research OAuth" }).count(),
+    0,
+  );
   const source = fixture.fixtureResponse(
     { status: enrolled.status(), body: await enrolled.json() },
     201,

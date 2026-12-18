@@ -3,6 +3,9 @@ ARG OPENCLAW_SOURCE_SHA256
 ARG OPENCLAW_BUILD_TIMESTAMP
 ARG NODE_BASE_IMAGE=docker.io/library/node:24.22.1-bookworm@sha256:6449e19d8184d84062525b6a7524def03146c2cb04a7f08b076680d0e8e4240a
 ARG NODE_RUNTIME_BASE_IMAGE=docker.io/library/node:24.22.1-bookworm-slim@sha256:55fb5f5a527ea2c5c4a95f963e48ef90aa38c7b346054fdc8ee9957a2b55d205
+# The OpenClaw plugins the runtime builds and ships; scripts/build-runtime-assets.ts selects and
+# records the same list (OPENCLAW_PLUGINS).
+ARG OPENCLAW_PLUGINS=codex,slack,msteams
 # Each base is an earlier stage or an image that meets the requirements in
 # docs/guides/deploy/image-bases.md. Only the Debian stages and curl-packages run Debian package tools.
 # Build a new stage on node-build-base, node-runtime-base or ${RUNTIME_BASE}.
@@ -149,6 +152,7 @@ USER node
 ENTRYPOINT ["node", "/app/dist/repository-credentials.js"]
 
 FROM node-build-base AS openclaw-source
+ARG OPENCLAW_PLUGINS
 
 # Keep the source identity separate from its unreleased package version.
 ARG OPENCLAW_COMMIT
@@ -295,9 +299,10 @@ RUN --network=none cd ui && node ../scripts/run-node-package-bin.mts vitest run 
     src/app/gateway-page-activation.test.ts
 
 FROM openclaw-patched-source AS openclaw-build
+ARG OPENCLAW_PLUGINS
 # Follow the pinned upstream Docker assembly; plugin-local dependencies remain
 # separate when a plugin and core require different versions.
-RUN export OPENCLAW_INTERNAL_DOCKER_BUILD_PLUGIN_IDS=codex,slack pnpm_config_verify_deps_before_run=false; \
+RUN export OPENCLAW_INTERNAL_DOCKER_BUILD_PLUGIN_IDS="$OPENCLAW_PLUGINS" pnpm_config_verify_deps_before_run=false; \
     OPENCLAW_RUN_NODE_SKIP_DTS_BUILD=1 pnpm build:docker \
     && pnpm ui:build
 
@@ -328,9 +333,10 @@ RUN rm -rf node_modules ui/node_modules \
     && find packages extensions -name node_modules -prune -exec rm -rf {} +
 
 FROM openclaw-production-deps AS openclaw-runtime-assets
+ARG OPENCLAW_PLUGINS
 COPY --from=openclaw-build-output /source/ ./
 RUN node scripts/postinstall-bundled-plugins.mjs \
-    && OPENCLAW_EXTENSIONS=codex,slack node scripts/prune-docker-plugin-dist.mjs \
+    && OPENCLAW_EXTENSIONS="$OPENCLAW_PLUGINS" node scripts/prune-docker-plugin-dist.mjs \
     && find dist -type f \( -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' -o -name '*.map' \) -delete
 COPY deploy/runtime/image-build/materialize-ai.mts /tmp/materialize-ai.mts
 RUN node /tmp/materialize-ai.mts \
@@ -356,6 +362,7 @@ RUN --mount=type=bind,from=openclaw-source,source=/source/scripts,target=/verifi
 FROM ${RUNTIME_BASE} AS runtime
 
 ARG TARGETARCH
+ARG OPENCLAW_PLUGINS
 ENV OPENAI_CODEX_VERSION=0.164.0
 
 ENV NODE_ENV=production
@@ -453,8 +460,9 @@ RUN --mount=type=bind,source=scripts/lib/runtime-download-clients.ts,target=/tmp
   && codex_home="$(mktemp -d)" \
   && test "$(CODEX_HOME="$codex_home" codex --version)" = "codex-cli ${OPENAI_CODEX_VERSION}" \
   && rm -rf "$codex_home" \
-  && test -f /app/dist/extensions/codex/openclaw.plugin.json \
-  && test -f /app/dist/extensions/slack/openclaw.plugin.json \
+  && for plugin in $(echo "$OPENCLAW_PLUGINS" | tr , ' '); do \
+    test -f "/app/dist/extensions/$plugin/openclaw.plugin.json" || exit 1; \
+  done \
   && node /tmp/build-runtime-assets.ts inventory /app/node_modules/openclaw /opt/oce/runtime /tmp/additional-download-clients.json \
   && rm /tmp/build-runtime-assets.ts /tmp/lib/openclaw-source.ts
 

@@ -625,7 +625,7 @@ test("End2End accepts only approved bootstrap pairs and requires matching proof 
     OCC_CI_RUNTIME_ARTIFACT_ATTEMPT: "1",
   };
   // Both jobs must reject a stale producer before checkout and local actions.
-  for (const selected of [steps, present(present(jobs["first-agent-api"]).steps)]) {
+  for (const selected of [steps, present(present(jobs["first-agent"]).steps)]) {
     const gate = text(selected[0]?.run);
     assert.equal(run(gate, artifact), 0);
     for (const change of [
@@ -685,19 +685,27 @@ test("End2End accepts only approved bootstrap pairs and requires matching proof 
 });
 
 test("End2End limits the live First Agent journey to its approved target and fresh evidence", async (t) => {
-  const { jobs } = await readWorkflow("end2end");
-  const job = present(jobs["first-agent-api"]);
+  const { jobs, on } = await readWorkflow("end2end");
+  const job = present(jobs["first-agent"]);
   const bootstrap = present(jobs.bootstrap);
-  const selection = text(present(present(jobs.select).steps)[0]?.run);
+  const select = present(jobs.select);
+  const selection = text(present(select.steps)[0]?.run);
+  const reviewStep = present(present(select.steps).find((step) => step.id === "review"));
+  const selectedScenario = record(select.outputs).scenario;
+  const journeyScenario = record(job.env).OCC_TEST_FIRST_AGENT_SCENARIO;
+  const api = { scenario: "first-agent/api", label: { name: "e2e-first-agent-api" } };
+  const browser = { scenario: "first-agent/console", label: { name: "e2e-first-agent-console" } };
+  const scenarios = [api, browser];
   const steps = present(job.steps);
-  const directory = await temporaryDirectory(t, "api-evidence-");
+  const directory = await temporaryDirectory(t, "first-agent-evidence-");
   const request = {
     ...mainRun,
     GITHUB_EVENT_NAME: "workflow_dispatch",
     GITHUB_REF_PROTECTED: "true",
     GITHUB_SHA: "a".repeat(40),
     GITHUB_WORKFLOW_SHA: "a".repeat(40),
-    SCENARIO: "first-agent/api",
+    SCENARIO: api.scenario,
+    OCC_TEST_FIRST_AGENT_SCENARIO: api.scenario,
     TARGET: "local-k3d",
     RUNNER_TEMP: directory,
     GITHUB_STEP_SUMMARY: join(directory, "summary"),
@@ -715,29 +723,45 @@ test("End2End limits the live First Agent journey to its approved target and fre
     assert.ifError(child.error);
     return child.status;
   }
-  assert.equal(run(selection), 0);
+  const selected = (scenario: string) => ({
+    select: { result: "success", outputs: { scenario } },
+    "runtime-artifact": { result: "success" },
+  });
   const context = {
     inputs: { scenario: request.SCENARIO, target: request.TARGET },
     github: { run_attempt: "1", event_name: "workflow_dispatch" },
-    needs: { "runtime-artifact": { result: "success" } },
+    needs: selected(request.SCENARIO),
   };
-  assert.equal(workflowCondition(job.if, context), true);
-  assert.equal(workflowCondition(bootstrap.if, context), false);
-  assert.equal(
-    workflowCondition(job.if, { ...context, github: { ...context.github, run_attempt: "2" } }),
-    false,
-  );
+  const inputs = record(record(record(on).workflow_dispatch).inputs);
+  for (const { scenario } of scenarios) {
+    assert.ok(array(record(inputs.scenario).options).includes(scenario));
+    assert.equal(run(selection, { SCENARIO: scenario }), 0);
+    assert.notEqual(run(selection, { SCENARIO: scenario, TARGET: "standalone-k3s" }), 0);
+    const dispatch = {
+      ...context,
+      inputs: { scenario, target: request.TARGET },
+      needs: selected(scenario),
+    };
+    assert.equal(workflowCondition(selectedScenario, dispatch), scenario);
+    assert.equal(workflowCondition(job.if, dispatch), true);
+    assert.equal(workflowCondition(job.environment, dispatch), "integration-main");
+    assert.equal(workflowCondition(journeyScenario, dispatch), scenario);
+    assert.equal(workflowCondition(bootstrap.if, dispatch), false);
+    assert.equal(
+      workflowCondition(job.if, { ...dispatch, github: { ...context.github, run_attempt: "2" } }),
+      false,
+    );
+  }
   for (const [scenario, target] of [
     ["bootstrap/k3d", "local-k3d"],
     ["bootstrap/k8s", "standalone-k3s"],
-  ]) {
-    const other = { ...context, inputs: { scenario, target } };
+  ] as const) {
+    const other = { ...context, inputs: { scenario, target }, needs: selected(scenario) };
     assert.equal(workflowCondition(job.if, other), false);
     assert.equal(workflowCondition(bootstrap.if, other), true);
   }
   for (const change of [
-    { TARGET: "standalone-k3s" },
-    { SCENARIO: "first-agent/console" },
+    { SCENARIO: "first-agent/other" },
     { GITHUB_EVENT_NAME: "push" },
     { GITHUB_RUN_ATTEMPT: "2" },
     { GITHUB_REF_PROTECTED: "false" },
@@ -746,8 +770,7 @@ test("End2End limits the live First Agent journey to its approved target and fre
   }
   // A concurrent Socket Mode client could consume a mention for another installation.
   const full = await readWorkflow("full-integration-execution");
-  assert.equal(workflowCondition(job.environment, context), "integration-main");
-  assert.equal(job.needs, "runtime-artifact");
+  assert.deepEqual(job.needs, ["select", "runtime-artifact"]);
   assert.deepEqual(job.concurrency, present(full.jobs.slack).concurrency);
   assert.deepEqual(job.concurrency, {
     group: "full-integration-slack-live",
@@ -759,7 +782,6 @@ test("End2End limits the live First Agent journey to its approved target and fre
   const journey = present(steps.find((step) => step.id === "journey"));
   // A label requests only this journey. A push, fork or unrelated label cannot request a build.
   const repo = { full_name: mainRun.GITHUB_REPOSITORY };
-  const label = { name: "e2e-first-agent-api" };
   const pr = {
     number: 42,
     state: "open",
@@ -768,7 +790,12 @@ test("End2End limits the live First Agent journey to its approved target and fre
     head: { repo, sha: "b".repeat(40) },
     base: { repo, sha: "c".repeat(40) },
   };
-  const event = { action: "labeled", label, pull_request: pr, sender: approvalReview.user };
+  const event = {
+    action: "labeled",
+    label: api.label,
+    pull_request: pr,
+    sender: approvalReview.user,
+  };
   const github = {
     event_name: "pull_request",
     run_attempt: "1",
@@ -776,28 +803,22 @@ test("End2End limits the live First Agent journey to its approved target and fre
     event,
   };
   const labeled = { github, needs: context.needs };
-  const select = present(jobs.select);
-  assert.equal(workflowCondition(select.if, labeled), true);
-  assert.equal(workflowCondition(present(jobs.approve).if, labeled), false);
-  assert.equal(workflowCondition(bootstrap.if, labeled), false);
-  assert.equal(workflowCondition(job.if, labeled), true);
-  assert.equal(workflowCondition(job.environment, labeled), "integration-end2end-pr");
-  for (const change of [
-    { event_name: "push" },
-    { run_attempt: "2" },
-    { event: { ...event, label: { name: "full-qa" } } },
-    { event: { ...event, pull_request: { ...pr, draft: true } } },
-    { event: { ...event, pull_request: { ...pr, head: { repo: { full_name: "fork/oce" } } } } },
-  ]) {
-    assert.equal(workflowCondition(select.if, { github: { ...github, ...change } }), false);
-  }
+  assert.equal(
+    workflowCondition(select.if, {
+      github: { ...github, event: { ...event, label: { name: "full-qa" } } },
+    }),
+    false,
+  );
   const build = present(jobs["runtime-artifact"]);
   for (const result of ["success", "failure", "cancelled", "skipped"]) {
     const needs = { select: { result: "success" }, approval: { result } };
     assert.equal(workflowCondition(build.if, { ...context, needs }), result === "success");
     assert.equal(workflowCondition(build.if, { ...labeled, needs }), result === "skipped");
     assert.equal(
-      workflowCondition(job.if, { ...labeled, needs: { "runtime-artifact": { result } } }),
+      workflowCondition(job.if, {
+        ...labeled,
+        needs: { ...labeled.needs, "runtime-artifact": { result } },
+      }),
       result === "success",
     );
   }
@@ -844,15 +865,19 @@ test("End2End limits the live First Agent journey to its approved target and fre
   const identity = { id: 31046782019, name: "integration-end2end-pr" };
   const envPath = "/environments/" + identity.name;
   const environment = { ...approvalEnvironment, ...identity };
-  const current = { ...pr, merge_commit_sha: request.GITHUB_SHA, labels: [label] };
+  const current = { ...pr, merge_commit_sha: request.GITHUB_SHA, labels: [api.label] };
   const review = { ...approvalReview, environments: [identity] };
   const approvals = "/actions/runs/123/approvals";
   const policies = envPath + "/deployment-branch-policies";
   const merge = "/git/commits/" + request.GITHUB_SHA;
-  const verify = (override: Record<string, unknown>) =>
+  const verify = (
+    override: Record<string, unknown>,
+    scenario = request.SCENARIO,
+    trigger = event,
+  ) =>
     verifyPrRequest(
-      runEnv,
-      event,
+      { ...runEnv, OCC_TEST_FIRST_AGENT_SCENARIO: scenario },
+      trigger,
       approvalApi({
         [envPath]: environment,
         [policies]: {
@@ -865,7 +890,57 @@ test("End2End limits the live First Agent journey to its approved target and fre
         ...override,
       }),
     );
-  await verify({});
+  // Only the label added in this event selects the journey, even if both are present.
+  const both = { "/pulls/42": { ...current, labels: [api.label, browser.label] } };
+  for (const { scenario, label } of scenarios) {
+    const trigger = { ...event, label };
+    const prContext = { github: { ...github, event: trigger }, needs: selected(scenario) };
+    assert.equal(workflowCondition(select.if, prContext), true);
+    for (const change of [
+      { event_name: "push" },
+      { run_attempt: "2" },
+      { event: { ...trigger, pull_request: { ...pr, draft: true } } },
+      { event: { ...trigger, pull_request: { ...pr, head: { repo: { full_name: "fork/oce" } } } } },
+    ]) {
+      assert.equal(
+        workflowCondition(select.if, { github: { ...prContext.github, ...change } }),
+        false,
+      );
+    }
+    assert.equal(workflowCondition(present(jobs.approve).if, prContext), false);
+    assert.equal(workflowCondition(job.environment, prContext), "integration-end2end-pr");
+    assert.equal(workflowCondition(reviewStep.if, prContext), true);
+    const output = join(directory, label.name);
+    assert.equal(
+      run(text(reviewStep.run), {
+        ...runEnv,
+        LABEL: text(workflowCondition(record(reviewStep.env).LABEL, prContext)),
+        PR_NUMBER: String(pr.number),
+        HEAD_SHA: pr.head.sha,
+        GITHUB_OUTPUT: output,
+      }),
+      0,
+    );
+    assert.equal(await readFile(output, "utf8"), `scenario=${scenario}\n`);
+    assert.equal(
+      workflowCondition(selectedScenario, {
+        ...prContext,
+        steps: { review: { outputs: { scenario } } },
+      }),
+      scenario,
+    );
+    assert.equal(workflowCondition(job.if, prContext), true);
+    assert.equal(workflowCondition(journeyScenario, prContext), scenario);
+    assert.equal(workflowCondition(bootstrap.if, prContext), false);
+    await verify({ "/pulls/42": { ...current, labels: [label] } }, scenario, trigger);
+    await verify(both, scenario, trigger);
+    const other = scenario === api.scenario ? browser : api;
+    await assert.rejects(verify(both, other.scenario, trigger), /Apply the First Agent label/);
+    await assert.rejects(
+      verify({ "/pulls/42": { ...current, labels: [other.label] } }, scenario, trigger),
+      /labeled PR changed/,
+    );
+  }
   // A different reviewer, policy, label or revision invalidates approval while the job waits.
   for (const override of [
     { [merge]: { parents: [{ sha: pr.head.sha }, { sha: pr.base.sha }] } },
@@ -920,22 +995,24 @@ test("End2End limits the live First Agent journey to its approved target and fre
   for (const file of ["codex", "slack-app", "slack-bot", "slack-sender", "github"]) {
     assert.equal((await stat(join(root, "private", file))).mode & 0o777, 0o600);
   }
-  // With no confirmed permission profile, the real entry point must stop before dev up.
-  assert.notEqual(
-    run(text(journey.run), {
-      ...owned,
-      OCC_TEST_QA_CODEX_MODEL: "test-model",
-      OCC_KUBERNETES_RUNTIME_IMAGE: "runtime@sha256:" + "c".repeat(64),
-      OCC_DEVELOPMENT_CONTROLLER_IMAGE: "controller@sha256:" + "d".repeat(64),
-      OCC_TEST_QA_CUSTOM_PERMISSION_PROFILES: "0",
-    }),
-    0,
-  );
+  // Both real entry points must stop before dev up without a confirmed permission profile.
+  for (const { scenario, label } of scenarios) {
+    const summary = join(directory, label.name + "-summary");
+    assert.notEqual(
+      run(text(journey.run), {
+        ...owned,
+        GITHUB_STEP_SUMMARY: summary,
+        OCC_TEST_FIRST_AGENT_SCENARIO: scenario,
+        OCC_TEST_QA_CODEX_MODEL: "test-model",
+        OCC_KUBERNETES_RUNTIME_IMAGE: "runtime@sha256:" + "c".repeat(64),
+        OCC_DEVELOPMENT_CONTROLLER_IMAGE: "controller@sha256:" + "d".repeat(64),
+        OCC_TEST_QA_CUSTOM_PERMISSION_PROFILES: "0",
+      }),
+      0,
+    );
+    assert.match(await readFile(summary, "utf8"), /check accounts and read-only fixtures/);
+  }
   await assert.rejects(stat(join(root, "kubernetes-ownership.json")), { code: "ENOENT" });
-  assert.match(
-    await readFile(request.GITHUB_STEP_SUMMARY, "utf8"),
-    /check accounts and read-only fixtures/,
-  );
   assert.equal(run(text(cleanup.run), owned), 0);
   await assert.rejects(stat(root), { code: "ENOENT" });
   // A pending send after interruption requires recovery. Unverified ownership
@@ -982,12 +1059,38 @@ test("End2End limits the live First Agent journey to its approved target and fre
     await write(bad);
     assert.notEqual(run(result), 0);
   }
+  const checkResult = (scenario: string) => {
+    const selectedRun = { OCC_TEST_FIRST_AGENT_SCENARIO: scenario };
+    assert.equal(run(result, selectedRun), 0);
+    for (const step of ["JOURNEY", "CLEANUP", "REGISTRY"]) {
+      assert.notEqual(run(result, { ...selectedRun, [step]: "failure" }), 0);
+    }
+  };
   await write({});
-  assert.equal(run(result), 0);
-  for (const step of ["JOURNEY", "CLEANUP", "REGISTRY"]) {
-    assert.notEqual(run(result, { [step]: "failure" }), 0);
+  checkResult(api.scenario);
+  assert.notEqual(run(result, { OCC_TEST_FIRST_AGENT_SCENARIO: "" }), 0);
+  const consoleRun = { OCC_TEST_FIRST_AGENT_SCENARIO: browser.scenario };
+  assert.notEqual(run(result, consoleRun), 0);
+  const consoleProof = ["agent", "slack", "github", "linear"];
+  await write({ consoleProof });
+  assert.notEqual(run(result), 0);
+  // A Console journey must save each UI change in order before the provider checks count.
+  for (const proof of [
+    undefined,
+    consoleProof.slice(1),
+    [...consoleProof].reverse(),
+    ["raw private data"],
+  ]) {
+    await write({ scenario: browser.scenario, consoleProof: proof });
+    assert.notEqual(run(result, consoleRun), 0);
   }
-  assert.ok(!(await readFile(request.GITHUB_STEP_SUMMARY, "utf8")).includes("raw private data"));
+  await write({ scenario: browser.scenario, consoleProof });
+  checkResult(browser.scenario);
+  assert.notEqual(run(result), 0);
+  // Only the complete Console receipt above may report the saved views.
+  const summary = await readFile(request.GITHUB_STEP_SUMMARY, "utf8");
+  assert.equal(summary.match(/Reopened in Console/g)?.length, 1);
+  assert.doesNotMatch(summary, /raw private data/);
 });
 
 test("manual dev-up workflow prepares the complete lane and aggregates its exact source", async (t) => {
@@ -1074,9 +1177,10 @@ test("manual dev-up workflow prepares the complete lane and aggregates its exact
       { cell: "compose/OpenClaw", scenarios: ["http-chat", "model-ui", "console-secrets"] },
       { cell: "compose/Codex", scenarios: ["http-chat", "console-secrets", "agent-audit"] },
       { cell: "kubernetes/OpenClaw", scenarios: ["http-chat", "model-ui", "console-secrets"] },
+      // Teams credential refusal needs no Microsoft secret and runs only on Kubernetes.
       {
         cell: "kubernetes/Codex",
-        scenarios: ["http-chat", "console-secrets", "gateway-startup-credentials"],
+        scenarios: ["http-chat", "console-secrets", "teams", "gateway-startup-credentials"],
       },
     ],
   );

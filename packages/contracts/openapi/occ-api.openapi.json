@@ -1101,14 +1101,7 @@
                                 "methods": {
                                   "description": "Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates.",
                                   "items": {
-                                    "anyOf": [
-                                      { "const": "GET", "type": "string" },
-                                      { "const": "POST", "type": "string" },
-                                      { "const": "PUT", "type": "string" },
-                                      { "const": "PATCH", "type": "string" },
-                                      { "const": "DELETE", "type": "string" },
-                                      { "const": "HEAD", "type": "string" }
-                                    ]
+                                    "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]
                                   },
                                   "maxItems": 6,
                                   "minItems": 1,
@@ -1623,16 +1616,7 @@
                 "host": { "type": "string" },
                 "methods": {
                   "description": "Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates.",
-                  "items": {
-                    "anyOf": [
-                      { "const": "GET", "type": "string" },
-                      { "const": "POST", "type": "string" },
-                      { "const": "PUT", "type": "string" },
-                      { "const": "PATCH", "type": "string" },
-                      { "const": "DELETE", "type": "string" },
-                      { "const": "HEAD", "type": "string" }
-                    ]
-                  },
+                  "items": { "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"] },
                   "maxItems": 6,
                   "minItems": 1,
                   "type": "array",
@@ -1899,16 +1883,30 @@
             "type": "string"
           },
           "connectionTemplateId": {
-            "description": "Installation-wide static-key Connection Template that approves the inference request.",
+            "description": "Installation-wide static or manual OAuth Connection Template that approves the inference POST.",
             "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
             "type": "string"
           },
+          "credentialType": {
+            "anyOf": [
+              { "const": "static", "type": "string" },
+              { "const": "oauth2-refresh-token", "type": "string" }
+            ],
+            "description": "Type of Credential Source required by the provider’s Connection Template."
+          },
           "defaultModelId": {
-            "description": "Optional default from the models offered by this provider.",
+            "description": "Preferred model if available. List this ID unless discovery is set to 'all'.",
             "maxLength": 256,
             "minLength": 1,
             "pattern": "^[^\\s\\x00-\\x1f\\x7f]+$",
             "type": "string"
+          },
+          "discovery": {
+            "anyOf": [
+              { "const": "all", "type": "string" },
+              { "const": "specific", "type": "string" }
+            ],
+            "description": "Show all discovered models or only those in the configured list. Omit to use the list without discovery."
           },
           "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
           "id": {
@@ -1916,10 +1914,9 @@
             "type": "string"
           },
           "models": {
-            "description": "Models offered by this provider. Each model ID must be unique.",
+            "description": "List each model ID once. With discovery set to 'all', the list supplies metadata overrides and can be empty. Otherwise, list at least one model.",
             "items": { "$ref": "#/components/schemas/def-16" },
             "maxItems": 256,
-            "minItems": 1,
             "type": "array"
           },
           "protocol": {
@@ -1941,6 +1938,7 @@
           "protocol",
           "models",
           "connectionTemplateId",
+          "credentialType",
           "settingsFingerprint"
         ],
         "title": "Model Provider",
@@ -13264,6 +13262,492 @@
       }
     },
     "/api/auth/service-keys": {
+      "get": {
+        "description": "Requires a session or Installation-scoped service key with administer on the Installation. With no query, reports whether the selected IAM Driver supports service key management. To list stored key metadata, name an existing non-Agent ServicePrincipal and its exact Namespace, if scoped. The caller must hold every IAM grant of that ServicePrincipal. Each page returns up to 50 records with no credential values. Pass nextCursor as cursor with the same ServicePrincipal and Namespace to continue.",
+        "operationId": "listServiceKeys",
+        "parameters": [
+          {
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "principal-docs-agent"
+              }
+            },
+            "in": "query",
+            "name": "servicePrincipalId",
+            "required": false,
+            "schema": { "maxLength": 200, "minLength": 1, "type": "string" }
+          },
+          {
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "ns_123e4567-e89b-42d3-a456-426614174000"
+              }
+            },
+            "in": "query",
+            "name": "namespaceId",
+            "required": false,
+            "schema": {
+              "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          },
+          {
+            "examples": {
+              "example": {
+                "summary": "Illustrative only: copy an actual cursor from the previous response.",
+                "value": "key-docs-automation"
+              }
+            },
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": { "maxLength": 200, "minLength": 1, "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": {
+                    "summary": "Example response",
+                    "value": {
+                      "data": {
+                        "available": true,
+                        "keys": [
+                          {
+                            "expiresAt": "2026-10-02T12:00:00.000Z",
+                            "id": "key-docs-automation",
+                            "name": "Documentation automation",
+                            "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
+                            "servicePrincipalId": "principal-docs-agent"
+                          }
+                        ]
+                      },
+                      "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
+                    }
+                  }
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "description": "OK",
+                  "properties": {
+                    "data": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "available": { "type": "boolean" },
+                        "keys": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "expiresAt": { "format": "date-time", "type": "string" },
+                              "id": { "type": "string" },
+                              "name": { "type": "string" },
+                              "namespaceId": { "type": "string" },
+                              "servicePrincipalId": { "type": "string" }
+                            },
+                            "required": ["id", "servicePrincipalId", "name", "expiresAt"],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "nextCursor": { "maxLength": 200, "minLength": 1, "type": "string" }
+                      },
+                      "required": ["available", "keys"],
+                      "type": "object"
+                    },
+                    "meta": {
+                      "additionalProperties": false,
+                      "properties": { "requestId": { "type": "string" } },
+                      "required": ["requestId"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["data", "meta"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INVALID_REQUEST" } },
+                "schema": {
+                  "additionalProperties": false,
+                  "description": "Bad Request",
+                  "properties": {
+                    "error": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "code": { "type": "string" },
+                        "details": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "code": {
+                                "anyOf": [
+                                  { "const": "REQUIRED", "type": "string" },
+                                  { "const": "UNKNOWN_FIELD", "type": "string" },
+                                  { "const": "INVALID_TYPE", "type": "string" },
+                                  { "const": "INVALID_FORMAT", "type": "string" },
+                                  { "const": "INVALID_VALUE", "type": "string" },
+                                  { "const": "TOO_LONG", "type": "string" },
+                                  { "const": "TOO_DEEP", "type": "string" },
+                                  { "const": "INVALID_RANGE", "type": "string" },
+                                  { "const": "OUTSIDE_CEILING", "type": "string" }
+                                ]
+                              },
+                              "message": { "maxLength": 512, "type": "string" },
+                              "path": {
+                                "maxLength": 512,
+                                "pattern": "^(?:/(?:[^~/]|~0|~1)*)*$",
+                                "type": "string"
+                              }
+                            },
+                            "required": ["path", "code"],
+                            "type": "object"
+                          },
+                          "maxItems": 32,
+                          "type": "array"
+                        },
+                        "message": { "type": "string" }
+                      },
+                      "required": ["code", "message"],
+                      "type": "object"
+                    },
+                    "meta": {
+                      "additionalProperties": false,
+                      "properties": { "requestId": { "type": "string" } },
+                      "required": ["requestId"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["error", "meta"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/UNAUTHENTICATED" } },
+                "schema": {
+                  "additionalProperties": false,
+                  "description": "Unauthorized",
+                  "properties": {
+                    "error": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "code": { "type": "string" },
+                        "details": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "code": {
+                                "anyOf": [
+                                  { "const": "REQUIRED", "type": "string" },
+                                  { "const": "UNKNOWN_FIELD", "type": "string" },
+                                  { "const": "INVALID_TYPE", "type": "string" },
+                                  { "const": "INVALID_FORMAT", "type": "string" },
+                                  { "const": "INVALID_VALUE", "type": "string" },
+                                  { "const": "TOO_LONG", "type": "string" },
+                                  { "const": "TOO_DEEP", "type": "string" },
+                                  { "const": "INVALID_RANGE", "type": "string" },
+                                  { "const": "OUTSIDE_CEILING", "type": "string" }
+                                ]
+                              },
+                              "message": { "maxLength": 512, "type": "string" },
+                              "path": {
+                                "maxLength": 512,
+                                "pattern": "^(?:/(?:[^~/]|~0|~1)*)*$",
+                                "type": "string"
+                              }
+                            },
+                            "required": ["path", "code"],
+                            "type": "object"
+                          },
+                          "maxItems": 32,
+                          "type": "array"
+                        },
+                        "message": { "type": "string" }
+                      },
+                      "required": ["code", "message"],
+                      "type": "object"
+                    },
+                    "meta": {
+                      "additionalProperties": false,
+                      "properties": { "requestId": { "type": "string" } },
+                      "required": ["requestId"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["error", "meta"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/FORBIDDEN" } },
+                "schema": {
+                  "additionalProperties": false,
+                  "description": "Forbidden",
+                  "properties": {
+                    "error": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "code": { "type": "string" },
+                        "details": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "code": {
+                                "anyOf": [
+                                  { "const": "REQUIRED", "type": "string" },
+                                  { "const": "UNKNOWN_FIELD", "type": "string" },
+                                  { "const": "INVALID_TYPE", "type": "string" },
+                                  { "const": "INVALID_FORMAT", "type": "string" },
+                                  { "const": "INVALID_VALUE", "type": "string" },
+                                  { "const": "TOO_LONG", "type": "string" },
+                                  { "const": "TOO_DEEP", "type": "string" },
+                                  { "const": "INVALID_RANGE", "type": "string" },
+                                  { "const": "OUTSIDE_CEILING", "type": "string" }
+                                ]
+                              },
+                              "message": { "maxLength": 512, "type": "string" },
+                              "path": {
+                                "maxLength": 512,
+                                "pattern": "^(?:/(?:[^~/]|~0|~1)*)*$",
+                                "type": "string"
+                              }
+                            },
+                            "required": ["path", "code"],
+                            "type": "object"
+                          },
+                          "maxItems": 32,
+                          "type": "array"
+                        },
+                        "message": { "type": "string" }
+                      },
+                      "required": ["code", "message"],
+                      "type": "object"
+                    },
+                    "meta": {
+                      "additionalProperties": false,
+                      "properties": { "requestId": { "type": "string" } },
+                      "required": ["requestId"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["error", "meta"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/NOT_FOUND" } },
+                "schema": {
+                  "additionalProperties": false,
+                  "description": "Not Found",
+                  "properties": {
+                    "error": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "code": { "type": "string" },
+                        "details": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "code": {
+                                "anyOf": [
+                                  { "const": "REQUIRED", "type": "string" },
+                                  { "const": "UNKNOWN_FIELD", "type": "string" },
+                                  { "const": "INVALID_TYPE", "type": "string" },
+                                  { "const": "INVALID_FORMAT", "type": "string" },
+                                  { "const": "INVALID_VALUE", "type": "string" },
+                                  { "const": "TOO_LONG", "type": "string" },
+                                  { "const": "TOO_DEEP", "type": "string" },
+                                  { "const": "INVALID_RANGE", "type": "string" },
+                                  { "const": "OUTSIDE_CEILING", "type": "string" }
+                                ]
+                              },
+                              "message": { "maxLength": 512, "type": "string" },
+                              "path": {
+                                "maxLength": 512,
+                                "pattern": "^(?:/(?:[^~/]|~0|~1)*)*$",
+                                "type": "string"
+                              }
+                            },
+                            "required": ["path", "code"],
+                            "type": "object"
+                          },
+                          "maxItems": 32,
+                          "type": "array"
+                        },
+                        "message": { "type": "string" }
+                      },
+                      "required": ["code", "message"],
+                      "type": "object"
+                    },
+                    "meta": {
+                      "additionalProperties": false,
+                      "properties": { "requestId": { "type": "string" } },
+                      "required": ["requestId"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["error", "meta"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/RESOURCE_CONFLICT" } },
+                "schema": {
+                  "additionalProperties": false,
+                  "description": "Conflict",
+                  "properties": {
+                    "error": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "code": { "type": "string" },
+                        "details": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "code": {
+                                "anyOf": [
+                                  { "const": "REQUIRED", "type": "string" },
+                                  { "const": "UNKNOWN_FIELD", "type": "string" },
+                                  { "const": "INVALID_TYPE", "type": "string" },
+                                  { "const": "INVALID_FORMAT", "type": "string" },
+                                  { "const": "INVALID_VALUE", "type": "string" },
+                                  { "const": "TOO_LONG", "type": "string" },
+                                  { "const": "TOO_DEEP", "type": "string" },
+                                  { "const": "INVALID_RANGE", "type": "string" },
+                                  { "const": "OUTSIDE_CEILING", "type": "string" }
+                                ]
+                              },
+                              "message": { "maxLength": 512, "type": "string" },
+                              "path": {
+                                "maxLength": 512,
+                                "pattern": "^(?:/(?:[^~/]|~0|~1)*)*$",
+                                "type": "string"
+                              }
+                            },
+                            "required": ["path", "code"],
+                            "type": "object"
+                          },
+                          "maxItems": 32,
+                          "type": "array"
+                        },
+                        "message": { "type": "string" }
+                      },
+                      "required": ["code", "message"],
+                      "type": "object"
+                    },
+                    "meta": {
+                      "additionalProperties": false,
+                      "properties": { "requestId": { "type": "string" } },
+                      "required": ["requestId"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["error", "meta"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/DEPENDENCY_UNAVAILABLE" }
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "description": "Service Unavailable",
+                  "properties": {
+                    "error": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "code": { "type": "string" },
+                        "details": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "code": {
+                                "anyOf": [
+                                  { "const": "REQUIRED", "type": "string" },
+                                  { "const": "UNKNOWN_FIELD", "type": "string" },
+                                  { "const": "INVALID_TYPE", "type": "string" },
+                                  { "const": "INVALID_FORMAT", "type": "string" },
+                                  { "const": "INVALID_VALUE", "type": "string" },
+                                  { "const": "TOO_LONG", "type": "string" },
+                                  { "const": "TOO_DEEP", "type": "string" },
+                                  { "const": "INVALID_RANGE", "type": "string" },
+                                  { "const": "OUTSIDE_CEILING", "type": "string" }
+                                ]
+                              },
+                              "message": { "maxLength": 512, "type": "string" },
+                              "path": {
+                                "maxLength": 512,
+                                "pattern": "^(?:/(?:[^~/]|~0|~1)*)*$",
+                                "type": "string"
+                              }
+                            },
+                            "required": ["path", "code"],
+                            "type": "object"
+                          },
+                          "maxItems": 32,
+                          "type": "array"
+                        },
+                        "message": { "type": "string" }
+                      },
+                      "required": ["code", "message"],
+                      "type": "object"
+                    },
+                    "meta": {
+                      "additionalProperties": false,
+                      "properties": { "requestId": { "type": "string" } },
+                      "required": ["requestId"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["error", "meta"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [{ "sessionCookie": [] }, { "serviceApiKey": [] }],
+        "summary": "List service API key metadata for a ServicePrincipal",
+        "tags": ["Authentication"],
+        "x-openclaw-permissions": [
+          { "action": "administer", "resourceKind": "installation", "scope": "requested" }
+        ]
+      },
       "post": {
         "description": "Requires a session or Installation-scoped service key with administer on the Installation. Issues a Better Auth key for an existing non-Agent ServicePrincipal in its exact scope when the caller already holds every IAM grant of that ServicePrincipal at the same or a broader scope; creates no identity or IAM grant. The plaintext key is returned only here.",
         "operationId": "createServiceKey",
@@ -15497,14 +15981,7 @@
                             "methods": {
                               "description": "Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates.",
                               "items": {
-                                "anyOf": [
-                                  { "const": "GET", "type": "string" },
-                                  { "const": "POST", "type": "string" },
-                                  { "const": "PUT", "type": "string" },
-                                  { "const": "PATCH", "type": "string" },
-                                  { "const": "DELETE", "type": "string" },
-                                  { "const": "HEAD", "type": "string" }
-                                ]
+                                "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]
                               },
                               "maxItems": 6,
                               "minItems": 1,
@@ -16403,14 +16880,7 @@
                             "methods": {
                               "description": "Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates.",
                               "items": {
-                                "anyOf": [
-                                  { "const": "GET", "type": "string" },
-                                  { "const": "POST", "type": "string" },
-                                  { "const": "PUT", "type": "string" },
-                                  { "const": "PATCH", "type": "string" },
-                                  { "const": "DELETE", "type": "string" },
-                                  { "const": "HEAD", "type": "string" }
-                                ]
+                                "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]
                               },
                               "maxItems": 6,
                               "minItems": 1,
@@ -19656,7 +20126,8 @@
                                 "type": "object"
                               },
                               "type": "array"
-                            }
+                            },
+                            "savedModelProviders": { "const": true, "type": "boolean" }
                           },
                           "type": "object"
                         },
@@ -21384,7 +21855,8 @@
                                 "type": "object"
                               },
                               "type": "array"
-                            }
+                            },
+                            "savedModelProviders": { "const": true, "type": "boolean" }
                           },
                           "type": "object"
                         },
@@ -22695,6 +23167,7 @@
                         {
                           "baseUrl": "https://inference.example.com/v1",
                           "connectionTemplateId": "ctp_223e4567-e89b-42d3-a456-426614174000",
+                          "credentialType": "static",
                           "defaultModelId": "research-model",
                           "displayName": "Research inference",
                           "id": "mpr_123e4567-e89b-42d3-a456-426614174000",
@@ -22822,23 +23295,29 @@
                     "type": "string"
                   },
                   "connectionTemplateId": {
-                    "description": "Installation-wide static-key Connection Template that approves the inference request.",
+                    "description": "Installation-wide static or manual OAuth Connection Template that approves the inference POST.",
                     "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                     "type": "string"
                   },
                   "defaultModelId": {
-                    "description": "Optional default from the models offered by this provider.",
+                    "description": "Preferred model if available. List this ID unless discovery is set to 'all'.",
                     "maxLength": 256,
                     "minLength": 1,
                     "pattern": "^[^\\s\\x00-\\x1f\\x7f]+$",
                     "type": "string"
                   },
+                  "discovery": {
+                    "anyOf": [
+                      { "const": "all", "type": "string" },
+                      { "const": "specific", "type": "string" }
+                    ],
+                    "description": "Show all discovered models or only those in the configured list. Omit to use the list without discovery."
+                  },
                   "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
                   "models": {
-                    "description": "Models offered by this provider. Each model ID must be unique.",
+                    "description": "List each model ID once. With discovery set to 'all', the list supplies metadata overrides and can be empty. Otherwise, list at least one model.",
                     "items": { "$ref": "#/components/schemas/def-16" },
                     "maxItems": 256,
-                    "minItems": 1,
                     "type": "array"
                   },
                   "protocol": {
@@ -22872,6 +23351,7 @@
                       "data": {
                         "baseUrl": "https://inference.example.com/v1",
                         "connectionTemplateId": "ctp_223e4567-e89b-42d3-a456-426614174000",
+                        "credentialType": "static",
                         "defaultModelId": "research-model",
                         "displayName": "Research inference",
                         "id": "mpr_123e4567-e89b-42d3-a456-426614174000",
@@ -23031,6 +23511,7 @@
                       "data": {
                         "baseUrl": "https://inference.example.com/v1",
                         "connectionTemplateId": "ctp_223e4567-e89b-42d3-a456-426614174000",
+                        "credentialType": "static",
                         "defaultModelId": "research-model",
                         "displayName": "Research inference",
                         "id": "mpr_123e4567-e89b-42d3-a456-426614174000",
@@ -23175,16 +23656,23 @@
                     "type": "string"
                   },
                   "connectionTemplateId": {
-                    "description": "Installation-wide static-key Connection Template that approves the inference request.",
+                    "description": "Installation-wide static or manual OAuth Connection Template that approves the inference POST.",
                     "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                     "type": "string"
                   },
                   "defaultModelId": {
-                    "description": "Optional default from the models offered by this provider.",
+                    "description": "Preferred model if available. List this ID unless discovery is set to 'all'.",
                     "maxLength": 256,
                     "minLength": 1,
                     "pattern": "^[^\\s\\x00-\\x1f\\x7f]+$",
                     "type": "string"
+                  },
+                  "discovery": {
+                    "anyOf": [
+                      { "const": "all", "type": "string" },
+                      { "const": "specific", "type": "string" }
+                    ],
+                    "description": "Show all discovered models or only those in the configured list. Omit to use the list without discovery."
                   },
                   "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
                   "expectedSettingsFingerprint": {
@@ -23193,10 +23681,9 @@
                     "type": "string"
                   },
                   "models": {
-                    "description": "Models offered by this provider. Each model ID must be unique.",
+                    "description": "List each model ID once. With discovery set to 'all', the list supplies metadata overrides and can be empty. Otherwise, list at least one model.",
                     "items": { "$ref": "#/components/schemas/def-16" },
                     "maxItems": 256,
-                    "minItems": 1,
                     "type": "array"
                   },
                   "protocol": {
@@ -23231,6 +23718,7 @@
                       "data": {
                         "baseUrl": "https://inference.example.com/v1",
                         "connectionTemplateId": "ctp_223e4567-e89b-42d3-a456-426614174000",
+                        "credentialType": "static",
                         "defaultModelId": "research-model",
                         "displayName": "Research inference",
                         "id": "mpr_123e4567-e89b-42d3-a456-426614174000",
@@ -24328,7 +24816,8 @@
                                 "type": "object"
                               },
                               "type": "array"
-                            }
+                            },
+                            "savedModelProviders": { "const": true, "type": "boolean" }
                           },
                           "type": "object"
                         }
@@ -24649,6 +25138,7 @@
                                 "required": ["url"],
                                 "type": "object"
                               },
+                              "platformDrivers": { "items": { "type": "string" }, "type": "array" },
                               "pluginApprovers": { "$ref": "#/components/schemas/def-2" },
                               "pluginDriver": { "$ref": "#/components/schemas/def-1" },
                               "plugins": { "$ref": "#/components/schemas/def-6" },
@@ -24833,6 +25323,7 @@
                                 "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                 "type": "string"
                               },
+                              "platformDrivers": { "items": { "type": "string" }, "type": "array" },
                               "sandboxPolicyEditing": { "type": "boolean" },
                               "servicePrincipalId": {
                                 "maxLength": 200,
@@ -25149,6 +25640,15 @@
                     "required": ["url"],
                     "type": "object"
                   },
+                  "platformDrivers": {
+                    "items": {
+                      "pattern": "^[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?$",
+                      "type": "string"
+                    },
+                    "maxItems": 32,
+                    "type": "array",
+                    "uniqueItems": true
+                  },
                   "pluginApprovers": { "$ref": "#/components/schemas/def-2" },
                   "plugins": { "$ref": "#/components/schemas/def-6" },
                   "repositoryAccess": {
@@ -25410,6 +25910,7 @@
                           "required": ["url"],
                           "type": "object"
                         },
+                        "platformDrivers": { "items": { "type": "string" }, "type": "array" },
                         "pluginApprovers": { "$ref": "#/components/schemas/def-2" },
                         "pluginDriver": { "$ref": "#/components/schemas/def-1" },
                         "plugins": { "$ref": "#/components/schemas/def-6" },
@@ -26501,30 +27002,51 @@
                 }
               },
               "schema": {
-                "additionalProperties": false,
-                "properties": {
-                  "apiKey": {
-                    "maxLength": 8192,
-                    "minLength": 1,
-                    "pattern": "\\S",
-                    "type": "string",
-                    "writeOnly": true
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "modelProviderId": {
+                        "pattern": "^mpr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                        "type": "string"
+                      },
+                      "sourceId": {
+                        "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                        "type": "string"
+                      }
+                    },
+                    "required": ["modelProviderId", "sourceId"],
+                    "title": "Saved Model Provider and Namespace Credential Source",
+                    "type": "object"
                   },
-                  "authMethod": {
-                    "anyOf": [
-                      { "const": "api_key", "type": "string" },
-                      { "const": "codex_pat", "type": "string" }
-                    ]
-                  },
-                  "provider": {
-                    "anyOf": [
-                      { "const": "openai", "type": "string" },
-                      { "const": "anthropic", "type": "string" }
-                    ]
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "apiKey": {
+                        "maxLength": 8192,
+                        "minLength": 1,
+                        "pattern": "\\S",
+                        "type": "string",
+                        "writeOnly": true
+                      },
+                      "authMethod": {
+                        "anyOf": [
+                          { "const": "api_key", "type": "string" },
+                          { "const": "codex_pat", "type": "string" }
+                        ]
+                      },
+                      "provider": {
+                        "anyOf": [
+                          { "const": "openai", "type": "string" },
+                          { "const": "anthropic", "type": "string" }
+                        ]
+                      }
+                    },
+                    "required": ["provider", "authMethod", "apiKey"],
+                    "title": "Built-in provider and supplied credential",
+                    "type": "object"
                   }
-                },
-                "required": ["provider", "authMethod", "apiKey"],
-                "type": "object"
+                ]
               }
             }
           },
@@ -26666,15 +27188,6 @@
             },
             "description": "The platform request could not be completed."
           },
-          "501": {
-            "content": {
-              "application/json": {
-                "examples": { "example": { "$ref": "#/components/examples/NOT_IMPLEMENTED" } },
-                "schema": { "$ref": "#/components/schemas/def-7" }
-              }
-            },
-            "description": "The selected Driver does not support this operation."
-          },
           "503": {
             "content": {
               "application/json": {
@@ -26687,7 +27200,7 @@
             "description": "A required dependency is unavailable."
           }
         },
-        "summary": "List provider models for Agent creation without storing the supplied credential",
+        "summary": "List models for Agent creation using a saved provider and Credential Source or a supplied credential",
         "tags": ["Agents"],
         "x-openclaw-permissions": [
           { "action": "create", "resourceKind": "agent", "scope": "namespace" }
@@ -29613,6 +30126,7 @@
                           "required": ["url"],
                           "type": "object"
                         },
+                        "platformDrivers": { "items": { "type": "string" }, "type": "array" },
                         "pluginApprovers": { "$ref": "#/components/schemas/def-2" },
                         "pluginDriver": { "$ref": "#/components/schemas/def-1" },
                         "plugins": { "$ref": "#/components/schemas/def-6" },
@@ -30036,6 +30550,7 @@
                               "required": ["url"],
                               "type": "object"
                             },
+                            "platformDrivers": { "items": { "type": "string" }, "type": "array" },
                             "pluginApprovers": { "$ref": "#/components/schemas/def-2" },
                             "pluginDriver": { "$ref": "#/components/schemas/def-1" },
                             "plugins": { "$ref": "#/components/schemas/def-6" },
@@ -30220,6 +30735,7 @@
                               "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                               "type": "string"
                             },
+                            "platformDrivers": { "items": { "type": "string" }, "type": "array" },
                             "sandboxPolicyEditing": { "type": "boolean" },
                             "servicePrincipalId": {
                               "maxLength": 200,
@@ -30393,6 +30909,7 @@
                 "anyOf": [
                   { "required": ["configurationId"] },
                   { "required": ["gatewayManagedMode"] },
+                  { "required": ["platformDrivers"] },
                   { "required": ["networkProxy"] },
                   { "required": ["modelProviderId"] }
                 ],
@@ -30532,6 +31049,15 @@
                       },
                       { "type": "null" }
                     ]
+                  },
+                  "platformDrivers": {
+                    "items": {
+                      "pattern": "^[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?$",
+                      "type": "string"
+                    },
+                    "maxItems": 32,
+                    "type": "array",
+                    "uniqueItems": true
                   },
                   "pluginApprovers": {
                     "anyOf": [{ "$ref": "#/components/schemas/def-2" }, { "type": "null" }]
@@ -30850,6 +31376,7 @@
                           "required": ["url"],
                           "type": "object"
                         },
+                        "platformDrivers": { "items": { "type": "string" }, "type": "array" },
                         "pluginApprovers": { "$ref": "#/components/schemas/def-2" },
                         "pluginDriver": { "$ref": "#/components/schemas/def-1" },
                         "plugins": { "$ref": "#/components/schemas/def-6" },
@@ -37222,7 +37749,7 @@
     },
     "/namespaces/{namespaceId}/agents/{agentId}/deploy": {
       "post": {
-        "description": "Requires deploy permission on the requested Agent. Requires read permission on the requested Configuration. Requires read permission on the Agent when the selected Compute Driver must generate missing runtime credentials for its first deployment. Requires operate permission on the Agent when the selected Compute Driver must generate missing runtime credentials for its first deployment. Requires operate permission on each Credential Source in the Configuration, credentialSources, Harness authentication, Plugin connections and network proxy. Requires read permission on the Agent's SandboxPolicy when it has saved network policy additions, saved GitHub App repository access, or an explicit repository network policy list, including an empty list. Requires manage_policy permission on the exact Agent when the Agent has saved GitHub App repository access or an explicit repository network policy list, including an empty list. Requires update permission on the exact SandboxPolicy when the Agent has saved GitHub App repository access or an explicit repository network policy list, including an empty list. Requires operate permission on the exact CredentialSource used for the Agent's saved GitHub App repository access. Requires create permission on the CredentialSource collection when deployment needs to create a GitHub App Source. The Agent service principal also needs operate permission on each bound Credential Source.",
+        "description": "Requires deploy permission on the requested Agent. Requires read permission on the requested Configuration. Requires read permission on the Agent when the selected Compute Driver must generate missing runtime credentials for its first deployment. Requires operate permission on the Agent when the selected Compute Driver must generate missing runtime credentials for its first deployment. Requires operate permission on each Credential Source in the Configuration, credentialSources, Harness authentication, Plugin connections and network proxy. Requires read permission on the Agent's SandboxPolicy when it has saved network policy additions or saved GitHub App repository access. Requires manage_policy permission on the exact Agent when the Agent has saved GitHub App repository access. Requires update permission on the exact SandboxPolicy when the Agent has saved GitHub App repository access. Requires operate permission on the exact CredentialSource used for the Agent's saved GitHub App repository access. Requires create permission on the CredentialSource collection when deployment needs to create a GitHub App Source. The Agent service principal also needs operate permission on each bound Credential Source.",
         "operationId": "deployAgent",
         "parameters": [
           {
@@ -37269,13 +37796,6 @@
                     "default": false,
                     "description": "Opt in for this deployment only. Required for Embedded execution, execution without a Sandbox, or delivery that lets Agent code read a usable credential. All other access checks still apply.",
                     "type": "boolean"
-                  },
-                  "expectedRepositoryPolicyVersion": {
-                    "anyOf": [
-                      { "maximum": 2147483647, "minimum": 1, "type": "integer" },
-                      { "type": "null" }
-                    ],
-                    "description": "Send the reviewed networking policy version to require a saved repository policy at that version. Send null to require no saved repository policy. Omit to skip this check. A version or a saved repository policy requires SandboxPolicy read. An authorized mismatch returns HTTP 409."
                   },
                   "harnessOverrides": {
                     "additionalProperties": {},
@@ -37568,6 +38088,7 @@
                           "required": ["url"],
                           "type": "object"
                         },
+                        "platformDrivers": { "items": { "type": "string" }, "type": "array" },
                         "pluginApprovers": { "$ref": "#/components/schemas/def-2" },
                         "plugins": {
                           "additionalProperties": false,
@@ -37845,13 +38366,13 @@
           },
           {
             "action": "manage_policy",
-            "condition": "explicit_repository_network_policy",
+            "condition": "github_app_repository_access",
             "resourceKind": "agent",
             "scope": "requested"
           },
           {
             "action": "update",
-            "condition": "explicit_repository_network_policy",
+            "condition": "github_app_repository_access",
             "resourceKind": "sandbox_policy",
             "scope": "requested"
           },
@@ -37872,7 +38393,7 @@
     },
     "/namespaces/{namespaceId}/agents/{agentId}/deploy-first": {
       "post": {
-        "description": "Fresh admission has the same permissions and conditional access requirements as ordinary deployment. Permissions marked fresh_admission apply only when creating the first revision. Recovery of a matching admission requires only current deploy permission on the exact Agent and read permission on the reviewed Configuration. Requires deploy permission on the requested Agent. Requires read permission on the requested Configuration. Requires read permission on the Agent when the selected Compute Driver must generate missing runtime credentials for its first deployment. Requires operate permission on the Agent when the selected Compute Driver must generate missing runtime credentials for its first deployment. Requires operate permission on each Credential Source in the Configuration, credentialSources, Harness authentication, Plugin connections and network proxy. Requires read permission on the Agent's SandboxPolicy when it has saved network policy additions, saved GitHub App repository access, or an explicit repository network policy list, including an empty list. Requires manage_policy permission on the exact Agent when the Agent has saved GitHub App repository access or an explicit repository network policy list, including an empty list. Requires update permission on the exact SandboxPolicy when the Agent has saved GitHub App repository access or an explicit repository network policy list, including an empty list. Requires operate permission on the exact CredentialSource used for the Agent's saved GitHub App repository access. Requires create permission on the CredentialSource collection when deployment needs to create a GitHub App Source. The Agent service principal also needs operate permission on each bound Credential Source.",
+        "description": "Fresh admission has the same permissions and conditional access requirements as ordinary deployment. Permissions marked fresh_admission apply only when creating the first revision. Recovery of a matching admission requires only current deploy permission on the exact Agent and read permission on the reviewed Configuration. Requires deploy permission on the requested Agent. Requires read permission on the requested Configuration. Requires read permission on the Agent when the selected Compute Driver must generate missing runtime credentials for its first deployment. Requires operate permission on the Agent when the selected Compute Driver must generate missing runtime credentials for its first deployment. Requires operate permission on each Credential Source in the Configuration, credentialSources, Harness authentication, Plugin connections and network proxy. Requires read permission on the Agent's SandboxPolicy when it has saved network policy additions or saved GitHub App repository access. Requires manage_policy permission on the exact Agent when the Agent has saved GitHub App repository access. Requires update permission on the exact SandboxPolicy when the Agent has saved GitHub App repository access. Requires operate permission on the exact CredentialSource used for the Agent's saved GitHub App repository access. Requires create permission on the CredentialSource collection when deployment needs to create a GitHub App Source. The Agent service principal also needs operate permission on each bound Credential Source.",
         "operationId": "deployAgentFirst",
         "parameters": [
           {
@@ -37936,6 +38457,15 @@
                     "maximum": 9007199254740991,
                     "minimum": 1,
                     "type": "integer"
+                  },
+                  "expectedPlatformDrivers": {
+                    "items": {
+                      "pattern": "^[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?$",
+                      "type": "string"
+                    },
+                    "maxItems": 32,
+                    "type": "array",
+                    "uniqueItems": true
                   },
                   "harnessOverrides": {
                     "additionalProperties": {},
@@ -38159,14 +38689,14 @@
           },
           {
             "action": "manage_policy",
-            "condition": "explicit_repository_network_policy",
+            "condition": "github_app_repository_access",
             "phase": "fresh_admission",
             "resourceKind": "agent",
             "scope": "requested"
           },
           {
             "action": "update",
-            "condition": "explicit_repository_network_policy",
+            "condition": "github_app_repository_access",
             "phase": "fresh_admission",
             "resourceKind": "sandbox_policy",
             "scope": "requested"
@@ -38210,6 +38740,18 @@
                 { "const": "false", "type": "string" }
               ]
             }
+          },
+          {
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "[\"reports\"]"
+              }
+            },
+            "in": "query",
+            "name": "expectedPlatformDrivers",
+            "required": false,
+            "schema": { "maxLength": 4096, "type": "string" }
           },
           {
             "examples": {
@@ -42436,7 +42978,8 @@
                               },
                               "required": ["executionModes"],
                               "type": "object"
-                            }
+                            },
+                            "savedModelProviders": { "const": true, "type": "boolean" }
                           },
                           "type": "object"
                         },
@@ -44682,6 +45225,7 @@
                             "required": ["url"],
                             "type": "object"
                           },
+                          "platformDrivers": { "items": { "type": "string" }, "type": "array" },
                           "revision": { "minimum": 1, "type": "integer" }
                         },
                         "required": [
@@ -45125,6 +45669,7 @@
                               "required": ["url"],
                               "type": "object"
                             },
+                            "platformDrivers": { "items": { "type": "string" }, "type": "array" },
                             "pluginApprovers": { "$ref": "#/components/schemas/def-2" },
                             "plugins": {
                               "additionalProperties": false,
@@ -46646,61 +47191,14 @@
                               "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                               "type": "string"
                             },
-                            "repositoryNetworkPolicy": {
-                              "description": "Read-only legacy repository grants. An empty list denies all repository grants. To end access from earlier grants on a running Agent, stop the Agent and wait for Stop to succeed. The Sandbox network policy may separately allow public Git reads.",
-                              "items": {
-                                "additionalProperties": false,
-                                "properties": {
-                                  "access": {
-                                    "anyOf": [
-                                      { "const": "read", "type": "string" },
-                                      { "const": "write", "type": "string" }
-                                    ]
-                                  },
-                                  "apiLimits": {
-                                    "additionalProperties": false,
-                                    "description": "Saved limits for native API routes. Write permits read and creation. Unspecified resources inherit unless default is none.",
-                                    "minProperties": 1,
-                                    "properties": {
-                                      "default": { "const": "none", "type": "string" },
-                                      "issues": {
-                                        "anyOf": [
-                                          { "const": "none", "type": "string" },
-                                          { "const": "read", "type": "string" },
-                                          { "const": "write", "type": "string" }
-                                        ]
-                                      },
-                                      "pull_requests": {
-                                        "anyOf": [
-                                          { "const": "none", "type": "string" },
-                                          { "const": "read", "type": "string" },
-                                          { "const": "write", "type": "string" }
-                                        ]
-                                      }
-                                    },
-                                    "type": "object"
-                                  },
-                                  "repository": {
-                                    "description": "Canonical lowercase GitHub owner/name without a .git suffix.",
-                                    "not": { "pattern": "\\.git$|\\s", "type": "string" },
-                                    "pattern": "^[a-z0-9][a-z0-9-]{0,38}\\/[a-z0-9][a-z0-9._-]{0,99}$",
-                                    "type": "string"
-                                  }
-                                },
-                                "required": ["repository", "access"],
-                                "type": "object"
-                              },
-                              "maxItems": 32,
-                              "type": "array"
-                            },
                             "version": { "maximum": 2147483647, "minimum": 1, "type": "integer" }
                           },
                           "required": ["id", "namespaceId", "agentId", "version", "additions"],
                           "type": "object"
                         },
                         "protectedExecution": {
-                          "anyOf": [{ "type": "boolean" }, { "type": "null" }],
-                          "description": "Null when the controller cannot read the active revision for a saved repository policy. See unavailableReason. True when the active revision uses staged credential delivery."
+                          "description": "True when the active revision requires a new deployment to apply network additions.",
+                          "type": "boolean"
                         },
                         "repositoryNetworkPolicyCeiling": {
                           "description": "Repository access levels the current policy owner approved for this Namespace when the view was generated.",
@@ -47132,53 +47630,6 @@
                           "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                           "type": "string"
                         },
-                        "repositoryNetworkPolicy": {
-                          "description": "Read-only legacy repository grants. An empty list denies all repository grants. To end access from earlier grants on a running Agent, stop the Agent and wait for Stop to succeed. The Sandbox network policy may separately allow public Git reads.",
-                          "items": {
-                            "additionalProperties": false,
-                            "properties": {
-                              "access": {
-                                "anyOf": [
-                                  { "const": "read", "type": "string" },
-                                  { "const": "write", "type": "string" }
-                                ]
-                              },
-                              "apiLimits": {
-                                "additionalProperties": false,
-                                "description": "Saved limits for native API routes. Write permits read and creation. Unspecified resources inherit unless default is none.",
-                                "minProperties": 1,
-                                "properties": {
-                                  "default": { "const": "none", "type": "string" },
-                                  "issues": {
-                                    "anyOf": [
-                                      { "const": "none", "type": "string" },
-                                      { "const": "read", "type": "string" },
-                                      { "const": "write", "type": "string" }
-                                    ]
-                                  },
-                                  "pull_requests": {
-                                    "anyOf": [
-                                      { "const": "none", "type": "string" },
-                                      { "const": "read", "type": "string" },
-                                      { "const": "write", "type": "string" }
-                                    ]
-                                  }
-                                },
-                                "type": "object"
-                              },
-                              "repository": {
-                                "description": "Canonical lowercase GitHub owner/name without a .git suffix.",
-                                "not": { "pattern": "\\.git$|\\s", "type": "string" },
-                                "pattern": "^[a-z0-9][a-z0-9-]{0,38}\\/[a-z0-9][a-z0-9._-]{0,99}$",
-                                "type": "string"
-                              }
-                            },
-                            "required": ["repository", "access"],
-                            "type": "object"
-                          },
-                          "maxItems": 32,
-                          "type": "array"
-                        },
                         "version": { "maximum": 2147483647, "minimum": 1, "type": "integer" }
                       },
                       "required": ["id", "namespaceId", "agentId", "version", "additions"],
@@ -47365,7 +47816,7 @@
               },
               "schema": {
                 "additionalProperties": false,
-                "description": "Omit additions to apply the saved version. Supply the complete additions array (empty to clear) to save the next version and queue its application in one transaction. This operation returns HTTP 409 when the saved policy or active Agent revision has a repository network policy. Applying the saved repository policy requires a deployment that can enforce it. Use a controller and Worker that support the active revision to stop the Agent and confirm its workload has stopped.",
+                "description": "Omit additions to apply the saved version. Supply the complete additions array (empty to clear) to save the next version and queue its application in one transaction. If the active revision has a repository network policy, this operation returns HTTP 409. Deploy a new revision to apply the saved additions.",
                 "properties": {
                   "additions": {
                     "items": {
@@ -47436,7 +47887,7 @@
               }
             }
           },
-          "description": "Omit additions to apply the saved version. Supply the complete additions array (empty to clear) to save the next version and queue its application in one transaction. This operation returns HTTP 409 when the saved policy or active Agent revision has a repository network policy. Applying the saved repository policy requires a deployment that can enforce it. Use a controller and Worker that support the active revision to stop the Agent and confirm its workload has stopped.",
+          "description": "Omit additions to apply the saved version. Supply the complete additions array (empty to clear) to save the next version and queue its application in one transaction. If the active revision has a repository network policy, this operation returns HTTP 409. Deploy a new revision to apply the saved additions.",
           "required": true
         },
         "responses": {
@@ -47596,53 +48047,6 @@
                         "namespaceId": {
                           "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                           "type": "string"
-                        },
-                        "repositoryNetworkPolicy": {
-                          "description": "Read-only legacy repository grants. An empty list denies all repository grants. To end access from earlier grants on a running Agent, stop the Agent and wait for Stop to succeed. The Sandbox network policy may separately allow public Git reads.",
-                          "items": {
-                            "additionalProperties": false,
-                            "properties": {
-                              "access": {
-                                "anyOf": [
-                                  { "const": "read", "type": "string" },
-                                  { "const": "write", "type": "string" }
-                                ]
-                              },
-                              "apiLimits": {
-                                "additionalProperties": false,
-                                "description": "Saved limits for native API routes. Write permits read and creation. Unspecified resources inherit unless default is none.",
-                                "minProperties": 1,
-                                "properties": {
-                                  "default": { "const": "none", "type": "string" },
-                                  "issues": {
-                                    "anyOf": [
-                                      { "const": "none", "type": "string" },
-                                      { "const": "read", "type": "string" },
-                                      { "const": "write", "type": "string" }
-                                    ]
-                                  },
-                                  "pull_requests": {
-                                    "anyOf": [
-                                      { "const": "none", "type": "string" },
-                                      { "const": "read", "type": "string" },
-                                      { "const": "write", "type": "string" }
-                                    ]
-                                  }
-                                },
-                                "type": "object"
-                              },
-                              "repository": {
-                                "description": "Canonical lowercase GitHub owner/name without a .git suffix.",
-                                "not": { "pattern": "\\.git$|\\s", "type": "string" },
-                                "pattern": "^[a-z0-9][a-z0-9-]{0,38}\\/[a-z0-9][a-z0-9._-]{0,99}$",
-                                "type": "string"
-                              }
-                            },
-                            "required": ["repository", "access"],
-                            "type": "object"
-                          },
-                          "maxItems": 32,
-                          "type": "array"
                         },
                         "version": { "maximum": 2147483647, "minimum": 1, "type": "integer" }
                       },
@@ -48023,6 +48427,7 @@
                           "required": ["url"],
                           "type": "object"
                         },
+                        "platformDrivers": { "items": { "type": "string" }, "type": "array" },
                         "pluginApprovers": { "$ref": "#/components/schemas/def-2" },
                         "pluginDriver": { "$ref": "#/components/schemas/def-1" },
                         "plugins": { "$ref": "#/components/schemas/def-6" },
@@ -48851,6 +49256,7 @@
                           "required": ["url"],
                           "type": "object"
                         },
+                        "platformDrivers": { "items": { "type": "string" }, "type": "array" },
                         "pluginApprovers": { "$ref": "#/components/schemas/def-2" },
                         "pluginDriver": { "$ref": "#/components/schemas/def-1" },
                         "plugins": { "$ref": "#/components/schemas/def-6" },
@@ -52448,13 +52854,13 @@
                                             "methods": {
                                               "description": "Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates.",
                                               "items": {
-                                                "anyOf": [
-                                                  { "const": "GET", "type": "string" },
-                                                  { "const": "POST", "type": "string" },
-                                                  { "const": "PUT", "type": "string" },
-                                                  { "const": "PATCH", "type": "string" },
-                                                  { "const": "DELETE", "type": "string" },
-                                                  { "const": "HEAD", "type": "string" }
+                                                "enum": [
+                                                  "GET",
+                                                  "POST",
+                                                  "PUT",
+                                                  "PATCH",
+                                                  "DELETE",
+                                                  "HEAD"
                                                 ]
                                               },
                                               "maxItems": 6,
@@ -56438,6 +56844,7 @@
                         {
                           "baseUrl": "https://inference.example.com/v1",
                           "connectionTemplateId": "ctp_223e4567-e89b-42d3-a456-426614174000",
+                          "credentialType": "static",
                           "defaultModelId": "research-model",
                           "displayName": "Research inference",
                           "id": "mpr_123e4567-e89b-42d3-a456-426614174000",

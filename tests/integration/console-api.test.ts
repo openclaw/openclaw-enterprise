@@ -43,7 +43,6 @@ import { Type, type TSchema } from "typebox";
 import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
 import {
   type ChannelCredentialReader,
-  type RepositoryNetworkGrant,
   type Permission,
   type PermissionAction,
   type ResourceKind,
@@ -1602,27 +1601,6 @@ test("untrusted cookie mutations do not clean up an expired session", async (t) 
   assert.equal(fixture.memoryDatabase.session.includes(expired), false);
 });
 
-async function setDesiredRepositoryPolicy(
-  controller: OpenClawController,
-  namespaceId: string,
-  agentId: string,
-  repositoryNetworkPolicy: readonly RepositoryNetworkGrant[],
-) {
-  // Model a separately saved policy from an earlier controller.
-  return controller.transact(async (unit) => {
-    await unit.namespaces.lockNamespace(namespaceId);
-    await unit.agents.lockAgent(namespaceId, agentId);
-    const current = await unit.sandboxPolicies.find(namespaceId, agentId);
-    assert.ok(current);
-    const saved = await unit.sandboxPolicies.save(
-      { ...current, version: current.version + 1, repositoryNetworkPolicy },
-      current.version,
-    );
-    assert.ok(saved);
-    return saved;
-  });
-}
-
 const slackBotTokenPath = "/channels/slack/botToken";
 
 test("deployment delivers a Channel Source only through the captured validator", async (t) => {
@@ -1735,7 +1713,7 @@ test("deployment delivers a Channel Source only through the captured validator",
   assert.equal(accepted.mock.callCount(), 2);
 });
 
-test("Console hides foreign Repository delegation and checks saved policy authority", async (t) => {
+test("Console hides foreign Repository delegation", async (t) => {
   const installationLimit = [{ repository: "example/approved", access: "write" }] as const;
   const requested = [{ repository: "example/approved", access: "read" }] as const;
   const approvedNamespaceId = `ns_${randomUUID()}`;
@@ -1745,7 +1723,6 @@ test("Console hides foreign Repository delegation and checks saved policy author
   // The registry must bind the two exact API IDs before the Installation starts.
   const resourceIdPrefixes = new Map<ResourceKind, string>([
     ["agent", "agt"],
-    ["agent_revision", "rev"],
     ["configuration", "cfg"],
     ["sandbox_policy", "sbp"],
   ]);
@@ -1779,10 +1756,7 @@ test("Console hides foreign Repository delegation and checks saved policy author
     registry,
     { sessionDurationSeconds: 600 },
   );
-  const model = await modelAdmission(t);
   const fixture = await createConsoleAppFixture(t, {
-    ...model.options,
-    credentialDeliveryRegistration: model.selection.credentialDeliveryRegistration,
     createId: (kind: ResourceKind) => {
       if (kind === "namespace") {
         return namespaceIds.shift() ?? assert.fail("unexpected Namespace creation");
@@ -1802,23 +1776,14 @@ test("Console hides foreign Repository delegation and checks saved policy author
   controller.selectDriver("repo", namespacePolicy.id);
   const namespace = await fixture.createNamespace("Repository policy admission", { ready: true });
   const unapprovedNamespace = await fixture.createNamespace("No repository grant", { ready: true });
-  model.install(controller);
-  const createAgent = (namespaceId: string, name = "Policy admission Agent") =>
-    fixture.createAgent(namespaceId, name, createHarnessConfiguration("openclaw", "gpt-4.1"), {
-      executionMode: "dedicated",
-      modelPreset: "openai",
-    });
+  const createAgent = (namespaceId: string) =>
+    fixture.createAgent(
+      namespaceId,
+      "Policy admission Agent",
+      createHarnessConfiguration("openclaw", "gpt-4.1"),
+    );
   const agent = await createAgent(namespace.id);
-  const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
-  const policyPath = `${path}/sandbox-policy/networking`;
-  const readRevisions = () =>
-    controller.transact((unit) => unit.revisions.listRevisions(namespace.id, agent.id));
-  const legacy = await createAgent(namespace.id, "Legacy deployment");
-  const previous = await fixture.seedActiveAgentRevision(namespace.id, legacy.id);
-  const enabled = await fixture.request("PATCH", `${policyPath}/editing`, {
-    body: { enabled: true },
-  });
-  assert.equal(enabled.status, 200);
+  const policyPath = `/namespaces/${namespace.id}/agents/${agent.id}/sandbox-policy/networking`;
 
   // The two Namespaces share an Installation ceiling. Only the exact
   // Namespace in the registry may see its delegated grant.
@@ -1843,86 +1808,12 @@ test("Console hides foreign Repository delegation and checks saved policy author
   assert.equal(unapprovedPolicy.status, 200);
   assert.deepEqual(unapprovedPolicy.data.repositoryNetworkPolicyCeiling, []);
 
-  const readPolicy = async (url: string) =>
-    checkedResponse(fixture, await fixture.request("GET", url), SandboxPolicyViewResponse).data;
-  const approvedPolicy = await readPolicy(policyPath);
-  assert.deepEqual(approvedPolicy.repositoryNetworkPolicyCeiling, requested);
-
-  // A malformed asynchronous denial must not disclose the Installation's write grant.
-  const invalidApproval = t.mock.method(namespacePolicy, "repositoryNetworkPolicyAllows", () =>
-    Promise.resolve(false),
-  );
-  assert.deepEqual((await readPolicy(policyPath)).repositoryNetworkPolicyCeiling, []);
-  invalidApproval.mock.restore();
-
-  const desired = await setDesiredRepositoryPolicy(controller, namespace.id, agent.id, []);
-  // The former reset request cannot remove a deny-all list even on a never-deployed draft.
-  const reset = await fixture.request("PUT", policyPath, {
-    body: {
-      expectedVersion: desired.version,
-      additions: desired.additions,
-      repositoryNetworkPolicy: [],
-      resetLegacyRepositoryPolicy: true,
-    },
-  });
-  checkedRefusal(fixture, reset, 400, "INVALID_REQUEST");
-  assert.deepEqual((await readPolicy(policyPath)).policy, desired);
-  const intent = {
-    key: "saved-repository-policy",
-    expectedConfigurationId: agent.configurationId,
-    expectedGeneration: 1,
-  };
-  for (const [action, kind, resourceId, guarded, message] of [
-    ["read", "sandbox_policy", desired.id, false, /SandboxPolicy read/],
-    ["manage_policy", "agent", agent.id, false, /Agent manage_policy/],
-    ["update", "sandbox_policy", desired.id, true, /SandboxPolicy update/],
-  ] as const) {
-    const restriction = restrict(fixture.policy, action, kind, {
-      namespaceId: namespace.id,
-      resourceId,
-    });
-    try {
-      const denied = guarded
-        ? await fixture.request("POST", `${path}/deploy-first`, { body: intent })
-        : await fixture.request("POST", `${path}/deploy`, { body: { development: true } });
-      assert.match(checkedRefusal(fixture, denied, 403, "FORBIDDEN").message, message);
-      assert.deepEqual(await readRevisions(), []);
-    } finally {
-      liftRestriction(fixture.policy, restriction);
-    }
-  }
-  // The saved deny-all policy cannot be applied to the previous, ordinary revision.
-  const enableLegacy = await fixture.request(
-    "PATCH",
-    `/namespaces/${namespace.id}/agents/${legacy.id}/sandbox-policy/networking/editing`,
-    { body: { enabled: true } },
-  );
-  assert.equal(enableLegacy.status, 200);
-  const legacyPolicy = await setDesiredRepositoryPolicy(controller, namespace.id, legacy.id, []);
-  const savedApply = await fixture.request(
-    "POST",
-    `/namespaces/${namespace.id}/agents/${legacy.id}/sandbox-policy/networking/apply`,
-    {
-      body: { revisionId: previous.revision.id, expectedVersion: legacyPolicy.version },
-    },
-  );
-  const requiresDeployment =
-    /confirm its workload has stopped\. Applying the saved policy requires a deployment that can enforce it\./;
-  assert.match(
-    checkedRefusal(fixture, savedApply, 409, "RESOURCE_CONFLICT").message,
-    requiresDeployment,
-  );
-
-  const history = await controller.transact((unit) =>
-    unit.revisions.listRevisions(namespace.id, legacy.id),
-  );
-  assert.deepEqual(
-    history.map(({ id }) => id),
-    [previous.revision.id],
-  );
+  const approved = await fixture.request("GET", policyPath);
+  const { data } = checkedResponse(fixture, approved, SandboxPolicyViewResponse);
+  assert.deepEqual(data.repositoryNetworkPolicyCeiling, requested);
 });
 
-test("Channel deployment guards the bound Source across policy refusal and receipt replay", async (t) => {
+test("Channel deployment guards the bound Source across authorization denial and receipt replay", async (t) => {
   const model = await modelAdmission(t);
   const fixture = await createConsoleAppFixture(t, {
     ...model.options,
@@ -1950,10 +1841,6 @@ test("Channel deployment guards the bound Source across policy refusal and recei
     "Channel credential",
     "synthetic-channel-value",
   );
-  const resolutions = t.mock.method(
-    controller.selectedDriver("token_service"),
-    "resolveCredential",
-  );
   const createBoundAgent = (name: string) =>
     fixture.createAgent(namespace.id, name, createHarnessConfiguration("openclaw", "gpt-4.1"), {
       executionMode: "dedicated",
@@ -1962,125 +1849,28 @@ test("Channel deployment guards the bound Source across policy refusal and recei
     });
   const bound = await createBoundAgent("Agent with a Channel");
   const peer = await createBoundAgent("Another Agent with a Channel");
-  const historical = await createBoundAgent("Agent with retained repository policy");
   const boundPath = `/namespaces/${namespace.id}/agents/${bound.id}`;
   const peerPath = `/namespaces/${namespace.id}/agents/${peer.id}`;
-  const historicalPath = `/namespaces/${namespace.id}/agents/${historical.id}`;
   const intent = {
     key: "channel-deployment",
     expectedConfigurationId: bound.configurationId,
     expectedGeneration: 1,
   };
-  await setDesiredRepositoryPolicy(controller, namespace.id, historical.id, []);
-  const historicalIntent = { ...intent, expectedConfigurationId: historical.configurationId };
   const channel = new SlackChannelDriver(async () => assert.fail("Unexpected real provider call"));
   const provider = t.mock.fn(async () => {});
-  const channelRefusals: unknown[] = [];
   channel.validateCredentials = async (_values, use) => {
-    try {
-      await use("CHANNEL_TOKEN", slackBotTokenPath, provider);
-    } catch (error) {
-      channelRefusals.push(error);
-      throw error;
-    }
+    await use("CHANNEL_TOKEN", slackBotTokenPath, provider);
   };
   controller.installChannelDrivers([{ provider: "slack", driver: channel }]);
-  const deployBound = (guarded: boolean) =>
-    guarded
-      ? fixture.request("POST", boundPath + "/deploy-first", { body: intent })
-      : fixture.request("POST", boundPath + "/deploy", { body: { development: true } });
-  const deployHistorical = (guarded: boolean) =>
-    guarded
-      ? fixture.request("POST", historicalPath + "/deploy-first", { body: historicalIntent })
-      : fixture.request("POST", historicalPath + "/deploy", { body: { development: true } });
+  const deployBound = () => fixture.request("POST", boundPath + "/deploy-first", { body: intent });
   const readIamGrants = () =>
     controller.transact(async (unit) => ({
       roles: await unit.iamPolicy.listRoles(namespace.id),
       bindings: await unit.iamPolicy.listAccessBindings(namespace.id),
     }));
   const beforeIam = await readIamGrants();
-  const expectRefusal = async (
-    target: typeof bound,
-    deploy: () => ReturnType<typeof deployBound>,
-    status: number,
-    code: ErrorResponse["error"]["code"],
-  ) => {
-    const credentialStatusCalls = credentialStatus.mock.callCount();
-    const provisionCalls = provisionCredentials.mock.callCount();
-    const reply = await deploy();
-    const error = checkedRefusal(fixture, reply, status, code);
-    assert.equal(provider.mock.callCount(), 0);
-    assert.equal(credentialStatus.mock.callCount(), credentialStatusCalls);
-    assert.equal(provisionCredentials.mock.callCount(), provisionCalls);
-    assert.deepEqual(
-      await controller.transact((unit) => unit.revisions.listRevisions(namespace.id, target.id)),
-      [],
-    );
-    assert.deepEqual(await readIamGrants(), beforeIam);
-    return { reply, error };
-  };
-
-  // Prove the error crossed the bound Source reader after TokenService resolved it.
-  // A failure in an earlier preflight could give the same HTTP response.
-  const privateDiagnostic = "private gateway location hidden from deploy logs";
-  const validateGatewaySettings = t.mock.fn(() => {});
-  Object.assign(compute, { validateGatewaySettings });
-  const warn = t.mock.method(fixture.app.log, "warn");
-  try {
-    for (const guarded of [false, true]) {
-      const route = guarded ? "/deploy-first" : "/deploy";
-      await t.test(
-        `${route} preserves a sanitized bound Source policy preview outage`,
-        async () => {
-          const previousResolutions = resolutions.mock.callCount();
-          const previousRefusals = channelRefusals.length;
-          const previousCalls = warn.mock.callCount();
-          validateGatewaySettings.mock.mockImplementationOnce(() => {
-            throw new DependencyUnavailableError(privateDiagnostic);
-          });
-          const { reply } = await expectRefusal(
-            historical,
-            () => deployHistorical(guarded),
-            503,
-            "DEPENDENCY_UNAVAILABLE",
-          );
-          assert.equal(resolutions.mock.callCount(), previousResolutions + 1);
-          assert.deepEqual(resolutions.mock.calls.at(-1)?.arguments[0].sourceRef, token.ref);
-          const refusals = channelRefusals.slice(previousRefusals);
-          assert.equal(refusals.length, 1);
-          const [refusal] = refusals;
-          assert.ok(refusal instanceof DependencyUnavailableError);
-          assert.equal(
-            refusal.message,
-            "A required dependency was unavailable during repository policy admission.",
-          );
-          const warnings = warn.mock.calls.slice(previousCalls).map(({ arguments: args }) => args);
-          const logged = JSON.stringify(warnings);
-          assert.ok(logged.includes("http.dependency_unavailable"));
-          assert.ok(logged.includes(reply.headers.get("x-request-id") ?? "missing request ID"));
-          assert.ok(
-            !logged.includes(privateDiagnostic),
-            "private Driver message reached request logs",
-          );
-          assert.ok(!JSON.stringify(reply.body).includes(privateDiagnostic));
-        },
-      );
-    }
-  } finally {
-    warn.mock.restore();
-  }
-
-  const incompatibleTopology = await expectRefusal(
-    historical,
-    () => deployHistorical(false),
-    409,
-    "RESOURCE_CONFLICT",
-  );
-  assert.match(
-    incompatibleTopology.error.message,
-    /repository policy could not be admitted before Channel credential validation/,
-  );
-
+  const credentialStatusCalls = credentialStatus.mock.callCount();
+  const provisionCalls = provisionCredentials.mock.callCount();
   const denied = restrict(fixture.policy, "operate", "credential_source", {
     namespaceId: namespace.id,
     resourceId: token.id,
@@ -2089,10 +1879,18 @@ test("Channel deployment guards the bound Source across policy refusal and recei
     body: { development: true },
   });
   checkedRefusal(fixture, ordinaryDenied, 403, "FORBIDDEN");
-  await expectRefusal(bound, () => deployBound(true), 403, "FORBIDDEN");
+  checkedRefusal(fixture, await deployBound(), 403, "FORBIDDEN");
+  assert.equal(provider.mock.callCount(), 0);
+  assert.equal(credentialStatus.mock.callCount(), credentialStatusCalls);
+  assert.equal(provisionCredentials.mock.callCount(), provisionCalls);
+  assert.deepEqual(
+    await controller.transact((unit) => unit.revisions.listRevisions(namespace.id, bound.id)),
+    [],
+  );
+  assert.deepEqual(await readIamGrants(), beforeIam);
   liftRestriction(fixture.policy, denied);
 
-  const first = await deployBound(true);
+  const first = await deployBound();
   assert.equal(first.status, 202);
   assert.equal(provider.mock.callCount(), 1);
   const admitted = await controller.transact((unit) =>
@@ -2105,7 +1903,7 @@ test("Channel deployment guards the bound Source across policy refusal and recei
     resourceId: token.id,
   });
   try {
-    const replay = await deployBound(true);
+    const replay = await deployBound();
     assert.equal(replay.status, 202);
     assert.deepEqual(replay.data, first.data);
     assert.equal(provider.mock.callCount(), 1);
@@ -2129,38 +1927,6 @@ test("Channel deployment guards the bound Source across policy refusal and recei
     await controller.transact((unit) => unit.revisions.listRevisions(namespace.id, peer.id)),
     [],
   );
-});
-
-test("deploy refuses empty and nonempty saved repository policies without native delivery", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const controller: OpenClawController | undefined = fixture.controller;
-  assert.ok(controller);
-  const namespace = await fixture.createNamespace("Unavailable repository policy", { ready: true });
-  const agent = await fixture.createAgent(
-    namespace.id,
-    "Unsupported policy Agent",
-    createHarnessConfiguration("openclaw", "gpt-4.1"),
-  );
-  const deploy = () =>
-    fixture.request("POST", `/namespaces/${namespace.id}/agents/${agent.id}/deploy`, {
-      body: { development: true },
-    });
-  const savedPolicies: readonly (readonly RepositoryNetworkGrant[])[] = [
-    [],
-    [{ repository: "example/project", access: "read" }],
-  ];
-  for (const requested of savedPolicies) {
-    await setDesiredRepositoryPolicy(controller, namespace.id, agent.id, requested);
-    const refused = await deploy();
-    const error = checkedRefusal(fixture, refused, 409, "RESOURCE_CONFLICT");
-    assert.match(error.message, /Compute Driver cannot enforce/);
-    assert.deepEqual(error.details, [{ code: "INVALID_VALUE", path: "/repositoryNetworkPolicy" }]);
-    assert.deepEqual(
-      await controller.transact((unit) => unit.revisions.listRevisions(namespace.id, agent.id)),
-      [],
-    );
-  }
 });
 
 test("public Agent revisions return the selected binding without private credential resolution metadata", async (t) => {

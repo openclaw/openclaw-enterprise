@@ -322,7 +322,7 @@ test(
 );
 
 test(
-  "Agent creators see shared model providers only while the current static template approves the route",
+  "Agent creators see shared model providers only while the static or OAuth Template approves the route",
   requiresPostgres,
   async (t) => {
     const { app, controller, inject, pool, principal, state } = await createPostgresAgentApp(
@@ -368,31 +368,51 @@ test(
     for (const change of [
       { models: [{ id: "chat" }, { id: "chat" }] },
       { defaultModelId: "unknown" },
+      { discovery: "specific", defaultModelId: "unknown" },
+      { discovery: "specific", models: [], defaultModelId: undefined },
+      { models: [], defaultModelId: undefined },
     ]) {
       const invalid = await inject("POST", "/model-providers", { ...provider, ...change });
       assert.equal(invalid.statusCode, 400, invalid.body);
     }
+    // "all" can suggest a default without publishing any model overrides.
+    const discovering = { ...provider, discovery: "all", models: [] };
     const saved = await inject("POST", "/model-providers", {
-      ...provider,
+      ...discovering,
       baseUrl: provider.baseUrl + "/",
     });
     assert.equal(saved.statusCode, 201, saved.body);
     const { id, settingsFingerprint } = saved.json().data;
     const path = `/model-providers/${id}`;
     assert.deepEqual((await inject("GET", path)).json().data, {
-      ...provider,
+      ...discovering,
       id,
+      credentialType: "static",
       settingsFingerprint,
     });
     const templatePath = `/connection-templates/${provider.connectionTemplateId}`;
     assert.equal((await inject("DELETE", templatePath)).statusCode, 409);
+    // The database must enforce the same Installation boundary even after
+    // the provider foreign key admits both credential types.
+    await assert.rejects(
+      pool.query("UPDATE occ.model_providers SET connection_template_id=$2 WHERE id=$1", [
+        id,
+        scoped.json().data.id,
+      ]),
+      { code: "23503", constraint: "model_providers_connection_template_id_fkey" },
+    );
 
     // Replacement can clear the default. An older editor must reload instead of overwriting it.
     const { defaultModelId: _default, ...withoutDefault } = provider;
-    const update = { ...withoutDefault, expectedSettingsFingerprint: settingsFingerprint };
+    const update = {
+      ...withoutDefault,
+      discovery: "specific",
+      expectedSettingsFingerprint: settingsFingerprint,
+    };
     const replaced = await inject("PUT", path, update);
     assert.equal(replaced.statusCode, 200, replaced.body);
     assert.equal("defaultModelId" in replaced.json().data, false);
+    assert.equal(replaced.json().data.discovery, "specific");
     assert.equal((await inject("PUT", path, update)).statusCode, 409);
     const changes = await pool.query(
       "SELECT action FROM occ.audit_events WHERE details->>'modelProviderId'=$1 AND outcome='success' ORDER BY action",
@@ -449,6 +469,42 @@ test(
     assert.deepEqual(
       (await inject("GET", "/model-providers")).json().data.find(byId),
       replaced.json().data,
+    );
+
+    // Switch to a manual OAuth Template at the same gateway. Approving the
+    // host alone, or just GET on the subtree, cannot authorize inference.
+    const destination = { host: "models.example.test", path: "/api/**" };
+    const oauth = await inject("POST", "/connection-templates", {
+      ...manual,
+      destinations: [destination],
+    });
+    assert.equal(oauth.statusCode, 201, oauth.body);
+    const connectionTemplateId = oauth.json().data.id;
+    const changeAuth = {
+      ...provider,
+      connectionTemplateId,
+      expectedSettingsFingerprint: replaced.json().data.settingsFingerprint,
+    };
+    const editMethods = async (methods: string[]) => {
+      const edited = await inject("PATCH", `/connection-templates/${connectionTemplateId}`, {
+        ...manual,
+        destinations: [{ ...destination, methods }],
+      });
+      assert.equal(edited.statusCode, 200, edited.body);
+    };
+    assert.equal((await inject("PUT", path, changeAuth)).statusCode, 409);
+    await editMethods(["POST", "GET"]);
+    const switched = await inject("PUT", path, changeAuth);
+    assert.equal(switched.statusCode, 200, switched.body);
+    assert.equal(switched.json().data.credentialType, "oauth2-refresh-token");
+    assert.deepEqual((await list()).json().data.find(byId), switched.json().data);
+
+    await editMethods(["GET"]);
+    assert.equal((await list()).json().data.some(byId), false);
+    assert.deepEqual((await inject("GET", path)).json().data, switched.json().data);
+    assert.equal(
+      (await inject("DELETE", `/connection-templates/${connectionTemplateId}`)).statusCode,
+      409,
     );
   },
 );

@@ -18,6 +18,7 @@ import { createResourceScope } from "../../../tests/fixtures/repository-credenti
 import { installedGatewayRpc } from "../../../tests/helpers/installed-gateway-rpc.ts";
 import { loadYaml } from "../../../tests/helpers/kubernetes-yaml.ts";
 import { nativeWorkerHistoryEvidence } from "../../../tests/helpers/native-worker-history-proof.ts";
+import { observeQaDeployment } from "../../../tests/helpers/qa-agent-deployment.ts";
 import {
   createQaInstallation,
   managedQaHarnessPod,
@@ -28,6 +29,7 @@ import { grantQaSource, protectedText } from "../../../tests/helpers/qa-secrets.
 import { waitFor } from "../../../tests/helpers/qa-wait.ts";
 import { slackReplyChallenge } from "../../../tests/helpers/slack-delivery.ts";
 import { optionalRecord, record } from "../records.ts";
+import type { FirstAgentConsole } from "./first-agent-console.ts";
 import {
   configureGithub,
   githubChallenge,
@@ -50,12 +52,14 @@ export type Fixture = InstallationFixture & {
   namespace: { id: string };
   state: { platformNamespace: string; sandboxDriver: string };
   serviceKey: string;
+  consoleUrl: string;
 };
 
 // The JS installer fills these fields after the launcher has returned.
 function assertInstalled(f: InstallationFixture): asserts f is Fixture {
   const installed = record(f);
   assert.ok(typeof installed.serviceKey === "string" && installed.serviceKey);
+  assert.ok(typeof installed.consoleUrl === "string" && installed.consoleUrl);
   assert.ok(typeof record(installed.state).platformNamespace === "string");
   assert.equal(record(installed.state).sandboxDriver, "openshell");
   assert.ok(typeof record(installed.installation).id === "string");
@@ -63,6 +67,7 @@ function assertInstalled(f: InstallationFixture): asserts f is Fixture {
 }
 export type Agent = Awaited<ReturnType<typeof createQaAgent>>;
 type Scope = ReturnType<typeof createResourceScope>;
+type OpenConsole = (fixture: Fixture) => Promise<FirstAgentConsole>;
 const quickstart = fileURLToPath(
   new URL("../../../docs/snippets/openshell-quickstart/", import.meta.url),
 );
@@ -74,12 +79,14 @@ function fingerprint(id: string) {
 
 const progress: string[] = [];
 
-function stage(name: string, ...ids: string[]) {
+export function stage(name: string, ...ids: string[]) {
   // Retain only fixed stage names and ID fingerprints if setup or cleanup fails.
   assert.ok(ids.every((id) => /^[a-f0-9]{24}$/.test(id)));
   const line = [name, ...ids].join(" ");
   progress.push(line);
-  process.stdout.write(`First Agent API — ${line}\n`);
+  const surface =
+    process.env.OCC_TEST_FIRST_AGENT_SCENARIO === "first-agent/console" ? "Console" : "API";
+  process.stdout.write(`First Agent ${surface} — ${line}\n`);
 }
 
 async function installation(scope: Scope, directory: string) {
@@ -118,10 +125,20 @@ async function installation(scope: Scope, directory: string) {
   return f;
 }
 
-async function createAgent(f: Fixture, model: string, token: string, afterDelete: Scope) {
+async function createAgent(
+  f: Fixture,
+  model: string,
+  token: string,
+  afterDelete: Scope,
+  ui?: FirstAgentConsole,
+) {
   const base = `/namespaces/${f.namespace.id}`;
   const name = `first-agent-${f.suffix}`;
   const owned = new Set([name + "-model", name + "-slack_app_token", name + "-slack_bot_token"]);
+  // Guided creation can add a reusable Namespace role. Only remove it if
+  // this isolated run created it and Agent deletion removed its bindings.
+  const roleId = `role_${f.namespace.id}_agent_credential_source_operate`;
+  const priorRoles: { id: string }[] = ui ? await f.api("GET", base + "/iam/roles") : [];
   // Register before any POST. Reconcile uncertain responses by exact run-owned names
   // on the private installation. Do not retry creation or remove unrelated resources.
   afterDelete.after(async () => {
@@ -143,6 +160,10 @@ async function createAgent(f: Fixture, model: string, token: string, afterDelete
     for (const source of sources.filter((s) => s.type === "static" && owned.has(s.name))) {
       await f.api("DELETE", base + "/credential-sources/" + source.id);
     }
+    if (ui && !priorRoles.some((r) => r.id === roleId) && roles.some((r) => r.id === roleId)) {
+      assert.ok(!bindings.some((binding) => binding.roleId === roleId));
+      await f.api("DELETE", base + "/iam/roles/" + roleId);
+    }
   });
   const source = await f.api("POST", base + "/credential-sources", {
     name: name + "-model",
@@ -151,22 +172,21 @@ async function createAgent(f: Fixture, model: string, token: string, afterDelete
     secret: token,
   });
   assert.equal(source.state, "ready");
-  const configuration = await f.api(
-    "POST",
-    base + "/configurations",
-    JSON.parse(
-      await f.run("jq", [
-        "-n",
-        "--arg",
-        "model",
-        model,
-        "-f",
-        join(quickstart, "codex-configuration.jq"),
-      ]),
-    ),
+  const config = JSON.parse(
+    await f.run("jq", [
+      "-n",
+      "--arg",
+      "model",
+      model,
+      "-f",
+      join(quickstart, "codex-configuration.jq"),
+    ]),
   );
+  let configurationId: string | undefined;
   afterDelete.after(async () => {
-    await f.api("DELETE", base + "/configurations/" + configuration.id);
+    if (configurationId) {
+      await f.api("DELETE", base + "/configurations/" + configurationId);
+    }
   });
   const tracked: Agent[] = f.agents;
   f.resources.after(async () => {
@@ -174,7 +194,7 @@ async function createAgent(f: Fixture, model: string, token: string, afterDelete
       "GET",
       base + "/agents",
     );
-    const matches = agents.filter((a) => a.name === name && a.configurationId === configuration.id);
+    const matches = agents.filter((a) => a.name === name);
     assert.ok(matches.length <= 1);
     const current = matches[0];
     const [agent] = tracked;
@@ -184,6 +204,13 @@ async function createAgent(f: Fixture, model: string, token: string, afterDelete
     if (!current) {
       return;
     }
+    // The browser may lose the provisioning response after OCC saved both
+    // resources. Recover only this unique Agent in the initially empty Namespace.
+    if (!configurationId) {
+      assert.ok(ui);
+      configurationId = current.configurationId;
+    }
+    assert.equal(current.configurationId, configurationId);
     const path = base + "/agents/" + current.id;
     await f.api("DELETE", path);
     await waitFor(
@@ -205,9 +232,22 @@ async function createAgent(f: Fixture, model: string, token: string, afterDelete
       agent.stopped = true;
     }
   });
+  if (ui) {
+    const { agent, revision } = await ui.create(name, model, source.id, config);
+    configurationId = agent.configurationId;
+    assert.ok(
+      agent.name === name && agent.namespaceId === f.namespace.id && configurationId && agent.id,
+    );
+    // The provisioning operation already granted the Source and deployed v1.
+    const trackedAgent: Agent = { ...agent, preset: "Codex" };
+    tracked.push(trackedAgent);
+    return { agent: trackedAgent, initialRevision: revision };
+  }
+  configurationId = (await f.api("POST", base + "/configurations", config)).id;
+  assert.ok(configurationId);
   const agent: Agent = await f.api("POST", base + "/agents", {
     name,
-    configurationId: configuration.id,
+    configurationId,
     executionMode: "dedicated",
     gatewayManagedMode: true,
     harnessAuth: { method: "credential_source", sourceId: source.id },
@@ -217,13 +257,13 @@ async function createAgent(f: Fixture, model: string, token: string, afterDelete
     agent.id &&
       agent.namespaceId === f.namespace.id &&
       agent.name === name &&
-      agent.configurationId === configuration.id,
+      agent.configurationId === configurationId,
   );
   agent.preset = "Codex";
   tracked.push(agent);
   await grantQaSource(f, agent.namespaceId, agent.servicePrincipalId, source.id, name + "-model");
   await f.api("POST", base + "/agents/" + agent.id + "/runtime-credentials", {});
-  return agent;
+  return { agent, initialRevision: undefined };
 }
 
 // Managed workers have no revision label. Match the held attempt in the
@@ -353,14 +393,25 @@ async function reportDeploymentFailure(
   );
 }
 
-async function deploy(f: Fixture, agent: Agent) {
+async function deploy(
+  f: Fixture,
+  agent: Agent,
+  ui?: FirstAgentConsole,
+  initialRevision?: { id: string },
+) {
   const previous = agent.revision?.id;
   if (previous) {
     // End the prior Socket Mode consumer before activating the new configuration.
     await stopQaAgent(f, agent);
   }
   const since = new Date();
-  const { revision, status } = await f.deployAndWait(agent).catch(async (error: unknown) => {
+  async function submitOrObserve() {
+    if (initialRevision) {
+      return observeQaDeployment(f, agent, initialRevision);
+    }
+    return ui ? ui.deploy(agent) : f.deployAndWait(agent);
+  }
+  const { revision, status } = await submitOrObserve().catch(async (error: unknown) => {
     await reportDeploymentFailure(f, agent, previous, since).catch(() =>
       stage("deployment diagnostics unavailable"),
     );
@@ -423,17 +474,27 @@ async function deploy(f: Fixture, agent: Agent) {
 async function chat(
   f: Fixture,
   agent: Agent,
-  sessionKey: string,
+  ui: FirstAgentConsole | undefined,
   message: string,
   expected: string,
+  reopen?: string,
 ) {
   const rpc = installedGatewayRpc(
     async (script) => (await f.execRole(agent, "gateway", ["node", "-e", script])).stdout,
     30_000,
   );
-  const { runId } = record(
-    await rpc.call("chat.send", { sessionKey, message, idempotencyKey: randomUUID() }),
-  );
+  const key = reopen ?? `agent:main:first-agent-${randomUUID()}`;
+  const { sessionKey, runId } = ui
+    ? await ui.chat(agent, message, expected, reopen)
+    : {
+        sessionKey: key,
+        runId: record(
+          await rpc.call("chat.send", { sessionKey: key, message, idempotencyKey: randomUUID() }),
+        ).runId,
+      };
+  if (reopen) {
+    assert.equal(sessionKey, reopen);
+  }
   assert.ok(typeof runId === "string" && runId);
   stage("wait for the submitted turn");
   await waitFor(
@@ -473,10 +534,10 @@ async function chat(
     record(await rpc.call("sessions.describe", { key: sessionKey, agentId: "main" })).session,
   );
   assert.ok(typeof sessionId === "string" && sessionId);
-  return { sessionId: fingerprint(sessionId), runId };
+  return { sessionId: fingerprint(sessionId), sessionKey, runId };
 }
 
-async function journey(scope: Scope, directory: string) {
+async function journey(scope: Scope, directory: string, openConsole?: OpenConsole) {
   const env = process.env;
   const model = env.OCC_TEST_QA_CODEX_MODEL;
   assert.ok(model?.trim() && model);
@@ -500,11 +561,12 @@ async function journey(scope: Scope, directory: string) {
   stage("installation and Namespace", fingerprint(f.installation.id), fingerprint(f.namespace.id));
   const afterDelete = createResourceScope({ cleanupTimeoutMs: 90_000 });
   f.resources.after(() => afterDelete.close());
+  const ui = await openConsole?.(f);
   stage("create and deploy one Agent");
-  const agent = await createAgent(f, model, token, afterDelete);
+  const { agent, initialRevision } = await createAgent(f, model, token, afterDelete, ui);
   stage("Agent", fingerprint(agent.id));
-  const initial = await deploy(f, agent);
-  const session = `agent:main:first-agent-${randomUUID()}`;
+  const initial = await deploy(f, agent, ui, initialRevision);
+  await ui?.verifyCreated(agent);
   const preference = "saffron-" + randomUUID();
   const name = "Wren-" + f.suffix;
   const marker = "ONBOARDED_" + randomUUID();
@@ -512,7 +574,7 @@ async function journey(scope: Scope, directory: string) {
   const original = await chat(
     f,
     agent,
-    session,
+    ui,
     `Complete first-run onboarding. Your name is ${name}, my name is Alex and my preferred project color is ${preference}. Use defaults for the rest. Save your name to IDENTITY.md and my preference to USER.md. Follow BOOTSTRAP.md and remove it when finished. Reply with exactly ${marker}.`,
     marker,
   );
@@ -530,46 +592,44 @@ async function journey(scope: Scope, directory: string) {
 
   stage("original chat", original.sessionId);
   stage("connect Slack and check one threaded answer");
-  await configureSlack(f, agent, slack);
-  const channel = await deploy(f, agent);
+  await configureSlack(f, agent, slack, ui);
+  const channel = await deploy(f, agent, ui);
   const first = await verifySlack(f, agent, slack);
 
   stage("Slack thread", fingerprint(first.native.sessionId));
   stage("grant one repository and verify a read and sibling denial");
-  await configureGithub(f, agent, github, afterDelete.after);
-  const repository = await deploy(f, agent);
+  await configureGithub(f, agent, github, afterDelete.after, ui);
+  const repository = await deploy(f, agent, ui);
   await verifyGithubGrant(f, agent, github);
   const git = githubChallenge(github, false);
   const gitMarker = "GIT_" + randomUUID();
-  const gitSession = `agent:main:git-${randomUUID()}`;
-  await chat(
+  const gitTurn = await chat(
     f,
     agent,
-    gitSession,
+    ui,
     `${git.prompt} Reply with exactly ${gitMarker} followed by a space and the digest.`,
     `${gitMarker} ${git.expected}`,
   );
   stage("match the GitHub command and digest to the native turn");
-  const read = await verifyGithubTurn(f, agent, github, gitSession, gitMarker, false);
+  const read = await verifyGithubTurn(f, agent, github, gitTurn.sessionKey, gitMarker, false);
 
   stage("GitHub turn", fingerprint(read.turnId));
   stage("add Linear and verify a fresh provider result");
-  await configureLinear(f, agent);
-  const plugin = await deploy(f, agent);
+  await configureLinear(f, agent, ui);
+  const plugin = await deploy(f, agent, ui);
   stage("verify the installed Linear plugin");
   await verifyLinearInstallation(f, agent);
   const linearMarker = "LINEAR_READ_" + randomUUID();
   const linear = linearChallenge(linearMarker);
-  const linearSession = `agent:main:linear-${randomUUID()}`;
   const turn = await chat(
     f,
     agent,
-    linearSession,
+    ui,
     `${linear.prompt} Reply with exactly ${linearMarker} followed by a space and the Linear label.`,
     `${linearMarker} ${linear.expected}`,
   );
   stage("match the Linear tool result to the submitted turn");
-  const tool = await verifyLinearTurn(f, agent, linearSession, linearMarker);
+  const tool = await verifyLinearTurn(f, agent, turn.sessionKey, linearMarker);
   assert.equal(tool.runId, turn.runId);
 
   stage("Linear turn", fingerprint(tool.runId));
@@ -599,14 +659,16 @@ async function journey(scope: Scope, directory: string) {
   const recall = await chat(
     f,
     agent,
-    session,
+    ui,
     "What project color did I ask you to remember during onboarding? Reply only with the exact value.",
     preference,
+    original.sessionKey,
   );
   assert.equal(recall.sessionId, original.sessionId);
   assert.notEqual(recall.runId, original.runId);
   stage("recalled chat", recall.sessionId);
   return {
+    ...(ui && { consoleProof: ui.proof }),
     installation: fingerprint(f.installation.id),
     namespace: fingerprint(f.namespace.id),
     agent: fingerprint(agent.id),
@@ -619,7 +681,7 @@ async function journey(scope: Scope, directory: string) {
   };
 }
 
-async function main() {
+async function main(openConsole?: OpenConsole) {
   const {
     GITHUB_RUN_ID: run,
     GITHUB_RUN_ATTEMPT: attempt,
@@ -630,10 +692,12 @@ async function main() {
   assert.ok(
     root && run && attempt === "1" && sha && directory === join(root, "first-agent-api-" + run),
   );
+  const scenario = openConsole ? "first-agent/console" : "first-agent/api";
+  assert.equal(process.env.OCC_TEST_FIRST_AGENT_SCENARIO, scenario);
   const scope = createResourceScope({ cleanupTimeoutMs: 1_800_000 });
   let result;
   try {
-    result = await journey(scope, directory);
+    result = await journey(scope, directory, openConsole);
   } catch (error) {
     stage("journey failed, cleaning up partial setup");
     try {
@@ -651,7 +715,7 @@ async function main() {
   await writeFile(
     join(root, "first-agent-api-result.json"),
     JSON.stringify({
-      scenario: "first-agent/api",
+      scenario,
       target: "local-k3d",
       sha,
       run,
@@ -662,7 +726,7 @@ async function main() {
   );
 }
 
-main().catch(async (error: unknown) => {
+async function reportFailure(error: unknown) {
   process.exitCode = 1;
   // A failed assertion can contain Slack or provider data. Report only the
   // local source line, as in the k3d quickstart browser check.
@@ -670,7 +734,7 @@ main().catch(async (error: unknown) => {
     const frame = error.stack
       ?.slice(error.toString().length)
       .match(
-        /^ +at [^\r\n]*\/(first-agent-(?:api|slack|github|linear)|slack-(?:delivery|web-api|native-evidence))\.ts:(\d{1,5}):\d+\)?$/m,
+        /^ +at [^\r\n]*\/(first-agent-(?:api|console(?:-create|-chat)?|slack|github|linear)|slack-(?:delivery|web-api|native-evidence)|k3d-quickstart\/browser)\.ts:(\d{1,5}):\d+\)?$/m,
       );
     if (frame) {
       stage(`failed check ${frame[1]}.ts line ${frame[2]}`);
@@ -687,6 +751,14 @@ main().catch(async (error: unknown) => {
   }
   // Provider errors and subprocess diagnostics can contain credentials.
   process.stderr.write(
-    "First Agent API failed. See the last stage. No private output was published.\n",
+    "First Agent failed. See the last stage. No private output was published.\n",
   );
-});
+}
+
+export async function runFirstAgent(openConsole?: OpenConsole) {
+  await main(openConsole).catch(reportFailure);
+}
+
+if (import.meta.main) {
+  await runFirstAgent();
+}

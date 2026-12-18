@@ -1,6 +1,7 @@
 import {
   ConnectionTemplateValidationError,
   isApprovedDestinationHost,
+  type ConnectionEndpoint,
   type ConnectionTemplateSettings,
 } from "./connection-templates.ts";
 
@@ -22,6 +23,19 @@ export function isSourceProviderPresetId(value: unknown): value is SourceProvide
   return typeof value === "string" && sourceProviderPresetIds.some((id) => id === value);
 }
 
+export const MODEL_PROVIDER_MODEL_ID_PATTERN = "^[^\\s\\x00-\\x1f\\x7f]+$";
+export const MODEL_PROVIDER_MODEL_ID_MAX_LENGTH = 256;
+const modelProviderModelIdPattern = new RegExp(MODEL_PROVIDER_MODEL_ID_PATTERN, "u");
+
+/** Apply the same ID rules to discovered and manually selected models as to catalog rows. */
+export function isModelProviderModelId(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    modelProviderModelIdPattern.test(value) &&
+    Array.from(value).length <= MODEL_PROVIDER_MODEL_ID_MAX_LENGTH
+  );
+}
+
 export interface ModelProviderModel {
   readonly id: string;
   readonly name?: string;
@@ -39,6 +53,8 @@ export interface ModelProviderSettings {
   readonly displayName: string;
   readonly baseUrl: string;
   readonly protocol: InferenceProtocol;
+  /** With no discovery, the saved rows are the entire catalog. */
+  readonly discovery?: "all" | "specific";
   readonly models: readonly ModelProviderModel[];
   readonly defaultModelId?: string;
   readonly connectionTemplateId: string;
@@ -50,6 +66,8 @@ export interface ModelProvider extends ModelProviderSettings {
 
 /** The API includes a fingerprint of the saved settings for conditional replacement. */
 export interface ModelProviderView extends ModelProvider {
+  /** Derived from the referenced Template, not a separate provider setting. */
+  readonly credentialType: "static" | "oauth2-refresh-token";
   readonly settingsFingerprint: string;
 }
 
@@ -93,21 +111,14 @@ export function inferenceKeyDestination(baseUrl: string, protocol: InferenceProt
   };
 }
 
-/** A provider can use a static credential only for a request its template approves. */
+/** An OAuth destination without an explicit POST does not authorize model inference. */
 export function modelProviderRequestApproved(
   provider: Pick<ModelProviderSettings, "baseUrl" | "protocol">,
   template: Readonly<ConnectionTemplateSettings>,
 ): boolean {
-  if (template.mode !== "static") {
-    return false;
-  }
   const request = inferenceKeyDestination(provider.baseUrl, provider.protocol);
-  return template.destinations.some((destination) => {
-    if (
-      destination.host !== request.host ||
-      destination.port !== request.port ||
-      destination.method !== request.method
-    ) {
+  function matches(destination: ConnectionEndpoint) {
+    if (destination.host !== request.host || destination.port !== request.port) {
       return false;
     }
     if (!destination.path.endsWith("/**")) {
@@ -115,5 +126,13 @@ export function modelProviderRequestApproved(
     }
     const prefix = destination.path.slice(0, -3);
     return request.path === prefix || request.path.startsWith(prefix + "/");
-  });
+  }
+  if (template.mode === "static") {
+    return template.destinations.some((row) => row.method === request.method && matches(row));
+  }
+  return (
+    template.mode === "manual" &&
+    template.configured &&
+    template.destinations.some((row) => row.methods?.includes(request.method) && matches(row))
+  );
 }

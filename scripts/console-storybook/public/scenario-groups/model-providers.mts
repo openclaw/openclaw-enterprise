@@ -35,12 +35,14 @@ export const modelProviderScenarios = {
     ...catalog,
     name: "Administrator",
     description:
-      "An administrator manages two Installation providers that use different API formats and static templates.",
+      "An administrator manages Installation providers that use API keys or OAuth accounts.",
     steps: [
+      "Edit Research OAuth. Check that its template uses an OAuth account. The API key template also matches the endpoint. Cancel.",
       "Edit Team gateway. Check the private IPv4 address and port 8443 in the POST request. Chat Completions supports OpenClaw. Cancel.",
       "Edit Research inference. Change the API format to Chat Completions. Check the request path and the warning for Codex. The previous template no longer matches.",
       "Cancel and choose Add model provider. Enter a name and use https://models.example.com/team/ai/ as the base URL. Check that the preview and Create connection template both show POST /team/ai/responses.",
-      "Save the template. Add two model IDs, select a default and save the provider. Reopen the provider to inspect the selection.",
+      "Check the separate GET /team/ai/models preview. Save the template and choose Specific models. Add two model IDs and select a default.",
+      "Turn credential filtering off to remove the GET preview, then turn it on, save and reopen the provider.",
     ],
   },
   modelProvidersCreator: {
@@ -48,7 +50,7 @@ export const modelProviderScenarios = {
     name: "Agent creator",
     description: "A member browses the providers and models available to Agents in Engineering.",
     steps: [
-      "Check the model names, IDs and defaults. Look for qwen3-32b, which has no display name. The member cannot add or edit providers.",
+      "Research inference offers all discovered models. Team gateway lists specific models filtered by credential. The member cannot add or edit providers.",
       "Switch to Research. Confirm that the Engineering models disappear. Switch back to Engineering to see the catalog again.",
     ],
   },
@@ -68,7 +70,7 @@ export const modelProviderScenarios = {
     ...catalog,
     name: "Administrator load failed",
     rules: [{ path: "/model-providers", status: 503, code: "DEPENDENCY_UNAVAILABLE", once: true }],
-    description: "The first catalog read fails. Reload the provider list to see both providers.",
+    description: "The first catalog read fails. Reload the provider list to see the providers.",
   },
   modelProvidersCreatorEmpty: {
     ...creator,
@@ -90,7 +92,7 @@ export const modelProviderScenarios = {
       { path: availableProviders, status: 503, code: "DEPENDENCY_UNAVAILABLE", once: true },
     ],
     description:
-      "Retry the failed Namespace request. Check that both providers appear without editing controls.",
+      "Retry the failed Namespace request. Check that the providers appear without editing controls.",
   },
   modelProvidersDenied: {
     ...creator,

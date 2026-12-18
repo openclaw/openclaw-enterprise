@@ -1,18 +1,15 @@
 ---
 created: 2026-10-20
-updated: 2026-12-16
-last_updated_session: authoring-run/2d546e68-2ce6-4639-91fc-91997c9781c5
+updated: 2026-12-18
+last_updated_session: authoring-run/a802a331-c31b-4b98-9497-096865ff9f2e
 ---
 
 # Console Agent creation
 
 ## Overview
 
-Trace how the Console saves an Agent draft or queues guided provisioning after
-checking the selected model, Plugins, and repositories. The
-[parent flow](../platform-console.md) authorizes the page. The
-[creation reference](../../reference/console/create-and-deploy.md) owns the
-operator procedure.
+The [Console](../platform-console.md) checks model, Plugins and repositories
+before [saving or provisioning](../../reference/console/create-and-deploy.md) an Agent.
 
 ## Entry Points
 
@@ -72,29 +69,38 @@ filtering is local. Credential, provider, and Harness changes invalidate pending
 Catalog `403` clears cached choices, details, setup, and pagination but retains the draft and query. The refusal shows the request ID and **Load plugins**.
 Check Namespace Agent `create` or hosted Credential Source `operate`. Submission checks still apply.
 
-`credential-source-picker.mts:createCredentialSourcePicker` discovers readable Sources in the Agent Namespace. Selection retains the canonical ID; the save checks exact Source `operate`. Discovery failure does not prove that a known Source is missing. Credential and Harness changes clear incompatible choices and pending discovery.
+`credential-source-picker.mts:createCredentialSourcePicker` lists readable Namespace Sources.
+Selection retains the canonical ID. Failed discovery does not invalidate known IDs.
+Credential or Harness changes clear incompatible choices and pending discovery.
 
 ### 2. Choose a model and starter Configuration
 
-On Dedicated proxy installations, `create.mts:addModelProvider` opens the
-provider editor for Installation administrators. After a confirmed save,
-`agents/named-provider-choices.mts:namedProviderChoices` reloads the Namespace
-catalog and selects the provider if it supports an available Harness.
+Create Agent and the credential editor offer saved providers only when
+`installation-capabilities.ts:readModelCapabilities` reports `savedModelProviders`.
+Proxy delivery alone is insufficient.
 
-`create.mts:updateModelConfiguration` preserves authored `plugins.allow` and
-`plugins.deny` while changing Codex runtime wiring. Missing or empty allowlists
-remain unrestricted. An explicit `plugins.entries.codex.enabled` set to `false`
-survives a round trip. Dedicated Codex enables the plugin at startup after admission.
-Returning to OpenClaw through the Harness selector or model JSON restores the
-disabled entry if its Dedicated projection is unchanged. Operator edits and
-deletions persist. Server preflight and provisioning
-admission still apply. A refusal leaves the editable Configuration unchanged.
-See [runtime admission](../../reference/harness-execution.md#native-runtime-selection).
+`create.mts:addModelProvider` opens the editor for Installation administrators.
+After save, `namedProviderChoices` reloads the Namespace catalog and selects
+the provider if a compatible Harness exists.
 
-Saved providers show a checklist. Built-ins offer **Choose multiple models**.
-`applyModelChoices` updates the catalog and model policies. The radio button
-sets `agents.defaults.model` without changing fallbacks. Saved Configurations
-and pending requests lock the picker.
+`create.mts:updateModelConfiguration` preserves `plugins.allow` and
+`plugins.deny`. Missing or empty allowlists remain unrestricted. Dedicated
+Codex enables its plugin at startup after admission. Switching back through
+Harness or JSON restores explicit `plugins.entries.codex.enabled: false`
+unless edited or deleted. Server preflight and provisioning refusals leave
+Configuration unchanged. See [runtime admission](../../reference/harness-execution.md#native-runtime-selection).
+
+[Changing Sources](../../../apps/controller/src/console/agents/named-provider-choices.mts) cancels pending lookups.
+[`SetupDiscovery.discoverAgentModels`](../../../packages/occ/src/setup-discovery.ts)
+checks access and destination before and after TokenService resolves the credential.
+OCC [lists models](../../../apps/controller/src/connections/model-discovery.ts)
+and filters them by [provider mode](../../reference/drivers/kubernetes-compute/model-provider.md#saved-model-providers).
+If `applyDiscoveredModels` fails, JSON and Undo history survive.
+Correct the draft and select **Retry model discovery**.
+
+Saved providers show checklists; built-ins offer **Choose multiple models**.
+`applyModelChoices` updates catalog and policies. Default selection sets
+`agents.defaults.model`, preserving fallbacks. Saved Configurations and pending requests lock choices.
 
 When `setModelFieldValue` replaces edited Model ID or Configuration JSON, it
 clears that field’s Undo and Redo history, including unrelated edits. This
@@ -147,8 +153,8 @@ Native Git uses its GitHub App Client and repository grants independently of
 [Per-repository access](../../guides/topics/agent-sandbox-policy.md#set-github-access-before-the-first-deployment)
 defaults to delegated limits. Add a repository to **Save Agent draft**.
 **Create Agent** warns when you skip available repositories. Select them
-in the draft before deployment to request access. Agent creation accepts
-`repositoryAccess` and rejects a separate `repositoryNetworkPolicy`.
+in the draft before deployment to request access. The Console saves these choices in
+`repositoryAccess`.
 
 Guided provisioning requires Dedicated support and a ready Namespace. It accepts
 a selected or fixed Preset model Source and Configuration bindings. Binding a Plugin
@@ -161,14 +167,16 @@ Retrying after a failed job returns `409` uses a new ID.
 Preflight and save send `modelProviderId`. [OCC resolves the models and endpoint at admission](../harness-execution-topology.md#1-freeze-gateway-and-harness-settings).
 
 **Model credential** lists readable, ready Namespace Sources. Saved providers
-require a static Source with the same Template ID. Other Sources follow the
-[delivery profile's selection rules](../../reference/credential-sources/managed-static.md#console).
+match Template ID and Source type. For manual OAuth,
+[`harness-auth.mts`](../../../apps/controller/src/console/agents/harness-auth.mts)
+offers browser consent and selects the returned Source. Other Sources follow
+[delivery profile rules](../../reference/credential-sources/managed-static.md#console).
 
 `create.mts:openModelCredentialDialog` checks placement before
-[creating a Source](credential-sources.md#3-register-a-static-source). Cancel
-keeps the selection. A confirmed save selects the new Source. The Agent request
-records its ID in `harnessAuth.sourceId` and `credentialSources`. Known bindings
-require exact Source `operate` and can be used without discovery `read`.
+[creating a static Source](credential-sources.md#3-register-a-static-source).
+Cancel retains the selection. Save selects the new Source. The Agent records
+its ID in `harnessAuth.sourceId` and `credentialSources`. Known bindings
+require Source `operate`, not discovery `read`.
 
 For a Preset's fixed `runtime`, `checkRuntimeBinding` checks Compute support. A
 `harnessAuth.method` refusal disables **Create Agent** and explains the remedy.
@@ -228,10 +236,7 @@ the response includes `nativeAdmin` and the form offers **Enable browser chat**.
 access checks. A failed permission read adds **Retry permission check**, which
 rereads only that answer. A retry that refuses create shows the refusal a fresh load shows,
 without the form. Failed Agent writes retain Configuration ID
-and lock JSON/Harness for explicit reuse. First legacy GitHub drafts with saved grants
-require **Review saved GitHub access**; failed or unconfirmed review blocks deployment
-until review succeeds or the draft is reloaded and checked. Deployment rejects
-a stale policy version with `409`. Automatic GitHub App access skips this review. Writes never retry automatically; drafts save no version and start no runtime.
+and lock JSON/Harness for explicit reuse. Writes never retry automatically; drafts save no version and start no runtime.
 
 `agents/harness-auth.mjs` edits bindings and shows
 [Credential Source identities](credential-sources.md),
@@ -259,7 +264,12 @@ Switching methods hides that feedback without changing the lookup or saved choic
 
 ## Changelog
 
+- 2026-12-18 02:10: Check saved provider support before account enrollment. (authoring-run/a802a331-c31b-4b98-9497-096865ff9f2e - 667ecd6141a776f297e9cd083e2a487f124cb0ce)
+- 2026-12-17 23:40: Remove the separate repository policy review before deployment. (authoring-run/4211d8eb-45c9-4ae9-b086-2aba8668a6c3 - f20897d66e18902b7a3c40992f2158f769be7ea7)
+- 2026-12-17 22:28: Trace account selection for a saved Model Provider. (authoring-run/25cfba32-f5c4-4473-90c2-6b331e3bdb26 - 0086c25c9a736f3f147373cc498689c2171b68d3)
+- 2026-12-17 19:31: Trace model lookup in OCC. (authoring-run/75931e4d-87bc-4be2-a0f7-f0fe3d50ea07 - 211ac0b8321dea31c0534ef95c3d87302aad26fb)
 - 2026-12-16 11:23: Trace adding a provider before choosing its models and default. (authoring-run/2d546e68-2ce6-4639-91fc-91997c9781c5 - 296f1f205e)
+- 2026-12-16 00:59: Trace model discovery after Source selection. (authoring-run/46423dec-5bd5-493a-afd7-0d630b9364d5 - 623c10cd610c076886fc5076b44753ed5d72a080)
 - 2026-12-15 21:12: Trace the model checklist and the default for new sessions. (authoring-run/f1c0b9e3-4b04-4f71-8a2e-4640aa8f010f - 45711434f13cbd676c99b4026f9410bd8fc03915)
 - 2026-12-15 03:39: Preserve shared Git access on refresh. (authoring-run/b7028b67-e384-43d0-adc7-a716ecfe3588 - 340b293db24f370cce5732247fb51db954f1971c)
 - 2026-12-14 19:00: Trace saved provider selection and Source matching. (authoring-run/998545ab-3c6e-40d5-99e7-2a7fac0b2de5 - 882dc0f3c3739aa85b0fe4a8c5d93caa84bc5c13)

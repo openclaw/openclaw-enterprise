@@ -76,10 +76,11 @@ for requirement/grant comparisons, fallback-source observations and proof limits
 ## Private inference
 
 Run [Dedicated Codex and OpenClaw](../../scripts/ci/test-suites/openshell-private-model.json)
-in parallel against controlled HTTPS Responses servers. Each test has its
-own database and namespaces in the same disposable cluster. Use the
-[OpenShell test prerequisites](openshell.md#openshell) with a local controller
-build. Each test creates a synthetic key and needs no provider account.
+in parallel against controlled HTTPS servers. Each test has its
+own database and namespaces in the same disposable cluster. For a local
+controller build, [export `NODE_BASE_IMAGE`](openshell.md#openshell)
+to an approved Node 24 image pinned by digest. The tests use synthetic
+credentials, a local OAuth issuer and scripted model replies.
 
 ```sh
 (
@@ -92,10 +93,18 @@ build. Each test creates a synthetic key and needs no provider account.
 )
 ```
 
-The server checks the injected key and a tool result over the Service’s
-private IPv4 address and DNS name on port 8443. Between those turns, a closed
-port blocks Codex startup and a certificate name mismatch blocks OpenClaw
-startup. Both must recover with the valid Service name. These tests do not
+The server runs on the private k3d network outside the
+[protected cluster ranges](../reference/drivers/kubernetes-compute/configuration.md#network).
+Each Harness first calls the private IPv4 address on port 8443 with a static
+key. A closed port then blocks Codex startup. A certificate name mismatch
+blocks OpenClaw startup.
+
+Both recover using a saved provider at a headless Service’s DNS name.
+The test simulates the browser redirect and exchanges the code through OCC.
+The server checks the injected token and tool result before and after renewal
+on the same revision. Codex uses Responses. OpenClaw uses Chat Completions.
+After withdrawal, the Supervisor must deny the next attempt in the same Sandbox.
+The server must receive no new authenticated request. These tests do not
 check model quality or enforce TLS for arbitrary Sandbox clients.
 
 ## Outages

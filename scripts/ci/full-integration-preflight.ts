@@ -533,7 +533,7 @@ async function main() {
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.main) {
   main().catch((error: unknown) => {
     console.error(field(error, "message"));
     process.exit(1);

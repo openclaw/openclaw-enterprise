@@ -52,6 +52,7 @@ Stores Agent drafts, their desired runtime state, and the selected version refer
 - `model_provider_id` (optional Installation provider for the next deployment)
 - `backend_id`
 - `execution_mode`
+- `platform_drivers` (draft IDs), `platform_state` (last published detach, audited stop and withdrawals)
 - `gateway_managed_mode`
 - `network_proxy_url`
 - `network_proxy_credential_source_id`
@@ -98,6 +99,7 @@ For new revisions, `admitted_spec` records the selected Sources and any
 - `id`
 - `namespace_id`
 - `agent_id`
+- `platform` (private frozen registration inputs)
 - `revision_number`
 - `development` (the deployer’s [choice for this revision](../agents/deployment.md#development-mode))
 - `backend_id`
@@ -164,7 +166,7 @@ Stores the scope, authentication method, and current version of each Connection 
 - `namespace_id`
 - `display_name`
 - `current_version`, `static_key`
-- `installation_static_template_id` (generated reference for shared providers)
+- `installation_template_id` (generated reference for shared providers)
 - `current_oauth_version`, `current_static_version` (generated current-version references)
 - `created_at`
 
@@ -173,7 +175,7 @@ Stores the scope, authentication method, and current version of each Connection 
 Stores the Installation catalog and the Template that approves each inference request.
 
 - `id`, `display_name`, `base_url`, `protocol`
-- `models`, `default_model_id`, `connection_template_id`
+- `discovery`, `models`, `default_model_id`, `connection_template_id`
 
 ### `static_key_template_versions`
 
