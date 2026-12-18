@@ -25,6 +25,7 @@ import {
   PushAgentCredentialsBody,
   PushAgentCredentialsResponse,
   RegisterGcpWorkloadIdentitySourceBody,
+  RegisterJwtBearerSourceBody,
   RegisterGitHubAppTokenServiceSourceBody,
   RegisterTokenServiceSourceBody,
   StaticKeyConnectionTemplateVersionSchema,
@@ -211,6 +212,7 @@ const SHARED_SCHEMAS = [
   ModelProviderSchema,
   RegisterTokenServiceSourceBody,
   RegisterGcpWorkloadIdentitySourceBody,
+  RegisterJwtBearerSourceBody,
   RegisterGitHubAppTokenServiceSourceBody,
   UpdateTokenServiceSourceBody,
   PushAgentCredentialsBody,
@@ -465,6 +467,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           schema.title ??= schema.$id;
           switch (schema.$id) {
             case "RegisterTokenServiceSourceBody":
+            case "RegisterJwtBearerSourceBody":
             case "RegisterGcpWorkloadIdentitySourceBody":
             case "RegisterGitHubAppTokenServiceSourceBody":
             case "UpdateTokenServiceSourceBody":

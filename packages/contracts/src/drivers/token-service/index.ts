@@ -91,6 +91,12 @@ export interface StaticSourceRegistrationInput extends SourceRegistration {
   readonly connectionTemplateId?: string;
 }
 
+export interface JwtBearerSourceRegistrationInput extends SourceRegistration {
+  readonly type: "oauth2-jwt-bearer";
+  readonly connectionTemplateId: string;
+  readonly credentialClientId: string;
+}
+
 export interface GcpWorkloadIdentityRegistrationInput extends SourceRegistration {
   readonly type: "gcp-workload-identity";
   readonly connectionTemplateId: string;

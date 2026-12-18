@@ -3764,7 +3764,7 @@ List registered credential clients
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `data` | `array<object or object>` | Yes | — |
+| `data` | `array<object or object or object>` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.githubAppRegistration` | `object` | No | — |
 | `meta.githubAppRegistration.appId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
@@ -3842,6 +3842,20 @@ Register an OAuth or GitHub App credential client
 | `namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `tokenEndpointAuthMethod` | `"none" or "client_secret_basic" or "client_secret_post"` | Yes | — |
 
+**`kind: "oauth2-signing"`**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `connectionTemplateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `connectionTemplateVersion` | `integer` | Yes | minimum: 1; Approve this current JWT Bearer Template version, including its token URL, claims, scopes and destinations. |
+| `displayName` | `string` | Yes | min length: 1; max length: 200 |
+| `issuer` | `string` | Yes | min length: 1; pattern: `\S` |
+| `keyId` | `string` | No | min length: 1; pattern: `\S` |
+| `kind` | `"oauth2-signing"` | Yes | — |
+| `namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `privateKey` | `string` | Yes | min length: 1; max length: 20000 |
+| `subject` | `string` | No | min length: 1; pattern: `\S` |
+
 **Register the GitHub App configured in the registry file (required fields: `kind`, `displayName`, `appId`, `privateKey`)**
 
 | Field | Type | Required | Constraints |
@@ -3907,7 +3921,7 @@ Example request
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `data` | `object or object` | Yes | — |
+| `data` | `object or object or object` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -4241,7 +4255,7 @@ Example request
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `data` | `object or object` | Yes | — |
+| `data` | `object or object or object` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -4524,6 +4538,13 @@ Rotate credential client private material
 | `clientSecret` | `string` | Yes | min length: 1; max length: 4096 |
 | `kind` | `"oauth2"` | Yes | — |
 
+**`kind: "oauth2-signing"`**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `kind` | `"oauth2-signing"` | Yes | — |
+| `privateKey` | `string` | Yes | min length: 1; max length: 20000 |
+
 **`kind: "github-app"`**
 
 | Field | Type | Required | Constraints |
@@ -4558,7 +4579,7 @@ Example request
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `data` | `object or object` | Yes | — |
+| `data` | `object or object or object` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -16051,7 +16072,7 @@ List readable credential sources without revealing credential values
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `data` | `array<object or object or object or object or object>` | Yes | — |
+| `data` | `array<object or object or object or object or object or object>` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -16177,6 +16198,17 @@ An Installation administrator selects a workload identity Template and the Googl
 | `serviceAccountEmail` | `string` | Yes | max length: 254; pattern: `^[a-z0-9][-a-z0-9.]*@[a-z0-9][-a-z0-9.]*[.]gserviceaccount[.]com$` |
 | `type` | `"gcp-workload-identity"` | Yes | — |
 
+**RegisterJwtBearerSourceBody (required fields: `name`, `type`, `connectionTemplateId`, `clientId`)**
+
+An Installation administrator enrolls a signing Client in the Namespace with the JWT Bearer Template approved at registration. Requires Source create in the Namespace.
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `clientId` | `string` | Yes | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `connectionTemplateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `name` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
+| `type` | `"oauth2-jwt-bearer"` | Yes | — |
+
 **RegisterGitHubAppTokenServiceSourceBody (required fields: `name`, `type`, `clientId`, `repositoryRefs`)**
 
 Register a GitHub App installation Source. Select a registered App client. OCC verifies the App, installation and permissions for the selected repositories. Agent access requires a separate grant.
@@ -16221,7 +16253,7 @@ Example request
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `data` | `object or object or object or object or object` | Yes | — |
+| `data` | `object or object or object or object or object or object` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -16322,7 +16354,7 @@ Get one readable credential source and its available status
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `data` | `object or object or object or object or object` | Yes | — |
+| `data` | `object or object or object or object or object or object` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -16429,7 +16461,7 @@ Example request
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `data` | `object or object or object or object or object` | Yes | — |
+| `data` | `object or object or object or object or object or object` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -16496,7 +16528,7 @@ Renew an OAuth or GitHub App installation credential source
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `data` | `object or object or object or object or object` | Yes | — |
+| `data` | `object or object or object or object or object or object` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -18481,6 +18513,7 @@ Reusable schema names are referenced by operation request and response tables.
 | `PushAgentCredentialsResponse` | `object` |
 | `RegisterGcpWorkloadIdentitySourceBody` | `object` |
 | `RegisterGitHubAppTokenServiceSourceBody` | `object` |
+| `RegisterJwtBearerSourceBody` | `object` |
 | `RegisterTokenServiceSourceBody` | `object` |
 | `ScimAdministrationError` | `object` |
 | `ScimConfigurationStatus` | `object` |

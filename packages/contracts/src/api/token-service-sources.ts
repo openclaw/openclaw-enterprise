@@ -34,6 +34,21 @@ export const RegisterTokenServiceSourceBody = Type.Object(
   },
 );
 
+export const RegisterJwtBearerSourceBody = Type.Object(
+  {
+    name: Name,
+    type: Type.Literal("oauth2-jwt-bearer"),
+    connectionTemplateId: ConnectionTemplateId,
+    clientId: CredentialClientId,
+  },
+  {
+    $id: "RegisterJwtBearerSourceBody",
+    additionalProperties: false,
+    description:
+      "An Installation administrator enrolls a signing Client in the Namespace with the JWT Bearer Template approved at registration. Requires Source create in the Namespace.",
+  },
+);
+
 export const RegisterGcpWorkloadIdentitySourceBody = Type.Object(
   {
     name: Name,
