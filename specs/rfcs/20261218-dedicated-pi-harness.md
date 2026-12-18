@@ -9,7 +9,7 @@ author: rrbanda
 - **ID:** RFC-20261218-dedicated-pi-harness
 - **Created:** 2026-12-18
 - **Last updated:** 2026-12-18
-- **RFC PR:** Pending the pull request that adds this file.
+- **RFC PR:** https://github.com/openclaw/openclaw-enterprise/pull/8928
 - **Implementation plan:** `specs/plans/20261218-dedicated-pi-harness.md` is the next document. This change does not add it.
 - **Related:** [Harness execution](../../docs/reference/harness-execution.md#supported-topology), [development mode](../../docs/reference/agents/deployment.md#development-mode), [model providers](../../docs/reference/drivers/kubernetes-compute/model-provider.md)
 
