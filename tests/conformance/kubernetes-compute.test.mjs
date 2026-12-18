@@ -1282,34 +1282,28 @@ for (const { name, ...auth } of [
 }
 
 test("saved OAuth model providers use API-key startup on both dedicated Harnesses", async () => {
-  for (const harnessId of ["codex", "openclaw"]) {
+  const modelProviderId = "mpr_00000000-0000-4000-8000-000000000001";
+  for (const id of ["codex", "openclaw"]) {
     let launch;
-    const sandbox = managedSandbox((requirements) => {
+    const sandboxDriver = managedSandbox((requirements) => {
       launch = requirements;
     });
-    const staged = stagedManagedRelease(sandbox, { harnessId });
-    const { revision } = staged;
+    const staged = stagedManagedRelease(sandboxDriver, { harnessId: id });
+    const account = {
+      ...staged.revision.credentialSources[0],
+      sourceType: "oauth2-refresh-token",
+      connectionTemplate: { id: "ctp_00000000-0000-4000-8000-000000000002", version: 1 },
+    };
     const fixture = dedicatedFirstDeployFixture({
       ...staged,
-      sandboxDriver: sandbox,
+      sandboxDriver,
       revision: {
-        ...revision,
+        ...staged.revision,
         plugins: undefined,
-        sandboxDriverId: sandbox.id,
-        harness: {
-          id: harnessId,
-          version: "1.0.0",
-          mode: "dedicated",
-          modelProviderId: "mpr_00000000-0000-4000-8000-000000000001",
-        },
-        configuration: createHarnessConfiguration(harnessId, "gpt-5"),
-        credentialSources: [
-          {
-            ...revision.credentialSources[0],
-            sourceType: "oauth2-refresh-token",
-            connectionTemplate: { id: "ctp_00000000-0000-4000-8000-000000000002", version: 1 },
-          },
-        ],
+        sandboxDriverId: sandboxDriver.id,
+        harness: { id, version: "1.0.0", mode: "dedicated", modelProviderId },
+        configuration: createHarnessConfiguration(id, "gpt-5"),
+        credentialSources: [account],
       },
     });
     await fixture.prepare();
@@ -1318,21 +1312,12 @@ test("saved OAuth model providers use API-key startup on both dedicated Harnesse
     assert.equal(launch.loginMode, "api_key");
 
     // A template-backed Source must not acquire the built-in account login.
-    const deployment = revision.credentialDeployment;
-    const [binding] = deployment.bindings;
+    const mismatch = structuredClone(fixture.revision);
+    mismatch.credentialDeployment.bindings[0].projection.environment = "CODEX_ACCESS_TOKEN";
     assert.throws(
       () =>
-        fixture.driver.validateExecutionAdmission(
-          {
-            ...fixture.revision,
-            credentialDeployment: {
-              ...deployment,
-              bindings: [{ ...binding, projection: { environment: "CODEX_ACCESS_TOKEN" } }],
-            },
-          },
-          staged.credentialDeliveryRegistration,
-        ),
-      /model credential/i,
+        fixture.driver.validateExecutionAdmission(mismatch, staged.credentialDeliveryRegistration),
+      /model credential does not match Codex account login/,
     );
   }
 });

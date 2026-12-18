@@ -53,7 +53,7 @@ import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
 import { InMemoryPlatformState } from "../../packages/occ/src/index.ts";
 import { apiErrorResponse, proxyErrorResponse } from "../helpers/api-error-response.ts";
-import { controlledOAuthIssuer } from "../helpers/oauth-issuer.ts";
+import { modelAccount } from "../helpers/model-account.ts";
 import { createProxyModelFixture } from "./console-proxy-model-fixture.ts";
 import {
   accessBindingPostRequests,
@@ -2312,16 +2312,8 @@ test("Agent creation blocks an incompatible fallback after changing provider unt
 });
 
 test("Create Agent connects a saved provider account and discovers models with its OAuth Source", async (t) => {
-  const issuer = await controlledOAuthIssuer(t);
-  issuer.setTokenHandler(() =>
-    Response.json({
-      access_token: "synthetic-model-access",
-      refresh_token: "synthetic-model-refresh",
-      token_type: "Bearer",
-      expires_in: 3600,
-      scope: "models.read",
-    }),
-  );
+  const account = await modelAccount(t);
+  const { issuer } = account;
   const { fixture, namespace } = await createProxyModelFixture(t, "Model accounts", {
     defaultPresets: [defaultCodexPreset],
     publicOrigin: true,
@@ -2330,42 +2322,23 @@ test("Create Agent connects a saved provider account and discovers models with i
   const host = "inference.example.com";
   const template = await fixture.request("POST", "/connection-templates", {
     body: {
-      displayName: "Research sign-in",
-      mode: "manual",
-      issuer: issuer.issuer,
-      authorizationUrl: issuer.authorizationUrl,
-      tokenUrl: issuer.tokenUrl,
-      scopes: ["models.read"],
+      ...account.template,
       destinations: [{ methods: ["POST"], host, port: 443, path: "/team/responses" }],
     },
   });
   assert.equal(template.status, 201, JSON.stringify(template.body));
   const client = await fixture.request("POST", "/credential-clients", {
-    body: {
-      kind: "oauth2",
-      namespaceId: namespace.id,
-      displayName: "Research client",
-      issuer: issuer.issuer,
-      allowedTokenUrls: [issuer.tokenUrl],
-      clientId: "research-console",
-      tokenEndpointAuthMethod: "none",
-    },
+    body: { ...account.client, namespaceId: namespace.id },
   });
   assert.equal(client.status, 201, JSON.stringify(client.body));
-  // Simulate the provider login only. The real callback exchanges the code with a controlled TLS issuer.
   const { page } = await newPage(t, fixture);
   await page.context().route(`${issuer.authorizationUrl}?*`, async (route) => {
-    const params = new URL(route.request().url()).searchParams;
-    assert.equal(params.get("redirect_uri"), template.data.current.redirectUri);
-    const state = params.get("state");
-    assert.ok(state);
-    const callback = new URL(template.data.current.redirectUri);
-    callback.search = new URLSearchParams({ state, code: "synthetic-code" }).toString();
+    const callback = account.authorize(route.request().url(), template.data.current.redirectUri);
     await route.fulfill({ status: 302, headers: { location: callback.href } });
   });
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
     assert.equal(url, `https://${host}/team/models`);
-    assert.equal(new Headers(init.headers).get("authorization"), "Bearer synthetic-model-access");
+    assert.equal(new Headers(init.headers).get("authorization"), "Bearer " + account.access);
     return Response.json({ data: [{ id: "research-chat" }] });
   });
   await routeInstallationWithoutProvisioning(page, fixture);

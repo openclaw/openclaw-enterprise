@@ -40,6 +40,7 @@ import type { servePluginDiscovery } from "../plugin-discovery-fixture.mts";
 import {
   previewChannelProxyCredential,
   previewModelSources,
+  previewResearchAccount,
   previewTemplateSource,
 } from "./credential-sources.mts";
 
@@ -419,25 +420,6 @@ const providerWithKey = {
     { selector: "#agent-model-credential", value: researchCredential.id },
   ],
 } as const;
-const researchAccount = {
-  ...oauthSource(savedTemplateOAuthId, "Research account"),
-  connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000027",
-  directCapable: false,
-  consent: {
-    kind: "connection_template",
-    version: 1,
-    ownerPrincipalId: "storybook-operator",
-    oauthClientId: "ccr_00000000-0000-4000-8000-000000000027",
-    issuer: "https://identity.example.com",
-    tokenUrl: "https://identity.example.com/token",
-    clientId: "research-demo",
-    requestedScopes: ["models.read"],
-    grantedScopes: ["models.read"],
-    destinations: [
-      { methods: ["POST"], host: "inference.research.example", port: 8443, path: "/v1/responses" },
-    ],
-  },
-} satisfies CredentialSourceResponse["data"];
 const oauthProviderForm = {
   ...providerForm,
   actions: [
@@ -495,7 +477,7 @@ export const createAgentFormScenarios = {
   createOAuthModelProvider: {
     ...oauthProviderForm,
     name: "Saved provider with an OAuth account",
-    initialCredentialSources: [researchAccount, ...providerForm.initialCredentialSources],
+    initialCredentialSources: [previewResearchAccount, ...providerForm.initialCredentialSources],
     description:
       "Use an existing account or connect another account with the provider’s OAuth template.",
     steps: [

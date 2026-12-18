@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomBytes, randomUUID, scryptSync } from "node:crypto";
+import { randomBytes, scryptSync } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { isIPv4 } from "node:net";
 import { isApprovedDestinationHost } from "../../packages/contracts/src/index.ts";
@@ -20,6 +20,7 @@ export async function startPrivateModel({
   network,
   image,
   credential,
+  account,
   harnessId,
   applyManifest,
   kubectl,
@@ -30,6 +31,7 @@ export async function startPrivateModel({
   network: string;
   image: string;
   credential: string;
+  account: { access: string; renewed: string };
   harnessId: "codex" | "openclaw";
 }) {
   const name = `private-model-${harnessId}`;
@@ -43,11 +45,12 @@ export async function startPrivateModel({
   assert.match(network, /^k3d-[a-z0-9-]+$/);
   assertDockerImageId(image, "OCC_DOCKER_RUNTIME_IMAGE");
   const salt = randomBytes(16);
-  const access = randomUUID();
-  const renewed = randomUUID();
-  const refresh = randomUUID();
   const digest = (value: string) => scryptSync(value, salt, 32).toString("hex");
-  const hashes = { static: digest(credential), access: digest(access), renewed: digest(renewed) };
+  const hashes = {
+    static: digest(credential),
+    access: digest(account.access),
+    renewed: digest(account.renewed),
+  };
   const owner = `org.openclaw.test.private-model=${namespace}`;
   const launch = runDocker([
     "run",
@@ -187,8 +190,6 @@ export async function startPrivateModel({
     return events;
   }
   return {
-    access,
-    renewed,
     serviceUrl: `https://${service}:8443/v1`,
     ipUrl: `https://${ip}:8443/v1`,
     untrustedUrl: `https://${alias}:8443/v1`,
@@ -196,22 +197,6 @@ export async function startPrivateModel({
     prompt: "OCE_PRIVATE_TOOL",
     async authenticatedRequests() {
       return (await readEvents()).filter((event) => event.authenticated).length;
-    },
-    // The issuer signs in once and mints a distinct bearer token on renewal.
-    answerToken({ parameters }: { parameters: URLSearchParams }) {
-      const renewal = parameters.get("grant_type") === "refresh_token";
-      if (renewal) {
-        assert.ok(parameters.get("refresh_token") === refresh);
-      } else {
-        assert.equal(parameters.get("grant_type"), "authorization_code");
-      }
-      return Response.json({
-        token_type: "Bearer",
-        access_token: renewal ? renewed : access,
-        refresh_token: refresh,
-        expires_in: 3600,
-        scope: "inference",
-      });
     },
     async assertToolRoundTrip(baseUrl: string, caller: keyof typeof hashes) {
       const host = new URL(baseUrl).host;

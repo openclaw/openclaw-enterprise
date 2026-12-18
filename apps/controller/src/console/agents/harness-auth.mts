@@ -1,5 +1,4 @@
 import type {
-  ConnectionTemplate,
   CredentialSourceReference,
   HarnessAuthBinding,
   InstallationCapabilities,
@@ -8,9 +7,8 @@ import type {
 import { namedDenial, requestFailure, responseFields } from "../api-client.mjs";
 import { button, element, setUnavailable, statusBlock } from "../dom.mjs";
 import { normalizeOpenAiBaseUrl } from "../openai-endpoint-url.mjs";
-import { modelProviderRequestApproved } from "../model-provider-contract.mjs";
+import { providerAccountTemplate } from "../model-providers.mjs";
 import { describeFailure } from "./list.mjs";
-import { isOAuthTemplate } from "../credential-consent.mjs";
 import {
   createFailure,
   createSourceDialog,
@@ -298,18 +296,11 @@ export async function connectModelAccount(
     element("p", { role: "status" }, "Loading the provider’s connection template…"),
   );
   try {
-    const templates = (await context.request(
-      base + "/connection-templates",
-    )) as ConnectionTemplate[];
+    const selected = await providerAccountTemplate(context, base, provider);
     if (!current()) {
       return;
     }
-    const selected = templates.find((t) => t.id === provider.connectionTemplateId);
-    if (
-      !selected ||
-      !isOAuthTemplate(selected) ||
-      !modelProviderRequestApproved(provider, selected.current)
-    ) {
+    if (!selected) {
       dialog.body.replaceChildren(
         statusBlock(
           "warning",

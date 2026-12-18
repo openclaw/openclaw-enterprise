@@ -71,7 +71,8 @@ import {
   buildSandboxInstallation,
   loadSelectedOpenShellAgentInstallation,
 } from "./sandbox-driver-installation-fixture.ts";
-import { fixtureOAuthIssuer, oauthIssuerWithTransport } from "../helpers/oauth-issuer.ts";
+import { modelAccount } from "../helpers/model-account.ts";
+import { oauthIssuerWithTransport } from "../helpers/oauth-issuer.ts";
 
 import {
   assertNoStagedCredentialMaterial,
@@ -539,32 +540,8 @@ test(
     skip: databaseUrl ? false : "Set OCC_TEST_DATABASE_URL to a migrated PostgreSQL fixture.",
   },
   async (t) => {
-    const modelIssuer = "https://accounts.models.example.test";
-    const modelEndpoints = {
-      issuer: modelIssuer,
-      authorizationUrl: modelIssuer + "/authorize",
-      tokenUrl: modelIssuer + "/token",
-    };
-    const initialToken = randomUUID();
-    const renewedToken = randomUUID();
-    const modelRefreshToken = randomUUID();
-    const modelOAuth = fixtureOAuthIssuer(
-      modelEndpoints,
-      ["client_secret_basic"],
-      async (_, init) => {
-        const form = new URLSearchParams(String(init?.body));
-        const refresh = form.get("grant_type") === "refresh_token";
-        if (refresh) {
-          assert.ok(form.get("refresh_token") === modelRefreshToken);
-        }
-        return Response.json({
-          access_token: refresh ? renewedToken : initialToken,
-          refresh_token: modelRefreshToken,
-          token_type: "Bearer",
-          expires_in: 3600,
-        });
-      },
-    );
+    // The selected controller handles consent; the original controller owns token renewal.
+    const modelLogin = await modelAccount(t);
     const logs: unknown[] = [];
     const { app, controller, createApp, inject, pool, principal, state, adminAccount } =
       await createPostgresAgentApp(t, {
@@ -573,7 +550,7 @@ test(
         requestAudit: true,
         controllerOptions: {
           ...installationControllerOptions(undefined),
-          oauthIssuer: modelOAuth,
+          oauthIssuer: modelLogin.issuer.operations,
           iamConfiguration: controllerIAMConfiguration(defaultUsersIAM()),
           recordOperations: true,
         },
@@ -1756,7 +1733,7 @@ test(
       const selected = new OpenClawController(controller.installation, {
         state,
         ...installationControllerOptions(drivers),
-        oauthIssuer: modelOAuth,
+        oauthIssuer: modelLogin.issuer.operations,
         credentialSourceDelivery: credentialSourceDeliveryBinding(drivers),
         gatewayStartupSourceDelivery: gatewayStartupSourceDelivery(withCustody(drivers)),
         namespaceLifecycleBindings: drivers.namespaceLifecycleBindings,
@@ -7221,53 +7198,29 @@ test(
         "connected model providers preserve consent and route only inference across token renewal",
         async (scenario) => {
           const clientSecret = randomUUID();
-          material.push(initialToken, renewedToken, modelRefreshToken, clientSecret);
+          material.push(modelLogin.access, modelLogin.renewed, modelLogin.refresh, clientSecret);
           const host = "inference.example.test";
           const port = 8443;
-          const client = await request(
-            "POST",
-            "/credential-clients",
-            {
-              namespaceId,
-              kind: "oauth2",
-              displayName: "Team inference",
-              issuer: modelIssuer,
-              allowedTokenUrls: [modelEndpoints.tokenUrl],
-              clientId: randomUUID(),
-              tokenEndpointAuthMethod: "client_secret_basic",
-              clientSecret,
-            },
-            201,
-          );
+          const create = (path: string, body: object) => request("POST", path, body, 201);
+          const client = await create("/credential-clients", {
+            ...modelLogin.client,
+            namespaceId,
+            tokenEndpointAuthMethod: "client_secret_basic",
+            clientSecret,
+          });
           const destination = (path: string) => ({ host, port, path, methods: ["POST"] });
-          const account = {
-            ...modelEndpoints,
-            mode: "manual",
-            displayName: "Inference account",
-            scopes: ["inference"],
-          };
-          const template = await request(
-            "POST",
-            "/connection-templates",
-            { ...account, destinations: [destination("/team/**")] },
-            201,
+          const template = await create("/connection-templates", {
+            ...modelLogin.template,
+            destinations: [destination("/team/**")],
+          });
+          const start = await create(base + "/connections", {
+            connectionTemplateId: template.id,
+            oauthClientId: client.id,
+          });
+          const callback = modelLogin.authorize(
+            start.authorizationUrl,
+            template.current.redirectUri,
           );
-          // Exercise the real callback and private grant store. Only the issuer and model HTTP responses are scripted.
-          const start = await request(
-            "POST",
-            base + "/connections",
-            {
-              connectionTemplateId: template.id,
-              oauthClientId: client.id,
-            },
-            201,
-          );
-          const params = new URL(start.authorizationUrl).searchParams;
-          const callback = new URL(params.get("redirect_uri")!);
-          callback.search = new URLSearchParams({
-            state: params.get("state")!,
-            code: randomUUID(),
-          }).toString();
           const result = await inject(
             "GET",
             callback.pathname + callback.search,
@@ -7287,7 +7240,7 @@ test(
             discovery: "all",
             models: [],
           };
-          const provider = await request("POST", "/model-providers", settings, 201);
+          const provider = await create("/model-providers", settings);
           const lookup = { modelProviderId: provider.id, sourceId };
           const selection = {
             modelProviderId: provider.id,
@@ -7298,20 +7251,17 @@ test(
             kind: "agent",
             values: createHarnessConfiguration("codex", "gpt-5.4"),
           };
-          await request(
-            "POST",
-            base + "/agents/validate",
-            { ...selection, configuration, harnessAuth: { method: "api_key" } },
-            409,
-          );
-          await request(
-            "POST",
-            base + "/agents/validate",
-            { ...selection, configuration, modelProviderId: undefined },
-            409,
-          );
+          const expectInvalidDraft = (overrides: object = {}) =>
+            request(
+              "POST",
+              base + "/agents/validate",
+              { ...selection, configuration, ...overrides },
+              409,
+            );
+          await expectInvalidDraft({ harnessAuth: { method: "api_key" } });
+          await expectInvalidDraft({ modelProviderId: undefined });
 
-          let expected = initialToken;
+          let expected = modelLogin.access;
           const calls: string[] = [];
           scenario.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
             calls.push(url);
@@ -7321,14 +7271,13 @@ test(
           const discover = (status: number) =>
             request("POST", base + "/agents/models", lookup, status);
           await discover(200);
-          const saved = await request("POST", base + "/configurations", configuration, 201);
-          const draft = {
+          const saved = await create(base + "/configurations", configuration);
+          const agent = await create(base + "/agents", {
             ...selection,
             configurationId: saved.id,
             credentialSources: [{ sourceId }],
             name: "Connected Codex",
-          };
-          const agent = await request("POST", base + "/agents", draft, 201);
+          });
           await request("PATCH", base + "/agents/" + agent.id, { modelProviderId: null }, 409);
 
           // The original grant permits the subtree. Narrow the current Template to
@@ -7337,7 +7286,7 @@ test(
             request(
               "PATCH",
               "/connection-templates/" + template.id,
-              { ...account, destinations: paths.map(destination) },
+              { ...modelLogin.template, destinations: paths.map(destination) },
               200,
             );
           const route = "/team/responses";
@@ -7356,7 +7305,7 @@ test(
           assert.deepEqual(revision.credentialDeployment?.networkAccessPolicy.allowed, [approved]);
 
           await request("POST", `${base}/credential-sources/${sourceId}/rotate`, undefined, 200);
-          expected = renewedToken;
+          expected = modelLogin.renewed;
           await discover(200);
           assert.deepEqual(calls, [settings.baseUrl + "/models", settings.baseUrl + "/models"]);
 
@@ -7375,7 +7324,7 @@ test(
             200,
           );
           await discover(409);
-          await request("POST", base + "/agents/validate", { ...selection, configuration }, 409);
+          await expectInvalidDraft();
           await assertRefused(
             agent.id,
             {},

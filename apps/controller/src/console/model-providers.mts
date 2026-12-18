@@ -13,6 +13,7 @@ import {
   refusedAsNonAdministrator,
 } from "./api-client.mjs";
 import { connectionTemplates, openConnectionTemplateEditor } from "./connection-templates.mjs";
+import { isOAuthTemplate } from "./credential-consent.mjs";
 import { button, element, field, setText, validateFields, validateOnSubmit } from "./dom.mjs";
 import {
   inferenceKeyDestination,
@@ -253,6 +254,21 @@ export async function providerTemplates(context: Context) {
   return (await connectionTemplates(context)).filter((t) => !t.namespaceId);
 }
 
+// Only enrollment needs access to the Namespace's usable Templates.
+export async function providerAccountTemplate(
+  context: Context,
+  base: string,
+  provider: ModelProviderView,
+) {
+  const templates = (await context.request(base + "/connection-templates")) as ConnectionTemplate[];
+  const selected = templates.find((t) => t.id === provider.connectionTemplateId);
+  return selected &&
+    isOAuthTemplate(selected) &&
+    modelProviderRequestApproved(provider, selected.current)
+    ? selected
+    : undefined;
+}
+
 export function renderModelProviders(context: Context) {
   let templates: ConnectionTemplate[] = [];
   const add = button("Add model provider", () => edit(), { tone: "primary", size: "sm" });
@@ -490,22 +506,22 @@ export function openModelProviderEditor(
     if (!selected) {
       return;
     }
-    const destinations = selected.destinations.map((d) => ({
-      ...d,
-      methods: "method" in d ? d.method : (d.methods?.join(", ") ?? "Any method"),
-    }));
+    const { destinations } = selected;
     if (
       destinations.length > 1 ||
-      destinations.some((d) => d.path.endsWith("/**") || d.methods !== "POST")
+      destinations.some(
+        (d) => d.path.endsWith("/**") || (!("method" in d) && d.methods?.length !== 1),
+      )
     ) {
       approvals.append(
         element(
           "details",
           {},
           element("summary", {}, "This template approves additional requests"),
-          ...destinations.map((d) =>
-            element("p", { className: "hint" }, d.methods + " " + d.host + ":" + d.port + d.path),
-          ),
+          ...destinations.map((d) => {
+            const methods = "method" in d ? d.method : (d.methods?.join(", ") ?? "Any method");
+            return element("p", { className: "hint" }, `${methods} ${d.host}:${d.port}${d.path}`);
+          }),
         ),
       );
     }
