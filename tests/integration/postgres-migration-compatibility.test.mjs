@@ -264,7 +264,6 @@ test(
         ["agent_revisions", "agent_revisions_admitted_snapshot"],
         ["agent_revisions", "agent_revisions_credential_deployment"],
         ["agent_revisions", "agent_revisions_deployment_network_grants_valid"],
-        ["agent_revisions", "agent_revisions_repository_policy_version"],
         ["agent_revisions", "agent_revisions_network_selectors"],
         ["credential_sources", "credential_sources_type_and_state_valid"],
         ["credential_sources", "credential_sources_git_cleanup_valid"],
@@ -1925,6 +1924,7 @@ test(
       [150, "preCredentialDeploymentBindings"],
       [151, "preSharedSandboxNetworkPolicy"],
       [152, "preModelProviderDiscovery"],
+      [153, "preRevisionCredentialSnapshots"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3995,6 +3995,7 @@ test(
       [150, "preCredentialDeploymentBindings"],
       [151, "preSharedSandboxNetworkPolicy"],
       [152, "preModelProviderDiscovery"],
+      [153, "preRevisionCredentialSnapshots"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6848,6 +6849,7 @@ test(
       [150, "preCredentialDeploymentBindings"],
       [151, "preSharedSandboxNetworkPolicy"],
       [152, "preModelProviderDiscovery"],
+      [153, "preRevisionCredentialSnapshots"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7095,6 +7097,7 @@ test(
       [150, "preCredentialDeploymentBindings"],
       [151, "preSharedSandboxNetworkPolicy"],
       [152, "preModelProviderDiscovery"],
+      [153, "preRevisionCredentialSnapshots"],
     ]) {
       assert.ok(Object.hasOwn(catalogs, history), `Missing catalog for ${history}`);
       histories.set(prefix, history);
@@ -7944,6 +7947,7 @@ test(
       [150, "preCredentialDeploymentBindings"],
       [151, "preSharedSandboxNetworkPolicy"],
       [152, "preModelProviderDiscovery"],
+      [153, "preRevisionCredentialSnapshots"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -8023,6 +8027,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [153, "CREATE FUNCTION"],
                 [150, "ALTER TABLE"],
                 [148, "ALTER TABLE"],
                 [147, "GRANT"],
@@ -8179,6 +8184,14 @@ test(
           // Fail validation after cleanup to check rollback of the rewrite and immutability trigger.
           failAt =
             "IF NOT EXISTS (SELECT FROM occ.agent_revisions WHERE admitted_spec ? 'retired') THEN RETURN; END IF;";
+        } else if (history === "preRevisionCredentialSnapshots") {
+          // Fail after both function replacements to verify the checks and trigger roll back together.
+          rollbackEvent = "ddl_command_end";
+          failAt = `IF NOT EXISTS (
+            SELECT FROM pg_event_trigger_ddl_commands() cmd
+            WHERE cmd.classid = 'pg_proc'::regclass
+              AND cmd.objid = 'occ.credential_deployment_is_valid(jsonb,text)'::regprocedure
+          ) THEN RETURN; END IF;`;
         } else if (history === "preSharedSandboxNetworkPolicy") {
           // Abort after replacing the validators. The prior selector format must be restored.
           failAt =
