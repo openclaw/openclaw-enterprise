@@ -215,10 +215,12 @@
         "TokenService Git mounts the finite registry without legacy Git components",
         "prepared Git broker Helm selection omits App credentials and preserves TLS/control",
         "the production chart refuses retired credential delivery settings",
+        "Only the API Pod receives Google workload identity for a configured provider",
         "Vault login identity mounts only in API and Worker containers"
       ],
       "ownership": {
         "cases": {
+          "Only the API Pod receives Google workload identity for a configured provider": "drivers/token-service/renew",
           "Vault login identity mounts only in API and Worker containers": "drivers/secret/rotate",
           "the chart configures API disclosure independently of private Gateway HTTPS and audit Secrets": "observability/trace-audit",
           "Helm rejects the retired OpenShell network audit exporter before installation or upgrade": "delivery/verify-artifact",
