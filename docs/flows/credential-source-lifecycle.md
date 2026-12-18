@@ -71,7 +71,7 @@ before importing profiles or changing Providers.
 A Sandbox rule replaces the [retired metadata Source](../reference/credential-sources/protected-repository-metadata.md).
 
 For confidential OAuth and GitHub Apps, [OpenShell](../../apps/controller/src/drivers/token-service/openshell/workspace-secret.ts)
-checks Workspace and Secret IDs. OCC records the Secret ID under the Client lock. The Worker removes orphans without reading values. Possible late writes retain reservations until cleanup or confirmed Workspace removal.
+checks Workspace and Secret IDs. OCC records the Secret ID under lock. Workers remove orphans without reading values. Pending writes keep reservations until cleanup or confirmed Workspace removal.
 
 For [Template consent](connection-templates.md), `packages/occ/src/oauth-consent.ts:matchesConnection`
 checks scope, method, issuer and token URL. Both Drivers accept Installation
@@ -90,13 +90,13 @@ then atomically records consent, grants creator access and publishes `ready`.
 Browser consent grants exact Source access. Device login uses its configured role.
 Failed registrations remain unusable but removable.
 
-For [JWT Bearer](../reference/credential-sources.md#jwt-bearer-templates), [OCC](../../apps/controller/src/connections/jwt-bearer-issuer.ts) signs locally; [OpenShell](../../apps/controller/src/drivers/token-service/openshell/workspace-secret.ts) uses Workspace Secrets. Neither enrolls Sources.
+[JWT Bearer](../reference/credential-sources.md#jwt-bearer-templates) signing uses [OCC](../../apps/controller/src/connections/jwt-bearer-issuer.ts) custody or [Workspace Secrets](../../apps/controller/src/drivers/token-service/openshell/workspace-secret.ts), without Source enrollment.
 
 #### Device authorization and configuration
 
 `packages/occ/src/device-authorization-flow.ts:createDeviceAuthorizationFlow`
 
-OCC binds login to actor, Namespace, optional Agent and TokenService. It claims the session before polling and checks Agent and Source permissions, session version, expiry and TokenService ownership before publication. Closing a completed session preserves the Source.
+OCC binds login to actor, Namespace, optional Agent and TokenService. It claims the session before polling and checks Agent and Source permissions, session version, expiry and TokenService ownership before publication. Completed sessions close without deleting Sources.
 
 See [GitHub App token renewal](#issue-and-renew-a-github-installation-token).
 
