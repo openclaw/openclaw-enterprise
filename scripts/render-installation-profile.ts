@@ -177,6 +177,7 @@ interface ComputeConfiguration {
   };
   network: {
     dns: { namespace: string; podLabels: InputRecord };
+    excludedCidrs?: readonly string[];
     gatewayPort: number;
     gatewayTrustedProxyCidrs: unknown[];
     pluginStatusProxySourceCidrs: unknown[];
@@ -1585,7 +1586,7 @@ function buildInput(rawInput: unknown, diagnostics: Errors, profile: string) {
     channels,
     "channels",
     isStockBox
-      ? ["managedEgress"]
+      ? ["managedEgress", "excludedCidrs"]
       : ["managedEgress", "excludedCidrs", "upstreamProxies", "proxyTrust"],
     diagnostics,
   );
@@ -1984,7 +1985,7 @@ function configureStockBox(
           },
         },
       },
-      policy: { network: { endpoints: [{ host: "api.openai.com", ports: [443] }] } },
+      policy: { networkPolicies: [] },
     },
   };
 
@@ -2135,12 +2136,29 @@ function buildRendered(
   if (profile.name === "stock-box" && managedEgressEnabled) {
     diagnostics.errors.push("channels.managedEgress must be disabled for stock-box.");
   }
-  const exclusions = managedEgressEnabled
-    ? (stringArray(channels, ["channels", "excludedCidrs"], diagnostics, {
-        validate: isCidr,
-        description: "a canonical installation network CIDR",
-      }) as string[])
-    : [];
+  let exclusions: readonly string[] = [];
+  if (
+    managedEgressEnabled ||
+    profile.name === "stock-box" ||
+    channels.excludedCidrs !== undefined
+  ) {
+    // A checkout without installed dependencies must still produce a preflight report.
+    try {
+      const rules: typeof import("../apps/controller/src/drivers/compute/kubernetes/channel-egress-policy.ts") =
+        createRequire(import.meta.url)(
+          "../apps/controller/src/drivers/compute/kubernetes/channel-egress-policy.ts",
+        );
+      rules.validateClusterExclusions(channels.excludedCidrs);
+      exclusions = channels.excludedCidrs;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      diagnostics.errors.push(
+        code === "MODULE_NOT_FOUND" || code === "ERR_MODULE_NOT_FOUND"
+          ? "Install dependencies with pnpm install to validate channels.excludedCidrs."
+          : "channels.excludedCidrs must list 1 to 128 unique canonical Pod, Service and node CIDRs.",
+      );
+    }
+  }
   const upstreamProxies: ChannelUpstreamProxyEndpoint[] = [];
   if (channels.upstreamProxies !== undefined) {
     if (!Array.isArray(channels.upstreamProxies) || channels.upstreamProxies.length > 32) {
@@ -2538,6 +2556,7 @@ function buildRendered(
             },
           },
           network: {
+            ...(exclusions.length > 0 && { excludedCidrs: exclusions }),
             dns: {
               namespace: values.dns.namespace,
               podLabels: values.dns.podLabels,

@@ -14,17 +14,32 @@
       "displayName": "Google Workspace",
       "policyScope": "tool_human_approval",
       "release": "./ai.openclaw.oce/release.json",
-      "setupLink": {
-        "label": "Enable required Google APIs",
-        "hint": "Choose the Google Cloud project that owns your OAuth client.",
-        "url": "https://console.cloud.google.com/flows/enableapi",
-        "parameter": "apiid",
-        "valuesByServer": {
-          "gmail": ["gmail.googleapis.com", "gmailmcp.googleapis.com"],
-          "drive": ["drive.googleapis.com", "drivemcp.googleapis.com"],
-          "calendar": ["calendar-json.googleapis.com", "calendarmcp.googleapis.com"]
+      "setupLinks": [
+        {
+          "label": "Enable required Google APIs",
+          "url": "https://console.cloud.google.com/flows/enableapi",
+          "hint": "Use the same Google Cloud project for all three steps. Enabling APIs does not grant account access.",
+          "serverParameter": {
+            "name": "apiid",
+            "valuesByServer": {
+              "gmail": ["gmail.googleapis.com", "gmailmcp.googleapis.com"],
+              "drive": ["drive.googleapis.com", "drivemcp.googleapis.com"],
+              "calendar": ["calendar-json.googleapis.com", "calendarmcp.googleapis.com"]
+            }
+          }
+        },
+        {
+          "label": "Configure OAuth scopes",
+          "url": "https://console.cloud.google.com/auth/scopes",
+          "hint": "In Data Access, choose “Add or remove scopes”. Paste the selected scopes into “Manually add scopes”. Choose “Add to table”, then “Update” and “Save”.",
+          "copyScopes": true
+        },
+        {
+          "label": "Configure OAuth client",
+          "url": "https://console.cloud.google.com/auth/clients",
+          "hint": "In Clients, open or create a Web application client for the Agent. Select “Use this client for an AI-powered agent” and save."
         }
-      }
+      ]
     }
   }
 }

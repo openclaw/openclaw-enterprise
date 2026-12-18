@@ -59,8 +59,8 @@ verify both paths. A browser-only module needs no forwarder.
 
 ## Appearance review
 
-Use **Pages/Agents → Populated** to review the shared shell and controls at
-desktop (1440 × 1000), tablet (768 × 1024), and mobile (390 × 844).
+Review **Pages/Agents → Populated** at desktop (1440 × 1000), tablet
+(768 × 1024), and mobile (390 × 844).
 Check keyboard focus, search, navigation, an open dialog, and empty, loading,
 error, permission-denied, and missing-credential stories. The console stays light
 under either system appearance.
@@ -105,7 +105,7 @@ These previews simulate the API and Gateway.
 | [Model Provider](../../scripts/console-storybook/model-provider-workflow.md)       | Shared and Namespace providers, Template selection and Credential Source creation.                                                                                                                                                                                                                                                                                                                                |
 | Settings and navigation                                                            | Account, sign-out failure, unknown route.                                                                                                                                                                                                                                                                                                                                                                         |
 | Create Agent                                                                       | Installed default, missing/loading/denied Presets, Preset variables, fixed model choices before credential entry and manual model IDs, OpenAI Codex/OpenClaw and Anthropic OpenClaw harnesses, Service Accounts switching and bound Presets, seeded workspace files, storage/grant denial, repository selection/discovery and rejected-grant recovery, invalid JSON, partial save/conflict, unknown save outcome. |
-| Agent detail                                                                       | First and later drafts, version details, native JSON and plugin editors, immutable plugin snapshot, queued/running/succeeded/failed activity, exact-version diagnostics, error and permission states.                                                                                                                                                                                                             |
+| Agent detail                                                                       | First and later drafts, version details, native JSON, the schema-generated Settings view, and plugin editors, immutable plugin snapshot, queued/running/succeeded/failed activity, exact-version diagnostics, error and permission states.                                                                                                                                                                        |
 | Navigation components                                                              | Account menu, Namespace switcher, mobile drawer, admin link and denial, OCE branding, simulated OCC version, missing development metadata, debug runtime image identities and unavailable metadata.                                                                                                                                                                                                               |
 | Channels                                                                           | Unconfigured cards, Slack editor with pairing/open/disabled policies, everyone and restricted channel sender access, incomplete sender access, unsupported mixed sender lists, unsupported wildcard channel maps, read-only snapshot, save conflict.                                                                                                                                                              |
 | Credentials                                                                        | Source enrollment through presets and Connection Templates, value replacement, delete and disconnect outcomes, and denied access. Agent stories cover model and Slack Source selection, missing authentication, and pending or unconfirmed saves.                                                                                                                                                                 |
@@ -217,6 +217,9 @@ Moved to [Agent workflows](console-storybook-agent-workflows.md#delete).
 
 ## Maintain coverage
 
+Use the [Service API key workflow](../../scripts/console-storybook/service-key-workflow.md)
+to review issuance, download, and revocation in **Pages / Settings**.
+
 In **Pages/Settings → Nested Driver values**, expand a Driver and switch between
 **Fields** and **JSON**. Confirm that nesting, arrays, empty values, and redaction
 stay intact and the open groups remain open. Scroll the long page to verify that
@@ -249,6 +252,9 @@ seven-day release-age policy, independently of root dependencies.
 - `prepare-assets.ts` reads the public Console assets through the controller's
   asset reader, then versions the preview in `dist/assets/`. Rebuild after source
   edits so the development server serves the new assets.
+  It also publishes `deploy/runtime/openclaw-config-schema.json` as a module, which
+  the fixture serves for the Agent configuration schema route. To check the
+  Settings view, follow [its walkthrough](../../scripts/console-storybook/configuration-settings-workflow.md).
 - `public/scenarios.mts` assembles the story catalog and emits as
   `/storybook-fixtures/scenarios.mjs`; the asset builder keeps its versioned URL.
   Check local entries with `satisfies LocalScenario`. Keep partial or invalid
@@ -322,6 +328,15 @@ shows organization-wide policy restrictions. Missing-credential, read-only, and
 save-failure stories cover surrounding states. Capture final interactions and
 native values outside the repository; attach screenshots and video to the task
 and PR.
+
+### Teams editor checks
+
+Follow the [Teams workflow](../../scripts/console-storybook/teams-workflow.md)
+with **Components/Channels → Teams Editor**. Save personal and channel access
+independently; disable channel conversations, reopen and check native JSON and
+Secret controls. Related stories cover missing credentials, advanced settings,
+read-only, loading, denied and pending saves. Backend/live-provider proof:
+[Teams verification](../testing/teams.md).
 
 For policy-denial states and the reviewed-addition walkthrough, follow the
 [Agent policy storyboard](../../scripts/console-storybook/policy-workflow.md).

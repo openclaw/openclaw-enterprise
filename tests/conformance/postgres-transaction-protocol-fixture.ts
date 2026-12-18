@@ -21,13 +21,14 @@ interface ProtocolHooks {
   on?: (listener: TransportListener) => void;
   begin?: () => HookResult;
   commit?: () => HookResult;
+  rollback?: () => HookResult;
   query?: (statement: string) => HookResult;
   release?: (discard: boolean | undefined) => void;
 }
 
 // A transport protocol fixture for the actual outer owner, not a SQL database
 // emulator. No repository reads/writes, authentication, custody or PG evidence.
-export function protocol({ on, begin, commit, query, release }: ProtocolHooks = {}) {
+export function protocol({ on, begin, commit, rollback, query, release }: ProtocolHooks = {}) {
   const calls: string[] = [];
   const releases: (boolean | undefined)[] = [];
   const cleanupAttempts: ("release" | "removeListener")[] = [];
@@ -51,7 +52,7 @@ export function protocol({ on, begin, commit, query, release }: ProtocolHooks = 
         return commit ? commit() : { command: "COMMIT", rows: [], rowCount: 0 };
       }
       if (statement === "ROLLBACK") {
-        return { command: "ROLLBACK", rows: [], rowCount: 0 };
+        return rollback ? rollback() : { command: "ROLLBACK", rows: [], rowCount: 0 };
       }
       if (statement === "BEGIN" || statement.startsWith("BEGIN ISOLATION")) {
         return begin ? begin() : { command: "", rows: [], rowCount: 0 };

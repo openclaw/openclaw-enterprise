@@ -6,7 +6,6 @@ import type {
   GitHubAppInstallationCredentialSource,
   OAuthCredentialSource,
   StaticCredentialSource,
-  StoredCredentialSource,
 } from "@openclaw-enterprise/contracts";
 
 import { immutableCopy } from "@openclaw-enterprise/utils";
@@ -22,16 +21,8 @@ export const oauthConsentUpgradeRequired = Object.freeze({
   recoveryAction: "reauthorize",
 } as const);
 
-export function credentialSourceRef(
-  source: Readonly<StoredCredentialSource>,
-): CredentialSourceReference {
+export function credentialSourceRef(source: Readonly<CredentialSource>): CredentialSourceReference {
   return { kind: "credential_source", id: source.id, namespaceId: source.namespaceId };
-}
-
-export function isManagedTokenServiceSource(
-  source: Readonly<StoredCredentialSource> | undefined,
-): source is Readonly<CredentialSource> {
-  return source?.ownerCapability === "token_service";
 }
 
 export type CredentialSourceManagementMetadata = Readonly<

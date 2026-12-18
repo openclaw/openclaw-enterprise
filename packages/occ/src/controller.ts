@@ -5,6 +5,7 @@ import type { CredentialSourceManagementMetadata } from "./credential-source-met
 import { ScopeViolationError } from "./errors.ts";
 import type { GitHubAppIntegration } from "./ports/github-app.ts";
 import type {
+  DiscoverAgentModelsBody,
   GitHubAppInstallation,
   TokenServiceDriver,
   PluginReleaseDetailsQuery,
@@ -145,9 +146,10 @@ import {
   type ValidateAgentCreateInput,
 } from "./agent-drafts.ts";
 import { type DriverFor } from "./driver-registry.ts";
-import { type LookupChannelDirectoryInput } from "./setup-discovery.ts";
+import type { LookupChannelDirectoryInput, ModelCatalogReader } from "./setup-discovery.ts";
 import { type AgentCredentialSourceInput } from "./agent-credential-withdrawal.ts";
 import { type HarnessResolver } from "./agent-harness-topology.ts";
+import type { SandboxPolicyPreview } from "./sandbox-policy.ts";
 import type { RuntimeLogPage, RuntimeLogQuery } from "./runtime-logs/index.ts";
 import {
   type CreateManagedCredentialSourceInput,
@@ -219,6 +221,12 @@ export class OpenClawController {
   /** Install one trusted catalog per Harness family. */
   installPluginDrivers(drivers: readonly PluginDriver[]): void {
     this.composition.drivers.installPluginDrivers(drivers);
+  }
+
+  installPlatformDrivers(
+    drivers: readonly import("@openclaw-enterprise/contracts").PlatformBinding[],
+  ): void {
+    this.composition.drivers.installPlatformDrivers(drivers);
   }
 
   /** Install the provider-to-Driver set that trusted composition also gives Compute. */
@@ -951,7 +959,7 @@ export class OpenClawController {
     const source = await this.composition.transactions.read((state) =>
       state.credentialSources.findCredentialSource(namespaceId, sourceId),
     );
-    if (source?.ownerCapability !== "token_service" || source.type === "static") {
+    if (source === undefined || source.type === "static") {
       throw new ScopeViolationError("The renewable Source is unavailable.");
     }
     const driver = this.composition.credentials.managedCredentialSources.ownedTokenServiceDriver(
@@ -1678,13 +1686,15 @@ export class OpenClawController {
   async discoverAgentModels(
     principalId: string,
     namespaceId: string,
-    input: {
-      readonly provider: string;
-      readonly authMethod: "api_key" | "codex_pat";
-      readonly apiKey: string;
-    },
+    input: DiscoverAgentModelsBody,
+    readModels: ModelCatalogReader,
   ) {
-    return this.composition.setupDiscovery.discoverAgentModels(principalId, namespaceId, input);
+    return this.composition.setupDiscovery.discoverAgentModels(
+      principalId,
+      namespaceId,
+      input,
+      readModels,
+    );
   }
 
   async discoverAgentPlugins(
@@ -1889,7 +1899,8 @@ export class OpenClawController {
     facet: SandboxFacet,
     expectedVersion: number,
     additions: unknown,
-  ): Promise<ConfigurationResult<{ readonly additions: readonly SandboxNetworkGrant[] }>> {
+    resolveHarness?: HarnessResolver,
+  ): Promise<ConfigurationResult<SandboxPolicyPreview>> {
     return this.composition.sandboxPolicyOperations.validateAgentSandboxPolicy(
       principalId,
       namespaceId,
@@ -1897,6 +1908,7 @@ export class OpenClawController {
       facet,
       expectedVersion,
       additions,
+      resolveHarness,
     );
   }
 
@@ -1945,7 +1957,8 @@ export class OpenClawController {
     agentId: string,
     facet: SandboxFacet,
     expectedVersion: number,
-    additions: readonly SandboxNetworkGrant[],
+    additions: unknown,
+    resolveHarness?: HarnessResolver,
   ): Promise<Readonly<SandboxPolicy>> {
     return this.composition.sandboxPolicyOperations.updateAgentSandboxPolicy(
       principalId,
@@ -1954,6 +1967,7 @@ export class OpenClawController {
       facet,
       expectedVersion,
       additions,
+      resolveHarness,
     );
   }
 
@@ -1964,7 +1978,8 @@ export class OpenClawController {
     facet: SandboxFacet,
     expectedVersion: number,
     revisionId: string,
-    additions?: readonly SandboxNetworkGrant[],
+    additions?: unknown,
+    resolveHarness?: HarnessResolver,
   ): Promise<Readonly<SandboxPolicy>> {
     return this.composition.sandboxPolicyOperations.applyAgentSandboxPolicy(
       principalId,
@@ -1974,6 +1989,7 @@ export class OpenClawController {
       expectedVersion,
       revisionId,
       additions,
+      resolveHarness,
     );
   }
 

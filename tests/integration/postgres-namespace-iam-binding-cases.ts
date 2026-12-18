@@ -428,7 +428,6 @@ export async function exactRevisionBinding(context: TestContext) {
         configuration: {},
       },
       compute: { id: "test-compute", implementation: "test" },
-      executionAdmission: { version: 2, mode: "unprotected" },
       harnessAuth: { method: "runtime" },
       servicePrincipalId: agent.servicePrincipalId,
       createdAt: new Date().toISOString(),

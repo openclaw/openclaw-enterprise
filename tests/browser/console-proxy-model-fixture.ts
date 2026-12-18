@@ -23,9 +23,6 @@ type Options = NonNullable<Parameters<typeof createConsoleAppFixture>[1]> & {
   computeDriver?: ComputeDriver;
   sandboxInstallation?: LoadedOptions["installation"];
   gatewayClient?: LoadedOptions["gatewayClient"];
-  computeDriverFactory?: (
-    runtime: Awaited<ReturnType<typeof loadSelectedOpenShellAgentInstallation>>,
-  ) => ComputeDriver;
 };
 
 // The Console and Fastify use the selected production Proxy, Sandbox and TokenService
@@ -39,7 +36,7 @@ export async function createProxyModelFixture(
     installTokenService = true,
     sandboxInstallation = buildSandboxInstallation(),
     gatewayClient = workspaceGatewayClient(),
-    computeDriverFactory,
+    computeDriver,
     ...appOptions
   } = options;
   const core = new FakeSecretCoreV1Api();
@@ -53,7 +50,6 @@ export async function createProxyModelFixture(
   assert.ok(runtime.secretDriver);
   assert.ok(Reflect.set(runtime.secretDriver, "client", Promise.resolve(core)));
   let state: PlatformStateStore | undefined;
-  const computeDriver = computeDriverFactory?.(runtime) ?? appOptions.computeDriver;
   const { fixture, namespace, installation } = await createReadyConsoleNamespace(t, label, {
     ...installationControllerOptions(runtime),
     ...appOptions,

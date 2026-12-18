@@ -339,7 +339,9 @@ export function memoryRepositorySessions(
       );
       if (
         !ownerAcceptsAdmission(input) ||
-        revision?.executionAdmission.mode !== "unprotected" ||
+        !revision ||
+        revision.credentialDeployment !== undefined ||
+        revision.sandboxPolicy?.repositoryNetworkPolicy !== undefined ||
         input.brokerProtocol === 2 ||
         admitted === undefined ||
         (input.predecessorAdmissionId === undefined &&

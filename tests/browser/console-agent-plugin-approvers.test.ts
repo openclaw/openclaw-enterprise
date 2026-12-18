@@ -263,6 +263,7 @@ test("Credentials imports custom MCP servers and checks their issuer during disc
   assert.equal((await save()).status(), 400);
   await load(issuer);
   assert.ok(await editor.getByText(/same token with all granted scopes/).isVisible());
+  assert.equal(await editor.getByRole("link", { name: "Configure OAuth scopes" }).count(), 0);
   for (const url of [reports, files]) {
     assert.ok(await editor.getByRole("checkbox", { name: url, exact: true }).isChecked());
   }
@@ -385,7 +386,13 @@ test("Google Workspace imports and edits independent scopes for each MCP server"
   await additional.fill(scope + "calendar.events.readonly");
   await more.click();
   await row.getByText(/Use the checkbox above/).waitFor();
+  // The list includes pending additions, not omitted servers or cleared checkboxes.
   await additional.fill(extra);
+  const preview = edit.getByLabel("Selected scopes", { exact: true });
+  assert.equal(
+    await preview.inputValue(),
+    [custom, scope + "drive", scope + "calendar.events", extra].join("\n"),
+  );
   await more.click();
   await row.getByRole("checkbox", { name: extra, exact: true, checked: true }).waitFor();
   const update = responseTo(page, "PATCH", fixture.origin + "/connection-templates/" + id);
@@ -738,6 +745,30 @@ test("Google Workspace signs in once and saves independent Gmail and Drive tools
   ]);
   await editor.getByRole("checkbox", { name: calendar, exact: true }).uncheck();
   assert.deepEqual(await apis(), mailAndDrive);
+  // The project links are navigation only. Copy the exact selection for Google's manual entry.
+  for (const [name, section] of [
+    ["Configure OAuth scopes", "scopes"],
+    ["Configure OAuth client", "clients"],
+  ] as const) {
+    assert.equal(
+      await editor.getByRole("link", { name, exact: true }).getAttribute("href"),
+      "https://console.cloud.google.com/auth/" + section,
+    );
+  }
+  await page
+    .context()
+    .grantPermissions(["clipboard-read", "clipboard-write"], { origin: fixture.origin });
+  const modify = editor.getByRole("checkbox", { name: scope + "gmail.modify", exact: true });
+  await modify.uncheck();
+  await editor.getByRole("button", { name: "Copy selected scopes" }).click();
+  const copied = editor.getByRole("status").filter({ hasText: "Selected scopes copied." });
+  await copied.waitFor();
+  assert.equal(
+    await page.evaluate(() => navigator.clipboard.readText()),
+    [scope + "gmail.messages.readonly", scope + "drive.readonly", scope + "drive"].join("\n"),
+  );
+  await modify.check();
+  assert.ok(await copied.isHidden());
   const save = responseTo(page, "POST", fixture.origin + "/connection-templates");
   await editor.getByRole("button", { name: "Create template", exact: true }).click();
   const template = entity(responseData(await (await save).json()));
@@ -5671,7 +5702,7 @@ test("Create Agent searches approvers with a search-only Slack Source", async (t
   assert.equal(await source.count(), 1);
   await people.fill("UOTHER123");
   await people.press("Enter");
-  await page.locator('.slack-directory-chip[data-value="UOTHER123"]').waitFor();
+  await page.locator('.channel-directory-chip[data-value="UOTHER123"]').waitFor();
   await page.getByRole("button", { name: "Remove selected person 1 (name unavailable)" }).click();
   await page
     .getByLabel("Slack bot Credential Source for people search", { exact: true })
@@ -5697,7 +5728,7 @@ test("Create Agent searches approvers with a search-only Slack Source", async (t
     "the held name lookup for the selected person",
   );
   assert.deepEqual(selected, { ...userLookup, ids: ["UTEST123"] });
-  const chip = page.locator(".slack-directory-chip");
+  const chip = page.locator(".channel-directory-chip");
   assert.equal(await chip.locator("span").innerText(), "Freeman Example (@freeman)");
   await chip
     .getByRole("button", { name: "Remove Freeman Example (@freeman)", exact: true })
@@ -5929,11 +5960,11 @@ test("Paging a saved tool's approvers keeps the focused search and new people in
     }
     assert.ok(await people.evaluate(hasVisibleFocus));
     assert.ok(
-      await tool.locator(".slack-directory-input").evaluate(ringFits),
+      await tool.locator(".channel-directory-input").evaluate(ringFits),
       "the search and its focus ring fit inside the pane",
     );
     assert.equal(await people.getAttribute("aria-activedescendant"), null);
-    assert.equal(await tool.locator(".slack-directory-chip").count(), 0);
+    assert.equal(await tool.locator(".channel-directory-chip").count(), 0);
     assert.equal(await draft.inputValue(), before);
   }
 
@@ -6081,7 +6112,7 @@ test("An IME can compose an approver name without selecting a Slack user", async
   assert.deepEqual(queries, ["김"]);
   assert.equal(await people.evaluate((node) => node === document.activeElement), true);
   assert.equal(await people.getAttribute("aria-activedescendant"), null);
-  assert.equal(await page.locator(".slack-directory-chip").count(), 0);
+  assert.equal(await page.locator(".channel-directory-chip").count(), 0);
   assert.equal(await match.isVisible(), true);
   assert.equal(await match.getAttribute("aria-selected"), "false");
   assert.equal(await clean.isVisible(), true);
@@ -6092,7 +6123,7 @@ test("An IME can compose an approver name without selecting a Slack user", async
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
   await page
-    .locator('.slack-directory-chip[data-value="team:TTEST123:user:UTEST105"]')
+    .locator('.channel-directory-chip[data-value="team:TTEST123:user:UTEST105"]')
     .getByText("김민서 (@minseo.kim)")
     .waitFor();
   await page.getByText("Unsaved plugin changes.", { exact: true }).waitFor();
@@ -6312,7 +6343,7 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   const [selected] = await Promise.all([alexLookup(), result.click()]);
   await expectAlexResponse(selected);
   await picker
-    .locator('.slack-directory-chip[data-value="team:TTEST123:user:UTEST123"]')
+    .locator('.channel-directory-chip[data-value="team:TTEST123:user:UTEST123"]')
     .getByText("Alex (@alex)")
     .waitFor();
   const selectedPeopleNode = await people.elementHandle();
@@ -6323,7 +6354,9 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   await people.waitFor();
   assert.equal(await selectedPeopleNode.evaluate((node) => node.isConnected), true);
   assert.equal(
-    await picker.locator('.slack-directory-chip[data-value="team:TTEST123:user:UTEST123"]').count(),
+    await picker
+      .locator('.channel-directory-chip[data-value="team:TTEST123:user:UTEST123"]')
+      .count(),
     1,
   );
   await picker.getByRole("button", { name: "Remove Alex (@alex)", exact: true }).click();
@@ -6340,10 +6373,10 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   );
   directoryAvailable = false;
   await people.fill("UTEST999");
-  await picker.getByText("Slack directory lookup is unavailable.").waitFor();
+  await picker.getByText("Slack directory lookup is not enabled for this installation.").waitFor();
   await people.press("Enter");
   await picker
-    .locator('.slack-directory-chip[data-value="UTEST999"]')
+    .locator('.channel-directory-chip[data-value="UTEST999"]')
     .getByText("Name unavailable")
     .waitFor();
   await picker
@@ -6366,7 +6399,9 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   await people.fill("Alex");
   await picker.getByRole("option", { name: /Alex.*@alex/ }).click();
   assert.equal(
-    await picker.locator('.slack-directory-chip[data-value="team:TTEST123:user:UTEST123"]').count(),
+    await picker
+      .locator('.channel-directory-chip[data-value="team:TTEST123:user:UTEST123"]')
+      .count(),
     1,
   );
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
@@ -6390,7 +6425,7 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   });
   directoryAvailable = false;
   await toolPeople.fill("UTEST123");
-  await toolRow.getByText("Slack directory lookup is unavailable.").waitFor();
+  await toolRow.getByText("Slack directory lookup is not enabled for this installation.").waitFor();
   await toolPeople.press("Enter");
   assert.equal(await accessibleDescription(toolMode), "1 Slack approver selected.");
   await pluginDialog.getByRole("button", { name: "Done", exact: true }).click();
@@ -6448,7 +6483,7 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
     release.resolve();
     await expectAlexResponse(request);
     await picker
-      .locator('.slack-directory-chip[data-value="team:TTEST123:user:UTEST123"]')
+      .locator('.channel-directory-chip[data-value="team:TTEST123:user:UTEST123"]')
       .getByText("Alex (@alex)", { exact: true })
       .waitFor();
     assert.ok(
@@ -6923,7 +6958,7 @@ test("No Slack approvers does not ask the operator to select hidden people", asy
     });
     globalThis.document.body.append(field);
     const helper = field.querySelector("p.hint");
-    const picker = field.querySelector<HTMLElement>(".slack-directory-field");
+    const picker = field.querySelector<HTMLElement>(".channel-directory-field");
     const select = field.querySelector("select");
     if (!helper || !picker || !select) {
       throw new Error("Expected approver field controls");

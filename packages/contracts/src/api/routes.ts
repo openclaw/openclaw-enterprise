@@ -13,6 +13,7 @@ import {
   SandboxPolicyViewResponse,
   SandboxPolicyUpdateBody,
   SandboxPolicyValidateBody,
+  SandboxPolicyValidateResponse,
   SandboxPolicyApplyBody,
   SandboxPolicyEditingBody,
   SandboxPolicyRecommendationsResponse,
@@ -175,6 +176,7 @@ import {
   AgentHarnessStatusResponse,
   AgentCallerPermissionsResponse,
   NamespaceAgentCapabilitiesResponse,
+  AgentConfigurationSchemaResponse,
   NamespaceCallerPermissionsResponse,
   AgentResponse,
   AgentReadResponse,
@@ -1319,6 +1321,23 @@ export const occApiRoutes = [
     },
   },
   {
+    operationId: "getAgentConfigurationSchema",
+    method: "GET",
+    path: "/namespaces/:namespaceId/agents/configuration-schema",
+    action: "openclaw.agents.configuration_schema.read",
+    iamAction: "read",
+    resourceKind: "namespace",
+    authorizationTarget: "namespace",
+    summary:
+      "Get the configuration JSON Schema and display hints of the pinned OpenClaw runtime, which describe Agent Configuration values",
+    tags: ["Agents"],
+    schema: {
+      querystring: EmptyQuery,
+      params: NamespaceParams,
+      response: { 200: AgentConfigurationSchemaResponse, ...readErrors },
+    },
+  },
+  {
     operationId: "deleteNamespace",
     method: "DELETE",
     path: "/namespaces/:namespaceId",
@@ -1910,7 +1929,8 @@ export const occApiRoutes = [
     iamAction: "create",
     resourceKind: "agent",
     authorizationTarget: "namespace_collection",
-    summary: "List provider models for Agent creation without storing the supplied credential",
+    summary:
+      "List models for Agent creation using a saved provider and Credential Source or a supplied credential",
     tags: ["Agents"],
     schema: {
       querystring: EmptyQuery,
@@ -1919,7 +1939,6 @@ export const occApiRoutes = [
       response: {
         200: AgentModelListResponse,
         429: ErrorResponseRef,
-        501: ErrorResponseRef,
         ...createErrors,
       },
     },
@@ -2323,12 +2342,14 @@ export const occApiRoutes = [
     resourceKind: "agent",
     authorizationTarget: "agent",
     summary: "Preview Agent network policy admission without saving or applying",
+    description:
+      "Omit binary to select every process in the Agent's sandbox (/**). A successful preview returns explicit selectors and any request restrictions on protected ports.",
     tags: ["Agents"],
     schema: {
       params: SandboxPolicyParams,
       querystring: EmptyQuery,
       body: SandboxPolicyValidateBody,
-      response: { 200: ConfigurationValidationResponse, ...createErrors },
+      response: { 200: SandboxPolicyValidateResponse, ...createErrors },
     },
   },
   {
@@ -2355,7 +2376,9 @@ export const occApiRoutes = [
     iamAction: "manage_policy",
     resourceKind: "agent",
     authorizationTarget: "agent",
-    summary: "Replace one Agent network policy additions",
+    summary: "Replace an Agent's network policy additions",
+    description:
+      "Omit binary to select every process in the Agent's sandbox (/**). Saving preserves the running policy until deployment or a successful live application.",
     tags: ["Agents"],
     schema: {
       params: SandboxPolicyParams,
@@ -2374,6 +2397,8 @@ export const occApiRoutes = [
     authorizationTarget: "agent",
     summary:
       "Queue policy application to the running Agent revision, optionally replacing saved additions",
+    description:
+      "For a Sandbox that supports live application, omit binary in an addition to select every process in the Agent's sandbox (/**).",
     tags: ["Agents"],
     schema: {
       params: SandboxPolicyParams,
@@ -2829,6 +2854,7 @@ export const occApiRoutes = [
               description: "Match the original deployment choice. Omission means false.",
             }),
           ),
+          expectedPlatformDrivers: Type.Optional(Type.String({ maxLength: 4096 })),
           harnessOverrides: Type.Optional(Type.String({ maxLength: 8192 })),
         },
         { additionalProperties: false },

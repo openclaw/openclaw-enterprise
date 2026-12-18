@@ -49,9 +49,10 @@ Stores Agent drafts, their desired runtime state, and the selected version refer
 - `namespace_id`
 - `name`
 - `configuration_id`
-- `model_provider_id` (optional saved provider for the next deployment)
+- `model_provider_id` (optional Installation provider for the next deployment)
 - `backend_id`
 - `execution_mode`
+- `platform_drivers` (draft IDs), `platform_state` (last published detach, audited stop and withdrawals)
 - `gateway_managed_mode`
 - `network_proxy_url`
 - `network_proxy_credential_source_id`
@@ -92,12 +93,13 @@ Retains an immutable [imported plugin release](../agent-plugins.md#current-suppo
 ### `agent_revisions`
 
 Stores numbered, immutable Agent revisions. [Retired protected revisions](../agents.md#unreadable-saved-settings) retain metadata only.
-For new revisions, `admitted_spec` records the v2 or v8
-[execution admission decision](../credential-sources/protected-inference.md#execution-admission-cutoff).
+For new revisions, `admitted_spec` records the selected Sources and any
+[staged credential deployment](../credential-sources/protected-inference.md#execution-admission-cutoff).
 
 - `id`
 - `namespace_id`
 - `agent_id`
+- `platform` (private frozen registration inputs)
 - `revision_number`
 - `development` (the deployer’s [choice for this revision](../agents/deployment.md#development-mode))
 - `backend_id`
@@ -169,11 +171,16 @@ Stores the scope, authentication method, and current version of each Connection 
 
 ### `model_providers`
 
-Stores saved providers and their Connection Templates.
+Stores each Model Provider's inference endpoint, API format and model catalog.
 
-- `namespace_id` (null for Installation-wide availability)
-- `id`, `display_name`, `base_url`, `protocol`
-- `models`, `default_model_id`, `connection_template_id`
+- `id`, `namespace_id` (null for shared providers), `display_name`, `base_url`, `protocol`
+- `discovery`, `models`, `default_model_id`
+
+### `model_provider_templates`
+
+Lists the shared or same-Namespace Connection Templates that each Model Provider accepts.
+
+- `model_provider_id`, `connection_template_id`
 
 ### `static_key_template_versions`
 
@@ -247,8 +254,6 @@ Stores static, OAuth and GitHub App installation Sources. Each Source identifies
 - `name`
 - `type`
 - `config`
-- `egress`, `driver_id` (unused, always null)
-- `owner_capability` (`token_service`)
 - `token_service_instance_id` (selected TokenService owner)
 - `backend_ref` (optional private, nonsecret TokenService locator)
 - `connection_template_id` (optional immutable association)

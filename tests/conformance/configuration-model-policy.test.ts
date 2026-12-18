@@ -44,7 +44,7 @@ test("OCC resolves only the selected provider models for Compute", () => {
   const provider = {
     id: "inference",
     displayName: "Inference",
-    connectionTemplateId: "template",
+    connectionTemplateIds: ["template"],
     baseUrl: "https://models.example.test/v1",
     protocol: "openai-responses" as const,
     defaultModelId: "other",

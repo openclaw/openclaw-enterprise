@@ -584,7 +584,7 @@ async function assertSourceToken(sourceId: string, token: string): Promise<void>
   const storedSource = await live.state!.read((view) =>
     view.credentialSources.findCredentialSource(live.namespaceId, sourceId),
   );
-  assert.ok(storedSource?.ownerCapability === "token_service" && storedSource.type === "static");
+  assert.ok(storedSource?.type === "static");
   const owner = live.controller!.selectedDriver("token_service");
   const resolved = await owner.resolveCredential(
     {

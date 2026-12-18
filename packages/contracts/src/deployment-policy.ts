@@ -3,6 +3,7 @@ import {
   requestCovered,
   requestPolicyCovered,
   disjointRequests,
+  executablesOverlap,
   hostCovered,
   intersectPorts,
   pathCovered,
@@ -21,7 +22,6 @@ import {
   type ConnectionEndpoint,
 } from "./connection-templates.ts";
 import type {
-  CredentialInjectionPolicy,
   CredentialInjectionRule,
   CredentialProxyRouting,
   DeploymentCredentialBinding,
@@ -29,6 +29,7 @@ import type {
   NetworkAccessPolicy,
 } from "./credential-deployment.ts";
 import {
+  ANY_EXECUTABLE,
   type SandboxNetworkGrant,
   validDnsHost,
   createSandboxNetworkGrantChecker,
@@ -44,10 +45,8 @@ function supported(check: () => boolean | undefined): boolean {
   }
 }
 
-/** A selected Sandbox offering these capabilities enforces the subject, destination and port. */
+/** A selected Sandbox offering these capabilities enforces the executable, destination and port. */
 export interface NetworkPolicyCapabilities {
-  /** The Sandbox isolates each Agent execution and can enforce grants to all its processes. */
-  readonly supportsAgentSubject?: boolean;
   readonly wildcards: boolean;
   readonly portRanges: boolean;
   /** Qualifies the complete allowlist, including default routes, request restrictions and executable/port isolation. */
@@ -61,16 +60,16 @@ export function sandboxNetworkGrantsWithinCeiling(
   return grants.every(networkGrantChecker(ceiling));
 }
 
-// Request-restricted or Agent-wide ceilings need the full subject-aware matcher.
-// Executable transport ceilings compile coverage once for all additions.
+// Request restrictions need the full matcher. Compile transport coverage once for all additions.
 function networkGrantChecker(ceiling: readonly DeploymentRequestMatch[]) {
-  if (ceiling.some((grant) => grant.requestPolicy !== undefined || grant.subject === "agent")) {
-    return (grant: DeploymentRequestMatch) => requestCovered(grant, ceiling);
+  const transport = ceiling.filter((grant) => grant.requestPolicy === undefined);
+  const allowsTransport = createSandboxNetworkGrantChecker(transport);
+  if (transport.length === ceiling.length) {
+    return allowsTransport;
   }
-  const allowsGrant = createSandboxNetworkGrantChecker(
-    ceiling.filter((grant) => grant.subject !== "agent"),
-  );
-  return (grant: DeploymentRequestMatch) => grant.subject !== "agent" && allowsGrant(grant);
+  // Only a restricted request can use additional ports from a request-specific allowance.
+  return (grant: DeploymentRequestMatch) =>
+    allowsTransport(grant) || (grant.requestPolicy !== undefined && requestCovered(grant, ceiling));
 }
 
 /** Existing Agent grants have already passed SandboxNetworkGrantSchema and the Sandbox transport contract.
@@ -79,18 +78,17 @@ export function networkGrantAdmissionDetails(
   grants: readonly DeploymentRequestMatch[],
   ceiling: readonly DeploymentRequestMatch[],
   capabilities: Pick<NetworkPolicyCapabilities, "wildcards" | "portRanges"> &
-    Partial<NetworkPolicyCapabilities>,
+    Partial<NetworkPolicyCapabilities> & { readonly distinguishesExecutable?: boolean },
   pointer: string,
 ): ErrorDetail[] {
   const details: ErrorDetail[] = [];
   const allowsGrant = networkGrantChecker(ceiling);
   grants.forEach((grant, index) => {
     const path = `${pointer}/${index}`;
-    if (
-      grant.subject === "agent" &&
-      (capabilities.supportsAgentSubject !== true || !capabilities.supportsNetworkPolicy)
-    ) {
-      details.push(invalid(path, "The Sandbox cannot enforce an Agent-wide grant."));
+    if (capabilities.distinguishesExecutable === false && grant.binary !== ANY_EXECUTABLE) {
+      details.push(
+        invalid(path + "/binary", "This Sandbox supports only whole-Agent access (/**)."),
+      );
     }
     if (!allowsGrant(grant)) {
       details.push({
@@ -154,11 +152,8 @@ function deploymentNetworkAccessDetails(
 
 /** From the selected enforcing implementation. Source, Plugin and workload input cannot declare capabilities. */
 export interface CredentialInjectionCapabilities {
-  /** Injection can be bound to one Agent execution for all its processes. */
-  readonly supportsAgentSubject?: boolean;
   readonly distinguishesExecutable: boolean;
   readonly distinguishesPort: boolean;
-  readonly rejectsStaleAndMisplacedPlaceholders: boolean;
   /** Qualifies the complete request and presentation for the binding identified by the placeholder. */
   readonly supportsBindingRequest: (
     binding: DeploymentCredentialBinding,
@@ -180,7 +175,8 @@ function safelyComposed(
   }
   return network.allowed.every((reachable) => {
     if (
-      (proxy.distinguishesExecutable === true && reachable.binary !== rule.binary) ||
+      (proxy.distinguishesExecutable === true &&
+        !executablesOverlap(reachable.binary, rule.binary)) ||
       disjointRequests(rule.requestPolicy, reachable.requestPolicy)
     ) {
       return true;
@@ -204,6 +200,12 @@ function safelyComposed(
       requestCovered(
         {
           ...reachable,
+          // An executable-aware Proxy can isolate the caller even when every process can
+          // connect. Otherwise the binding must authorize every reachable caller.
+          binary:
+            proxy.distinguishesExecutable === true || rule.binary === ANY_EXECUTABLE
+              ? rule.binary
+              : reachable.binary,
           host: ruleCoversReachableHost ? reachable.host : rule.host,
           ports,
           ...(requestPolicy && { requestPolicy }),
@@ -257,7 +259,6 @@ export interface DeploymentPolicy {
   readonly networkAccessPolicy: NetworkAccessPolicy;
   /** One authorized source binding and reviewed projection for each consumer. */
   readonly bindings: readonly DeploymentCredentialBinding[];
-  readonly injectionPolicies: readonly CredentialInjectionPolicy[];
 }
 
 /** OCC supplies the current authority and enforcement capabilities for this deployment. */
@@ -268,8 +269,6 @@ export interface DeploymentPolicyValidationContext {
   readonly authorityForBinding?: (
     identity: Pick<DeploymentCredentialBinding, "bindingRef" | "sourceRef" | "consumer">,
   ) => CredentialBindingAuthority | undefined;
-  /** False only for a target known to have no issued placeholders. Retain the guard through withdrawal. */
-  readonly targetMayHoldPlaceholders: boolean;
   readonly proxy?: CredentialInjectionCapabilities;
 }
 
@@ -279,10 +278,7 @@ export function validateDeploymentPolicy(
 ): ErrorDetail[] {
   const { networkAccessPolicy } = policy;
   const { proxy } = context;
-  const unmatchedBindings = new Map<
-    string,
-    { binding: DeploymentCredentialBinding; authority: CredentialBindingAuthority }
-  >();
+  const authorities = new Map<string, CredentialBindingAuthority>();
   const environments = new Set<string>();
   const credentialSourceConsumers = new Set<string>();
   for (const [index, binding] of policy.bindings.entries()) {
@@ -290,7 +286,7 @@ export function validateDeploymentPolicy(
     if (
       typeof binding?.bindingRef !== "string" ||
       !binding.bindingRef.length ||
-      unmatchedBindings.has(binding.bindingRef)
+      authorities.has(binding.bindingRef)
     ) {
       return [invalid(path, "Each deployment binding needs a distinct identity.")];
     }
@@ -308,11 +304,9 @@ export function validateDeploymentPolicy(
       !["plugin", "credential_source", "model", "repository"].includes(consumer?.kind) ||
       Object.keys(projection).some((key) => key !== "environment") ||
       (consumer.kind === "credential_source" &&
-        (typeof consumer.sourceId !== "string" ||
-          !consumer.sourceId.length ||
-          consumer.sourceId !== binding.sourceRef?.id ||
-          Object.keys(consumer).some((key) => key !== "kind" && key !== "sourceId") ||
-          credentialSourceConsumers.has(consumer.sourceId)))
+        (!binding.sourceRef?.id ||
+          Object.keys(consumer).some((key) => key !== "kind") ||
+          credentialSourceConsumers.has(binding.sourceRef.id)))
     ) {
       return [invalid(path, "The binding needs a supported consumer and credential environment.")];
     }
@@ -339,10 +333,10 @@ export function validateDeploymentPolicy(
         ),
       ];
     }
-    unmatchedBindings.set(bindingRef, { binding, authority });
+    authorities.set(bindingRef, authority);
     environments.add(projection.environment);
     if (consumer.kind === "credential_source") {
-      credentialSourceConsumers.add(consumer.sourceId);
+      credentialSourceConsumers.add(sourceRef.id);
     }
   }
   const details = deploymentNetworkAccessDetails(
@@ -353,48 +347,29 @@ export function validateDeploymentPolicy(
   if (details.length) {
     return details;
   }
-  if (
-    context.targetMayHoldPlaceholders !== false &&
-    networkAccessPolicy.allowed.length &&
-    (proxy?.rejectsStaleAndMisplacedPlaceholders !== true ||
-      (networkAccessPolicy.allowed.some((rule) => rule.subject === "agent") &&
-        proxy.supportsAgentSubject !== true))
-  ) {
-    return [
-      invalid(
-        "/injectionPolicies",
-        "Withdrawal requires the proxy to reject previously issued placeholders on the remaining network routes.",
-      ),
-    ];
-  }
-  for (const [index, injectionPolicy] of policy.injectionPolicies.entries()) {
-    const path = `/injectionPolicies/${index}`;
-    const resolved = unmatchedBindings.get(injectionPolicy?.bindingRef);
+  for (const [index, binding] of policy.bindings.entries()) {
+    const authority = authorities.get(binding.bindingRef)!;
+    const { injectionPolicy } = binding;
+    const policyPath = "/bindings/" + index + "/injectionPolicy";
     if (
-      !resolved ||
-      !Array.isArray(injectionPolicy.allowedRequests) ||
+      !Array.isArray(injectionPolicy?.allowedRequests) ||
       !injectionPolicy.allowedRequests.length ||
-      Object.keys(injectionPolicy).some((key) => key !== "bindingRef" && key !== "allowedRequests")
+      Object.keys(injectionPolicy).some((key) => key !== "allowedRequests")
     ) {
-      return [invalid(path, "Supply one nonempty injection policy for each admitted binding.")];
-    }
-    const { binding, authority } = resolved;
-    unmatchedBindings.delete(binding.bindingRef);
-    if (proxy?.rejectsStaleAndMisplacedPlaceholders !== true || !proxy.supportsBindingRequest) {
       return [
-        invalid(
-          path,
-          "The selected proxy must reject stale and misplaced placeholders before forwarding.",
-        ),
+        invalid(policyPath, "Supply one nonempty injection policy for each admitted binding."),
       ];
     }
+    if (typeof proxy?.supportsBindingRequest !== "function") {
+      return [invalid(policyPath, "The selected proxy cannot qualify credential requests.")];
+    }
     const allowedRequests = injectionPolicy.allowedRequests;
-    const issues = validateInjectionRules(allowedRequests, path + "/allowedRequests");
+    const issues = validateInjectionRules(allowedRequests, policyPath + "/allowedRequests");
     if (issues.length) {
       return issues;
     }
     for (const [i, rule] of allowedRequests.entries()) {
-      const pointer = `${path}/allowedRequests/${i}`;
+      const pointer = `${policyPath}/allowedRequests/${i}`;
       const sameHeader = (other: CredentialInjectionRule) =>
         other.presentation.header.toLowerCase() === rule.presentation.header.toLowerCase();
       if (
@@ -425,7 +400,6 @@ export function validateDeploymentPolicy(
         ];
       }
       if (
-        (rule.subject === "agent" && proxy.supportsAgentSubject !== true) ||
         !supported(() => proxy.supportsBindingRequest(binding, rule, policy)) ||
         !safelyComposed(rule, allowedRequests.filter(sameHeader), networkAccessPolicy, proxy)
       ) {
@@ -437,9 +411,6 @@ export function validateDeploymentPolicy(
         ];
       }
     }
-  }
-  if (unmatchedBindings.size) {
-    return [invalid("/injectionPolicies", "An admitted binding is missing its injection policy.")];
   }
   return [];
 }
@@ -489,8 +460,8 @@ export function credentialProxyRoutingDetails(
       return [invalid(pointer + "/publicTrustBundlePem", "Supply only public CA certificates.")];
     }
   }
-  // A misplaced placeholder can be sent on a credentialless connection. Route all
-  // allowed destinations through the guard, even after a single binding is withdrawn.
+  // Standalone routing must prevent direct access on all allowed routes,
+  // including credential-free destinations retained after withdrawal.
   for (const grant of network.allowed) {
     const routedPorts = routing.destinations
       .filter((route) => hostCovered(grant.host, route.host))

@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
-updated: 2026-12-14
-last_updated_session: authoring-run/ef12d718-a611-455f-ac60-a0b127205b17
+updated: 2026-12-16
+last_updated_session: authoring-run/3e2b577d-7b95-44e8-aaec-b3eda456102b
 ---
 
 # Production image upgrade flow
@@ -176,12 +176,10 @@ Job failure override Pod success; refusals report an unstarted Pod's last Warnin
 labels. Separate mode (`--require-current`) requires `migration.checked-for-installation`.
 After cleanup, rechecked migrator and CA Secret identities are recorded.
 
-`--check` and `--check-for-installation` call `scripts/migration-history.mjs:migrateWithHistory`.
-Read-only [preflight](production-startup.md) checks cutover, OAuth, legacy Proxy
-settlement and policy reset eligibility. It lists Agents due for automatic cleanup.
-On confirmed refusal, `scripts/migration-history-preflight.ts:retirementReport`
-lists validated IDs and [actions](../guides/deploy/production-upgrade-credentials.md).
-Apply rechecks under lock.
+`migrateWithHistory` checks [readiness](production-startup.md) and reports
+[credential cleanup](../guides/deploy/production-upgrade-credentials.md).
+Migration 0153 rechecks binding and TokenService Source identities under lock.
+It converts saved revisions in one transaction and preserves startup settings.
 
 Rehearsal and initial apply invoke `apps/controller/src/auth/index.ts:humanLoginConfiguration`
 with Kubernetes-resolved `process.env` Secret references; import or parse failure
@@ -235,27 +233,27 @@ bytes. Only the original bytes permit replacement before Helm intent. For a
 pending write, preparation and resume call `check_installation_update_access`
 before stopping Agents or writers. Denials block. Inconclusive reviews warn.
 
-Before retry preparation or preflight, verify the submitted migration mode. At
-the original separate revision, check handoff identities, ownership labels, zero
-replicas, no deletion, Pod absence, Worker receipt, Helm status and terminal
-initializers before submission.
+Before retry or preflight, verify the submitted migration mode. At the original
+separate revision, check handoff identities, ownership labels, zero replicas,
+no deletion, Pod absence, Worker receipt, Helm status and terminal initializers.
 
 For [same-candidate recovery](../guides/deploy/production-helm-recovery.md),
-`scripts/upgrade-helm-state.py:recover` checks Helm payload, ownership, completed
-Job/Pod and security contexts (`pod_matches` compares resource quantities) using
-manifest namespaces and release ownership. `check-recovery` checks the original
-attempt before preflight and both application identities before rollback. Repeat
-admission before exclusive intent/dispatch; accepted or uncertain recovery allows
-readback only.
+`scripts/upgrade-helm-state.py:recover` checks the Helm payload, ownership and
+initializer completion. `verify_hook` compares the Job template strictly.
+`retained_initializer_matches` permits [SCC additions](../guides/deploy/production-helm-recovery.md#openshift-initializer-security-settings)
+on the Pod only; admission mode skips omitted `SCC_POD_FIELDS` and
+`SCC_CONTAINER_FIELDS`. Recheck the
+attempt before preflight and rollback, with both application identities before
+rollback. Accepted or uncertain recovery is read-only.
 
-Kubernetes can omit an empty `value` on an environment entry. `pod_matches` and
-`verify_workload_changes` treat that omission as `""`. Removing the entry can
-expose a value from `envFrom`. The initializer also requires the original order.
+`pod_matches` and `verify_workload_changes` equate an omitted environment `value`
+with `""`, not a missing entry that could expose `envFrom`. The initializer
+requires the original order.
 
 `require_absent` rejects predecessor-only resources through rollback and resume.
-`verify_workload_changes` checks retired entries/placements before rollback and
-changed selections afterward without mutating resources, matching changed
-nonnative specs and recorded UIDs (allowing resource-version changes). Require
+`verify_workload_changes` checks retired entries and placements before rollback
+and changed selections afterward. Match changed nonnative specs and recorded UIDs,
+not resource versions. Require
 pre-upgrade hooks, successor acknowledgement, and operator attestation of client
 shutdown, exclusive ownership, resource reconciliation and database history.
 
@@ -279,6 +277,8 @@ PATCHes test UID, fresh resource version, and replicas; `observe_stopped_writer`
 confirms zero original API replicas before Worker shutdown (conflicts may leave
 API stopped). Worker acknowledgment requires UID, next generation, and zero
 replicas; recheck Deployments and receipt after drain.
+
+On a server-side apply release, the helper releases its replica-only field entry before Helm submission. The patch checks the Deployment UID, zero replicas and the exact entry. Both writers stay stopped until Helm restores them.
 
 Separate mode verifies Secrets, records writer UIDs/generations, and exits 3
 (keep writers stopped and Secrets unchanged; recheck generations before Helm).
@@ -310,9 +310,9 @@ SQL and rechecks; recovery skips it).
 `scripts/upgrade-helm-state.py:verify_installation_consumers`
 
 Verify images, replicas and Installation checksums. For reference switches,
-check both Secret identities and controller and initializer mounts. Require one
-named container per component, broker-enabled workers for restartable init
-containers, and the same Installation ID from OCC.
+check both Secrets, consumer mounts and the initializer through `verify_hook`.
+Require one named container per component, broker-enabled workers for restartable
+init containers, and the same Installation ID from OCC.
 
 Worker preparation re-renders launch requirements and maintains repository sessions
 every 30 seconds until their deadline. It re-prepares other unfinished deployments.
@@ -409,6 +409,10 @@ requires no Agents or Secrets.
 
 ## Changelog
 
+- 2026-12-16 15:47: Hand replica ownership back to Helm after stopping writers. (authoring-run/3e2b577d-7b95-44e8-aaec-b3eda456102b - 04327622a2f13dd2ebb99e14f453ae5d57c19263)
+
+- 2026-12-16 11:42: Defer SCC-set fields on the retained initializer Pod in admission mode. (authoring-run/bfeb1fad-badb-4bec-a9db-e41ded62f87e - 9a76b2ebe404bd8207512b5aaf765aecb60023c4)
+
 - 2026-12-14 13:32: Identify blocked deliveries and policy resets. (authoring-run/ef12d718-a611-455f-ac60-a0b127205b17 - 16cde93432)
 
 - 2026-12-11 19:39: Check retired Box grants. (authoring-run/fca778a8-408b-4a61-99b7-e040b25c14fd - cc6a0d8ce2bfd9bb81610db8b5ee51bebcd768c5)
@@ -432,13 +436,5 @@ requires no Agents or Secrets.
 - 2026-12-07 02:42: Verify both writers before completion. (authoring-run/0c893570-4707-4a65-b452-4b0c753de9bf - ff6135a9cb7a57753599d763a305df4b844fe512)
 
 - 2026-12-06 11:35: Trace the shared fleet deadline. (authoring-run/275e08e2-59f2-4dbf-8d0d-a0d32e0096b0 - 2101621165cbf746928e07ce0b195b7a63ec27ff)
-
-- 2026-12-06 03:04: Verify the deployment identity before saving a poll result. (authoring-run/53138a6b-663a-4686-8320-df5a0836f13e - 410ca7c18e41cc4a0ae7b9bfb615bbc27355f053)
-
-- 2026-12-05 00:00: Compare empty environment values as Kubernetes serializes them. (authoring-run/4effca0d-ab31-4bb9-aacc-26a6a096655a - 75de38be88c9c451b162e32906ebeaa245062f57)
-
-- 2026-12-04 14:58: Reuse the checked routing conversion in protected comparisons. (authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2 - f76f20ffbdbcb1d8567cfdfa300601158ee74efb)
-
-- 2026-12-04 04:42: Keep the legacy delivery check before shutdown. (authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832 - 645f15fb7aac940e796b84c6c0ed609d96cb7834)
 
 [History](coordinated-production-upgrade/history.md)

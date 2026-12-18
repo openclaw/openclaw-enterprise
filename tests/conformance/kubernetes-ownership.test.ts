@@ -1,4 +1,8 @@
-import { embeddedAuth, authContext } from "../helpers/kubernetes-routed-scenarios.mjs";
+import {
+  startupSource,
+  embeddedAuth,
+  authContext,
+} from "../helpers/kubernetes-routed-scenarios.mjs";
 import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -145,8 +149,8 @@ function admittedRevision(driver: KubernetesComputeDriver): {
       configuration: driver.resolveHarnessConfiguration(harness, harnessAuth, configuration),
     },
     harnessAuth,
+    credentialSources: [startupSource],
     compute: { id: driver.id, implementation: driver.implementation },
-    executionAdmission: { version: 2, mode: "unprotected" },
     servicePrincipalId,
     createdAt: tenant.createdAt,
   };

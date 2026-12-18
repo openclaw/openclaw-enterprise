@@ -1,7 +1,6 @@
 import {
   admitLoggingConfiguration,
   type ComputeDriver,
-  type CredentialSource,
   type ModelProvider,
   type Configuration,
   type HarnessAuthBinding,
@@ -16,8 +15,6 @@ import {
   type RevisionHarnessDescriptor,
   type SandboxDriver,
 } from "@openclaw-enterprise/contracts";
-import { availableInNamespace } from "./resource-scope.ts";
-import type { PlatformReadView } from "./ports/platform-read-view.ts";
 import { asRecord } from "@openclaw-enterprise/utils";
 import {
   codexRunsPrimaryModel,
@@ -358,32 +355,6 @@ export function agentRuntimeConfiguration(
     values: effective,
     forRevision: (name) => freezeConfigurationValues(withAgentIdentityName(effective, name)),
   };
-}
-
-/** Match the approved credential by template identity, even when two templates allow the same host. */
-export async function selectedModelProvider(
-  state: Pick<PlatformReadView, "modelProviders">,
-  namespaceId: string,
-  id: string | undefined,
-  source: Readonly<CredentialSource> | undefined,
-  plannedApiKey = false,
-) {
-  if (id === undefined) {
-    return undefined;
-  }
-  const provider = await state.modelProviders.findModelProvider(id);
-  if (!provider || !availableInNamespace(provider, namespaceId)) {
-    throw new ResourceStateConflictError("The selected Model Provider is unavailable.");
-  }
-  if (
-    !plannedApiKey &&
-    (source?.type !== "static" || source.connectionTemplateId !== provider.connectionTemplateId)
-  ) {
-    throw new ResourceStateConflictError(
-      "Choose a static Credential Source created from the selected Model Provider's Connection Template.",
-    );
-  }
-  return provider;
 }
 
 export function renderNamedModelProvider(

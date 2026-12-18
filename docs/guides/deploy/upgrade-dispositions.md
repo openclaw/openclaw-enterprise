@@ -137,7 +137,7 @@ credential policy when you withdraw access. Check the policy before switching
 back. Use an isolated [restore made after the last acknowledged write](upgrade-baseline.md#restore-the-retained-candidate-database).
 First require the return image's migration history check to pass.
 
-This check covers one active, standalone v8 OpenShell revision with a direct
+This check covers one active OpenShell revision with staged delivery of a direct
 credential binding. Set the four IDs from the frozen inventory. Pin
 `CONTROLLER_IMAGE` by digest to the exact return image. Export
 `OCC_DATABASE_URL` privately for the restored database's application role, using

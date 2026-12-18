@@ -336,7 +336,6 @@ export function createDeviceAuthorizationFlow(deps: DeviceAuthorizationDependenc
     }
     const source = result.source;
     if (
-      source.ownerCapability !== "token_service" ||
       source.type !== "oauth2-refresh-token" ||
       (source.state !== "ready" && source.state !== "registering") ||
       source.namespaceId !== namespaceId ||
