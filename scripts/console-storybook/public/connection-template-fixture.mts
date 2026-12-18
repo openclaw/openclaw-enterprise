@@ -450,21 +450,7 @@ export function createConnectionTemplateFixture(
       },
     );
   }
-  type Provider = Record<string, unknown> & { connectionTemplateIds: string[] };
-  const providers = new Map<string, Provider>();
-  function providerView({ connectionTemplateIds, ...provider }: Provider, admin: boolean) {
-    const authenticationOptions = connectionTemplateIds.map((connectionTemplateId) => {
-      const template = templates.find((t) => t.id === connectionTemplateId);
-      const current = template?.current;
-      return {
-        connectionTemplateId,
-        credentialType:
-          isRecord(current) && current.mode === "manual" ? "oauth2-refresh-token" : "static",
-        ...(admin && { displayName: template?.displayName }),
-      };
-    });
-    return { ...provider, authenticationOptions };
-  }
+  const providers = new Map<string, Record<string, unknown>>();
   if (mode === "model-providers") {
     const port = 8443;
     const { consent } = previewResearchAccount;
@@ -499,7 +485,7 @@ export function createConnectionTemplateFixture(
         "chat/completions",
         [{ id: "llama-3.3-70b", name: "Llama 3.3 70B" }, { id: "mistral-small" }],
       ],
-      ["27", "Research OAuth", researchHost, "responses", [], researchOAuth],
+      ["27", "Research shared", researchHost, "responses", [], researchOAuth],
     ] as const) {
       const uuid = "00000000-0000-4000-8000-0000000000" + suffix;
       const connectionTemplateId = "ctp_" + uuid;
@@ -521,7 +507,9 @@ export function createConnectionTemplateFixture(
       providers.set(id, {
         id,
         displayName,
-        connectionTemplateIds: [connectionTemplateId],
+        connectionTemplateIds: oauth
+          ? ["ctp_00000000-0000-4000-8000-000000000024", connectionTemplateId]
+          : [connectionTemplateId],
         baseUrl: `https://${host}:${port}/v1`,
         protocol: method === "responses" ? "openai-responses" : "openai-completions",
         discovery: method === "responses" ? "all" : "specific",
@@ -535,17 +523,6 @@ export function createConnectionTemplateFixture(
         settingsFingerprint: suffix.repeat(32),
       });
     }
-    const shared = "mpr_00000000-0000-4000-8000-000000000028";
-    providers.set(shared, {
-      ...providers.get("mpr_00000000-0000-4000-8000-000000000024"),
-      id: shared,
-      displayName: "Research shared",
-      connectionTemplateIds: [
-        "ctp_00000000-0000-4000-8000-000000000024",
-        "ctp_00000000-0000-4000-8000-000000000027",
-      ],
-      settingsFingerprint: "28".repeat(32),
-    });
   }
   return (
     path: string,
@@ -557,9 +534,7 @@ export function createConnectionTemplateFixture(
       method === "GET" &&
       (path === "/model-providers" || path === `/namespaces/${namespaceId}/model-providers`)
     ) {
-      return response(
-        [...providers.values()].map((p) => providerView(p, path === "/model-providers")),
-      );
+      return response([...providers.values()]);
     }
     if (
       path === `/namespaces/${namespaceId}/agents/models` &&
@@ -584,10 +559,7 @@ export function createConnectionTemplateFixture(
         (path.startsWith("/model-providers/") && method === "PUT"))
     ) {
       const id = method === "POST" ? nextId("mpr") : path.split("/")[2]!;
-      const { expectedSettingsFingerprint, connectionTemplateIds, ...settings } = body;
-      if (!Array.isArray(connectionTemplateIds) || connectionTemplateIds.length === 0) {
-        return error(400, "INVALID_REQUEST", "Choose a connection template.");
-      }
+      const { expectedSettingsFingerprint, ...settings } = body;
       if (
         method === "PUT" &&
         expectedSettingsFingerprint !== providers.get(id)?.settingsFingerprint
@@ -597,11 +569,10 @@ export function createConnectionTemplateFixture(
       const saved = {
         id,
         ...settings,
-        connectionTemplateIds,
         settingsFingerprint: crypto.randomUUID().replaceAll("-", "").repeat(2),
       };
       providers.set(id, saved);
-      return response(providerView(saved, true), method === "POST" ? 201 : 200);
+      return response(saved, method === "POST" ? 201 : 200);
     }
     if (path === "/connection-templates" && method === "GET") {
       return response(templates);

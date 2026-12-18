@@ -18,7 +18,6 @@ export function namedProviderChoices(
   context: CreateAgentContext,
   picker: HTMLSelectElement,
   restoredId: string | undefined,
-  needsMethod: () => boolean,
   refresh: () => void,
 ) {
   const providers = new Map<string, ModelProviderView>();
@@ -105,9 +104,7 @@ export function namedProviderChoices(
     catalog = [];
     manual = false;
     notice.hidden = !selected()?.discovery;
-    message.textContent = needsMethod()
-      ? "Choose an authentication method to see available credentials."
-      : "Choose a credential to see available models.";
+    message.textContent = "Choose a credential to see available models.";
     retry.hidden = true;
   }
 

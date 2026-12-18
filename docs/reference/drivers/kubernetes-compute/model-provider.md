@@ -39,8 +39,9 @@ For example, offer both options below for the same endpoint and model list:
   [private IPv4 address](../../credential-sources/managed-static.md#custom-openai-compatible-endpoints).
 - **OAuth account**: [Set up a manual OAuth Template and Client](../../connection-templates.md)
   first. Use a DNS name and explicitly select `POST` for the inference path.
-  In **Create Agent**, select a connected Namespace account or choose
-  **Connect account…**. Do not enter an API key.
+
+In **Create Agent**, select an existing **Model credential** or **Add new credential…**.
+Only a new credential needs a Template choice, and only if several match.
 
 For OAuth, both the Template at sign-in and its current version must approve
 the request. Reconnect if the issuer or token URL changes, or if the original
@@ -67,10 +68,8 @@ OCC lists models from the API Pod, independently of Compute. The provider must
 be reachable from that Pod for discovery to work. OCC rejects redirects and
 limits the lookup to 10 seconds, 4 MiB per response, 10 pages and 10,000 IDs.
 
-When saving a provider, send the Template IDs in `connectionTemplateIds`.
-OCC returns `authenticationOptions` with each Template's ID and credential type.
-The Namespace catalog omits Templates that no longer approve the request.
-Only callers who can list Templates see their names.
+The provider API reads and writes `connectionTemplateIds`. The Namespace
+catalog omits IDs of Templates that no longer approve the request.
 
 To create or provision an Agent, send `modelProviderId` and one Namespace Source
 in `harnessAuth.sourceId`. OCC checks that Source's own Template. Another

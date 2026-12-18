@@ -8,7 +8,6 @@ export const AddModelProviderOnCreate = story("addModelProviderOnCreate");
 export const AddModelProviderTemplatesUnavailable = story("addModelProviderTemplatesUnavailable");
 export const CreateSavedProvider = story("createSavedProvider");
 export const CreateOAuthModelProvider = story("createOAuthModelProvider");
-export const CreateMultipleProviderMethods = story("createMultipleProviderMethods");
 export const CreateOAuthModelProviderDenied = story("createOAuthModelProviderDenied");
 export const CreatePresetOnlyProxy = story("createPresetOnlyProxy");
 export const CreateModelDiscoveryLoading = story("createModelDiscoveryLoading");

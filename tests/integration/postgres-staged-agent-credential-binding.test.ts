@@ -7357,7 +7357,7 @@ test(
       );
 
       await t.test(
-        "a shared provider uses only the selected key or OAuth account across renewal and Template edits",
+        "connected model providers preserve consent and route only inference across token renewal",
         async (scenario) => {
           const clientSecret = randomUUID();
           material.push(modelLogin.access, modelLogin.renewed, modelLogin.refresh, clientSecret);
@@ -7394,11 +7394,16 @@ test(
           const sourceId = redirect.searchParams.get("sourceId");
           assert.ok(sourceId, redirect.searchParams.get("connection") ?? "missing OAuth result");
 
+          const keys = await createTemplate("Team keys", undefined, [
+            post(host, port, "/team/responses"),
+            post(host, port, "/other/responses"),
+          ]);
+          const apiKey = await createStaticSource("Team key", { connectionTemplateId: keys.id });
           const settings = {
             displayName: "Team Codex",
             protocol: "openai-responses",
             baseUrl: `https://${host}:${port}/team`,
-            connectionTemplateIds: [template.id],
+            connectionTemplateIds: [template.id, keys.id],
             discovery: "all",
             models: [],
           };
@@ -7413,41 +7418,16 @@ test(
             kind: "agent",
             values: createHarnessConfiguration("codex", "gpt-5.4"),
           };
-          const expectInvalidDraft = (overrides: object = {}) =>
+          const validate = (status: number, overrides: object = {}) =>
             request(
               "POST",
               base + "/agents/validate",
               { ...selection, configuration, ...overrides },
-              409,
+              status,
             );
-          await expectInvalidDraft({ harnessAuth: { method: "api_key" } });
-          await expectInvalidDraft({ modelProviderId: undefined });
-
-          const keys = await createTemplate("Team keys", undefined, [
-            post(host, port, "/team/responses"),
-            post(host, port, "/other/responses"),
-          ]);
-          const apiKey = await createStaticSource("Team key", { connectionTemplateId: keys.id });
-          const shared = await request(
-            "PUT",
-            "/model-providers/" + provider.id,
-            {
-              ...settings,
-              connectionTemplateIds: [template.id, keys.id],
-              expectedSettingsFingerprint: provider.settingsFingerprint,
-            },
-            200,
-          );
-          await request(
-            "POST",
-            base + "/agents/validate",
-            {
-              ...selection,
-              configuration,
-              harnessAuth: { method: "api_key" },
-            },
-            204,
-          );
+          const inline = { harnessAuth: { method: "api_key" } };
+          await validate(204, inline);
+          await validate(409, { modelProviderId: undefined });
 
           let expected = modelLogin.access;
           const calls: string[] = [];
@@ -7515,14 +7495,16 @@ test(
             {
               ...settings,
               baseUrl: `https://${host}:${port}/other`,
-              expectedSettingsFingerprint: shared.settingsFingerprint,
+              connectionTemplateIds: [template.id],
+              expectedSettingsFingerprint: provider.settingsFingerprint,
             },
             200,
           );
           // The key still approves the new route, but the provider no longer lists its Template.
           await request("POST", base + "/agents/models", { ...lookup, sourceId: apiKey.id }, 409);
+          await validate(409, inline);
           await discover(409);
-          await expectInvalidDraft();
+          await validate(409);
           await assertRefused(
             agent.id,
             {},

@@ -13,7 +13,6 @@ import {
   refusedAsNonAdministrator,
 } from "./api-client.mjs";
 import { connectionTemplates, openConnectionTemplateEditor } from "./connection-templates.mjs";
-import { isOAuthTemplate } from "./credential-consent.mjs";
 import {
   button,
   element,
@@ -126,9 +125,7 @@ function modelRow(initial: ModelProviderModel | undefined, remove: () => void) {
 }
 
 function confirmsProvider(saved: ModelProviderView, expected: ModelProviderSettings, id?: string) {
-  const templates = new Set(
-    saved.authenticationOptions.map((option) => option.connectionTemplateId),
-  );
+  const templates = new Set(saved.connectionTemplateIds);
   return (
     saved.id &&
     (!id || saved.id === id) &&
@@ -178,11 +175,6 @@ function providerCatalog(add: HTMLButtonElement | null) {
 }
 
 function providerRow(provider: ModelProviderView, actions: HTMLButtonElement[] = []) {
-  const methods = new Set(
-    provider.authenticationOptions.map((option) =>
-      option.credentialType === "oauth2-refresh-token" ? "OAuth account" : "API key",
-    ),
-  );
   const models =
     provider.discovery === "all"
       ? [
@@ -207,16 +199,7 @@ function providerRow(provider: ModelProviderView, actions: HTMLButtonElement[] =
   }
   return {
     name: provider.displayName,
-    details: [
-      element("div", {}, ...models),
-      formats[provider.protocol],
-      element(
-        "div",
-        {},
-        provider.baseUrl,
-        element("div", { className: "hint" }, [...methods].join(" · ")),
-      ),
-    ],
+    details: [element("div", {}, ...models), formats[provider.protocol], provider.baseUrl],
     actions,
   };
 }
@@ -267,20 +250,27 @@ export async function providerTemplates(context: Context) {
   return (await connectionTemplates(context)).filter((t) => !t.namespaceId);
 }
 
-// Only enrollment needs access to the Namespace's usable Templates.
-export async function providerAccountTemplate(
+export async function providerEnrollmentTemplates(
   context: Context,
   base: string,
   provider: ModelProviderView,
-  connectionTemplateId: string,
 ) {
   const templates = (await context.request(base + "/connection-templates")) as ConnectionTemplate[];
-  const selected = templates.find((t) => t.id === connectionTemplateId);
-  return selected &&
-    isOAuthTemplate(selected) &&
-    modelProviderRequestApproved(provider, selected.current)
-    ? selected
-    : undefined;
+  return templates.filter(
+    (t) =>
+      provider.connectionTemplateIds.includes(t.id) &&
+      modelProviderRequestApproved(provider, t.current),
+  );
+}
+
+export function providerTemplateLabel(template: ConnectionTemplate, choices: ConnectionTemplate[]) {
+  const { id, displayName, current } = template;
+  const method = current.mode === "manual" ? "OAuth account" : "API key";
+  const duplicate = choices.some(
+    (other) =>
+      other.id !== id && other.displayName === displayName && other.current.mode === current.mode,
+  );
+  return `${displayName} · ${method}` + (duplicate ? " · " + id : "");
 }
 
 export function renderModelProviders(context: Context) {
@@ -516,26 +506,21 @@ export function openModelProviderEditor(
   defaultModel.value = provider?.defaultModelId ?? "";
 
   function templateChoice(template: ConnectionTemplate, matching: ConnectionTemplate[]) {
-    const { id, displayName, current } = template;
+    const { id, current } = template;
     // Keep checks across URL edits, but only submit templates that still match.
-    let checkbox = templateChecks.get(id);
-    if (!checkbox) {
-      checkbox = element("input", {
+    const checkbox =
+      templateChecks.get(id) ??
+      element("input", {
         type: "checkbox",
         value: id,
-        checked:
-          provider?.authenticationOptions.some((option) => option.connectionTemplateId === id) ??
-          false,
+        checked: provider?.connectionTemplateIds.includes(id) ?? false,
       });
-      templateChecks.set(id, checkbox);
-    }
-    const method = current.mode === "manual" ? "OAuth account" : "API key";
-    const duplicate = matching.some(
-      (other) =>
-        other.id !== id && other.displayName === displayName && other.current.mode === current.mode,
+    templateChecks.set(id, checkbox);
+    const row = element(
+      "div",
+      {},
+      element("label", {}, checkbox, " " + providerTemplateLabel(template, matching)),
     );
-    const label = ` ${displayName} · ${method}` + (duplicate ? " · " + id : "");
-    const row = element("div", {}, element("label", {}, checkbox, label));
     const { destinations } = current;
     if (
       destinations.length > 1 ||
@@ -592,11 +577,11 @@ export function openModelProviderEditor(
         ),
       );
     }
-    const removed = provider?.authenticationOptions.filter(
-      (option) => !matching.some((t) => t.id === option.connectionTemplateId),
+    const removed = provider?.connectionTemplateIds.filter(
+      (id) => !matching.some((t) => t.id === id),
     );
     if (removed?.length && baseUrl.value && baseUrl.validity.valid) {
-      const names = removed.map((option) => option.displayName ?? option.connectionTemplateId);
+      const names = removed.map((id) => templates.find((t) => t.id === id)?.displayName ?? id);
       choices.append(
         element(
           "p",

@@ -1876,36 +1876,21 @@
       "def-17": {
         "additionalProperties": false,
         "properties": {
-          "authenticationOptions": {
-            "description": "Select one Credential Source from one of these Templates. The Namespace catalog omits Templates that no longer approve the request.",
-            "items": {
-              "additionalProperties": false,
-              "properties": {
-                "connectionTemplateId": {
-                  "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                  "type": "string"
-                },
-                "credentialType": {
-                  "anyOf": [
-                    { "const": "static", "type": "string" },
-                    { "const": "oauth2-refresh-token", "type": "string" }
-                  ]
-                },
-                "displayName": {
-                  "description": "Template name, if the caller can list Templates.",
-                  "type": "string"
-                }
-              },
-              "required": ["connectionTemplateId", "credentialType"],
-              "type": "object"
-            },
-            "type": "array"
-          },
           "baseUrl": {
             "description": "HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation.",
             "maxLength": 2048,
             "pattern": "^https://",
             "type": "string"
+          },
+          "connectionTemplateIds": {
+            "description": "Installation Connection Templates for inference. The Namespace catalog includes only Templates that approve the inference POST.",
+            "items": {
+              "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
           },
           "defaultModelId": {
             "description": "Preferred model if available. List this ID unless discovery is set to 'all'.",
@@ -1950,7 +1935,7 @@
           "baseUrl",
           "protocol",
           "models",
-          "authenticationOptions",
+          "connectionTemplateIds",
           "settingsFingerprint"
         ],
         "title": "Model Provider",
@@ -23177,14 +23162,8 @@
                     "value": {
                       "data": [
                         {
-                          "authenticationOptions": [
-                            {
-                              "connectionTemplateId": "ctp_223e4567-e89b-42d3-a456-426614174000",
-                              "credentialType": "static",
-                              "displayName": "Research API key"
-                            }
-                          ],
                           "baseUrl": "https://inference.example.com/v1",
+                          "connectionTemplateIds": ["ctp_223e4567-e89b-42d3-a456-426614174000"],
                           "defaultModelId": "research-model",
                           "displayName": "Research inference",
                           "id": "mpr_123e4567-e89b-42d3-a456-426614174000",
@@ -23312,7 +23291,7 @@
                     "type": "string"
                   },
                   "connectionTemplateIds": {
-                    "description": "Installation Connection Templates. Each must approve the provider's inference POST.",
+                    "description": "Installation Connection Templates for inference. The Namespace catalog includes only Templates that approve the inference POST.",
                     "items": {
                       "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                       "type": "string"
@@ -23371,14 +23350,8 @@
                     "summary": "Example response",
                     "value": {
                       "data": {
-                        "authenticationOptions": [
-                          {
-                            "connectionTemplateId": "ctp_223e4567-e89b-42d3-a456-426614174000",
-                            "credentialType": "static",
-                            "displayName": "Research API key"
-                          }
-                        ],
                         "baseUrl": "https://inference.example.com/v1",
+                        "connectionTemplateIds": ["ctp_223e4567-e89b-42d3-a456-426614174000"],
                         "defaultModelId": "research-model",
                         "displayName": "Research inference",
                         "id": "mpr_123e4567-e89b-42d3-a456-426614174000",
@@ -23536,14 +23509,8 @@
                     "summary": "Example response",
                     "value": {
                       "data": {
-                        "authenticationOptions": [
-                          {
-                            "connectionTemplateId": "ctp_223e4567-e89b-42d3-a456-426614174000",
-                            "credentialType": "static",
-                            "displayName": "Research API key"
-                          }
-                        ],
                         "baseUrl": "https://inference.example.com/v1",
+                        "connectionTemplateIds": ["ctp_223e4567-e89b-42d3-a456-426614174000"],
                         "defaultModelId": "research-model",
                         "displayName": "Research inference",
                         "id": "mpr_123e4567-e89b-42d3-a456-426614174000",
@@ -23688,7 +23655,7 @@
                     "type": "string"
                   },
                   "connectionTemplateIds": {
-                    "description": "Installation Connection Templates. Each must approve the provider's inference POST.",
+                    "description": "Installation Connection Templates for inference. The Namespace catalog includes only Templates that approve the inference POST.",
                     "items": {
                       "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                       "type": "string"
@@ -23753,14 +23720,8 @@
                     "summary": "Example response",
                     "value": {
                       "data": {
-                        "authenticationOptions": [
-                          {
-                            "connectionTemplateId": "ctp_223e4567-e89b-42d3-a456-426614174000",
-                            "credentialType": "static",
-                            "displayName": "Research API key"
-                          }
-                        ],
                         "baseUrl": "https://inference.example.com/v1",
+                        "connectionTemplateIds": ["ctp_223e4567-e89b-42d3-a456-426614174000"],
                         "defaultModelId": "research-model",
                         "displayName": "Research inference",
                         "id": "mpr_123e4567-e89b-42d3-a456-426614174000",
@@ -56884,14 +56845,8 @@
                     "value": {
                       "data": [
                         {
-                          "authenticationOptions": [
-                            {
-                              "connectionTemplateId": "ctp_223e4567-e89b-42d3-a456-426614174000",
-                              "credentialType": "static",
-                              "displayName": "Research API key"
-                            }
-                          ],
                           "baseUrl": "https://inference.example.com/v1",
+                          "connectionTemplateIds": ["ctp_223e4567-e89b-42d3-a456-426614174000"],
                           "defaultModelId": "research-model",
                           "displayName": "Research inference",
                           "id": "mpr_123e4567-e89b-42d3-a456-426614174000",

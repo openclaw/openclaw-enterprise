@@ -290,27 +290,17 @@ const sessionKey = "example-session-binding-not-a-credential";
 
 const connectionTemplateId = id("ctp");
 const inferenceConnectionTemplateId = "ctp_223e4567-e89b-42d3-a456-426614174000";
-const modelProviderFields = {
+const modelProviderSettings = {
   displayName: "Research inference",
   baseUrl: "https://inference.example.com/v1",
   protocol: "openai-responses",
   models: [{ id: "research-model" }],
   defaultModelId: "research-model",
-};
-const modelProviderSettings = {
-  ...modelProviderFields,
   connectionTemplateIds: [inferenceConnectionTemplateId],
 };
 const modelProvider = {
-  ...modelProviderFields,
+  ...modelProviderSettings,
   id: id("mpr"),
-  authenticationOptions: [
-    {
-      connectionTemplateId: inferenceConnectionTemplateId,
-      credentialType: "static",
-      displayName: "Research API key",
-    },
-  ],
   settingsFingerprint: "a".repeat(64),
 };
 const inferenceConfigurationId = "cfg_223e4567-e89b-42d3-a456-426614174000";

@@ -1396,7 +1396,7 @@ export function createAgentDetailScenarios({
         group: "Pages/Agent detail",
         name: "Change provider authentication",
         path: `${draft}&tab=credentials`,
-        modelProviderId: "mpr_00000000-0000-4000-8000-000000000028",
+        modelProviderId: "mpr_00000000-0000-4000-8000-000000000027",
         dedicatedModelDelivery: "proxy",
         oauthCatalog: "model-providers",
         initialCredentialSources: [
@@ -1411,7 +1411,7 @@ export function createAgentDetailScenarios({
         description: "Replace the draft’s API key with an account for the same provider.",
         steps: [
           "Check that Research shared shows the current API key.",
-          "Choose OAuth account, then Research account. Check the staged replacement before saving.",
+          "Select Research account in Model credential. Check the replacement before saving.",
         ],
       },
       agentAuthenticationRequiredFields: {

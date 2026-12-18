@@ -51,8 +51,7 @@ import {
   STARTUP_MODEL_DESTINATION_HINT,
   EMBEDDED_SOURCE_HINT,
   configuredHarnessId,
-  connectModelAccount,
-  providerAuthOptions,
+  addProviderCredential,
   credentialSourceOperateDenial,
   modelCredentialSourceSelection,
   modelCredentialPolicy,
@@ -1176,7 +1175,6 @@ function renderAgentForm(
     context,
     nativeProvider,
     draft.inputs?.nativeProvider,
-    () => !authMethod.value,
     refreshProviderModels,
   );
   function offeredModels() {
@@ -1223,12 +1221,6 @@ function renderAgentForm(
     oauthOption,
   );
   authMethod.value = authHint ?? (binding?.method === "codex_pat" ? "codex_pat" : "api_key");
-  // Keep the draft's Template ID while loading the saved provider catalog.
-  if (draft.inputs?.nativeProvider?.startsWith("mpr_")) {
-    authMethod.replaceChildren(
-      element("option", { value: draft.inputs.authMethod ?? "" }, "Saved method"),
-    );
-  }
   const usesCodexLogin = () =>
     (binding?.method ?? authMethod.value) === "codex_pat" ||
     (!binding && authMethod.value === "device_login");
@@ -2017,17 +2009,10 @@ function renderAgentForm(
     multipleModels = false;
     harness.value = targetHarness;
     mode.value = harness.value === "codex" || provider ? "dedicated" : "embedded";
-    if (!binding) {
-      if (provider) {
-        authMethod.replaceChildren(...providerAuthOptions(provider));
-      } else {
-        authMethod.replaceChildren(apiKeyOption, patOption, oauthOption);
-        authMethod.value = "api_key";
-      }
-    }
     // A provider change must not send the previous provider's key to a different service.
     clearModelCredential();
     if (!binding) {
+      authMethod.value = "api_key";
       resetModelChoices(true, provider?.defaultModelId, values);
     } else {
       updateModelConfiguration(true, values);
@@ -2035,9 +2020,7 @@ function renderAgentForm(
   });
   authMethod.addEventListener("change", () => {
     clearModelCredential();
-    if (providers.named()) {
-      refreshProviderModels();
-    } else if (!resetModelChoices()) {
+    if (!resetModelChoices()) {
       // The authentication choice still applies when the Configuration merge is blocked.
       updateControls();
     }
@@ -3678,7 +3661,16 @@ function renderAgentForm(
     }
     gatewayCredentialBindings.refresh();
     // Unsaved Agent fields remain editable after a known rejection; reuse the saved Configuration.
-    for (const node of [configuration, nativeProvider, model, modelChoice, harness, mode, reset]) {
+    for (const node of [
+      configuration,
+      nativeProvider,
+      authMethod,
+      model,
+      modelChoice,
+      harness,
+      mode,
+      reset,
+    ]) {
       node.disabled ||= Boolean(savedConfiguration);
     }
     // Provider, model and template changes write the JSON; Settings shows what they wrote.
@@ -3960,11 +3952,8 @@ function renderAgentForm(
       }
     }
     nativeProvider.disabled ||= hasBoundModelCredential;
-    // A saved provider's method selects a Source, not a model Configuration setting.
-    authMethod.disabled ||= named
-      ? !provider || provider.authenticationOptions.length === 1
-      : Boolean(savedConfiguration);
-    authMethod.required = named;
+    authMethod.disabled ||= named;
+    authMethodField.hidden = named;
     apiKeyOption.textContent =
       nativeProvider.value === "anthropic" ? "Anthropic API key" : "OpenAI API key";
     patOption.hidden = harness.value !== "codex";
@@ -3976,11 +3965,7 @@ function renderAgentForm(
     const refusal = modelDeliveryRefusal();
     const unconfirmed =
       usesModelSourcePicker() && !usesOAuth && context.drafts.get(enrollmentKey) === true;
-    const newCredential =
-      typeof policy.purpose === "object" && policy.purpose.credentialType === "oauth2-refresh-token"
-        ? "Connect account…"
-        : "Add new credential…";
-    modelSourcePicker.setAddNewLabel(usesOAuth ? "Sign in with OAuth" : newCredential);
+    modelSourcePicker.setAddNewLabel(usesOAuth ? "Sign in with OAuth" : "Add new credential…");
     modelSourcePicker.setAddNewDisabled(
       Boolean(savedConfiguration || notReady || refusal) ||
         !policy.available ||
@@ -3988,7 +3973,7 @@ function renderAgentForm(
         modeUnavailable,
     );
     modelSourcePicker.setActive(
-      usesModelSourcePicker() && (!named || Boolean(policy.purpose)),
+      usesModelSourcePicker() && (!named || Boolean(provider)),
       policy.purpose,
     );
     modelSourcePicker.setDisabled(planLocked);
@@ -4185,14 +4170,12 @@ function renderAgentForm(
 
   function selectedModelPolicy() {
     const method = authMethod.value;
-    if (providers.named()) {
-      const purpose = providers
-        .selected()
-        ?.authenticationOptions.find((option) => option.connectionTemplateId === method);
+    const provider = providers.selected();
+    if (provider) {
       return {
-        purpose,
+        purpose: provider,
         preset: undefined,
-        available: Boolean(purpose) && supportsSavedProviders(),
+        available: supportsSavedProviders(),
       };
     }
     return modelCredentialPolicy(
@@ -4242,18 +4225,21 @@ function renderAgentForm(
 
   function openModelCredentialDialog() {
     const provider = providers.selected();
-    const policy = selectedModelPolicy();
-    const option = typeof policy.purpose === "object" ? policy.purpose : undefined;
-    if (provider && option?.credentialType === "oauth2-refresh-token") {
-      void connectModelAccount(context, provider, option, modelSourcePicker);
-      return;
+    if (provider) {
+      void addProviderCredential(context, provider, modelSourcePicker, openKeyDialog);
+    } else {
+      openKeyDialog();
     }
+  }
+
+  function openKeyDialog(connectionTemplateId?: string) {
+    const policy = selectedModelPolicy();
     const agentName = name.value.trim();
     const method = authMethod.value;
     openStaticCredentialSourceDialog(context, {
       anchor: modelSourcePicker.control,
       preset: policy.preset,
-      connectionTemplateId: option?.connectionTemplateId,
+      connectionTemplateId,
       initialName: agentName && `${Array.from(agentName).slice(0, 150).join("")} model credential`,
       isCurrent: () =>
         !notReady &&
@@ -4273,7 +4259,7 @@ function renderAgentForm(
             configuration: { kind: "agent", values },
             ...providerReference(),
             executionMode: mode.value,
-            harnessAuth: { method: provider ? "api_key" : method },
+            harnessAuth: { method },
           });
         } catch (cause) {
           const failure = requestFailure(cause);
@@ -4410,18 +4396,6 @@ function renderAgentForm(
       return true;
     }
     if (providers.named()) {
-      const provider = providers.selected();
-      if (provider) {
-        const method = authMethod.value;
-        authMethod.replaceChildren(...providerAuthOptions(provider));
-        if (
-          provider.authenticationOptions.some((option) => option.connectionTemplateId === method)
-        ) {
-          authMethod.value = method;
-        } else {
-          clearModelCredential();
-        }
-      }
       modelChoice.replaceChildren(...modelOptions());
       modelChoice.value = model.value;
       refreshProviderModels();

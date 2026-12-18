@@ -5,7 +5,6 @@ import {
   type AuditEvent,
   type ConnectionTemplate,
   type ModelProvider,
-  type ModelProviderAuthenticationOption,
   type ModelProviderSettings,
   type ModelProviderView,
 } from "@openclaw-enterprise/contracts";
@@ -25,43 +24,18 @@ function settingsFingerprint(provider: Readonly<ModelProvider>) {
   return createHash("sha256").update(canonicalProvisioningJson(provider)).digest("hex");
 }
 
-type CatalogAccess = "admin" | "enroll" | "select";
-
-function providerView(
-  provider: Readonly<ModelProvider>,
-  templates: ReadonlyMap<string, Readonly<ConnectionTemplate>>,
-  access: CatalogAccess,
-): ModelProviderView {
-  const { connectionTemplateIds, ...fields } = provider;
-  const authenticationOptions: ModelProviderAuthenticationOption[] = [];
-  for (const id of connectionTemplateIds) {
-    const template = templates.get(id);
-    if (!template) {
-      throw new ResourceStateConflictError(
-        "The model provider's Connection Template is unavailable.",
-      );
-    }
-    // A Template edit can withdraw one method without disabling the others.
-    // Administrators still need all the references to repair the provider.
-    if (access !== "admin" && !providerTemplateApproved(provider, template)) {
-      continue;
-    }
-    const { mode } = template.current;
-    authenticationOptions.push({
-      connectionTemplateId: id,
-      credentialType: mode === "manual" || mode === "mcp_discovery" ? "oauth2-refresh-token" : mode,
-      ...(access !== "select" && { displayName: template.displayName }),
-    });
-  }
-  return { ...fields, authenticationOptions, settingsFingerprint: settingsFingerprint(provider) };
+function providerView(provider: Readonly<ModelProvider>): ModelProviderView {
+  return { ...provider, settingsFingerprint: settingsFingerprint(provider) };
 }
 
 export function providerTemplateApproved(
   provider: ModelProviderSettings,
-  template: Readonly<ConnectionTemplate>,
+  template: Readonly<ConnectionTemplate> | undefined,
 ): boolean {
   return (
-    template.namespaceId === undefined && modelProviderRequestApproved(provider, template.current)
+    template !== undefined &&
+    template.namespaceId === undefined &&
+    modelProviderRequestApproved(provider, template.current)
   );
 }
 
@@ -72,7 +46,7 @@ export function createModelProviderOperations({
 }: {
   readonly installationId: string;
   readonly transactions: Pick<ControllerTransactions, "read" | "transact">;
-  readonly authority: Pick<ControllerAuthority, "authorize" | "authorizationDecision">;
+  readonly authority: Pick<ControllerAuthority, "authorize">;
 }) {
   function authorizeAdministration(principalId: string) {
     return authority.authorize(principalId, "administer", {
@@ -82,7 +56,6 @@ export function createModelProviderOperations({
   }
 
   async function listModelProviders(principalId: string, namespaceId?: string) {
-    let access: CatalogAccess = "admin";
     if (namespaceId === undefined) {
       await authorizeAdministration(principalId);
     } else {
@@ -91,29 +64,30 @@ export function createModelProviderOperations({
         id: namespaceId,
         namespaceId,
       });
-      // Listing Templates requires Source creation, not just Agent creation.
-      const { decision } = await authority.authorizationDecision(principalId, "create", {
-        kind: "credential_source",
-        id: namespaceId,
-        namespaceId,
-      });
-      access = decision.allowed ? "enroll" : "select";
     }
     return transactions.read(async (state) => {
       if (namespaceId !== undefined) {
         await exactNamespace(state, namespaceId);
       }
-      const providers = await state.modelProviders.listModelProviders();
-      if (!providers.length) {
-        return [];
+      const providers = (await state.modelProviders.listModelProviders()).map(providerView);
+      if (namespaceId === undefined || !providers.length) {
+        return providers;
       }
+      // Template edits can withdraw one approval without disabling the others.
       const ids = providers.flatMap((provider) => provider.connectionTemplateIds);
       const templates = new Map(
         (await state.connectionTemplates.listConnectionTemplates(ids)).map((t) => [t.id, t]),
       );
-      return providers
-        .map((provider) => providerView(provider, templates, access))
-        .filter((view) => view.authenticationOptions.length > 0);
+      const views = [];
+      for (const provider of providers) {
+        const connectionTemplateIds = provider.connectionTemplateIds.filter((id) =>
+          providerTemplateApproved(provider, templates.get(id)),
+        );
+        if (connectionTemplateIds.length) {
+          views.push({ ...provider, connectionTemplateIds });
+        }
+      }
+      return views;
     });
   }
 
@@ -124,14 +98,7 @@ export function createModelProviderOperations({
       if (!provider) {
         throw new ScopeViolationError("The model provider does not exist.");
       }
-      const templates = await state.connectionTemplates.listConnectionTemplates(
-        provider.connectionTemplateIds,
-      );
-      return providerView(
-        provider,
-        new Map(templates.map((template) => [template.id, template])),
-        "admin",
-      );
+      return providerView(provider);
     });
   }
 
@@ -183,10 +150,9 @@ export function createModelProviderOperations({
         baseUrl: normalizeInferenceBaseUrl(input.baseUrl),
         id: previous?.id ?? `mpr_${randomUUID()}`,
       };
-      const templates = new Map<string, Readonly<ConnectionTemplate>>();
       for (const id of provider.connectionTemplateIds) {
         const template = await state.connectionTemplates.lockConnectionTemplate(id);
-        if (!template || !providerTemplateApproved(provider, template)) {
+        if (!providerTemplateApproved(provider, template)) {
           throw new ResourceStateConflictError(
             "Choose Installation static or manual OAuth Connection Templates that each approve this inference POST.",
             [
@@ -197,7 +163,6 @@ export function createModelProviderOperations({
             ],
           );
         }
-        templates.set(id, template);
       }
       if (previous) {
         await state.modelProviders.updateModelProvider(provider);
@@ -206,7 +171,7 @@ export function createModelProviderOperations({
       }
       await holdSession?.(state);
       await state.audit.append(audit(provider.id));
-      return providerView(provider, templates, "admin");
+      return providerView(provider);
     });
   }
   return { listModelProviders, getModelProvider, saveModelProvider };

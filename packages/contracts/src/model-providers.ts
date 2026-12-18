@@ -64,15 +64,8 @@ export interface ModelProvider extends ModelProviderSettings {
   readonly id: string;
 }
 
-export interface ModelProviderAuthenticationOption {
-  readonly connectionTemplateId: string;
-  readonly credentialType: "static" | "oauth2-refresh-token";
-  readonly displayName?: string;
-}
-
-/** OCC resolves Template IDs into the caller's available authentication options. */
-export interface ModelProviderView extends Omit<ModelProvider, "connectionTemplateIds"> {
-  readonly authenticationOptions: readonly ModelProviderAuthenticationOption[];
+/** The API includes a fingerprint of the saved settings for conditional replacement. */
+export interface ModelProviderView extends ModelProvider {
   readonly settingsFingerprint: string;
 }
 

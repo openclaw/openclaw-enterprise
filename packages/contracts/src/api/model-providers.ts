@@ -63,23 +63,20 @@ const fields = {
       description: "Preferred model if available. List this ID unless discovery is set to 'all'.",
     }),
   ),
-};
-const settings = {
-  ...fields,
   connectionTemplateIds: Type.Array(ConnectionTemplateId, {
     minItems: 1,
     uniqueItems: true,
     description:
-      "Installation Connection Templates. Each must approve the provider's inference POST.",
+      "Installation Connection Templates for inference. The Namespace catalog includes only Templates that approve the inference POST.",
   }),
 };
 const settingsFingerprint = Type.String({
   pattern: "^[a-f0-9]{64}$",
   description: "Fingerprint of the saved settings, used for conditional updates.",
 });
-export const ModelProviderBody = Type.Object(settings, strict);
+export const ModelProviderBody = Type.Object(fields, strict);
 export const UpdateModelProviderBody = Type.Object(
-  { ...settings, expectedSettingsFingerprint: settingsFingerprint },
+  { ...fields, expectedSettingsFingerprint: settingsFingerprint },
   strict,
 );
 export const ModelProviderParams = Type.Object({ modelProviderId: ModelProviderId }, strict);
@@ -87,25 +84,6 @@ export const ModelProviderSchema = Type.Object(
   {
     id: ModelProviderId,
     ...fields,
-    authenticationOptions: Type.Array(
-      Type.Object(
-        {
-          connectionTemplateId: ConnectionTemplateId,
-          credentialType: Type.Union([
-            Type.Literal("static"),
-            Type.Literal("oauth2-refresh-token"),
-          ]),
-          displayName: Type.Optional(
-            Type.String({ description: "Template name, if the caller can list Templates." }),
-          ),
-        },
-        strict,
-      ),
-      {
-        description:
-          "Select one Credential Source from one of these Templates. The Namespace catalog omits Templates that no longer approve the request.",
-      },
-    ),
     settingsFingerprint,
   },
   { ...strict, $id: "ModelProvider", title: "Model Provider" },

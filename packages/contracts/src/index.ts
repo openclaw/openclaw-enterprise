@@ -463,7 +463,6 @@ export interface ResourceRef extends Scope {
 
 export type {
   ModelProvider,
-  ModelProviderAuthenticationOption,
   ModelProviderSettings,
   ModelProviderView,
   ModelProviderModel,

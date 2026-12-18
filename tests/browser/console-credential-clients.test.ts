@@ -679,12 +679,6 @@ test("an administrator publishes a model provider with a matching static templat
   await format.selectOption("openai-responses");
   assert.ok(await selected.isChecked());
 
-  // Inline creation suggests the provider name again. Both templates should remain selectable.
-  await editor.getByRole("button", { name: "Create connection template" }).click();
-  const creatingBackup = responseTo(page, "POST", fixture.origin + "/connection-templates");
-  await template.getByRole("button", { name: "Create template" }).click();
-  const backup = (await (await creatingBackup).json()).data;
-  await template.waitFor({ state: "hidden" });
   // Discovery is an optional control-plane request, never an extra template destination.
   await editor.getByRole("radio", { name: "Specific models" }).check();
   const filter = editor.getByRole("checkbox", { name: /Show only models/ });
@@ -704,11 +698,9 @@ test("an administrator publishes a model provider with a matching static templat
   assert.ok(await edit.getByRole("radio", { name: "Specific models" }).isChecked());
   assert.ok(await edit.getByRole("checkbox", { name: /Show only models/ }).isChecked());
   assert.equal(await edit.getByLabel("Default model", { exact: true }).inputValue(), "qwen3-32b");
-  for (const id of [approved.id, backup.id]) {
-    const choice = edit.getByRole("checkbox", { name: "Team gateway · API key · " + id });
-    assert.ok(await choice.isChecked());
-    await choice.uncheck();
-  }
+  const choice = edit.getByRole("checkbox", { name: "Team gateway · API key" });
+  assert.ok(await choice.isChecked());
+  await choice.uncheck();
   await edit.getByRole("button", { name: "Save provider" }).click();
   await edit.getByText("Choose at least one matching connection template.").waitFor();
 

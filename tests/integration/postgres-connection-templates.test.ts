@@ -322,7 +322,7 @@ test(
 );
 
 test(
-  "Agent creators see only the provider authentication options that still approve the route",
+  "Agent creators see shared model providers only while the static or OAuth Template approves the route",
   requiresPostgres,
   async (t) => {
     const { app, controller, inject, pool, principal, state } = await createPostgresAgentApp(
@@ -387,18 +387,14 @@ test(
     assert.equal(saved.statusCode, 201, saved.body);
     const { id, settingsFingerprint } = saved.json().data;
     const path = `/model-providers/${id}`;
-    const staticOption = { connectionTemplateId: sharedId, credentialType: "static" };
-    const { connectionTemplateIds: _ids, ...fields } = discovering;
     assert.deepEqual((await inject("GET", path)).json().data, {
-      ...fields,
+      ...discovering,
       id,
-      authenticationOptions: [{ ...staticOption, displayName: settings.displayName }],
       settingsFingerprint,
     });
     const templatePath = `/connection-templates/${sharedId}`;
     assert.equal((await inject("DELETE", templatePath)).statusCode, 409);
-    // The database must enforce the same Installation boundary even after
-    // the provider foreign key admits both credential types.
+    // A direct insert cannot bypass the Installation boundary.
     await assert.rejects(
       pool.query(
         "INSERT INTO occ.model_provider_templates (model_provider_id, connection_template_id) VALUES ($1, $2)",
@@ -459,11 +455,7 @@ test(
     const eligible = await list();
     assert.equal(eligible.statusCode, 200, eligible.body);
     const byId = (entry: { id: string }) => entry.id === id;
-    // Agent creation alone doesn't confer permission to list Template names.
-    assert.deepEqual(eligible.json().data.find(byId), {
-      ...replaced.json().data,
-      authenticationOptions: [staticOption],
-    });
+    assert.deepEqual(eligible.json().data.find(byId), replaced.json().data);
     assert.equal(
       (await app.inject({ method: "PUT", url: path, headers, payload: update })).statusCode,
       403,
@@ -505,13 +497,12 @@ test(
     await editMethods(["POST", "GET"]);
     const switched = await inject("PUT", path, changeAuth);
     assert.equal(switched.statusCode, 200, switched.body);
-    assert.deepEqual(
-      new Set((await list()).json().data.find(byId).authenticationOptions),
-      new Set([staticOption, { connectionTemplateId, credentialType: "oauth2-refresh-token" }]),
-    );
+    const visibleTemplates = async () =>
+      (await list()).json().data.find(byId).connectionTemplateIds;
+    assert.deepEqual(new Set(await visibleTemplates()), new Set(changeAuth.connectionTemplateIds));
 
     await editMethods(["GET"]);
-    assert.deepEqual((await list()).json().data.find(byId).authenticationOptions, [staticOption]);
+    assert.deepEqual(await visibleTemplates(), [sharedId]);
     assert.deepEqual((await inject("GET", path)).json().data, switched.json().data);
     assert.equal(
       (await inject("DELETE", `/connection-templates/${connectionTemplateId}`)).statusCode,

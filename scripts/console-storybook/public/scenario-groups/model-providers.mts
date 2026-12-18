@@ -37,7 +37,7 @@ export const modelProviderScenarios = {
     description:
       "An administrator manages Installation providers that use API keys or OAuth accounts.",
     steps: [
-      "Edit Research OAuth. Keep the OAuth account template and select the API key template too. Save, then reopen the provider. Both templates should be checked.",
+      "Edit Research inference. Select Research sign-in too. Save and reopen. Both templates should be checked.",
       "Clear both templates and try to save. Choose at least one matching template or cancel.",
       "Edit Team gateway. Check the private IPv4 address and port 8443 in the POST request. Chat Completions supports OpenClaw. Cancel.",
       "Edit Research inference. Change the API format to Chat Completions. Check the request path and the warning for Codex. The previous template no longer matches.",
