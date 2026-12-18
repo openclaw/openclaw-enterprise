@@ -64,6 +64,12 @@ not when you publish the provider. The provider stores neither the credential no
 An optional default applies only if the model is available. You can override
 display names, token limits and prices.
 
+For OpenClaw, Create Agent saves the context window that the server reports
+for each selected model. A window set on the Model Provider takes precedence
+at deployment. If neither supplies a window, OCC leaves it unset for OpenClaw
+to resolve. For a server with a lower limit than the model's published capacity,
+set the server's limit on the provider.
+
 OCC lists models from the API Pod, independently of Compute. The provider must
 be reachable from that Pod for discovery to work. OCC rejects redirects and
 limits the lookup to 10 seconds, 4 MiB per response, 10 pages and 10,000 IDs.
