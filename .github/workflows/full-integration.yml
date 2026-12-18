@@ -88,6 +88,15 @@ jobs:
     uses: ./.github/workflows/qa-matrix-full.yml
     with:
       lane: all
+    # GitHub requires the caller to name even secrets defined only in a job's environment.
+    secrets:
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      CODEX_ACCESS_TOKEN: ${{ secrets.CODEX_ACCESS_TOKEN }}
+      OCE_PR_OPENAI_API_KEY: ${{ secrets.OCE_PR_OPENAI_API_KEY }}
+      OCE_PR_QA_SLACK_CHANNEL_ID: ${{ secrets.OCE_PR_QA_SLACK_CHANNEL_ID }}
+      OCE_PR_SLACK_SENDER_TOKEN: ${{ secrets.OCE_PR_SLACK_SENDER_TOKEN }}
+      OCE_PR_SLACK_APP_TOKEN: ${{ secrets.OCE_PR_SLACK_APP_TOKEN }}
+      OCE_PR_SLACK_BOT_TOKEN: ${{ secrets.OCE_PR_SLACK_BOT_TOKEN }}
 
   manual-approval:
     name: Approve manual integration

@@ -57,7 +57,9 @@ A label alone cannot authorize access to these accounts.
 For Slack Live on a PR, set `OCE_PR_OPENAI_MODEL` as a variable in
 `integration-end2end-pr`. Set `OCE_PR_OPENAI_API_KEY`, `OCE_PR_QA_SLACK_CHANNEL_ID`,
 `OCE_PR_SLACK_APP_TOKEN`, `OCE_PR_SLACK_BOT_TOKEN` and `OCE_PR_SLACK_SENDER_TOKEN`
-as secrets. Use the same approved Slack fixtures as First Agent.
+as secrets. Use the same approved Slack fixtures as First Agent. The PR caller
+must pass these five names and both QA secret names to the reusable workflow.
+[GitHub returns an empty value for each missing name](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#using-inputs-and-secrets-in-a-reusable-workflow).
 
 The separate `integration-qa-pr` environment permits `main` and
 `refs/pull/*/merge`. Its [fixed coverage labels](qa-advisory.md#trigger) select full QA, Compose

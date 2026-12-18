@@ -792,7 +792,25 @@ async function assertPrAdmission(workflow: Workflow, execution: Workflow) {
   assert.equal(execute.needs, "pr-approval");
   assert.equal(execute.uses, present(workflow.jobs.execute).uses);
   assert.deepEqual(execute.with, { lane: "all" });
-  assert.equal(execute.secrets, undefined);
+  // A reusable workflow receives empty environment secrets if the caller omits them.
+  // Check both sides of the call and reject broad inheritance on the PR path.
+  const allowed = [
+    "OPENAI_API_KEY",
+    "CODEX_ACCESS_TOKEN",
+    "OCE_PR_OPENAI_API_KEY",
+    "OCE_PR_QA_SLACK_CHANNEL_ID",
+    "OCE_PR_SLACK_SENDER_TOKEN",
+    "OCE_PR_SLACK_APP_TOKEN",
+    "OCE_PR_SLACK_BOT_TOKEN",
+  ];
+  const declared = record(record(record(execution.on).workflow_call).secrets);
+  const passed = record(execute.secrets);
+  assert.deepEqual(Object.keys(passed).sort(), allowed.toSorted());
+  const secrets = Object.fromEntries(allowed.map((key) => [key, key]));
+  for (const key of allowed) {
+    assert.equal(record(declared[key]).required, false);
+    assert.equal(workflowCondition(passed[key], { secrets }), key);
+  }
   const slack = record(present(execution.jobs.slack).env);
   const manual = { github: { event_name: "workflow_dispatch" } };
   for (const name of [

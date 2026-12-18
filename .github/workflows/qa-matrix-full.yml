@@ -2,6 +2,22 @@ name: QA Matrix for Full Integration
 
 on:
   workflow_call:
+    # The PR caller passes only these names. Main and release keep their own environments.
+    secrets:
+      OPENAI_API_KEY:
+        required: false
+      CODEX_ACCESS_TOKEN:
+        required: false
+      OCE_PR_OPENAI_API_KEY:
+        required: false
+      OCE_PR_QA_SLACK_CHANNEL_ID:
+        required: false
+      OCE_PR_SLACK_SENDER_TOKEN:
+        required: false
+      OCE_PR_SLACK_APP_TOKEN:
+        required: false
+      OCE_PR_SLACK_BOT_TOKEN:
+        required: false
     outputs:
       full_suite:
         description: Successful full-suite result bound to its source SHA, run and attempt.
