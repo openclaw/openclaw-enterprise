@@ -95,7 +95,7 @@ Configuration unchanged. See [runtime admission](../../reference/harness-executi
 checks access and destination before and after TokenService resolves the credential.
 OCC filters [models](../../../apps/controller/src/connections/model-discovery.ts)
 by [provider mode](../../reference/drivers/kubernetes-compute/model-provider.md#saved-model-providers).
-On submit, the Console saves reported context windows for selected OpenClaw models.
+On submit, `applyDiscoveredContextWindows` matches OpenClaw references to endpoint IDs before saving reported limits.
 Failed `applyDiscoveredModels` preserves JSON and Undo. Fix the draft and **Retry model discovery**.
 
 Saved providers show checklists; built-ins offer **Choose multiple models**.

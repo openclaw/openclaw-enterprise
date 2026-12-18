@@ -2361,7 +2361,13 @@ test("Create Agent connects a saved provider account and discovers models with i
       return Response.json({ data: [{ id: "key-only" }] });
     }
     assert.equal(auth, "Bearer " + account.access);
-    return Response.json({ data: [{ id: "research-chat", max_model_len: 65536 }] });
+    return Response.json({
+      data: [
+        { id: "research-chat", max_model_len: 65536 },
+        { id: "openai/research-chat", max_model_len: 8192 },
+        { id: "openai/backup", max_model_len: 32768 },
+      ],
+    });
   });
   await routeInstallationWithoutProvisioning(page, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
@@ -2410,6 +2416,13 @@ test("Create Agent connects a saved provider account and discovers models with i
   await credential.selectOption(sourceId);
   await discovered.check();
   await page.getByLabel("Harness", { exact: true }).selectOption("openclaw");
+  await page.getByRole("checkbox", { name: "Use openai/backup" }).check();
+  // The primary row uses its full reference. The alternative's prefix belongs to its wire ID.
+  await openAdvancedSettings(page);
+  const json = page.getByLabel("Configuration JSON");
+  const draft = JSON.parse(await json.inputValue());
+  draft.models.providers.openai.models[0].id = draft.agents.defaults.model;
+  await json.fill(JSON.stringify(draft));
   const agent = await createAgentThroughForm(page, fixture, namespace.id);
   restoreCreate();
   assert.equal(agent.modelProviderId, id);
@@ -2418,7 +2431,8 @@ test("Create Agent connects a saved provider account and discovers models with i
     `/namespaces/${namespace.id}/configurations/${agent.configurationId}`,
   );
   assert.deepEqual(saved.data.values.models.providers.openai.models, [
-    { id: "research-chat", name: "research-chat", contextWindow: 65536 },
+    { id: "openai/research-chat", name: "research-chat", contextWindow: 65536 },
+    { id: "openai/backup", name: "openai/backup", contextWindow: 32768 },
   ]);
   assert.deepEqual(agent.harnessAuth, { method: "credential_source", sourceId });
   assert.equal(issuer.requests.length, 1);
