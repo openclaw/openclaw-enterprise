@@ -116,6 +116,19 @@ Retry failed delivery with the committed token. If renewal fails, retry
 without switching identities. Do not serve expired credentials. No Google
 configuration belongs on the Model Provider, Compute or Harness.
 
+### Amendment: declare which Sources a TokenService can register
+
+Each TokenService Driver lists the Source types it can register in
+`sourceRegistrationTypes`, using the types from `SourceRegistrationInput`.
+OCC uses that list when it offers enrollment and checks a registration.
+The Driver still validates the request. The list does not grant permission
+or guarantee that the issuer is available.
+
+For example, an Installation administrator can register a Google service
+account with OCC TokenService but not with OpenShell TokenService. Selecting
+OpenShell as the Credential Proxy does not change that choice. Agent editors
+can still use an existing Source with permission to operate it.
+
 ### Amendment: use WIF for API requests and Plugins
 
 A team that calls a reports API as a Google service account should not need
