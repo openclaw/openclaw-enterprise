@@ -33,7 +33,7 @@ function assertion(
   return unsigned + "." + sign("sha256", Buffer.from(unsigned), key).toString("base64url");
 }
 
-function signingKey(pem: string) {
+export function jwtBearerSigningKey(pem: string) {
   try {
     const key = createPrivateKey(pem);
     if (key.asymmetricKeyType !== "rsa" || (key.asymmetricKeyDetails?.modulusLength ?? 0) < 2048) {
@@ -87,7 +87,7 @@ export function validateJwtBearerSettings(client: JwtBearerClientSecretInstance)
 
 export function validateJwtBearerClient(client: JwtBearerClientSecretInstance, privateKey: string) {
   validateJwtBearerSettings(client);
-  return signingKey(privateKey);
+  return jwtBearerSigningKey(privateKey);
 }
 
 /** Use the saved Client and its immutable Template for both first issuance and renewal. */

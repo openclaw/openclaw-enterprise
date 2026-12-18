@@ -293,7 +293,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     namespace?: Readonly<Namespace>,
   ) {
     requireClientSecret(secret);
-    return this.clients.prepare(client, signal, namespace);
+    return this.clients.prepare(client, secret, signal, namespace);
   }
 
   async registerClientSecret(
