@@ -36,25 +36,33 @@ gcloud projects add-iam-policy-binding "$PROJECT" \
 The Vertex AI User role grants project-wide access for this test. For a
 shared project, grant only the permissions needed for your models.
 
-## Choose the cluster type
+## Configure the API Pod’s identity
+
+OCC selects the source of the API Pod’s identity when it issues or renews a
+Google token. It does not detect the cluster type at startup.
 
 | Installation     | `googleWorkloadIdentity.provider`    | What OCC checks before issuance and renewal                                            |
 | ---------------- | ------------------------------------ | -------------------------------------------------------------------------------------- |
 | GKE              | Leave empty.                         | The metadata server reports the project’s workload pool, not a node or linked account. |
 | Other Kubernetes | Set the OIDC provider resource name. | The mounted Google configuration matches the file Helm generated for that provider.    |
 
-OCC does not search for another credential if the check fails. The Source’s
-`serviceAccountEmail` names the target to impersonate. Google IAM decides
-whether the API ServiceAccount can impersonate it and what that target can
-do in Vertex AI.
+If the configured projection is missing or invalid, OCC does not try GKE.
+If metadata is unavailable or does not identify the expected pool, OCC
+rejects the exchange. OCC never searches for other credentials. A failed check
+blocks Source creation or leaves renewal due for retry.
+
+The Credential Source’s `serviceAccountEmail` names the target to impersonate.
+Google IAM decides whether the API ServiceAccount can impersonate that target
+and what the target can do in Vertex AI.
 
 ### GKE
 
 Enable [Workload Identity Federation for GKE](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/workload-identity).
-On Standard clusters, use a node pool with the GKE metadata server enabled.
-Set `iam.gke.io/gke-metadata-server-enabled: "true"` under
-`controlPlane.nodeSelector` in the Helm values. Omit this selector on Autopilot.
-The following example assumes the cluster belongs to `PROJECT`.
+GKE needs no additional federation settings in Helm. On Standard clusters,
+run the API Pod on a node with the GKE metadata server enabled. If only some
+node pools enable it, use the existing `controlPlane.nodeSelector` with
+`iam.gke.io/gke-metadata-server-enabled: "true"`. Omit this selector on
+Autopilot. The following example assumes the cluster belongs to `PROJECT`.
 
 ```bash
 POOL="$PROJECT.svc.id.goog"
