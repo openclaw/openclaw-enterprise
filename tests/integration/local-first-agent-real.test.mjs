@@ -1484,20 +1484,20 @@ test(
     );
     const traceBackend = process.env.OCC_TEST_FIRST_AGENT_TEMPO_URL;
     if (traceBackend !== undefined) {
-      assert.equal(selectedSandboxDriver, "openshell");
       assert.equal(recorded.deploymentMode, "k3d");
       const search = new URL("/api/search", traceBackend);
       assert.equal(search.protocol, "http:");
       assert.equal(search.hostname, "127.0.0.1", "Tempo proof requires a loopback port forward");
       assert.ok(!search.username && !search.password);
+      const observationUnit = selectedHarness === "openclaw" ? "request" : "turn";
       search.searchParams.set(
         "q",
-        `{ resource.openclaw.namespace.id = ${JSON.stringify(first.namespaceId)} && resource.openclaw.agent.id = ${JSON.stringify(first.identity.agentId)} && resource.openclaw.revision.id = ${JSON.stringify(first.identity.revisionId)} && span:name = "openclaw.harness.run" && span.openclaw.outcome = "completed" }`,
+        `{ resource.openclaw.namespace.id = ${JSON.stringify(first.namespaceId)} && resource.openclaw.agent.id = ${JSON.stringify(first.identity.agentId)} && resource.openclaw.revision.id = ${JSON.stringify(first.identity.revisionId)} && span:name = "openclaw.harness.run" && span.openclaw.outcome = "completed" } && { span:name = "openclaw.model.call" && span.openclaw.model_call.observation_unit = "${observationUnit}" }`,
       );
-      // The preceding model turn ran through a new Agent and its selected revision.
-      // Query the real backend by those IDs so a startup span or a fixture cannot satisfy it.
+      // Match a model call within the completed turn so a standalone readiness probe
+      // cannot satisfy the proof. Embedded OpenClaw observes requests and Codex observes turns.
       await waitUntil(
-        "the first Dedicated Codex Agent's turn trace",
+        `the first Agent's ${selectedHarness} turn trace`,
         async () => {
           const response = await fetch(search, { signal: AbortSignal.timeout(5_000) });
           assert.equal(response.status, 200);

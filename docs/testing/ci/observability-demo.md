@@ -52,12 +52,14 @@ explicit monitoring images. Keep other clusters and the default kubeconfig intac
 
 ## Results and limits
 
-For model-turn proof, prepare a disposable Kubernetes-only OpenShell
-Installation with [Agent tracing enabled](../../guides/observability/agent-tracing.md).
-Use full sampling and forward the Tempo query port to loopback. Set
-`OCC_TEST_FIRST_AGENT_TEMPO_URL` to that HTTP origin when selecting the
-[Kubernetes first-Agent test](../../../tests/integration/local-first-agent-openshell-k3d-real.test.mjs).
-After the model reply, the test queries Tempo for the Agent revision's turn.
+For model-turn proof, prepare a disposable Kubernetes Installation with
+[Agent tracing enabled](../../guides/observability/agent-tracing.md). Use full
+sampling and forward the Tempo query port to `127.0.0.1`. Set
+`OCC_TEST_FIRST_AGENT_TEMPO_URL` to that HTTP origin. Select the
+[OpenClaw first-Agent test](../../../tests/integration/local-first-agent-real.test.mjs)
+or the [Codex with OpenShell variant](../../../tests/integration/local-first-agent-openshell-k3d-real.test.mjs).
+After the reply, the test queries Tempo for the Agent revision's completed turn
+and checks the model span's observation unit.
 
 For `observability/dashboard`, check **Demo Observability Smoke** and
 `demo-results-k3d-observability-demo`. Full Integration uses

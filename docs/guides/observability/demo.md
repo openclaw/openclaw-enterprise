@@ -407,7 +407,7 @@ ConfigMap. Use the receiver and CA in the
 [Agent tracing setup](agent-tracing.md#enable-tracing), with the `trace-collector`
 component labels `app.kubernetes.io/instance: demo` and
 `app.kubernetes.io/component: trace-collector`. Use `sampleRate: 1` for the
-walkthrough and deploy a Dedicated Codex Agent revision.
+walkthrough and deploy a managed Agent revision with OpenClaw or Codex.
 
 Send a turn, sign in to Grafana, and choose **OCE Agent traces** in **Explore**.
 Search using TraceQL with the deployed Agent and revision identifiers:

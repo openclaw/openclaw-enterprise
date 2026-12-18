@@ -1,22 +1,22 @@
 ---
 created: 2026-12-16
-updated: 2026-12-16
-last_updated_session: authoring-run/bd54e1cb-ea68-45f9-9aaf-ebd51030f3ce
+updated: 2026-12-18
+last_updated_session: authoring-run/679a65db-469b-4dc7-8ca2-5b0dcf70cde6
 ---
 
 # Agent turn tracing flow
 
 ## Overview
 
-When an Installation operator enables tracing, Kubernetes Compute prepares the
-Dedicated Codex Gateway with native OpenTelemetry diagnostics. The approved
-Collector assigns workload identity and forwards selected span metadata to the
-operator's trace backend.
+When an Installation operator enables tracing, Kubernetes Compute prepares
+managed Gateways with native OpenTelemetry diagnostics. The approved Collector
+assigns workload identity and forwards selected span metadata to the operator's
+trace backend.
 
 ## Entry Points
 
 - Trigger. The operator applies trusted Installation configuration and deploys a
-  Dedicated Codex Agent through the normal authorized workflow.
+  managed Agent revision through the normal authorized workflow.
 - `apps/controller/src/composition/installation-config.ts:loadStartupConfigurationSnapshot`
 - `apps/controller/src/drivers/compute/kubernetes/index.ts:prepareRevision`
 - `deploy/helm/openclaw-observability-demo/files/trace-collector.yaml:1`
@@ -49,7 +49,8 @@ loads the CA and injects the destination into bundled Kubernetes Compute.
 
 `apps/controller/src/drivers/compute/kubernetes/index.ts:gatewayTraceSnapshot`
 copies settings and any public CA into the revision's immutable Gateway
-ConfigMap. Kubernetes Compute counts these fields when it checks the ConfigMap
+ConfigMap. The same preparation serves Embedded OpenClaw and Gateways paired
+with a separate Harness. Kubernetes Compute counts these fields when it checks the ConfigMap
 size during admission and preparation. A retry reads the saved receiver and
 sampling fraction. `gatewayTraceDocument` applies the native extension settings.
 `writeGatewayDeployment` reconciles the NetworkPolicy for this revision's
@@ -67,7 +68,9 @@ The pinned Gateway extension sends OTLP/HTTP to the Service DNS name. The
 clears caller-supplied resource attributes, associates the direct connection
 with a Gateway Pod, and copies the platform's Namespace, Agent, and revision
 labels. It drops unidentified spans and restricts forwarded span names and
-attributes. The Collector queues eligible spans and retries within its delivery
+attributes. Embedded OpenClaw shares the Gateway Pod identity. Separate
+Harness processes have distinct identities and the policy grants egress to the
+Gateway Pod. The Collector queues eligible spans and retries within its delivery
 limits. The backend owns storage, retention, and reader access.
 
 ## Debugging and Verification
@@ -88,4 +91,5 @@ and Grafana's Tempo data source.
 
 ## Changelog
 
+- 2026-12-18 11:26: Use the shared Gateway tracing path for OpenClaw and Codex. (authoring-run/679a65db-469b-4dc7-8ca2-5b0dcf70cde6 - 942f8b54af)
 - 2026-12-16 18:07: Documented revision-scoped Gateway tracing and Collector export. (authoring-run/bd54e1cb-ea68-45f9-9aaf-ebd51030f3ce - f95e8a9fb519)

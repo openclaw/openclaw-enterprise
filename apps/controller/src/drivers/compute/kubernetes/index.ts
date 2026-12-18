@@ -15069,12 +15069,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
   }
 
   private supportsGatewayTracing(revision: AgentRevision): boolean {
-    return (
-      revision.harness.id === "codex" &&
-      revision.harness.mode === "dedicated" &&
-      revision.gatewayManagedMode === true &&
-      this.options.runtime !== undefined
-    );
+    return revision.gatewayManagedMode === true && this.options.runtime !== undefined;
   }
 
   private gatewayTraceData(revision: AgentRevision): Record<string, string> {

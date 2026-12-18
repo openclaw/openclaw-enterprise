@@ -22,7 +22,7 @@ tracing is enabled.
 | Collector metrics   | Prometheus endpoint on port `8888` for the collection pipeline itself.                                                                                                                                 |
 | Audit records       | Stored separately in PostgreSQL; the Collector does not export them. See [Audit Log](topics/audit-log.md).                                                                                             |
 | Application metrics | Private OCC Prometheus endpoints enabled by default in Helm; see [production scraping](observability/metrics.md) and the [development dashboard](../testing/local.md#metrics-and-observability-tests). |
-| Agent turn traces   | Opt-in OpenTelemetry export from Kubernetes Dedicated Codex Gateways. See [Agent tracing](observability/agent-tracing.md).                                                                             |
+| Agent turn traces   | Opt-in OpenTelemetry export from managed Kubernetes Gateways. See [Agent tracing](observability/agent-tracing.md).                                                                                     |
 
 The default Helm installation needs no telemetry backend: operational logs go to
 container output at `info`, and private metrics listeners run with no scraper

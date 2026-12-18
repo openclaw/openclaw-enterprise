@@ -1,11 +1,16 @@
 # Enable Agent turn tracing
 
-Send sampled Gateway traces from Dedicated Codex Agents with `gatewayManagedMode`
-enabled to a private
-OpenTelemetry Collector in the Kubernetes cluster. Query your trace backend by
-OCE Namespace, Agent, or Agent revision. The Gateway reports the duration and
-outcome of activity it observes. A Codex model span describes the app-server
-turn.
+Send sampled traces from managed Kubernetes Gateways to a private OpenTelemetry
+Collector. Enable `gatewayManagedMode` on the Agent. The bundled Gateway image
+includes `diagnostics-otel`. A custom Gateway image must include this plugin.
+Query your trace backend by OpenClaw Enterprise Namespace, Agent, or Agent
+revision.
+
+The Gateway reports the activity it observes. Embedded OpenClaw can report
+individual model requests and tool calls. A Codex model span describes an
+app-server turn. For a separate OpenClaw worker, Gateway traces cover the
+activity visible to the Gateway. The Collector attributes spans to the
+sending Gateway Pod. Embedded OpenClaw shares that Pod and its network access.
 
 ## Prepare the receiver
 
