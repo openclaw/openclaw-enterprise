@@ -82,7 +82,8 @@ function callWorkspaceFile(
 // TODO: Remove this startup warning exception when the runtime base reaches Node 24.24.0.
 const nodeSecurityWarning =
   "openclaw: SECURITY WARNING: Node.js 24.22.1 is below the recommended security patch level: " +
-  "it lacks the December 9, 2026 Node.js security fixes. Upgrade to Node 24.24.0+ on the 24.x line or Node 26.15.1+.\n";
+  "it lacks the December 9, 2026 Node.js security fixes. Upgrade to Node 24.24.0+ on the 24.x line or Node 26.15.1+. " +
+  "Restart all affected Node.js processes after upgrading.\n";
 
 async function workspaceFileOutcome(command: Promise<unknown>) {
   try {
