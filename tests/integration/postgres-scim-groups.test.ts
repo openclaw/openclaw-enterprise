@@ -1396,15 +1396,19 @@ test(
             const roster = groupInput(displayName, [first, peer], externalId);
             const team = group(await request("/Groups", "POST", roster), 201);
             const target = "/Groups/" + team.id;
-            group(await request("/Groups", "POST", groupInput(backup, [peer])), 201);
+            const backupTeam = group(
+              await request("/Groups", "POST", groupInput(backup, [peer])),
+              201,
+            );
             const peerSession = await signIn("users-remain-enabled-external", peer);
             const access = async (expected: number) => {
+              // Check both existing sessions before a fresh sign-in can affect access.
               assert.equal(await readNamespace(firstSession), expected);
+              assert.equal(await readNamespace(peerSession), 200);
               assert.equal(
                 await readNamespace(await signIn("group-small-first-external", first)),
                 expected,
               );
-              assert.equal(await readNamespace(peerSession), 200);
             };
             await access(200);
             const remove = { op: "remove", path: 'members[value eq "' + first + '"]' };
@@ -1420,16 +1424,33 @@ test(
             assert.equal(before.externalId, undefined);
             await access(200);
 
+            // Okta can repeat an add for people who are already members.
+            const repeat = {
+              op: "add",
+              path: "members",
+              value: [
+                { value: first, display: "First" },
+                { value: peer, display: "Peer" },
+              ],
+            };
+            for (const operations of [[repeat], [repeat, remove]]) {
+              assert.equal((await request(target, "PATCH", patch(operations))).status, 403);
+              await access(200);
+              assert.deepEqual(await readGroup(team.id), before);
+            }
+            const confirm = { op: "replace", path: "externalId", value: externalId };
+            const confirmed = group(await request(target, "PATCH", patch([confirm, repeat])));
+            assert.deepEqual(memberIds(confirmed), memberIds(before));
+
             // A retry must not reveal the ID for use in later grants.
             for (let i = 0; i < 2; i++) {
               const result = group(await request(target, "PATCH", patch([remove])));
               assert.deepEqual(memberIds(result), [peer]);
               assert.equal(result.externalId, undefined);
+              await access(403);
             }
-            await access(403);
             const add = { op: "add", path: "members", value: [{ value: first }] };
             const wrong = { op: "replace", path: "externalId", value: "other" };
-            const confirm = { ...wrong, value: externalId };
             for (const changes of [
               [add],
               [add, remove],
@@ -1486,8 +1507,9 @@ test(
             assert.equal((await request(target, "DELETE", undefined, "other")).status, 403);
             assert.equal((await request(target, "DELETE", undefined, "bad%")).status, 400);
             assert.equal((await request(target, "DELETE")).status, 204);
-            assert.equal((await request(target)).status, 404);
             await access(403);
+            assert.equal((await request(target)).status, 404);
+            assert.deepEqual(await readGroup(backupTeam.id), backupTeam);
             assert.equal((await create(displayName, externalId)).status, 409);
             const { rows } = await fixture.pool.query(
               `SELECT details FROM occ.audit_events WHERE actor_id=$1 AND outcome='success'
@@ -1500,6 +1522,14 @@ test(
             );
             assert.ok(rows.every(({ details }) => details.membersAdded === 0));
             assert.equal(JSON.stringify(rows).includes(externalId), false);
+
+            // The peer's remaining access comes from Backup.
+            assert.equal((await request("/Groups/" + backupTeam.id, "DELETE")).status, 204);
+            assert.equal(await readNamespace(peerSession), 403);
+            assert.equal(
+              await readNamespace(await signIn("users-remain-enabled-external", peer)),
+              403,
+            );
           },
         );
       },
