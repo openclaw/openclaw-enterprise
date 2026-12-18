@@ -11,10 +11,10 @@ index e0d8287..74a2d39 100644
                ...(hasTranscriptMedia ? { media: transcriptMedia } : {}),
                senderIsOwner: params.opts.senderIsOwner,
 diff --git a/src/agents/command/types.ts b/src/agents/command/types.ts
-index bd6f470..30cbeb4 100644
+index f1b56a6..1e29cb6 100644
 --- a/src/agents/command/types.ts
 +++ b/src/agents/command/types.ts
-@@ -57,6 +57,8 @@ export type AgentRunContext = {
+@@ -59,6 +59,8 @@ export type AgentRunContext = {
  export type AgentCommandOpts = {
    message: string;
    transcriptMessage?: string;
@@ -23,9 +23,9 @@ index bd6f470..30cbeb4 100644
    transcriptMedia?: UserTurnInput["media"];
    images?: ImageContent[];
    imageOrder?: PromptImageOrderEntry[];
-@@ -203,6 +205,7 @@ export const AGENT_COMMAND_PUBLIC_INGRESS_DEFAULTS = {
-   operatorAuthority: undefined,
+@@ -209,6 +211,7 @@ export const AGENT_COMMAND_PUBLIC_INGRESS_DEFAULTS = {
    requesterOrigin: undefined,
+   toolPolicyCeilingOrigin: undefined,
    runtimePolicySessionKey: undefined,
 +  transcriptSource: undefined,
    privateCompletion: undefined,
