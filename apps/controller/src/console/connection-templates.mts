@@ -586,7 +586,7 @@ function jwtBearerEditor(initial: JwtBearerTemplateValues | undefined, onEdit: (
     element(
       "p",
       { className: "hint" },
-      "You can save this template. Signing client registration and Agent access are not available yet.",
+      "The signing Client exchanges a signed JWT for an access token. No browser sign-in is required.",
     ),
     google,
     field({ label: "Token URL", control: token }),
