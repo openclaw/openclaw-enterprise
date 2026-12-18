@@ -1131,11 +1131,13 @@ function renderAgentForm(
   const mode = element("select", { id: "execution-mode" }, dedicatedOption, embeddedOption);
   const codexOption = element("option", { value: "codex" }, "Codex");
   const openclawOption = element("option", { value: "openclaw" }, "OpenClaw");
+  const piOption = element("option", { value: "pi" }, "Pi");
   const harness = element(
     "select",
     { id: "agent-harness", "aria-describedby": "agent-harness-hint" },
     codexOption,
     openclawOption,
+    piOption,
   );
   const harnessHint = element("p", { id: "agent-harness-hint", className: "hint" });
   const nativeHarnessWarning = statusBlock(
@@ -2060,7 +2062,9 @@ function renderAgentForm(
     // Sandbox Driver; operators opt into it through Execution mode. An Installation that
     // refuses Embedded preselects Dedicated when it accepts that (#2670).
     mode.value =
-      harness.value === "codex" || providers.named() ? "dedicated" : defaultOpenClawMode();
+      harness.value === "codex" || harness.value === "pi" || providers.named()
+        ? "dedicated"
+        : defaultOpenClawMode();
     modeDefaulted = true;
     if (providers.named()) {
       // Both Harnesses use the same catalog. A lookup in flight has no rows yet,
@@ -2126,7 +2130,7 @@ function renderAgentForm(
         }
       }
       harness.value = selectedHarness;
-      if (selectedHarness === "codex") {
+      if (selectedHarness === "codex" || selectedHarness === "pi") {
         mode.value = "dedicated";
       }
     }
@@ -2304,7 +2308,7 @@ function renderAgentForm(
     context,
     input: plugins,
     catalogControl,
-    canDiscover: () => Boolean(discoveryCredential()),
+    canDiscover: () => harness.value !== "pi" && Boolean(discoveryCredential()),
     isPending: () => pending,
     requestBody: (body) => ({
       ...discoveryCredential(),
@@ -3787,6 +3791,8 @@ function renderAgentForm(
     codexOption.disabled = codexOption.hidden;
     openclawOption.hidden = Boolean(provider && dedicatedRefused);
     openclawOption.disabled = openclawOption.hidden;
+    piOption.hidden = nativeProvider.value === "anthropic";
+    piOption.disabled = piOption.hidden;
     const codexSelectable = !harnessChoiceLocked && !codexOption.disabled;
     const dedicatedRefusalReason = dedicatedSettingRefusal
       ? `its settings refuse Dedicated OpenClaw. ${codexSelectable ? dedicatedSettingRefusal : settingRequirement(dedicatedSettingRefusal)}`
@@ -3846,7 +3852,11 @@ function renderAgentForm(
     }
     // Codex fixes Dedicated execution, and the hint says so: the select stays in the Tab order,
     // described by it, so a keyboard reader reaches why (finding 2945).
-    setUnavailable(mode, !modeNativelyDisabled && harness.value === "codex", modeHint);
+    setUnavailable(
+      mode,
+      !modeNativelyDisabled && (harness.value === "codex" || harness.value === "pi"),
+      modeHint,
+    );
     if (modeNativelyDisabled) {
       mode.disabled = true;
     }
@@ -3915,6 +3925,11 @@ function renderAgentForm(
           : capabilityDiscoveryDone
             ? "This Agent will run Codex with Dedicated execution."
             : "Codex requires OpenAI and Dedicated execution.";
+      }
+      if (harness.value === "pi") {
+        return anthropic
+          ? "This Agent cannot run Pi: Pi requires OpenAI."
+          : "This Agent will run dedicated Pi. Select Development mode. Kubernetes Compute starts the Pi workload, and the gateway sends each turn to it.";
       }
       if (!capabilityDiscoveryDone) {
         return "OpenClaw is available for both providers. With OpenAI its execution mode depends on the installation's Sandbox Driver; Anthropic uses Embedded OpenClaw.";

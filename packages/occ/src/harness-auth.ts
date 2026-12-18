@@ -147,16 +147,25 @@ export function createHarnessAuthOperations(dependencies: HarnessAuthDependencie
     source: Readonly<CredentialSource>,
     harness: RevisionHarnessDescriptor,
   ): HarnessAuthSnapshot {
-    const delivery =
-      harness.id === "codex" && harness.mode === "dedicated"
+    const dedicatedDelivery =
+      (harness.id === "codex" || harness.id === "pi") && harness.mode === "dedicated"
         ? dependencies.dedicatedModelDelivery()
         : undefined;
+    // Pi reads one static API key in its own workload. Proxy and interceptor
+    // delivery stay on the staged path, which this harness does not use.
+    const delivery =
+      harness.id === "pi" && dedicatedDelivery !== "direct" ? undefined : dedicatedDelivery;
     const identity = {
       method: "credential_source" as const,
       sourceId: source.id,
     };
     if (delivery === "direct" || delivery === "interceptor") {
       const loginMode = startupCodexLogin(source, delivery);
+      if (harness.id === "pi" && loginMode !== "api_key") {
+        throw new ResourceStateConflictError(
+          "Direct Pi startup requires a static API key Source without a Connection Template.",
+        );
+      }
       if (loginMode === undefined) {
         throw new ResourceStateConflictError(
           delivery === "interceptor"

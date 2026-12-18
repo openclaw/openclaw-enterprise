@@ -686,6 +686,9 @@ export class DockerComputeDriver implements ComputeDriver {
     context?: ComputeRevisionContext,
   ): Promise<ComputeReadiness> {
     assertExecutionReleaseAllowed(revision);
+    if (openClawProgram(revision.harness) === "pi-acp") {
+      throw new ConfigurationHarnessError("Docker Compute cannot start the dedicated Pi listener.");
+    }
     if (revision.harnessAuth !== undefined) {
       this.validateHarnessAuth();
     }

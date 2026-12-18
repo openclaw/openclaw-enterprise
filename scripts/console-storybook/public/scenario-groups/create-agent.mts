@@ -3382,6 +3382,19 @@ export const createAgentOutcomeScenarios = {
       "Change the provider to Anthropic and inspect its model list. The previous provider's model and credential are cleared.",
     ],
   },
+  createDedicatedPi: {
+    group: "Pages/Create Agent",
+    name: "Dedicated Pi",
+    path: create,
+    actions: [...form, { selector: "#agent-harness", value: "pi" }],
+    description:
+      "OpenAI can select dedicated Pi. The mode stays Dedicated. Anthropic does not offer Pi.",
+    steps: [
+      "Select OpenAI and confirm Pi is listed after OpenClaw. Select Pi. Confirm Execution mode is Dedicated and the hint says Kubernetes Compute starts the Pi workload.",
+      "Change the provider to Anthropic. Confirm Pi is hidden and the harness returns to OpenClaw.",
+      "Return to OpenAI and select Pi again. Do not create an Agent.",
+    ],
+  },
   createModelManual: {
     group: "Pages/Create Agent",
     name: "Enter another model ID",

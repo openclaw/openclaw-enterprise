@@ -672,9 +672,7 @@ export class SshComputeDriver implements ComputeDriver {
     // The topology first: no authentication method helps another one.
     // TODO: Dedicated Codex requires authenticated transport and separate host credential delivery.
     if (openClawProgram(harness) !== "gateway") {
-      throw new ConfigurationFailure(
-        "SSH Compute supports only embedded OpenClaw; dedicated Codex is not implemented.",
-      );
+      throw new ConfigurationFailure("SSH Compute supports only embedded OpenClaw.");
     }
     if (auth == null) {
       throw new ConfigurationFailure("SSH Compute requires operator-managed runtime credentials.");

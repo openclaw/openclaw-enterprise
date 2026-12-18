@@ -38,6 +38,9 @@
     "tests/conformance/external-sandbox-registration.test.ts",
     "tests/conformance/kubernetes-provider-harness.test.mjs",
     "tests/conformance/kubernetes-harness-workspace-volume.test.ts",
+    "tests/conformance/pi-gateway-denial.test.ts",
+    "tests/conformance/pi-harness-admission.test.ts",
+    "tests/conformance/pi-listener-authorization.test.ts",
     "tests/conformance/workspace-node-supervisor.test.ts",
     "tests/integration/presets-controller.test.ts",
     "tests/integration/plugin-discovery-api.test.ts",
@@ -819,6 +822,29 @@
           "scratch requirements keep the durable workspace and exact admitted writable claim": "drivers/sandbox/openshell/provision",
           "scratch configuration rejects shared allocation and malformed identity before admission": "drivers/sandbox/openshell/provision"
         }
+      }
+    },
+    {
+      "path": "tests/conformance/pi-gateway-denial.test.ts",
+      "ownership": {
+        "scenario": "network/enforce-egress"
+      }
+    },
+    {
+      "path": "tests/conformance/pi-harness-admission.test.ts",
+      "ownership": {
+        "cases": {
+          "dedicated pi is an approved harness and embedded pi is not": "agent/override-harness",
+          "pi refuses a sandbox driver": "agent/override-harness",
+          "dedicated pi startup auth stays on the Pi workload": "agent/override-harness",
+          "kubernetes admits dedicated pi and docker and ssh still refuse the listener": "agent/override-harness"
+        }
+      }
+    },
+    {
+      "path": "tests/conformance/pi-listener-authorization.test.ts",
+      "ownership": {
+        "scenario": "agent/override-harness"
       }
     },
     {

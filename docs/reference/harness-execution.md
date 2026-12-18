@@ -47,6 +47,13 @@ selection at `AgentRevision.harness`. All three properties are required.
 | Codex    | Dedicated | On Kubernetes, a separate Codex app-server serves the AgentRevision. A Sandbox can provide the Harness workload.                                                                            |
 | OpenClaw | Dedicated | Experimental on Kubernetes. The gateway admits sessions and owns transcripts. A paired OpenClaw node runs inference and tools in its own environment. A disconnected worker fails the turn. |
 
+Dedicated `pi` is an approved harness id. OCC refuses a Sandbox Driver for it.
+Kubernetes Compute starts a separate Pi workload for a development-mode Agent
+that uses a static model Source. The gateway sends each turn to that workload.
+The Pi listener accepts the turn only after the gateway presents that Agent
+revision's transport token. The gateway workspace files stay on the gateway
+private volume. Docker and SSH Compute refuse to start a Pi listener.
+
 ### Optional sandbox provisioning
 
 Use `GET /installation` to check `capabilities.openclaw.executionModes`.
