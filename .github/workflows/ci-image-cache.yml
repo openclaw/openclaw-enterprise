@@ -5,8 +5,8 @@ name: CI Image Cache
 # input change (and on a schedule, from main's newest commit) and is never
 # cancelled once started. Queued runs wait for the writer; their source commits
 # need not be chronological.
-# GitHub scopes cache writes to the run's ref: pull_request runs read main's
-# entries but write only their own merge ref.
+# Approved Full Integration PRs use the same exports. Their only writable
+# cache scope is the PR merge ref. They retain no runtime tag.
 on:
   push:
     branches:
@@ -94,7 +94,18 @@ env:
 jobs:
   warm:
     name: Warm Image Cache
-    if: ${{ github.ref == 'refs/heads/main' && (!inputs.require-export || github.repository == 'openclaw/openclaw-enterprise') }}
+    if: >-
+      (github.ref == 'refs/heads/main' && github.event_name != 'pull_request' &&
+       (!inputs.require-export || github.repository == 'openclaw/openclaw-enterprise')) ||
+      (github.event_name == 'pull_request' && github.event.action == 'labeled' &&
+       github.event.label.name == 'full-integ' && github.run_attempt == '1' &&
+       github.repository == 'openclaw/openclaw-enterprise' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       github.event.pull_request.base.ref == 'main' &&
+       github.event.pull_request.state == 'open' && !github.event.pull_request.draft &&
+       github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number) &&
+       github.workflow_ref == format('openclaw/openclaw-enterprise/.github/workflows/full-integration.yml@{0}', github.ref) &&
+       github.workflow_sha == github.sha && inputs.require-export && inputs.source_sha == '')
     outputs:
       source-sha: ${{ steps.export.outputs.source-sha }}
     # The image lanes' runner, so the cache is written where they read it.
@@ -135,13 +146,16 @@ jobs:
             }
             core.setSecret(token);
             // The cache service grants this token the scopes in its "ac" claim
-            // (Permission bit 2 is write). Export only if main is the sole writable scope.
+            // (Permission bit 2 is write). Never give a PR a token writable on main.
             const claims = JSON.parse(Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf8'));
             const scopes = JSON.parse(claims.ac ?? '[]');
             core.info(`Cache scopes: ${scopes.map(({ Scope, Permission }) => `${Scope} (${Permission})`).join(', ')}`);
             const writable = scopes.filter(({ Permission }) => (Permission & 2) !== 0).map(({ Scope }) => Scope);
-            if (writable.length !== 1 || writable[0] !== 'refs/heads/main') {
-              throw new Error(`The image cache warms only main's scope; this token's scopes: ${JSON.stringify(scopes)}`);
+            const expected = context.eventName === 'pull_request'
+              ? `refs/pull/${context.payload.pull_request.number}/merge`
+              : 'refs/heads/main';
+            if (context.ref !== expected || writable.length !== 1 || writable[0] !== expected) {
+              throw new Error(`The only writable image cache scope must be ${expected}.`);
             }
             core.setOutput('token', token);
             core.setOutput('url', url);

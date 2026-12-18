@@ -33,8 +33,8 @@ Tags do not grant access or change which failures block publication.
 The [original inventory](../rfcs/20261130-integration-test-strategy/routing.md#other-test-lanes)
 had 56 lanes. [Private model tests](https://github.com/openclaw/openclaw-enterprise/pull/8785)
 bring the total to 57. The 34 Full Integration callers select 35 source lanes.
-OpenShell runs policy, installers and two private model jobs when the source
-has those tests. A request that matches both tags runs the case once
+OpenShell expands two source lanes into four jobs for policy, installers and
+two private model tests. This gives 37 results. A request that matches both tags runs the case once
 per selected configuration. Separate requests can require fresh results.
 Keep [direct callers](../rfcs/20261130-integration-test-strategy/routing.md#callers-outside-the-lane-list)
 such as First Agent Smoke on their current triggers.
@@ -185,6 +185,10 @@ No request means no extra tests. Keep this action disabled during migration.
     queues and selectors. Keep new journeys opt-in.
   - [x] Check both owners in the same aggregate. Keep its name and source,
     run and attempt checks for release, promotion and recovery. Preserve image-only selection.
+  - [ ] [Run `full-integ` on the reviewed PR](../../docs/testing/ci/full-integration.md#run-the-full-suite-on-a-pr)
+    with OCE team approval, PR credentials and a separate cache. Compare
+    selection and verify cleanup for all 37 lanes. Exclude PR runs from
+    scheduled coverage and release qualification.
   - [ ] Before switching on `main`, verify equivalent coverage and cleanup.
     Rehearse an approved [release from an older commit](../rfcs/20261130-integration-test-strategy/merge.md#check-both-workflow-transitions).
     Record both commits, image digests and results. Keep the existing executor
@@ -298,6 +302,8 @@ Stages 4 and 5 remain open until the applicable verification passes.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-17 17:19 — Add the PR approval and cleanup checks. (authoring-run/b6701496-bccb-45d2-a423-39a328ae63ab - f58e00fbe26d6541a3de35e1b15d242c9c243fc5)
 
 - 2026-12-17 12:15 — Record the Console merge and Full Integration switch criteria. (authoring-run/af035b19-61e6-4ab1-a763-24344b032ac3 - 9a37eea1cc32b8af866cb717dff5b294b3afd842)
 

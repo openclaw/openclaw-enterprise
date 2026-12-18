@@ -1,7 +1,7 @@
 ---
 created: 2026-09-04
-updated: "2026-12-17 12:15"
-last_updated_session: "authoring-run/af035b19-61e6-4ab1-a763-24344b032ac3"
+updated: "2026-12-17 17:19"
+last_updated_session: "authoring-run/b6701496-bccb-45d2-a423-39a328ae63ab"
 ---
 
 # GitHub Actions testing flow
@@ -41,9 +41,11 @@ graph TD
   G -->|docs| M["Documentation coverage result"]
   L --> R["CI coverage"]
   C["Scheduled or manual"] --> P["Preflight"]
-  P -->|scheduled tick skips admission| D["Finish without suite jobs"]
-  P -->|eligible| V["Acquire execution lock and revalidate"]
-  V -->|scheduled recheck skips admission| D
+  P -->|skip tick| D["Skip suite"]
+  P -->|eligible| V["Recheck in queue"]
+  PR["full-integ PR label"] -->|OCE approval and verified merge| V
+  PR -->|stale| X
+  V -->|skip tick| D
   V -->|eligible| QF["Select full-integ cases"]
   QF -->|feature tests| E["QA Matrix jobs"]
   QF -->|installed Skipper Git| U["End2End job"]
@@ -107,8 +109,11 @@ and parents. `scripts/ci/qa-advisory.mjs:planAdvisory` groups [paths](../testing
 before credential setup. `scripts/ci/qa-matrix-jobs.mjs:advisoryJobs` groups jobs by setup and image.
 `selectedAdvisoryJob` checks positions before and after execution.
 
-`.github/workflows/qa-matrix-full.yml:jobs` calls
-`scripts/ci/full-integration-preflight.ts:validateFullIntegrationPreflight`.
+For [PRs](../testing/ci/full-integration.md#run-the-full-suite-on-a-pr),
+`scripts/ci/end2end/pr-request.ts:verifyFullIntegrationPrRequest` verifies
+requester approval, label and parents. `qa-matrix-full.yml` calls
+`scripts/ci/full-integration-preflight.ts:main` to recheck approval.
+PRs run `all` without release or schedule receipts.
 [Scheduled admission](../testing/ci/full-integration.md#trigger) rechecks
 `github.sha`, cadence and receipts under lock. Cooldown skips coverage lookup.
 `readUnmarkedClock` excludes explicit live targets.
@@ -124,11 +129,10 @@ work in cooldown. Job timestamps cannot exceed run completion. Only skipped jobs
 can reverse them. “Scheduled preflight diagnostic” shows stage and allowlisted HTTP codes.
 Retries require [fresh approval](../testing/ci/configuration.md#environments).
 
-`scripts/ci/full-integration-plan.ts:fullIntegrationJobs` assigns each lane
-to one job for [execution and aggregation](../testing/ci/full-integration.md#scenarios).
-`end2end-full.yml` runs Skipper Git. Skipper and Local Kubernetes Installation
-each allow one job per branch. Slack Live allows one per repository.
-Installation QA shares that queue only with `source_sha`.
+`scripts/ci/full-integration-plan.ts:fullIntegrationJobs` assigns
+[one job per lane](../testing/ci/full-integration.md#scenarios).
+Skipper Git (`end2end-full.yml`) and Local Kubernetes Installation each allow
+one job per ref. Slack Live shares its repository queue with release QA.
 
 Migration and application suites use separate PostgreSQL servers. Kubernetes fixtures
 own clusters and databases, check bridge netfilter before k3d and verify NetworkPolicy.
@@ -161,9 +165,8 @@ PR merge-ref and main dependency caches exclude results and credential-bearing s
 `scripts/ci/k3d-image-admission.ts:ensureDockerSourceImage` verifies local digests or calls
 `scripts/ci/image-pull.ts:pullImage` and checks the downloaded digest. Registry 5xx/rate limits retry within budget; missing manifests or authorization refusals fail immediately. Unpinned Node overrides retain test-owned pulls.
 
-Full Integration requires [compatible cache exports](github-actions-testing/preparation.md)
-before OpenShell source builds. Exports retain their builder and fixed epoch;
-credentials stay in preparation. Mutable scopes make cache hits best effort.
+Full Integration requires [OpenShell cache exports](github-actions-testing/preparation.md).
+Builds reuse builder and epoch. Only preparation receives cache credentials.
 
 `scripts/ci/k3d-preparation-diagnostics.ts` limits snapshot time and size. Failed reads save `<state-file>.diagnostics.json` outside the cluster directory.
 Fixture lanes use `--no-rollback` and registered teardown. Staged sign-in disables
@@ -303,6 +306,8 @@ awaits an approved resource ledger.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-17 17:19: Trace PR approval. (authoring-run/b6701496-bccb-45d2-a423-39a328ae63ab - f58e00fbe26d6541a3de35e1b15d242c9c243fc5)
 
 - 2026-12-17 12:15: Trace Full Integration routing. (authoring-run/af035b19-61e6-4ab1-a763-24344b032ac3 - 9a37eea1cc32b8af866cb717dff5b294b3afd842)
 

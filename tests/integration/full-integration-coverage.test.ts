@@ -223,6 +223,7 @@ test("full coverage receipts require fresh case evidence and successful cleanup"
     // passing full aggregate can supply the release workflow with evidence.
     const outputs = expectedMarker ? { full_coverage_exercised: "true" } : {};
     const eligible = workflowCondition(qualified.if, {
+      github: { ref: env.GITHUB_REF ?? "refs/heads/main" },
       success: () => result.status === 0,
       needs: { preflight: { outputs: { selected_lane: "all" } } },
       steps: {

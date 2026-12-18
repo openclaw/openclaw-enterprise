@@ -1977,26 +1977,39 @@ test("full-integration lanes receive NODE_BASE_IMAGE from an available protected
   // must read the repository variable, or they can never start (finding 662).
   const path = ".github/workflows/qa-matrix-full.yml";
   const lanes = Object.entries(loadYaml(path).jobs).filter(([, job]) => job.env?.NODE_BASE_IMAGE);
-  const repository = "${{ vars.CONTAINER_NODE_BASE_IMAGE }}";
-  const environment = "${{ vars.NODE_BASE_IMAGE }}";
+  const vars = { CONTAINER_NODE_BASE_IMAGE: "repository", NODE_BASE_IMAGE: "protected" };
   for (const [lane, job] of lanes) {
     const name = typeof job.environment === "string" ? job.environment : job.environment?.name;
+    const evaluate = (expression: unknown, event_name: string) =>
+      evaluateInContext(text(expression).replace(/^\$\{\{\s*|\s*\}\}$/g, ""), {
+        github: { event_name },
+        vars,
+      });
+    if (name) {
+      assert.equal(evaluate(name, "workflow_dispatch"), "integration-main", lane);
+      assert.equal(
+        evaluate(name, "pull_request"),
+        lane === "slack" ? "integration-end2end-pr" : "integration-qa-pr",
+        lane,
+      );
+    }
     if (lane === "openshell") {
       // The preflight suite verifies this producer resolves and validates the protected variable.
-      assert.equal(name, "integration-main");
+      assert.ok(name);
       assert.equal(
         job.env.NODE_BASE_IMAGE,
         "${{ needs.openshell-build-inputs.outputs.node-base-image }}",
       );
       continue;
     }
-    const allowed = name === "integration-main" ? [repository, environment] : [repository];
-    assert.ok(allowed.includes(present(job.env.NODE_BASE_IMAGE)), lane);
+    assert.equal(evaluate(job.env.NODE_BASE_IMAGE, "pull_request"), "repository", lane);
+    const mainValue = evaluate(job.env.NODE_BASE_IMAGE, "schedule");
+    assert.ok(mainValue === "repository" || (name && mainValue === "protected"), lane);
   }
   // No workflow- or step-level read escapes the job check.
   assert.equal(
-    read(path).split("vars.NODE_BASE_IMAGE").length - 1,
-    lanes.filter(([, job]) => job.env.NODE_BASE_IMAGE === environment).length,
+    read(path).match(/\bvars\.NODE_BASE_IMAGE\b|'NODE_BASE_IMAGE'/g)?.length,
+    lanes.filter(([, job]) => text(job.env.NODE_BASE_IMAGE).includes("'NODE_BASE_IMAGE'")).length,
   );
   const names = lanes.map(([name]) => name);
   for (const lane of ["gateway-routing", "slack", "openshell", "qa-matrix", "dev-up-k3d"]) {
@@ -4268,7 +4281,12 @@ test("full integration selects images and gates runtime artifact consumers", (t)
   // Environment-level image settings are resolved once on their own runner.
   // The same snapshot decides whether to build and what the consumer imports.
   const selector = present(workflow.jobs["gateway-image-selection"]);
-  assert.equal(selector.environment, "integration-main");
+  for (const [event_name, environment] of [
+    ["schedule", "integration-main"],
+    ["pull_request", "integration-qa-pr"],
+  ]) {
+    assert.equal(evaluate(text(selector.environment), { github: { event_name } }), environment);
+  }
   const selectionDirectory = temporaryDirectorySync(t, "gateway-image-selection-");
   for (const [index, [gateway, agent]] of (
     [

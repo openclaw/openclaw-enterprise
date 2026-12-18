@@ -101,6 +101,11 @@ export function workflowCondition(expression: unknown, context: Record<string, u
       .replace(/\b(needs|steps)\.([a-z][a-z0-9-]*)/g, '$1["$2"]')
       .replace(/\.outputs\.([a-z][a-z0-9_-]*)/g, '.outputs["$1"]')
       .replace(/\.([a-z][a-z0-9]*-[a-z0-9-]+)/g, '["$1"]'),
-    { cancelled: () => false, inputs: {}, ...context },
+    {
+      cancelled: () => false,
+      inputs: {},
+      format: (template: string, value: string | number) => template.replace("{0}", String(value)),
+      ...context,
+    },
   );
 }

@@ -498,6 +498,28 @@ function appendScheduleSkipSummary(reason: ScheduleSkipReason, cooldownEligibleA
 }
 
 async function main() {
+  if (process.env.GITHUB_EVENT_NAME === "pull_request") {
+    // The dispatcher verified the label and both merge parents. Recheck the team
+    // review in the execution workflow before selecting any credentialed job.
+    const { GITHUB_REF, GITHUB_OUTPUT, GITHUB_SHA, GITHUB_WORKFLOW_REF } = process.env;
+    if (
+      process.env.GITHUB_REPOSITORY !== repository ||
+      process.env.GITHUB_RUN_ATTEMPT !== "1" ||
+      process.env.INPUT_LANE !== "all" ||
+      !GITHUB_REF ||
+      !/^refs\/pull\/[1-9]\d*\/merge$/.test(GITHUB_REF) ||
+      GITHUB_WORKFLOW_REF !==
+        `${repository}/.github/workflows/full-integration.yml@${GITHUB_REF}` ||
+      !GITHUB_SHA ||
+      process.env.GITHUB_WORKFLOW_SHA !== GITHUB_SHA ||
+      !GITHUB_OUTPUT
+    ) {
+      throw new Error("Full Integration on a PR requires the approved merge and all lanes.");
+    }
+    await validateTeamApproval(process.env, readIntegrationMetadata, "integration-end2end-pr");
+    appendFileSync(GITHUB_OUTPUT, "selected_lane=all\nrun_all=true\npr_rehearsal=true\n");
+    return;
+  }
   const progress: Progress = { stage: "unknown" };
   const result = await evaluatePreflight({}, progress).catch((error: unknown) => {
     if (process.env.GITHUB_EVENT_NAME === "schedule" && process.env.GITHUB_OUTPUT) {

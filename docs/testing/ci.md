@@ -85,6 +85,8 @@ workflows have their own triggers.
   after it finished. A successful schedule check can skip all tests. To run one lane
   or the full suite manually on `main`, the dispatcher must be a member of
   the [required reviewer team](ci/configuration.md#environments) and approve the run.
+  The same team can [run the full suite on a PR](ci/full-integration.md#run-the-full-suite-on-a-pr)
+  with the `full-integ` label and team approval. PR results cannot qualify a release.
 - [QA Matrix Advisory](ci/qa-advisory.md#trigger) runs every six hours on `main`,
   manually on `main`, or on eligible labeled PRs. Pushes to `main` run QA only
   when `QA_ADVISORY_ON_PUSH=true`.
@@ -260,8 +262,8 @@ files into an issue.
 <a id="run-a-protected-integration-lane"></a>
 <a id="run-the-hosted-local-installation-lane"></a>
 
-- [Dispatch Full Integration](ci/full-integration.md#execution): select a hosted lane
-  or run the local installation rehearsal.
+- [Run Full Integration](ci/full-integration.md#execution) on a reviewed PR
+  or select a hosted lane on `main`.
 - [Document a CI check](../contributing/ci-check-template.md): use the shared
   template when changing coverage documentation.
 

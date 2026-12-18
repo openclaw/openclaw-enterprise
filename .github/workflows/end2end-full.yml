@@ -23,16 +23,26 @@ jobs:
       queue: max
     if: >-
       !cancelled() && github.repository == 'openclaw/openclaw-enterprise' &&
-      github.ref == 'refs/heads/main' && github.ref_type == 'branch' && github.run_attempt == '1' &&
-      ((github.workflow_ref == 'openclaw/openclaw-enterprise/.github/workflows/full-integration.yml@refs/heads/main' &&
-        inputs.source_sha == '' &&
-        ((github.event_name == 'schedule' && inputs.lane == 'all') ||
-         (github.event_name == 'workflow_dispatch' && inputs.lane == github.event.inputs.lane &&
-          (inputs.lane == 'all' || inputs.lane == 'skipper-prepared-git-installed')))) ||
-       (github.workflow_ref == 'openclaw/openclaw-enterprise/.github/workflows/release-oce.yml@refs/heads/main' &&
-        github.event_name == 'workflow_dispatch' && github.ref_protected && github.workflow_sha == github.sha &&
-        inputs.lane == 'all' && inputs.source_sha != '' && inputs.source_sha == github.event.inputs.source_sha &&
-        github.event.inputs.images_only != 'true' && !github.event.inputs.recovery_run_id))
+      github.run_attempt == '1' &&
+      ((github.ref == 'refs/heads/main' && github.ref_type == 'branch' &&
+        ((github.workflow_ref == 'openclaw/openclaw-enterprise/.github/workflows/full-integration.yml@refs/heads/main' &&
+          inputs.source_sha == '' &&
+          ((github.event_name == 'schedule' && inputs.lane == 'all') ||
+           (github.event_name == 'workflow_dispatch' && inputs.lane == github.event.inputs.lane &&
+            (inputs.lane == 'all' || inputs.lane == 'skipper-prepared-git-installed')))) ||
+         (github.workflow_ref == 'openclaw/openclaw-enterprise/.github/workflows/release-oce.yml@refs/heads/main' &&
+          github.event_name == 'workflow_dispatch' && github.ref_protected && github.workflow_sha == github.sha &&
+          inputs.lane == 'all' && inputs.source_sha != '' && inputs.source_sha == github.event.inputs.source_sha &&
+          github.event.inputs.images_only != 'true' && !github.event.inputs.recovery_run_id))) ||
+       (github.event_name == 'pull_request' && github.event.action == 'labeled' &&
+        github.event.label.name == 'full-integ' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        github.event.pull_request.base.ref == 'main' && github.event.pull_request.state == 'open' &&
+        !github.event.pull_request.draft && github.event.pull_request.user.type == 'User' &&
+        github.event.sender.type == 'User' &&
+        github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number) &&
+        github.workflow_ref == format('openclaw/openclaw-enterprise/.github/workflows/full-integration.yml@{0}', github.ref) &&
+        github.workflow_sha == github.sha && inputs.source_sha == '' && inputs.lane == 'all'))
     env:
       CI: "1"
       NODE_VERSION: "24.22.1"
