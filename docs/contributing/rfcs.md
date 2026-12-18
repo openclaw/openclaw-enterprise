@@ -7,9 +7,11 @@ Start with the [RFC template](rfc-template.md) and adapt it to the change.
 [RFCs and implementation plans](specifications.md) owns file placement,
 naming, status, and when to create a separate delivery plan.
 
-Ordinary bug fixes, small features, and polish do not need an RFC. A large diff
-alone does not make a change architectural. Reuse or update an existing RFC when
-it already owns the decision. Follow the [contribution policy](../../CONTRIBUTING.md)
+The size of the diff does not determine whether you need an RFC. Ordinary
+fixes, small features and polish need no RFC if the architecture and Driver
+contracts stay the same. For any Driver contract change, submit an RFC for
+human review before implementation. Reuse or update an existing RFC if it
+owns the decision. Follow the [contribution policy](../../CONTRIBUTING.md#prepare-a-pull-request)
 for review and merge.
 
 ## Develop the proposal
@@ -21,8 +23,8 @@ for review and merge.
    solves the problem, and what is out of scope. Show what existing owners or
    mechanisms can be reused before introducing another component.
 3. **Ask for human feedback early.** Open the RFC for review and link the code
-   or planned implementation. Code and RFC versions can proceed in parallel;
-   waiting for an RFC response is not a prerequisite to starting implementation.
+   or planned implementation. After submission, implementation and RFC review
+   can proceed in parallel unless a specific decision or hold requires waiting.
 4. **Revise both as you learn.** Incorporate material feedback and implementation
    discoveries. Keep decisions, diagrams, and interfaces consistent with the
    final code. Record consequential open choices and who can resolve them.

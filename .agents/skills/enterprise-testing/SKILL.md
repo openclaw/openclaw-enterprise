@@ -13,9 +13,9 @@ Broaden or repeat for new changes, failures or unresolved risks. Use
 
 Read the touched scope's `AGENTS.md` and the selected
 [testing guide](../../../docs/testing/README.md). Run commands from the repository
-root. Use Node.js 24 or newer and repository-pinned pnpm with matching installed
-dependencies. Report missing prerequisites; dependency-independent checks prove only
-their own scope. Never run `npm run precommit`.
+root. Use [supported Node.js and pinned pnpm](../../../package.json) with matching
+installed dependencies. Report missing prerequisites; dependency-independent
+checks prove only their own scope. Never run `npm run precommit`.
 
 ## Select proof
 
@@ -40,7 +40,19 @@ do not run placeholder commands. When all conformance and integration contracts
 need proof, `pnpm test` selects both; browser and credentialed coverage still
 depend on their documented selection and prerequisites.
 
-## Real-runtime boundaries
+## Running integration tests
+
+Write new integration files as `*.test.ts` with types Node.js can erase.
+[Register each file in its CI lane](../../../docs/testing/ci.md#register-a-test-under-a-scenario).
+The existing typecheck includes those files. Keep existing JavaScript tests
+unless the change calls for migration.
+
+For [PostgreSQL](../../../docs/testing/postgresql.md#other-postgresql-suites),
+migrate as the migrator and run the application with its less-privileged role.
+Production bootstrap needs a separate migrated disposable database without an
+Installation. Omitting `OCC_PRODUCTION_WIREUP_DATABASE_URL` skips only that proof.
+
+### Real-runtime boundaries
 
 Use only owned disposable resources and authorized credentials. Scope selection
 variables to the chosen process; preserve shared dependencies, services,
@@ -48,13 +60,55 @@ databases, kubeconfig, and unrelated clusters. Do not run untrusted contributor
 tooling against a credentialed local environment; use an approved isolated CI
 environment. Setup and credentialed execution need their existing authorization.
 
-Follow [repository integration requirements](../../../AGENTS.md#running-integration-tests)
-and each suite's guide for images, model selection, database roles, credential
-placement, networking, and cleanup. Do not bypass missing credentials, disable
-isolation, or substitute a fake for requested runtime proof. Selected required
-cluster/runtime cases must pass without skips. Fixture or in-memory success does
-not prove genuine gateway, Codex WebSocket, model execution, or production
-deployment. A green PR aggregate does not prove manual credentialed lanes ran.
+Follow the [Docker Compose settings](../../../docs/testing/docker.md#docker-compose-development-test-environment)
+or [Kubernetes runtime procedure](../../../docs/testing/kubernetes.md#kubernetes-model-turns-and-secrets).
+Select images explicitly. For model calls, select an authorized model and use
+existing credentials. Never print credentials or put model keys in fixtures,
+logs, shell history or controller configuration. Never bypass credential checks
+or isolation. Required or requested runtime cases must pass on the real runtime
+without skips. Name any missing prerequisite and the check it prevents.
+A gap in verification does not establish a product limitation.
+A green PR aggregate does not prove manual credentialed lanes ran.
+
+#### Kubernetes
+
+Explicitly select a disposable loopback k3d cluster with enforcing NetworkPolicies.
+Preserve the default kubeconfig, active context and unrelated clusters. Delete
+only the disposable cluster. For API and Worker tests, have the administrator
+create a dedicated `openclaw_k8s_*` database and use the roles above.
+
+For the [HTTP fixture](../../../docs/testing/kubernetes.md#kubernetes-http-fixture),
+run all three files sequentially without skips. Verification fails if fixtures,
+permissions, network enforcement or a requested cluster are missing. The fixture
+covers API, RBAC, workloads, reconciliation and NetworkPolicy. It does not prove
+shared-cluster admission controls. Neither fixtures nor in-memory tests prove
+real Gateway, Codex WebSocket or model execution, or production deployment.
+
+For [model turns](../../../docs/testing/kubernetes.md#run-the-real-runtime-suite-directly),
+use approved digest-pinned Gateway and Codex images. Import local tags into k3d
+and register their immutable references in k3s. Preserve exact Agent-owned
+transport and model Secrets, projected workload identity, limits on Pod-local
+writable state and default-deny networking. Fail closed on missing Agent credentials.
+
+For direct delivery in this suite, use static Credential Sources and opt into
+[development mode](../../../docs/reference/agents/deployment.md#development-mode)
+on each deployment. [Embedded OpenClaw](../../../docs/reference/drivers/kubernetes-compute/gateway-credentials.md#embedded-openclaw)
+receives the key in its shared Gateway Pod. For plain Dedicated Codex, only the
+Codex Pod receives it. The separate Gateway registers the selected `codex/<model>`
+under `models.providers.codex` with `api: "openai-responses"` and a fail-closed
+`baseUrl: "http://127.0.0.1:9"`. It uses an authenticated WebSocket to Codex,
+which calls the model. For proxied delivery, follow the
+[Credential Proxy contract](../../../docs/reference/drivers/credential-proxy.md).
+
+[Routing](../../../docs/testing/kubernetes.md#private-gateway-routing) and
+[OTLP](../../../docs/testing/local.md#kubernetes-observability-acceptance) have
+separate prerequisites. Before posting real messages, confirm authorization
+and follow the [Slack guide](../../../docs/testing/slack.md#slack).
+
+[Production proof](../../../docs/testing/kubernetes.md#production-tui-tests)
+also requires Helm-installed controller and PostgreSQL, tenant-local RoleBindings,
+model turns before and after revision cutover, and allowed and denied NetworkPolicy
+checks. Configure API egress for the actual translated `/32` endpoint and port.
 
 ## Diagnose CI
 

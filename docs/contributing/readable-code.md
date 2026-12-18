@@ -85,10 +85,11 @@ Early returns reduce nesting, not the number of semantic cases. Preserve conditi
 order, effect order, distinct outcomes, and cleanup. Keep acquisition and cleanup
 in their actual scope, using `finally` where needed.
 
-Ordinary two-way conditions, including the text choice above, remain appropriate.
-OpenClaw Enterprise (OCE) uses exhaustive `ts-pattern` matching for tagged unions
-and branches that would otherwise become nested ternaries. Follow that local convention without
-wrapping every `if` in a matcher.
+Choose the branch by the decision it makes. Use an `if` or a simple ternary for
+a yes/no question such as whether the report is empty. When each kind needs
+a different action, match the tag exhaustively with `ts-pattern`, even for two
+kinds. A new format should force a choice of writer, not silently use the writer
+for the other format. Use a match instead of nested ternaries.
 
 ## Return expected outcomes as values
 

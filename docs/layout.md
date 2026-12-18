@@ -202,10 +202,12 @@ use formatting, builds, and link checks; do not add or run tests solely for pros
   boundary.
 - Place shared utilities in focused modules under `packages/utils/src/` when
   they serve multiple consumers. Keep feature-specific helpers with their owner.
-- Use `ts-pattern` for tagged unions and exhaustive multi-case branches; ordinary
-  two-way conditions can remain `if` statements or simple ternaries.
-- Use the repository's Prettier configuration for authored TypeScript, JavaScript,
-  configuration, and Markdown, and `gofmt` for Go. With matching dependencies
+- Prefer a named type for unions of three or more alternatives. Name object
+  variants, reuse domain types and keep names local unless another module needs
+  them. Follow the [branching guidance](contributing/readable-code.md#prefer-stable-bindings-and-early-returns)
+  for exhaustive matches and yes/no questions.
+- Use the repository formatter for authored TypeScript, JavaScript,
+  configuration and Markdown, and `gofmt` for Go. With matching dependencies
   installed, run `pnpm format:fix`, inspect the diff, then `pnpm format:check`.
 - Keep generated outputs owned by their generator. Update API schemas and routes,
   then use `pnpm openapi:generate` and `pnpm openapi:check` for

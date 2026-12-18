@@ -23,11 +23,12 @@ and PR text. Remove any such references.
 
 **Keep implementation-specific behavior in its Driver or Backend.** Core code
 must use platform contracts. Never bypass them with special cases, defaults
-or direct calls for one implementation, vendor or deployment. Extend the
-owning contract when necessary. For Driver changes, follow the
+or direct calls for one implementation, vendor or deployment. Fixing a Driver
+to meet its existing contract does not itself require an RFC. If the contract
+must change, follow the
 [Driver RFC rule](../../../AGENTS.md#submit-an-rfc-before-changing-a-driver-contract).
 
-If a developer or agent proposes or introduces such a violation, **stop the
+If a developer or agent proposes or introduces a bypass, **stop the
 session's implementation work**. Identify the code or design, explain the
 boundary and request a design that moves the behavior to its Driver or Backend.
 Do not implement, commit or publish the violation. Resume only after the revised
@@ -37,10 +38,9 @@ design resolves it and the user approves.
 
 Before adding or changing a Driver, follow the
 [Driver development guide](../../../docs/contributing/driver-development.md#keep-one-contract-per-capability).
-Start with the same request across implementations. Reuse the API,
-configuration, defaults, validation and decision logic for shared features.
-Keep backend setup, translation and enforcement in the Driver. Report
-unsupported requests explicitly and preserve the contract's guarantees.
+Preserve the shared guarantees. Use the selected Driver's declarations
+where the contract allows variation. Keep backend setup, translation and
+enforcement in the Driver. Reject unsupported operations explicitly.
 
 ## Workflow
 

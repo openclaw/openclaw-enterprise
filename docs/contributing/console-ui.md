@@ -35,11 +35,12 @@ JavaScript at that URL. Run `pnpm typecheck` to check the browser code.
   `type="button"`. To submit, use a `type="submit"` button associated with the
   form and handle the form’s `submit` event so Enter and clicking take the same path.
 - **Feedback.** `statusBlock(tone, label, body)` uses `info`, `success`, `warning`,
-  or `danger`. Say what happened and what the person can do next. Before reporting
-  success or granting access that depends on a write, verify that the response identifies
-  the intended resource and confirms the expected saved state. If the write may have
-  committed but you cannot confirm it, say the outcome is unknown and read that same
-  resource again. Do not repeat the write to find out.
+  or `danger`. Report only what the operation confirms. A `204` can confirm
+  deletion without a body. A `202` can confirm that work was queued, not that
+  it finished. When relying on returned state, verify the resource and expected
+  change before reporting success or granting access. If the outcome is unknown,
+  say so and check the affected resource as the API allows. Never repeat a
+  write to find out.
 - **Background updates.** Preserve focus, text selection, and reading position when
   a poll updates the page. Use `setText` for plain text and `setHidden` for visibility
   to skip unchanged DOM writes. If an update hides or removes a control, move focus
@@ -86,7 +87,7 @@ action and back to its result. Include the state where the next action changes,
 such as a refused save or a search with no matches. Use the
 [Console browser tests](../../tests/browser/) to load the page through the controller.
 Check that new assets load and the interaction works with the actual API. Follow the
-[visual review instructions](../../AGENTS.md#console-storybook) for screenshots and video.
+[visual review instructions](../../.agents/skills/console-ui/SKILL.md#verify-and-share-console-changes) for screenshots and video.
 Record the interaction with [pr-walkthrough](../../.agents/skills/pr-walkthrough/SKILL.md)
 so reviewers can read the starting state, follow the action, and see the result.
 
