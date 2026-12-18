@@ -94,13 +94,13 @@ export async function probePackagedCodex(
         }
       : {
           "stock-codex-0.164.0-dependency-pin.patch":
-            "ff9db6abfacba1b9b8547495bdba6b6fb7c8d3f8cf598ba548c5e97b88bbe041",
+            "4d0e3755906fde4243000ad36323520c204c8477254daa0f68b408cb8d43846a",
           "openclaw-planned-completion.patch":
             "03b782b17e25b741cec081dfe9aaa9f5271589d967b0935c5d1c217b0692971c",
           "openclaw-http-chat-input.patch":
             "4df7f017911f9761237e5af4b1a32a46200644b1fd2440e4f8624b821d2a496b",
           "openclaw-node-setup-renewal.patch":
-            "20c24d89c7e4db86a5403d128fe2ee629653ce0d750c9c59169b9747c564d85d",
+            "0de1344dc0fcc61ca79c61aa3ed4663c2a0adb8e047ac36d542028e7df838e09",
         }),
   });
   assert.equal(read(provenance.codex).version, stagingCodexVersion);

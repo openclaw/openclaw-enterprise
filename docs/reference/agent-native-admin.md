@@ -182,10 +182,10 @@ requirements and behavior when managed mode is off.
 
 ## Native authority and drift
 
-Each OCE Principal receives a Gateway-local native profile, independent of email
-or provider. Attached sign-in methods, reconnects, regrants, and redeployment
-reuse it while native storage is retained. No OCE account-linking API or database
-table is added.
+Each OCE Principal has a Gateway-local profile. Attached sign-in methods,
+reconnects, regrants, and redeployments reuse it while native storage persists.
+[Profile and Git co-author credit](../guides/deploy/oidc-sign-in.md#import-git-co-author-details)
+use verified OCE account details. Commit attribution requires consent.
 
 OCC delegates `operator.admin` for `administer`, or `operator.sessions.write`
 for `operate`. The latter permits conversation operations and implies session
