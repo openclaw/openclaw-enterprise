@@ -628,10 +628,12 @@ function reservedDeploymentEnvironments(
   return reserved;
 }
 
-function isFixedCodexModel(authority: ModelCredentialAuthority): boolean {
+function isFixedModelPreset(authority: ModelCredentialAuthority): boolean {
   return (
     authority.kind === "preset" &&
-    (authority.presetId === "builtin_codex" || authority.presetId === "codex-pat")
+    (authority.presetId === "builtin_codex" ||
+      authority.presetId === "codex-pat" ||
+      authority.presetId === "anthropic")
   );
 }
 
@@ -640,7 +642,7 @@ function frozenModelRouteMatches(
   authority: ModelCredentialAuthority,
   preset: ModelCredentialPreset,
 ): boolean {
-  if (isFixedCodexModel(authority)) {
+  if (isFixedModelPreset(authority)) {
     return !Object.hasOwn(harness.configuration ?? {}, "modelProvider");
   }
   const resolved = asRecord(harness.configuration?.modelProvider);

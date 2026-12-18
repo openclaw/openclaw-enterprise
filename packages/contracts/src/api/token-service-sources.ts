@@ -15,7 +15,7 @@ const material = { ...SecretValue, writeOnly: true, description: "Opaque credent
 const managedConfig = {
   ...CredentialSourceConfig,
   description:
-    "Non-secret configuration. provider_preset selects an approved model operation: openai or codex-pat.",
+    "Non-secret configuration. provider_preset selects an approved model operation: openai, codex-pat or anthropic.",
 };
 
 export const RegisterTokenServiceSourceBody = Type.Object(
@@ -71,7 +71,7 @@ export const UpdateTokenServiceSourceBody = Type.Object(
     minProperties: 1,
     additionalProperties: false,
     description:
-      "Update a managed static Source through its persisted owner. Supply at least one of config or secret. Omitted fields retain their values. An effective provider_preset change or removal combined with replacement credential material returns 409 RESOURCE_CONFLICT. Repeating the current preset with replacement material is allowed.",
+      "Update a managed static Source through its persisted owner. Supply at least one of config or secret. Omitted fields retain their values. An effective provider_preset change or removal combined with replacement credential material returns 409 RESOURCE_CONFLICT. Repeating the current preset with replacement material is allowed. Switching to or from anthropic requires a new Source.",
   },
 );
 

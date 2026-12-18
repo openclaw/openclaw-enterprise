@@ -36,6 +36,7 @@ import { OpenShellSandboxConfigurationFailure } from "../../sandbox/openshell/er
 import { assertPublicGitReads } from "../../sandbox/openshell/git-network-policy.ts";
 import {
   compileOpenShellCredentialPolicy,
+  openShellBindingHeader,
   openShellBindingProviderName,
   openShellNetworksOverlappingCredentialPath,
   openShellProjectedCredentialProviderName,
@@ -53,6 +54,7 @@ import {
 } from "./repository-policy.ts";
 import {
   openShellWorkspaceName,
+  type OpenShellCredentialHeader,
   type OpenShellGateway,
 } from "../../../backends/openshell/backend.ts";
 import { openShellWithdrawalRequest } from "../../../backends/openshell/gateway-client.ts";
@@ -92,6 +94,14 @@ type SourceVersionResolver = (
   signal: AbortSignal,
 ) => Promise<string>;
 
+type SourceNamespaceResolver = (
+  sourceRef: CredentialSourceReference,
+  signal: AbortSignal,
+) => Promise<{
+  readonly namespace: Readonly<Namespace>;
+  readonly headerName: OpenShellCredentialHeader;
+}>;
+
 // OpenShell encodes ConfigurationAdmissionState as an integer in Sandbox status.
 const ADMISSION_PENDING = 1;
 const ADMISSION_ACCEPTED = 2;
@@ -105,10 +115,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
   readonly nativeSourceOwner: boolean;
   private readonly sandbox: SandboxDriver &
     Pick<OpenShellSandboxDriver, "gitRuntimeProviderName" | "withdrawStagedCredentialRoute">;
-  private sourceNamespaceResolver?: (
-    sourceRef: CredentialSourceReference,
-    signal: AbortSignal,
-  ) => Promise<Readonly<Namespace>>;
+  private sourceNamespaceResolver?: SourceNamespaceResolver;
   private sourceVersionResolver?: SourceVersionResolver;
   private sourceRevisionResolver?: (
     sourceRef: CredentialSourceReference,
@@ -186,13 +193,8 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     }
   }
 
-  /** Bind server-owned Source placement after platform state and Compute are available. */
-  bindSourceNamespaceResolver(
-    resolve: (
-      sourceRef: CredentialSourceReference,
-      signal: AbortSignal,
-    ) => Promise<Readonly<Namespace>>,
-  ): void {
+  /** Resolve placement and the expected profile from the Source, not the Gateway copy. */
+  bindSourceNamespaceResolver(resolve: SourceNamespaceResolver): void {
     this.sourceNamespaceResolver ??= resolve;
   }
 
@@ -255,7 +257,11 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       });
     }
     const provider = await this.readNativeSource(binding.sourceRef, context.signal, purpose);
-    if (provider.workspace !== target.workspace || provider.name !== this.providerName(binding)) {
+    if (
+      provider.workspace !== target.workspace ||
+      provider.name !== this.providerName(binding) ||
+      (purpose === "delivery" && provider.headerName !== openShellBindingHeader(binding))
+    ) {
       throw new OpenShellCredentialDeliveryRefusedError();
     }
     return provider;
@@ -286,7 +292,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     if (!this.sourceNamespaceResolver) {
       throw new OpenShellCredentialDeliveryRefusedError();
     }
-    const namespace = await this.sourceNamespaceResolver(sourceRef, signal);
+    const { namespace, headerName } = await this.sourceNamespaceResolver(sourceRef, signal);
     if (namespace.id !== sourceRef.namespaceId || namespace.status !== "ready") {
       throw new OpenShellCredentialDeliveryRefusedError();
     }
@@ -311,6 +317,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     for (const name of names) {
       await this.pushCredentialUpdate({
         namespace,
+        headerName,
         client,
         workspace,
         sourceRef,

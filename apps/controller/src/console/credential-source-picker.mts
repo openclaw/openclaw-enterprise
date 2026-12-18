@@ -376,7 +376,7 @@ export function createStaticCredentialSourcePicker<Criteria = never>(
       listStatus(hasEligible: boolean, criteria: Criteria | undefined): string;
       listFailure(cause: unknown): string;
     };
-    enrollmentPreset?(): "openai" | "codex-pat" | undefined;
+    enrollmentPreset?(): CredentialSourceSummary["modelPreset"];
     onAddNew?(createKey: (templateId: string) => void): void;
     enrollmentAllowed?(): boolean;
     onChange(source: CredentialSourceReference | null): void;

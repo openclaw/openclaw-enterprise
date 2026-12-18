@@ -13,6 +13,7 @@ type ConfigurationScenario = {
   teamsInheritedChannelAccess?: boolean;
   harnessId?: string;
   modelProviderBaseUrl?: string;
+  anthropicPreset?: true;
   gatewayPassword?: boolean;
   gatewayPasswordProviderless?: boolean;
   secretProviderAliasRefused?: boolean;
@@ -91,10 +92,20 @@ export function configurationValues(scenario: ConfigurationScenario): FixtureCon
     channels: {},
   };
   if (scenario.harnessId === "openclaw") {
-    const model = "openai/gpt-5.1";
+    const model = scenario.anthropicPreset ? "anthropic/claude-sonnet-4-6" : "openai/gpt-5.1";
     values.agents.defaults.model = model;
     values.agents.defaults.models = { [model]: { agentRuntime: { id: "openclaw" } } };
-    if (scenario.modelProviderBaseUrl) {
+    if (scenario.anthropicPreset) {
+      values.models = {
+        providers: {
+          anthropic: {
+            api: "anthropic-messages",
+            baseUrl: "https://api.anthropic.com",
+            models: [{ id: "claude-sonnet-4-6" }],
+          },
+        },
+      };
+    } else if (scenario.modelProviderBaseUrl) {
       values.models = {
         providers: {
           openai: {

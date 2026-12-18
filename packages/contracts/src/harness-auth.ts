@@ -46,7 +46,7 @@ export function startupCodexLogin(source: CredentialSource, delivery: "direct" |
   }
   const preset = source.config[SOURCE_PROVIDER_PRESET_CONFIG_KEY];
   // A managed stock grant must never turn into the older launcher on removal.
-  if (delivery === "interceptor" && preset !== undefined) {
+  if (preset === "anthropic" || (delivery === "interceptor" && preset !== undefined)) {
     return undefined;
   }
   return preset === "codex-pat" ? "codex_pat" : "api_key";

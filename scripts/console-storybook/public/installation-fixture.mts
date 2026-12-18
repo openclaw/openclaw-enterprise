@@ -253,7 +253,7 @@ export function installationFixture(
   } = scenario;
   const modelCredentialSourcePresets: InstallationCapabilities["modelCredentialSourcePresets"] =
     scenario.modelCredentialSourcePresets ??
-    (dedicatedModelDelivery === "proxy" ? ["openai", "codex-pat"] : undefined);
+    (dedicatedModelDelivery === "proxy" ? ["openai", "codex-pat", "anthropic"] : undefined);
   return {
     id: "ins_00000000-0000-4000-8000-000000000001",
     name: "Demo installation",

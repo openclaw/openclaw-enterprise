@@ -6,17 +6,26 @@ OCC TokenService stores credentials through the selected [Secret Driver](../driv
 
 ## Console
 
-Open **Credentials**, select a Namespace, and select **Create Credential Source**. Choose **OpenAI API key**, **Codex PAT**, **Static credential**, or an approved Static Template; then enter the Source name and write-only value. Plain static includes no model preset or Template. Creation and usable Template discovery require Credential Source `create` in the Namespace. If Template discovery fails for another reason, built-in choices remain available; the API checks permission and TokenService support on submission. A `409` can occur after custody begins. Refresh the inventory; if the Source is absent, ask an operator to check the credential owner before retrying. For OAuth choices, see [connect an account](../connection-templates.md#connect-an-account).
+Open **Credentials**, select a Namespace, and select **Create Credential Source**. Choose **OpenAI API key**, **Anthropic API key**, **Codex PAT**, **Static credential**, or an approved Static Template; then enter the Source name and write-only value. Plain static includes no model preset or Template. Creation and usable Template discovery require Credential Source `create` in the Namespace. If Template discovery fails for another reason, built-in choices remain available; the API checks permission and TokenService support on submission. A `409` can occur after custody begins. Refresh the inventory; if the Source is absent, ask an operator to check the credential owner before retrying. For OAuth choices, see [connect an account](../connection-templates.md#connect-an-account).
 
 In **Create Agent** and the draft **Credentials** tab, **Model credential** lists readable, ready Sources compatible with the selected Harness and delivery profile. Direct API keys use static Sources without a Template. Trusted-interceptor API keys use plain static Sources without a model preset or Template. Managed Proxy uses the supported model presets, and Embedded can also use a Static Template Source where enabled. Agent save checks `operate` on the exact Source. A readable listing does not grant use. See [Create and deploy](../console/create-and-deploy.md) for selection and enrollment.
 
-For startup delivery, API keys use the Installation-configured provider destination; a Codex PAT keeps its fixed destination. Embedded OpenClaw uses its saved Configuration. These placements do not support a Harness model provider override. Save a new Source selection on the draft and deploy a new version to apply it. For managed Proxy, a compatible API-key Source can use a Harness provider override. Codex PAT and built-in OAuth Sources retain their fixed destination; Console disables an incompatible override when it can read the Source metadata. Complete Stop before deploying a replacement managed Source for an active revision.
+For startup delivery, API keys use the Installation-configured provider destination; a Codex PAT keeps its fixed destination. Embedded OpenClaw uses its saved Configuration. These placements do not support a Harness model provider override. Save a new Source selection on the draft and deploy a new version to apply it. For managed Proxy, a compatible API-key Source can use a Harness provider override. Anthropic, Codex PAT and built-in OAuth Sources retain their fixed destination; Console disables an incompatible override when it can read the Source metadata. Complete Stop before deploying a replacement managed Source for an active revision.
 
 ## Native model requests
 
 Review the [Credential Proxy limits](../drivers/credential-proxy.md#limits)
 before deployment. OpenShell can inject a credential on a matching plaintext
 HTTP request, even on port 443.
+
+### Anthropic API key
+
+Use `config: { "provider_preset": "anthropic" }` for Dedicated OpenClaw with
+OpenShell. The Harness reads a placeholder from `ANTHROPIC_API_KEY`. The
+Credential Proxy substitutes the key in `x-api-key` only for
+`POST api.anthropic.com:443/v1/messages`. No Connection Template is needed.
+To switch to or from this preset, create a new Source. The OpenShell
+profile fixes the header when you register the key.
 
 ### OpenAI API key
 
@@ -199,7 +208,7 @@ Exact GET requires `credential_source:read`; list requires Namespace `read` and 
 
 ## Update a source
 
-Send `PATCH /namespaces/:namespaceId/credential-sources/:credentialSourceId` with `credential_source:update`. Supply `secret`, `config`, or both. Omitting `config` preserves the provider preset. Use `config: {}` to remove it. Changing or removing the preset requires an unbound Source and a separate request from credential or lifecycle changes. Combining those changes returns `409 RESOURCE_CONFLICT` before credential custody changes.
+Send `PATCH /namespaces/:namespaceId/credential-sources/:credentialSourceId` with `credential_source:update`. Supply `secret`, `config`, or both. Omitting `config` preserves the provider preset. Except for [Anthropic](#anthropic-api-key), use `config: {}` to remove it. Changing or removing the preset requires an unbound Source and a separate request from credential or lifecycle changes. Combining those changes returns `409 RESOURCE_CONFLICT` before credential custody changes.
 
 **Stock Strands Box** takes a snapshot of the static model key at startup.
 Stop the Agent and verify retirement before updating the Source. Then

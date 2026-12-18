@@ -3518,7 +3518,7 @@ test(
 
 // Dedicated native OpenClaw always stages its model through the Sandbox and Proxy.
 // The controlled Sandbox reports startup diagnostics only after the Harness launches.
-function nativeFirstDeployFixture({ sandboxDriver: provider, revision, ...options }) {
+function nativeFirstDeployFixture({ sandboxDriver: provider, revision, modelPreset, ...options }) {
   let launched = false;
   const sandboxDriver = {
     ...managedSandbox(() => {}),
@@ -3543,7 +3543,7 @@ function nativeFirstDeployFixture({ sandboxDriver: provider, revision, ...option
       return provider.harnessStatus?.(context) ?? { state: "serving" };
     },
   };
-  const staged = stagedManagedRelease(sandboxDriver);
+  const staged = stagedManagedRelease(sandboxDriver, { modelPreset });
   const fixture = dedicatedFirstDeployFixture({
     ...options,
     sandboxDriver,
@@ -3649,6 +3649,90 @@ test("provider-owned Harness preparation waits to renew expired setup until its 
       assert.deepEqual(state.observeWaits, observeWaits);
       assert.equal(provisions.length, provisionCalls);
     });
+  }
+});
+
+test("Dedicated OpenClaw stages the Anthropic catalog and probes its primary without a Gateway key", async () => {
+  const provisions = [];
+  const sandboxDriver = recordingNativeSandbox(provisions);
+  const harness = { id: "openclaw", version: "1.0.0", mode: "dedicated" };
+  const anthropic = {
+    baseUrl: "https://api.anthropic.com",
+    api: "anthropic-messages",
+    apiKey: "${ANTHROPIC_API_KEY}",
+    models: [{ id: "haiku" }, { id: "sonnet" }],
+  };
+  const configuration = {
+    ...createHarnessConfiguration("openclaw", "sonnet"),
+    agents: {
+      defaults: {
+        model: "anthropic/sonnet",
+        models: {
+          "anthropic/sonnet": { agentRuntime: { id: "openclaw" } },
+          "anthropic/haiku": { agentRuntime: { id: "openclaw" } },
+        },
+      },
+    },
+    models: { providers: { anthropic } },
+  };
+  const fixture = nativeFirstDeployFixture({
+    sandboxDriver,
+    modelPreset: "anthropic",
+    revision: {
+      harness,
+      development: false,
+      sandboxDriverId: sandboxDriver.id,
+      configuration: admitLoggingConfiguration(configuration, "info"),
+      plugins: undefined,
+    },
+  });
+  const { driver, revision } = fixture;
+  const auth = revision.harnessAuth;
+  const resolve = (selected) =>
+    driver.resolveHarnessConfiguration(selected, auth, configuration, "anthropic");
+  assert.deepEqual(resolve(harness), {});
+  assert.throws(() => resolve({ ...harness, mode: "embedded" }), /requires Dedicated OpenClaw/);
+  await fixture.prepare();
+  fixture.markReady(fixture.gatewayName);
+  await fixture.prepare();
+  const gateway = fixture.gateway.read("Deployment", fixture.gatewayName).spec.template.spec;
+  const config = gateway.volumes.find(({ name }) => name === "openclaw-configuration").configMap;
+  const document = JSON.parse(fixture.gateway.read("ConfigMap", config.name).data["openclaw.json"]);
+  assert.equal(document.models.providers.anthropic.apiKey, undefined);
+  assert.ok(!gateway.containers[0].env.some(({ name }) => name === "ANTHROPIC_API_KEY"));
+  const env = Object.fromEntries(
+    provisions[0].requirements.environment.map(({ name, value }) => [name, value]),
+  );
+  assert.equal(env.OPENCLAW_HARNESS_CREDENTIAL_ENV, "ANTHROPIC_API_KEY");
+  const probe = JSON.parse(env.OPENCLAW_HARNESS_PROBE_CONFIG).models.providers.anthropic;
+  assert.equal(probe.baseUrl, anthropic.baseUrl);
+  assert.equal(probe.api, anthropic.api);
+  assert.deepEqual(
+    probe.models.map(({ id }) => id),
+    ["sonnet"],
+  );
+  const worker = JSON.parse(env.OPENCLAW_NATIVE_INFERENCE_CONFIG).models.providers.anthropic;
+  assert.equal(worker.apiKey.id, "ANTHROPIC_API_KEY");
+  assert.deepEqual(
+    worker.models.map(({ id, api, baseUrl }) => [id, api, baseUrl]),
+    [
+      ["sonnet", anthropic.api, anthropic.baseUrl],
+      ["haiku", anthropic.api, anthropic.baseUrl],
+    ],
+  );
+
+  // A session switch must not change the preset's route, protocol or headers.
+  for (const override of [
+    { baseUrl: "https://other.example.test" },
+    { api: "openai-responses" },
+    { headers: { "x-test": "value" } },
+  ]) {
+    const changed = structuredClone(configuration);
+    Object.assign(changed.models.providers.anthropic.models[0], override);
+    assert.throws(
+      () => driver.validateHarnessAuth(harness, auth, changed),
+      /models\.providers\.anthropic\.models\.0/,
+    );
   }
 });
 

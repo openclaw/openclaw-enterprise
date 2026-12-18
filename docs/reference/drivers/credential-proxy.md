@@ -68,9 +68,10 @@ regard to case. Network grants carry no permission to substitute a credential.
 Refuse overlapping rules for the same binding if they name different headers.
 Substitute a credential only when the request matches its own binding. A
 different binding cannot authorize substitution. Refuse deployment if the
-runtime cannot enforce this distinction. The bundled OpenShell and Strands Box
-profiles accept only `authorization`. OpenShell checks the Provider profile
-and refuses to bind one native Source twice in a Sandbox.
+runtime cannot enforce this distinction. Strands Box accepts only `authorization`.
+OpenShell uses `x-api-key` for the [Anthropic preset](../credential-sources/managed-static.md#anthropic-api-key)
+and `authorization` for other bindings. It checks the Provider profile and
+refuses to bind one native Source twice in a Sandbox.
 
 The client formats the value. For example, Git uses Basic and the GitHub CLI
 uses a token prefix in the same header. A destination must protect the entire

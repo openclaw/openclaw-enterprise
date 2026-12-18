@@ -6,7 +6,7 @@ import {
   MANAGED_BY,
   MANAGED_BY_LABEL,
   SOURCE_ID_LABEL,
-  openShellBearerProfile,
+  openShellCredentialProfile,
   openShellProviderName,
 } from "../../apps/controller/src/backends/openshell/backend.ts";
 import type { OpenShellStoredProviderProfile } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
@@ -17,9 +17,14 @@ import {
   createPostgresOpenShellTokenService,
 } from "../helpers/postgres-openshell-token-service.ts";
 
-function credentialEnvironment(profile: OpenShellStoredProviderProfile | undefined): string {
+function credentialEnvironment(
+  profile: OpenShellStoredProviderProfile | undefined,
+  header = "authorization",
+): string {
   const credentials = profile?.definition?.credentials;
   assert.ok(Array.isArray(credentials) && credentials.length === 1);
+  assert.equal(credentials[0]?.header_name, header);
+  assert.equal(credentials[0]?.auth_style, header === "x-api-key" ? "header" : "bearer");
   const name: unknown = credentials[0]?.name;
   assert.equal(typeof name, "string");
   return name as string;
@@ -287,8 +292,8 @@ test(
     assert.equal(occSecretStorage.calls.createNamespacedSecret, 0);
     assert.equal(occSecretStorage.secrets.size, 0);
 
-    // Custody does not depend on an OpenAI preset or the consumer's projection. A PAT and an
-    // unclassified static secret each get their own authoritative Provider and native alias.
+    // Each Source gets its own Provider and native alias. Only the Anthropic preset
+    // changes how the Gateway substitutes that alias.
     const environments = new Set([nativeEnvironment]);
     const template = await inject("POST", "/connection-templates", {
       namespaceId,
@@ -301,6 +306,7 @@ test(
     for (const input of [
       { config: {} },
       { config: { provider_preset: "codex-pat" } },
+      { config: { provider_preset: "anthropic" } },
       { connectionTemplateId: templateId },
     ]) {
       const material = randomUUID();
@@ -319,7 +325,11 @@ test(
       }
       const nativeName = openShellProviderName(id);
       const nativeProfile = await client.getProviderProfile(workspace, nativeName, t.signal);
-      const nativeAlias = credentialEnvironment(nativeProfile);
+      const anthropic = input.config?.provider_preset === "anthropic";
+      const nativeAlias = credentialEnvironment(
+        nativeProfile,
+        anthropic ? "x-api-key" : "authorization",
+      );
       assert.match(nativeAlias, /^OCE_SOURCE_[A-F0-9]+$/);
       assert.ok(
         !environments.has(nativeAlias),
@@ -330,6 +340,15 @@ test(
         (await verifier.getProviderCredential(workspace, nativeName, nativeAlias, t.signal)).value,
         material,
       );
+      if (anthropic) {
+        const rotated = await inject("PATCH", `${base}/${id}`, { secret: shortReplacement });
+        assert.equal(rotated.statusCode, 200, rotated.body);
+        assert.equal(
+          (await verifier.getProviderCredential(workspace, nativeName, nativeAlias, t.signal))
+            .value,
+          shortReplacement,
+        );
+      }
       assert.equal((await inject("DELETE", `${base}/${id}`)).statusCode, 204);
       assert.equal(await client.getProvider(workspace, nativeName, t.signal), undefined);
     }
@@ -349,10 +368,11 @@ test(
     };
     await client.importProviderProfile(
       workspace,
-      openShellBearerProfile({
+      openShellCredentialProfile({
         id: oldName,
         displayName: "OpenClaw Enterprise static credential",
         environment: "OPENAI_API_KEY",
+        headerName: "authorization",
         annotations: labels,
       }),
       t.signal,

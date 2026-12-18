@@ -29,6 +29,7 @@ import type { FastifyInstance } from "fastify";
 
 import { withIndependentComputeAbortSignal } from "../drivers/compute/operation-context.ts";
 import { OAuthAccountTokens } from "../backends/token-service/oauth-connection.ts";
+import { openShellSourceHeader } from "../backends/openshell/backend.ts";
 import {
   KubernetesComputeDriver,
   kubernetesNamespaceName,
@@ -543,7 +544,7 @@ export async function installTokenServiceDriver(
       if (placed?.id !== sourceRef.namespaceId || placed.status !== "ready") {
         throw new OpenShellCredentialDeliveryRefusedError();
       }
-      return placed;
+      return { namespace: placed, headerName: openShellSourceHeader(source) };
     });
     if (role !== "worker") {
       const authority = createStagedRecipientAuthority({

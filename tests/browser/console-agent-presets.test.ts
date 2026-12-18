@@ -3,6 +3,7 @@
 import { managedRelease } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import {
   enterModelCredential,
+  selectEmbeddedExecution,
   openAdvancedSettings,
   optionValues,
   waitForCreateFormReads,
@@ -3077,6 +3078,7 @@ test("Presets render variables into independent Agent drafts and keep partial-sa
   await presetKey.selectOption(presetKeySources[0]!.id);
   await page.getByLabel("Provider", { exact: true }).selectOption("anthropic");
   assert.equal(await presetKey.inputValue(), "");
+  await selectEmbeddedExecution(page);
   await presetKey.selectOption(presetKeySources[1]!.id);
   await openAdvancedSettings(page);
   const native = page.getByLabel("Configuration JSON");
@@ -3094,8 +3096,7 @@ test("Presets render variables into independent Agent drafts and keep partial-sa
   await openCreateTab(page, "configuration");
   await native.fill(JSON.stringify(anthropicConfiguration));
   assert.equal(await page.getByLabel("Provider", { exact: true }).inputValue(), "anthropic");
-  assert.equal(await mode.inputValue(), "embedded");
-  assert.equal(await mode.isDisabled(), true);
+  assert.equal(await mode.inputValue(), "dedicated");
   assert.equal(await presetKey.inputValue(), "");
   assert.equal(
     pathRequests(requests, "POST", `/namespaces/${namespace.id}/agents/models`).length,

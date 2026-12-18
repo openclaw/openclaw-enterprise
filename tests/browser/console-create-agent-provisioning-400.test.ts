@@ -1417,7 +1417,11 @@ test("Credential Sources lists and creates public metadata; an exact create deni
   await form.getByRole("button", { name: "Show value", exact: true }).click();
   await preset.selectOption("builtin:codex-oauth");
   await credentialValue.waitFor({ state: "detached" });
+  await preset.selectOption("model:anthropic");
+  const anthropicHint = form.getByText(/Dedicated OpenClaw with OpenShell.*create a new Source/);
+  await anthropicHint.waitFor();
   await preset.selectOption("model:openai");
+  assert.equal(await anthropicHint.count(), 0);
   assert.equal(await credentialValue.inputValue(), "");
   assert.equal(
     await credentialValue.evaluate((input) =>
@@ -2826,11 +2830,12 @@ test("Without a provisioning Sandbox Driver, Create Agent withholds Dedicated Op
     await page.locator("#agent-harness-hint").textContent(),
     "This Agent will run OpenClaw with Embedded execution. Choose Codex for Dedicated execution.",
   );
-  // Anthropic hides Codex, so the hint names only why this Agent runs Embedded.
+  // Anthropic must not silently switch to a Gateway-readable key.
   await page.getByLabel("Provider", { exact: true }).selectOption("anthropic");
+  assert.equal(await mode.inputValue(), "dedicated");
   assert.equal(
     await page.locator("#agent-harness-hint").textContent(),
-    "This Agent will run OpenClaw with Embedded execution. Anthropic requires Embedded OpenClaw.",
+    "This Agent cannot run OpenClaw with Dedicated execution on this installation.",
   );
   await page.getByLabel("Provider", { exact: true }).selectOption("openai");
   // Codex does not need the Sandbox Driver and keeps Dedicated.
@@ -3606,19 +3611,16 @@ test("With a Sandbox Driver that provisions Dedicated OpenClaw, Create Agent pre
     await page.getByRole("button", { name: "Create Agent", exact: true }).isDisabled(),
     true,
   );
-  // Anthropic runs only Embedded OpenClaw, so it is refused here too, with its own way out.
+  // This Sandbox can provision OpenClaw, but no Proxy can deliver Anthropic keys.
   await page.getByLabel("Provider", { exact: true }).selectOption("anthropic");
-  const anthropicAlert = page
+  assert.equal(await mode.inputValue(), "dedicated");
+  await page
     .getByRole("alert")
-    .filter({ hasText: /^Anthropic uses Embedded OpenClaw/ });
-  await anthropicAlert.waitFor();
+    .filter({ hasText: /cannot deliver Anthropic API keys/ })
+    .waitFor();
   assert.equal(
-    await anthropicAlert.textContent(),
-    "Anthropic uses Embedded OpenClaw, which this installation refuses because it selects a Sandbox Driver. Choose OpenAI to use Dedicated execution.",
-  );
-  assert.equal(
-    await page.locator("#agent-harness-hint").textContent(),
-    "This Agent cannot run OpenClaw with Embedded execution on this installation.",
+    await page.locator('#agent-model-credential option[value="new"]').isDisabled(),
+    true,
   );
   assert.equal(
     await page.getByRole("button", { name: "Create Agent", exact: true }).isDisabled(),
@@ -3648,7 +3650,7 @@ test("OpenClaw chosen before the Installation answers switches to the mode it ad
   );
   assert.equal(
     await page.locator("#agent-harness-hint").textContent(),
-    "OpenClaw is available for both providers. With OpenAI its execution mode depends on the installation's Sandbox Driver; Anthropic uses Embedded OpenClaw.",
+    "Checking which OpenClaw execution modes this Installation supports.",
   );
   installation.release();
   await page.getByText("Checking installation capabilities…").waitFor({ state: "detached" });
@@ -3714,8 +3716,8 @@ test("Operator-managed Preset credentials name the Preset when the Installation 
 });
 
 // Create Agent preselects an OpenClaw execution mode the Installation admits, but only one the
-// form chose itself (#2670): a mode the reader picked, or one fixed by Anthropic credentials,
-// stays as it is and shows its refusal. Each case reads the form before the Installation answers.
+// form chose itself (#2670). A mode the reader picked stays as it is and shows its refusal.
+// Each case reads the form before the Installation answers.
 // The Sandbox Driver provisions dedicated OpenClaw, so the Installation admits Dedicated only.
 test("Create Agent switches only a mode it chose itself when the Installation answers", async (t) => {
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "Mode defaults", {
@@ -3745,16 +3747,6 @@ test("Create Agent switches only a mode it chose itself when the Installation an
         await page.getByLabel("Harness", { exact: true }).selectOption("openclaw");
       },
       mode: "dedicated",
-    },
-    {
-      name: "Anthropic keeps Embedded",
-      async before(page: Page) {
-        await page.getByLabel("Provider", { exact: true }).selectOption("anthropic");
-        await page.getByLabel("Harness", { exact: true }).selectOption("openclaw");
-      },
-      mode: "embedded",
-      alert:
-        "Anthropic uses Embedded OpenClaw, which this installation refuses because it selects a Sandbox Driver. Choose OpenAI to use Dedicated execution.",
     },
   ];
   for (const scenario of cases) {

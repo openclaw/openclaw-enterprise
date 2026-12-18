@@ -2200,11 +2200,11 @@ async function enrollTemplateModel(
 }
 
 cases.revisionTest(
-  "embedded OpenClaw refuses an authorized OAuth model Source before queuing deployment",
+  "embedded OpenClaw refuses OAuth and Proxy-only model Sources before queuing deployment",
   async (fixture, context) => {
-    const { controller, namespaceId } = await gatewaySourceWorkerFixture(fixture, context);
+    const { controller, namespaceId, enroll } = await gatewaySourceWorkerFixture(fixture, context);
     const actorId = fixture.actor.id;
-    const source = await enrollOAuthModel(
+    const oauth = await enrollOAuthModel(
       controller,
       namespaceId,
       actorId,
@@ -2216,41 +2216,44 @@ cases.revisionTest(
       kind: "agent",
       values: createHarnessConfiguration("openclaw", "gpt-4.1"),
     });
-    const agent = await controller.createAgent(
-      actorId,
-      {
-        namespaceId,
-        name: `Embedded OAuth model ${randomUUID()}`,
-        configurationId: configuration.id,
-        executionMode: "embedded",
-        harnessAuth: { method: "credential_source", sourceId: source.id },
-        credentialSources: [{ sourceId: source.id }],
-      },
-      resolveApprovedHarness,
-    );
-    const { app, headers, principalId } = await authenticatedSourceOperator(fixture, controller);
-    context.after(() => app.close());
-    await copyProvisioningActorBindings(fixture, principalId);
-    const deployed = await app.inject({
-      method: "POST",
-      url: `/namespaces/${namespaceId}/agents/${agent.id}/deploy`,
-      headers,
-      payload: { development: true },
-    });
-    assert.equal(deployed.statusCode, 409, deployed.body);
-    assert.equal(
-      deployed.json().error.message,
-      "Embedded OpenClaw requires a static TokenService Source.",
-    );
-    assert.deepEqual(
-      await fixture.state.read((view) => view.revisions.listRevisions(namespaceId, agent.id)),
-      [],
-    );
-    const work = await fixture.observerPool.query(
-      "SELECT idempotency_key FROM occ.controller_work WHERE namespace_id=$1 AND agent_id=$2",
-      [namespaceId, agent.id],
-    );
-    assert.deepEqual(work.rows, []);
+    const anthropic = await enroll(randomUUID(), "anthropic");
+    for (const [source, refusal] of [
+      [oauth, "Embedded OpenClaw requires a static TokenService Source."],
+      [anthropic, "The Anthropic preset requires Dedicated OpenClaw with a Credential Proxy."],
+    ] as const) {
+      const agent = await controller.createAgent(
+        actorId,
+        {
+          namespaceId,
+          name: `Embedded model ${randomUUID()}`,
+          configurationId: configuration.id,
+          executionMode: "embedded",
+          harnessAuth: { method: "credential_source", sourceId: source.id },
+          credentialSources: [{ sourceId: source.id }],
+        },
+        resolveApprovedHarness,
+      );
+      const { app, headers, principalId } = await authenticatedSourceOperator(fixture, controller);
+      context.after(() => app.close());
+      await copyProvisioningActorBindings(fixture, principalId);
+      const deployed = await app.inject({
+        method: "POST",
+        url: `/namespaces/${namespaceId}/agents/${agent.id}/deploy`,
+        headers,
+        payload: { development: true },
+      });
+      assert.equal(deployed.statusCode, 409, deployed.body);
+      assert.equal(deployed.json().error.message, refusal);
+      assert.deepEqual(
+        await fixture.state.read((view) => view.revisions.listRevisions(namespaceId, agent.id)),
+        [],
+      );
+      const work = await fixture.observerPool.query(
+        "SELECT idempotency_key FROM occ.controller_work WHERE namespace_id=$1 AND agent_id=$2",
+        [namespaceId, agent.id],
+      );
+      assert.deepEqual(work.rows, []);
+    }
   },
 );
 

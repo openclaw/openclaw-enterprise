@@ -225,6 +225,10 @@ export const credentialSourceScenarios = {
     actions: [click("Create Credential Source")],
     description:
       "Choose a built-in preset or a Connection Template. Static choices show a write-only field. OAuth choices show sign-in options or compatible Clients.",
+    steps: [
+      "Choose Anthropic API key. Check that the form names Dedicated OpenClaw with OpenShell and says to create a new Source to change the preset.",
+      "Choose OpenAI API key and check that the Anthropic notice disappears.",
+    ],
   },
   credentialsSourceStatic: {
     group: "Pages/Credentials",

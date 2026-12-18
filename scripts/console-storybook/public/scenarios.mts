@@ -2507,13 +2507,14 @@ const authoredScenarios = {
     group: "Flows",
     name: "Choose provider, harness, and authentication",
     path: create,
+    dedicatedModelDelivery: "proxy",
     actions: provisionableForm,
     description:
       "Choose the provider first, then a compatible harness. The production form updates native Configuration and execution mode; credentials and deployment remain simulated.",
     steps: [
       "Check the inset arrows on the Namespace, Provider, Harness, and Authentication method controls. Use the controls with a mouse and keyboard.",
       "OpenAI starts with Codex and Dedicated execution. Select OpenClaw: Embedded is selected and channel controls are disabled. Expand Runtime details and select Dedicated; the OpenClaw harness stays selected and channel controls become available.",
-      "Select Anthropic: only OpenClaw is available, and the previous provider's credential and model are cleared. Enter a dummy API key and choose a listed model.",
+      "Select Anthropic. The form selects Dedicated OpenClaw and clears the previous credential and model. Add a dummy Anthropic API key and choose a Claude model.",
       "Select OpenAI again: Codex is selected by default. Choose Service Accounts, enter a dummy token, and choose a listed model.",
       "Select OpenClaw: authentication changes to API key and the token and model are cleared. Enter a dummy API key and select a model to continue creation.",
     ],

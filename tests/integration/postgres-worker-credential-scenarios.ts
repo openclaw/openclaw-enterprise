@@ -26,6 +26,7 @@ import type {
   Agent,
   BackendDefinition,
   HarnessAuthBinding,
+  SourceProviderPresetId,
 } from "../../packages/contracts/src/index.ts";
 import type { RevisionFixture } from "../helpers/postgres-worker-refused-candidate.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
@@ -194,7 +195,7 @@ export async function sourceWorkerInstallation(
   const beforeEnrollment = new Set(core.secrets.keys());
   const enroll = (
     secret: string = randomUUID(),
-    providerPreset: "openai" | "codex-pat" | null = "openai",
+    providerPreset: SourceProviderPresetId | null = "openai",
   ) =>
     controller.createManagedCredentialSource(
       fixture.actor.id,

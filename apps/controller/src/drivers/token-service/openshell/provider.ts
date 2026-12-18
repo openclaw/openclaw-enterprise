@@ -20,13 +20,15 @@ import {
   MANAGED_BY,
   MANAGED_BY_LABEL,
   SOURCE_ID_LABEL,
-  openShellBearerProfile,
+  openShellCredentialProfile,
   openShellOwnedBy,
   openShellProviderName,
   openShellSourceCredentialEnvironment,
-  openShellStaticBearerProfileVersion,
+  openShellSourceHeader,
+  openShellStaticProfileVersion,
   openShellWorkspaceName,
   ownedOpenShellWorkspace,
+  type OpenShellCredentialHeader,
   type OpenShellGateway,
 } from "../../../backends/openshell/backend.ts";
 import { workspaceCleanupIdentity } from "../../../backends/openshell/workspace.ts";
@@ -53,6 +55,7 @@ const deliveryLabel = "openclaw.dev/credential-proxy-delivery";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export interface OpenShellNativeProvider {
+  readonly headerName: OpenShellCredentialHeader;
   readonly workspace: string;
   readonly workspaceId: string;
   readonly name: string;
@@ -195,10 +198,10 @@ export class OpenShellProviderStore {
   }
 
   private profile(
-    source: SourceIdentity,
+    source: ProviderEnrollment["source"],
     refresh?: OpenShellProfileCredentialRefresh,
   ): OpenShellProviderProfile {
-    return openShellBearerProfile({
+    return openShellCredentialProfile({
       id: openShellProviderName(source.id),
       displayName: {
         static: "OpenClaw Enterprise static credential",
@@ -206,6 +209,7 @@ export class OpenShellProviderStore {
         "github-app-installation": "OpenClaw Enterprise GitHub installation",
       }[source.type],
       environment: credentialKey(source),
+      headerName: openShellSourceHeader(source),
       annotations: this.labels(source),
       ...(refresh && { refresh }),
     });
@@ -213,12 +217,9 @@ export class OpenShellProviderStore {
 
   private stableProfile(
     profile: OpenShellStoredProviderProfile | undefined,
-    source: SourceIdentity,
+    source: ProviderEnrollment["source"],
   ): OpenShellStoredProviderProfile {
-    if (
-      !profile ||
-      openShellStaticBearerProfileVersion(profile, this.profile(source)) === undefined
-    ) {
+    if (!profile || openShellStaticProfileVersion(profile, this.profile(source)) === undefined) {
       throw new ResourceStateConflictError(
         "The OpenShell Source profile uses an unsupported credential format. Enroll a new Source.",
       );
@@ -447,6 +448,7 @@ export class OpenShellProviderStore {
       providerId,
     );
     const provider: OpenShellNativeProvider = {
+      headerName: openShellSourceHeader(source),
       workspace,
       workspaceId,
       name,

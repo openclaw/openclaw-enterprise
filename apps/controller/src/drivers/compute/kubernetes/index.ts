@@ -85,7 +85,7 @@ import {
   isManagedPluginId,
 } from "@openclaw-enterprise/contracts";
 import { rewrittenIpv4Hostname } from "../../../auth/configuration.ts";
-import { nativeOpenAiModelSelections } from "../../native-openai-catalog.ts";
+import { nativeModelSelections } from "../../native-model-catalog.ts";
 import {
   normalizeOpenAiBaseUrl,
   openAiBaseUrlSpellingMessage,
@@ -3170,17 +3170,16 @@ function harnessPrimaryModel(
 // The startup model probe gets only the selected provider's settings, the primary model's entry
 // and the binding's credential, so a reference there (other than the binding's apiKey) cannot
 // resolve. Another Compute may resolve it, so Configuration save accepts it; Kubernetes admission
-// names the setting, never its value (finding 2828). On Dedicated OpenClaw (`nativeAuthMethod`
-// set) the probe gets the primary model's entry as nativeRuntimeConfiguration renders it for the
+// names the setting, never its value (finding 2828). On Dedicated OpenClaw the probe
+// gets the primary model's entry as nativeRuntimeConfiguration renders it for the
 // native worker: no other entry can supply its endpoint (findings 2882, 2883), and the probe
 // resolves the same model ID and checked endpoint as the worker (finding 2903). The checked
 // endpoint is the provider default, not a row setting (finding 2904). No other authored provider
 // setting reaches that probe, as none reaches the worker (finding 2905).
 function harnessProbeConfiguration(
   configuration: OpenClawConfigurationDocument,
-  embedded = false,
+  embedded: boolean,
   settingError: (setting: string, requirement: string) => Error = preparationSettingError,
-  nativeAuthMethod?: HarnessAuthSnapshot["method"],
 ): object {
   const model = harnessPrimaryModel(configuration);
   const { providerId, environmentName } = harnessModelAuthentication(configuration, embedded);
@@ -3203,15 +3202,15 @@ function harnessProbeConfiguration(
   if (fragment !== undefined && environmentName === CUSTOM_MODEL_API_KEY) {
     fragment.apiKey = { source: "env", provider: "default", id: CUSTOM_MODEL_API_KEY };
   }
-  if (nativeAuthMethod !== undefined) {
+  if (!embedded) {
     // An authored row may carry the provider prefix (openai/<id>); OpenClaw's probe then cannot
     // route a known model whose row endpoint differs from the provider's, while the worker gets
     // the split ID. The rendered row also makes its checked endpoint the provider default, so an
     // unchecked provider baseUrl never reaches the probe.
-    const rendered = nativeRuntimeConfiguration(configuration, settingError, nativeAuthMethod);
+    const rendered = nativeRuntimeConfiguration(configuration, settingError);
     const { id } = splitModelRef(model);
     // The rendering holds one row for each selected model, the primary included.
-    const primary = rendered.models.providers.openai.models.find((row) => row.id === id)!;
+    const primary = rendered.models.providers[providerId]!.models.find((row) => row.id === id)!;
     // The row inherits its endpoint from the provider and the provider API is the row's, so the
     // runtime's upfront credential check, which skips rows with their own baseUrl or another
     // API, still applies (finding 2904). The worker gets provider-level model metadata on the
@@ -3572,7 +3571,6 @@ function requireComputeNativeHookRelay(
 function nativeRuntimeConfiguration(
   configuration: OpenClawConfigurationDocument,
   createError: (setting: string, requirement: string) => Error,
-  authMethod: HarnessAuthSnapshot["method"],
 ) {
   const defaults = asRecord(asRecord(configuration.agents)?.defaults);
   if (asRecord(defaults?.embeddedAgent)?.runtimeServer !== undefined) {
@@ -3581,49 +3579,66 @@ function nativeRuntimeConfiguration(
       "must be unset on Dedicated OpenClaw: the selected Compute Driver owns the runtime transport",
     );
   }
-  const selections = nativeOpenAiModelSelections(configuration);
+  const selections = nativeModelSelections(configuration);
   if (selections === undefined) {
     throw new ConfigurationFailure("Harness authentication requires explicit model references.");
   }
   const providers = asRecord(asRecord(configuration.models)?.providers);
-  const openai = asRecord(providers?.openai);
-  const catalog = "models.providers.openai.models";
-  if (openai === undefined || !Array.isArray(openai.models)) {
+  const { providerId, environmentName } = harnessModelAuthentication(configuration);
+  const configured = asRecord(providers?.[providerId]);
+  const providerSetting = `models.providers.${providerId}`;
+  const catalog = `${providerSetting}.models`;
+  if (configured === undefined || !Array.isArray(configured.models)) {
     throw createError(
       catalog,
-      "must list the selected OpenAI models: Dedicated OpenClaw requires an explicit native model catalog",
+      `must list the selected ${providerId === "anthropic" ? "Anthropic" : "OpenAI"} models: Dedicated OpenClaw requires an explicit native model catalog`,
     );
   }
-  if (openai.headers !== undefined) {
-    throw createError("models.providers.openai.headers", "must be unset on Dedicated OpenClaw");
+  function checkRoute(row: Record<string, unknown>, setting: string) {
+    if (row.headers !== undefined) {
+      throw createError(`${setting}.headers`, "must be unset on Dedicated OpenClaw");
+    }
+    // The Anthropic preset has no endpoint override. Check both defaults and
+    // selected rows so a row cannot redirect a fallback or a session switch.
+    if (providerId === "anthropic") {
+      if (row.api !== undefined && row.api !== "anthropic-messages") {
+        throw createError(`${setting}.api`, "must use anthropic-messages");
+      }
+      if (
+        row.baseUrl !== undefined &&
+        (typeof row.baseUrl !== "string" ||
+          normalizeOpenAiBaseUrl(row.baseUrl) !== "https://api.anthropic.com")
+      ) {
+        throw createError(`${setting}.baseUrl`, "must use https://api.anthropic.com");
+      }
+    }
   }
+  checkRoute(configured, providerSetting);
   const runtimeModels = selections.map(({ provider, id, matches }) => {
-    if (provider !== "openai" || !id) {
+    if (provider !== providerId || !id) {
       throw createError(
         "agents.defaults.model",
-        "and every agents.entries.*.model must select openai/<model> references on Dedicated OpenClaw",
+        `and every agents.entries.*.model must select ${providerId}/<model> references on Dedicated OpenClaw`,
       );
     }
     if (matches.length !== 1) {
       throw createError(
         catalog,
-        "must hold exactly one entry for each selected openai model on Dedicated OpenClaw",
+        `must hold exactly one entry for each selected ${providerId} model on Dedicated OpenClaw`,
       );
     }
     const { entry, index } = matches[0]!;
     const setting = `${catalog}.${index}`;
-    if (entry.headers !== undefined) {
-      throw createError(`${setting}.headers`, "must be unset on Dedicated OpenClaw");
-    }
-    const api = entry.api ?? openai.api;
-    const baseUrl = entry.baseUrl ?? openai.baseUrl;
+    checkRoute(entry, setting);
+    const api = entry.api ?? configured.api;
+    const baseUrl = entry.baseUrl ?? configured.baseUrl;
     if (!isNonEmptyString(api) || !isNonEmptyString(baseUrl)) {
-      throw createError(setting, "must set api and baseUrl here or on models.providers.openai");
+      throw createError(setting, `must set api and baseUrl here or on ${providerSetting}`);
     }
     const {
-      contextWindow = openai.contextWindow,
-      maxTokens = openai.maxTokens,
-      cost: pricing = openai.cost,
+      contextWindow = configured.contextWindow,
+      maxTokens = configured.maxTokens,
+      cost: pricing = configured.cost,
     } = entry;
     if (
       (contextWindow !== undefined && !isPositiveSafeInteger(contextWindow)) ||
@@ -3651,13 +3666,7 @@ function nativeRuntimeConfiguration(
     if (endpoint === undefined || baseUrlRewritesIpv4(baseUrl)) {
       throw createError(
         `${setting}.baseUrl`,
-        "(or models.providers.openai.baseUrl) must be an HTTPS endpoint without credentials, query, fragment, or wildcard on Dedicated OpenClaw",
-      );
-    }
-    if (authMethod !== "credential_source" && endpoint !== "https://api.openai.com/v1") {
-      throw createError(
-        `${setting}.baseUrl`,
-        "(or models.providers.openai.baseUrl) must be https://api.openai.com/v1 unless harnessAuth.method is credential_source",
+        `(or ${providerSetting}.baseUrl) must be an HTTPS endpoint without credentials, query, fragment, or wildcard on Dedicated OpenClaw`,
       );
     }
     if (entry.reasoning !== undefined && typeof entry.reasoning !== "boolean") {
@@ -3706,14 +3715,14 @@ function nativeRuntimeConfiguration(
   return {
     models: {
       providers: {
-        openai: {
+        [providerId]: {
           baseUrl: runtimeModels[0]!.baseUrl,
-          apiKey: { source: "env", provider: "model", id: MODEL_API_KEY },
+          apiKey: { source: "env", provider: "model", id: environmentName },
           models: runtimeModels,
         },
       },
     },
-    secrets: { providers: { model: { source: "env", allowlist: [MODEL_API_KEY] } } },
+    secrets: { providers: { model: { source: "env", allowlist: [environmentName] } } },
   };
 }
 
@@ -3867,9 +3876,10 @@ function nativeWorkerGatewayConfiguration(
     );
   }
   const copy = structuredClone(configuration);
-  const openai = asRecord(asRecord(asRecord(copy.models)?.providers)?.openai);
-  if (openai !== undefined) {
-    delete openai.apiKey;
+  const { providerId } = harnessModelAuthentication(configuration);
+  const provider = asRecord(asRecord(asRecord(copy.models)?.providers)?.[providerId]);
+  if (provider !== undefined) {
+    delete provider.apiKey;
   }
   return copy;
 }
@@ -5530,7 +5540,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
         ),
       );
     }
-    const models = nativeOpenAiModelSelections(configuration)?.map(({ reference }) => reference);
+    const models = nativeModelSelections(configuration)?.map(({ reference }) => reference);
     const authentication = harnessModelAuthentication(configuration, embedded);
     if (
       stage === "preparation" &&
@@ -5569,7 +5579,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     const prefixes = embedded
       ? [`${authentication.providerId}/`]
       : native
-        ? ["openai/"]
+        ? ["openai/", "anthropic/"]
         : ["openai/", "codex/"];
     if (
       (embedded && authentication.providerId === "codex") ||
@@ -5586,12 +5596,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     }
     // On Dedicated OpenClaw this renders the native catalog too (nativeRuntimeConfiguration).
     if (openclaw) {
-      harnessProbeConfiguration(
-        configuration,
-        embedded,
-        callerSettingError,
-        native ? method : undefined,
-      );
+      harnessProbeConfiguration(configuration, embedded, callerSettingError);
     }
     if (codex) {
       requireCodexGatewayConfigurationShape(configuration);
@@ -16872,7 +16877,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       auth.startup?.loginMode !== "codex_pat" &&
       (harness.id === "codex" ||
         (harness.id === "openclaw" &&
-          nativeOpenAiModelSelections(configuration)?.[0]?.provider === "openai"))
+          nativeModelSelections(configuration)?.[0]?.provider === "openai"))
     );
   }
 
@@ -16889,6 +16894,21 @@ export class KubernetesComputeDriver implements ComputeDriver {
     modelPreset?: SourceProviderPresetId | "builtin_codex",
   ): Readonly<Record<string, unknown>> {
     const overrides = normalizeHarnessSettings(harness.overrides ?? {});
+    if (modelPreset === "anthropic") {
+      if (
+        harness.id !== "openclaw" ||
+        harness.mode !== "dedicated" ||
+        auth.method !== "credential_source" ||
+        auth.startup !== undefined ||
+        overrides.modelProvider !== undefined ||
+        harnessModelAuthentication(configuration).providerId !== "anthropic"
+      ) {
+        throw new ConfigurationHarnessError(
+          "The Anthropic preset requires Dedicated OpenClaw with an anthropic/<model> selection and no modelProvider override.",
+        );
+      }
+      return {};
+    }
     const fixedLogin = modelPreset === "codex-pat" || modelPreset === "builtin_codex";
     const applicable = !fixedLogin && this.usesModelProvider(harness, auth, configuration);
     if (
@@ -16926,7 +16946,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       harness.id === "codex"
         ? "openai-responses"
         : (native?.api ??
-          nativeOpenAiModelSelections(configuration)?.[0]?.matches[0]?.entry.api ??
+          nativeModelSelections(configuration)?.[0]?.matches[0]?.entry.api ??
           "openai-responses");
     const provider =
       overrides.modelProvider ??
@@ -17168,7 +17188,6 @@ export class KubernetesComputeDriver implements ComputeDriver {
       const configuration = nativeRuntimeConfiguration(
         revision.configuration,
         preparationSettingError,
-        revision.harnessAuth.method,
       );
       return { kind, configuration: JSON.stringify(configuration) };
     }
@@ -18745,14 +18764,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
               { name: "OPENCLAW_HARNESS_CREDENTIAL_ENV", value: native.environmentName },
               {
                 name: "OPENCLAW_HARNESS_PROBE_CONFIG",
-                value: JSON.stringify(
-                  harnessProbeConfiguration(
-                    revision.configuration,
-                    embedded,
-                    preparationSettingError,
-                    revision.harness.mode === "dedicated" ? revision.harnessAuth.method : undefined,
-                  ),
-                ),
+                value: JSON.stringify(harnessProbeConfiguration(revision.configuration, embedded)),
               },
             ]
           : []),

@@ -19,12 +19,27 @@ export function stagedModelLogin(revision: ExecutionAdmissionRevision) {
     binding?.consumer.kind !== "model" ||
     binding.sourceRef.id !== auth.sourceId ||
     ("namespaceId" in revision && binding.sourceRef.namespaceId !== revision.namespaceId) ||
-    !bindingUsesHeader(binding, "authorization")
+    !bindingUsesHeader(
+      binding,
+      binding.consumer.providerId === "anthropic" ? "x-api-key" : "authorization",
+    )
   ) {
     throw new DependencyUnavailableError("The staged model credential binding is invalid.");
   }
   const { providerId } = binding.consumer;
   const { environment } = binding.projection;
+  if (
+    providerId === "anthropic" &&
+    (harness.id !== "openclaw" ||
+      harness.mode !== "dedicated" ||
+      snapshot.sourceType !== "static" ||
+      snapshot.connectionTemplate !== undefined ||
+      environment !== "ANTHROPIC_API_KEY")
+  ) {
+    throw new DependencyUnavailableError(
+      "The model credential does not match the Anthropic preset.",
+    );
+  }
   if (environment === "CODEX_ACCESS_TOKEN") {
     if (
       harness.id !== "codex" ||

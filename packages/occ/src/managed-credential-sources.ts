@@ -686,6 +686,16 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
       const presetChanges =
         input.providerPreset !== undefined &&
         (input.providerPreset ?? undefined) !== source.config[SOURCE_PROVIDER_PRESET_CONFIG_KEY];
+      // The OpenShell profile fixes the key header when the Source is enrolled.
+      if (
+        presetChanges &&
+        (input.providerPreset === "anthropic" ||
+          source.config[SOURCE_PROVIDER_PRESET_CONFIG_KEY] === "anthropic")
+      ) {
+        throw new ResourceStateConflictError(
+          "Create a new Source to change to or from the Anthropic preset.",
+        );
+      }
       if (presetChanges && changesCredential) {
         throw new ResourceStateConflictError(
           "Change the provider preset separately from credential material or lifecycle settings.",
