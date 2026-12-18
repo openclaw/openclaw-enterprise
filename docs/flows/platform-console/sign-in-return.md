@@ -1,7 +1,7 @@
 ---
 created: 2026-10-15
-updated: 2026-12-07
-last_updated_session: authoring-run/56f72f53-2fe7-44d3-a532-68faac5bd104
+updated: 2026-12-18
+last_updated_session: authoring-run/f85aaa46-bbb7-4910-b139-e75a5e283a8b
 ---
 
 # Console sign-in and destination recovery
@@ -10,7 +10,7 @@ last_updated_session: authoring-run/56f72f53-2fe7-44d3-a532-68faac5bd104
 
 The console authenticates a browser session and restores a requested supported
 page when the user can still access it. Agent recovery resolves an opaque key
-only after session admission and ends at ordinary Agent detail.
+after session admission. If the user cannot read Agent detail, the Console checks native access separately.
 
 ## Entry Points
 
@@ -31,6 +31,7 @@ graph TD
   B -->|Missing or changed| C
   B -->|Valid| D["Resolve the destination"]
   D --> E["Check access and<br/>show the page"]
+  E -->|Authorized return without read access| F["Check native access<br/>and show the result"]
 ```
 
 If the session check is unavailable or the reply is malformed, **Retry**
@@ -152,9 +153,19 @@ A native Agent recovery link can supply a 32-character lowercase hexadecimal key
 in the console root fragment. `loadPage` removes the fragment before sign-in and
 retains it across a failed session check, and resolves it only after session
 confirmation with `GET /native-admin/return/:key`.
-A valid authorized response routes to ordinary Agent detail; failed or malformed
-responses open Agents, and a failed lookup says so once. The [native Agent host](../agent-native-admin.md) redirects
+A valid authorized response routes to ordinary Agent detail when the account can read it. An
+account with exact-Agent `administer` but no Agent read instead sees only the native administration
+availability and launch control; the console does not reveal Agent detail, whether or not the
+Namespace itself is readable. Failed or malformed responses open Agents, and a failed lookup
+says so once. The [native Agent host](../agent-native-admin.md) redirects
 a qualifying root or chat navigation here. Opening native chat still requires a separate user action.
+If that recovery view's session expires, sign-in retains the opaque key and resolves it again
+rather than trusting the prior result. A successful return also clears a same-session cached
+native-status denial before the independently authorized availability read. If that status read
+is denied, the recovery view explains that administration access changed and lets the operator
+retry after access is restored. The recovery state is tab-local: reload and Back clear it, so the
+operator must open the original native link again.
+
 The callback message directs a disabled account to an administrator.
 For a provider or service outage, it suggests trying later. The
 [authentication flow](../local-password-authentication.md#3-construct-session-authentication)
@@ -174,9 +185,12 @@ Sign-out calls `requireSessionMutationOrigin`. It requires the configured
 
 `apps/controller/src/console/console.mts:loadPage` confirms the account and
 session binding before loading readable Namespaces or opening the requested
-page. Agent and Namespace reads then follow their usual authorization rules.
-An inaccessible resource remains unavailable. A foreground recheck of an open
-Agent also confirms the session before refreshing private reads.
+page. Agent and Namespace reads then follow their usual authorization rules; an
+inaccessible resource remains unavailable. The admitted native recovery destination
+is the exception to page rendering, not to authorization: it calls the existing
+exact-Agent native-admin status endpoint and shows no Namespace or Agent fields. A
+foreground recheck of an open Agent also confirms the session before refreshing
+private reads.
 When the Namespace read fails after the session resolved, the page offers **Sign
 out** beside **Retry**, so an account refused with `403` is not stranded.
 A session or Namespace read that does not reach the API (the browser is offline,
@@ -195,9 +209,10 @@ go Back through the provider to the original login before reloading. Only
 discovery should run in that login. The second tab must still read its Agent.
 With storage reads blocked, check that a new Agent or native link survives
 password sign-in. After a temporary session failure, **Retry** must keep
-the destination and any expected key without another exchange. These tests
-simulate provider responses and native recovery. They cannot verify a
-deployed provider or native gateway.
+the destination and any expected key without another exchange. The provider cases
+simulate provider responses. The readable-Agent case intercepts the return lookup.
+The restricted-account cases use the local Controller for return resolution and
+native status. They cannot verify a deployed provider or native gateway.
 
 The registered case “a session reply missing its binding blocks private reads
 until Retry” in `tests/browser/console-refocus-focus.test.ts` checks that a
@@ -214,6 +229,8 @@ reads. After **Retry**, Namespace and Agent reads carry the confirmed binding.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-18 14:20: Preserve native recovery through the confirmed sign-in flow. (authoring-run/f85aaa46-bbb7-4910-b139-e75a5e283a8b - dbc8c11de7523aab4a63bc025652b754348f5c05)
 
 - 2026-12-07 13:00: Show the sign-in and session checks before destination recovery. (authoring-run/56f72f53-2fe7-44d3-a532-68faac5bd104 - 0db22fdc29a8c44d3ced669fc738caf3f8830b3c)
 
@@ -234,6 +251,7 @@ reads. After **Retry**, Namespace and Agent reads carry the confirmed binding.
 - 2026-11-04 12:29: Document recovery from a malformed Console session reply. (authoring-run/e5be3034-9c43-4cba-9ba7-e7e2f487f042 - 9f1dcbeb2361006e7bea52d0cee595d9616ed16a)
 
 - 2026-10-26 18:00: A Secrets page link's Secret ID survives sign-in. (2645)
+- 2026-10-25: Preserve an exact-Agent native administration recovery path when Namespace read is unavailable.
 
 - 2026-10-19 22:11: Document return to the requested page after session expiry. (authoring-run/e63eaa44-e02d-49aa-b1c6-4711bd49d919 - 332455338271720ef29c63e5e7fb209fa3da6ec2)
 

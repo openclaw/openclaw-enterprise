@@ -61,6 +61,10 @@ function unsupportedText(reason: UnsupportedReason | undefined, canEdit: boolean
 
 function unavailableText(availability: Availability, canEdit: boolean) {
   switch (availability.status) {
+    case "denied":
+      return "Your account no longer has native access to this Agent. Ask an administrator to restore access, then refresh.";
+    case "disabled":
+      return "Native admin UI access is disabled. Ask an administrator to enable it, then refresh.";
     case "stopped":
       return "Start this Agent before opening its browser UI.";
     case "unsupported":
@@ -85,13 +89,15 @@ export function renderNativeAdminAccess(
   browserAccessAllowed?: () => Promise<boolean | undefined>,
   options?: {
     retryDenied?: boolean;
-    versionLabel(): string;
-    recovery(availability: Availability): HTMLElement | null;
+    showDenied?: boolean;
+    versionLabel?(): string;
+    recovery?(availability: Availability): HTMLElement | null;
     // False when the caller may not save the Agent's Configuration; undefined when unknown.
     configurationEditable?(): boolean | undefined;
     compact?(): boolean;
   },
 ) {
+  const showDenied = options?.showDenied ?? false;
   const statusPath = `${path}/native-admin`;
   const status = element(
     "p",
@@ -122,7 +128,7 @@ export function renderNativeAdminAccess(
     "Open Agent UI",
     element("span", { "aria-hidden": "true" }, "↗"),
   );
-  const reload = button("Refresh access", () => void load({ retryDenied: failed }), {
+  const reload = button("Refresh access", () => void load({ retryDenied: failed || showDenied }), {
     className: "overview-text-button",
   });
   const scope = element(
@@ -343,7 +349,8 @@ export function renderNativeAdminAccess(
     section.hidden = compact
       ? !failed && !error.textContent && !launching && caution.hidden
       : !failed &&
-        (current === undefined || current.status === "disabled" || current.status === "denied");
+        (current === undefined ||
+          (!showDenied && (current.status === "disabled" || current.status === "denied")));
     unavailable.hidden = compact || section.hidden || !launch.hidden;
     const replacement = focused === launch ? unavailable : launch;
     if (focused?.hidden && !replacement.hidden) {
@@ -351,7 +358,7 @@ export function renderNativeAdminAccess(
     }
     target.hidden = compact || launch.hidden;
     updateTarget();
-    const nextRecovery = current && launch.hidden ? options?.recovery(current) : null;
+    const nextRecovery = current && launch.hidden ? options?.recovery?.(current) : null;
     // An unchanged recovery link keeps focus if the reader moved there during the access read.
     const shownRecovery = recovery.firstElementChild;
     if (nextRecovery ? !nextRecovery.isEqualNode(shownRecovery) : shownRecovery !== null) {
@@ -362,7 +369,7 @@ export function renderNativeAdminAccess(
     // Deployment polls call this too; an unchanged line is left untouched.
     setText(
       target,
-      `Opens selected version · ${options?.versionLabel() ?? "current version"} in a new tab.`,
+      `Opens selected version · ${options?.versionLabel?.() ?? "current version"} in a new tab.`,
     );
   }
 
@@ -373,8 +380,8 @@ export function renderNativeAdminAccess(
     // A 403 is audited. Passive updates must neither retry it nor hide a failed manual retry.
     const denied = context.deniedReads?.has(statusPath);
     if (denied && !retryDenied) {
-      current = undefined;
-      status.textContent = "";
+      current = showDenied ? { status: "denied" } : undefined;
+      status.textContent = showDenied ? unavailableText({ status: "denied" }, true) : "";
       updateControls();
       return;
     }
@@ -389,7 +396,9 @@ export function renderNativeAdminAccess(
       if (!context.isCurrent()) {
         return;
       }
-      if (!permitsRetry() || allowed === false || (denied && allowed !== true)) {
+      // The recovery panel has no Agent detail permissions. Its explicit Refresh
+      // asks the server to authorize native access again.
+      if (!permitsRetry() || allowed === false || (denied && !showDenied && allowed !== true)) {
         hideAccess();
         return;
       }
@@ -410,7 +419,9 @@ export function renderNativeAdminAccess(
       if (current.status === "available") {
         status.textContent = "Browser access is available for this Agent’s current version.";
       } else if (current.status === "disabled" || current.status === "denied") {
-        status.textContent = "";
+        status.textContent = showDenied
+          ? unavailableText(current, options?.configurationEditable?.() !== false)
+          : "";
       } else {
         status.textContent = unavailableText(current, options?.configurationEditable?.() !== false);
       }
@@ -431,9 +442,9 @@ export function renderNativeAdminAccess(
         return;
       }
       failed = failureStatus !== 403;
-      current = undefined;
-      status.textContent = "";
-      error.textContent = message(cause);
+      current = showDenied && failureStatus === 403 ? { status: "denied" } : undefined;
+      status.textContent = current?.status === "denied" ? unavailableText(current, true) : "";
+      error.textContent = failureStatus === 403 ? "" : message(cause);
     } finally {
       if (context.isCurrent()) {
         retryModes = undefined;
