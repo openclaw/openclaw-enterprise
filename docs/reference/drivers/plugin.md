@@ -129,8 +129,10 @@ OCC passes only authorized Source metadata to slot operations that need it. Thes
 Optional `credentials.credentialRequests(pluginId, slotId)` declares the API requests for
 a manual OAuth slot. Return `undefined` for other slots. OCC offers a manual
 Template when its destinations permit at least one declared request. The same
-check applies to existing Sources. The Template defines the issuer, authorization
-URL and token URL.
+check applies to existing Sources. Read the issuer, authorization URL and token URL from
+`oauthMetadata`. For both static keys and manual OAuth, match each request
+against the host, port, path and `methods` in [the Template](../connection-templates.md#create-a-template).
+If a manual OAuth destination omits `methods`, the Plugin declaration sets the limit.
 
 The optional `credentials` object has three required operations.
 

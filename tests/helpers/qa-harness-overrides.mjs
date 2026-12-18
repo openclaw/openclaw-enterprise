@@ -4,7 +4,7 @@ import { request } from "node:http";
 import { isIP } from "node:net";
 import { DEFAULT_MODEL_BASE_URL } from "../../apps/controller/src/drivers/compute/model-provider.ts";
 import {
-  inferenceKeyDestination,
+  inferenceTemplateDestination,
   normalizeInferenceBaseUrl,
 } from "../../packages/contracts/src/index.ts";
 import { createHarnessConfiguration } from "./harness-configuration.ts";
@@ -112,7 +112,7 @@ export async function verifyQaHarnessOverrides(context, artifacts, presets) {
         namespaceId: f.namespace.id,
         displayName: name,
         mode: "static",
-        destinations: [inferenceKeyDestination(endpoints[index], "openai-responses")],
+        destinations: [inferenceTemplateDestination(endpoints[index], "openai-responses")],
       });
       return f.api("POST", `${root}/credential-sources`, {
         name,

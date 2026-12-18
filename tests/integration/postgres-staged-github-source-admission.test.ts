@@ -5381,7 +5381,7 @@ test(
         namespaceId,
         displayName: `Direct GET ${path}`,
         mode: "static",
-        destinations: [{ host: "api.github.com", port: 443, path, method: "GET" }],
+        destinations: [{ host: "api.github.com", port: 443, path, methods: ["GET"] }],
       });
       assert.equal(template.statusCode, 201, template.body);
       const source = await tightened.request("POST", `${base}/credential-sources`, {

@@ -9,6 +9,7 @@ import type { TemplateDraft } from "../connection-template-draft.mjs";
 import { requestFailure } from "../api-client.mjs";
 import {
   authorizeInNewTab,
+  isOAuthTemplate,
   consentFailureMessage,
   consentSetupProblem,
   scopeChoices,
@@ -26,25 +27,28 @@ function compatibleTemplate(
   slot: PluginAccountSlot,
   template: ConnectionTemplate,
 ): template is OAuthTemplate {
+  if (!isOAuthTemplate(template)) {
+    return false;
+  }
   const version = template.current;
   if (slot.recipient?.mode === "manual") {
     // OCC matches the current Template against the slot’s credentialed requests.
-    return version.mode === "manual";
+    return version.oauthMetadata.setup === "manual";
   }
   if (slot.serverUrl) {
     return (
-      version.mode === "mcp_discovery" &&
+      version.oauthMetadata.setup === "mcp_discovery" &&
       templateServers(version).some((server) => server.serverUrl === slot.serverUrl) &&
-      (!slot.issuers?.length || slot.issuers.includes(version.issuer))
+      (!slot.issuers?.length || slot.issuers.includes(version.oauthMetadata.issuer))
     );
   }
-  if (version.mode === "static" || !slot.issuers?.includes(version.issuer)) {
+  if (!slot.issuers?.includes(version.oauthMetadata.issuer)) {
     return false;
   }
   const recipient = slot.recipient;
   if (recipient?.mode === "mcp_discovery") {
     return (
-      version.mode === "mcp_discovery" &&
+      version.oauthMetadata.setup === "mcp_discovery" &&
       templateServers(version).some(
         (server) =>
           server.serverUrl === recipient.serverUrl && server.resource === recipient.resource,

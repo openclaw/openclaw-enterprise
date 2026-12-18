@@ -817,21 +817,21 @@ index c608a58..aa9ff23 100644
    const getStartup = createStartupChecker(
      { ...startupCheckerDeps, gatewayBootId: bootId },
 diff --git a/src/gateway/test-helpers.e2e.ts b/src/gateway/test-helpers.e2e.ts
-index 14a00c9..55f63b0 100644
+index 4fa7636..2bf416c 100644
 --- a/src/gateway/test-helpers.e2e.ts
 +++ b/src/gateway/test-helpers.e2e.ts
 @@ -329,6 +329,7 @@ export async function startGatewayWithClient(
      connectSignal?: AbortSignal;
      sidecarStartup?: GatewayServerOptions["sidecarStartup"];
-     dangerouslyAllowSessionsAsUser?: GatewayServerOptions["dangerouslyAllowSessionsAsUser"];
+     dangerouslyAllowWorkerMessagesAsUser?: GatewayServerOptions["dangerouslyAllowWorkerMessagesAsUser"];
 +    hostLifecycle?: GatewayServerOptions["hostLifecycle"];
      hotReloadRecovery?: GatewayServerOptions["hotReloadRecovery"];
      channelAutostartSuppression?: GatewayServerOptions["channelAutostartSuppression"];
      tryRecoverChannelAutostartSuppression?: GatewayServerOptions["tryRecoverChannelAutostartSuppression"];
-@@ -362,6 +363,7 @@ export async function startGatewayWithClient(
+@@ -361,6 +362,7 @@ export async function startGatewayWithClient(
          controlUiEnabled: false,
          sidecarStartup: params.sidecarStartup,
-         dangerouslyAllowSessionsAsUser: params.dangerouslyAllowSessionsAsUser,
+         dangerouslyAllowWorkerMessagesAsUser: params.dangerouslyAllowWorkerMessagesAsUser,
 +        hostLifecycle: params.hostLifecycle,
          hotReloadRecovery: params.hotReloadRecovery,
          channelAutostartSuppression: params.channelAutostartSuppression,

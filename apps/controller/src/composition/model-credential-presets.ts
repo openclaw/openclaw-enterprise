@@ -2,20 +2,21 @@ import {
   inferenceKeyDestination,
   modelProviderRequestApproved,
   normalizeInferenceBaseUrl,
-  type StaticKeyTemplateValues,
+  type HttpRequestDestination,
+  type ConnectionTemplateSettings,
 } from "@openclaw-enterprise/contracts";
 import type { ControllerOptions, ModelCredentialPreset } from "@openclaw-enterprise/occ";
 import { asRecord, splitModelRef } from "@openclaw-enterprise/utils";
 
 const authorization = { header: "authorization" } as const;
-function modelRequest(destination: StaticKeyTemplateValues["destinations"][number]) {
+function modelRequest(destination: HttpRequestDestination) {
   return { ...destination, presentation: authorization };
 }
 
 const openAiStaticTemplate = {
   mode: "static",
-  destinations: [{ method: "POST", host: "api.openai.com", port: 443, path: "/v1/responses" }],
-} as const satisfies StaticKeyTemplateValues;
+  destinations: [{ methods: ["POST"], host: "api.openai.com", port: 443, path: "/v1/responses" }],
+} as const satisfies ConnectionTemplateSettings;
 
 // TODO: Remove this accepted transport limitation when OpenShell can require HTTPS during
 // credential substitution. A matching plaintext request to port 443 can otherwise receive it.
@@ -23,7 +24,7 @@ const codexAccountDestinations = [
   { method: "POST", host: "chatgpt.com", port: 443, path: "/backend-api/codex/responses" },
   { method: "GET", host: "chatgpt.com", port: 443, path: "/backend-api/wham/accounts/check" },
   { method: "GET", host: "chatgpt.com", port: 443, path: "/backend-api/wham/config/bundle" },
-] as const satisfies StaticKeyTemplateValues["destinations"];
+] as const satisfies readonly HttpRequestDestination[];
 
 /** The source preset or Connection Template chooses credential authority; the saved model selection chooses its consumer. */
 export const resolveModelCredentialPreset: NonNullable<

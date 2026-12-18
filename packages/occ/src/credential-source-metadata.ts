@@ -114,28 +114,36 @@ export async function oauthCredentialSourceMetadata(
     source.consent.version,
   );
   const client = await view.credentialClients.find(source.credentialClientId);
-  if (!version || !client || client.kind !== "oauth2" || client.issuer !== version.issuer) {
+  if (
+    !version ||
+    !client ||
+    client.kind !== "oauth2" ||
+    client.issuer !== version.oauthMetadata.issuer
+  ) {
     throw new ResourceStateConflictError("The original OAuth consent registration is unavailable.");
   }
   const servers = selectedMcpServers(version, source.consent.requestedScopes);
   return Object.freeze({
     ...common,
     connectionTemplateId: source.connectionTemplateId,
-    ...(source.state === "ready" && !version.configured
+    ...(source.state === "ready" && !version.oauthMetadata.configured
       ? { status: { state: "failed" as const, refresh: oauthConsentUpgradeRequired } }
       : {}),
     consent: Object.freeze({
       ...source.consent,
       oauthClientId: source.credentialClientId,
-      issuer: version.issuer,
-      tokenUrl: version.tokenUrl,
+      issuer: version.oauthMetadata.issuer,
+      tokenUrl: version.oauthMetadata.tokenUrl,
       clientId: client.clientId,
       destinations: servers ? mcpDestinations(version, servers) : version.destinations,
       ...(servers && {
         mcpServers: servers.map(({ resource, serverUrl }) => ({ resource, serverUrl })),
       }),
       ...(!servers &&
-        version.mcp && { resource: version.mcp.resource, mcpServerUrl: version.mcp.serverUrl }),
+        version.oauthMetadata.mcp && {
+          resource: version.oauthMetadata.mcp.resource,
+          mcpServerUrl: version.oauthMetadata.mcp.serverUrl,
+        }),
     }),
   });
 }

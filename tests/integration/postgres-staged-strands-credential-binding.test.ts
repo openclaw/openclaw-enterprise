@@ -1882,8 +1882,8 @@ test(
             displayName: "Box Stripe Direct API",
             mode: "static",
             destinations: [
-              { host: "api.stripe.com", port: 443, path: "/v1/charges/**", method: "GET" },
-              { host: "api.stripe.com", port: 443, path: "/v1/charges", method: "POST" },
+              { host: "api.stripe.com", port: 443, path: "/v1/charges/**", methods: ["GET"] },
+              { host: "api.stripe.com", port: 443, path: "/v1/charges", methods: ["POST"] },
             ],
           },
           201,
@@ -1898,7 +1898,7 @@ test(
             namespaceId,
             displayName: "Box OpenAI Overlap API",
             mode: "static",
-            destinations: [{ host: "api.openai.com", port: 443, path: "/v1/**", method: "GET" }],
+            destinations: [{ host: "api.openai.com", port: 443, path: "/v1/**", methods: ["GET"] }],
           },
           201,
         );
@@ -1934,17 +1934,20 @@ test(
             current: {
               templateId: linearTemplateId,
               version: 1,
-              mode: "manual",
-              issuer: linearIssuer,
-              authorizationUrl: `${linearIssuer}/authorize`,
-              tokenUrl: linearTokenUrl,
-              scopes: ["read"],
-              authorizationParameters: {},
+              mode: "oauth",
+              oauthMetadata: {
+                setup: "manual",
+                issuer: linearIssuer,
+                authorizationUrl: `${linearIssuer}/authorize`,
+                tokenUrl: linearTokenUrl,
+                scopes: ["read"],
+                authorizationParameters: {},
+                configured: true,
+                useSharedCallback: false,
+              },
               destinations: [
                 { host: "api.linear.app", port: 443, path: "/graphql", methods: ["POST"] },
               ],
-              configured: true,
-              useSharedCallback: false,
               createdAt: new Date().toISOString(),
             },
           });
@@ -3479,7 +3482,7 @@ test(
             displayName: "Stop direct source",
             mode: "static",
             destinations: [
-              { host: "api.stripe.com", port: 443, path: "/v1/charges", method: "POST" },
+              { host: "api.stripe.com", port: 443, path: "/v1/charges", methods: ["POST"] },
             ],
           },
           201,
@@ -3691,7 +3694,7 @@ test(
             displayName: "Recovery drift direct source",
             mode: "static",
             destinations: [
-              { host: "api.stripe.com", port: 443, path: "/v1/charges", method: "POST" },
+              { host: "api.stripe.com", port: 443, path: "/v1/charges", methods: ["POST"] },
             ],
           },
           201,
@@ -3824,7 +3827,7 @@ test(
             displayName: "Companion direct source",
             mode: "static",
             destinations: [
-              { host: "api.stripe.com", port: 443, path: "/v1/charges", method: "POST" },
+              { host: "api.stripe.com", port: 443, path: "/v1/charges", methods: ["POST"] },
             ],
           },
           201,
@@ -4060,7 +4063,7 @@ test(
               displayName,
               mode: "static",
               destinations: [
-                { host: "api.stripe.com", port: 443, path: "/v1/charges", method: "POST" },
+                { host: "api.stripe.com", port: 443, path: "/v1/charges", methods: ["POST"] },
               ],
             },
             201,

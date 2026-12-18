@@ -1456,7 +1456,7 @@ test("discard refuses a stale bundle or one missing workspace files, before dele
     displayName: "Local",
     namespaceId: seeded.namespace.id,
     mode: "static",
-    destinations: [{ method: "POST", host: "api.openai.com", port: 443, path: "/v1/responses" }],
+    destinations: [{ methods: ["POST"], host: "api.openai.com", port: 443, path: "/v1/responses" }],
   });
   await assert.rejects(
     discard({ allowUnreadWorkspaceFiles: true }),
