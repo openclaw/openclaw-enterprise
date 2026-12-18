@@ -130,6 +130,17 @@ intended directory Group.
 If unexpected access remains, [check what the provider sent and reconcile
 the rosters](scim-users.md#recover-when-a-former-member-still-has-access).
 
+If an earlier test build enrolled someone into a deleted Group through
+OIDC sign-in, upgrading leaves the membership record in the database.
+It no longer grants access. Repeat the two GET requests with that
+person's existing session and after a fresh sign-in.
+
+An older build can grant access through this membership again.
+During [restore](scim-users.md#upgrade-and-restore), check for bindings
+and OIDC rules that refer to the deleted Group. Remove its bindings and
+its ID from those rules. Keep other Group IDs in the same rules. Verify
+access before reopening ingress.
+
 ## Rename or remove an approved Group
 
 To rename Editors, leave its entry in place and approve the new name

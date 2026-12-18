@@ -112,9 +112,12 @@ set `group` to `{ scim: <original displayName> }`. The selector accepts up to
 follows the same Group across renames. A new grant requires a live link to
 the configured directory, a listed current name and a matching `externalId`
 if pinned. Changing the list preserves existing grants. Removing the binding preserves the
-Group and its membership. After SCIM deletes the Group, existing bindings
-remain until you remove them. New bindings cannot grant access to its
-retained members.
+Group and its membership.
+
+When SCIM deletes the Group, its members lose the access it granted. OCE
+keeps the Group ID reserved. Existing bindings remain until you remove
+them. OIDC sign-in cannot enroll anyone into the deleted Group, even
+when provisioning is off. [Verify access after removal](../../guides/deploy/scim-group-allowlist.md#verify-access-after-removal).
 
 At startup, and right after Installation bootstrap, OCC writes the configuration
 to IAM policy in one transaction:

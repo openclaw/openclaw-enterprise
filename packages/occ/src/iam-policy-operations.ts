@@ -161,7 +161,7 @@ function configuredGroupId(name: string): string {
 
 // Local configuration names cannot contain ':'. A directory Group keeps its
 // first approved name as its key across renames, deletion and policy reloads.
-const scimGroupPrefix = CONFIGURED_IAM_ID_PREFIXES.group + "scim:";
+export const scimGroupPrefix = CONFIGURED_IAM_ID_PREFIXES.group + "scim:";
 
 export function isConfiguredScimGroup(id: string): boolean {
   return id.startsWith(scimGroupPrefix);
