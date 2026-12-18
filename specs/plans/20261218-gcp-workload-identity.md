@@ -2,11 +2,11 @@
 rfc: ../rfcs/20261218-gcp-workload-identity.md
 ---
 
-# Deliver Google workload identity for model credentials
+# Deliver Google workload identity for Agent credentials
 
 - **Owner:** stevenlee-oai
 - **Scope:** [RFC](../rfcs/20261218-gcp-workload-identity.md) · [Review](https://github.com/openclaw/openclaw-enterprise/pull/8912)
-- **Status:** In progress. [#8913](https://github.com/openclaw/openclaw-enterprise/pull/8913) implements the flow. Live Google verification remains open.
+- **Status:** In progress. [#8913](https://github.com/openclaw/openclaw-enterprise/pull/8913) implements the model flow. Direct API and Plugin bindings are proposed in the [amendment](../rfcs/20261218-gcp-workload-identity.md#amendment-use-wif-for-api-requests-and-plugins).
 
 ## Delivery
 
@@ -18,8 +18,10 @@ rfc: ../rfcs/20261218-gcp-workload-identity.md
 2. **Enrollment:** Register a [Namespace Source](../../docs/reference/credential-sources.md#register-a-source)
    with an immutable target account and Template. Require Installation
    administration before minting. Keep the token out of metadata.
-3. **Deployment:** Check that the provider lists the selected Source's Template
-   and that the Template approves the inference request. The API renews
+3. **Deployment:** Check the selected Source's Template. A direct binding
+   uses its requests. A Plugin can use only the requests it also declares.
+   A Model Provider must list the Template and use the approved inference
+   route. The API renews
    through [TokenService](../../docs/flows/credential-source-lifecycle.md#issue-and-renew-a-google-access-token).
    The Worker and Credential Proxy consume only the target credential.
 
