@@ -5,7 +5,6 @@ import type {
   CredentialSourceStatus,
   GitHubAppInstallationCredentialSource,
   GcpWorkloadIdentitySource,
-  OAuthCredentialSource,
   StaticCredentialSource,
 } from "@openclaw-enterprise/contracts";
 
@@ -85,18 +84,18 @@ export function githubAppCredentialSourceMetadata(
   });
 }
 
-/** Derive nonsecret issuer details from the Source's server-owned OAuth provenance. */
-export async function oauthCredentialSourceMetadata(
+/** Read saved metadata without contacting TokenService, including in inventory lists. */
+export async function readCredentialSourceMetadata(
   view: PlatformReadView,
-  source: Readonly<OAuthCredentialSource>,
-  status?: CredentialSourceStatus,
-): Promise<
-  Readonly<
-    Extract<CredentialSourceMetadata, { type: "oauth2-refresh-token" }> & {
-      readonly status?: CredentialSourceStatus;
-    }
-  >
-> {
+  source: Readonly<CredentialSource>,
+): Promise<CredentialSourceManagementMetadata> {
+  if (source.type === "github-app-installation") {
+    return githubAppCredentialSourceMetadata(source);
+  }
+  if (source.type === "static" || source.type === "gcp-workload-identity") {
+    return credentialSourceMetadata(source);
+  }
+  // Derive issuer details from the Source's server-owned OAuth provenance.
   const common = {
     id: source.id,
     namespaceId: source.namespaceId,
@@ -105,7 +104,6 @@ export async function oauthCredentialSourceMetadata(
     state: source.state,
     createdAt: source.createdAt,
     ref: Object.freeze(credentialSourceRef(source)),
-    ...(status === undefined ? {} : { status }),
   };
   if (source.consent.kind !== "connection_template") {
     return Object.freeze({

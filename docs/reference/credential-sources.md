@@ -99,9 +99,12 @@ The caller needs `credential_source:create` on a ready Namespace. The response c
 
 ## Read and list sources
 
-Exact GET requires `credential_source:read` and returns all nonsecret metadata for that Source, even when TokenService cannot report refresh status. List requires Namespace `read` and includes only Sources the caller may read. A saved `ready` state does not establish that a deployment can use the Source.
+GET requires `credential_source:read`. For OAuth and Google workload identity,
+`status.refresh` reports token health separately from enrollment (`state`).
+GET still returns metadata if status is unavailable. List requires Namespace
+`read` and shows only readable Sources without polling TokenService.
 
-OCC uses the recorded TokenService instance for Source status, replacement, refresh, and deletion.
+Rotation also returns refresh status. The recorded TokenService instance owns status, replacement, refresh and deletion.
 
 With OpenShell custody, the API and Console show `registering` while OCC confirms
 an OAuth grant or waits for the first GitHub installation token. Only a `ready`
@@ -109,7 +112,10 @@ Source can serve an Agent. If registration stops, OCC cleans up interrupted
 [GitHub registrations](credential-sources/openshell.md#github-app-custody).
 For OAuth, follow [account recovery](credential-sources/openshell.md#if-enrollment-stops).
 
-An associated Source reports `connectionTemplateId`. For Template-based OAuth, `OAuthCredentialSource.consent` records the original Template version, OAuth client, principal and scopes. A successful Codex device login creates a `builtin_codex` Source with trusted account metadata and the fixed issuer/client preset. It needs no Template.
+Template Sources report `connectionTemplateId`. OAuth consent records the original
+Template version, Client, principal and scopes. Codex device login creates a
+`builtin_codex` Source with trusted account metadata and a fixed issuer/client
+preset, without a Template.
 
 A listed associated Source also reports `directCapable`, the list-time result for a [direct binding](#bind-a-source-to-an-agent): the Source is `ready`, the selected TokenService instance owns it, and its Template (with active consent, for OAuth) qualifies. It is no error contract: saving separately checks `operate` and validates each binding.
 

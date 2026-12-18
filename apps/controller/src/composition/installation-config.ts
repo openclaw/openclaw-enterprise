@@ -263,7 +263,6 @@ export function installationControllerOptions(
   | "iamConfiguration"
   | "nativeWorkerSupport"
   | "modelCredentialSourcePresets"
-  | "supportsGoogleWorkloadIdentity"
   | "supportsSavedModelProviders"
   | "agentModelGrant"
   | "modelCredentialPreset"
@@ -285,8 +284,6 @@ export function installationControllerOptions(
   return {
     dedicatedModelDelivery,
     modelCredentialSourcePresets,
-    // OpenShell can deliver these tokens, but only OCC TokenService can issue them.
-    supportsGoogleWorkloadIdentity: tokenService === OCCTokenServiceDriver.implementation,
     // Proxy delivery alone does not imply support for a Template-defined model route.
     supportsSavedModelProviders: pair?.kind === "openshell",
     modelCredentialPreset: resolveModelCredentialPreset,

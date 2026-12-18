@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-18"
-last_updated_session: "authoring-run/f8ccd666-2056-46cb-aa2c-6f9b7f68eaed"
+last_updated_session: "authoring-run/8d033e16-0d95-4034-ab57-aea6b5316e60"
 ---
 
 # Credential source lifecycle flow
@@ -61,7 +61,9 @@ graph TD
 
 `packages/occ/src/managed-credential-sources.ts:createManagedCredentialSource`
 
-OCC checks `credential_source:create`, validates any Static Template, grants access, audits creation and returns nonsecret metadata. TokenService [stores the credential](token-service-static-custody.md).
+OCC checks `credential_source:create`, Template access and TokenService
+`sourceRegistrationTypes` before [storage](token-service-static-custody.md).
+OCC grants access, audits creation and returns metadata.
 
 Startup rejects `credential_gateway` and `credential_refresh` (`packages/occ/src/backends.ts:validateOpenShellBackend`).
 
@@ -217,11 +219,11 @@ Failed delivery retains custody. PATCH audits both outcomes (`503 DEPENDENCY_UNA
 
 #### Issue and renew a Google access token
 
-[TokenService](../../apps/controller/src/backends/token-service/oauth-connection.ts) renews by Source type: OAuth refresh or Google impersonation. Both share scheduling and delivery.
-For Google, [OCC](../../apps/controller/src/composition/token-service.ts)
-selects the projected JWT if configured, otherwise GKE. The
-[issuer](../../apps/controller/src/backends/token-service/google-workload-identity.ts)
+[TokenService](../../apps/controller/src/backends/token-service/oauth-connection.ts) schedules OAuth refresh and Google impersonation.
+[OCC](../../apps/controller/src/composition/token-service.ts) selects the configured JWT or GKE.
+The [issuer](../../apps/controller/src/backends/token-service/google-workload-identity.ts)
 verifies federation before [impersonation](../guides/console/google-workload-identity.md).
+[Source reads and rotation](../../packages/occ/src/credential-source-operations.ts) report token status separately from enrollment.
 
 <a id="6-issue-and-renew-a-github-installation-token"></a>
 
@@ -287,6 +289,7 @@ Retry audit and `credential.resolution_failed` or `credential.delivery_failed` l
 
 ## Changelog
 
+- 2026-12-18 23:55: Trace enrollment and refresh status. (authoring-run/8d033e16-0d95-4034-ab57-aea6b5316e60 - 43a072be13bf2ed74fe1d1570324d43d26083000)
 - 2026-12-18 23:26: Trace Google API and Plugin credentials. (authoring-run/f8ccd666-2056-46cb-aa2c-6f9b7f68eaed - 210a6aace3a652e305bf7525f329b547b9c99521)
 - 2026-12-18 21:31: Trace JWT exchange and renewal. (authoring-run/2768f8c9-f725-4023-b5e5-9bd69e05655b - 900bf34bbff5d8f6fd5f5a8dd29dd2b87d53baa5)
 - 2026-12-18 08:33: Verify federation sources. (authoring-run/aea973f7-794e-4315-aff9-10578d0cf8e1 - 0992d077f30e9b8707a0cf7025d55e5c4ee4a34d)

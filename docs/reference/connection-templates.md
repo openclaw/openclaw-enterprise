@@ -262,6 +262,8 @@ Connect through the API in three steps.
    with Namespace `credential_source:create` permission. For manual OAuth plugin slots,
    supply `pluginId` and `slotId` to list manual Templates permitting at least one slot request.
    Unknown or ambiguous slots return no matches. A single parameter returns `400`.
+   The selected TokenService Driver lists the Source types it can register in
+   `sourceRegistrationTypes`. Without a TokenService, enrollment returns no choices.
    Unfiltered results can include Static Templates. Only Installation administrators
    using OCC TokenService see Google workload identity Templates here.
    For OAuth, choose a Template with `current.oauthMetadata.redirectUri`.

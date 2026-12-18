@@ -381,6 +381,12 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
         }
       }
       const owner = ownedTokenServiceDriver();
+      const type = input.type === "deployment" ? "github-app-installation" : input.type;
+      if (!owner.sourceRegistrationTypes.includes(type)) {
+        throw new ResourceStateConflictError(
+          "The selected TokenService does not support registering this Source type.",
+        );
+      }
       await state.audit.append(audit(collection, "registration_started"));
       return owner;
     });

@@ -7541,6 +7541,11 @@ test(
           issuer.deny();
           await owner.maintainAccessTokenSources(100);
           assert.equal((await resolve()).version, original.version);
+          // A failed exchange preserves the usable token and its original expiry.
+          const retained = await request("GET", `${sources}/${source.id}`, undefined, 200);
+          assert.equal(retained.state, "ready");
+          assert.equal(retained.status.refresh.state, "ready");
+          assert.equal(retained.status.refresh.expiresAt, original.expiresAt);
           issuer.allow();
           await owner.maintainAccessTokenSources(100);
           const renewed = await resolve();
@@ -7613,6 +7618,17 @@ test(
           assert.equal(gke.tokenRequests, 2);
           assert.equal(issuer.tokens.length, 4);
           assert.equal((await resolve(gkeSource.ref)).credential, issuer.tokens[3]);
+
+          const reportsSourcePath = `${sources}/${gkeSource.id}`;
+          const rotated = await request("POST", reportsSourcePath + "/rotate", undefined, 200);
+          const current = await request("GET", reportsSourcePath, undefined, 200);
+          assert.equal(rotated.status.refresh.state, "ready");
+          assert.equal(rotated.status.refresh.expiresAt, (await resolve(gkeSource.ref)).expiresAt);
+          assert.ok(
+            Date.parse(rotated.status.refresh.nextRefreshAt) <
+              Date.parse(rotated.status.refresh.expiresAt),
+          );
+          assert.deepEqual(current.status, rotated.status);
 
           // Removing PUT narrows both policies on redeploy, not on the previous revision.
           await request(

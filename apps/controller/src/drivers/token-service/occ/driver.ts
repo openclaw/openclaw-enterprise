@@ -205,6 +205,12 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
 
   readonly capability = "token_service";
   readonly implementation = OCCTokenServiceDriver.implementation;
+  readonly sourceRegistrationTypes = Object.freeze([
+    "static",
+    "oauth2-refresh-token",
+    "github-app-installation",
+    "gcp-workload-identity",
+  ] as const);
   readonly clientScopes: TokenServiceDriver["clientScopes"] = Object.freeze({
     "oauth2-public": allClientScopes,
     oauth2: allClientScopes,
