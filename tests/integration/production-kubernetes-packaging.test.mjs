@@ -108,22 +108,30 @@ test("Only the API Pod receives Google workload identity for a configured provid
     const volume = pod.volumes.find((item) => item.name === "google-workload-identity");
     if (component === "worker") {
       assert.equal(volume, undefined);
-      assert.doesNotMatch(JSON.stringify(pod), /GOOGLE_APPLICATION_CREDENTIALS/);
+      assert.doesNotMatch(JSON.stringify(pod), /OCC_GOOGLE_|GOOGLE_APPLICATION_CREDENTIALS/);
       continue;
     }
     const [jwt, file] = volume.projected.sources;
     assert.equal(jwt.serviceAccountToken.audience, "https:" + adc.audience);
     assert.equal(file.configMap.name, config.metadata.name);
+    assert.deepEqual(file.configMap.items, [{ key: "credentials.json", path: "credentials.json" }]);
     const api = pod.containers.find((item) => item.name === "api");
     const mount = api.volumeMounts.find((item) => item.name === volume.name);
     assert.ok(mount.readOnly);
     assert.equal(adc.credential_source.file, mount.mountPath + "/" + jwt.serviceAccountToken.path);
-    assert.equal(api.env.find((item) => item.name === "GOOGLE_CLOUD_PROJECT").value, "123456");
+    assert.equal(
+      api.env.find((item) => item.name === "OCC_GOOGLE_CREDENTIALS_SHA256").value,
+      createHash("sha256").update(config.data["credentials.json"]).digest("hex"),
+    );
     assert.equal(
       api.env.find((item) => item.name === "GOOGLE_APPLICATION_CREDENTIALS").value,
       mount.mountPath + "/credentials.json",
     );
   }
+  assert.doesNotMatch(
+    (await renderProductionChart()).stdout,
+    /GOOGLE_APPLICATION_CREDENTIALS|OCC_GOOGLE_CREDENTIALS_SHA256/,
+  );
 });
 
 test("Vault login identity mounts only in API and Worker containers", async () => {

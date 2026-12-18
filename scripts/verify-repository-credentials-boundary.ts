@@ -147,7 +147,7 @@ const reviewedImports: ReviewedModules = {
   // Only this adapter can use the Google SDK. ADC comes from the Installation,
   // never from repository requests. The Source pins the impersonation target.
   "backends/token-service/google-workload-identity.ts": {
-    "google-auth-library": ["Compute", "GoogleAuth", "IdentityPoolClient", "Impersonated"],
+    "google-auth-library": ["Compute", "gcpMetadata", "IdentityPoolClient", "Impersonated"],
     "@openclaw-enterprise/occ": ["DependencyUnavailableError", "ResourceStateConflictError"],
     "@openclaw-enterprise/utils": ["raceAbortSignal"],
   },

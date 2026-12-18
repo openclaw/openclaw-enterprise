@@ -427,9 +427,7 @@ test("a stalled OAuth delivery notification aborts at the bounded delivery timeo
         signal.addEventListener("abort", onAbort, { once: true });
       });
     },
-    "api",
-    true,
-    50,
+    { independentRecipients: true, deliveryTimeoutMs: 50 },
   );
 
   const ref = {
@@ -752,9 +750,7 @@ test("OAuthAccountTokens bounds non-cooperative Box renewalAuthorizer, fences la
         throw new CredentialDeliveryFailedError(false);
       }
     },
-    "api",
-    true,
-    40,
+    { independentRecipients: true, deliveryTimeoutMs: 40 },
   );
 
   const source: OAuthCredentialSource = {
