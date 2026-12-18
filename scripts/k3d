@@ -84,6 +84,41 @@ prompt_openai_api_key() {
 }
 
 podman_preflight_reason=""
+# A live Podman answer fits in this window. A socket that accepts and then
+# stalls must not hold engine selection open.
+PODMAN_INFO_DEADLINE_SECONDS=5
+
+stop_process_tree() {
+  local pid="$1"
+  local child
+  local children
+  children="$(pgrep -P "$pid" 2>/dev/null || true)"
+  for child in $children; do
+    stop_process_tree "$child"
+  done
+  kill -KILL "$pid" >/dev/null 2>&1 || true
+}
+
+podman_socket_answers() {
+  local started=$SECONDS
+  local probe_pid
+  (
+    unset CONTAINER_CONNECTION
+    DOCKER_HOST="unix://$podman_socket" \
+      CONTAINER_HOST="unix://$podman_socket" \
+      "$podman_bin" info >/dev/null 2>&1
+  ) &
+  probe_pid=$!
+  while kill -0 "$probe_pid" 2>/dev/null; do
+    if [ $((SECONDS - started)) -ge "$PODMAN_INFO_DEADLINE_SECONDS" ]; then
+      stop_process_tree "$probe_pid"
+      wait "$probe_pid" >/dev/null 2>&1 || true
+      return 1
+    fi
+    sleep 0.2
+  done
+  wait "$probe_pid"
+}
 
 preflight_reject() {
   local mode="$1"
@@ -100,7 +135,25 @@ preflight_reject() {
 # in a long preparation, so name each gap here with its host remediation.
 preflight_podman_engine() {
   local preflight_mode="${1:-strict}"
-  [ "$(uname -s)" = "Linux" ] || return 0 # podman-machine runs a rootful VM
+  if [ "$(uname -s)" != "Linux" ]; then
+    # macOS has no cgroup or oom_score_adj preflight. A selected socket still
+    # has to exist and answer before info reports a prepared state. Linux
+    # keeps the checks below; other platforms have no Podman discovery.
+    [ "$(uname -s)" = "Darwin" ] || return 0
+    # get and copy read saved files. A stopped socket must not block them.
+    case "${action:-}" in
+      get | copy) return 0 ;;
+    esac
+    if [ ! -S "$podman_socket" ]; then
+      preflight_reject "$preflight_mode" "the selected Podman socket $podman_socket is not present. On macOS, start the Podman Machine or point CONTAINER_HOST, DOCKER_HOST, or OCC_K3D_PODMAN_SOCKET at a listening socket."
+      return 1
+    fi
+    if ! podman_socket_answers; then
+      preflight_reject "$preflight_mode" "the selected Podman socket $podman_socket is present but not answering. Verify the Podman Machine or the forwarded socket and retry."
+      return 1
+    fi
+    return 0
+  fi
   socket_dir="$(dirname "$podman_socket")"
   case "$podman_socket" in
     /run/user/*) start_hint="systemctl --user start podman.socket" ;;
@@ -124,12 +177,7 @@ preflight_podman_engine() {
   $start_hint"
     return 1
   fi
-  if ! (
-    unset CONTAINER_CONNECTION
-    DOCKER_HOST="unix://$podman_socket" \
-      CONTAINER_HOST="unix://$podman_socket" \
-      "$podman_bin" info >/dev/null 2>&1
-  ); then
+  if ! podman_socket_answers; then
     preflight_reject "$preflight_mode" "the Podman socket $podman_socket is present but not answering. Verify the Podman service and retry."
     return 1
   fi
@@ -202,6 +250,17 @@ configure_podman() {
       explicit_socket="true"
     fi
   fi
+  # Linux does not read CONTAINER_HOST here. A stale value must still let
+  # Podman discovery fail and automatic selection try Docker. On macOS the
+  # variable is an explicit socket: a named connection overrides it, and
+  # Machine discovery runs only when it is unset.
+  if [ -z "$podman_socket" ] && [ -z "${CONTAINER_CONNECTION:-}" ] && [ "$(uname -s)" = "Darwin" ]; then
+    container_host="${CONTAINER_HOST:-}"
+    if [ "${container_host#unix://}" != "$container_host" ]; then
+      podman_socket="${container_host#unix://}"
+      explicit_socket="true"
+    fi
+  fi
   podman_socket="${podman_socket#unix://}"
   if [ "$explicit_socket" != "true" ]; then
     case "$(uname -s)" in
@@ -248,6 +307,12 @@ configure_podman() {
     # selector would route the CLI and the preflight probe to another service
     # while k3d uses the pinned socket. Clear it to keep every Podman command
     # on one socket and one image store.
+    unset CONTAINER_CONNECTION
+  elif [ "$(uname -s)" = "Darwin" ]; then
+    # Podman resolves a named connection before CONTAINER_HOST and ignores
+    # DOCKER_HOST. Point CONTAINER_HOST at the selected socket and clear the
+    # connection so later Podman commands, including cleanup, use that socket.
+    export CONTAINER_HOST="$DOCKER_HOST"
     unset CONTAINER_CONNECTION
   fi
   export PODMAN_COMPOSE_PROVIDER="$podman_compose_bin"
@@ -535,7 +600,11 @@ if [ -z "${OCC_K3D_STATE_DIR:-}" ] && [ "$harness_explicit" = "false" ] && [ "$a
     candidate_state_dir="$state_base/openclaw-enterprise/k3d-$engine-$candidate_harness"
     if [ -f "$candidate_state_dir/state.json" ] || [ -f "$candidate_state_dir/demo.json" ]; then
       found_state="true"
-      "$script_dir/k3d" down --harness "$candidate_harness"
+      # The child inherits DOCKER_HOST. A Podman socket whose path does not
+      # contain "podman" would otherwise select Docker and skip this journal.
+      # The child inherits DOCKER_HOST. A Podman socket whose path does not
+      # contain "podman" would otherwise select Docker and skip this journal.
+      OCC_K3D_CONTAINER_ENGINE="$engine" "$script_dir/k3d" down --harness "$candidate_harness"
     fi
   done
   if [ "$found_state" = "false" ]; then
@@ -687,7 +756,7 @@ require_state_endpoint() {
     }
     if (state.containerEndpoint !== selected) {
       reject(
-        `prepared state belongs to the ${state.containerEndpoint} container endpoint, but this invocation selected ${selected}. Re-select the creating endpoint with OCC_K3D_CONTAINER_ENGINE, OCC_K3D_PODMAN_SOCKET or DOCKER_HOST, or run ./scripts/k3d down`,
+        `prepared state belongs to the ${state.containerEndpoint} container endpoint, but this invocation selected ${selected}. Re-select the creating endpoint with OCC_K3D_CONTAINER_ENGINE, OCC_K3D_PODMAN_SOCKET, DOCKER_HOST, or CONTAINER_HOST, or run ./scripts/k3d down`,
       );
     }
   ' "$state_file"
@@ -785,7 +854,7 @@ verify_prepared_endpoint() {
       process.exit(0);
     }
     console.error(
-      `k3d: prepared state belongs to the ${state.containerEndpoint} container endpoint, but this invocation selected ${selected}. Re-select the creating endpoint with OCC_K3D_CONTAINER_ENGINE, OCC_K3D_PODMAN_SOCKET or DOCKER_HOST, then run down again.`,
+      `k3d: prepared state belongs to the ${state.containerEndpoint} container endpoint, but this invocation selected ${selected}. Re-select the creating endpoint with OCC_K3D_CONTAINER_ENGINE, OCC_K3D_PODMAN_SOCKET, DOCKER_HOST, or CONTAINER_HOST, then run down again.`,
     );
     process.exit(1);
   ' "$state_file"
