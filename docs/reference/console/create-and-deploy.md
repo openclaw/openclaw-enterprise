@@ -38,7 +38,7 @@ as the reason Dedicated OpenClaw is disabled.
 
    On OpenShell, Installation administrators can **Add model provider** on **Basics**. For a [saved provider](../drivers/kubernetes-compute/model-provider.md#saved-model-providers), choose a Dedicated Harness and a matching Namespace key or OAuth account. Switching credentials refreshes discovery. Select a new **Default** before removing the previous one.
 
-   For [Gemini on Vertex AI](../drivers/kubernetes-compute/model-provider.md#google-chat-completions), select the saved provider. Keep the full Vertex model ID.
+   For [Vertex AI](../drivers/kubernetes-compute/model-provider.md#vertex-ai-with-openai-chat-completions), keep the full model ID that the endpoint expects.
 
    No matches? Check the credential and provider list. On outage, **Retry model discovery**, enter IDs for **All discovered models**, or use the configured **Specific models**. On denial, check access or switch credentials.
 
