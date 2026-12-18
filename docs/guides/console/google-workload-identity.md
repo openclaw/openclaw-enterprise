@@ -10,8 +10,14 @@ Pod can already impersonate the intended service account, [start in the Console]
 
 ## Before you begin
 
-Use an Installation with OCC TokenService, OpenShell Credential Proxy and
-[Dedicated OpenClaw](../../reference/harness-execution.md). Gather these values:
+Google workload identity currently requires OCC TokenService to register the
+Credential Source and renew its tokens.
+
+To deploy an Agent, use a [Credential Proxy](../../reference/drivers/credential-proxy.md)
+that supports saved Model Providers. OpenShell currently supports this
+configuration. This guide uses [Dedicated OpenClaw](../../reference/harness-execution.md).
+
+Gather these values:
 
 | What you need                                              | Where you use it                                                                                                                                    |
 | ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |

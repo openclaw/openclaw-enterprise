@@ -35,7 +35,7 @@ for implementation details.
 
 | Path                    | Support and limits                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Managed model Source    | Dedicated OpenClaw and Codex support static credentials. On OpenShell, [saved Model Providers](drivers/kubernetes-compute/model-provider.md#saved-model-providers) also accept OAuth accounts and Google workload identity with OCC custody. OCC derives exact requests for every process in the Sandbox, and the Installation ceiling does not gate them. Dedicated Codex also accepts a built-in device-login Source or a static Codex PAT. [Native model requests](credential-sources/managed-static.md#native-model-requests)                                                                                                                                                                                                  |
+| Managed model Source    | Dedicated OpenClaw and Codex support static credentials. [Saved Model Providers](drivers/kubernetes-compute/model-provider.md#saved-model-providers) also accept OAuth accounts. With OCC TokenService, they accept Google workload identity as well. OCC derives exact requests for every process in the Sandbox, and the Installation ceiling does not gate them. Dedicated Codex also accepts a built-in device-login Source or a static Codex PAT. [Native model requests](credential-sources/managed-static.md#native-model-requests)                                                                                                                                                                                         |
 | Console and Agent API   | Credentials creates static, Google workload identity or Template OAuth Sources and starts Codex login. Agents can reuse or switch compatible ready model Sources. [Create Agent](console/create-and-deploy.md#create-an-agent) can queue deployment when a Dedicated Preset specifies the model Source.                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | Native Git              | Dedicated Codex and Dedicated OpenClaw (service mode) can share a GitHub installation token. Each Agent keeps its own repository policy. Register the GitHub App Client in the Agent's Namespace. OCC custody also accepts an Installation Client. [Repository credentials](repository-credentials.md)                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | Plugin Sources          | OCC freezes the Template policy for OAuth and static MCP selections. PluginDriver filters tools for deployment. See [Workspace verification](../testing/plugins.md#verify-google-workspace-delivery) and [live Slack OAuth checks](https://github.com/openclaw/openclaw-enterprise/pull/4673). Static Slack MCP remains unverified.                                                                                                                                                                                                                                                                                                                                                                                                |
@@ -76,8 +76,11 @@ send `type: "gcp-workload-identity"`, `name`, `connectionTemplateId` and
 Namespace Source `create` and Installation `administer`. The account and
 Template are immutable. OCC verifies federation before issuance and renewal
 without trying another identity. Google must issue the first token before
-the Source becomes ready. Use a saved Model Provider with OpenShell Credential
-Proxy, not a direct or Plugin binding. The API never returns the token.
+the Source becomes ready. The API never returns the token.
+
+To deploy an Agent with this Source, use a Credential Proxy that supports
+[saved Model Providers](drivers/kubernetes-compute/model-provider.md#saved-model-providers).
+You cannot use this Source for a direct or Plugin binding.
 
 For example, register an OpenAI API key as a managed static Source with `POST /namespaces/:namespaceId/credential-sources`:
 
@@ -165,10 +168,11 @@ Send PATCH with `credential_source:update`. [Managed static updates](credential-
 ## Request renewal
 
 Send `POST /namespaces/:namespaceId/credential-sources/:credentialSourceId/rotate`
-with `credential_source:update` on the exact Source. For Google workload identity and OAuth, OCC TokenService
-renews the credential and pushes the replacement through Credential Proxy.
-With [OpenShell custody](credential-sources/openshell.md#oauth-accounts), the
-Gateway renews it in the Source's Provider. The selected TokenService also renews
+with `credential_source:update` on the exact Source. For Google workload
+identity and OAuth, OCC TokenService renews the credential and pushes the
+replacement through Credential Proxy. For [OAuth accounts in OpenShell custody](credential-sources/openshell.md#oauth-accounts),
+the Gateway renews the credential in the Source’s Provider. The selected
+TokenService also renews
 [GitHub installation tokens](credential-sources/openshell.md#github-app-custody)
 automatically. Use `PATCH` to replace a static credential.
 
