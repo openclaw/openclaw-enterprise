@@ -4162,25 +4162,26 @@ test(
             await import("../../packages/occ/src/state/postgres-state.ts");
           await withPool(db.applicationUrl, async (pool) => {
             const state = new PostgresPlatformState(pool);
-            await state.transact(async (unit) => {
-              const instance = await unit.installations.selectTokenServiceInstance({
+            const instance = await state.transact((unit) =>
+              unit.installations.selectTokenServiceInstance({
                 id: randomUUID(),
                 driverId: "occ",
                 storeIdentity: randomUUID(),
-              });
-              await unit.credentialClients.create({
-                id: clientId,
-                kind: "github-app",
-                namespaceId: namespace,
-                displayName: "Migration fixture",
-                createdAt: new Date().toISOString(),
-                appId: "12345",
-                tokenServiceInstanceId: instance.id,
-                registrationId: randomUUID(),
-                githubOrigin: "https://api.github.com",
-                installations: [approval],
-                allowedTokenUrls: [approval.tokenUrl],
-              });
+              }),
+            );
+            // Prefix 121 predates the signing columns in the current Client INSERT.
+            await db.app.query(
+              `INSERT INTO occ.oauth_clients
+                 (id,kind,namespace_id,display_name,app_id,token_service_instance_id,created_at,
+                  github_registration_id,github_origin,allowed_token_urls)
+               VALUES($1,'github-app',$2,'Migration fixture','12345',$3,now(),$4,'https://api.github.com','{}')`,
+              [clientId, namespace, instance.id, randomUUID()],
+            );
+            await db.app.query(
+              "INSERT INTO occ.github_installations(client_id,installation_id,approval) VALUES($1,$2,$3::jsonb)",
+              [clientId, approval.installationId, JSON.stringify(approval)],
+            );
+            await state.transact(async (unit) => {
               await unit.credentialClients.setGitHubAssignments(
                 clientId,
                 approval.installationId,
