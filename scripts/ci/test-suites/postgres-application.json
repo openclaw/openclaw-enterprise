@@ -195,7 +195,7 @@
       "path": "tests/integration/postgres-worker-agent-revision-credential-sources.test.ts",
       "ownership": {
         "cases": {
-          "embedded OpenClaw refuses an authorized OAuth model Source before queuing deployment": "credentials/start-gateway",
+          "embedded OpenClaw refuses OAuth and Proxy-only model Sources before queuing deployment": "credentials/start-gateway",
           "an embedded Gateway stages its static model Source per revision and confirms withdrawal after Stop": "credentials/start-gateway",
           "queued model provisioning rechecks the caller grant on replay and the Template before Worker effects": "credentials/manage-source",
           "guided provisioning admits a dedicated model Source through the Worker handoff": "credentials/manage-source",
@@ -227,7 +227,7 @@
         }
       },
       "expectedTests": [
-        "embedded OpenClaw refuses an authorized OAuth model Source before queuing deployment",
+        "embedded OpenClaw refuses OAuth and Proxy-only model Sources before queuing deployment",
         "an embedded Gateway stages its static model Source per revision and confirms withdrawal after Stop",
         "queued model provisioning rechecks the caller grant on replay and the Template before Worker effects",
         "guided provisioning admits a dedicated model Source through the Worker handoff",
