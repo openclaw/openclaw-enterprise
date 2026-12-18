@@ -1,6 +1,6 @@
 ---
 status: Proposed
-implementation_status: Partially implemented
+implementation_status: Implemented
 author: stevenlee-oai
 ---
 
@@ -149,7 +149,8 @@ identity access, verify issuance, then retire the API identity's grants.
 now uses `connectionTemplateIds` instead of a provider-wide `credentialType`.
 The selected Source determines the authentication method.
 
+[#8913](https://github.com/openclaw/openclaw-enterprise/pull/8913) implements
+[Source registration](../../docs/reference/credential-sources.md#register-a-source)
+and verifies the configured federation source before issuance and renewal.
 The [implementation plan](../plans/20261218-gcp-workload-identity.md) tracks
-[Vertex AI setup](../../docs/guides/console/google-workload-identity.md) and the
-remaining federation source check. All three criteria need live verification on
-both cluster types with test identities and a real Google project.
+live verification of all three criteria on both cluster types.

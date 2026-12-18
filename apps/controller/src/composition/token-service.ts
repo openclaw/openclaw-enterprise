@@ -3,7 +3,8 @@ import {
   admitGitHubRepositoryCredentials,
   stagedRepositoryAccessApproved,
 } from "./github-repository-admission.ts";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 
 import {
@@ -132,6 +133,25 @@ export function bindGitHubApp(
   });
 }
 
+/** Helm sets both values only for a configured provider. Never fall back
+ * to metadata when the projected configuration is missing or invalid. */
+export async function readGoogleIdentity() {
+  const digest = process.env.OCC_GOOGLE_CREDENTIALS_SHA256;
+  const path = process.env.GOOGLE_APPLICATION_CREDENTIALS;
+  if (digest === undefined && path === undefined) {
+    return "gke" as const;
+  }
+  if (path && digest) {
+    // A mounted ConfigMap can change without a Pod restart. Use the same
+    // bytes for verification and SDK configuration on each exchange.
+    const contents = await readFile(path);
+    if (createHash("sha256").update(contents).digest("hex") === digest) {
+      return { credentials: contents.toString("utf8") };
+    }
+  }
+  throw new Error("Missing or mismatched Google workload identity configuration.");
+}
+
 /** Activate and install the selected TokenService owner. */
 export async function installTokenServiceDriver(
   controller: OpenClawController,
@@ -246,10 +266,12 @@ export async function installTokenServiceDriver(
               version,
               signal,
             ),
-      role,
-      pair?.kind === "strands-box",
-      undefined,
-      withIndependentComputeAbortSignal,
+      {
+        role,
+        independentRecipients: pair?.kind === "strands-box",
+        runRenewal: withIndependentComputeAbortSignal,
+        ...(role === "api" && { readGoogleIdentity }),
+      },
     ),
     options.githubAppIssuerOptions,
     policy,

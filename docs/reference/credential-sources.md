@@ -75,9 +75,11 @@ For [Google workload identity](../guides/console/google-workload-identity.md),
 send `type: "gcp-workload-identity"`, `name`, `connectionTemplateId` and
 `serviceAccountEmail`. Creation requires Namespace Source `create` and
 Installation `administer`. The target account and Template are immutable.
-OCC TokenService must obtain the first access token before the Source is
-ready. Use it with a saved Model Provider on OpenShell, not as a direct or
-Plugin binding. The API never returns the token.
+OCC TokenService verifies the Installation’s federation source before it
+issues or renews a token. It refuses missing or mismatched credentials
+without trying another identity. The Source becomes ready only after Google
+issues the first access token. Use it with a saved Model Provider on
+OpenShell, not as a direct or Plugin binding. The API never returns the token.
 
 For example, register an OpenAI API key as a managed static Source with `POST /namespaces/:namespaceId/credential-sources`:
 
