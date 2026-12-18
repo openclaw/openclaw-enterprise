@@ -349,7 +349,7 @@ export async function addProviderCredential(
     const details = element(
       "div",
       { className: "stack" },
-      element("p", {}, `${selected.displayName} · ${selected.current.issuer}`),
+      element("p", {}, `${selected.displayName} · ${selected.current.oauthMetadata.issuer}`),
       element(
         "p",
         { className: "hint" },

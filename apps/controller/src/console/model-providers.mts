@@ -24,6 +24,7 @@ import {
 } from "./dom.mjs";
 import {
   inferenceKeyDestination,
+  inferenceTemplateDestination,
   modelProviderRequestApproved,
   normalizeInferenceBaseUrl,
 } from "./model-provider-contract.mjs";
@@ -325,7 +326,7 @@ export async function providerEnrollmentTemplates(
 
 export function providerTemplateLabel(template: ConnectionTemplate, choices: ConnectionTemplate[]) {
   const { id, displayName, current } = template;
-  const method = current.mode === "manual" ? "OAuth account" : "API key";
+  const method = current.mode === "oauth" ? "OAuth account" : "API key";
   const duplicate = choices.some(
     (other) =>
       other.id !== id && other.displayName === displayName && other.current.mode === current.mode,
@@ -586,9 +587,7 @@ export function openModelProviderEditor(
     const { destinations } = current;
     if (
       destinations.length > 1 ||
-      destinations.some(
-        (d) => d.path.endsWith("/**") || (!("method" in d) && d.methods?.length !== 1),
-      )
+      destinations.some((d) => d.path.endsWith("/**") || d.methods?.length !== 1)
     ) {
       row.append(
         element(
@@ -596,7 +595,7 @@ export function openModelProviderEditor(
           {},
           element("summary", {}, "This template approves additional requests"),
           ...destinations.map((d) => {
-            const methods = "method" in d ? d.method : (d.methods?.join(", ") ?? "Any method");
+            const methods = d.methods?.join(", ") ?? "Plugin only";
             return element("p", { className: "hint" }, `${methods} ${d.host}:${d.port}${d.path}`);
           }),
         ),
@@ -694,7 +693,7 @@ export function openModelProviderEditor(
       example: {
         displayName: name.value.trim(),
         mode: "static",
-        destinations: [inferenceKeyDestination(current.baseUrl, current.protocol)],
+        destinations: [inferenceTemplateDestination(current.baseUrl, current.protocol)],
       },
       onSaved(saved) {
         templates.push(saved);

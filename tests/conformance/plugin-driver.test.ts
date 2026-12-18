@@ -12,6 +12,7 @@ import {
 } from "../../packages/contracts/src/index.ts";
 import type {
   ConnectionTemplateVersion,
+  OAuthConnectionTemplateVersion,
   CredentialSource,
 } from "../../packages/contracts/src/index.ts";
 import { context, mcpSelection } from "./plugin-driver-fixtures.ts";
@@ -245,17 +246,20 @@ test("Microsoft Graph accepts a tenant-specific manual OAuth Template only for e
       [
         source.id,
         {
-          configured: true,
-          useSharedCallback: false,
           version: 1,
           createdAt,
-          scopes: [],
-          authorizationParameters: {},
-          issuer: tenant + "/v2.0",
-          authorizationUrl: tenant + "/oauth2/v2.0/authorize",
-          tokenUrl: tenant + "/oauth2/v2.0/token",
           templateId: source.connectionTemplateId,
-          mode: "manual",
+          mode: "oauth",
+          oauthMetadata: {
+            configured: true,
+            useSharedCallback: false,
+            scopes: [],
+            authorizationParameters: {},
+            issuer: tenant + "/v2.0",
+            authorizationUrl: tenant + "/oauth2/v2.0/authorize",
+            tokenUrl: tenant + "/oauth2/v2.0/token",
+            setup: "manual",
+          },
           destinations: [destination],
         },
       ],
@@ -340,33 +344,41 @@ test("released Google and Slack slots accept authorized typed Template Sources w
   const common = {
     configured: true,
     useSharedCallback: false,
-    version: 1,
-    createdAt,
     scopes: [],
     authorizationParameters: {},
   } as const;
-  const googleTemplate: ConnectionTemplateVersion = {
-    ...common,
+  const googleTemplate: OAuthConnectionTemplateVersion = {
+    version: 1,
+    createdAt,
     templateId: google.connectionTemplateId,
-    mode: "mcp_discovery",
-    mcp: {
-      serverUrl: "https://gmailmcp.googleapis.com/mcp/v1",
-      resource: "https://gmailmcp.googleapis.com/mcp/v1",
+    mode: "oauth",
+    oauthMetadata: {
+      ...common,
+      setup: "mcp_discovery",
+      mcp: {
+        serverUrl: "https://gmailmcp.googleapis.com/mcp/v1",
+        resource: "https://gmailmcp.googleapis.com/mcp/v1",
+      },
+      issuer: "https://accounts.google.com",
+      authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
+      tokenUrl: "https://oauth2.googleapis.com/token",
     },
-    issuer: "https://accounts.google.com",
-    authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
-    tokenUrl: "https://oauth2.googleapis.com/token",
     destinations: [{ host: "gmailmcp.googleapis.com", port: 443, path: "/mcp/v1" }],
   };
-  const slackTemplate: ConnectionTemplateVersion = {
-    ...common,
+  const slackTemplate: OAuthConnectionTemplateVersion = {
+    version: 1,
+    createdAt,
     templateId: slack.connectionTemplateId,
-    mode: "mcp_discovery",
-    issuer: "https://mcp.slack.com",
-    authorizationUrl: "https://mcp.slack.com/authorize",
-    tokenUrl: "https://mcp.slack.com/token",
+    mode: "oauth",
+    oauthMetadata: {
+      ...common,
+      setup: "mcp_discovery",
+      issuer: "https://mcp.slack.com",
+      authorizationUrl: "https://mcp.slack.com/authorize",
+      tokenUrl: "https://mcp.slack.com/token",
+      mcp: { serverUrl: "https://mcp.slack.com/mcp", resource: "https://mcp.slack.com" },
+    },
     destinations: [{ host: "mcp.slack.com", port: 443, path: "/mcp" }],
-    mcp: { serverUrl: "https://mcp.slack.com/mcp", resource: "https://mcp.slack.com" },
   };
   const templates = new Map<string, ConnectionTemplateVersion>([
     [google.id, googleTemplate],
@@ -377,7 +389,7 @@ test("released Google and Slack slots accept authorized typed Template Sources w
     version: 1,
     createdAt,
     mode: "static",
-    destinations: [{ method: "POST", host: "mcp.slack.com", port: 443, path: "/mcp" }],
+    destinations: [{ methods: ["POST"], host: "mcp.slack.com", port: 443, path: "/mcp" }],
   };
   templates.set(staticSlack.id, staticTemplate);
   const slots = driver.credentials.choices([google, slack, staticSlack], templates);
@@ -429,26 +441,38 @@ test("released Google and Slack slots accept authorized typed Template Sources w
     mcpServers: [{ name: "reports", url: nestedServer }],
   };
   const nestedId = nestedRelease.id;
-  const nestedTemplate: ConnectionTemplateVersion = {
+  const nestedTemplate: OAuthConnectionTemplateVersion = {
     ...slackTemplate,
     destinations: [{ host: "mcp.slack.com", port: 443, path: "/sdk/mcp" }],
-    mcp: { serverUrl: nestedServer, resource: "https://mcp.slack.com/sdk/" },
+    oauthMetadata: {
+      ...slackTemplate.oauthMetadata,
+      mcp: { serverUrl: nestedServer, resource: "https://mcp.slack.com/sdk/" },
+    },
   };
   const discoverNested = (template: ConnectionTemplateVersion) =>
     driver.credentials.mcpToolDiscovery?.(nestedId, "reports", slack, template, nestedRelease);
   assert.deepEqual(discoverNested(nestedTemplate), { endpoint: nestedServer });
   for (const resource of ["https://mcp.slack.com/other/", "https://untrusted.example/sdk/"]) {
     assert.equal(
-      discoverNested({ ...nestedTemplate, mcp: { serverUrl: nestedServer, resource } }),
+      discoverNested({
+        ...nestedTemplate,
+        oauthMetadata: {
+          ...nestedTemplate.oauthMetadata,
+          mcp: { serverUrl: nestedServer, resource },
+        },
+      }),
       undefined,
     );
   }
   assert.equal(
     discoverNested({
       ...nestedTemplate,
-      mcp: {
-        serverUrl: "https://mcp.slack.com/sdk/neighbor",
-        resource: "https://mcp.slack.com/sdk/",
+      oauthMetadata: {
+        ...nestedTemplate.oauthMetadata,
+        mcp: {
+          serverUrl: "https://mcp.slack.com/sdk/neighbor",
+          resource: "https://mcp.slack.com/sdk/",
+        },
       },
     }),
     undefined,
@@ -492,15 +516,24 @@ test("released Google and Slack slots accept authorized typed Template Sources w
   const wrong = new Map(templates);
   wrong.set(google.id, {
     ...googleTemplate,
-    mcp: { ...googleTemplate.mcp!, resource: "https://drivemcp.googleapis.com/mcp/v1" },
+    oauthMetadata: {
+      ...googleTemplate.oauthMetadata,
+      mcp: {
+        ...googleTemplate.oauthMetadata.mcp!,
+        resource: "https://drivemcp.googleapis.com/mcp/v1",
+      },
+    },
   });
   wrong.set(slack.id, {
     ...slackTemplate,
-    mcp: { ...slackTemplate.mcp!, resource: "https://other.example" },
+    oauthMetadata: {
+      ...slackTemplate.oauthMetadata,
+      mcp: { ...slackTemplate.oauthMetadata.mcp!, resource: "https://other.example" },
+    },
   });
   wrong.set(staticSlack.id, {
     ...staticTemplate,
-    destinations: [{ method: "GET", host: "mcp.slack.com", port: 443, path: "/mcp" }],
+    destinations: [{ methods: ["GET"], host: "mcp.slack.com", port: 443, path: "/mcp" }],
   });
   assert.deepEqual(
     driver.credentials

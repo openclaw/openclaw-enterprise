@@ -2331,7 +2331,7 @@ test("Create Agent connects a saved provider account and discovers models with i
     body: {
       displayName: "Research key",
       mode: "static",
-      destinations: [{ method: "POST", host, port: 443, path: "/team/responses" }],
+      destinations: [{ methods: ["POST"], host, port: 443, path: "/team/responses" }],
     },
   });
   assert.equal(keyTemplate.status, 201, JSON.stringify(keyTemplate.body));
@@ -2351,7 +2351,10 @@ test("Create Agent connects a saved provider account and discovers models with i
   assert.equal(client.status, 201, JSON.stringify(client.body));
   const { page } = await newPage(t, fixture);
   await page.context().route(`${issuer.authorizationUrl}?*`, async (route) => {
-    const callback = account.authorize(route.request().url(), template.data.current.redirectUri);
+    const callback = account.authorize(
+      route.request().url(),
+      template.data.current.oauthMetadata.redirectUri,
+    );
     await route.fulfill({ status: 302, headers: { location: callback.href } });
   });
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
@@ -2464,7 +2467,7 @@ test("Create Agent binds a saved provider to a matching Namespace credential", a
     body: {
       displayName: "Research inference",
       mode: "static",
-      destinations: [{ method: "POST", host, port: 443, path: "/v1/responses" }],
+      destinations: [{ methods: ["POST"], host, port: 443, path: "/v1/responses" }],
     },
   });
   assert.equal(template.status, 201, JSON.stringify(template.body));
@@ -2723,7 +2726,7 @@ test("Create Agent registers a Chat Completions provider with a custom base path
       displayName: "Private inference",
       mode: "static",
       destinations: [
-        { method: "POST", host, port: 8443, path: "/team/inference/chat/completions" },
+        { methods: ["POST"], host, port: 8443, path: "/team/inference/chat/completions" },
       ],
     },
   });

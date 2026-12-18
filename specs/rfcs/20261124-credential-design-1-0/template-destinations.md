@@ -8,14 +8,15 @@ An administrator who allows `GET` and `POST` on one path must enter two rows for
 a static key but only one for manual OAuth. Every caller that checks the
 Template has to understand both formats.
 
-Keep a single versioned Template. Put the settings for obtaining a credential
-under `authentication` and list where an Agent may use it under `destinations`.
-Changing how a credential is obtained does not require another request format.
+Every Template has a `mode` and a list of `destinations` where an Agent can
+use the credential. Only `mode: "oauth"` has `oauthMetadata`. Its `setup` field
+distinguishes manual configuration from MCP discovery. New modes can add
+their own settings without changing the destination format.
 
 ```json
 {
   "displayName": "Reports",
-  "authentication": { "mode": "static" },
+  "mode": "static",
   "destinations": [
     { "host": "reports.example.com", "port": 443, "path": "/reports", "methods": ["GET", "POST"] }
   ]
@@ -48,7 +49,7 @@ OAuth renewal still uses the version saved at consent.
 OCC passes the revised `ConnectionTemplateVersion` to
 [PluginDriver](../../../docs/reference/drivers/plugin.md#credential-slots)
 for credential choices, validation and MCP tool discovery. Drivers read
-`authentication.mode` and check the destination's method list instead of
+`mode` and check the destination's method list instead of
 choosing a matching algorithm by credential type. A deployed request still
 has a single method. No credential values cross this interface.
 

@@ -69,11 +69,13 @@ export async function consentFixture(
     clients.push(result.id);
     return result;
   }
-  async function save(input: object) {
+  async function save({ displayName, destinations, ...metadata }: Record<string, unknown>) {
     const template = await post("/connection-templates", {
-      ...input,
+      displayName,
+      destinations,
       namespaceId,
-      scopes: ["read"],
+      mode: "oauth",
+      oauthMetadata: { ...metadata, scopes: ["read"] },
     });
     templates.push(template.id);
     return template;
@@ -87,18 +89,18 @@ export async function consentFixture(
     return result.json().data;
   }
   async function start(
-    template: { id: string; current: { redirectUri: string; mode: string } },
+    template: { id: string; current: { oauthMetadata: { redirectUri: string; setup: string } } },
     oauthClientId: string,
   ) {
     const result = await post(connections, {
       connectionTemplateId: template.id,
       oauthClientId,
-      ...(template.current.mode === "mcp_discovery" && { selectedScopes: ["read"] }),
+      ...(template.current.oauthMetadata.setup === "mcp_discovery" && { selectedScopes: ["read"] }),
     });
     const params = new URL(result.authorizationUrl).searchParams;
-    assert.equal(params.get("redirect_uri"), template.current.redirectUri);
+    assert.equal(params.get("redirect_uri"), template.current.oauthMetadata.redirectUri);
     assert.equal(params.get("code_challenge_method"), "S256");
-    const callback = new URL(template.current.redirectUri);
+    const callback = new URL(template.current.oauthMetadata.redirectUri);
     callback.searchParams.set("state", params.get("state")!);
     callback.searchParams.set("code", randomUUID());
     return callback;

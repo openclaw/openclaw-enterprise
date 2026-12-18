@@ -8,12 +8,12 @@ import {
   DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN,
   STANDARD_HTTP_METHODS,
   inferenceKeyDestination,
+  inferenceTemplateDestination,
   isAllowedDirectCredentialEnvironment,
   isStandardHttpMethod,
   modelProviderRequestApproved,
   normalizeConnectionDestinations,
   normalizeInferenceBaseUrl,
-  normalizeStaticKeyDestinations,
   connectionValuesChanged,
   validateConnectionTemplateDestinations,
   CONFIGURATION_KINDS,
@@ -100,25 +100,31 @@ test("inference URLs preserve canonical private IPv4 destinations and reject uns
 });
 
 test("Static Templates canonicalize and version every approved HTTP destination", () => {
-  const destinations = normalizeStaticKeyDestinations([
-    { host: "service.example.org", port: 8443, path: "/reports/**", method: "GET" },
-    { host: "10.77.43.42", port: 443, path: "/v1/responses", method: "POST" },
-    { host: "SERVICE.EXAMPLE.ORG", port: 8443, path: "/reports/**", method: "GET" },
-  ]);
+  const destinations = normalizeConnectionDestinations(
+    [
+      { host: "service.example.org", port: 8443, path: "/reports/**", methods: ["GET"] },
+      { host: "10.77.43.42", port: 443, path: "/v1/responses", methods: ["POST"] },
+      { host: "SERVICE.EXAMPLE.ORG", port: 8443, path: "/reports/**", methods: ["GET"] },
+    ],
+    "static",
+  );
   assert.deepEqual(destinations, [
-    { host: "10.77.43.42", port: 443, path: "/v1/responses", method: "POST" },
-    { host: "service.example.org", port: 8443, path: "/reports/**", method: "GET" },
+    { host: "10.77.43.42", port: 443, path: "/v1/responses", methods: ["POST"] },
+    { host: "service.example.org", port: 8443, path: "/reports/**", methods: ["GET"] },
   ]);
   const template = { mode: "static" as const, destinations };
   assert.equal(
-    connectionValuesChanged(template, { ...template, destinations: [...destinations].reverse() }),
+    connectionValuesChanged(template, {
+      ...template,
+      destinations: normalizeConnectionDestinations([...destinations].reverse(), "static"),
+    }),
     false,
   );
   for (const change of [
     { host: "other.example.org" },
     { port: 8444 },
     { path: "/other" },
-    { method: "PUT" },
+    { methods: ["PUT"] },
   ]) {
     assert.equal(
       connectionValuesChanged(template, {
@@ -129,20 +135,26 @@ test("Static Templates canonicalize and version every approved HTTP destination"
     );
   }
   assert.throws(
-    () => normalizeStaticKeyDestinations([{ ...destinations[0]!, host: "010.77.43.42" }]),
+    () =>
+      normalizeConnectionDestinations([{ ...destinations[0]!, host: "010.77.43.42" }], "static"),
     ConnectionTemplateValidationError,
   );
   assert.throws(
-    () => normalizeStaticKeyDestinations([{ ...destinations[0]!, method: "post" }]),
+    () => normalizeConnectionDestinations([{ ...destinations[0]!, methods: ["post"] }], "static"),
     ConnectionTemplateValidationError,
   );
   // The database refuses "{" in a destination path, so the field check must refuse it first.
   assert.throws(
-    () => normalizeStaticKeyDestinations([{ ...destinations[0]!, path: "/v1/items/{number}" }]),
+    () =>
+      normalizeConnectionDestinations(
+        [{ ...destinations[0]!, path: "/v1/items/{number}" }],
+        "static",
+      ),
     ConnectionTemplateValidationError,
   );
   assert.equal(
-    normalizeStaticKeyDestinations([{ ...destinations[0]!, method: "M-SEARCH" }])[0]?.method,
+    normalizeConnectionDestinations([{ ...destinations[0]!, methods: ["M-SEARCH"] }], "static")[0]
+      ?.methods?.[0],
     "M-SEARCH",
   );
 });
@@ -309,26 +321,29 @@ test("manual OAuth connection templates validate optional methods, canonical pat
     () =>
       normalizeConnectionDestinations(
         [{ host: "mcp.example.org", port: 443, path: "/mcp", methods: ["POST"] }],
-        { allowMethods: false },
+        "mcp_discovery",
       ),
     ConnectionTemplateValidationError,
   );
   const baseManual = {
-    mode: "manual" as const,
-    issuer: "https://auth.example.org",
-    authorizationUrl: "https://auth.example.org/authorize",
-    tokenUrl: "https://auth.example.org/token",
-    scopes: ["read"],
-    authorizationParameters: {},
+    mode: "oauth" as const,
+    oauthMetadata: {
+      setup: "manual" as const,
+      issuer: "https://auth.example.org",
+      authorizationUrl: "https://auth.example.org/authorize",
+      tokenUrl: "https://auth.example.org/token",
+      scopes: ["read"],
+      authorizationParameters: {},
+      useSharedCallback: false,
+      configured: true,
+    },
     destinations: [{ host: "api.example.org", port: 443, path: "/v1/**" }],
-    useSharedCallback: false,
-    configured: true,
   };
   assert.throws(
     () =>
       validateConnectionTemplateDestinations({
         ...baseManual,
-        mode: "mcp_discovery",
+        oauthMetadata: { ...baseManual.oauthMetadata, setup: "mcp_discovery" },
         destinations: [{ host: "mcp.example.org", port: 443, path: "/mcp", methods: ["POST"] }],
       }),
     ConnectionTemplateValidationError,
@@ -413,7 +428,7 @@ test("manual OAuth connection templates validate optional methods, canonical pat
 
 test("a provider request must match a static template's approved method and destination", () => {
   const provider = { baseUrl: "https://10.77.43.42/v1", protocol: "openai-responses" as const };
-  const request = inferenceKeyDestination(provider.baseUrl, provider.protocol);
+  const request = inferenceTemplateDestination(provider.baseUrl, provider.protocol);
   const template = { mode: "static" as const, destinations: [request] };
   assert.equal(modelProviderRequestApproved(provider, template), true);
   assert.equal(
@@ -426,7 +441,7 @@ test("a provider request must match a static template's approved method and dest
   assert.equal(
     modelProviderRequestApproved(provider, {
       ...template,
-      destinations: [{ ...request, method: "GET" }],
+      destinations: [{ ...request, methods: ["GET"] }],
     }),
     false,
   );

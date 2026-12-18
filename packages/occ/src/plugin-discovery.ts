@@ -1123,7 +1123,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
         ? mcpMethods.filter((method) =>
             template.destinations.some(
               (destination) =>
-                destination.method === method &&
+                destination.methods?.includes(method) &&
                 destination.host === endpoint.hostname &&
                 destination.port === Number(endpoint.port || 443) &&
                 pathCovered(endpoint.pathname, destination.path),
