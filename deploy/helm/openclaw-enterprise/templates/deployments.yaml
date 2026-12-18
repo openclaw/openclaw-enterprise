@@ -2,7 +2,14 @@
 {{- $repositoryGit := include "openclaw.repositoryCredentials.gitEnabled" . }}
 {{- $repositoryRegistry := .Values.repositoryCredentials.registryConfigMapName }}
 {{- $provider := (default dict .Values.googleWorkloadIdentity).provider }}
+{{- $credentials := "" }}
 {{- if $provider }}
+{{- $credentials = dict
+    "type" "external_account"
+    "audience" (printf "//iam.googleapis.com/%s" $provider)
+    "subject_token_type" "urn:ietf:params:oauth:token-type:jwt"
+    "token_url" "https://sts.googleapis.com/v1/token"
+    "credential_source" (dict "file" "/var/run/secrets/google/token") | toJson }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -11,14 +18,7 @@ metadata:
   labels:
     {{- include "openclaw.labels" (dict "root" $ "component" "api") | nindent 4 }}
 data:
-  credentials.json: |
-    {
-      "type": "external_account",
-      "audience": "//iam.googleapis.com/{{ $provider }}",
-      "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
-      "token_url": "https://sts.googleapis.com/v1/token",
-      "credential_source": {"file": "/var/run/secrets/google/token"}
-    }
+  credentials.json: {{ $credentials | quote }}
 {{- end }}
 {{- range $component := list "api" "worker" }}
 {{- $google := and (eq $component "api") $provider }}
@@ -69,11 +69,8 @@ spec:
     metadata:
       labels:
         {{- include "openclaw.labels" (dict "root" $ "component" $component) | nindent 8 }}
-      {{- if or $google $.Values.controlPlane.installationChecksum (and (eq $component "api") $.Values.api.consoleTheme.configMapName $.Values.api.consoleTheme.checksum) }}
+      {{- if or $.Values.controlPlane.installationChecksum (and (eq $component "api") $.Values.api.consoleTheme.configMapName $.Values.api.consoleTheme.checksum) }}
       annotations:
-        {{- if $google }}
-        openclaw.dev/google-workload-identity: {{ $provider | sha256sum | quote }}
-        {{- end }}
         {{- with $.Values.controlPlane.installationChecksum }}
         openclaw.dev/installation-checksum: {{ . | quote }}
         {{- end }}
@@ -108,6 +105,10 @@ spec:
                   path: token
               - configMap:
                   name: openclaw-enterprise-google-workload-identity
+                  # A ConfigMap key must never replace the projected ServiceAccount token.
+                  items:
+                    - key: credentials.json
+                      path: credentials.json
         {{- end }}
         {{- if $.Values.vaultPrivateStore.enabled }}
         - name: vault-identity
@@ -431,9 +432,8 @@ spec:
             {{- toYaml $.Values.resources | nindent 12 }}
           env:
             {{- if $google }}
-            # Without the pool project the SDK calls Resource Manager to discover it.
-            - name: GOOGLE_CLOUD_PROJECT
-              value: {{ index (splitList "/" $provider) 1 | quote }}
+            - name: OCC_GOOGLE_CREDENTIALS_SHA256
+              value: {{ $credentials | sha256sum | quote }}
             - name: GOOGLE_APPLICATION_CREDENTIALS
               value: /var/run/secrets/google/credentials.json
             {{- end }}

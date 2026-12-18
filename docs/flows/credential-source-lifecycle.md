@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-18"
-last_updated_session: "authoring-run/7e913446-3610-477f-aff5-98deffc6bc52"
+last_updated_session: "authoring-run/aea973f7-794e-4315-aff9-10578d0cf8e1"
 ---
 
 # Credential source lifecycle flow
@@ -110,10 +110,9 @@ See [GitHub App token renewal](#issue-and-renew-a-github-installation-token).
 
 OCC locks `harnessAuth.sourceId` and checks readiness, owner, Namespace and permissions for the caller and Agent.
 
-For [saved providers](../reference/drivers/kubernetes-compute/model-provider.md#saved-model-providers),
-`selectedModelProvider` checks that the provider lists the Source's own Template
-and that it approves the inference POST. OAuth consent must cover that request
-and match the current issuer and token URL.
+[`selectedModelProvider`](../reference/drivers/kubernetes-compute/model-provider.md#saved-model-providers)
+checks that the provider lists the Source’s Template and that this Template approves the inference POST.
+OAuth consent must match the request, issuer and token URL.
 [`compileOpenShellCredentialPolicy`](../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts)
 uses the approved host and port subject to cluster exclusions. Matching plaintext requests can receive credentials.
 
@@ -208,7 +207,7 @@ OCC checks permission on the Source. Under the admission locks, [TokenService](.
 
 `apps/controller/src/composition/token-service.ts:installTokenServiceDriver`, `apps/controller/src/drivers/token-service/occ/driver.ts:updateSource`, `apps/controller/src/drivers/credential-proxy/openshell/driver.ts:notifyCredentialUpdated`
 
-Source-wide updates omit `recipient` so Proxy updates every serving copy. Before each push, TokenService checks recipient Agent `operate`. If one Box loses access, OCC still updates the others.
+Without `recipient`, Proxy updates every serving copy. TokenService checks Agent `operate` per push. One Box denial does not block others.
 
 With OCC custody, OpenShell Proxy uses trusted Namespace placement, checks each Provider’s recipients and resource version before resolving, and rechecks before writing (withdrawal can race). For matching versions, Proxy re-lists recipients after resolution and checks authorization and serving receipts without rewriting; versionless repairs rewrite until the version changes. Earlier writes stand.
 
@@ -220,9 +219,11 @@ Failed delivery preserves custody. PATCH audits both outcomes (`503 DEPENDENCY_U
 
 #### Issue and renew a Google access token
 
-For [Google workload identity](../guides/console/google-workload-identity.md),
-`issueGoogleAccessToken` impersonates the Source’s service account at registration
-and renewal without a refresh token.
+At issuance and renewal, [`readGoogleIdentity`](../../apps/controller/src/composition/token-service.ts)
+verifies the provider’s file digest. Without a provider,
+[`issueGoogleAccessToken`](../../apps/controller/src/backends/token-service/google-workload-identity.ts)
+checks GKE’s project and pool before impersonating the [Source’s account](../guides/console/google-workload-identity.md).
+Mismatches block registration or leave renewal due.
 
 <a id="6-issue-and-renew-a-github-installation-token"></a>
 
@@ -288,6 +289,7 @@ Retry audit and `credential.resolution_failed` or `credential.delivery_failed` l
 
 ## Changelog
 
+- 2026-12-18 08:33: Verify federation sources. (authoring-run/aea973f7-794e-4315-aff9-10578d0cf8e1 - 0992d077f30e9b8707a0cf7025d55e5c4ee4a34d)
 - 2026-12-18 07:21: Check the selected Source's own Template. (authoring-run/7e913446-3610-477f-aff5-98deffc6bc52 - 6a093985fca32cfebd22da37421e32d89dfde66d)
 - 2026-12-18 02:19: Trace API workload impersonation and renewal. (authoring-run/0b0de614-2088-433a-8731-0a7050f7d94d - 51700596c318f4ecd76ff0578a4e30d0a95a909a)
 - 2026-12-18 02:12: Consolidate Template checks at admission. (authoring-run/a802a331-c31b-4b98-9497-096865ff9f2e - 667ecd6141a776f297e9cd083e2a487f124cb0ce)

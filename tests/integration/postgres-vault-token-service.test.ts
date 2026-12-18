@@ -181,10 +181,7 @@ test(
           };
         },
         undefined,
-        "api",
-        false,
-        undefined,
-        withIndependentComputeAbortSignal,
+        { runRenewal: withIndependentComputeAbortSignal },
       ),
     );
     controller.registerDriver(owner);

@@ -1,12 +1,38 @@
-import { Compute, GoogleAuth, IdentityPoolClient, Impersonated } from "google-auth-library";
+import { Compute, gcpMetadata, IdentityPoolClient, Impersonated } from "google-auth-library";
 import { DependencyUnavailableError, ResourceStateConflictError } from "@openclaw-enterprise/occ";
 import { raceAbortSignal } from "@openclaw-enterprise/utils";
 
 const scopes = ["https://www.googleapis.com/auth/cloud-platform"];
-const workload = new GoogleAuth({ scopes });
 
-/** ADC authenticates the API Pod. Only the target account token enters Source custody. */
-export async function issueGoogleAccessToken(serviceAccountEmail: string, signal: AbortSignal) {
+export type ReadGoogleIdentity = () => Promise<"gke" | { credentials: string }>;
+
+// Do not let ADC discovery or an earlier cached client select a different source.
+async function workloadClient(readIdentity: ReadGoogleIdentity | undefined) {
+  if (!readIdentity) {
+    throw new Error("Missing workload identity.");
+  }
+  const source = await readIdentity();
+  if (source !== "gke") {
+    return new IdentityPoolClient({ ...JSON.parse(source.credentials), scopes });
+  }
+  // Compute also accepts node credentials. Direct GKE federation reports
+  // the project's workload pool here, not a Google service account email.
+  const [project, account] = await Promise.all([
+    gcpMetadata.project("project-id"),
+    gcpMetadata.instance("service-accounts/default/email"),
+  ]);
+  if (typeof project !== "string" || !project || account !== project + ".svc.id.goog") {
+    throw new Error("Expected direct GKE workload federation.");
+  }
+  return new Compute({ scopes });
+}
+
+/** Only the target account token enters Source custody. */
+export async function issueGoogleAccessToken(
+  serviceAccountEmail: string,
+  signal: AbortSignal,
+  readIdentity: ReadGoogleIdentity | undefined,
+) {
   // Impersonated interpolates the principal into the IAM Credentials request path.
   if (
     !/^[a-z0-9][-a-z0-9.]*@[a-z0-9][-a-z0-9.]*[.]gserviceaccount[.]com$/.test(serviceAccountEmail)
@@ -15,11 +41,7 @@ export async function issueGoogleAccessToken(serviceAccountEmail: string, signal
   }
   try {
     return await raceAbortSignal(signal, async () => {
-      const sourceClient = await workload.getClient();
-      // Never fall back to a developer's user credentials or a service account key.
-      if (!(sourceClient instanceof Compute || sourceClient instanceof IdentityPoolClient)) {
-        throw new Error("Expected workload credentials.");
-      }
+      const sourceClient = await workloadClient(readIdentity);
       signal.throwIfAborted();
       const client = new Impersonated({
         sourceClient,

@@ -24,13 +24,13 @@ import {
 } from "@openclaw-enterprise/occ";
 import { setTimeout as delay } from "node:timers/promises";
 import { asRecord, isNonEmptyString, raceAbortSignal } from "@openclaw-enterprise/utils";
-import { issueGoogleAccessToken } from "./google-workload-identity.ts";
+import { issueGoogleAccessToken, type ReadGoogleIdentity } from "./google-workload-identity.ts";
 import { createRefreshAttempt } from "./oauth-refresh-attempt.ts";
 
 type RenewalOperation = <T>(signal: AbortSignal, operation: () => Promise<T>) => Promise<T>;
 
 type OAuthConnectionCustody = Pick<OAuthTokenCustody, "sourceId" | "secret"> & {
-  readonly serviceAccountEmail?: string;
+  readonly mint?: (signal: AbortSignal) => Promise<ApprovedGrant>;
 };
 type OAuthCustodyRef = OAuthAccountRef & { readonly secret: PrivateSecretRef };
 
@@ -370,10 +370,10 @@ export class OAuthGrantStore {
     if (current.version !== scheduledVersion && Date.parse(renewAfter) > Date.now()) {
       return observed;
     }
-    if (custody.serviceAccountEmail !== undefined) {
+    if (custody.mint) {
       // Unlike a rotating refresh grant, minting a short-lived token spends no
       // secret. A failed exchange leaves the current value and schedule intact.
-      const next = ready(await issueGoogleAccessToken(custody.serviceAccountEmail, signal));
+      const next = ready(await custody.mint(signal));
       await scheduleIndependentDelivery?.();
       signal.throwIfAborted();
       if (!(await this.secrets.compareAndSwap(custody.secret, previous, JSON.stringify(next)))) {
@@ -521,6 +521,7 @@ export class OAuthAccountTokens {
   private readonly independentRecipients: boolean;
   private readonly deliveryTimeoutMs: number;
   private readonly runRenewal: RenewalOperation;
+  private readonly readGoogleIdentity: ReadGoogleIdentity | undefined;
 
   constructor(
     state: PlatformStateStore,
@@ -531,20 +532,24 @@ export class OAuthAccountTokens {
     ) => Promise<OAuthConnectionClient>,
     codexRefresh?: CodexGrantRefresh,
     notifyRenewed?: (ref: OAuthAccountRef, version: string, signal: AbortSignal) => Promise<void>,
-    role: "api" | "worker" = "api",
-    independentRecipients = false,
-    deliveryTimeoutMs = DELIVERY_NOTIFICATION_TIMEOUT_MS,
-    runRenewal: RenewalOperation = (_signal, operation) => operation(),
+    options: {
+      role?: "api" | "worker";
+      independentRecipients?: boolean;
+      deliveryTimeoutMs?: number;
+      runRenewal?: RenewalOperation;
+      readGoogleIdentity?: ReadGoogleIdentity;
+    } = {},
   ) {
     this.state = state;
     this.grants = new OAuthGrantStore(secrets);
-    this.independentRecipients = independentRecipients;
-    this.deliveryTimeoutMs = deliveryTimeoutMs;
+    this.independentRecipients = options.independentRecipients ?? false;
+    this.deliveryTimeoutMs = options.deliveryTimeoutMs ?? DELIVERY_NOTIFICATION_TIMEOUT_MS;
     this.client = resolveClient;
     this.codexRefresh = codexRefresh;
     this.notifyRenewed = notifyRenewed;
-    this.role = role;
-    this.runRenewal = runRenewal;
+    this.role = options.role ?? "api";
+    this.runRenewal = options.runRenewal ?? ((_signal, operation) => operation());
+    this.readGoogleIdentity = options.readGoogleIdentity;
   }
 
   private async custody(ref: OAuthCustodyRef) {
@@ -614,7 +619,11 @@ export class OAuthAccountTokens {
     if (this.role !== "api") {
       throw new ResourceStateConflictError("Google token issuance requires the API process.");
     }
-    const grant = await issueGoogleAccessToken(source.serviceAccountEmail, signal);
+    const grant = await issueGoogleAccessToken(
+      source.serviceAccountEmail,
+      signal,
+      this.readGoogleIdentity,
+    );
     await this.publishSource(ref, source, grant, signal);
     return source;
   }
@@ -758,7 +767,8 @@ export class OAuthAccountTokens {
         return (
           custody && {
             ...custody,
-            serviceAccountEmail: source.serviceAccountEmail,
+            mint: (signal: AbortSignal) =>
+              issueGoogleAccessToken(source.serviceAccountEmail, signal, this.readGoogleIdentity),
             mcpScopes: undefined,
           }
         );
