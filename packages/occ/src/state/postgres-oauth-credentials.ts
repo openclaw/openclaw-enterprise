@@ -88,9 +88,6 @@ export function postgresOAuthCredentials(client: PostgresQueryClient): OAuthCred
       if (!result.rowCount) {
         invalid();
       }
-      if (timing) {
-        await recordGrantedScopes(namespaceId, sourceId, timing.grantedScopes);
-      }
     },
     listDueAccessTokenSources: async (tokenServiceInstanceId, limit, afterSourceId) => {
       const { rows } = await client.query(

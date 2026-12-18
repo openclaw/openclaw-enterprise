@@ -650,6 +650,13 @@ export type CredentialSource =
   | OAuthCredentialSource
   | GitHubAppInstallationCredentialSource;
 
+/** OAuth and workload identity share access-token renewal. GitHub App installations renew separately. */
+export function usesSharedTokenLifecycle(
+  type: string | undefined,
+): type is OAuthCredentialSource["type"] | GcpWorkloadIdentitySource["type"] {
+  return type === "oauth2-refresh-token" || type === "gcp-workload-identity";
+}
+
 interface OAuthIssuerMetadata {
   readonly issuer: string;
   readonly tokenUrl: string;
@@ -696,6 +703,10 @@ type StaticSourceMetadata = CredentialSourceMetadataBase<StaticCredentialSource>
     readonly config: Readonly<Record<string, string>>;
   };
 
+type WorkloadIdentitySourceMetadata = CredentialSourceMetadataBase<GcpWorkloadIdentitySource> &
+  DirectCapability &
+  Pick<GcpWorkloadIdentitySource, "connectionTemplateId" | "serviceAccountEmail">;
+
 type TemplateOAuthSourceMetadata = CredentialSourceMetadataBase<TemplateOAuthCredentialSource> &
   DirectCapability & {
     readonly connectionTemplateId: string;
@@ -715,8 +726,7 @@ type GitHubAppSourceMetadata =
 
 export type CredentialSourceMetadata =
   | StaticSourceMetadata
-  | (CredentialSourceMetadataBase<GcpWorkloadIdentitySource> &
-      Pick<GcpWorkloadIdentitySource, "connectionTemplateId" | "serviceAccountEmail">)
+  | WorkloadIdentitySourceMetadata
   | TemplateOAuthSourceMetadata
   | BuiltinCodexSourceMetadata
   | GitHubAppSourceMetadata;

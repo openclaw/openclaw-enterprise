@@ -458,19 +458,17 @@ export async function installTokenServiceDriver(
             bound.namespaceId === sourceRef.namespaceId && bound.id === sourceRef.id,
         );
         const isRepositorySource = source.type === "github-app-installation";
-        const isDirectOAuthSource =
-          source.type === "oauth2-refresh-token" &&
+        const isDirectToken =
+          pushedBinding?.consumer.kind === "credential_source" &&
+          (source.type === "gcp-workload-identity" ||
+            (source.type === "oauth2-refresh-token" &&
+              source.consent.kind === "connection_template" &&
+              source.consent.revocationRequestedBy === undefined &&
+              source.consent.revokedAt === undefined)) &&
           source.connectionTemplateId !== undefined &&
-          source.consent.kind === "connection_template" &&
-          source.consent.revocationRequestedBy === undefined &&
-          source.consent.revokedAt === undefined &&
           source.connectionTemplateId ===
-            revisionCredentialSourceSnapshot(revision, sourceRef.id)?.connectionTemplate?.id &&
-          deployment.bindings.some(
-            ({ consumer, sourceRef: bound }) =>
-              consumer.kind === "credential_source" && bound.id === sourceRef.id,
-          );
-        if (!pushedBinding || (!isRepositorySource && !isDirectOAuthSource)) {
+            revisionCredentialSourceSnapshot(revision, sourceRef.id)?.connectionTemplate?.id;
+        if (!pushedBinding || (!isRepositorySource && !isDirectToken)) {
           return refuseRenewal("revision_or_source_invalid", warningEvent);
         }
         if (snapshot.withdrawals.length > 0 || hasRepositoryWithdrawal) {

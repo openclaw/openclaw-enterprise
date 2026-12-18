@@ -30,51 +30,33 @@ export type CredentialSourceManagementMetadata = Readonly<
   CredentialSourceMetadata & { readonly status?: CredentialSourceStatus }
 >;
 
-export function workloadIdentityMetadata(source: Readonly<GcpWorkloadIdentitySource>) {
-  const {
-    id,
-    namespaceId,
-    name,
-    type,
-    state,
-    createdAt,
-    connectionTemplateId,
-    serviceAccountEmail,
-  } = source;
-  return Object.freeze({
-    id,
-    namespaceId,
-    name,
-    type,
-    state,
-    createdAt,
-    connectionTemplateId,
-    serviceAccountEmail,
-    ref: credentialSourceRef(source),
-  });
-}
-
 export function credentialSourceMetadata(
-  source: Readonly<StaticCredentialSource>,
-  status?: CredentialSourceStatus,
-): Readonly<
-  Extract<CredentialSourceMetadata, { type: "static" }> & {
-    readonly status?: CredentialSourceStatus;
+  source: Readonly<StaticCredentialSource | GcpWorkloadIdentitySource>,
+): CredentialSourceMetadata {
+  const { id, namespaceId, name, state, createdAt } = source;
+  const common = {
+    id,
+    namespaceId,
+    name,
+    state,
+    createdAt,
+    ref: Object.freeze(credentialSourceRef(source)),
+  };
+  if (source.type === "gcp-workload-identity") {
+    return Object.freeze({
+      ...common,
+      type: source.type,
+      connectionTemplateId: source.connectionTemplateId,
+      serviceAccountEmail: source.serviceAccountEmail,
+    });
   }
-> {
   return Object.freeze({
-    id: source.id,
-    namespaceId: source.namespaceId,
-    name: source.name,
+    ...common,
     type: source.type,
     ...(source.connectionTemplateId === undefined
       ? {}
       : { connectionTemplateId: source.connectionTemplateId }),
     config: source.config,
-    state: source.state,
-    createdAt: source.createdAt,
-    ref: Object.freeze(credentialSourceRef(source)),
-    ...(status === undefined ? {} : { status }),
   });
 }
 

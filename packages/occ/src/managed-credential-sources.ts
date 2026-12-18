@@ -27,7 +27,6 @@ import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
 import {
   credentialSourceMetadata,
-  workloadIdentityMetadata,
   githubAppCredentialSourceMetadata,
   credentialSourceRef,
 } from "./credential-source-metadata.ts";
@@ -466,7 +465,7 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
       created.connectionTemplateId === registration.connectionTemplateId &&
       created.serviceAccountEmail === registration.serviceAccountEmail
     ) {
-      metadata = workloadIdentityMetadata(created);
+      metadata = credentialSourceMetadata(created);
     } else if (
       registration.type === "github-app-installation" &&
       created.type === "github-app-installation" &&

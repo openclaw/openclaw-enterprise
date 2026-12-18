@@ -1,6 +1,6 @@
 import { randomUUID, timingSafeEqual } from "node:crypto";
 
-import { isName, SecretValue } from "@openclaw-enterprise/contracts";
+import { isName, SecretValue, usesSharedTokenLifecycle } from "@openclaw-enterprise/contracts";
 import type {
   AccessBinding,
   CredentialRefreshStatus,
@@ -77,10 +77,6 @@ const allClientScopes = Object.freeze(["installation", "namespace"] as const);
 const removedCredential = JSON.stringify({ removed: true });
 // An expired, newly versioned projection retires the old token without copying its bytes.
 const expiredGitHubProjection = "expired-github-app-credential";
-
-function usesSharedTokenLifecycle(source: CredentialSource) {
-  return source.type === "oauth2-refresh-token" || source.type === "gcp-workload-identity";
-}
 
 function checkLifecycle(config: SourceLifecycleConfig): void {
   if (Object.keys(config.settings).length !== 0) {
@@ -710,7 +706,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     if (found?.state !== "ready") {
       throw new ResourceStateConflictError("The credential source is unavailable.");
     }
-    if (usesSharedTokenLifecycle(found)) {
+    if (usesSharedTokenLifecycle(found.type)) {
       if (!this.tokens) {
         throw new ResourceStateConflictError("Access token custody is unavailable.");
       }
@@ -751,7 +747,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     if (found.type === "static") {
       return this.verifyStaticProjection(source, projected, signal);
     }
-    if (usesSharedTokenLifecycle(found)) {
+    if (usesSharedTokenLifecycle(found.type)) {
       if (!this.tokens) {
         return { conflict: "Access token custody is unavailable." };
       }
@@ -861,7 +857,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     if (found?.state !== "ready") {
       throw new ResourceStateConflictError("The credential source is unavailable.");
     }
-    if (usesSharedTokenLifecycle(found)) {
+    if (usesSharedTokenLifecycle(found.type)) {
       const token = await withComputeAbortSignal(signal, async () =>
         this.tokens?.resolve(
           this.tokenRef(ref),
@@ -911,7 +907,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     if (found?.state !== "ready") {
       throw new ResourceStateConflictError("The credential source is unavailable.");
     }
-    if (usesSharedTokenLifecycle(found)) {
+    if (usesSharedTokenLifecycle(found.type)) {
       if (!this.tokens) {
         throw new ResourceStateConflictError("Access token custody is unavailable.");
       }
@@ -1189,7 +1185,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     if (found?.state !== "ready") {
       throw new ResourceStateConflictError("The credential source is unavailable.");
     }
-    if (usesSharedTokenLifecycle(found)) {
+    if (usesSharedTokenLifecycle(found.type)) {
       const status = await withComputeAbortSignal(signal, async () =>
         this.tokens?.status(this.tokenRef(ref), signal),
       );

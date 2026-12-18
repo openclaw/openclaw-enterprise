@@ -2340,9 +2340,6 @@ function repositories(
                 nextRefreshAt: schedule.nextRefreshAt,
               };
       snapshot.connectionTokenCustody.set(key, storedCopy(next));
-      if (typeof schedule === "object") {
-        await recordGrantedScopes(namespaceId, sourceId, schedule.grantedScopes);
-      }
     },
     listDueAccessTokenSources: async (tokenServiceInstanceId, limit, afterSourceId) =>
       [...snapshot.credentialSources.values()]

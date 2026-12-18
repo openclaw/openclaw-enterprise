@@ -96,7 +96,7 @@ function templateFromRow(row: Row): Readonly<ConnectionTemplate> {
     id: text(row, "id"),
     ...(row.namespace_id === null ? {} : { namespaceId: text(row, "namespace_id") }),
     displayName: text(row, "display_name"),
-    current: row.static_key === true ? explicitVersionFromRow(row) : versionFromRow(row),
+    current: row.template_mode === "oauth" ? versionFromRow(row) : explicitVersionFromRow(row),
     createdAt: timestamp(row, "created_at"),
   });
 }
@@ -114,8 +114,8 @@ function explicitVersionFromRow(row: Row): ConnectionTemplateVersion {
   }
   return {
     mode:
-      row.destination_mode === "static" || row.destination_mode === "gcp-workload-identity"
-        ? row.destination_mode
+      row.template_mode === "static" || row.template_mode === "gcp-workload-identity"
+        ? row.template_mode
         : invalid(),
     templateId: text(row, "id"),
     version: integer(row, "current_version"),
@@ -128,9 +128,9 @@ async function insertVersion(
   client: PostgresQueryClient,
   version: ConnectionTemplateVersion,
 ): Promise<void> {
-  if (version.mode === "static" || version.mode === "gcp-workload-identity") {
+  if (version.mode !== "oauth") {
     await client.query(
-      "INSERT INTO occ.static_key_template_versions (template_id, version, destinations, created_at, mode) VALUES ($1, $2, $3, $4, $5)",
+      "INSERT INTO occ.static_key_template_versions (template_id, version, destinations, created_at) VALUES ($1, $2, $3, $4)",
       [
         version.templateId,
         version.version,
@@ -140,7 +140,6 @@ async function insertVersion(
           ),
         ),
         version.createdAt,
-        version.mode,
       ],
     );
     return;
@@ -182,8 +181,8 @@ export function postgresConnectionTemplates(
   const selectTemplates = async (where: string, values: unknown[]) =>
     (
       await client.query(
-        `SELECT t.id, t.namespace_id, t.display_name, t.created_at, t.static_key, t.current_version,
-                k.mode AS destination_mode, k.destinations AS static_destinations, k.created_at AS static_created_at, ${versionColumns}
+        `SELECT t.id, t.namespace_id, t.display_name, t.created_at, t.mode AS template_mode, t.current_version,
+                k.destinations AS static_destinations, k.created_at AS static_created_at, ${versionColumns}
          FROM occ.connection_templates t
          LEFT JOIN occ.oauth_connection_template_versions v
            ON v.template_id = t.id AND v.version = t.current_oauth_version
@@ -233,7 +232,7 @@ export function postgresConnectionTemplates(
       await requireInitialized();
       // The current-version foreign key is deferred, so the template row goes in first.
       await client.query(
-        `INSERT INTO occ.connection_templates (id, namespace_id, display_name, current_version, created_at, static_key)
+        `INSERT INTO occ.connection_templates (id, namespace_id, display_name, current_version, created_at, mode)
          VALUES ($1, $2, $3, $4, $5, $6)`,
         [
           template.id,
@@ -241,7 +240,7 @@ export function postgresConnectionTemplates(
           template.displayName,
           template.current.version,
           template.createdAt,
-          template.current.mode === "static" || template.current.mode === "gcp-workload-identity",
+          template.current.mode,
         ],
       );
       await insertVersion(client, template.current);

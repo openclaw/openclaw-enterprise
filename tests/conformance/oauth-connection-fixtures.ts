@@ -19,24 +19,28 @@ export async function oauthCustody(
   const driver = createTestSecretDriver();
   const service = new AccessTokenGrantStore(driver);
   const worker = new AccessTokenGrantStore(driver);
-  const { custody, schedule } = await service.create(
-    {
-      sourceType: "oauth2-refresh-token",
-      sourceId: "source",
-      secret: {
-        installationId: "ins_test",
-        id: JSON.stringify(["token_service", "instance", "credential_source", "ns_test", "source"]),
-      },
+  const custody = {
+    sourceType: "oauth2-refresh-token" as const,
+    sourceId: "source",
+    secret: {
+      installationId: "ins_test",
+      id: JSON.stringify(["token_service", "instance", "credential_source", "ns_test", "source"]),
     },
-    grant,
-    t.signal,
-  );
+  };
+  const { schedule } = await service.create(custody, grant, t.signal);
   const client: OAuthConnectionClient = {
     registration,
     fetchToken: (request) =>
       issuer.operations.fetchToken({ setup: "manual", tokenUrl: registration.tokenUrl }, request),
   };
-  return { driver, custody, schedule, service, worker, client };
+  return {
+    driver,
+    custody: { ...custody, resolveClient: async () => client },
+    schedule,
+    service,
+    worker,
+    client,
+  };
 }
 
 export function rotatedTokens() {

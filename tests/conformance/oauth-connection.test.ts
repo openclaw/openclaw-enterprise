@@ -154,7 +154,7 @@ test("the Source determines whether a grant must contain a refresh token", async
   // If a restore puts the wrong Secret under an OAuth Source, refuse to deliver or renew it.
   await assert.rejects(store.observe(oauth, t.signal, 0), /Invalid access token custody/);
   await assert.rejects(
-    store.renew(oauth, t.signal, async () => assert.fail()),
+    store.renew({ ...oauth, resolveClient: async () => assert.fail() }, t.signal),
     /Invalid access token custody/,
   );
   await store.delete(oauth, t.signal);
@@ -229,6 +229,7 @@ test("the Token Service keeps the first access token in custody and serializes r
     ...client,
     readSecret: async () => rotatedClientSecret,
   });
+  const renewal = { ...custody, resolveClient };
   const stored = await driver.withValue(custody.secret, async (value) => value);
   assert.ok(!stored.includes(clientSecret));
   assert.equal(Object.hasOwn(JSON.parse(stored), "clientSecret"), false);
@@ -245,8 +246,8 @@ test("the Token Service keeps the first access token in custody and serializes r
   assert.deepEqual(schedule, {
     version: accepted.version,
     nextRefreshAt: accepted.nextRefreshAt,
-    grantedScopes: accepted.grantedScopes,
   });
+  assert.deepEqual(accepted.grantedScopes, grant.grantedScopes);
   assert.deepEqual(Object.keys(accepted).sort(), [
     "accessToken",
     "expiresAt",
@@ -273,12 +274,12 @@ test("the Token Service keeps the first access token in custody and serializes r
     },
     { times: 1 },
   );
-  const renewing = service.renew(custody, t.signal, resolveClient);
+  const renewing = service.renew(renewal, t.signal);
   await renewalSent.promise;
   // The renewal claim has its own deadline. The projected token still has its issued expiry.
   assert.deepEqual(await verify(accepted.version, first), firstProjection);
   t.mock.timers.tick(12_000);
-  assert.equal((await worker.renew(custody, t.signal, resolveClient)).state, "pending");
+  assert.equal((await worker.renew(renewal, t.signal)).state, "pending");
   respond.resolve();
   assert.equal((await renewing).state, "ready");
   assert.equal(requests.length, 2);
@@ -299,10 +300,7 @@ test("the Token Service keeps the first access token in custody and serializes r
   // The sender recovers after the successor's scheduled renewal time. Its earlier published
   // version still identifies a delivery retry, so the worker can project the unexpired successor.
   t.mock.timers.tick(65_000);
-  assert.equal(
-    (await worker.renew(custody, t.signal, resolveClient, accepted.version)).state,
-    "ready",
-  );
+  assert.equal((await worker.renew(renewal, t.signal, accepted.version)).state, "ready");
   const successor = (await worker.observe(custody, t.signal, 0)).token;
   assert.ok(successor);
   assert.equal(successor.version, renewed.version);
@@ -311,10 +309,7 @@ test("the Token Service keeps the first access token in custody and serializes r
   // A grant rotation persists across service instances. The issuer tries to add write back on the next refresh.
   t.mock.timers.tick(60_000);
   assert.equal((await worker.observe(custody, t.signal, 0)).token, undefined);
-  assert.equal(
-    (await worker.renew(custody, t.signal, resolveClient)).failureCode,
-    "grant_scope_mismatch",
-  );
+  assert.equal((await worker.renew(renewal, t.signal)).failureCode, "grant_scope_mismatch");
   const refusedRequest = requests[2]?.parameters;
   assert.ok(refusedRequest);
   assert.equal(refusedRequest.get("refresh_token"), rotatedGrant);
@@ -325,7 +320,7 @@ test("the Token Service keeps the first access token in custody and serializes r
     failureCode: "grant_scope_mismatch",
     recoveryAction: "reauthorize",
   });
-  await worker.renew(custody, t.signal, resolveClient, renewed.version);
+  await worker.renew(renewal, t.signal, renewed.version);
   assert.equal(requests.length, 3, "even an operator rotation cannot replay a refused grant");
   await service.delete(custody, t.signal);
   await assert.rejects(
@@ -340,7 +335,7 @@ registerOAuthRenewalClaimCases();
 registerOAuthRenewalRefusalCases();
 
 test("disconnect fences an in-flight OAuth refresh response", async (t) => {
-  const { driver, custody, service, worker, client, issuer } = await rotatingGrant(t);
+  const { driver, custody, service, worker, issuer } = await rotatingGrant(t);
   const received = Promise.withResolvers<void>();
   const respond = Promise.withResolvers<void>();
   t.after(() => respond.resolve());
@@ -349,11 +344,10 @@ test("disconnect fences an in-flight OAuth refresh response", async (t) => {
     await respond.promise;
     return rotatedTokens();
   });
-  const resolveClient = async () => client;
   assert.equal((await worker.observe(custody, t.signal)).status.state, "ready");
   const accepted = (await worker.observe(custody, t.signal, 0)).token;
   assert.ok(accepted);
-  const refreshing = worker.renew(custody, t.signal, resolveClient, accepted.version);
+  const refreshing = worker.renew(custody, t.signal, accepted.version);
   await received.promise;
   // Retire the exact custody identity after the issuer consumed the old refresh token and before its reply.
   await service.delete(custody, t.signal);

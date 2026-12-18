@@ -156,7 +156,7 @@ const reviewedImports: ReviewedModules = {
   "backends/token-service/oauth-connection.ts": {
     "node:crypto": ["randomUUID"],
     "node:timers/promises": ["setTimeout"],
-    "@openclaw-enterprise/contracts": ["isOAuthScopeToken"],
+    "@openclaw-enterprise/contracts": ["isOAuthScopeToken", "usesSharedTokenLifecycle"],
     "@openclaw-enterprise/occ": [
       "BrowserAuthorizationError",
       "CredentialDeliveryFailedError",

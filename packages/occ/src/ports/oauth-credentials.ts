@@ -33,7 +33,6 @@ export interface OAuthCredentialReadRepository {
 type ScheduledTokenRefresh = {
   readonly scheduledVersion: string;
   readonly nextRefreshAt: string;
-  readonly grantedScopes: readonly string[];
 };
 
 type TokenRefreshSchedule = "due" | "stopped" | ScheduledTokenRefresh;

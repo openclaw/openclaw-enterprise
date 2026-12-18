@@ -331,7 +331,7 @@ export async function prepareOccTokenServiceProviderCopy(input: {
       // API renewal can commit a new grant before the Proxy acknowledges delivery.
       throw new ActivationPendingError(
         "CREDENTIAL_ACTIVATION_PENDING",
-        "The OpenShell Provider is waiting for the current OAuth credential.",
+        "The OpenShell Provider is waiting for the current access token.",
       );
     }
     return prepared;

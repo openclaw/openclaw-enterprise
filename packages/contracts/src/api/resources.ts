@@ -1074,6 +1074,7 @@ export const CredentialSourceSchema = Type.Union(
       {
         ...CredentialSourceCommon,
         type: Type.Literal("gcp-workload-identity"),
+        directCapable: DirectCapable,
         serviceAccountEmail: Type.String(),
         connectionTemplateId: ConnectionTemplateId,
       },

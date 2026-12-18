@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 
 import {
   isLabelGlob,
+  usesSharedTokenLifecycle,
   injectionRequestMatch,
   isCanonicalRepositoryGrantList,
   bindingUsesHeader,
@@ -549,10 +550,10 @@ export function compileStockRoutes(
       });
     } else if (binding.consumer.kind === "credential_source") {
       const snapshot = snapshotsBySourceId.get(binding.sourceRef.id);
-      if (snapshot?.sourceType !== "static" && snapshot?.sourceType !== "oauth2-refresh-token") {
+      const rotating = usesSharedTokenLifecycle(snapshot?.sourceType);
+      if (snapshot?.sourceType !== "static" && !rotating) {
         throw new Error("Unsupported Strands Box direct credential source type.");
       }
-      const rotating = snapshot.sourceType === "oauth2-refresh-token";
       const section = `api_${directApiIndex++}`;
       // Box 0.3.3 requires env:// secret.env to match the outer env name, whereas credsd://
       // supports arbitrary admitted secret.env names with zero direct keys in launcher env.

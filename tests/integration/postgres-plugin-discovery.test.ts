@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { join } from "node:path";
 import test from "node:test";
 import googleExample from "../../apps/controller/plugins/oce-google-workspace/ai.openclaw.oce/connection-templates/google-workspace.json" with { type: "json" };
 
@@ -15,6 +16,7 @@ import {
   installationControllerOptions,
 } from "../../apps/controller/src/composition/installation-config.ts";
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
+import { readGoogleIdentity } from "../../apps/controller/src/composition/token-service.ts";
 import type {
   AgentPluginCredentialSlot,
   ConnectionTemplate,
@@ -37,6 +39,8 @@ import {
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
+import { googleWorkloadIdentity } from "../helpers/google-workload-identity.ts";
+import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { waitFor, waitUntil } from "../helpers/wait-for.ts";
 import { deferred } from "../helpers/deferred.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
@@ -119,7 +123,7 @@ test(
     const importedHost = "tools.import-example.test";
     const importedUrl = `https://${importedHost}/mcp`;
     const importedSecret = randomUUID();
-    let expectedImportedBearer = importedSecret;
+    let expectedImportedBearer: string = importedSecret;
     const importedMethods: string[] = [];
     const google = managedMcpInstalls.find(({ server }) => server === "gmail");
     assert.ok(google);
@@ -312,6 +316,7 @@ test(
     const ownerId = "occ";
     const storeIdentity = randomUUID();
     const instanceId = await controller.activateTokenServiceInstance(ownerId, storeIdentity);
+    const googleToken = join(await temporaryDirectory(t, "google-workload-"), "token");
     const owner = new OCCTokenServiceDriver(
       ownerId,
       controller.installation.id,
@@ -327,6 +332,12 @@ test(
         async () => {
           deliveryStarted.resolve();
           await releaseDelivery.promise;
+        },
+        {
+          readGoogleIdentity() {
+            const identity = readGoogleIdentity();
+            return identity === "gke" ? identity : { ...identity, file: googleToken };
+          },
         },
       ),
     );
@@ -1714,6 +1725,76 @@ test(
       toolName: "get_allowed",
     };
     assert.deepEqual(admittedCalls[0]!.requestPolicy, expectedCall);
+
+    await t.test(
+      "WIF must allow POST to the MCP server before discovery and deployment",
+      async (scenario) => {
+        const serviceAccountEmail = "tools@project.iam.gserviceaccount.com";
+        const federation = await googleWorkloadIdentity(scenario, serviceAccountEmail, googleToken);
+        await federation.projectToken();
+        const mode = "gcp-workload-identity";
+        const endpoint = { host: importedHost, port: 443, path: "/mcp" };
+        const template = await inject(
+          "POST",
+          "/connection-templates",
+          {
+            namespaceId,
+            displayName: "Hosted MCP service account",
+            mode,
+            // Neither GET on the right path nor POST on a sibling grants discovery.
+            destinations: [
+              { ...endpoint, methods: ["GET"] },
+              { ...endpoint, path: "/other", methods: ["POST"] },
+            ],
+          },
+          app,
+        );
+        assert.equal(template.statusCode, 201, template.body);
+        const connectionTemplateId = template.json().data.id;
+        const enrolled = await inject(
+          "POST",
+          `${path}/credential-sources`,
+          {
+            type: mode,
+            name: "MCP service account",
+            connectionTemplateId,
+            serviceAccountEmail,
+          },
+          app,
+        );
+        assert.equal(enrolled.statusCode, 201, enrolled.body);
+        const wifId = enrolled.json().data.id;
+        const before = importedMethods.length;
+        const denied = await readImported(custom.id, wifId);
+        assert.equal(denied.statusCode, 409, denied.body);
+        assert.equal(importedMethods.length, before);
+
+        const allowed = await inject(
+          "PATCH",
+          "/connection-templates/" + connectionTemplateId,
+          {
+            mode,
+            destinations: [{ ...endpoint, methods: ["POST"] }],
+          },
+          app,
+        );
+        assert.equal(allowed.statusCode, 200, allowed.body);
+        expectedImportedBearer = federation.tokens[0]!;
+        const tools = await readImported(custom.id, wifId);
+        assert.equal(tools.statusCode, 200, tools.body);
+        assert.deepEqual(new Set(importedMethods.slice(before)), new Set(["POST"]));
+        const saved = await saveImport(custom.id, custom.digest, wifId, "get_allowed");
+        assert.equal(saved.statusCode, 200, saved.body);
+        const revision = await deployImport();
+        const binding = revision.credentialDeployment!.bindings.find(
+          ({ sourceRef }) => sourceRef.id === wifId,
+        );
+        assert.deepEqual(binding?.injectionPolicy.allowedRequests, importRules);
+        assert.equal(JSON.stringify(revision).includes(expectedImportedBearer), false);
+        expectedImportedBearer = importedSecret;
+      },
+    );
+
     // MCP-only release bound to an OAuth Source also passes through the imported catalog.
     // Using a known provider URL here checks OAuth binding, while the earlier static case
     // ensures that a server absent from every bundled plugin is deployable.

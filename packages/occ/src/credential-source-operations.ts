@@ -11,7 +11,6 @@ import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
 import {
   credentialSourceMetadata,
-  workloadIdentityMetadata,
   githubAppCredentialSourceMetadata,
   oauthCredentialSourceMetadata,
   type CredentialSourceManagementMetadata,
@@ -139,7 +138,7 @@ export function createCredentialSourceOperations(dependencies: CredentialSourceD
           throw new ResourceStateConflictError("The credential Source was retired during renewal.");
         }
         if (current.type === "gcp-workload-identity") {
-          return workloadIdentityMetadata(current);
+          return credentialSourceMetadata(current);
         }
         return current.type === "github-app-installation"
           ? githubAppCredentialSourceMetadata(current)
@@ -190,10 +189,7 @@ export function createCredentialSourceOperations(dependencies: CredentialSourceD
       }
       return source;
     });
-    if (source.type === "gcp-workload-identity") {
-      return workloadIdentityMetadata(source);
-    }
-    if (source.type === "static") {
+    if (source.type === "static" || source.type === "gcp-workload-identity") {
       return credentialSourceMetadata(source);
     }
     if (source.type === "github-app-installation") {
@@ -249,13 +245,10 @@ export function createCredentialSourceOperations(dependencies: CredentialSourceD
             if (source.type === "github-app-installation") {
               return githubAppCredentialSourceMetadata(source);
             }
-            if (source.type === "gcp-workload-identity") {
-              return workloadIdentityMetadata(source);
-            }
             const metadata =
-              source.type === "static"
-                ? credentialSourceMetadata(source)
-                : await oauthCredentialSourceMetadata(view, source);
+              source.type === "oauth2-refresh-token"
+                ? await oauthCredentialSourceMetadata(view, source)
+                : credentialSourceMetadata(source);
             return source.connectionTemplateId === undefined
               ? metadata
               : Object.freeze({

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { isOAuthScopeToken } from "@openclaw-enterprise/contracts";
+import { isOAuthScopeToken, usesSharedTokenLifecycle } from "@openclaw-enterprise/contracts";
 import type {
   OAuthCredentialSource,
   GcpWorkloadIdentitySource,
@@ -29,10 +29,19 @@ import { createRefreshAttempt } from "./oauth-refresh-attempt.ts";
 type RenewalOperation = <T>(signal: AbortSignal, operation: () => Promise<T>) => Promise<T>;
 
 type GrantSource = OAuthCredentialSource | GcpWorkloadIdentitySource;
-type GrantCustody = Pick<OAuthTokenCustody, "sourceId" | "secret"> & {
-  readonly sourceType: GrantSource["type"];
-  readonly mint?: (signal: AbortSignal) => Promise<ApprovedGrant>;
+type GrantCustody<Source extends GrantSource = GrantSource> = Pick<
+  OAuthTokenCustody,
+  "sourceId" | "secret"
+> & {
+  readonly sourceType: Source["type"];
 };
+type OAuthRenewal = GrantCustody<OAuthCredentialSource> & {
+  readonly resolveClient: () => Promise<OAuthIssuerClient>;
+};
+type WorkloadIdentityRenewal = GrantCustody<GcpWorkloadIdentitySource> & {
+  readonly issue: (signal: AbortSignal) => Promise<ApprovedGrant>;
+};
+type GrantRenewal = OAuthRenewal | WorkloadIdentityRenewal;
 type TokenSourceRef = Pick<OAuthTokenCustody, "namespaceId" | "sourceId">;
 type TokenCustodyRef = Pick<OAuthTokenCustody, "namespaceId" | "sourceId" | "secret">;
 
@@ -315,7 +324,6 @@ export class AccessTokenGrantStore {
       schedule: {
         version: initial.version,
         nextRefreshAt: initial.renewAt,
-        grantedScopes: initial.grantedScopes,
       },
     };
   }
@@ -341,9 +349,8 @@ export class AccessTokenGrantStore {
   }
 
   async renew(
-    custody: GrantCustody,
+    custody: GrantRenewal,
     signal: AbortSignal,
-    resolveClient: () => Promise<OAuthIssuerClient>,
     scheduledVersion?: string,
     scheduleIndependentDelivery?: () => Promise<void>,
   ): Promise<OAuthConnectionStatus & { readonly credentialUpdated?: true }> {
@@ -377,10 +384,10 @@ export class AccessTokenGrantStore {
     if (current.version !== scheduledVersion && Date.parse(renewAfter) > Date.now()) {
       return observed;
     }
-    if (custody.mint) {
+    if (custody.sourceType === "gcp-workload-identity") {
       // Unlike a rotating refresh grant, minting a short-lived token spends no
       // secret. A failed exchange leaves the current value and schedule intact.
-      const next = ready(await custody.mint(signal));
+      const next = ready(await custody.issue(signal));
       await scheduleIndependentDelivery?.();
       signal.throwIfAborted();
       if (!(await this.secrets.compareAndSwap(custody.secret, previous, JSON.stringify(next)))) {
@@ -416,7 +423,7 @@ export class AccessTokenGrantStore {
     try {
       const issued = await exchangeGrant(
         { refreshToken, grantedScopes },
-        await resolveClient(),
+        await custody.resolveClient(),
         tokenSignal,
         attempt,
       );
@@ -666,7 +673,6 @@ export class RenewableAccessTokens {
         await unit.oauthCredentials.recordTokenSchedule(source.namespaceId, source.id, {
           scheduledVersion: schedule.version,
           nextRefreshAt: schedule.nextRefreshAt,
-          grantedScopes: schedule.grantedScopes,
         });
         signal.throwIfAborted();
         return created;
@@ -765,52 +771,51 @@ export class RenewableAccessTokens {
         ref.namespaceId,
         ref.sourceId,
       );
-      if (source === undefined || source.state !== "ready") {
+      if (source?.state !== "ready" || !usesSharedTokenLifecycle(source.type)) {
         return undefined;
       }
-      if (source.type === "gcp-workload-identity") {
-        const custody = this.checkCustody(
-          ref,
-          await view.oauthCredentials.findTokenCustody(ref.namespaceId, ref.sourceId),
-        );
-        return (
-          custody && {
-            ...custody,
-            sourceType: source.type,
-            mint: (signal: AbortSignal) =>
-              issueGoogleAccessToken(source.serviceAccountEmail, signal, this.readGoogleIdentity),
-            mcpScopes: undefined,
-          }
-        );
-      }
-      if (
-        source.type !== "oauth2-refresh-token" ||
-        source.consent.revocationRequestedBy !== undefined
-      ) {
+      const consent = source.type === "oauth2-refresh-token" ? source.consent : undefined;
+      if (consent?.revocationRequestedBy !== undefined) {
         return undefined;
       }
       let mcpScopes: readonly string[] | undefined;
-      if (source.consent.kind === "connection_template") {
+      if (consent?.kind === "connection_template") {
         // An upgrade preserves the original grant for retirement. Saving a newer
         // Template cannot authorize credentials issued under its unconfigured version.
         const version = source.connectionTemplateId
           ? await view.connectionTemplates.findOAuthConnectionTemplateVersion(
               source.connectionTemplateId,
-              source.consent.version,
+              consent.version,
             )
           : undefined;
         if (!version?.oauthMetadata.configured) {
           return "reauthorize" as const;
         }
         if (version.oauthMetadata.setup === "mcp_discovery") {
-          mcpScopes = source.consent.grantedScopes;
+          mcpScopes = consent.grantedScopes;
         }
       }
       const custody = this.checkCustody(
         ref,
         await view.oauthCredentials.findTokenCustody(ref.namespaceId, ref.sourceId),
       );
-      return custody && { ...custody, sourceType: source.type, mcpScopes };
+      if (!custody) {
+        return undefined;
+      }
+      if (source.type === "gcp-workload-identity") {
+        return {
+          ...custody,
+          sourceType: source.type,
+          issue: (signal: AbortSignal) =>
+            issueGoogleAccessToken(source.serviceAccountEmail, signal, this.readGoogleIdentity),
+        };
+      }
+      return {
+        ...custody,
+        sourceType: source.type,
+        resolveClient: () => this.resolveClient(ref),
+        mcpScopes,
+      };
     });
   }
 
@@ -829,7 +834,7 @@ export class RenewableAccessTokens {
     });
   }
 
-  private renew(ref: TokenSourceRef, custody: GrantCustody, expectedVersion?: string) {
+  private renew(ref: TokenSourceRef, custody: GrantRenewal, expectedVersion?: string) {
     const key = `${ref.namespaceId}/${ref.sourceId}`;
     const current = this.renewing.get(key);
     if (current) {
@@ -846,7 +851,6 @@ export class RenewableAccessTokens {
         .renew(
           custody,
           signal,
-          () => this.resolveClient(ref),
           expectedVersion,
           this.independentRecipients ? () => this.scheduleIndependentDelivery(ref) : undefined,
         )
@@ -941,17 +945,24 @@ export class RenewableAccessTokens {
                 return;
               }
             }
-            if (actual.schedule || actual.state === "failed") {
+            if (actual.schedule) {
+              const { version, nextRefreshAt, grantedScopes } = actual.schedule;
+              await unit.oauthCredentials.recordTokenSchedule(ref.namespaceId, ref.sourceId, {
+                scheduledVersion: version,
+                nextRefreshAt,
+              });
+              if (source.type === "oauth2-refresh-token") {
+                await unit.oauthCredentials.recordGrantedScopes(
+                  ref.namespaceId,
+                  ref.sourceId,
+                  grantedScopes,
+                );
+              }
+            } else if (actual.state === "failed") {
               await unit.oauthCredentials.recordTokenSchedule(
                 ref.namespaceId,
                 ref.sourceId,
-                actual.schedule
-                  ? {
-                      scheduledVersion: actual.schedule.version,
-                      nextRefreshAt: actual.schedule.nextRefreshAt,
-                      grantedScopes: actual.schedule.grantedScopes,
-                    }
-                  : "stopped",
+                "stopped",
               );
             }
           });
@@ -1023,6 +1034,7 @@ export class RenewableAccessTokens {
         const { grantedScopes } = current.token;
         if (
           purpose === "use" &&
+          active.sourceType === "oauth2-refresh-token" &&
           active.mcpScopes &&
           grantedScopes.length < active.mcpScopes.length
         ) {

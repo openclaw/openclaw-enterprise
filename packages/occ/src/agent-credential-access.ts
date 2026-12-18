@@ -440,18 +440,10 @@ export function createAgentCredentialAccess({
       );
     }
     const current = template.current;
-    if (source.type === "gcp-workload-identity") {
-      if (label !== "model" || current.mode !== source.type) {
+    if (source.type === "static" || source.type === "gcp-workload-identity") {
+      if (current.mode !== source.type) {
         throw new ResourceStateConflictError(
-          "Select a Model Provider with the same Google workload identity Template.",
-        );
-      }
-      return { template };
-    }
-    if (source.type === "static") {
-      if (current.mode !== "static") {
-        throw new ResourceStateConflictError(
-          `The static ${label} Source requires a Static Template.`,
+          `The ${label} Source and its Connection Template must use the same authentication method.`,
         );
       }
       return { template };

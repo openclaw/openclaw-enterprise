@@ -3189,15 +3189,15 @@ export const connectionTemplates = occSchema.table(
     }),
     displayName: collatedText("display_name").notNull(),
     currentVersion: integer("current_version").notNull(),
-    staticKey: boolean("static_key").notNull().default(false),
+    mode: text("mode").notNull(),
     installationTemplateId: text("installation_template_id")
       .generatedAlwaysAs(sql`CASE WHEN namespace_id IS NULL THEN id END`)
       .unique(),
     currentOAuthVersion: integer("current_oauth_version").generatedAlwaysAs(
-      sql`CASE WHEN NOT static_key THEN current_version END`,
+      sql`CASE WHEN mode = 'oauth' THEN current_version END`,
     ),
     currentStaticVersion: integer("current_static_version").generatedAlwaysAs(
-      sql`CASE WHEN static_key THEN current_version END`,
+      sql`CASE WHEN mode <> 'oauth' THEN current_version END`,
     ),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
   },
@@ -3224,6 +3224,10 @@ export const connectionTemplates = occSchema.table(
       "connection_templates_display_name_valid",
       sql`length(${table.displayName}) BETWEEN 1 AND 200 AND ${table.displayName} = btrim(${table.displayName})
     AND ${table.displayName} !~ '[[:cntrl:]]'`,
+    ),
+    check(
+      "connection_templates_mode_valid",
+      sql`${table.mode} IN ('oauth','static','gcp-workload-identity')`,
     ),
     check("connection_templates_current_version_positive", sql`${table.currentVersion} >= 1`),
   ],
@@ -3289,7 +3293,6 @@ export const staticKeyTemplateVersions = occSchema.table(
       .notNull()
       .references(() => connectionTemplates.id, { onDelete: "cascade", onUpdate: "restrict" }),
     version: integer("version").notNull(),
-    mode: text("mode").notNull().default("static"),
     destinations: jsonb("destinations")
       .$type<readonly import("@openclaw-enterprise/contracts").HttpRequestDestination[]>()
       .notNull(),
@@ -3297,10 +3300,6 @@ export const staticKeyTemplateVersions = occSchema.table(
   },
   (table) => [
     primaryKey({ columns: [table.templateId, table.version] }),
-    check(
-      "static_key_template_versions_mode_valid",
-      sql`${table.mode} IN ('static','gcp-workload-identity')`,
-    ),
     check("static_key_template_versions_version_positive", sql`${table.version} >= 1`),
     check(
       "static_key_template_versions_destinations_valid",

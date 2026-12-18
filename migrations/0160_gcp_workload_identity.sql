@@ -1,7 +1,27 @@
--- Both modes use the same canonical HTTP destination policy.
-ALTER TABLE occ.static_key_template_versions
-  ADD COLUMN mode text NOT NULL DEFAULT 'static'
-  CONSTRAINT static_key_template_versions_mode_valid CHECK (mode IN ('static','gcp-workload-identity'));
+-- Authentication belongs to the Template. Static keys and Google Workload
+-- Identity share the explicit destination format, not an authentication mode.
+SET CONSTRAINTS ALL IMMEDIATE;
+--> statement-breakpoint
+ALTER TABLE occ.connection_templates
+  DROP COLUMN current_oauth_version,
+  DROP COLUMN current_static_version,
+  ALTER COLUMN static_key DROP DEFAULT;
+--> statement-breakpoint
+ALTER TABLE occ.connection_templates
+  ALTER COLUMN static_key TYPE text USING CASE WHEN static_key THEN 'static' ELSE 'oauth' END;
+--> statement-breakpoint
+ALTER TABLE occ.connection_templates RENAME COLUMN static_key TO mode;
+--> statement-breakpoint
+ALTER TABLE occ.connection_templates
+  ADD CONSTRAINT connection_templates_mode_valid CHECK (mode IN ('oauth','static','gcp-workload-identity')),
+  ADD COLUMN current_oauth_version integer GENERATED ALWAYS AS (CASE WHEN mode = 'oauth' THEN current_version END) STORED,
+  ADD COLUMN current_static_version integer GENERATED ALWAYS AS (CASE WHEN mode <> 'oauth' THEN current_version END) STORED,
+  ADD CONSTRAINT connection_templates_current_oauth_version FOREIGN KEY (id, current_oauth_version)
+    REFERENCES occ.oauth_connection_template_versions(template_id, version) DEFERRABLE INITIALLY DEFERRED,
+  ADD CONSTRAINT connection_templates_current_static_version FOREIGN KEY (id, current_static_version)
+    REFERENCES occ.static_key_template_versions(template_id, version) DEFERRABLE INITIALLY DEFERRED;
+--> statement-breakpoint
+SET CONSTRAINTS ALL DEFERRED;
 --> statement-breakpoint
 ALTER TABLE occ.credential_sources
   DROP CONSTRAINT credential_sources_type_and_state_valid,
@@ -17,31 +37,51 @@ ALTER TABLE occ.credential_sources
     )
   );
 --> statement-breakpoint
+CREATE OR REPLACE FUNCTION occ.guard_connection_template_update() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, occ AS $$
+BEGIN
+  IF NEW.id <> OLD.id OR NEW.created_at <> OLD.created_at OR NEW.namespace_id IS DISTINCT FROM OLD.namespace_id
+    OR NEW.mode <> OLD.mode THEN
+    RAISE EXCEPTION 'connection template identity and authentication method are immutable' USING ERRCODE = '23514';
+  END IF;
+  IF NEW.current_version <> OLD.current_version AND NEW.current_version <> OLD.current_version + 1 THEN
+    RAISE EXCEPTION 'connection template versions advance by one' USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END $$;
+--> statement-breakpoint
+-- A version belongs to the template's immutable authentication method.
 CREATE OR REPLACE FUNCTION occ.check_connection_template_version_mode() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
   PERFORM 1 FROM occ.connection_templates WHERE id = NEW.template_id
-    AND static_key = (TG_TABLE_NAME = 'static_key_template_versions');
+    AND (mode <> 'oauth') = (TG_TABLE_NAME = 'static_key_template_versions');
   IF NOT FOUND THEN
     RAISE EXCEPTION 'connection template version has the wrong authentication method' USING ERRCODE = '23514';
   END IF;
-  IF TG_TABLE_NAME = 'static_key_template_versions' THEN
-    IF EXISTS (SELECT 1 FROM occ.static_key_template_versions
-               WHERE template_id = NEW.template_id AND mode <> NEW.mode) THEN
-      RAISE EXCEPTION 'connection template authentication method is immutable' USING ERRCODE = '23514';
-    END IF;
-  END IF;
   RETURN NEW;
 END $$;
+--> statement-breakpoint
+CREATE OR REPLACE FUNCTION occ.oauth_client_matches_template(p_namespace text,p_template text,p_version integer,p_client text) RETURNS boolean
+LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
+  SELECT EXISTS (
+    SELECT 1 FROM occ.connection_templates t
+    JOIN occ.oauth_connection_template_versions v ON v.template_id=t.id AND v.version=p_version
+    JOIN occ.oauth_clients c ON c.id=p_client AND c.kind='oauth2' AND c.cleanup_after IS NULL
+    WHERE t.id=p_template AND t.mode='oauth' AND (t.namespace_id IS NULL OR t.namespace_id=p_namespace)
+      AND (c.namespace_id IS NULL OR c.namespace_id=p_namespace)
+      AND v.callback_path IS NOT NULL AND c.issuer=v.issuer AND v.token_url=ANY(c.allowed_token_urls)
+      AND (v.mode='manual' OR coalesce(v.observed_metadata->'tokenEndpointAuthMethods',
+           '["client_secret_basic"]'::jsonb) ? c.token_endpoint_auth_method)
+  )
+$$;
 --> statement-breakpoint
 CREATE OR REPLACE FUNCTION occ.guard_source_consent() RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
   IF TG_OP='INSERT' AND NEW.connection_template_id IS NOT NULL THEN
     IF NOT EXISTS (SELECT 1 FROM occ.connection_templates t WHERE t.id=NEW.connection_template_id
       AND (t.namespace_id IS NULL OR t.namespace_id=NEW.namespace_id)
-      AND ((NEW.type='oauth2-refresh-token' AND NOT t.static_key) OR EXISTS (
-        SELECT 1 FROM occ.static_key_template_versions k WHERE k.template_id=t.id
-        AND k.version=t.current_static_version AND k.mode=NEW.type))) THEN
+      AND t.mode = CASE WHEN NEW.type='oauth2-refresh-token' THEN 'oauth' ELSE NEW.type END) THEN
       RAISE EXCEPTION 'Source Template is unavailable or has the wrong mode' USING ERRCODE='23514';
     END IF;
     IF NEW.type='oauth2-refresh-token' AND NOT occ.oauth_client_matches_template(NEW.namespace_id,NEW.connection_template_id,NEW.oauth_consent_version,NEW.oauth_client_id) THEN
@@ -115,7 +155,6 @@ BEGIN
     OR NOT occ.harness_auth_is_valid(auth, owner_namespace, true)
     OR NOT occ.credential_source_snapshots_are_valid(snapshots) THEN RETURN false; END IF;
   -- Keep each public Plugin approval, including requests shared with other owners.
-  -- The NOT VALID constraint below leaves historical revisions readable for cleanup.
   IF spec ? 'plugins' THEN
     IF jsonb_typeof(spec #> '{plugins,publicNetworkRequests}') IS DISTINCT FROM 'array'
       THEN RETURN false; END IF;
@@ -167,7 +206,7 @@ BEGIN
         OR jsonb_typeof(binding #> '{consumer,providerId}') IS DISTINCT FROM 'string'
         OR COALESCE(btrim(binding #>> '{consumer,providerId}'), '') = '' THEN RETURN false; END IF;
     ELSIF binding #>> '{consumer,kind}' = 'plugin' THEN
-      IF snapshot->>'sourceType' NOT IN ('static', 'oauth2-refresh-token')
+      IF snapshot->>'sourceType' NOT IN ('static','oauth2-refresh-token','gcp-workload-identity')
         OR NOT (snapshot ? 'connectionTemplate')
         OR NOT ((binding->'consumer') ?& ARRAY['kind', 'pluginId', 'requirement', 'connection'])
         OR (binding->'consumer') - 'kind' - 'pluginId' - 'requirement' - 'connection' <> '{}'::jsonb
@@ -182,7 +221,7 @@ BEGIN
       IF consumer_key = ANY(consumer_keys) THEN RETURN false; END IF;
       consumer_keys := array_append(consumer_keys, consumer_key);
     ELSIF binding #>> '{consumer,kind}' = 'credential_source' THEN
-      IF snapshot->>'sourceType' NOT IN ('static', 'oauth2-refresh-token')
+      IF snapshot->>'sourceType' NOT IN ('static','oauth2-refresh-token','gcp-workload-identity')
         OR NOT (snapshot ? 'connectionTemplate')
         OR binding->'consumer' <> '{"kind":"credential_source"}'::jsonb
         OR (auth->>'method' = 'credential_source' AND snapshot->>'sourceId' = auth->>'sourceId')
