@@ -209,6 +209,24 @@ function configuredModelSelection(values: Record<string, unknown> | undefined): 
   return isObject(entry) ? entry.model : defaults;
 }
 
+function configuredCatalog(values: Record<string, unknown> | undefined, provider: string) {
+  const providers = objectFields(objectFields(values?.models).providers);
+  return objectFields(providers[provider]).models;
+}
+
+function primaryAndFallbackRefs(defaultModel: unknown, entries: unknown) {
+  const selections = [
+    defaultModel,
+    ...Object.values(objectFields(entries)).map((entry) => objectFields(entry).model),
+  ];
+  return new Set(
+    selections.flatMap((selection) => [
+      modelPrimary(selection),
+      ...(isObject(selection) && isArray(selection.fallbacks) ? selection.fallbacks : []),
+    ]),
+  );
+}
+
 // A selectable catalog row has an explicit runtime policy. A routing hint or wildcard
 // alone does not select another model. The native allow list is optional.
 function configuredChoices(values: Record<string, unknown> | undefined) {
@@ -222,9 +240,7 @@ function configuredChoices(values: Record<string, unknown> | undefined) {
   selected.add(ref.slice(provider.length + 1));
   const policies = objectFields(defaults.models);
   const allow = objectFields(defaults.modelPolicy).allow;
-  const catalog = objectFields(
-    objectFields(objectFields(values?.models).providers)[provider],
-  ).models;
+  const catalog = configuredCatalog(values, provider);
   for (const row of isArray(catalog) ? catalog : []) {
     const id = objectFields(row).id;
     if (typeof id !== "string") {
@@ -1553,9 +1569,7 @@ function renderAgentForm(
       return true;
     }
     const providerId = modelProviderKey(values);
-    const catalog = objectFields(
-      objectFields(objectFields(values.models).providers)[providerId],
-    ).models;
+    const catalog = configuredCatalog(values, providerId);
     if (
       catalog === undefined ||
       (isArray(catalog) &&
@@ -1753,22 +1767,7 @@ function renderAgentForm(
             }),
           )
         : entries;
-    const selections = [
-      nextModel,
-      ...(isObject(nextEntries)
-        ? Object.values(nextEntries).map((entry) => objectFields(entry).model)
-        : []),
-    ];
-    const referencedModels = new Set(
-      selections.flatMap((selection) =>
-        typeof selection === "string"
-          ? [selection]
-          : [
-              modelPrimary(selection),
-              ...(isObject(selection) && isArray(selection.fallbacks) ? selection.fallbacks : []),
-            ],
-      ),
-    );
+    const referencedModels = primaryAndFallbackRefs(nextModel, nextEntries);
     // Keep selected alternatives independently of automatic fallback settings. A
     // provider change drops the old selections along with the old transport.
     const removed = new Set<string>();
@@ -1960,6 +1959,30 @@ function renderAgentForm(
       updateControls();
     });
     updateControls();
+  }
+
+  function applyDiscoveredContextWindows(values: Record<string, unknown>) {
+    const provider = modelProviderKey(values);
+    const catalog = configuredCatalog(values, provider);
+    if (!isArray(catalog)) {
+      return;
+    }
+    const agents = objectFields(values.agents);
+    const refs = primaryAndFallbackRefs(objectFields(agents.defaults).model, agents.entries);
+    const windows = new Map(
+      providers.offered().map(({ id, contextWindow }) => [id, contextWindow]),
+    );
+    for (const row of catalog) {
+      if (!isObject(row) || typeof row.id !== "string" || row.contextWindow !== undefined) {
+        continue;
+      }
+      // Only a primary or fallback can use its full reference. Other prefixes belong to the ID.
+      const id = refs.has(row.id) ? row.id.slice(provider.length + 1) : row.id;
+      const limit = windows.get(id);
+      if (limit !== undefined) {
+        row.contextWindow = limit;
+      }
+    }
   }
 
   function applyDiscoveredModels() {
@@ -4821,6 +4844,10 @@ function renderAgentForm(
       revealField(providers.notice);
       modelSourcePicker.control.focus();
       return;
+    }
+    // Use the current credential's results at submit, not the first lookup in an editable draft.
+    if (harness.value === "openclaw" && providers.selected()?.discovery && !savedConfiguration) {
+      applyDiscoveredContextWindows(values);
     }
     if (!model.value.trim()) {
       feedback.textContent =

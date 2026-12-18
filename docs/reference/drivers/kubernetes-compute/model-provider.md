@@ -64,6 +64,12 @@ not when you publish the provider. The provider stores neither the credential no
 An optional default applies only if the model is available. You can override
 display names, token limits and prices.
 
+For OpenClaw, Create Agent saves the context window that the server reports
+for each selected model. A window set on the Model Provider takes precedence
+at deployment. If neither supplies a window, OCC leaves it unset for OpenClaw
+to resolve. For a server with a lower limit than the model's published capacity,
+set the server's limit on the provider.
+
 OCC lists models from the API Pod, independently of Compute. The provider must
 be reachable from that Pod for discovery to work. OCC rejects redirects and
 limits the lookup to 10 seconds, 4 MiB per response, 10 pages and 10,000 IDs.
@@ -82,6 +88,23 @@ without listing models again.
 Removing a selected model or the Source's Template can block the next deployment.
 OCC does not switch credentials. Running revisions keep their saved route and models.
 A named provider rejects inline Harness overrides.
+
+### Vertex AI with OpenAI Chat Completions
+
+For models that [support Chat Completions on Vertex AI](https://docs.cloud.google.com/gemini/platform/models/migrate/openai),
+open **Add model provider → Presets** and choose **Google Vertex AI**. Enter the
+Google Cloud project ID and location, then select **Apply preset**. Check the
+inference URL and choose a Connection Template that approves the displayed POST.
+
+The preset selects **Specific models** and turns off discovery because Vertex AI
+lists publisher models separately. It keeps any models you entered. If the list
+is empty, it adds [Gemini 3.1 Flash-Lite](https://docs.cloud.google.com/gemini/platform/models/gemini/3-1-flash-lite)
+as an editable default. Use each model’s full endpoint ID, such as
+`google/gemini-3.1-flash-lite`, and check its token limits.
+
+Verify a tool call and the reply that follows it. An Agent can start successfully
+even if its OpenClaw version omits the [thought signature](https://docs.cloud.google.com/gemini/platform/models/capabilities/thinking/thought-signatures)
+that Gemini expects with the tool result.
 
 ## Defaults without a saved provider
 
