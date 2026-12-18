@@ -1006,6 +1006,7 @@
       "ownership": {
         "cases": {
           "gateway readiness rejects a foreign Service before accepting endpoint readiness": "agent/deploy",
+          "a managed Namespace that Kubernetes is deleting is not ready and is not reconciled": "agent/deploy",
           "preparation reuses unchanged applies but repairs drift and recreated resources through the SDK": "agent/deploy",
           "runtime resource deletion rejects foreign resources and retains exact UID preconditions": "agent/deploy",
           "apply receipts treat equivalent manifests with different key order as unchanged": "agent/deploy",
