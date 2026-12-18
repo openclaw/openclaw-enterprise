@@ -386,6 +386,30 @@ export const CreateModels = {
   ...story("createModels"),
   name: "Model choices before credential entry",
 };
+export const CreateCompatibleModels = {
+  ...story("createCompatibleModels"),
+  name: "OpenAI-compatible model list",
+};
+export const CreateCompatibleModelsLoading = {
+  ...story("createCompatibleModelsLoading"),
+  name: "OpenAI-compatible model list loading",
+};
+export const CreateCompatibleModelsMissingKey = {
+  ...story("createCompatibleModelsMissingKey"),
+  name: "OpenAI-compatible model list missing key",
+};
+export const CreateCompatibleModelsEmpty = {
+  ...story("createCompatibleModelsEmpty"),
+  name: "OpenAI-compatible model list empty",
+};
+export const CreateCompatibleModelsDenied = {
+  ...story("createCompatibleModelsDenied"),
+  name: "OpenAI-compatible model list denied",
+};
+export const CreateCompatibleModelsUnavailable = {
+  ...story("createCompatibleModelsUnavailable"),
+  name: "OpenAI-compatible model list unavailable",
+};
 export const CreateModelManual = { ...story("createModelManual"), name: "Enter another model ID" };
 export const CreateGrantDenied = { ...story("createGrantDenied"), name: "Credential access retry" };
 export const CreateInvalid = { ...story("createInvalid"), name: "Invalid JSON" };

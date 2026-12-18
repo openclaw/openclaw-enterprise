@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import test from "node:test";
 import { randomUUID } from "node:crypto";
+import test from "node:test";
 
+import { modelListLookup } from "../../apps/controller/src/connections/model-discovery.ts";
 import { assertApiError } from "../helpers/api-error.ts";
 import type { ModelDiscoveryFixture } from "./secret-api.test.ts";
 
@@ -387,5 +388,76 @@ export function registerModelDiscoveryCases({
       });
     }
     assert.equal(oversizedCancelled, true);
+  });
+
+  test("OpenAI API-key discovery lists models from a caller-supplied HTTPS base URL", async (t) => {
+    const fixture = await createFixture();
+    const namespace = await bootstrapNamespace(fixture);
+    const apiKey = `compatible-discovery-key-${randomUUID()}`;
+    const baseUrl = "https://models.example.test/v1";
+    let requested = "";
+    const addresses = ["1.1.1.1"];
+    t.mock.method(modelListLookup, "resolve", async () => [...addresses]);
+    const transport = t.mock.method(globalThis, "fetch", async (url: string | URL) => {
+      requested = String(url);
+      return Response.json({ data: [{ id: "team/model", display_name: "Team model" }] });
+    });
+    const path = `/namespaces/${namespace.id}/agents/models`;
+    const listed = await request(fixture.app, "POST", path, {
+      body: { provider: "openai", authMethod: "api_key", apiKey, baseUrl },
+    });
+    assert.equal(listed.status, 200);
+    assert.equal(listed.headers.get("cache-control"), "no-store");
+    assert.equal(requested, `${baseUrl}/models`);
+    assert.deepEqual(listed.data, [{ id: "team/model", name: "Team model" }]);
+    assert.equal(JSON.stringify(listed.body).includes(apiKey), false);
+    const refused = await request(fixture.app, "POST", path, {
+      body: {
+        provider: "anthropic",
+        authMethod: "api_key",
+        apiKey,
+        baseUrl: "https://models.example.test/v1",
+      },
+    });
+    assert.equal(refused.status, 400);
+    assert.equal(responseError(refused).code, "MODEL_DISCOVERY_INVALID_REQUEST");
+    const insecure = await request(fixture.app, "POST", path, {
+      body: {
+        provider: "openai",
+        authMethod: "api_key",
+        apiKey,
+        baseUrl: "http://models.example.test/v1",
+      },
+    });
+    assert.equal(insecure.status, 400);
+    assert.equal(responseError(insecure).code, "MODEL_DISCOVERY_INVALID_REQUEST");
+    addresses[0] = "10.1.2.3";
+    const privateFetchCount = transport.mock.callCount();
+    const privateDestination = await request(fixture.app, "POST", path, {
+      body: { provider: "openai", authMethod: "api_key", apiKey, baseUrl },
+    });
+    assert.equal(privateDestination.status, 400);
+    assert.equal(responseError(privateDestination).code, "MODEL_DISCOVERY_INVALID_REQUEST");
+    const loopback = await request(fixture.app, "POST", path, {
+      body: {
+        provider: "openai",
+        authMethod: "api_key",
+        apiKey,
+        baseUrl: "https://127.0.0.1:8443/internal",
+      },
+    });
+    assert.equal(loopback.status, 400);
+    assert.equal(responseError(loopback).code, "MODEL_DISCOVERY_INVALID_REQUEST");
+    assert.equal(transport.mock.callCount(), privateFetchCount);
+    assert.equal(
+      JSON.stringify([
+        refused.body,
+        insecure.body,
+        privateDestination.body,
+        loopback.body,
+        fixture.auditSink.events,
+      ]).includes(apiKey),
+      false,
+    );
   });
 }

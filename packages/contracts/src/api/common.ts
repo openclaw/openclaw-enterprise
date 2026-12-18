@@ -496,6 +496,14 @@ export const DiscoverAgentModelsBody = Type.Union([
       provider: Type.Union([Type.Literal("openai"), Type.Literal("anthropic")]),
       authMethod: Type.Union([Type.Literal("api_key"), Type.Literal("codex_pat")]),
       apiKey: Type.String({ minLength: 1, maxLength: 8192, pattern: "\\S", writeOnly: true }),
+      baseUrl: Type.Optional(
+        Type.String({
+          minLength: 1,
+          maxLength: 2048,
+          description:
+            "Public HTTPS base URL for an OpenAI-compatible model list. The controller resolves the name and refuses a loopback, private, or link-local address. Omit it to use https://api.openai.com/v1. Only an OpenAI API key may set it.",
+        }),
+      ),
     },
     { additionalProperties: false, title: "Built-in provider and supplied credential" },
   ),
@@ -1120,6 +1128,7 @@ export const ERROR_CODES = Object.freeze([
   "MODEL_DISCOVERY_CREDENTIALS_REJECTED",
   "MODEL_DISCOVERY_RATE_LIMITED",
   "MODEL_DISCOVERY_UNAVAILABLE",
+  "MODEL_DISCOVERY_INVALID_REQUEST",
   "MODEL_DISCOVERY_INVALID_RESPONSE",
   "PLUGIN_DISCOVERY_CREDENTIALS_REJECTED",
   "PLUGIN_DISCOVERY_RATE_LIMITED",
@@ -1219,6 +1228,10 @@ export const ErrorResponse = Type.Object(
           Type.Literal("MODEL_DISCOVERY_CREDENTIALS_REJECTED"),
           Type.Literal("MODEL_DISCOVERY_RATE_LIMITED"),
           Type.Literal("MODEL_DISCOVERY_UNAVAILABLE"),
+          Type.Literal("MODEL_DISCOVERY_INVALID_REQUEST", {
+            description:
+              "The model list URL is not an HTTPS base URL, or it was sent with a provider that cannot use one.",
+          }),
           Type.Literal("MODEL_DISCOVERY_INVALID_RESPONSE"),
           Type.Literal("PLUGIN_DISCOVERY_CREDENTIALS_REJECTED"),
           Type.Literal("PLUGIN_DISCOVERY_RATE_LIMITED"),

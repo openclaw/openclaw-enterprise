@@ -3382,6 +3382,106 @@ export const createAgentOutcomeScenarios = {
       "Change the provider to Anthropic and inspect its model list. The previous provider's model and credential are cleared.",
     ],
   },
+  createCompatibleModels: {
+    group: "Pages/Create Agent",
+    name: "OpenAI-compatible model list",
+    path: create,
+    actions: [
+      ...form,
+      { selector: "#agent-harness", value: "openclaw" },
+      { selector: "#agent-model-base-url", value: "https://models.example.test/v1" },
+    ],
+    rules: [
+      {
+        ...modelLookup,
+        data: [{ id: "team/model", name: "Team model" }],
+      },
+    ],
+    description:
+      "OpenClaw lists models from a public HTTPS base URL. The API key is used for that list and is not saved as the Credential Source. Codex does not show this control.",
+    steps: [
+      "Select OpenAI. Confirm Model base URL is hidden while the harness is Codex.",
+      "Select OpenClaw. Confirm Model base URL is visible and starts at https://api.openai.com/v1. The fixed model list is still available.",
+      "Replace the base URL with an OpenAI-compatible HTTPS URL. Enter an API key and select Load models. The key field clears and the model menu lists the endpoint's models.",
+      "Choose a model. Confirm Configuration JSON uses openai/<model id>, api openai-completions, and that base URL.",
+      "Choose multiple models. Confirm the loaded models are in the checklist.",
+      "Set the base URL back to https://api.openai.com/v1. Confirm the fixed list returns and the API stays openai-responses.",
+      "Select Codex. Confirm Model base URL is hidden and Configuration JSON keeps the gateway address.",
+    ],
+  },
+  createCompatibleModelsLoading: {
+    group: "Pages/Create Agent",
+    name: "OpenAI-compatible model list loading",
+    path: create,
+    actions: [
+      ...form,
+      { selector: "#agent-harness", value: "openclaw" },
+      { selector: "#agent-model-base-url", value: "https://models.example.test/v1" },
+      { selector: "#agent-model-list-key", value: "storybook-list-key" },
+      click("Load models"),
+    ],
+    rules: [{ ...modelLookup, hold: true, once: true }],
+    description:
+      "Load models stays on the request that matches the current OpenClaw URL. Change the URL before the held request finishes and confirm the old catalog is not applied.",
+  },
+  createCompatibleModelsMissingKey: {
+    group: "Pages/Create Agent",
+    name: "OpenAI-compatible model list missing key",
+    path: create,
+    actions: [
+      ...form,
+      { selector: "#agent-harness", value: "openclaw" },
+      { selector: "#agent-model-base-url", value: "https://models.example.test/v1" },
+      click("Load models"),
+    ],
+    description:
+      "Load models asks for the base URL and an API key. The Console does not send the request.",
+  },
+  createCompatibleModelsEmpty: {
+    group: "Pages/Create Agent",
+    name: "OpenAI-compatible model list empty",
+    path: create,
+    actions: [
+      ...form,
+      { selector: "#agent-harness", value: "openclaw" },
+      { selector: "#agent-model-base-url", value: "https://models.example.test/v1" },
+      { selector: "#agent-model-list-key", value: "storybook-list-key" },
+      click("Load models"),
+    ],
+    rules: [{ ...modelLookup, data: [], once: true }],
+    description:
+      "An empty model list leaves the menu without a selected custom model and tells the operator to check the URL and key.",
+  },
+  createCompatibleModelsDenied: {
+    group: "Pages/Create Agent",
+    name: "OpenAI-compatible model list denied",
+    path: create,
+    actions: [
+      ...form,
+      { selector: "#agent-harness", value: "openclaw" },
+      { selector: "#agent-model-base-url", value: "https://models.example.test/v1" },
+      { selector: "#agent-model-list-key", value: "storybook-list-key" },
+      click("Load models"),
+    ],
+    rules: [{ ...modelLookup, status: 403, code: "FORBIDDEN", once: true }],
+    description:
+      "A permission denial leaves the model menu unchanged, clears the list key, and shows the API reason.",
+  },
+  createCompatibleModelsUnavailable: {
+    group: "Pages/Create Agent",
+    name: "OpenAI-compatible model list unavailable",
+    path: create,
+    actions: [
+      ...form,
+      { selector: "#agent-harness", value: "openclaw" },
+      { selector: "#agent-model-base-url", value: "https://models.example.test/v1" },
+      { selector: "#agent-model-list-key", value: "storybook-list-key" },
+      click("Load models"),
+    ],
+    rules: [{ ...modelLookup, status: 503, code: "MODEL_DISCOVERY_UNAVAILABLE", once: true }],
+    description:
+      "An unavailable model list leaves the fixed menu in place, clears the list key, and shows the API reason.",
+  },
   createModelManual: {
     group: "Pages/Create Agent",
     name: "Enter another model ID",

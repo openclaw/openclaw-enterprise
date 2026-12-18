@@ -97,6 +97,8 @@ OCC filters [models](../../../apps/controller/src/connections/model-discovery.ts
 by [provider mode](../../reference/drivers/kubernetes-compute/model-provider.md#saved-model-providers).
 If `applyDiscoveredModels` fails, JSON and Undo survive. Fix the draft and **Retry model discovery**.
 
+OpenClaw **Load models** uses a public HTTPS URL. Codex keeps the gateway address.
+
 Saved providers show checklists; built-ins offer **Choose multiple models**.
 `applyModelChoices` updates catalog and policies. Default selection sets
 `agents.defaults.model`, preserving fallbacks. Saved Configurations and pending requests lock choices.
@@ -261,6 +263,7 @@ Switching methods hides that feedback without changing the lookup or saved choic
 
 ## Changelog
 
+- 2026-12-18 23:10: List OpenClaw models from a public HTTPS base URL.
 - 2026-12-18 19:07: Trace discovered context windows. (authoring-run/c96d95a6-ef87-4bc9-9b1a-6cab6cce10d7 - 06c49030fdd42d2549ff092d72e1b504aa42d230)
 - 2026-12-18 18:19: Trace the Vertex AI preset. (authoring-run/51ab5de0-be2b-4c0c-ad50-16dae15a0847 - bf76f022b3232e8466f68cae2fb2b82603a7cf05)
 - 2026-12-18 07:21: Choose a Template only for enrollment. (authoring-run/7e913446-3610-477f-aff5-98deffc6bc52 - 6a093985fca32cfebd22da37421e32d89dfde66d)

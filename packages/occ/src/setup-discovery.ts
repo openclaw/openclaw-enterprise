@@ -199,6 +199,32 @@ function safeChannelDirectoryResult(
   return { value: immutableCopy(safeResult) };
 }
 
+/** HTTPS OpenAI-compatible base URL. The path may be a host root or a prefix such as `/v1`. */
+export function acceptedDiscoveryBaseUrl(value: string): string | undefined {
+  let endpoint: URL;
+  try {
+    endpoint = new URL(value);
+  } catch {
+    return undefined;
+  }
+  const path = endpoint.pathname.replace(/\/$/u, "");
+  if (
+    endpoint.protocol !== "https:" ||
+    endpoint.hostname.length === 0 ||
+    endpoint.hostname.includes("*") ||
+    endpoint.username !== "" ||
+    endpoint.password !== "" ||
+    endpoint.port === "0" ||
+    endpoint.search !== "" ||
+    endpoint.hash !== "" ||
+    path.endsWith("/") ||
+    path.includes("*")
+  ) {
+    return undefined;
+  }
+  return endpoint.origin + path;
+}
+
 export class SetupDiscovery {
   private readonly dependencies: SetupDiscoveryDependencies;
 
@@ -230,8 +256,19 @@ export class SetupDiscovery {
     await authorize();
     if ("apiKey" in input) {
       await transactions.read((state) => exactNamespace(state, namespaceId));
-      // Built-in requests cannot supply a destination. Only the saved provider sets one.
-      const { provider, authMethod, apiKey } = input;
+      const { provider, authMethod, apiKey, baseUrl } = input;
+      if (baseUrl !== undefined) {
+        // A stored Source secret is never sent to a caller-chosen URL. The caller
+        // supplies the key they already hold, and only an OpenAI API key may name the URL.
+        if (provider !== "openai" || authMethod !== "api_key") {
+          throw new ModelDiscoveryError("invalid_request");
+        }
+        const endpoint = acceptedDiscoveryBaseUrl(baseUrl);
+        if (endpoint === undefined) {
+          throw new ModelDiscoveryError("invalid_request");
+        }
+        return readModels({ provider, authMethod, apiKey, baseUrl: endpoint });
+      }
       return readModels({ provider, authMethod, apiKey });
     }
 

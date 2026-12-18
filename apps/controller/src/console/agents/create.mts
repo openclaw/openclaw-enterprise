@@ -263,6 +263,7 @@ export interface CreateAgentDraft {
   edited: boolean;
   manualModel: boolean;
   multipleModels?: boolean;
+  compatibleModelIds?: readonly string[];
   networkProxy?: NetworkProxyDraft;
   // The original native disable while the editor supplies Dedicated transport.
   nativeCodexEntry?: Record<string, unknown> | undefined;
@@ -416,19 +417,27 @@ function configurationTemplate(
   nativeProvider: string,
   providerModel: string,
   choices: readonly string[] = [],
-  providerId = harnessId === "codex"
-    ? "codex"
-    : nativeProvider.startsWith("mpr_")
-      ? "openai"
-      : nativeProvider,
+  providerId?: string,
+  openAiBaseUrl?: string,
 ) {
+  providerId =
+    providerId ??
+    (harnessId === "codex"
+      ? "codex"
+      : nativeProvider.startsWith("mpr_")
+        ? "openai"
+        : nativeProvider);
   const named = nativeProvider.startsWith("mpr_");
   const ids = [...new Set([providerModel, ...choices])];
   const references = ids.map((id) => `${providerId}/${id}`);
   let baseUrl =
     nativeProvider === "anthropic" ? "https://api.anthropic.com" : "https://api.openai.com/v1";
+  let api = nativeProvider === "anthropic" ? "anthropic-messages" : "openai-responses";
   if (harnessId === "codex") {
     baseUrl = "http://127.0.0.1:9";
+  } else if (nativeProvider === "openai" && openAiBaseUrl && openAiBaseUrl !== baseUrl) {
+    baseUrl = openAiBaseUrl;
+    api = "openai-completions";
   }
   const provider = {
     [providerId]: {
@@ -437,7 +446,7 @@ function configurationTemplate(
         ? {}
         : {
             baseUrl,
-            api: nativeProvider === "anthropic" ? "anthropic-messages" : "openai-responses",
+            api,
           }),
       models: ids.map((id) => ({
         id,
@@ -1213,7 +1222,12 @@ function renderAgentForm(
         ),
       ];
     }
-    const choices = provider === "anthropic" ? MODEL_CHOICES.anthropic : MODEL_CHOICES.openai;
+    const choices =
+      provider === "openai" && compatibleModelIds.length > 0
+        ? compatibleModelIds
+        : provider === "anthropic"
+          ? MODEL_CHOICES.anthropic
+          : MODEL_CHOICES.openai;
     return [prompt, ...choices.map((id) => element("option", { value: id }, id))];
   }
   const providerReference = () =>
@@ -1243,6 +1257,8 @@ function renderAgentForm(
   let modelCredentialSource = draft.modelCredentialSource;
   const authMethodField = field("Authentication method", authMethod);
   let manualModel = !useModelChoices;
+  let compatibleModelIds = [...(draft.compatibleModelIds ?? [])];
+  let modelListGeneration = 0;
   let nativeCodexEntry = draft.nativeCodexEntry;
   let pendingModelSettings = draft.pendingModelSettings;
   let pendingPrimaryModel = draft.pendingPrimaryModel;
@@ -1294,6 +1310,40 @@ function renderAgentForm(
       (manualModel ? model : modelChoice).focus();
     }
   });
+  const modelBaseUrl = element("input", {
+    id: "agent-model-base-url",
+    type: "url",
+    value: "https://api.openai.com/v1",
+    autocomplete: "off",
+    spellcheck: "false",
+  });
+  const modelListKey = element("input", {
+    id: "agent-model-list-key",
+    type: "password",
+    autocomplete: "off",
+  });
+  const modelListStatus = element("p", {
+    id: "agent-model-list-status",
+    className: "hint",
+    role: "status",
+  });
+  const loadModels = button("Load models", () => void loadCompatibleModels(), { size: "sm" });
+  const compatibleModelDiscovery = element(
+    "div",
+    { id: "compatible-model-discovery" },
+    field(
+      "Model base URL",
+      modelBaseUrl,
+      "HTTPS URL for the OpenAI provider. Use the endpoint's base URL, usually ending in /v1, to list its models.",
+    ),
+    field(
+      "API key to list models",
+      modelListKey,
+      "Sent only to list models. It is cleared after the request and is not the saved Credential Source.",
+    ),
+    loadModels,
+    modelListStatus,
+  );
   const modelField = field("Model ID", model, "Enter a model ID available to this credential.");
   const choiceField = field(
     "Model",
@@ -1328,6 +1378,7 @@ function renderAgentForm(
   const modelSection = element(
     "section",
     { className: "model-selection" },
+    compatibleModelDiscovery,
     ...(!binding ? [choiceField, toggleModel] : []),
     modelField,
     providers.notice,
@@ -1488,13 +1539,100 @@ function renderAgentForm(
   if (harness.value === "codex") {
     mode.value = "dedicated";
   }
+  async function loadCompatibleModels() {
+    const baseUrl = modelBaseUrl.value.trim();
+    const apiKey = modelListKey.value;
+    modelListStatus.textContent = "";
+    if (
+      harness.value !== "openclaw" ||
+      nativeProvider.value !== "openai" ||
+      providers.named() ||
+      usesCodexLogin()
+    ) {
+      return;
+    }
+    if (!baseUrl || !apiKey.trim()) {
+      modelListStatus.textContent = "Enter the base URL and an API key, then load models.";
+      return;
+    }
+    const generation = ++modelListGeneration;
+    const requestedProvider = nativeProvider.value;
+    const requestedHarness = harness.value;
+    loadModels.disabled = true;
+    modelListStatus.textContent = "Loading models…";
+    const currentRequest = () =>
+      generation === modelListGeneration &&
+      context.isCurrent() &&
+      nativeProvider.value === requestedProvider &&
+      harness.value === requestedHarness &&
+      modelBaseUrl.value.trim() === baseUrl;
+    try {
+      const models = (await context.request(namespacePath(context.namespaceId) + "/agents/models", {
+        method: "POST",
+        readOnly: true,
+        body: { provider: "openai", authMethod: "api_key", apiKey, baseUrl },
+      })) as { id: string; name?: string }[];
+      if (!currentRequest()) {
+        return;
+      }
+      compatibleModelIds = models.map((item) => item.id).filter((id) => id.length > 0);
+      modelListStatus.textContent =
+        compatibleModelIds.length > 0
+          ? `Loaded ${compatibleModelIds.length} models.`
+          : "That endpoint returned no models. Check the base URL and key.";
+      manualModel = false;
+      modelChoice.replaceChildren(...modelOptions());
+      if (compatibleModelIds.length === 1) {
+        modelChoice.value = compatibleModelIds[0]!;
+        model.value = compatibleModelIds[0]!;
+        updateModelConfiguration();
+      }
+    } catch (cause) {
+      if (!currentRequest()) {
+        return;
+      }
+      const failure = requestFailure(cause);
+      if (failure.status === 401) {
+        context.onExpired();
+        return;
+      }
+      modelListStatus.textContent =
+        failure.serverMessage || "Could not load models. Check the base URL and key.";
+    } finally {
+      if (generation === modelListGeneration) {
+        modelListKey.value = "";
+        if (context.isCurrent()) {
+          updateControls();
+        }
+      }
+    }
+  }
+  const openAiListBaseUrl = () => {
+    if (
+      harness.value !== "openclaw" ||
+      nativeProvider.value !== "openai" ||
+      providers.named() ||
+      usesCodexLogin()
+    ) {
+      return undefined;
+    }
+    const value = modelBaseUrl.value.trim();
+    return value && value !== "https://api.openai.com/v1" ? value : undefined;
+  };
   const currentTemplate = () =>
     JSON.stringify(
-      configurationTemplate(harness.value, nativeProvider.value, model.value.trim(), [
-        ...(multipleModels || providers.named()
-          ? configuredChoices(parseObject(configuration))
-          : []),
-      ]),
+      configurationTemplate(
+        harness.value,
+        nativeProvider.value,
+        model.value.trim(),
+        [
+          ...(multipleModels || providers.named()
+            ? configuredChoices(parseObject(configuration))
+            : []),
+        ],
+        undefined,
+        openAiListBaseUrl(),
+      ),
       null,
       2,
     );
@@ -1682,6 +1820,7 @@ function renderAgentForm(
       model.value.trim(),
       choices,
       providerId,
+      openAiListBaseUrl(),
     );
     const agents = objectFields(values.agents);
     const defaults = objectFields(agents.defaults);
@@ -1840,6 +1979,11 @@ function renderAgentForm(
       },
     };
     const providers = spreadFields(models.providers);
+    const templateProvider = next.models?.providers[providerId];
+    const templateTransport =
+      templateProvider?.baseUrl === undefined
+        ? {}
+        : { baseUrl: templateProvider.baseUrl, api: templateProvider.api };
     const previousId =
       typeof previousModel === "string"
         ? previousModel.slice(previousModel.indexOf("/") + 1)
@@ -1866,9 +2010,8 @@ function renderAgentForm(
           retained.push(row);
         }
       }
-      providers[providerId] = { ...block, models: retained };
+      providers[providerId] = { ...block, ...templateTransport, models: retained };
     } else if (selectedModel) {
-      const templateProvider = next.models?.providers[providerId];
       const provider = providers[providerId] ?? templateProvider;
       const existingProvider = objectFields(provider);
       const existingModels = isArray(existingProvider.models) ? existingProvider.models : [];
@@ -1890,6 +2033,7 @@ function renderAgentForm(
         };
         providers[providerId] = {
           ...(provider ?? {}),
+          ...templateTransport,
           models:
             previousEntry && !retainPrevious
               ? existingModels.map((entry) => (entry === previousEntry ? selectedEntry : entry))
@@ -1898,6 +2042,7 @@ function renderAgentForm(
       } else {
         providers[providerId] = {
           ...(provider ?? {}),
+          ...templateTransport,
           models: existingModels.filter(
             (entry) =>
               !namesModel(entry, previousId) || namesModel(entry, selectedId) || retainPrevious,
@@ -2012,6 +2157,14 @@ function renderAgentForm(
     modelCredentialSource = null;
     modelSourcePicker.reset();
   }
+  modelBaseUrl.addEventListener("change", () => {
+    modelListGeneration += 1;
+    compatibleModelIds = [];
+    modelListStatus.textContent = "";
+    modelChoice.replaceChildren(...modelOptions());
+    updateModelConfiguration();
+    updateControls();
+  });
   nativeProvider.addEventListener("change", () => {
     providerActionStatus.textContent = "";
     // Operator-managed Presets retain the embedded harness required by their fixed binding.
@@ -2029,11 +2182,15 @@ function renderAgentForm(
       return;
     }
     appliedProvider = nativeProvider.value;
+    modelListGeneration += 1;
     multipleModels = false;
     harness.value = targetHarness;
     mode.value = harness.value === "codex" || provider ? "dedicated" : "embedded";
     // A provider change must not send the previous provider's key to a different service.
     clearModelCredential();
+    compatibleModelIds = [];
+    modelListKey.value = "";
+    modelListStatus.textContent = "";
     if (!binding) {
       authMethod.value = "api_key";
       resetModelChoices(true, provider?.defaultModelId, values);
@@ -2059,6 +2216,7 @@ function renderAgentForm(
     // Embedded is OpenClaw's default because dedicated OpenClaw needs a provisioning
     // Sandbox Driver; operators opt into it through Execution mode. An Installation that
     // refuses Embedded preselects Dedicated when it accepts that (#2670).
+    modelListGeneration += 1;
     mode.value =
       harness.value === "codex" || providers.named() ? "dedicated" : defaultOpenClawMode();
     modeDefaulted = true;
@@ -3105,6 +3263,7 @@ function renderAgentForm(
     modelCredentialChoice: modelSourcePicker.control,
     model,
     modelChoice,
+    modelBaseUrl,
     configuration,
     plugins,
     pluginCatalog,
@@ -3155,6 +3314,7 @@ function renderAgentForm(
     ),
     manualModel,
     multipleModels,
+    compatibleModelIds,
     networkProxy: networkProxyFields.draft(),
     pluginApprovers,
     edited,
@@ -4041,6 +4201,14 @@ function renderAgentForm(
     presets.setLocked(startOver.disabled);
     if (!binding) {
       const showList = named || multipleModels;
+      compatibleModelDiscovery.hidden =
+        harness.value !== "openclaw" ||
+        nativeProvider.value !== "openai" ||
+        providers.named() ||
+        usesCodexLogin();
+      loadModels.disabled = planLocked || Boolean(savedConfiguration);
+      modelBaseUrl.disabled = loadModels.disabled;
+      modelListKey.disabled = loadModels.disabled;
       toggleModel.hidden = showList || !useModelChoices;
       choiceField.hidden = showList || manualModel;
       modelField.hidden = showList || !manualModel;
@@ -4057,7 +4225,11 @@ function renderAgentForm(
         checklist.fields.inert = !values;
         const selected = configuredChoices(values);
         const ids =
-          nativeProvider.value === "anthropic" ? MODEL_CHOICES.anthropic : MODEL_CHOICES.openai;
+          nativeProvider.value === "anthropic"
+            ? MODEL_CHOICES.anthropic
+            : nativeProvider.value === "openai" && compatibleModelIds.length > 0
+              ? [...new Set([...compatibleModelIds, ...selected])]
+              : MODEL_CHOICES.openai;
         const offered = named
           ? offeredModels()
           : [...new Set([...ids, ...selected])].map((id) => ({ id }));

@@ -128,7 +128,14 @@ modelProvider:
 
 Compute translates the selected provider into each Harness's native configuration.
 Without a saved provider, model IDs and metadata remain in the Agent’s Configuration.
-Other providers and ChatGPT account authentication keep their existing paths.
+For an OpenAI API key with OpenClaw, the Console can list models from a public
+HTTPS base URL you enter. The controller resolves the host and refuses a
+loopback, private, or link-local address before it fetches the list. The key is
+sent only for that list. Omit the URL to use `https://api.openai.com/v1`. A
+custom URL uses `openai-completions` in the Agent Configuration. Codex keeps the
+gateway address. Changing the URL or provider discards a list that is still
+loading. The Create Agent draft keeps the URL and the loaded model IDs. Other
+providers and ChatGPT account authentication keep their existing paths.
 
 | Field                         | Requirement                         | Behavior                                                               |
 | ----------------------------- | ----------------------------------- | ---------------------------------------------------------------------- |
