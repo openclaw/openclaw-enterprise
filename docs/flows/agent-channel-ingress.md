@@ -65,7 +65,7 @@ do not make the OAuth request.
 Teams callback: the `/api/messages` handler on the Gateway's main port. It
 refuses native Teams accounts, a webhook path other than `/api/messages`, a
 legacy webhook listener, a cloud or service URL other than Public, federated
-authentication, and app or tenant IDs that are not literal GUIDs.
+authentication, and a missing or non-GUID app or tenant ID.
 It checks sender lists and Team and channel keys for stable IDs or an explicit
 `*`. It rejects `dangerouslyAllowNameMatching: true` because the native
 plugin could match a sender's display name to a saved ID.

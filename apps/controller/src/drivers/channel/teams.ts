@@ -234,9 +234,10 @@ export class TeamsChannelDriver implements ChannelDriver {
     if (teams?.serviceUrl !== undefined && !publicServiceUrl(teams.serviceUrl)) {
       throw refuse("channels.msteams.serviceUrl", `must be on ${BOT_HOSTS[2]}`);
     }
-    // This Driver verifies and looks up with the IDs as written; a `${VAR}` cannot reach Microsoft.
+    // Both IDs are required. A substitution cannot reach Microsoft, and a missing
+    // tenant would leave the public callback unbound to one Entra directory.
     for (const key of ["appId", "tenantId"]) {
-      if (teams?.[key] !== undefined && !isGuid(teams[key])) {
+      if (!isGuid(teams?.[key])) {
         throw refuse(`channels.msteams.${key}`, "must be a literal GUID");
       }
     }

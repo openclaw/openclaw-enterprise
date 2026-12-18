@@ -6537,9 +6537,12 @@ test("native channel settings require readable Credential Source bindings", asyn
     nodeEnrollment: {},
     channelDrivers: createChannelProviders(),
   });
+  const appId = "00000000-0000-4000-8000-0000000000aa";
   const teamsConfiguration = {
     agents: { defaults: { model: "codex/gpt-5" } },
-    channels: { msteams: { enabled: true, authType: "secret" } },
+    channels: {
+      msteams: { enabled: true, authType: "secret", appId, tenantId: appId },
+    },
   };
   assert.doesNotThrow(() =>
     withoutCallback.validateHarnessAuth(
@@ -6560,7 +6563,6 @@ test("native channel settings require readable Credential Source bindings", asyn
     /requires a public Gateway domain with purpose channels/,
   );
 
-  const appId = "00000000-0000-4000-8000-0000000000aa";
   const oneTeamsBot = "must not be set: OCE serves one Teams bot, configured on channels.msteams";
   const appPasswordOnly = "must not be set: OCE checks the app password";
   for (const msteams of [
@@ -6582,7 +6584,10 @@ test("native channel settings require readable Credential Source bindings", asyn
     driver.validateHarnessAuth(
       revision.harness,
       revision.harnessAuth,
-      { ...teamsConfiguration, channels: { msteams: { authType: "secret", ...msteams } } },
+      {
+        ...teamsConfiguration,
+        channels: { msteams: { authType: "secret", appId, tenantId: appId, ...msteams } },
+      },
       secretBindings,
     );
   }
@@ -6595,7 +6600,9 @@ test("native channel settings require readable Credential Source bindings", asyn
     [{ legacyWebhook: true }, "legacyWebhook", "must be false"],
     [{ cloud: "USGov" }, "cloud", "must be Public"],
     [{ appId: "${TEAMS_APP_ID}" }, "appId", "must be a literal GUID"],
+    [{ appId: undefined }, "appId", "must be a literal GUID"],
     [{ tenantId: `${appId} ` }, "tenantId", "must be a literal GUID"],
+    [{ tenantId: undefined }, "tenantId", "must be a literal GUID"],
     // An account's callback path or access policy would apply unseen: the native runtime
     // merges accounts.default over these settings and serves a named account at another path.
     [{ accounts: { default: { webhook: { path: "/other" } } } }, "accounts", oneTeamsBot],
@@ -6634,7 +6641,7 @@ test("native channel settings require readable Credential Source bindings", asyn
       () =>
         driver.validateConfiguration({
           ...teamsConfiguration,
-          channels: { msteams: { authType: "secret", ...msteams } },
+          channels: { msteams: { authType: "secret", appId, tenantId: appId, ...msteams } },
         }),
       { message: `Configuration setting channels.msteams.${setting} ${requirement}.` },
     );
@@ -6642,7 +6649,12 @@ test("native channel settings require readable Credential Source bindings", asyn
   driver.validateConfiguration({
     ...teamsConfiguration,
     channels: {
-      msteams: { serviceUrl: "https://smba.trafficmanager.net/amer/", authType: "secret" },
+      msteams: {
+        serviceUrl: "https://smba.trafficmanager.net/amer/",
+        authType: "secret",
+        appId,
+        tenantId: appId,
+      },
     },
   });
   await assert.rejects(
