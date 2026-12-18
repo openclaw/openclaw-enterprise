@@ -16,9 +16,12 @@ import {
   credentialSourceDeliveryBinding,
   installationControllerOptions,
 } from "../../apps/controller/src/composition/installation-config.ts";
-import { installTokenServiceDriver } from "../../apps/controller/src/composition/token-service.ts";
+import {
+  installTokenServiceDriver,
+  readGoogleIdentity,
+  gatewayStartupSourceDelivery,
+} from "../../apps/controller/src/composition/token-service.ts";
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
-import { gatewayStartupSourceDelivery } from "../../apps/controller/src/composition/token-service.ts";
 import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { OpenShellCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/openshell/driver.ts";
 import { openShellCredentialProviderName } from "../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts";
@@ -625,6 +628,8 @@ test(
         driver,
         controller.resolveConnectionClient.bind(controller),
         refreshCodexOAuthGrant,
+        undefined,
+        { readGoogleIdentity },
       ),
     );
     controller.registerDriver(owner);
@@ -7413,6 +7418,12 @@ test(
             !choices.json().data.some((choice: { id: string }) => choice.id === template.id),
           );
           assert.equal((await memberRequest("POST", sources, input, nativeApp)).statusCode, 403);
+          // A changed projection could select another valid provider. Do not
+          // send it the Pod JWT even if it would issue a token.
+          await issuer.replaceProjection();
+          await request("POST", sources, input, 503);
+          assert.deepEqual(issuer.exchanges, []);
+          await issuer.restoreProjection();
           await request(
             "POST",
             sources,
@@ -7422,6 +7433,7 @@ test(
           const source = await create(sources, input);
           assert.equal(source.serviceAccountEmail, serviceAccountEmail);
           assert.equal(issuer.tokens.length, 1);
+          assert.equal(issuer.exchanges.at(-1), issuer.audience);
           const keys = await createTemplate("Vertex keys", undefined, [
             post(host, 443, route),
             post(host, 443, "/other/chat/completions"),
@@ -7445,14 +7457,17 @@ test(
             kind: "agent",
             values: createHarnessConfiguration("openclaw", settings.models[0]!.id),
           });
-          const agent = await create(base + "/agents", {
+          const agentInput = {
             name: "Research Vertex Agent",
             configurationId: configuration.id,
             modelProviderId: provider.id,
             executionMode: "dedicated",
             harnessAuth: { method: "credential_source", sourceId: source.id },
             credentialSources: [{ sourceId: source.id }],
-          });
+          };
+          const denied = await memberRequest("POST", base + "/agents", agentInput, nativeApp);
+          assert.equal(denied.statusCode, 403, denied.body);
+          const agent = await create(base + "/agents", agentInput);
           const revision = await deploy(agent.id);
           assert.deepEqual(revision.credentialSources, [
             { ...sourceSnapshot(source.id, template.id, 1), sourceType: type },
@@ -7474,6 +7489,15 @@ test(
           await state.transact(({ oauthCredentials }) =>
             oauthCredentials.recordTokenSchedule(namespaceId, source.id, "due"),
           );
+          // Neither a cached SDK client nor a valid earlier access token may
+          // let a missing or changed federation source authorize renewal.
+          await issuer.removeProjection();
+          await owner.maintainOAuthSources(100);
+          assert.equal((await resolve()).version, original.version);
+          await issuer.replaceProjection();
+          await owner.maintainOAuthSources(100);
+          assert.equal((await resolve()).version, original.version);
+          await issuer.restoreProjection();
           // Removing the impersonation grant cannot switch identities. A retry
           // must still find the due Source after Google accepts the grant again.
           issuer.deny();
@@ -7485,7 +7509,35 @@ test(
           assert.notEqual(original.version, renewed.version);
           assert.equal(renewed.credential, issuer.tokens[1]);
           assert.equal(issuer.tokens.length, 2);
-          material.push(issuer.subject, issuer.federated, ...issuer.tokens);
+          assert.equal(issuer.gke.tokenRequests, 0);
+
+          // Even if the node can impersonate the target, the API must require
+          // direct federation from the cluster project's workload pool.
+          issuer.useGke();
+          const gke = issuer.gke;
+          const gkeInput = { ...input, name: "GKE research account" };
+          gke.email = gke.node;
+          await request("POST", sources, gkeInput, 503);
+          gke.email = "other.svc.id.goog";
+          await request("POST", sources, gkeInput, 503);
+          assert.equal(gke.tokenRequests, 0);
+          gke.email = gke.pool;
+          const gkeSource = await create(sources, gkeInput);
+          assert.equal(gke.tokenRequests, 1);
+          await state.transact(({ oauthCredentials }) =>
+            oauthCredentials.recordTokenSchedule(namespaceId, gkeSource.id, "due"),
+          );
+          // A rescheduled API Pod sees node metadata instead. Leave the
+          // renewal due until direct federation is available again.
+          gke.email = gke.node;
+          await owner.maintainOAuthSources(100);
+          assert.equal(gke.tokenRequests, 1);
+          assert.equal(issuer.tokens.length, 3);
+          gke.email = gke.pool;
+          await owner.maintainOAuthSources(100);
+          assert.equal(gke.tokenRequests, 2);
+          assert.equal(issuer.tokens.length, 4);
+          material.push(issuer.subject, issuer.federated, gke.token, ...issuer.tokens);
           for (const token of issuer.tokens) {
             assert.ok(!JSON.stringify([source, revision]).includes(token));
           }
