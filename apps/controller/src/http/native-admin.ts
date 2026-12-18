@@ -860,6 +860,7 @@ export function createNativeAdminAccess(options: NativeAdminOptions) {
         readonly gatewayBase: string;
         readonly trustedHeaders: Readonly<Record<string, string>>;
         readonly nativeSubject: string;
+        readonly managedConfig: boolean;
       } & NativeAdminTargetStatus);
 
   // An exclusive Compute Driver stops the active revision's workload before a newer
@@ -975,6 +976,7 @@ export function createNativeAdminAccess(options: NativeAdminOptions) {
       mode,
       trustedHeaders: transport.headers,
       nativeSubject: transport.subject,
+      managedConfig: revision.gatewayManagedMode && compute.supportsGatewayManagedMode === true,
     };
   }
 
@@ -1638,6 +1640,7 @@ export function createNativeAdminAccess(options: NativeAdminOptions) {
       const gitCoauthor = nativeAdminGitCoauthor(resolved.revision, session.accountProfile, {
         subject: resolved.nativeSubject,
         headers: resolved.trustedHeaders,
+        managedConfig: resolved.managedConfig,
       });
       return {
         parentSessionId: session.id,

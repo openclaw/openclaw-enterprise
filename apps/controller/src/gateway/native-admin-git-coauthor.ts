@@ -11,7 +11,11 @@ const assertionHeader = "x-occ-git-coauthor-assertion";
 export function nativeAdminGitCoauthor(
   revision: Readonly<AgentRevision>,
   account: AuthenticatedAccountProfile | undefined,
-  transport: { subject: string; headers: Readonly<Record<string, string>> },
+  transport: {
+    subject: string;
+    headers: Readonly<Record<string, string>>;
+    managedConfig: boolean;
+  },
 ): { headers?: Readonly<Record<string, string>>; strip: readonly string[] } {
   const gateway = asRecord(revision.configuration.gateway);
   const auth = asRecord(gateway?.auth);
@@ -37,6 +41,7 @@ export function nativeAdminGitCoauthor(
   ];
   const key = transport.headers["x-occ-browser-key"];
   if (
+    !transport.managedConfig ||
     !key ||
     !/^[0-9a-f]{64}$/u.test(key) ||
     !/^oce:v1:[0-9a-f]{64}$/u.test(transport.subject) ||

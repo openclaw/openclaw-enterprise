@@ -243,7 +243,7 @@ test(
     await assertNativeWebSocketRejected(port, native, nativeCookie, { origin: publicOrigin });
     assert.equal(upstream.upgrades.length, upgradesBeforeOriginChecks);
 
-    // Signed account details work in both modes with the saved import mapping.
+    // The deployed revision controls whether the proxy sends signed account details.
     const modeChange = await inject(
       apiA.app,
       "PATCH",
@@ -261,7 +261,7 @@ test(
     await apiA.state.transact((unit) =>
       unit.agents.compareAndSetActiveRevision(namespace.id, agent.id, revision.id, unmanaged.id),
     );
-    await assertCredit({ name: contributorName, email: contributor.credentials.email });
+    await assertCredit();
 
     const limited: SessionOperator = await createAgentPermissionSession(
       apiA,

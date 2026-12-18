@@ -258,10 +258,9 @@ requests with inbound framing.
 
 `apps/controller/src/gateway/native-admin-git-coauthor.ts:nativeAdminGitCoauthor`
 
-Both proxy paths discard browser credit headers. On a managed revision with
-[Git co-author credit](../guides/deploy/oidc-sign-in.md#import-git-co-author-details),
-OCC sends the account's name and verified email from the admitted session or
-the host-only handle's parent session.
+Both proxies discard browser credit headers. For opted-in managed revisions,
+OCC signs verified parent-account details for the user and revision.
+OpenClaw verifies them for [Profile and Git credit](../guides/deploy/oidc-sign-in.md#import-git-co-author-details).
 
 Envoy requires the service key and delegated subject format. OpenClaw
 verifies the revision credential and scope before profile access.

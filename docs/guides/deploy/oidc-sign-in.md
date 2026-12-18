@@ -112,7 +112,8 @@ route and test the recovery password before restricting password access.
 
 ## Import Git co-author details
 
-Use an OpenClaw runtime that verifies Git co-author claims from
+Deploy the Agent with [Gateway managed mode](../../reference/agents/gateway-managed-mode.md)
+and an OpenClaw runtime that verifies account claims from
 [Enterprise browser delegation](https://docs.openclaw.ai/gateway/trusted-proxy-auth#enterprise-browser-delegation).
 Merge this object into the Agent Configuration at `gateway.auth.trustedProxy`,
 then deploy the Agent. This mapping opts the Agent into verified OCE account
@@ -131,13 +132,13 @@ details.
 On an authorized Agent browser request, OCC signs the account's name and
 verified email for that user and Gateway revision. When enrollment creates the
 account, these values come from the identity provider's signed claims. A usable
-pair needs a name distinct from the email. Incomplete or unverified pairs yield
-no organization credit.
+pair needs a name distinct from the email.
 
-In the Agent UI, open **Settings → Profile** to check the organization pair.
-Each user enables **Git co-author credit** to allow the address in commit
-history. An existing user is asked for consent when the organization pair
-is first imported.
+In the Agent UI, open **Settings → Profile** to see the verified full name and
+read-only SSO email. Existing custom display names are preserved. The SSO email
+is visible to the signed-in user. Each user enables **Git co-author credit** to
+allow the address in commit history. Importing the first organization pair
+requires fresh consent.
 
 ## Trust a private IdP CA
 

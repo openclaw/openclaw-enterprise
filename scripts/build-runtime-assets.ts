@@ -50,11 +50,11 @@ const appliedPatches: readonly AppliedPatch[] = [
   },
   {
     file: "stock-codex-0.164.0-dependency-pin.patch",
-    sha256: "ff9db6abfacba1b9b8547495bdba6b6fb7c8d3f8cf598ba548c5e97b88bbe041",
+    sha256: "4d0e3755906fde4243000ad36323520c204c8477254daa0f68b408cb8d43846a",
   },
   {
     file: "openclaw-node-setup-renewal.patch",
-    sha256: "20c24d89c7e4db86a5403d128fe2ee629653ce0d750c9c59169b9747c564d85d",
+    sha256: "0de1344dc0fcc61ca79c61aa3ed4663c2a0adb8e047ac36d542028e7df838e09",
   },
   {
     file: "openclaw-planned-completion.patch",

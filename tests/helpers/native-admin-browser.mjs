@@ -752,8 +752,9 @@ async function openNativeProfileSettings(page, { name, email, creditEnabled }) {
   await page.goto(new URL("/settings/profile", page.url()).href, { waitUntil: "domcontentloaded" });
   await waitForStockUi(page);
   const displayName = page.getByRole("textbox", { name: "Display name", exact: true });
-  await displayName.waitFor({ state: "visible", timeout: 60_000 });
-  assert.equal(await displayName.inputValue(), name);
+  await waitFor("the verified display name in Profile", async () => {
+    return (await displayName.isVisible()) && (await displayName.inputValue()) === name;
+  });
   const ssoEmail = page.locator(".settings-row").filter({
     has: page.getByText("SSO email", { exact: true }),
   });

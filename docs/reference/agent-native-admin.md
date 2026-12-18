@@ -184,8 +184,8 @@ requirements and behavior when managed mode is off.
 
 Each OCE Principal has a Gateway-local profile. Attached sign-in methods,
 reconnects, regrants, and redeployments reuse it while native storage persists.
-[Git co-author credit](../guides/deploy/oidc-sign-in.md#import-git-co-author-details)
-can use the OCE account's verified email.
+[Profile and Git co-author credit](../guides/deploy/oidc-sign-in.md#import-git-co-author-details)
+use verified OCE account details. Commit attribution requires consent.
 
 OCC delegates `operator.admin` for `administer`, or `operator.sessions.write`
 for `operate`. The latter permits conversation operations and implies session
