@@ -34,8 +34,8 @@ Upstream OpenClaw can spawn that adapter inside the OpenClaw process. The spawn 
 - A caller with `deploy` on the Agent and `read` on its Configuration can deploy dedicated `pi` on Kubernetes Compute, with development mode on and no Sandbox Driver.
 - The Agent revision stores harness id `pi` and mode `dedicated`.
 - The model binding does not place the model credential on the gateway. Direct delivery places a static Source on the Pi workload.
-- Admission refuses the deployment before it queues work when the mode is embedded, a Sandbox Driver is selected, or `agentRuntime.id` is not `pi`.
-- One model turn uses the admitted Installation provider. The protocol stays `openai-responses` or `openai-completions`. The `baseUrl` stays an HTTPS URL whose path ends in `/v1`.
+- Admission refuses the deployment before it queues work when the pair is embedded `pi`, a Sandbox Driver is selected for `pi`, the Configuration selects an unsupported runtime id, or the runtime selection conflicts with the execution mode. The deploy request has no separate Pi selector. Admission derives the Harness from the Configuration. A valid dedicated Codex deployment and a valid OpenClaw deployment still succeed.
+- One model turn uses the admitted Installation provider. The protocol stays `openai-responses` or `openai-completions`. The `baseUrl` stays that provider's HTTPS URL. [`normalizeOpenAiBaseUrl`](../../apps/controller/src/drivers/openai-endpoint-url.ts) keeps a host-root path and a path such as `/v2`. This RFC does not require the path to end in `/v1`.
 
 ## Non-goals
 
@@ -57,6 +57,10 @@ OCC admits the revision. Kubernetes Compute starts the gateway and the Pi worklo
 The selected model uses the Installation provider. Dedicated Codex and Embedded OpenClaw already use that default. Pi may use `openai-responses` or `openai-completions` as stored on the provider. Codex still requires Responses. The implementation plan maps `protocol`, `baseUrl`, and the credential into Pi's current provider configuration. This RFC does not choose Pi setting keys. Pi's adapter documents that Pi is configured separately for providers and API keys.
 
 The listener is new. The Pi workload runs it beside `pi`. The listener accepts a turn from the gateway over the cluster network and bridges that turn to Pi with `pi-acp` on stdio. The plan may select `pi --mode rpc` instead when that bridge is smaller and still carries the turn, the tool events, and a failure. The gateway does not start Pi in the gateway Pod.
+
+Kubernetes Compute binds that gateway to the Pi workload for the exact Agent and the selected Agent revision. The Pi Service selectors carry the Namespace, the Agent, and that Agent revision. The gateway network policy admits only that revision's listener ports. Dedicated Codex already uses this selector boundary for its app-server path. A reachable address in the tenant namespace is not identity.
+
+The listener rejects a turn before it starts Pi when the caller is missing or is not the gateway bound to that Agent revision. [Runtime trust](../../docs/design/access.md#runtime-trust-across-targets) requires each peer to verify its exact Agent-owned counterpart and the admitted route binding. The implementation plan chooses the wire check. This RFC does not choose the byte protocol.
 
 Direct delivery places the static model Source on the Pi workload only. [Development mode](../../docs/reference/agents/deployment.md#development-mode) is required: dedicated execution without a Sandbox already requires that opt-in, and a Harness that receives the model key requires it as well. One Yes is enough. Credential Proxy stays out of this RFC. The placement that keeps development mode off is sandboxed OpenShell with Credential Proxy, which this RFC does not add.
 
@@ -117,8 +121,12 @@ sequenceDiagram
     OCC->>Gateway: Start the gateway
     OCC->>PiWorkload: Start Pi and the listener
     Gateway->>PiWorkload: Send a turn
-    PiWorkload-->>Gateway: Model reply or tool result
-    Gateway-->>Deployer: Session response
+    alt Caller is the bound gateway for this revision
+      PiWorkload-->>Gateway: Model reply or tool result
+      Gateway-->>Deployer: Session response
+    else Caller is missing or names another revision
+      PiWorkload-->>Gateway: Refusal before Pi runs the turn
+    end
   else Admission refuses
     OCC-->>Deployer: Refusal before any Pod starts
   end
@@ -136,12 +144,15 @@ No changes. Deployment still requires `deploy` on the exact Agent and `read` on 
 
 ### Database entities
 
-No changes. The Agent revision already stores the harness id as a string. This RFC does not insert Pi rows into `occ.gateway_runtime_audit_grants` or `occ.gateway_runtime_audit_replay_verifiers`.
+The Agent revision already stores the harness id as a string. This RFC does not insert Pi rows into `occ.gateway_runtime_audit_grants` or `occ.gateway_runtime_audit_replay_verifiers`.
+
+`agent_revisions_credential_deployment` allows a `credential_source` snapshot for embedded OpenClaw without startup, or for dedicated Codex with startup. Dedicated Pi with a static Source uses that same dedicated startup snapshot. The constraint gains that case and stays `NOT VALID`, so existing rows are not rewritten. The snapshot stays one static Source, no Connection Template, `harness_auth.method` `credential_source` with `startup`, and the existing Namespace check. A staged `credential_deployment` stays refused for Pi. Admission checks the Source and the Namespace before the worker starts Pods.
 
 ### Driver contracts
 
 - `openClawProgram` accepts dedicated `pi` and returns `pi-acp`. That is required resolver behavior. [`resolveApprovedHarness`](../../apps/controller/src/composition/production-harness.ts) follows that function.
 - `agentRuntime.id` accepts `pi` for that dedicated deployment.
+- `startupModelSourceAuth` accepts dedicated `pi` when the snapshot is a static credential Source with startup. Embedded `pi` stays excluded.
 - `PluginDriver.harnessId`, `PLUGIN_CATALOG_HARNESSES`, and [`supportsHarnessExecutionMode`](../../packages/contracts/src/drivers/sandbox/index.ts) stay unchanged. Admission refuses a Sandbox Driver for `pi` before it queues work. OpenShell and Strands Box keep their current Harness checks.
 - Kubernetes Compute starts the Pi workload and the gateway uses the listener. That is new required Compute behavior for this Harness pair.
 
@@ -151,16 +162,17 @@ Spawning Pi with `acpx` inside the OpenClaw Harness avoids a new id, a listener,
 
 ## Acceptance Criteria
 
-- **AC-1 — Deploy:** Given a deployer who can deploy the Agent, a ready Namespace, Kubernetes Compute, development mode on, no Sandbox Driver, and an admitted Installation provider, when the deployer deploys dedicated `pi`, then the revision stores id `pi` and mode `dedicated`, the gateway and the Pi workload become ready, and one turn returns a model reply through the gateway. Verify with an integration test that calls the real deploy path. A mock of the listener does not satisfy this criterion. A live provider credential is a prerequisite. Until that credential is present, report AC-1 unverified for the model reply and still require the workload and refusal proof.
-- **AC-2 — Refusal:** Given the same Installation, when the deployer selects embedded `pi`, a Sandbox Driver, or an `agentRuntime.id` other than `pi`, then admission refuses the deployment and no Pi Pod starts. Verify in the same integration suite.
+- **AC-1 — Deploy:** Given a deployer who can deploy the Agent, a ready Namespace, Kubernetes Compute, development mode on, no Sandbox Driver, and an admitted Installation provider, when the deployer deploys dedicated `pi`, then the deploy API persists an Agent revision in PostgreSQL before either workload starts, that revision stores id `pi` and mode `dedicated`, the gateway and the Pi workload become ready, and one turn returns a model reply through the gateway. Verify with an integration test that calls the real deploy path and reads the stored revision before readiness. A mock of the listener does not satisfy this criterion. A live provider credential is a prerequisite. Until that credential is present, report AC-1 unverified for the model reply and still require the stored revision, the workload, and the refusal proof.
+- **AC-2 — Refusal:** Given the same Installation, when the deployer selects embedded `pi`, a Sandbox Driver for `pi`, an unsupported runtime id, or a runtime selection that conflicts with the execution mode, then admission refuses the deployment and no Pi Pod starts. A valid dedicated Codex deployment and a valid OpenClaw deployment still succeed. Verify in the same integration suite.
 - **AC-3 — Credential:** Given direct delivery of a static model Source, when the Pi workload starts, then that Source is present on the Pi workload and the model binding does not place it on the gateway. Development mode is on. Verify from the Pod environment and the gateway Pod environment in the integration test, without printing the secret.
 - **AC-4 — Listener down:** Given a Pi workload whose listener is not serving, when Compute checks readiness, then the revision does not become ready and the Agent stays unavailable. Verify by observing the deployment status.
+- **AC-5 — Listener authorization:** Given a ready dedicated Pi revision, when the caller is missing or is not the gateway bound to that Agent revision, then the listener rejects the turn before Pi runs it. Verify with a denial case in the Kubernetes integration. The plan names the wire check.
 
 ## Delivery and verification
 
 1. Submit this RFC. This change contains the proposal only.
 2. Write `specs/plans/20261218-dedicated-pi-harness.md` after review starts. The plan names the Pi settings keys, the listener protocol, the image digest, and the test file. Product code waits until this RFC is in a pull request, then proceeds in parallel with review.
-3. Implementation extends the Kubernetes Agent deploy test, updates the harness reference, and adds or updates the flow doc. Map the results to AC-1 through AC-4.
+3. Implementation extends the Kubernetes Agent deploy test, adds the credential-deployment constraint for dedicated Pi startup, updates the harness reference, and adds or updates the flow doc. The Kubernetes integration includes the listener denial case. Map the results to AC-1 through AC-5.
 
 Nothing in this RFC has been executed. AC-1 through AC-4 are unverified.
 
@@ -177,7 +189,7 @@ Spawning Pi inside OpenClaw reuses `acpx` and avoids the listener. It does not s
 ## Unresolved questions
 
 - Maintainers decide whether a third Harness id belongs in this milestone. This document stays `Proposed` until that decision is recorded. Drafting it does not accept it.
-- The implementation plan chooses the listener bridge, `pi-acp` stdio or `pi --mode rpc`, from the adapter's current behavior, and names the Pi settings that receive `protocol`, `baseUrl`, and the credential.
+- The implementation plan chooses the listener bridge, `pi-acp` stdio or `pi --mode rpc`, from the adapter's current behavior, names the wire check that rejects a missing or mismatched gateway, and names the Pi settings that receive `protocol`, `baseUrl`, and the credential.
 - The plan pins the Pi runtime image by digest. This RFC does not select the image.
 
 ## References
