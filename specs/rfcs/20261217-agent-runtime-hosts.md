@@ -13,11 +13,9 @@ author: miguelbranco80
 An OpenClaw Enterprise (OCE) Installation should support multiple Harnesses,
 each with its own settings, execution requirements and optional operations.
 
-We propose a common contract for Harness integrations. Each integration
-declares what its Harness needs and which operations it supports.
-The OpenClaw Control Plane (OCC) checks these requirements against
-Installation policy and the selected Drivers. Each Agent revision records
-the approved program, storage requirements and enabled operations.
+Each integration declares these properties. The OpenClaw Control Plane
+(OCC) checks them against Installation policy and the selected Drivers,
+records its decision on each Agent revision and authorizes each use.
 
 ## Motivation
 
@@ -32,34 +30,20 @@ reads OpenClaw settings, [deployment](../../packages/occ/src/agent-harness-topol
 applies Gateway defaults, and [Automations](../../apps/controller/src/http/agent-automations.ts)
 use the Gateway scheduler.
 
-OCE must distinguish **requirements** from **optional capabilities**.
-If a Harness requires exclusive access to storage, deployment must fail
-when the Drivers cannot guarantee a single writer. If the same Harness
-supports chat but lacks a scheduler, the Agent should still serve chat
-with Automations off.
+OCE must distinguish **requirements** from **optional operations**.
+If a Harness requires exclusive storage, the Drivers must guarantee it
+before deployment. A Harness without a scheduler can still serve chat.
 
 ## Proposal
 
 ### Architecture and ownership
 
-A contributor registers a trusted **Harness integration**. It supplies a
-Configuration reader, versioned programs and typed operation handlers.
+A trusted integration supplies a Configuration reader, versioned **programs**
+and operation handlers. Each program defines what runs and what it requires.
+Its **workload type** selects the Driver implementation for launch and cleanup.
 
-| Owner               | Responsibility                                                              |
-| ------------------- | --------------------------------------------------------------------------- |
-| Harness integration | Read native settings, declare requirements and handle supported operations. |
-| OCC                 | Approve a program, record the decision and authorize each request.          |
-| Compute             | Verify settings, manage workloads and route requests.                       |
-| Selected Sandbox    | Enforce isolation and manage any workload and storage it owns.              |
-
-The **host** receives requests. The **engine** calls models and runs tools.
-They can share a process or run separately. A **program** combines a
-host, an engine and their execution requirements under one version.
-Its **workload type** tells Drivers what to provision and stop.
-
-If Drivers support the workload and its requirements, contributors can
-add a Harness without changing shared OCC, Compute or worker code.
-The first three rows show the initial scope. The last two are examples.
+OCC approves the program. Compute verifies settings, routes requests and
+manages workloads. The Sandbox enforces isolation and manages its resources.
 
 | Harness and mode           | Host → engine       | Execution properties                        |
 | -------------------------- | ------------------- | ------------------------------------------- |
@@ -69,18 +53,11 @@ The first three rows show the initial scope. The last two are examples.
 | Standalone Codex (example) | app-server → Codex  | Native threads over WebSocket               |
 | Pi Durable (example)       | Worker → Pi Durable | Retained store with one writer              |
 
-**Example.** An operator configures a Pi Durable Agent for chat alone.
-The reader returns `requestedCapabilities: ["chat"]`. OCC selects the
-Pi Durable worker, which requires a retained store with one writer.
-After checking policy, placement and the Agent's grant, OCC records the
-storage requirements and `capabilities: ["chat"]` on the revision.
-The program offers no scheduling, so an authorized request to list
-Automations returns `501`. Chat stays available.
+Retain today's three programs and selection rules.
+Defer new Harnesses, workload types, independent host and engine controls
+and dynamic loading.
 
-New Harness implementations, new workload types, discovery APIs and
-dynamic plugin loading are outside this proposal.
-
-Solid arrows show existing interactions. Dashed arrows show proposed changes.
+Dashed arrows mark proposed changes.
 
 ```mermaid
 ---
@@ -124,50 +101,67 @@ flowchart TB
 
 ### How OCC selects a program
 
-The API and worker load the same trusted integrations at startup.
-OCC selects the reader by `Configuration.readerId` before validation and
-rejects unknown IDs. The default OpenClaw reader handles both `openclaw`
-and `codex`.
+API and worker load identical integrations. OCC selects the reader before
+applying defaults. On creation, `readerId` defaults to OpenClaw. Reject
+unknown IDs and duplicate registrations.
 
-The reader validates the draft and returns a `RuntimeChoice`. This lets
-[provisioning](../../packages/occ/src/agent-provisioning-requests.ts)
-check the Harness before creating the Agent. The choice identifies the
-primary model for [credential presets](../../apps/controller/src/composition/model-credential-presets.ts).
-The integration identifies secret fields so OCE can enforce secret policy.
-
-OCC matches the choice to a registered `ProgramDefinition`.
+Before saving a draft or [provisioning request](../../packages/occ/src/agent-provisioning-requests.ts),
+`validateDraft` applies the reader's secret field rules, rejects literals
+and malformed references, and reports every explicit Credential Source.
+New schemas reject unknown fields. `resolve` selects a program from validated
+settings. It may return `undefined` only for incomplete drafts, such as
+enrollment before model selection. Deployment requires a complete choice.
 
 ```ts
 interface HarnessIntegration {
   readonly readerId: string;
   readonly programs: readonly ProgramDefinition[];
-  validateDraft(values: Configuration["values"]): void;
-  resolve(values: Configuration["values"], mode: HarnessExecutionMode): RuntimeChoice;
+  validateDraft(values: Configuration["values"]): DraftValidation;
+  resolve(values: Configuration["values"], mode: HarnessExecutionMode): RuntimeChoice | undefined;
+}
+
+interface DraftValidation {
+  readonly credentialReferences: readonly {
+    readonly field: string;
+    readonly purpose: string;
+    readonly source: CredentialSourceReference;
+  }[];
 }
 
 interface RuntimeChoice {
   readonly readerId: string;
   readonly harnessId: string;
-  readonly host: string;
-  readonly engine: string;
+  readonly program: string;
   readonly modelIds: ReadonlySet<string>;
-  readonly primaryModel?: { readonly provider: string; readonly id: string };
-  readonly requestedCapabilities?: readonly AgentCapability[];
   readonly values: Configuration["values"];
 }
 
 interface ProgramDefinition {
   readonly harnessId: string;
   readonly mode: HarnessExecutionMode;
-  readonly host: string;
-  readonly engine: string;
   readonly program: string;
   readonly version: string;
   readonly usage: "current" | "resume-only";
   readonly workload: string;
   readonly storage: { readonly retained: boolean; readonly exclusiveWriter: boolean };
-  readonly chat?: "http" | { bind(route: ChatRoute): HarnessChat };
+  readonly chat?: "gatewayHttp" | { bind(route: ChatRoute): HarnessChat };
   readonly workspaceFiles?: ControllerWorkspaceFilesAccess;
+  readonly automations?: {
+    execute(
+      revision: Readonly<AgentRevision>,
+      command: AutomationCommand,
+    ): Promise<AutomationResult>;
+  };
+  readonly browserUi?: "trustedProxy";
+  credentialUses?(
+    choice: RuntimeChoice,
+    provider: ResolvedModelProvider | undefined,
+    plugins: Readonly<Record<string, PluginDeploymentDescription>>,
+  ): readonly ProgramCredentialUse[];
+  prepareSettings?(
+    values: Configuration["values"],
+    agent: Readonly<Agent>,
+  ): Configuration["values"];
   renderModelProvider?(
     choice: RuntimeChoice,
     provider: ResolvedModelProvider,
@@ -175,29 +169,21 @@ interface ProgramDefinition {
 }
 ```
 
-A Harness can support multiple execution engines in the same mode. For
-example, OpenClaw can already run turns through a local Codex app-server.
-OCE currently requires dedicated execution for Codex.
+One Harness ID and mode can offer several programs. With Installation and
+Driver approval, an embedded Gateway could start Codex locally. Today
+Codex requires dedicated execution in OCE.
 
-Selecting the engine separately would let an embedded OpenClaw Gateway
-use a local Codex app-server. OCC could approve this combination if
-Installation policy permits it and the Drivers can enforce its execution,
-isolation and credential requirements.
-
-OCC uses `AgentRuntimes` to check the choice. `AgentRevision.harness`
-keeps the ID, mode and descriptor version. `AgentRevision.harnessSelection`
-records the program version, storage requirements and enabled operations
-so a later change to the default cannot silently switch programs.
+`AgentRevision.harness` keeps the ID, mode and descriptor version.
+`harnessSelection` pins the decision independently of later defaults.
 
 ```ts
 type AgentCapability = "chat" | "workspaceFiles" | "automations" | "browserUi";
 
 interface HarnessSelection {
   readonly readerId: string;
-  readonly host: string;
-  readonly engine: string;
   readonly program: string;
   readonly programVersion: string;
+  readonly workload: string;
   readonly storage: ProgramDefinition["storage"];
   readonly capabilities: readonly AgentCapability[];
 }
@@ -210,6 +196,7 @@ interface AgentRuntimes {
   ): HarnessSelection;
   authorize(
     agent: Readonly<Agent>,
+    harness: RevisionHarnessDescriptor,
     selection: HarnessSelection,
     development: boolean,
   ): Promise<void>;
@@ -219,111 +206,158 @@ interface AgentRuntimes {
 
 ### Deployment admission and Model Provider rendering
 
-The Installation builds [`HarnessResolver`](../../docs/reference/harness-execution.md#resolver)
-from the registered integrations. On Agent save and deploy, OCC checks
-the Harness ID and mode with the resolver, then matches the host and engine
-within that registration. The OpenClaw integration keeps its
-`OpenClawProgram` mapping and Kubernetes launch settings.
+OCC verifies the selected reader and checks the Harness ID and mode
+with [`HarnessResolver`](../../docs/reference/harness-execution.md#resolver).
+`qualify` requires exactly one current registration matching the reader,
+Harness ID, mode and selected program. For named providers, check every
+selected model against the catalog. OpenClaw uses its primary model for
+[credential presets](../../apps/controller/src/composition/model-credential-presets.ts).
 
-Before queuing a [deployment](../../packages/occ/src/agent-deployment-admission.ts),
-OCC requires three checks.
+Before [deployment](../../packages/occ/src/agent-deployment-admission.ts),
+OCC checks Compute and the selected Sandbox against the program's workload,
+isolation, network, storage and readiness requirements. Unsupported Channels,
+plugins, tool approvals, repository access or credential delivery block deployment.
 
-1. **Find a program and check placement.** `qualify` requires exactly one
-   matching `current` program. Compute and any selected Sandbox must support
-   the workload, isolation, networking, credential delivery, storage and
-   readiness checks. OCC rejects incompatible Channels, plugins or credential
-   bindings. It cannot bypass a selected Sandbox.
-2. **Check the Agent's grant.** Before preparing Channels, repository
-   access or credentials, OCC calls `authorize` to check the program grant.
-   OCC locks the Namespace to recheck deploy permission and the Agent
-   to confirm it still uses the validated Configuration.
-3. **Verify the effective settings.** After Model Provider rendering
-   and `SandboxDriver.configureAgent`, Compute compares the final settings
-   with the approved values. Any mismatch in the engine, models, workspace
-   path, tool policy, protected network ranges or credential recipients
-   blocks deployment.
+OCC calls `authorize` before preparing credentials, Channels or repository
+access. Under lock, OCC rechecks deploy permission, Agent settings and
+Configuration generation before queuing.
 
-**Named Model Providers.** On save and deploy, the Harness integration
-and Compute use the same provider snapshot approved by OCC.
+The integration and Compute share an approved [Model Provider](../../apps/controller/src/drivers/compute/model-provider.ts)
+snapshot. Named providers require `renderModelProvider`.
+After rendering and `SandboxDriver.configureAgent`, `prepareSettings`
+applies native defaults. Reserve Gateway defaults for Gateway programs.
+Compute requalifies the final settings and rejects changes to the approved
+program, executables, models, workspace, tools, protected networks or
+recipients.
 
-- The program's `renderModelProvider` translates the snapshot into native Harness
-  settings. OCC rejects named providers if the program lacks this method.
-- Compute builds `harness.configuration` in the Driver's format. The
-  [Kubernetes reader](../../apps/controller/src/drivers/compute/model-provider.ts)
-  accepts only the `modelProvider` key, so program selection stays separate.
+[Compute](../../packages/occ/src/deployment-revision.ts) records approval and
+launch inputs in `compute.admission` and `compute.runtimeInputs`, separately
+from `harness.configuration`. Pin image digest, command, store identity
+and network policy. Registration binds program versions to launch
+specifications. Compute verifies the final launch, including
+[hook contributions](../../apps/controller/src/drivers/compute/lifecycle-hooks.ts),
+before starting workloads. Reject unauthorized commands, routes and
+environment overrides.
 
-[Compute](../../packages/occ/src/deployment-revision.ts) records its approval
-in `compute.admission` and trusted launch inputs in `compute.runtimeInputs`.
-The revision pins the image digest, command, store identity and network
-policy. These records exclude secrets.
+### Credentials from configuration to execution
+
+Before persistence, OCC checks each Source's Namespace, readiness and the
+caller's `operate` permission. Repeat at provisioning, deployment and
+retry before writes or credential release.
+
+Readers never receive resolved secrets. Explicit references must match
+Agent bindings when assigned. A field using the Agent's `harnessAuth`
+inherits its approved account without duplicating the Source reference.
+
+`credentialUses` declares each managed consumer,
+its purpose and affected operations. Editable settings cannot grant access.
+OCC matches each use to one binding and checks Source grants,
+Connection Templates, [plugin policy](../../packages/contracts/src/drivers/plugin/deployment.ts)
+and Installation limits.
+
+```ts
+interface ProgramCredentialUse {
+  readonly purpose: string;
+  readonly consumer: DeploymentCredentialBinding["consumer"];
+  readonly operations: readonly AgentCapability[];
+  readonly required: boolean;
+  readonly projection: DeploymentCredentialBinding["projection"];
+  readonly injectionPolicy: DeploymentCredentialBinding["injectionPolicy"];
+}
+```
+
+OCC pins client requirements and [bindings](../../packages/contracts/src/credential-deployment.ts)
+on the revision without secrets. Projections name environment variables.
+Engines sharing a Source can require different executables, variables
+and allowed requests. Each gets its own authorized binding.
+
+For placeholder delivery, the Sandbox and Credential Proxy allow substitution
+only for the approved executable, destination, protocol, path, tool and
+header. Refuse undeclared clients, ambiguous bindings or isolation a shared
+process cannot provide.
+
+Startup delivery retains its recipient checks. Persist the exact workload
+identity before release. Retry attachment and removal idempotently.
+
+During [withdrawal](../../docs/reference/credential-sources/withdrawal.md),
+pause new OCC operations that might use a pending binding, including
+chat that initializes tools. Assume access unless isolation is guaranteed.
+Existing and background work may retain access. After confirmed removal,
+block listed operations if `required`. Otherwise continue without that client.
+Exclude pending and revoked bindings from refresh and redelivery.
 
 ### Enable operations per Agent
 
-Agents running the same program can enable different operations. The
-reader maps Configuration settings to `requestedCapabilities`. When this
-field is absent, built-in programs keep their defaults and new optional
-operations stay off.
+- **Support.** Programs must supply or reuse a handler for each supported
+  operation. Automations require scheduling, execution and run history.
+  Handlers share [command and result](../../apps/controller/src/gateway/automations-client.ts)
+  types. Never retry uncertain writes. Browser access requires the
+  existing trusted proxy contract.
+- **Enablement.** OCC rejects unsupported or forbidden `requestedCapabilities`
+  at deployment. Omission preserves built-in defaults and leaves new
+  operations off. An empty list disables all optional operations.
+- **Permission.** Authorize each caller on the Agent before dispatching
+  against `activeRevisionId`. Bind handlers to that revision.
+  Recheck native sessions on cutover or revocation.
+- **Availability.** A missing handler affects only its operation. Never fall
+  back to another Harness.
 
-- **Does the program support the operation?** The integration supplies a handler or
-  reuses one from OCE, such as [workspace file access](../../apps/controller/src/gateway/contracts.ts).
-  Automations require scheduling, execution and run history. Either OCE
-  or the integration can provide them.
-- **Is it enabled for this Agent?** OCC records the requested operations
-  that the program supports and policy permits. An explicit request for an
-  unsupported or forbidden operation blocks deployment. Changes require a
-  new revision.
-- **May this caller use it?** OCC checks the caller's permission on the
-  specific Agent before dispatching to the revision named by `activeRevisionId`.
-- **Is the handler available?** If the file handler goes offline, file
-  requests fail while chat continues. OCC never substitutes another Harness.
+Capabilities control the OCC API and Console. Omitting Automations leaves
+native jobs running and visible to native administrators. If policy forbids
+native use, enforce that restriction within the runtime or refuse deployment.
 
 ### Run, replace and stop
 
-The [worker](../../apps/controller/src/worker.ts) uses `prepareRevision`
-and, when available, `activateRevision`. Before preparation and while
-serving requests, `canResume` checks the saved program, grant and launch
-inputs. A missing program, revoked grant or changed launch inputs prevent
-preparation and service. Only existing revisions can use a `resume-only` version.
+`canResume` verifies the saved program, authority and launch inputs before
+preparation, activation and service. Fail closed. Only existing revisions may
+use `resume-only` versions.
 
-**Chat readiness.** When chat is enabled, activation requires a successful
-probe using the same route and authentication as live chat. OCC can retry
-the probe because it has no side effects and starts no turn. OCC
-[forwards each chat request once](../../docs/flows/agent-http-chat.md)
-and preserves audit records.
+**Chat readiness.** Probe enabled chat with live routing and authentication
+without starting a turn. Verify candidate identity or exclusive endpoint
+ownership. A predecessor response cannot prove readiness.
 
-**Storage and recovery.** OCC compares store identities and requirements at
-admission. Before preparation, the worker repeats the comparison for each
-live predecessor. If both revisions share a store and either requires
-exclusive access, the worker waits for the previous writer to stop.
-This rule still applies when the replacement allows shared access.
+- **Staged.** Start the candidate, probe its private route, then switch
+  traffic. Preserve the serving revision on failure when isolation permits.
+- **Shared Gateway.** Gate chat before activation changes the shared route.
+  Start the candidate, verify its endpoints and probe before admitting chat.
+  First deployment starts with the gate closed. Failure leaves chat
+  unavailable until a verified activation or rollback.
 
-Recovery from retained state requires the original store. The Harness
-decides whether it can resume an interrupted submission. Reusing a
+Recheck ownership at cutover. Block stale workers and routes across
+replicas. An active revision ID alone cannot prove readiness.
+
+**Storage and recovery.** If either revision requires exclusive access to
+a shared store, confirm the previous writer stopped before preparation.
+Recovery rejects missing, substituted or incompatible stores, even under
+the same name. The integration specifies recovery triggers and observable
+results. Recheck authority before resuming work. Reusing a
 [conversation label](../../docs/reference/agent-http-chat.md#conversations-and-execution)
-submits a new turn. It does not resume the interrupted one.
+starts another turn. A lost reply leaves tool effects uncertain.
 
-**Cleanup.** Stop and retirement check the saved Compute and Sandbox owners.
-Authorized cleanup can proceed without the Harness integration or a valid
-program grant.
+**Cleanup.** Save resource ownership independently of program availability.
+Authorized Stop and retirement verify ownership and termination even after
+unregistration. Missing evidence blocks success. Stop retains durable
+stores. Agent deletion releases owned stores.
 
 ## Interface changes
 
 ### APIs
 
 - [Configuration creation](../../packages/occ/src/configuration-operations.ts)
-  accepts an optional `readerId`. Reads return it and updates cannot change it.
-- Agent list and detail responses expose `activeCapabilities` from the
-  running revision. The Console hides runtime actions for stopped Agents
-  or unreadable revisions. The selection, launch inputs and routes stay private.
-- After authorization, OCC returns `501` for chat, files or Automations
-  if the program lacks support or the operator omitted the operation
-  from the active revision.
-- An enabled operation returns `503` if its handler is unavailable.
-  [Chat](../../docs/reference/agent-http-chat.md#availability-and-failures)
-  also returns `503` when the revision enables chat but Compute disables
-  the endpoint.
-- [Native UI](../../docs/reference/agent-native-admin.md) discovery keeps
-  its `200` status response.
+  and inline provisioning accept optional `readerId`. Preserve it across
+  reads, edits and retries. Reject changes. Never apply OpenClaw editor
+  hints to other schemas. Revalidate expanded Presets and edits. Refuse
+  unsupported readers before mutation. Require compatible programs for
+  device login, workspace setup and authenticated discovery.
+- Agent creation, editing and provisioning accept
+  `requestedCapabilities?: readonly AgentCapability[]`. List and detail
+  expose `activeCapabilities` from the serving revision. Hide actions for
+  stopped Agents or unreadable revisions. Keep selections, launch inputs
+  and routes private. Update schemas, Console and CLI.
+- After authorization, chat, files and Automations return `501` when
+  unsupported or omitted and `503` when enabled but unavailable, including
+  disabled chat endpoints. [Native UI discovery](../../docs/reference/agent-native-admin.md)
+  retains its `200` status response.
 
 ### IAM
 
@@ -333,53 +367,56 @@ writes require `operate`. [Automations](../../docs/reference/agent-automations.m
 require a human session with `operate`. Native UI requires a human session
 with `operate` for chat or `administer` for administration.
 
-**Program grants.** Built-in programs keep existing approvals. Installation
-administrators grant a program to a specific Namespace, Agent and
-ServicePrincipal. The grant pins the engine and program version. It gives
-callers no permissions. Revocation blocks preparation and new requests and
-interrupts active streams.
+Keep existing approvals. New programs require explicit Installation
+approval independent of caller permissions. Defer version-specific IAM grants.
 
 ### Database entities
 
+- Store requested operations per Agent, independent of its Configuration.
 - Add nullable `reader_id` to
   [`configurations`](../../docs/reference/cheatsheets/database-entities.md#configurations).
+  Track Source dependencies transactionally. Block deletion while referenced.
+  Reconcile partial Driver writes before releasing dependencies.
+  Fingerprint provisioning inputs including reader and requested operations.
+  Preserve authorized program versions across retries.
 - Version [`agent_revisions.admitted_spec`](../../docs/reference/cheatsheets/database-entities.md#agent_revisions)
   and update its key constraints for the format version and `harnessSelection`.
 - Replace Harness ID checks for model and repository credentials with
-  equivalent checks on approved delivery methods and recipients.
+  checks on approved delivery methods and recipients.
 
 ### Driver contracts
 
-[Configuration Drivers](../../packages/contracts/src/drivers/configuration/index.ts)
-preserve the reader ID and enforce ownership and size limits.
-[Sandbox Drivers](../../packages/contracts/src/drivers/sandbox/index.ts)
-declare supported placements per Harness and enforce the selected policy.
+[Configuration](../../packages/contracts/src/drivers/configuration/index.ts)
+Drivers preserve reader identity, ownership and size checks.
+[Sandbox](../../packages/contracts/src/drivers/sandbox/index.ts) and
+[Plugin](../../packages/contracts/src/drivers/plugin/index.ts) Drivers
+check placement and tool policy against the selected program.
+Catalogs shown before selection are advisory. Check the exact program
+before granting access.
 
-[Compute Drivers](../../packages/contracts/src/drivers/compute/index.ts)
-build and verify the settings described in [deployment admission](#deployment-admission-and-model-provider-rendering).
-Two methods change.
+[Compute Drivers](../../packages/contracts/src/drivers/compute/index.ts) revise two methods.
 
-- OCC passes the candidate and its live predecessors to
-  `requiresStoppedPredecessors(candidate, predecessors)` at admission.
-  The worker refreshes the list and repeats the check before preparation.
-- `getChatCompletionsEndpoint` keeps its availability statuses. When chat
-  is available, it returns a `ChatTarget` bound to the approved revision.
+- `requiresStoppedPredecessors(candidate, predecessors)` compares live
+  stores at admission and again before preparation. Reject uncertain
+  writer ownership.
+- `getChatCompletionsEndpoint` keeps its availability statuses and returns
+  a `ChatTarget` bound to the approved revision when available.
 
-Within Kubernetes Compute, extend
-[`SandboxHarnessRuntime`](../../apps/controller/src/drivers/compute/kubernetes/harness/runtime.ts)
-to delegate preparation, staged activation, routing, readiness and cleanup.
-Compute or the selected Sandbox provisions the workload and retained
-storage, according to the approved placement.
+Kubernetes delegates lifecycle and routing to the registered
+[workload implementation](../../apps/controller/src/drivers/compute/kubernetes/harness/runtime.ts).
+Reserve Gateway credentials, enrollment and callbacks for Gateway programs.
+Check manual credential operations against program and history. Use saved
+ownership for status, policy reconciliation, retries and release.
+
+OCC audits each operation. [Runtime events](../../packages/contracts/src/runtime-audit.ts),
+logs and message retrieval need an approved source and redaction rules.
+Withhold unrecognized content. Refuse placements missing mandatory evidence.
 
 ### Chat across Harnesses
 
-OCE's existing chat API remains unchanged. Each Harness integration
-can communicate with its Harness using its native protocol. For example,
-a standalone Codex integration could connect directly to the app-server
-over WebSocket without an HTTP chat wrapper.
-
-In `ProgramDefinition`, set `chat: "http"` for the Chat Completions relay
-or register `chat.bind` for a native text handler. Omit `chat` if unsupported.
+Keep the public chat API. Only `gatewayHttp` uses the Gateway relay.
+Other programs use `chat.bind` for authenticated handlers, including
+HTTP and WebSocket.
 
 ```ts
 interface ChatRoute {
@@ -388,7 +425,8 @@ interface ChatRoute {
 }
 
 type ChatTarget =
-  AgentChatCompletionsEndpoint | { readonly model: string; readonly handler: HarnessChat };
+  | (AgentChatCompletionsEndpoint & { readonly kind: "gatewayHttp" })
+  | { readonly kind: "bound"; readonly handler: HarnessChat };
 
 interface HarnessChat {
   probe(signal: AbortSignal): Promise<void>;
@@ -404,67 +442,75 @@ interface ChatTurn {
 type ChatEvent = { readonly type: "text"; readonly delta: string } | { readonly type: "done" };
 ```
 
-Compute calls `chat.bind` with the approved revision's private route.
-The handler obtains credentials from Compute for that revision and
-address. Gateway credentials must never reach other hosts. OCC uses the
-handler to probe readiness and send turns. If binding fails, chat returns
-`503`.
+Compute verifies workload identity before binding credentials. Rebind on
+replacement. OCC checks the target kind against the approved program.
+Only verified Gateways receive Gateway keys. Never reuse chat credentials
+for outbound clients. For bound handlers, OCC labels JSON and streaming
+responses with `model: "agent"`.
+Retry probes only. OCC [forwards each turn once](../../docs/flows/agent-http-chat.md).
 
-OCC scopes conversation keys to the Agent and caller. The integration
-maps each key to its own state. Codex needs a thread ID and stored
-history to resume. Pi Durable could look up the conversation in its store.
-
-The native handler rejects unsupported inputs before starting a turn.
-OCC encodes text replies as JSON or server-sent events. A stream ending
-before `done` counts as interrupted. OCC signals cancellation on disconnect
-or loss of access. Cancellation cannot undo tool effects.
+OCC scopes conversation keys to the Agent and caller. Integrations
+promising continuity must retain both native state and its mapping.
+Reject unsupported inputs before execution. OCC audits JSON and streaming
+responses, rechecks access during delivery and signals cancellation
+on disconnect or revocation. Withhold further output after revocation.
+Missing `done` means interruption. Cancellation cannot undo tool effects.
 
 ## Simplifications
 
-Adding capability flags to the resolver would describe supported
-operations but leave shared code responsible for each Harness's settings,
-storage requirements and protocols. A separate Compute Driver per
-Harness would duplicate workload management. Integrations let Harnesses
-supply their own readers, requirements and handlers while sharing Drivers.
+Resolver flags leave shared code interpreting native settings and protocols.
+One Compute Driver per Harness duplicates lifecycle management.
 
 ## Acceptance Criteria
 
-Verify the following through the API and Console with PostgreSQL,
-Kubernetes and real processes.
+Test with the API, Console, PostgreSQL, Kubernetes and real processes.
+Additional Harnesses are fixtures.
 
-- **AC-1 — Add a Harness.** Register another Harness on a supported workload
-  without editing OCC, Compute or the worker. Deploy it alongside an existing
-  Harness and verify each program's settings, credential recipients and route.
-  Verify JSON and streaming chat when the workload exposes no HTTP chat
-  endpoint. Disconnect before `done` and verify OCC never reports success.
-- **AC-2 — Enable operations independently.** Deploy the same program for
-  two Agents with chat enabled. Enable files for one. Check Console actions
-  and verify caller denials. Expect `501` for files on the other Agent and
-  for unsupported Automations on both. Take the file handler offline and
-  verify `503` for files while chat continues. Disable the chat endpoint
-  and verify `503` for chat.
-- **AC-3 — Protect stored state.** Use a Harness that supports durable
-  recovery. Reject a missing store or second writer. Resume the same
-  submission without repeating writes. Switch to a program that allows
-  shared access to the same store and verify the old writer stops first.
-- **AC-4 — Enforce the selected program.** Select different engines under
-  one ID and mode. Verify each renders the same approved Model Provider in
-  its native format. Reject incompatible Sandboxes and altered policies.
-  Block activation if the route reaches another revision. Keep the previous
-  revision serving when parallel preparation fails.
-- **AC-5 — Upgrade, revoke and remove.** Upgrade with queued and running
-  revisions. Revoke a grant during chat and verify the stream stops.
-  Uninstall the integration and verify that an authorized Stop removes
-  only the owned workload.
+- **AC-1 — Add a Harness.** Register another Harness on an existing workload
+  without editing OCC, Compute or the worker. Deploy both Harnesses.
+  Verify settings, credential recipients and routing. Test JSON and
+  streaming chat without an HTTP chat endpoint.
+  Confirm an independent HTTP target never receives Gateway credentials.
+  Disconnect before `done` and verify OCC never reports success.
+- **AC-2 — Enable operations independently.** Enable chat for two Agents
+  sharing a Configuration and mode. Enable files for only one. Check Console
+  visibility, caller denials, omitted files (`501`) and unavailable files
+  (`503`) while chat works. Enable native UI without Automations. Verify
+  OCC returns `501` to an authorized operator while a native administrator
+  can see existing jobs.
+- **AC-3 — Preserve state.** Restart a durable Harness and verify conversation
+  continuity on the original store. Reject a missing store or second writer.
+  Stop the exclusive writer before switching to shared access. Where
+  recovery is promised, trigger it and check the documented result.
+  Verify that reusing a conversation label starts a fresh turn.
+- **AC-4 — Enforce selection.** Test two programs under one ID and mode
+  with one Model Provider in both registration orders. Verify native
+  rendering. Reject program or executable swaps, duplicate current versions,
+  incompatible Sandboxes and policy drift. Test cold start and failed staging.
+  A healthy predecessor must never satisfy an unready embedded replacement's
+  probe. Refuse traffic to the wrong revision.
+- **AC-5 — Upgrade and remove.** Upgrade with queued and serving revisions.
+  Revoke access during chat. Verify cancellation and audit. Remove the
+  integration and verify authorized Stop removes only owned workloads.
+  Refuse rollback to workers unable to clean up surviving revisions.
+- **AC-6 — Enforce credential policy.** Reject literals and unauthorized
+  references before persistence. Admit an authorized reference. Revoke access
+  while queued and verify no release. Verify approved model and plugin
+  requests, denied substitutions and rotation across shared Sources.
+  Pending withdrawal must block affected operations. After optional
+  removal, verify model-only chat.
+- **AC-7 — Preserve existing Agents.** Compare built-in launches, setup,
+  credentials, Channels, plugins, files and repository policies with and
+  without an additional integration. Exercise provisioning retries, status,
+  logs, audit redaction, policy edits and cleanup. Refuse unsupported
+  combinations before releasing credentials or launching workloads.
 
 ## Delivery and open decisions
 
-Update database constraints, API readers and worker readers before writing
-the new revision format. For legacy revisions without `harnessSelection`,
-Agent reads omit `activeCapabilities` and preserve existing behavior.
-Reject missing or malformed selections in the new format.
+Update constraints and readers before new writes. Require worker support
+for queued work and cleanup through upgrades and rollback.
+Legacy revisions omit `activeCapabilities` and preserve existing behavior.
+Reject missing or malformed selections in new records.
 
-The implementation plan must specify how IAM stores and revokes program
-grants and how Compute authenticates routes and enforces exclusive storage.
-IAM and Compute maintainers own those decisions. The acceptance criteria
-remain unverified until implementation.
+The implementation plan must specify route authentication and storage
+ownership. Acceptance criteria remain unverified.
