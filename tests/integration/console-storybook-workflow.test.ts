@@ -16,8 +16,10 @@ import {
   validateSandboxNetworkGrants,
 } from "../../packages/contracts/src/sandbox-policy.ts";
 import { ConfigurationValidationError } from "../../packages/contracts/src/configuration-definition.ts";
-import { SandboxPolicyValidateBody } from "../../packages/contracts/src/api/sandbox-policy.ts";
-import { ConfigurationValidationResponse } from "../../packages/contracts/src/api/driver-configurations.ts";
+import {
+  SandboxPolicyValidateBody,
+  SandboxPolicyValidateResponse,
+} from "../../packages/contracts/src/api/sandbox-policy.ts";
 import networkPolicySchema from "../../scripts/console-storybook/public/network-policy-schema.mts";
 import { createFixtureFetch } from "../../scripts/console-storybook/public/preview-rules.mts";
 
@@ -87,6 +89,25 @@ const scenarios = [
     changed: ["scripts/console-storybook/flows.stories.ts"],
     builds: true,
   },
+  // Asset preparation imports the shared schema through the controller's workspace
+  // dependency graph, so its sources and dependency inputs affect both event types.
+  ...[
+    "packages/contracts/src/workspace-defaults.ts",
+    "packages/contracts/src/sandbox-policy.ts",
+    "packages/contracts/src/configuration-definition.ts",
+    "packages/contracts/src/index.ts",
+    "packages/utils/src/objects.ts",
+    "apps/controller/package.json",
+    "packages/contracts/package.json",
+    "packages/utils/package.json",
+    "package.json",
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+  ].map((path) => ({
+    name: `asset generation dependency: ${path}`,
+    changed: [path],
+    builds: true,
+  })),
   {
     name: "unrelated OCC source",
     changed: ["packages/occ/src/deployment-diagnostics.ts"],
@@ -232,7 +253,6 @@ test("shared preview inputs select the Storybook build only on pushes to main", 
   for (const path of [
     "apps/controller/src/console-theme.ts",
     "apps/controller/src/composition/console-theme.ts",
-    "packages/contracts/src/workspace-defaults.ts",
     "packages/occ/src/environment-references.ts",
     "packages/occ/src/gateway-security-defaults.ts",
     "packages/occ/src/stored-configuration-rules.ts",
@@ -319,6 +339,16 @@ test("directory preview uses Credential Sources and rejects malformed lookups", 
     { id: "GDEMO124", name: "incident-private" },
   ]);
   assert.deepEqual((await lookup({ query: "😀".repeat(200) })).candidates, []);
+  // Teams lookups carry the app, tenant and Team the editor searches.
+  const teamsContext = {
+    appId: "11111111-1111-4111-8111-111111111111",
+    tenantId: "22222222-2222-4222-8222-222222222222",
+    teamId: "33333333-3333-4333-8333-333333333333",
+  };
+  assert.deepEqual(
+    (await lookup({ provider: "msteams", context: teamsContext, query: "sam" })).candidates,
+    [{ id: "55555555-5555-4555-8555-555555555555", name: "Sam Rivers" }],
+  );
 
   const count = evidence.directoryResponses.length;
   async function rejected(body: unknown, message: string) {
@@ -341,6 +371,7 @@ test("directory preview uses Credential Sources and rejects malformed lookups", 
     { ...base, query: "😀".repeat(201) },
     { ...base, agentId, configurationId },
     { ...base, unexpected: true },
+    { ...base, provider: "discord" },
   ]) {
     await rejected(body, "Malformed channel directory preview request.");
   }
@@ -525,7 +556,10 @@ test("Storybook creation routes preserve persistence, recovery and malformed ter
         "data" in listed &&
         Array.isArray(listed.data),
     );
-    assert.equal(listed.data.length, 1);
+    assert.deepEqual(
+      listed.data.filter((source) => source.name === registration.name).map((source) => source.id),
+      [id("cs", 100)],
+    );
     assert.equal((await request(sourcePath, "DELETE")).status, 204);
     assert.equal((await request(sourcePath)).status, 404);
   });
@@ -614,47 +648,6 @@ test("Storybook creation routes preserve persistence, recovery and malformed ter
     });
   });
 
-  await t.test(
-    "Malformed Secret names return 400 without fallback or value disclosure",
-    async () => {
-      installFixture({}, evidence());
-      const before = await (await request("secrets")).text();
-      for (const body of [{ name: 17 }, {}, { name: null }, null, []]) {
-        await invalidRequest("secrets", "POST", body);
-      }
-      assert.equal(await (await request("secrets")).text(), before);
-      const valid = await request("secrets", "POST", {
-        name: "New model",
-        value: "simulated-private-value",
-      });
-      assert.equal(valid.status, 201);
-      const created: unknown = await valid.json();
-      assert.partialDeepStrictEqual(created, { data: { id: id("sec", 100), name: "New model" } });
-      // Secret material must never appear in create, list, or detail responses.
-      assert.equal(JSON.stringify(created).includes("simulated-private-value"), false);
-      assert.equal(
-        (await (await request("secrets")).text()).includes("simulated-private-value"),
-        false,
-      );
-      assert.equal(
-        (await (await request(`secrets/${id("sec", 100)}`)).text()).includes(
-          "simulated-private-value",
-        ),
-        false,
-      );
-      assert.equal((await request("secrets", "POST", { name: " New model " })).status, 409);
-
-      installFixture({ denySecretCreate: true }, evidence());
-      assert.equal((await request("secrets", "POST", null)).status, 403);
-      installFixture(
-        { rules: [{ method: "POST", suffix: "/secrets", status: 503, once: true }] },
-        evidence(),
-      );
-      assert.equal((await request("secrets", "POST", null)).status, 503);
-      await invalidRequest("secrets", "POST", null);
-    },
-  );
-
   await t.test("Null Credential Source registration returns 400 before allocation", async () => {
     installFixture({}, evidence());
     await invalidRequest("credential-sources", "POST", null);
@@ -685,7 +678,7 @@ test("Storybook creation routes preserve persistence, recovery and malformed ter
     installFixture({ harnessGrantMissing: true }, evidence());
     const role = {
       name: "Model access",
-      permissions: [{ action: "operate", resourceKind: "secret" }],
+      permissions: [{ action: "operate", resourceKind: "credential_source" }],
     };
     const createdRole = await request("iam/roles", "POST", role);
     assert.equal(createdRole.status, 201);
@@ -700,8 +693,8 @@ test("Storybook creation routes preserve persistence, recovery and malformed ter
       subjectKind: "identity",
       subjectId: "identity_demo_agent",
       roleId: roleWire.id,
-      resourceKind: "secret",
-      resourceId: "sec_demo_model",
+      resourceKind: "credential_source",
+      resourceId: id("cs", 100),
     };
     const createdBinding = await request("iam/access-bindings", "POST", binding);
     assert.equal(createdBinding.status, 201);
@@ -717,7 +710,7 @@ test("Storybook creation routes preserve persistence, recovery and malformed ter
     });
   });
 
-  await t.test("Repository collaborator stories serve the legacy network policy", async () => {
+  await t.test("Collaborator stories keep Git separate from network rules", async () => {
     const { scenarios } = await import("../../scripts/console-storybook/public/scenarios.mts");
     for (const story of [
       "repositoryCollaborator",
@@ -735,8 +728,6 @@ test("Storybook creation routes preserve persistence, recovery and malformed ter
       assert.ok("policy" in view && view.policy && typeof view.policy === "object", story);
       assert.ok("additions" in view.policy, story);
       assert.deepEqual(view.policy.additions, [], story);
-      // An empty repositoryNetworkPolicy would deny all repositories.
-      assert.equal(Object.hasOwn(view.policy, "repositoryNetworkPolicy"), false, story);
     }
   });
 
@@ -810,7 +801,7 @@ test("Storybook creation routes preserve persistence, recovery and malformed ter
         const result = await request(`${policyPath}/validate`, "POST", body);
         assert.equal(result.status, 200);
         const envelope = await result.json();
-        assert.equal(Check(ConfigurationValidationResponse, envelope), true);
+        assert.equal(Check(SandboxPolicyValidateResponse, envelope), true);
         assert.deepEqual(envelope, {
           data: { success: false, error: { details: [detail] } },
           meta: { requestId: id("req", 1) },
@@ -837,11 +828,11 @@ test("Storybook creation routes preserve persistence, recovery and malformed ter
         const result = await request(`${policyPath}/validate`, "POST", body);
         assert.equal(result.status, 200);
         const wire = await result.text();
-        assert.equal(Check(ConfigurationValidationResponse, JSON.parse(wire)), true);
+        assert.equal(Check(SandboxPolicyValidateResponse, JSON.parse(wire)), true);
         assert.equal(
           wire,
           JSON.stringify({
-            data: { success: true, data: { additions } },
+            data: { success: true, data: { additions, restrictions: [] } },
             meta: { requestId: id("req", 1) },
           }),
         );
@@ -1200,12 +1191,16 @@ test("Storybook creation routes preserve persistence, recovery and malformed ter
       await request(`${agentPath}/workspace/files/AGENTS.md`, "PUT", {
         content: "Edited guidance",
       });
-      await request(`${agentPath}/deploy`, "POST", {});
+      assert.equal(
+        (await request(`${agentPath}/deploy`, "POST", { development: true })).status,
+        202,
+      );
       assert.partialDeepStrictEqual(
         await (await request(`${agentPath}/revisions/${firstRevision}`)).json(),
         {
           data: {
             revision: 1,
+            development: false,
             configurationGeneration: 1,
             harness: { mode: "dedicated" },
             configuration: { agents: { defaults: { model: "codex/gpt-4.1" } } },
@@ -1215,7 +1210,12 @@ test("Storybook creation routes preserve persistence, recovery and malformed ter
       assert.partialDeepStrictEqual(
         await (await request(`${agentPath}/revisions/${id("rev", 102)}`)).json(),
         {
-          data: { revision: 2, configurationGeneration: 2, harness: { mode: "embedded" } },
+          data: {
+            revision: 2,
+            development: true,
+            configurationGeneration: 2,
+            harness: { mode: "embedded" },
+          },
         },
       );
       assert.partialDeepStrictEqual(

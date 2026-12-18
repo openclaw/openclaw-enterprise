@@ -1,0 +1,758 @@
+import { destinationLimits } from "../../compute/kubernetes/sandbox-destinations.ts";
+import { isDeepStrictEqual } from "node:util";
+import {
+  ANY_EXECUTABLE,
+  hostPatternsMayOverlap,
+  sandboxNetworkGrantsWithinCeiling,
+  validateSandboxNetworkGrants,
+  validateSandboxDeploymentNetworkGrants,
+  sandboxDeploymentNetworkRequests,
+  type SandboxDeploymentNetworkGrant,
+  DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
+  DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN,
+  isNativeStagedRepositoryRevision,
+  bindingUsesHeader,
+  revisionCredentialSourceSnapshot,
+  injectionRequestMatch,
+  validateDeploymentPolicy,
+  validRequestPath,
+  type CredentialInjectionRule,
+  type DeploymentPolicy,
+  type DeploymentRequestMatch,
+  type SandboxHarnessContext,
+  type RepositoryNetworkGrant,
+} from "@openclaw-enterprise/contracts";
+import {
+  hasStrandsBoxPublicGitReads,
+  ordinaryDefaults,
+  executionGrants,
+  overlaps,
+  PUBLIC_GIT,
+  type Destination,
+} from "./network.ts";
+import {
+  githubRepositoryMetadataRequest,
+  isGitHubApiReadRequest,
+  isGitHubIssueCreationRequest,
+  isGitHubRepositoryWriteRequest,
+} from "../../repo/github/access/registry.ts";
+import { immutableCopy } from "@openclaw-enterprise/utils";
+import type { StrandsBoxOptions } from "./options.ts";
+import { SandboxRevisionUnsupportedError } from "@openclaw-enterprise/occ";
+import {
+  PLUGIN_RUNTIME_CODEX_CONFIG,
+  PLUGIN_RUNTIME_CODEX_CONFIG_ENVIRONMENT,
+  PLUGIN_RUNTIME_MANIFEST,
+  PLUGIN_RUNTIME_MANIFEST_ENVIRONMENT,
+  pluginRuntimeSpecForRevision,
+  pluginRuntimeConfigMapData,
+} from "../../compute/plugin-runtime.ts";
+import {
+  boxDestinationPattern,
+  compileStockRoutes,
+  GITHUB_GIT_ENV,
+  OPENAI_RESPONSES,
+  pathPrefixCovers,
+  STOCK_HTTP_METHODS,
+  type StockStagedSourceDescriptor,
+} from "./config.ts";
+import { DEFAULT_MODEL_BASE_URL, savedModelProvider } from "../../compute/model-provider.ts";
+
+export {
+  compileStockPolicy,
+  compileStockRoutes,
+  GITHUB_GIT_ENV,
+  OPENAI_RESPONSES,
+  PUBLIC_GIT_READ_CEDAR_PREDICATES,
+  responsesRoute,
+  type StockStagedSourceDescriptor,
+} from "./config.ts";
+
+export {
+  hasStrandsBoxPublicGitReads,
+  STRANDS_BOX_PUBLIC_GIT_READ_RULE_NAME,
+  strandsBoxPublicGitReadRule,
+} from "./network.ts";
+
+const MODEL_WORKLOAD_ENVIRONMENT = new Set([
+  "CODEX_LOGIN_MODE",
+  "LOG_FORMAT",
+  "RUST_LOG",
+  "OPENCLAW_HARNESS_MODEL",
+  "OPENCLAW_PLUGIN_READY_MARKER",
+  "APP_SERVER_PORT",
+  "HOME",
+  "PATH",
+  "CODEX_HOME",
+  "OPENCLAW_NODE_STATE_DIR",
+  "OPENCLAW_NODE_DISPLAY_NAME",
+  "OPENCLAW_NODE_CA_PEM",
+  "OPENCLAW_WORKSPACE_BOOTSTRAP",
+  "OPENCLAW_WORKSPACE_DIR",
+]);
+
+export function refuse(): never {
+  throw new SandboxRevisionUnsupportedError(
+    "SANDBOX_HARNESS_UNSUPPORTED",
+    "Strands Box cannot preserve these prepared workload requirements.",
+  );
+}
+
+export const STOCK_BOX_PROFILE = "oce-strands-box-v0.3.1";
+
+const STRICT_DNS_HOST =
+  /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/u;
+
+export function validStockConfiguration(options: StrandsBoxOptions): boolean {
+  const launcher = options.kubernetes.stockLauncher;
+  return (
+    typeof launcher?.namespace === "string" &&
+    /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(launcher.namespace) &&
+    launcher.namespace !== options.kubernetes.controlPlanePeer?.namespace &&
+    Object.keys(launcher).length === 1 &&
+    options.kubernetes.seccompProfile === `${STOCK_BOX_PROFILE}.json`
+  );
+}
+
+export const STOCK_RESPONSES_MATCH = immutableCopy({
+  binary: ANY_EXECUTABLE,
+  host: OPENAI_RESPONSES.host,
+  ports: [{ from: OPENAI_RESPONSES.port, to: OPENAI_RESPONSES.port }],
+  requestPolicy: { type: "http", method: OPENAI_RESPONSES.method, path: OPENAI_RESPONSES.path },
+} satisfies DeploymentRequestMatch);
+
+export interface StockPolicyCapabilities {
+  readonly deploymentGrants?: readonly SandboxDeploymentNetworkGrant[] | undefined;
+  readonly defaults?: readonly Destination[];
+  readonly repositoryGrants?: readonly RepositoryNetworkGrant[] | undefined;
+  readonly excludedCidrs?: readonly string[];
+  /** Receives the reason for the refusals an Agent's owner can act on. */
+  readonly explain?: (reason: string) => void;
+  readonly allowActionsDownloads?: boolean;
+  readonly publicGitReads?: boolean;
+}
+
+function isAgentHttpMatch(match: DeploymentRequestMatch): boolean {
+  return (
+    match.binary === ANY_EXECUTABLE &&
+    STRICT_DNS_HOST.test(match.host) &&
+    match.ports.length === 1 &&
+    match.ports[0]!.from === match.ports[0]!.to &&
+    match.requestPolicy?.type === "http" &&
+    STOCK_HTTP_METHODS.has(match.requestPolicy.method)
+  );
+}
+
+function isValidRepositoryMatch(rule: CredentialInjectionRule): boolean {
+  const match = injectionRequestMatch(rule);
+  if (
+    match.binary !== ANY_EXECUTABLE ||
+    match.ports.length !== 1 ||
+    match.ports[0]!.from !== 443 ||
+    match.ports[0]!.to !== 443 ||
+    match.requestPolicy?.type !== "http"
+  ) {
+    return false;
+  }
+  const { method, path } = match.requestPolicy;
+  if (match.host === "github.com") {
+    return (
+      (method === "GET" &&
+        /^\/[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}\.git\/info\/refs$/u.test(path)) ||
+      (method === "POST" &&
+        /^\/[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}\.git\/git-(?:upload|receive)-pack$/u.test(
+          path,
+        ))
+    );
+  }
+  if (match.host === "api.github.com") {
+    return (
+      (method === "POST" &&
+        /^\/repos\/[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}\/pulls$/u.test(path)) ||
+      isGitHubIssueCreationRequest(match) ||
+      isGitHubRepositoryWriteRequest(match) ||
+      isGitHubApiReadRequest(match)
+    );
+  }
+  return false;
+}
+
+function isValidRepositoryMetadataMatch(
+  match: DeploymentRequestMatch,
+  requests: readonly CredentialInjectionRule[],
+  grants: readonly RepositoryNetworkGrant[] | undefined,
+): boolean {
+  // Only the reviewed repository binding can authorize anonymous metadata.
+  return requests.some(({ host, requestPolicy }) => {
+    if (host !== "github.com" || requestPolicy?.method !== "GET") {
+      return false;
+    }
+    const repository = /^\/(.+)\.git\/info\/refs$/u.exec(requestPolicy.path)?.[1];
+    return (
+      repository !== undefined &&
+      (grants === undefined || grants.some((grant) => grant.repository === repository)) &&
+      isDeepStrictEqual(match, githubRepositoryMetadataRequest(repository))
+    );
+  });
+}
+
+type DestinationPrefix = {
+  readonly host: string;
+  readonly port: number;
+  readonly path: string;
+};
+
+function destinationPrefixOf(match: DeploymentRequestMatch): DestinationPrefix | undefined {
+  const port = match.ports[0]?.from;
+  const req = match.requestPolicy;
+  if (port === undefined || req?.type !== "http") {
+    return undefined;
+  }
+  const pattern = boxDestinationPattern(match.host, port, req.path);
+  const authority = `${match.host}:${port}`;
+  return { host: match.host, port, path: pattern.slice(authority.length) };
+}
+
+function overlapReason({ host, path }: DestinationPrefix) {
+  return `On Strands Box, a credential path on ${host} overlaps the model route, a repository route or another binding at ${path || "/"}. Remove one of the overlapping bindings or narrow its path.`;
+}
+
+// A credential-free grant never authorizes another method or path on a restricted port.
+export function supportsStockPolicy(
+  policy: DeploymentPolicy,
+  capabilities: StockPolicyCapabilities = {},
+): boolean {
+  const allowActionsDownloads = capabilities.allowActionsDownloads !== false;
+  const { allowsHost } = destinationLimits(capabilities.excludedCidrs ?? []);
+  const ordinary = [
+    ...(capabilities.defaults ?? []),
+    ...policy.networkAccessPolicy.allowed.filter((request) => !request.requestPolicy),
+  ];
+  const restricted: Destination[] = policy.networkAccessPolicy.allowed.filter(
+    (request) => request.requestPolicy,
+  );
+  if (capabilities.publicGitReads) {
+    restricted.push(PUBLIC_GIT);
+  }
+  if (
+    ordinary.some(
+      (grant) => !allowsHost(grant.host) || restricted.some((rule) => overlaps(grant, rule)),
+    )
+  ) {
+    capabilities.explain?.(
+      "An ordinary Box rule overlaps a protected port or targets a protected destination. Remove the conflicting default or narrow the rule.",
+    );
+    return false;
+  }
+  const models = policy.bindings.filter(
+    (
+      binding,
+    ): binding is typeof binding & {
+      readonly consumer: { readonly kind: "model"; readonly providerId: string };
+    } => binding.consumer.kind === "model",
+  );
+  const repositories = policy.bindings.filter(({ consumer }) => consumer.kind === "repository");
+  const directBindings = policy.bindings.filter(
+    ({ consumer }) => consumer.kind === "credential_source",
+  );
+  const model = models[0];
+  if (
+    models.length !== 1 ||
+    !model ||
+    !model.sourceRef.id ||
+    !model.sourceRef.namespaceId ||
+    model.bindingRef !== "model" ||
+    !["openai", "codex"].includes(model.consumer.providerId) ||
+    repositories.length > 1 ||
+    policy.bindings.length !== models.length + repositories.length + directBindings.length ||
+    new Set(policy.bindings.map(({ bindingRef }) => bindingRef)).size !== policy.bindings.length ||
+    new Set(policy.bindings.map(({ sourceRef }) => sourceRef.id)).size !== policy.bindings.length
+  ) {
+    return false;
+  }
+  const deploymentRequests = sandboxDeploymentNetworkRequests(capabilities.deploymentGrants ?? []);
+  const isDeploymentMatch = (request: DeploymentRequestMatch) =>
+    deploymentRequests.some((allowed) => isDeepStrictEqual(allowed, request));
+  const isAllowedNetworkMatch = (match: DeploymentRequestMatch): boolean =>
+    match.binary === ANY_EXECUTABLE &&
+    allowsHost(match.host) &&
+    (match.requestPolicy === undefined ||
+      isAgentHttpMatch(match) ||
+      (allowActionsDownloads && repositories.length === 1 && isDeploymentMatch(match)));
+  const modelRequests = model.injectionPolicy?.allowedRequests;
+  if (
+    !bindingUsesHeader(model, "authorization") ||
+    !isDeepStrictEqual(modelRequests?.map(injectionRequestMatch), [STOCK_RESPONSES_MATCH])
+  ) {
+    return false;
+  }
+  const usedEnvironments = new Set<string>([model.projection.environment, GITHUB_GIT_ENV]);
+  const repository = repositories[0];
+  if (repository) {
+    const repoRequests = repository.injectionPolicy?.allowedRequests;
+    if (
+      repository.bindingRef !== "repository" ||
+      repository.projection.environment !== "GITHUB_TOKEN" ||
+      !bindingUsesHeader(repository, "authorization") ||
+      usedEnvironments.has(repository.projection.environment) ||
+      !repoRequests?.length ||
+      !repoRequests.some((m) => m.host === "github.com") ||
+      !repoRequests.every((m) => isAgentHttpMatch(m) && isValidRepositoryMatch(m))
+    ) {
+      return false;
+    }
+    usedEnvironments.add(repository.projection.environment);
+  }
+  for (const direct of directBindings) {
+    const directRequests = direct.injectionPolicy?.allowedRequests;
+    if (
+      !direct.bindingRef ||
+      direct.sourceRef.kind !== "credential_source" ||
+      !direct.sourceRef.id ||
+      !direct.sourceRef.namespaceId ||
+      !bindingUsesHeader(direct, "authorization") ||
+      // Shape only: admission applied the reserved-name rule, which follows the OpenClaw pin.
+      direct.projection.environment.length > DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH ||
+      !DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN.test(direct.projection.environment) ||
+      usedEnvironments.has(direct.projection.environment) ||
+      !directRequests?.length ||
+      !directRequests.every(
+        (m) =>
+          isAgentHttpMatch(m) &&
+          m.ports[0]?.from === 443 &&
+          m.requestPolicy?.type === "http" &&
+          validRequestPath(m.requestPolicy.path, true),
+      )
+    ) {
+      return false;
+    }
+    if (
+      capabilities.publicGitReads &&
+      directRequests.some((m) => m.host === "github.com" && m.ports[0]?.from === 443)
+    ) {
+      capabilities.explain?.(
+        "On Strands Box, a Source Template destination on github.com:443 conflicts with public Git reads. Remove that destination, or set sandboxNetworkPolicyDefaults to [] in the Installation.",
+      );
+      return false;
+    }
+    usedEnvironments.add(direct.projection.environment);
+  }
+  const bindingPrefixes = policy.bindings.map((binding) => {
+    const requests = binding.injectionPolicy?.allowedRequests ?? [];
+    const prefixes = requests
+      .map(destinationPrefixOf)
+      .filter((prefix): prefix is DestinationPrefix => prefix !== undefined);
+    return { bindingRef: binding.bindingRef, prefixes };
+  });
+  for (let i = 0; i < bindingPrefixes.length; i += 1) {
+    for (let j = i + 1; j < bindingPrefixes.length; j += 1) {
+      for (const left of bindingPrefixes[i]!.prefixes) {
+        for (const right of bindingPrefixes[j]!.prefixes) {
+          if (
+            left.host === right.host &&
+            left.port === right.port &&
+            (pathPrefixCovers(left.path, right.path) || pathPrefixCovers(right.path, left.path))
+          ) {
+            capabilities.explain?.(overlapReason(left));
+            return false;
+          }
+        }
+      }
+    }
+  }
+  const allInjected = policy.bindings.flatMap(
+    ({ injectionPolicy }) => injectionPolicy.allowedRequests,
+  );
+  // Admission refuses a direct request identical to a public repository request.
+  const publicRoutes = policy.networkAccessPolicy.allowed.filter(
+    (match) =>
+      match.requestPolicy !== undefined &&
+      !allInjected.some((injected) => isDeepStrictEqual(injectionRequestMatch(injected), match)),
+  );
+  if (
+    publicRoutes.length > 0 &&
+    (!repository ||
+      !publicRoutes.every(
+        (match) =>
+          isValidRepositoryMetadataMatch(
+            match,
+            repository.injectionPolicy.allowedRequests,
+            capabilities.repositoryGrants,
+          ) ||
+          (allowActionsDownloads && isDeploymentMatch(match)),
+      ))
+  ) {
+    return false;
+  }
+  for (const pub of publicRoutes) {
+    const pubPrefix = destinationPrefixOf(pub);
+    if (!pubPrefix) {
+      return false;
+    }
+    for (const { prefixes } of bindingPrefixes) {
+      if (
+        prefixes.some(
+          (cred) =>
+            hostPatternsMayOverlap(cred.host, pubPrefix.host) &&
+            cred.port === pubPrefix.port &&
+            pathPrefixCovers(cred.path, pubPrefix.path),
+        )
+      ) {
+        capabilities.explain?.(overlapReason(pubPrefix));
+        return false;
+      }
+    }
+  }
+
+  const issues = validateDeploymentPolicy(policy, {
+    ceiling: policy.networkAccessPolicy.allowed,
+    sandbox: {
+      wildcards: true,
+      portRanges: true,
+      supportsNetworkPolicy: (network) => network.allowed.every(isAllowedNetworkMatch),
+    },
+    authorityForBinding: (requested) => {
+      const binding = policy.bindings.find(
+        (item) =>
+          item.bindingRef === requested.bindingRef &&
+          isDeepStrictEqual(item.sourceRef, requested.sourceRef) &&
+          isDeepStrictEqual(item.consumer, requested.consumer),
+      );
+      if (!binding) {
+        return undefined;
+      }
+      const allowedRequests = binding.injectionPolicy?.allowedRequests;
+      if (!allowedRequests?.length) {
+        return undefined;
+      }
+      if (binding.consumer.kind === "model") {
+        return {
+          destinations: [OPENAI_RESPONSES],
+          allowedRequests: [
+            { ...STOCK_RESPONSES_MATCH, presentation: { header: "authorization" } },
+          ],
+          projection: { environment: OPENAI_RESPONSES.key },
+        };
+      }
+      const destinations = allowedRequests.flatMap((match) => {
+        const port = match.ports[0]?.from;
+        const req = match.requestPolicy;
+        return port !== undefined && req?.type === "http"
+          ? [{ host: match.host, port, method: req.method, path: req.path }]
+          : [];
+      });
+      return {
+        destinations,
+        allowedRequests,
+        projection: binding.projection,
+      };
+    },
+    proxy: {
+      distinguishesExecutable: false,
+      distinguishesPort: true,
+      supportsBindingRequest: (requested, match) => {
+        if (!isAgentHttpMatch(match)) {
+          return false;
+        }
+        if (requested.consumer.kind === "model") {
+          return isDeepStrictEqual(injectionRequestMatch(match), STOCK_RESPONSES_MATCH);
+        }
+        if (requested.consumer.kind === "repository") {
+          return isValidRepositoryMatch(match);
+        }
+        if (requested.consumer.kind === "credential_source") {
+          return (
+            match.ports[0]?.from === 443 &&
+            match.requestPolicy?.type === "http" &&
+            validRequestPath(match.requestPolicy.path, true)
+          );
+        }
+        return false;
+      },
+    },
+  });
+  return issues.length === 0;
+}
+
+type Revision = SandboxHarnessContext["revision"];
+
+export interface ValidatedStockStaged {
+  readonly sourceId: string;
+  readonly configurationId: string;
+  readonly sources?: readonly StockStagedSourceDescriptor[];
+}
+
+export function validateStockRevision(
+  revision: Revision,
+  options?: Pick<StrandsBoxOptions, "kubernetes" | "policy"> | StockPolicyCapabilities,
+): ValidatedStockStaged {
+  const {
+    harnessAuth: auth,
+    sandboxPolicy,
+    sandboxDriverId,
+    credentialDeployment: policy,
+  } = revision;
+  const excludedCidrs = options && "excludedCidrs" in options ? options.excludedCidrs : undefined;
+  if (!sandboxPolicy) {
+    refuse();
+  }
+  let defaults;
+  try {
+    defaults = ordinaryDefaults(sandboxPolicy.defaults, excludedCidrs);
+    validateSandboxNetworkGrants(sandboxPolicy.additions);
+    validateSandboxDeploymentNetworkGrants(sandboxPolicy.deploymentGrants ?? []);
+  } catch {
+    refuse();
+  }
+  const hasRepository = revision.repositoryCredentials !== undefined;
+  const publicGitReads = hasStrandsBoxPublicGitReads(sandboxPolicy.defaults);
+  if (
+    !revision.configurationId ||
+    revision.harness.id !== "codex" ||
+    revision.harness.mode !== "dedicated" ||
+    (hasRepository && !isNativeStagedRepositoryRevision(revision)) ||
+    revision.networkProxy !== undefined ||
+    Object.keys(revision.plugins?.plugins ?? {}).length !== 0 ||
+    auth.method !== "credential_source" ||
+    auth.startup !== undefined ||
+    !sandboxDriverId ||
+    !Number.isSafeInteger(sandboxPolicy.version) ||
+    sandboxPolicy.version < 1 ||
+    sandboxPolicy.additions.some((grant) => grant.binary !== ANY_EXECUTABLE) ||
+    sandboxPolicy.deploymentGrants?.some((grant) => grant.binary !== ANY_EXECUTABLE) ||
+    !sandboxNetworkGrantsWithinCeiling(
+      policy?.networkAccessPolicy.allowed.filter((grant) => grant.requestPolicy === undefined) ??
+        [],
+      sandboxPolicy.additions,
+    ) ||
+    !isDeepStrictEqual(sandboxPolicy, {
+      driverId: sandboxDriverId,
+      implementation: "strands-box",
+      version: sandboxPolicy.version,
+      defaults: sandboxPolicy.defaults,
+      additions: sandboxPolicy.additions,
+      ...(sandboxPolicy.publicOnlyAdditions && {
+        publicOnlyAdditions: sandboxPolicy.publicOnlyAdditions,
+      }),
+      ...(sandboxPolicy.deploymentGrants?.length && {
+        deploymentGrants: sandboxPolicy.deploymentGrants,
+      }),
+      ...(hasRepository && sandboxPolicy.repositoryNetworkPolicy !== undefined
+        ? { repositoryNetworkPolicy: sandboxPolicy.repositoryNetworkPolicy }
+        : {}),
+    }) ||
+    policy?.proxyDriverId !== sandboxDriverId ||
+    policy.driver.id !== sandboxDriverId ||
+    policy.driver.implementation !== "strands-box" ||
+    !supportsStockPolicy(policy, {
+      deploymentGrants: sandboxPolicy.deploymentGrants,
+      repositoryGrants: sandboxPolicy.repositoryNetworkPolicy?.grants,
+      defaults,
+      publicGitReads,
+      ...(excludedCidrs && { excludedCidrs }),
+    })
+  ) {
+    refuse();
+  }
+  const modelBinding = policy.bindings.find(({ consumer }) => consumer.kind === "model");
+  if (
+    !modelBinding ||
+    modelBinding.sourceRef.namespaceId !== revision.namespaceId ||
+    modelBinding.sourceRef.id !== auth.sourceId ||
+    policy.bindings.some(({ sourceRef }) => sourceRef.namespaceId !== revision.namespaceId)
+  ) {
+    refuse();
+  }
+  const bindingSourceIds = new Set(policy.bindings.map(({ sourceRef }) => sourceRef.id));
+  const modelSnapshot = revisionCredentialSourceSnapshot(revision, auth.sourceId);
+  if (
+    modelSnapshot?.sourceType !== "static" ||
+    !modelSnapshot.tokenServiceInstanceId ||
+    revision.credentialSources?.length !== bindingSourceIds.size ||
+    new Set(revision.credentialSources.map(({ sourceId }) => sourceId)).size !==
+      bindingSourceIds.size ||
+    revision.credentialSources.some(
+      (snapshot) =>
+        !bindingSourceIds.has(snapshot.sourceId) ||
+        snapshot.tokenServiceInstanceId !== modelSnapshot.tokenServiceInstanceId,
+    )
+  ) {
+    refuse();
+  }
+  for (const direct of policy.bindings) {
+    if (direct.consumer.kind !== "credential_source") {
+      continue;
+    }
+    const snapshot = revisionCredentialSourceSnapshot(revision, direct.sourceRef.id);
+    if (
+      !snapshot ||
+      (snapshot.sourceType !== "static" && snapshot.sourceType !== "oauth2-refresh-token") ||
+      snapshot.connectionTemplate === undefined
+    ) {
+      refuse();
+    }
+  }
+  requireResponsesProvider(revision);
+  const { descriptors } = compileStockRoutes(
+    policy,
+    revision.credentialSources,
+    publicGitReads,
+    executionGrants(revision, excludedCidrs ?? []),
+  );
+  if (policy.bindings.length === 1 && !hasRepository) {
+    return { sourceId: auth.sourceId, configurationId: revision.configurationId };
+  }
+  return {
+    sourceId: auth.sourceId,
+    configurationId: revision.configurationId,
+    sources: descriptors,
+  };
+}
+
+export function stockModelDelivery(
+  { namespace, requirements, revision }: SandboxHarnessContext,
+  options: StrandsBoxOptions,
+  excludedCidrs: readonly string[] = [],
+) {
+  const launcher = options.kubernetes.stockLauncher;
+  if (launcher === undefined) {
+    if (
+      revision.credentialDeployment !== undefined ||
+      revision.harnessAuth.method !== "credential_source" ||
+      revision.harnessAuth.startup?.delivery !== "direct"
+    ) {
+      refuse();
+    }
+    return undefined;
+  }
+  if (
+    !validStockConfiguration(options) ||
+    launcher.namespace !== namespace.name ||
+    revision.namespaceId !== namespace.id ||
+    requirements.loginMode !== "api_key" ||
+    requirements.workloadIdentity !== undefined
+  ) {
+    refuse();
+  }
+  if (revision.credentialDeployment !== undefined) {
+    const staged = validateStockRevision(revision, { excludedCidrs });
+    requireResponsesRuntime(revision, requirements);
+    const managedEnvs = new Set((staged.sources ?? []).map((source) => source.environment));
+    requireModelEnvironment(requirements, undefined, managedEnvs);
+    return { staged };
+  }
+  if (
+    revision.repositoryCredentials !== undefined ||
+    revision.sandboxPolicy === undefined ||
+    revision.sandboxPolicy.repositoryNetworkPolicy !== undefined ||
+    revision.sandboxPolicy.deploymentGrants !== undefined ||
+    revision.harness.id !== "codex" ||
+    revision.harness.mode !== "dedicated" ||
+    revision.harnessAuth.method !== "credential_source" ||
+    revisionCredentialSourceSnapshot(revision, revision.harnessAuth.sourceId)?.sourceType !==
+      "static" ||
+    revision.harnessAuth.startup?.delivery !== "interceptor" ||
+    revision.harnessAuth.startup.loginMode !== "api_key"
+  ) {
+    refuse();
+  }
+  requireResponsesProvider(revision);
+  requireResponsesRuntime(revision, requirements);
+  return { secretKeyRef: preparedModelKey(requirements) };
+}
+
+function requireResponsesProvider(revision: Revision): void {
+  // Admit the ordinary Compute-generated HTTPS provider. An arbitrary TOML file
+  // or another endpoint could direct Codex away from this model route.
+  const provider = savedModelProvider(revision.harness.configuration);
+  if (
+    provider?.baseUrl !== DEFAULT_MODEL_BASE_URL ||
+    provider.protocol !== "openai-responses" ||
+    provider.supportsStandaloneWebSearch
+  ) {
+    refuse();
+  }
+}
+
+function requireResponsesRuntime(
+  revision: Revision,
+  requirements: SandboxHarnessContext["requirements"],
+): void {
+  const runtime = pluginRuntimeSpecForRevision(revision, undefined, DEFAULT_MODEL_BASE_URL);
+  if (runtime?.kind !== "codex" || Object.keys(runtime.selections).length) {
+    refuse();
+  }
+  const data = pluginRuntimeConfigMapData(runtime);
+  const files = new Map([
+    [PLUGIN_RUNTIME_MANIFEST, PLUGIN_RUNTIME_MANIFEST_ENVIRONMENT],
+    [PLUGIN_RUNTIME_CODEX_CONFIG, PLUGIN_RUNTIME_CODEX_CONFIG_ENVIRONMENT],
+  ]);
+  if (requirements.files.length !== files.size) {
+    refuse();
+  }
+  for (const file of requirements.files) {
+    if (
+      files.get(file.name) !== file.environmentVariable ||
+      data[file.name] !== file.content ||
+      !files.delete(file.name)
+    ) {
+      refuse();
+    }
+  }
+}
+
+function preparedModelKey(requirements: SandboxHarnessContext["requirements"]) {
+  // transportVerifier checks namespace, Agent and revision ownership. Require
+  // the model key from that exact Secret and refuse a second projection of it.
+  const model = requirements.environment.find(({ name }) => name === OPENAI_RESPONSES.key);
+  const transport = requirements.environment.find(({ name }) => name === "APP_SERVER_TOKEN");
+  if (
+    !model ||
+    !("valueFrom" in model) ||
+    "value" in model ||
+    !transport ||
+    !("valueFrom" in transport)
+  ) {
+    refuse();
+  }
+  const reference = model.valueFrom.secretKeyRef;
+  if (
+    !reference.name ||
+    reference.name !== transport.valueFrom.secretKeyRef.name ||
+    reference.key !== OPENAI_RESPONSES.key ||
+    Object.keys(reference).length !== 2
+  ) {
+    refuse();
+  }
+  requireModelEnvironment(requirements, model);
+  return { name: reference.name, key: reference.key };
+}
+
+function requireModelEnvironment(
+  requirements: SandboxHarnessContext["requirements"],
+  model?: SandboxHarnessContext["requirements"]["environment"][number],
+  managedEnvs: ReadonlySet<string> = new Set(),
+) {
+  const reference = model && "valueFrom" in model ? model.valueFrom.secretKeyRef : undefined;
+  const aliasesModelKey = (other: { name: string; key: string }) =>
+    other.name === reference?.name && other.key === reference.key;
+
+  for (const item of requirements.environment) {
+    if (item === model) {
+      continue;
+    }
+    if ("valueFrom" in item) {
+      if (
+        (item.name !== "APP_SERVER_TOKEN" && item.name !== "OPENCLAW_NODE_SETUP_CODE") ||
+        aliasesModelKey(item.valueFrom.secretKeyRef)
+      ) {
+        refuse();
+      }
+    } else if (!MODEL_WORKLOAD_ENVIRONMENT.has(item.name) && !managedEnvs.has(item.name)) {
+      refuse();
+    }
+  }
+  if (requirements.workspaceSetup && aliasesModelKey(requirements.workspaceSetup.secretKeyRef)) {
+    refuse();
+  }
+}

@@ -1,6 +1,4 @@
 import type {
-  AdmittedRepositoryBinding,
-  AgentRevision,
   RepositoryApiLevel,
   RepositoryApiLimits,
   RepositoryApiMaximum,
@@ -21,10 +19,10 @@ export function restrictRepositoryPullRequestCreation(
   credentialRepositories: readonly Readonly<{ repository: string }>[],
   grants: readonly RepositoryNetworkGrant[],
 ): RepositoryGitRestAuthority {
-  const granted = new Set(grants.map(({ repository }) => repository));
+  const granted = new Set(grants.map(({ repository }) => repository.toLowerCase()));
   if (
     credentialRepositories.length > 0 &&
-    credentialRepositories.every(({ repository }) => granted.has(repository))
+    credentialRepositories.every(({ repository }) => granted.has(repository.toLowerCase()))
   ) {
     return authority;
   }
@@ -72,29 +70,3 @@ export function repositoryGitRestOperations(
     }),
   );
 }
-
-/** Nonsecret delivery scope resolved by Repo, independently of token issuance or transport. */
-export interface RepositoryGitDeliveryBinding {
-  readonly binding: AdmittedRepositoryBinding;
-  readonly delivery:
-    | {
-        readonly scope: "github-repository";
-        readonly repository?: never;
-        readonly installationId: string;
-        readonly repositories: readonly Readonly<{ repositoryId: string; repository: string }>[];
-        readonly nativeGit?: "v1";
-        readonly scopedRest?: RepositoryGitRestAuthority;
-        readonly permissions: Readonly<Record<string, string>>;
-      }
-    | { readonly repository: string; readonly installationId?: never }
-    | { readonly repository?: never; readonly installationId: string };
-  readonly repository?: {
-    readonly pushRef: string;
-    readonly draftPullRequest: boolean;
-    readonly pullRequestBase?: string;
-  };
-}
-
-export type RepositoryGitDeliveryResolver = (
-  revision: Readonly<AgentRevision>,
-) => RepositoryGitDeliveryBinding;

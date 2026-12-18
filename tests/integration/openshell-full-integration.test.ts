@@ -94,6 +94,7 @@ function readSuite(view = "default") {
       };
     },
     lanes,
+    tags: record(suite.runTags),
     group(name: string): string[] {
       const group = groups[name];
       assert.ok(Array.isArray(group) && group.every((lane: unknown) => typeof lane === "string"));
@@ -116,7 +117,22 @@ test("Full Integration partitions OpenShell without changing the default focused
   const selected = readSuite(fullView);
   const canonical = legacy.lane("openshell");
   const shards = selected.group("openshell");
-  assert.deepEqual(shards, ["openshell-policy", "openshell-installers"]);
+  const shared = ["openshell-policy", "openshell-installers"];
+  const privateLanes = ["openshell-private-model-codex", "openshell-private-model-openclaw"];
+  assert.deepEqual(shards, [...shared, ...privateLanes]);
+  // Count each configuration once. Only the selected jobs can report coverage.
+  assert.equal(selected.tags.openshell, undefined);
+  assert.equal(selected.tags["openshell-private-model"], undefined);
+  for (const name of shared) {
+    assert.deepEqual(selected.tags[name], legacy.tags.openshell);
+  }
+  for (const name of privateLanes) {
+    assert.deepEqual(selected.tags[name], legacy.tags["openshell-private-model"]);
+    assert.deepEqual(
+      selected.lane(name).files.map(({ path }) => path),
+      [`tests/integration/${name}-real.test.ts`],
+    );
+  }
   assert.equal(selected.lanes.openshell, undefined);
   assert.ok(
     selected
@@ -130,13 +146,13 @@ test("Full Integration partitions OpenShell without changing the default focused
       .files.some(({ path }) => path === "tests/integration/dev-up-openshell-k3d-real.test.mjs"),
     "tests/integration/dev-up-openshell-k3d-real.test.mjs must be absent from openshell-policy",
   );
-  const allFiles = shards.flatMap((name) => selected.lane(name).files);
+  const allFiles = shared.flatMap((name) => selected.lane(name).files);
   assert.equal(allFiles.length, canonical.files.length);
   assert.deepEqual(
     [...allFiles].sort((a, b) => a.path.localeCompare(b.path)),
     [...canonical.files].sort((a, b) => a.path.localeCompare(b.path)),
   );
-  for (const name of shards) {
+  for (const name of shared) {
     const lane = selected.lane(name);
     const paths = new Set(lane.files.map(({ path }) => path));
     assert.deepEqual(lane, {
@@ -247,7 +263,7 @@ test("the full view refuses canonical overlap and the audit detects omitted file
   assertIssue(audit(original.files.slice(1)), "unmapped-file");
 });
 
-test("both complete OpenShell receipts are required by targeted and full aggregation", (t) => {
+test("all OpenShell receipts are required by targeted and full aggregation", (t) => {
   const directory = temporaryDirectorySync(t, "openshell-view-aggregate-");
   const suite = readSuite(fullView);
   const lanes = suite.group("openshell");
@@ -267,11 +283,13 @@ test("both complete OpenShell receipts are required by targeted and full aggrega
       cleanup: { status: "passed" },
     })),
   });
-  const [policy, installers] = lanes;
-  assert.ok(policy && installers);
+  const [policy, installers, codex, openclaw] = lanes;
+  assert.ok(policy && installers && codex && openclaw);
   const needs = join(directory, "needs.json");
   writeJson(needs, { openshell: { result: "success", lanes } });
-  writeJson(join(directory, `${policy}.json`), makeReceipt(policy));
+  for (const lane of [policy, installers, codex]) {
+    writeJson(join(directory, `${lane}.json`), makeReceipt(lane));
+  }
   const receiptPath = join(directory, `${installers}.json`);
   const aggregate = (group: string) =>
     command(
@@ -292,6 +310,7 @@ test("both complete OpenShell receipts are required by targeted and full aggrega
       fullView,
     );
   assertIssue(aggregate("openshell"), "missing-lane-output");
+  writeJson(join(directory, `${openclaw}.json`), makeReceipt(openclaw));
   for (const group of ["openshell", "full"]) {
     writeJson(receiptPath, makeReceipt(installers));
     const pass = aggregate(group);
@@ -328,7 +347,7 @@ test("gateway installation preserves settled phases, operation outcomes and the 
     await import("../../scripts/ci/openshell-installation-phase.ts");
   const raw = {
     kind: "openshell-installation",
-    stage: "workspace-helm",
+    stage: "workspace-storage",
     outcome: "entered",
     invocation: 1,
     offsetMs: 0,
@@ -374,9 +393,9 @@ test("gateway installation preserves settled phases, operation outcomes and the 
   acceptWrites();
   assert.deepEqual(receipt.result(), {
     phases: [
-      { invocation: 1, stage: "workspace-helm", enteredMs: 1, outcome: "passed", elapsedMs: 1 },
+      { invocation: 1, stage: "workspace-storage", enteredMs: 1, outcome: "passed", elapsedMs: 1 },
       { invocation: 1, stage: "gateway-helm", enteredMs: 3, outcome: "failed", elapsedMs: 1 },
-      { invocation: 2, stage: "workspace-helm", enteredMs: 1, outcome: "passed", elapsedMs: 1 },
+      { invocation: 2, stage: "workspace-storage", enteredMs: 1, outcome: "passed", elapsedMs: 1 },
       { invocation: 2, stage: "gateway-helm", enteredMs: 3, outcome: "passed", elapsedMs: 1 },
       { invocation: 2, stage: "gateway-pod-ready", enteredMs: 5, outcome: "passed", elapsedMs: 1 },
     ],
@@ -391,7 +410,7 @@ test("gateway installation preserves settled phases, operation outcomes and the 
   assert.deepEqual(writes, [
     {
       kind: "openshell-installation",
-      stage: "workspace-helm",
+      stage: "workspace-storage",
       outcome: "entered",
       invocation: maxInstallationInvocations + 1,
       offsetMs: 1,
@@ -430,7 +449,7 @@ test("gateway installation preserves settled phases, operation outcomes and the 
   }
   assert.deepEqual(failedReceipt.result(), {
     phases: [
-      { invocation: 1, stage: "workspace-helm", enteredMs: 1, outcome: "passed", elapsedMs: 1 },
+      { invocation: 1, stage: "workspace-storage", enteredMs: 1, outcome: "passed", elapsedMs: 1 },
     ],
     truncated: false,
   });
@@ -506,7 +525,7 @@ test("terminated readiness", () => runGatewayInstallation(
   assert.deepEqual(
     phases.map(({ invocation, stage, outcome }) => [invocation, stage, outcome]),
     [
-      [1, "workspace-helm", "passed"],
+      [1, "workspace-storage", "passed"],
       [1, "gateway-helm", "passed"],
       [1, "gateway-pod-ready", "unknown"],
     ],

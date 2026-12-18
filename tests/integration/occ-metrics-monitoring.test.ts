@@ -20,15 +20,15 @@ import {
   portClash,
   queryPrometheus,
   waitForMonitoring,
-} from "../helpers/metrics-monitoring-readiness.mjs";
+  type ContainerRole,
+  type PrometheusStage,
+} from "../helpers/metrics-monitoring-readiness.ts";
 
 const run = promisify(execFile);
 const engine = process.env.OCC_METRICS_TEST_ENGINE ?? "docker";
 const { prometheus: prometheusImage, grafana: grafanaImage } = metricsMonitoringImages;
 
-type ContainerRole = "server" | "agent" | "grafana";
 type Container = [role: ContainerRole, name: string];
-type QueryStage = "prometheus-up" | "occ-request";
 
 function isUnknownArray(value: unknown): value is unknown[] {
   return Array.isArray(value);
@@ -99,9 +99,8 @@ async function readGrafanaDashboard(origin: string, uid: string) {
   return dashboardPanels(asRecord(body)?.dashboard, uid);
 }
 
-async function querySampleValues(origin: string, stage: QueryStage, expression: string) {
-  const result: unknown = await queryPrometheus(origin, stage, expression);
-  assert(isUnknownArray(result), "Prometheus query must return a vector");
+async function querySampleValues(origin: string, stage: PrometheusStage, expression: string) {
+  const result = await queryPrometheus(origin, stage, expression);
   return result.map((series) => {
     const sample = asRecord(series)?.value;
     assert(isUnknownArray(sample) && sample.length === 2, "Expected a Prometheus sample pair");
@@ -256,9 +255,7 @@ test(
     // restarted with new ports, bounded.
     async function startPrometheus() {
       for (let attempt = 1; ; attempt += 1) {
-        const ports: unknown = await distinctPorts(2, availablePort);
-        assert(isUnknownArray(ports), "Expected a list of Prometheus ports");
-        const [promPort, agentPort] = ports;
+        const [promPort, agentPort] = await distinctPorts(2, availablePort);
         assert(
           typeof promPort === "number" && typeof agentPort === "number",
           "Expected two Prometheus ports",

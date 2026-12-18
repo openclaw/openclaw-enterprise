@@ -27,13 +27,11 @@ const credentialDirectories = [
 ];
 const sharedConfigurationFields = "composition/installation-fields.ts";
 const sharedJsonMembers = "drivers/json-members.ts";
-const openShellEvidence = "drivers/egress-proxy/openshell-repository-git-evidence.ts";
 const processEntrypoint = "repository-credentials.ts";
 const requiredEntrypoints = [
   processEntrypoint,
   sharedConfigurationFields,
   sharedJsonMembers,
-  openShellEvidence,
   "composition/repository-credentials/check-config.ts",
   "composition/repository-credentials/projected-inputs.ts",
   "composition/repository-credentials/probe.ts",
@@ -42,7 +40,6 @@ const requiredEntrypoints = [
   "drivers/repo/github/access/client/git-helper.ts",
   "drivers/repo/github/access/client/native-git.ts",
   "drivers/repo/github/access/client/hook-dispatch.ts",
-  "drivers/repo/github/access/client/router.ts",
   "drivers/repo/github/access/client/draft-pr.ts",
 ];
 const clientDirectory = "drivers/repo/github/access/client/";
@@ -52,20 +49,6 @@ const sourceExtensions = new Set([".ts", ".mts", ".cts", ".js", ".mjs", ".cjs", 
 
 // Adding an I/O owner or member requires security review; see the owning test guide.
 const reviewedImports: ReviewedModules = {
-  // Pure recipient SQL only: no adapter, loader, material or I/O authority.
-  [openShellEvidence]: {
-    "@openclaw-enterprise/contracts": ["repositoryGitRecipientFields"],
-    "../repo/access/protected-repository-git-installation.ts": [
-      "admittedAuthorization",
-      "recipientAuthorization",
-      "peerKey",
-      "recipient",
-      "registeredGitSelection",
-      "installationGitAdoption",
-      "selectedGitAdoption",
-      "protectedGitAdoption",
-    ],
-  },
   [sharedConfigurationFields]: {
     "@openclaw-enterprise/utils": ["asRecord", "isNonEmptyString"],
     "node:path": ["isAbsolute"],
@@ -94,7 +77,6 @@ const reviewedImports: ReviewedModules = {
     "node:https": ["Agent", "request"],
     "node:util": ["parseArgs"],
   },
-  "drivers/repo/github/access/client/commands.ts": { "node:child_process": ["spawnSync"] },
   // chmod restores 0700/0600 after umask. It does not read credential material.
   "drivers/repo/github/access/client/config.ts": {
     "node:fs/promises": ["chmod", "lstat", "mkdir", "mkdtemp", "open", "rename", "rm"],
@@ -116,9 +98,6 @@ const reviewedImports: ReviewedModules = {
   "drivers/repo/github/access/client/native-git.ts": {
     "node:fs": ["constants"],
     "node:fs/promises": ["open"],
-  },
-  "drivers/repo/github/access/client/targets.ts": {
-    "node:child_process": ["spawnSync"],
   },
   "drivers/repo/github/access/client/operator.ts": {
     "node:crypto": ["randomUUID"],
@@ -175,9 +154,11 @@ const reviewedImports: ReviewedModules = {
       "BrowserAuthorizationError",
       "CredentialDeliveryFailedError",
       "ResourceStateConflictError",
+      "oauthConsentUpgradeRequired",
       "refreshPinnedOAuthGrant",
     ],
-    "@openclaw-enterprise/utils": ["asRecord", "isNonEmptyString"],
+    // Pure AbortSignal race helper for bounding delivery notifications; no I/O or authority.
+    "@openclaw-enterprise/utils": ["asRecord", "isNonEmptyString", "raceAbortSignal"],
   },
   // Token Service compares complete admissions. Provider I/O remains in the existing adapter.
   "backends/token-service/custody.ts": { "node:util": ["isDeepStrictEqual"] },
@@ -187,24 +168,12 @@ const reviewedImports: ReviewedModules = {
   },
   // AES-GCM binds encrypted material to family and attempt; readiness selects no sealed bytes.
   "drivers/repo/github/access/prepared-postgres.ts": {
-    // Reuse the platform transaction's metadata predicates; no new material or I/O authority.
-    "@openclaw-enterprise/occ": [
-      "preparedGitHubLive",
-      "readPreparedGitHubMetadata",
-      "preparedGitHubRejectedMaterialMatch",
-    ],
+    // Reuse the platform transaction's rejected-material predicate; no new material or I/O authority.
+    "@openclaw-enterprise/occ": ["preparedGitHubRejectedMaterialMatch"],
     "node:crypto": ["createCipheriv", "createDecipheriv", "randomBytes", "randomUUID"],
     "node:util": ["isDeepStrictEqual"],
   },
-  // The prepared Git owner and route observation must compare the same recipient fields. No I/O.
-  "drivers/repo/access/protected-repository-git-installation.ts": {
-    "@openclaw-enterprise/contracts": ["repositoryGitRecipientFields"],
-  },
   "drivers/repo/github/access/prepared-repository-git.ts": {
-    // Existing stateful helper on the caller's transaction, not general OCC access.
-    "@openclaw-enterprise/occ": ["CredentialDeliveries"],
-    // Process-local identity for the existing recipient-delivery worker.
-    "node:crypto": ["randomUUID"],
     "node:util": ["isDeepStrictEqual"],
   },
   // Worker only: the Installation's read-only App and custody mounts, public key
@@ -223,11 +192,8 @@ const reviewedImports: ReviewedModules = {
     "node:http": ["request"],
   },
   // Standalone grants hash only nonsecret configuration/profile policy, never key material.
-  "drivers/repo/github/access/grants.ts": { "node:crypto": ["createHash"] },
   // Hash the canonical public CA bundle for issuer trust identity.
   "drivers/repo/github/access/origin.ts": { "node:crypto": ["createHash"] },
-  // The exchange ID of each possible use the shared GitHub request decision records.
-  "drivers/repo/github/access/protected-requests.ts": { "node:crypto": ["randomUUID"] },
   "drivers/repo/github/policy.ts": {
     "@openclaw-enterprise/occ": ["ScopeViolationError"],
   },
@@ -282,12 +248,6 @@ const ordinaryBuiltins = new Set([
 // Restrict imports and re-exports inside scanned credential source. The worker
 // entrypoint is outside that source; packaging and runtime tests cover that boundary.
 const capabilityConsumers: ReviewedModules = {
-  [openShellEvidence]: {
-    "composition/repository-credentials/custody-selection.ts": [
-      "openShellGitRecipientEvidence",
-      "openShellPreviewEnded",
-    ],
-  },
   "backends/repository-credentials/control-socket.ts": {
     "backends/repository-credentials/private-request-server.ts": ["prepareControlSocket"],
     "drivers/repo/access/server.ts": ["prepareControlSocket"],
@@ -304,7 +264,7 @@ const capabilityConsumers: ReviewedModules = {
     "backends/repository-credentials/receipt-server.ts": ["servePrivateRepositoryRequest"],
     "backends/repository-credentials/prepared-git-owner.ts": ["servePrivateRepositoryRequest"],
   },
-  // Selected directly by worker.mjs; no runtime import from credential source is authorized.
+  // Selected directly by worker-startup.ts; no runtime import from credential source is authorized.
   "backends/repository-credentials/prepared-git-owner.ts": {},
   "drivers/repo/github/access/prepared-repository-git.ts": {
     "backends/repository-credentials/prepared-git-owner.ts": ["PreparedRepositoryGitStore"],
@@ -345,7 +305,6 @@ const rawGlobals = new Set([
 ]);
 const reviewedProcessMembers: ReviewedMembers = {
   "composition/repository-credentials/check-config.ts": ["argv", "exitCode", "stderr", "stdout"],
-  "drivers/repo/github/access/client/environment.ts": ["env"],
   "drivers/repo/github/access/client/git-helper.ts": [
     "argv",
     "env",
@@ -355,7 +314,7 @@ const reviewedProcessMembers: ReviewedMembers = {
     "stdin",
     "stdout",
   ],
-  "drivers/repo/github/access/client/launch.ts": ["argv", "env", "exitCode", "off", "on", "stderr"],
+  "drivers/repo/github/access/client/launch.ts": ["argv", "exitCode", "off", "on", "stderr"],
   "drivers/repo/github/access/client/manifest.ts": ["getuid"],
   "drivers/repo/github/access/client/hook-dispatch.ts": [
     "argv",
@@ -366,7 +325,6 @@ const reviewedProcessMembers: ReviewedMembers = {
   ],
   "drivers/repo/github/access/client/native-git.ts": ["argv", "execPath", "exitCode", "stderr"],
   "drivers/repo/github/access/client/draft-pr.ts": ["argv", "env", "exitCode", "stderr", "stdout"],
-  "drivers/repo/github/access/client/router.ts": ["argv", "env", "exitCode", "stderr"],
   "drivers/repo/github/access/client/operator.ts": ["argv", "exitCode", "stderr", "stdout"],
   "drivers/repo/github/access/admission-probe.ts": ["argv", "exitCode", "stderr", "stdout"],
   "drivers/repo/github/access/client/private-files.ts": ["getuid"],
@@ -548,18 +506,10 @@ function inspectSource(
     if (typeof source !== "string") {
       throw new TypeError("Expected a TypeScript import source string");
     }
-    if (
-      ordinaryBuiltins.has(source) &&
-      file !== sharedConfigurationFields &&
-      file !== openShellEvidence
-    ) {
+    if (ordinaryBuiltins.has(source) && file !== sharedConfigurationFields) {
       continue;
     }
-    if (
-      source.startsWith(".") &&
-      file !== sharedConfigurationFields &&
-      file !== openShellEvidence
-    ) {
+    if (source.startsWith(".") && file !== sharedConfigurationFields) {
       const target = relativeSource(path, root, source, sources);
       const restricted =
         target === sharedConfigurationFields ||
@@ -599,19 +549,6 @@ function inspectSource(
       return;
     }
     const reviewed = reviewedImports[file]?.[specifier];
-    // Like the shared field owner, this pure module must not inherit general
-    // relative-source or ordinary-builtin access (including credential material).
-    if (file === openShellEvidence) {
-      if (kind === "import" && allReviewed(names, reviewed)) {
-        // Continue through the source and capability checks for relative imports.
-        if (!specifier.startsWith(".")) {
-          return;
-        }
-      } else {
-        deny(node, `unreviewed OpenShell evidence ${kind} from ${specifier}`);
-        return;
-      }
-    }
     // The pure owner and its consumers admit only exact module spellings and symbols.
     // Do not inherit ordinary builtin or relative-source permissions here.
     if (
@@ -800,12 +737,7 @@ export async function verifyRepositoryCredentialBoundary(
     }
     files.push(...owned.sort());
   }
-  for (const entrypoint of [
-    processEntrypoint,
-    sharedConfigurationFields,
-    sharedJsonMembers,
-    openShellEvidence,
-  ]) {
+  for (const entrypoint of [processEntrypoint, sharedConfigurationFields, sharedJsonMembers]) {
     const path = join(root, entrypoint);
     const stat = await sourceStat(path);
     if (stat && (!stat.isFile() || stat.isSymbolicLink())) {

@@ -28,7 +28,7 @@ import {
 } from "./container-release/metadata.ts";
 import type { Producer } from "./container-release/metadata.ts";
 import { readChartVersion, verifyPreparedReleaseChart } from "./prepare-release-chart.ts";
-import { publishPrepared } from "./container-release/publication.ts";
+import { publishImageVersionTags, publishPrepared } from "./container-release/publication.ts";
 import {
   inspectDigest,
   remoteTagDigest,
@@ -243,7 +243,7 @@ async function imagePublication(
 async function registry(phase: string, directory: string, env: NodeJS.ProcessEnv) {
   const imagesOnly = phase === "image-baseline" || phase === "publish-images";
   assert.ok(
-    imagesOnly || ["preflight", "immutable", "aliases"].includes(phase),
+    imagesOnly || ["preflight", "immutable", "chart", "aliases"].includes(phase),
     "Invalid registry phase.",
   );
   assert.equal(env.GITHUB_RUN_ATTEMPT, "1", "Start a fresh release or recovery dispatch.");
@@ -334,7 +334,7 @@ async function registry(phase: string, directory: string, env: NodeJS.ProcessEnv
       for (const tag of [`sha-${sourceSha}`, version]) {
         const listed = await verifyGhcr(image.destination, image.digest, tag);
         const actual = remoteTagDigest(image.destination, tag, authfile, listed);
-        if (actual !== null || phase === "aliases") {
+        if (actual !== null || phase === "chart" || phase === "aliases") {
           assert.equal(actual, image.digest, `Conflicting or missing ${image.destination}:${tag}.`);
         }
         console.log(`${image.destination}:${tag}: ${actual ?? "pending"}`);
@@ -380,7 +380,11 @@ async function registry(phase: string, directory: string, env: NodeJS.ProcessEnv
     if (phase === "immutable") {
       const digests = new Map(targets.map((target) => [target.image, target.digest]));
       const receipt = await publishPrepared(directory, env, producer, verify, undefined, digests);
+      await publishImageVersionTags(targets, sourceSha, version, authfile, verify);
       await save(receiptPath, receipt);
+      return;
+    }
+    if (phase === "chart") {
       await publishChart(directory, chartEnv, {
         archive,
         runId: producer.runId,

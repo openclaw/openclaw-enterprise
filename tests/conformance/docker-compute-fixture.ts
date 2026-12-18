@@ -62,9 +62,7 @@ export function prepareDockerRevision(
 ) {
   return driver.prepareRevision(
     revision as AgentRevision,
-    context === undefined
-      ? undefined
-      : { ...context, harnessAuth: { method: "runtime" }, secretEnvironment: [] },
+    context === undefined ? undefined : { ...context, harnessAuth: { method: "runtime" } },
   );
 }
 
@@ -221,13 +219,13 @@ export function dockerAgentRevision(
     id,
     namespaceId: tenant.id,
     agentId,
+    development: true,
     revision,
     backendId: null,
     gatewayManagedMode: false,
     configurationId: "cfg_00000000-0000-4000-8000-000000000001",
     configurationKind: "agent",
     configurationGeneration: 1,
-    executionAdmission: { version: 2, mode: "unprotected" },
     configuration: admitLoggingConfiguration({}, "info"),
     harness: {
       id: mode === "dedicated" ? "codex" : "openclaw",

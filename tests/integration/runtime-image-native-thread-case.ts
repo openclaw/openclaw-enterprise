@@ -92,7 +92,7 @@ export async function verifyNativeThread(
       "--tmpfs",
       "/run/oce/repository-credentials:uid=1000,gid=1000,mode=700",
       "--volume",
-      `${join(import.meta.dirname, "../fixtures/synthetic-egress-provider.mjs")}:/tmp/synthetic-egress-provider.mjs:ro`,
+      `${join(import.meta.dirname, "../fixtures/synthetic-egress-provider.ts")}:/tmp/synthetic-egress-provider.ts:ro`,
       "--workdir",
       "/app",
       "--entrypoint",

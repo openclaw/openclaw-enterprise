@@ -819,6 +819,10 @@ test("A completed deployment whose Agent reread fails is labelled Deployed, not 
   const { DEPLOYMENT_POLL_MS } = await importConsoleModule("agents/deployment-evidence.mjs");
   const { fixture, namespace, agent, current, next, page, record, summary } =
     await deployingVersion(t, "Deployed label");
+  const chooser = page.getByRole("combobox", { name: "Viewing version" });
+  const jump = page.getByRole("button", { name: "View current version", exact: true });
+  const initialUrl = page.url();
+  await jump.focus();
   await watchNotice(page);
   await fixture.activateRevision(namespace.id, agent.id, next.id, current.id);
   record.status = "succeeded";
@@ -834,6 +838,48 @@ test("A completed deployment whose Agent reread fails is labelled Deployed, not 
     .waitFor();
   const labels = await noticeLabels(page);
   assert.equal(labels.includes("Historical version"), false, labels.join(" → "));
+  assert.match(await summary.innerText(), /Last known selection\s+v1/);
+  assert.equal(
+    await chooser.getByRole("option", { name: "v1 · Last known selection", exact: true }).count(),
+    1,
+  );
+  assert.equal(
+    await page
+      .getByText("The last known selection was v1. Browsing does not deploy or roll back.", {
+        exact: true,
+      })
+      .isVisible(),
+    true,
+  );
+  const lastKnown = page.getByRole("button", { name: "View last known selection", exact: true });
+  assert.equal(
+    await lastKnown.evaluate((node) => node === globalThis.document.activeElement),
+    true,
+  );
+  assert.equal(await chooser.inputValue(), next.id);
+  assert.equal(page.url(), initialUrl);
+
+  record.agentFail = false;
+  await showDeploymentTab(page);
+  const deploymentUrl = page.url();
+  await page.getByRole("button", { name: "Refresh deployment", exact: true }).click();
+  await summary.getByText("Selected for service", { exact: true }).waitFor();
+  assert.equal(page.url(), deploymentUrl);
+  await page.getByRole("tab", { name: "Configuration", exact: true }).click();
+  await page.getByText("Current version · read-only admitted snapshot.", { exact: true }).waitFor();
+  assert.match(await summary.innerText(), /Selected for service\s+v2/);
+  assert.equal(
+    await chooser.getByRole("option", { name: "v2 · Selected for service", exact: true }).count(),
+    1,
+  );
+  assert.equal(await lastKnown.count(), 0);
+  assert.equal(await chooser.inputValue(), next.id);
+  // Following the tabs builds the same URL with namespace after revision and tab.
+  const returned = new URL(page.url());
+  const initial = new URL(initialUrl);
+  returned.searchParams.sort();
+  initial.searchParams.sort();
+  assert.equal(returned.href, initial.href);
 });
 
 for (const [status, label] of [
@@ -1071,11 +1117,15 @@ test("A failed reread leaves the newest readable version Historical under a hidd
 // could not reread the Agent: a Refresh deployment that reads the failure while its Agent read
 // fails keeps the details open on that warning, without the reader opening them.
 test("A failure read by a refresh that cannot reread the Agent keeps its warning in view", async (t) => {
-  const { page, record } = await deployingVersion(t, "Failed refresh");
+  const { fixture, namespace, agent, next, current, page, record, summary } =
+    await deployingVersion(t, "Failed refresh");
+  // Activation can select v2 before its gateway fails to start.
+  await fixture.activateRevision(namespace.id, agent.id, next.id, current.id);
   record.status = "failed";
   record.agentFail = true;
   await showDeploymentTab(page);
-  await page.getByRole("button", { name: "Refresh deployment" }).click();
+  const refresh = page.getByRole("button", { name: "Refresh deployment", exact: true });
+  await refresh.click();
   const recovery = page.getByRole("region", { name: "Deployment needs attention" });
   await recovery.waitFor();
   const warning = page.getByText(`${OVERVIEW_REFRESH_FAILED} ${READ_OUTAGE_REASON}`);
@@ -1085,6 +1135,28 @@ test("A failure read by a refresh that cannot reread the Agent keeps its warning
   const detailsOpen: unknown = await deploymentDetailsOpen(page);
   assert.equal(detailsOpen, true);
   assert.equal(await warning.evaluate((node) => node.checkVisibility()), true);
+
+  // A successful retry reveals the selected v2 and the risk to its runtime.
+  record.agentFail = false;
+  await refresh.click();
+  await warning.waitFor({ state: "detached" });
+  assert.match(await summary.innerText(), /Selected for service\s+v2/);
+  const currentImpact =
+    /v2 is still selected, but its runtime replaced the previous version before deployment finished\./;
+  assert.match(await recovery.innerText(), currentImpact);
+
+  record.agentFail = true;
+  await refresh.click();
+  await warning.waitFor({ state: "attached" });
+  const staleImpact =
+    /v2 was the last known selection\. Its runtime replaced the previous version before deployment finished\./;
+  assert.match(await recovery.innerText(), staleImpact);
+  assert.doesNotMatch(await recovery.innerText(), /is still selected/);
+
+  await page.getByRole("tab", { name: "Logs", exact: true }).click();
+  const logsFailure = page.locator(".log-deployment-failure");
+  await logsFailure.getByText(staleImpact).waitFor();
+  assert.doesNotMatch(await logsFailure.innerText(), /is still selected/);
 });
 
 // Nor does the card carry a failure's startup warnings: a failure read with warnings keeps the

@@ -18,6 +18,7 @@ import {
   settledView,
   stopFocusTrail,
   waitForEnabled,
+  waitForFocusFrames,
 } from "./console-agents-browser-helpers.ts";
 import { confirmAgentAction, responseTo } from "./console-action-helpers.ts";
 import {
@@ -70,8 +71,6 @@ declare global {
   var __cachedAgentSeen: string[];
   var __focusLog: string[];
   var __steps: number[];
-  // The browser record installed by recordFocusTrail().
-  var focusFrames: { trail: string[]; frames: number; loadingShown: boolean; stopped: boolean };
 }
 
 const SESSION = "**/api/auth/session";
@@ -1300,9 +1299,7 @@ for (const shown of ["is loading", "has loaded"]) {
     const recheck = await holdOnce(t, page, agentsRead(namespace));
     await page.goBack();
     await recheck.requested;
-    // Hold the list for a dozen sampled frames.
-    const held = await page.evaluate(() => globalThis.focusFrames.frames);
-    await page.waitForFunction((frames) => globalThis.focusFrames.frames >= frames + 12, held);
+    await waitForFocusFrames(page, 12);
     recheck.release();
     const link = page.locator(settledView).getByRole("link", { name: agent.name });
     await link.waitFor();
@@ -1404,9 +1401,7 @@ for (const how of ["Enter", "a click"]) {
     const recheck = await holdOnce(t, page, agentsRead(namespace));
     await (how === "Enter" ? sidebar.press("Enter") : sidebar.click());
     await recheck.requested;
-    // Hold the list for a dozen sampled frames.
-    const held = await page.evaluate(() => globalThis.focusFrames.frames);
-    await page.waitForFunction((frames) => globalThis.focusFrames.frames >= frames + 12, held);
+    await waitForFocusFrames(page, 12);
     recheck.release();
     await agentLink.waitFor();
     await page.waitForFunction(() => globalThis.focusFrames.stopped);

@@ -1,5 +1,5 @@
 import type { ConnectionTemplate } from "@openclaw-enterprise/contracts";
-import { button, element, field } from "./dom.mjs";
+import { button, element, field, patchChildren } from "./dom.mjs";
 
 export type OAuthTemplate = ConnectionTemplate & {
   readonly current: Extract<ConnectionTemplate["current"], { mode: "manual" | "mcp_discovery" }>;
@@ -7,6 +7,16 @@ export type OAuthTemplate = ConnectionTemplate & {
 
 export function isOAuthTemplate(template: ConnectionTemplate): template is OAuthTemplate {
   return template.current.mode === "manual" || template.current.mode === "mcp_discovery";
+}
+
+export function consentSetupProblem(template: OAuthTemplate) {
+  if (!template.current.configured) {
+    return "Ask an Installation administrator to review and save this template before signing in.";
+  }
+  if (!template.current.redirectUri) {
+    return "Ask an Installation administrator to configure the public origin for OAuth callbacks.";
+  }
+  return undefined;
 }
 
 export type ConsentStart = { authorizationUrl: string; expiresAt: string };
@@ -20,6 +30,12 @@ const failures: Record<string, string> = {
   session_required: "Sign in to OCE, then try connecting the account again.",
   invalid_session:
     "OCE could not verify this sign-in attempt. Try again from the same signed-in browser.",
+  callback_mismatch:
+    "The callback URL did not match this sign-in attempt. Ask an administrator to check the URL registered with the provider.",
+  issuer_required:
+    "The shared callback requires the provider to return its issuer in every response. Ask an administrator to check the template’s callback settings.",
+  issuer_mismatch:
+    "OCE could not match the provider’s issuer to this template. Ask an administrator to check the Issuer URL.",
   client_refused:
     "The provider rejected the OAuth client. Ask an administrator to check its registration.",
   exchange_refused:
@@ -148,9 +164,27 @@ export async function authorizeInNewTab(
   }
 }
 
+export function scopeLabel(checkbox: HTMLInputElement, scope: string, required = false) {
+  const split = scope.lastIndexOf("/") + 1;
+  return element(
+    "label",
+    { className: "plugin-toggle" },
+    checkbox,
+    element(
+      "span",
+      {},
+      scope.slice(0, split),
+      split ? element("wbr") : null,
+      scope.slice(split),
+      required ? " (required)" : "",
+    ),
+  );
+}
+
 export function scopeChoices(
   template: OAuthTemplate,
   update: (selected: string[] | null | undefined) => void,
+  requiredServer?: string,
 ) {
   const version = template.current;
   const unrestricted = version.scopes.length === 0;
@@ -158,9 +192,10 @@ export function scopeChoices(
     ? (version.observed?.supportedScopes ?? version.observed?.requestedScopes ?? [])
     : version.scopes;
   const fixed = version.mode === "manual" && !unrestricted;
-  const required = new Set(
-    version.mode === "mcp_discovery" ? (version.observed?.requestedScopes ?? []) : [],
-  );
+  // The first server's challenge does not apply to the other resources.
+  const servers = version.mcpServers;
+  const active = servers?.find((server) => server.serverUrl === requiredServer);
+  const required = new Set(servers ? active?.requestedScopes : version.observed?.requestedScopes);
   const incompatible =
     !unrestricted && [...required].some((scope) => !version.scopes.includes(scope));
   const scopes = [...new Set([...required, ...offered])];
@@ -169,18 +204,35 @@ export function scopeChoices(
     { className: "connection-template-fields stack" },
     element("legend", {}, "Permissions for this connection"),
   );
+  if (servers) {
+    fieldset.append(
+      element(
+        "p",
+        { className: "hint" },
+        active
+          ? "Keep at least one scope for this server. Clear all scopes for other services you want to omit."
+          : "OCE requests the checked scopes at sign-in. Clear all scopes for any service you want to omit.",
+      ),
+    );
+  }
   const choices = scopes.map((scope) => {
     const checkbox = element("input", { type: "checkbox", value: scope });
     checkbox.checked = true;
     checkbox.disabled = fixed || required.has(scope);
-    fieldset.append(
-      element(
-        "label",
-        { className: "plugin-toggle" },
-        checkbox,
-        checkbox.disabled ? `${scope} (required)` : scope,
-      ),
-    );
+    const label = scopeLabel(checkbox, scope, checkbox.disabled);
+    const recipients = servers?.filter((server) => server.scopes.includes(scope));
+    if (recipients && recipients.length > 1) {
+      const description = element(
+        "div",
+        { id: "scope-recipients-" + crypto.randomUUID(), className: "field-help scope-recipients" },
+        `Applies to ${recipients.length} MCP servers`,
+        ...recipients.map(({ serverUrl }) => element("span", {}, " ", serverUrl)),
+      );
+      checkbox.setAttribute("aria-describedby", description.id);
+      fieldset.append(element("div", {}, label, description));
+    } else {
+      fieldset.append(label);
+    }
     return checkbox;
   });
   const toggle = button(
@@ -222,8 +274,24 @@ export function scopeChoices(
       element(
         "p",
         { className: "hint" },
-        "The server requires a scope outside this Template's approved scopes. Ask an administrator to update it.",
+        "The server requires a scope this template does not allow. Ask an administrator to update the scope limit.",
       ),
+    );
+  }
+  const notice = element("p", { className: "hint", role: "status", hidden: true });
+  const selectedList = element("ul", {
+    className: "mcp-token-recipients",
+    "aria-label": "Selected MCP servers",
+  });
+  if (servers) {
+    fieldset.append(
+      element(
+        "div",
+        { className: "hint", "aria-live": "polite" },
+        "Each selected MCP server can receive the same token with all granted scopes.",
+        selectedList,
+      ),
+      notice,
     );
   }
   function change() {
@@ -242,6 +310,31 @@ export function scopeChoices(
       (scope) => scope.length > 512 || !/^[\x21\x23-\x5b\x5d-\x7e]+$/.test(scope),
     );
     extra?.setCustomValidity(invalid ? "Enter valid OAuth scope names." : "");
+    if (servers) {
+      // An Agent needs a grant for the server it is attaching. Other services
+      // participate only if the account owner selected one of their scopes.
+      const recipients = servers.filter((server) =>
+        server.scopes.some((scope) => selected.includes(scope)),
+      );
+      patchChildren(
+        selectedList,
+        recipients.map(({ serverUrl }) => element("li", {}, serverUrl)),
+      );
+      const missing = servers.find((server) =>
+        recipients.includes(server)
+          ? server.requestedScopes.some((scope) => !selected.includes(scope))
+          : server === active,
+      );
+      notice.hidden = !missing;
+      if (missing) {
+        const needed = missing.requestedScopes.filter((scope) => !selected.includes(scope));
+        notice.textContent = needed.length
+          ? "Required for " + missing.serverUrl + ": " + needed.join(", ")
+          : "Select at least one scope for " + missing.serverUrl + ".";
+        update(null);
+        return;
+      }
+    }
     update(
       fixed
         ? undefined

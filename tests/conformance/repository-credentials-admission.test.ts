@@ -91,7 +91,7 @@ for (const [prepared, phase] of [
   [true, "resolve"],
   [false, "construct"],
 ] as const) {
-  test(`${prepared ? "prepared" : "development"}: reentrant ${phase} retains capacity`, async () => {
+  test(`${prepared ? "prepared" : "owned"}: reentrant ${phase} retains capacity`, async () => {
     let entered = false;
     const f = fixture(prepared, {
       [phase]: () => {
@@ -238,7 +238,7 @@ test("admission returns the same open status it used to publish", async () => {
   await f.service.shutdown(50);
 });
 
-test("development shutdown retains the original renewal callback until cleanup", async (t) => {
+test("owned-session shutdown retains the original renewal callback until cleanup", async (t) => {
   const clock = createControlledClock(1700000000000);
   const held = Promise.withResolvers<void>();
   let read: Promise<void> | undefined;

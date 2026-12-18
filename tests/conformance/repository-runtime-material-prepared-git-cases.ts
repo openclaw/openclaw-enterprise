@@ -1,3 +1,5 @@
+import { RevisionGatewayConfigurationError } from "../../apps/controller/src/drivers/compute/configuration-failure.ts";
+import { ConfigurationHarnessError } from "../../packages/occ/src/index.ts";
 import {
   isFixtureNetworkPolicy,
   type FixtureDeployment,
@@ -46,10 +48,12 @@ test("Dedicated repository custody and networking belong only to Codex", async (
   defaults.models = {
     "codex/openai-compatible/gpt-5": recordField(defaults, "models")["codex/gpt-5"],
   };
-  const models = recordField(
+  const codexProvider = recordField(
     recordField(recordField(expectedGatewayConfiguration, "models"), "providers"),
     "codex",
-  ).models;
+  );
+  codexProvider.nativeCodexRouting = true;
+  const { models } = codexProvider;
   assert.ok(isArray(models));
   jsonRecord(models[0]).id = "openai-compatible/gpt-5";
   expectedGatewayConfiguration.skills = {
@@ -253,6 +257,144 @@ test("prepared Git admits only the dedicated Harness peer and retires it without
   assert.deepEqual((await read()).ingress, []);
 });
 
+test("prepared Git leaves out the gh api publication skill", async () => {
+  const { f, prepare } = await preparedIngressFixture({
+    hostname: "git.credentials.svc.cluster.local",
+  });
+  await prepare();
+  // The prepared sender opens drafts with oce-github, which the gh api skill never mentions.
+  const gateway = parseRecord(preparedNativeDocument(f));
+  assert.equal(gateway.skills, undefined);
+});
+
+test("prepared Git refuses malformed skills at admission while omitting the gh api skill", async () => {
+  const { f, prepare } = await preparedIngressFixture({
+    hostname: "git.credentials.svc.cluster.local",
+  });
+  for (const [skills, message] of [
+    [[], "Configuration setting skills must be an object."],
+    [
+      { load: { extraDirs: "/operator/skills" } },
+      "Configuration setting skills.load.extraDirs must be an array of strings.",
+    ],
+  ] as const) {
+    assert.throws(
+      () =>
+        f.driver.admitRevision({
+          ...f.revision,
+          configuration: { ...f.revision.configuration, skills },
+        }),
+      (error) => {
+        assert.ok(error instanceof ConfigurationHarnessError);
+        assert.ok(error instanceof RevisionGatewayConfigurationError);
+        assert.equal(error.code, "INVALID_GATEWAY_CONFIGURATION");
+        assert.equal(error.message, message);
+        return true;
+      },
+    );
+  }
+  const admission = f.driver.admitRevision(f.revision);
+  if (admission !== undefined) {
+    f.revision.compute.admission = admission;
+  }
+  await prepare();
+  const gateway = parseRecord(preparedNativeDocument(f));
+  assert.equal(gateway.skills, undefined);
+
+  // An already-admitted Dedicated Codex revision with malformed skills fails cleanly
+  // before touching repository material or ingress, even when the broker Service is absent.
+  for (const [skills, message] of [
+    [[], "Configuration setting skills must be an object."],
+    [
+      { load: { extraDirs: "/operator/skills" } },
+      "Configuration setting skills.load.extraDirs must be an array of strings.",
+    ],
+  ] as const) {
+    const stored = await preparedIngressFixture({});
+    stored.f.revision.configuration = {
+      ...stored.f.revision.configuration,
+      skills,
+    };
+    const expectedRefusal = (error: unknown) => {
+      assert.ok(error instanceof ConfigurationHarnessError);
+      assert.ok(error instanceof RevisionGatewayConfigurationError);
+      assert.equal(error.code, "INVALID_GATEWAY_CONFIGURATION");
+      assert.equal(error.message, message);
+      assert.deepEqual(stored.f.driver.describePrepareRevisionFailure(error), {
+        code: "INVALID_GATEWAY_CONFIGURATION",
+        stage: "prepare_revision",
+        errorClass: "RevisionGatewayConfigurationError",
+        message,
+      });
+      return true;
+    };
+    await assert.rejects(stored.prepare(), expectedRefusal);
+    assert.deepEqual(
+      stored.f.apiCalls,
+      [],
+      "prepared Git preparation must reject malformed stored skills before Kubernetes API calls",
+    );
+    await assert.rejects(
+      stored.f.driver.activateRevision(stored.f.revision, stored.f.context([runtimeBinding()])),
+      expectedRefusal,
+    );
+    assert.deepEqual(
+      stored.f.apiCalls,
+      [],
+      "prepared Git activation must reject malformed stored skills before Kubernetes API calls",
+    );
+  }
+
+  // Explicit extraDirs: null continues to be accepted at admission and preparation.
+  const legacy = await fixture("dedicated");
+  legacy.revision.configuration = {
+    ...legacy.revision.configuration,
+    skills: { load: { extraDirs: null } },
+  };
+  const legacyAdmission = legacy.driver.admitRevision(legacy.revision);
+  if (legacyAdmission !== undefined) {
+    legacy.revision.compute.admission = legacyAdmission;
+  }
+  await legacy.driver.prepareRevision(legacy.revision, legacy.context([runtimeBinding()]));
+  const legacyGateway = parseRecord(preparedNativeDocument(legacy));
+  const legacySkills = legacyGateway.skills as { load?: { extraDirs?: unknown } } | undefined;
+  assert.deepEqual(legacySkills?.load?.extraDirs, [
+    "/usr/local/lib/oce/skills/github-repository-rest",
+  ]);
+});
+
+test("prepared Git keeps reconciling a revision the previous worker prepared with the gh api skill", async () => {
+  // The previous worker rendered the skill into this immutable ConfigMap.
+  const previous = await fixture("dedicated");
+  await previous.driver.prepareRevision(previous.revision, previous.context([runtimeBinding()]));
+  const retained = [...previous.objects.values()].filter(
+    (object) => object.kind === "ConfigMap" && object.data?.["openclaw.json"] !== undefined,
+  );
+  assert.equal(retained.length, 1);
+  const { f, prepare } = await preparedIngressFixture({
+    hostname: "git.credentials.svc.cluster.local",
+  });
+  for (const object of retained) {
+    f.save(structuredClone(object));
+  }
+  const skill = preparedNativeDocument(f);
+  assert.match(skill, /github-repository-rest/);
+
+  // Maintenance prepares the same active revision again: the retained document stays.
+  await prepare();
+  assert.equal(preparedNativeDocument(f), skill);
+
+  // Any other difference from a rendering Compute can produce is still refused.
+  const document = parseRecord(skill);
+  document.logging = { level: "debug" };
+  const [configMap] = retained;
+  f.save({
+    ...structuredClone(present(configMap)),
+    data: { "openclaw.json": JSON.stringify(document) },
+  });
+  await assert.rejects(prepare(), /invalid immutable Kubernetes ConfigMap/);
+});
+
 test("prepared Git binds the session origin to the selected broker Service", async (t) => {
   const custom = "git.credentials.svc.cluster.internal";
   for (const scenario of [
@@ -273,5 +415,82 @@ test("prepared Git binds the session origin to the selected broker Service", asy
         assert.deepEqual(await read(), start, "a refused origin must not admit a broker peer");
       }
     });
+  }
+});
+
+test("Dedicated Codex redeploys without the expired predecessor's Git material", async (t) => {
+  const { f } = await preparedIngressFixture({ hostname: "git.credentials.svc.cluster.local" });
+  const originalContext = f.context([runtimeBinding()]);
+  await f.driver.prepareRevision(f.revision, originalContext);
+  f.markReady();
+  await f.driver.activateRevision(f.revision, originalContext);
+  assert.equal(f.secrets().length, 1);
+  assert.ok(
+    f
+      .requireConsumer()
+      .spec.template.spec.initContainers.some(({ name }) => name === "prepare-repository-material"),
+  );
+
+  const storageClaims = () =>
+    Object.fromEntries(
+      f
+        .deployments()
+        .map(({ spec: { template } }) => [
+          present(template.metadata.labels["openclaw.dev/workload-role"]),
+          present(
+            template.spec.volumes.find(({ persistentVolumeClaim }) => persistentVolumeClaim)
+              ?.persistentVolumeClaim?.claimName,
+          ),
+        ]),
+    );
+  const modelCredential = () => {
+    const { env } = f.requireConsumer().spec.template.spec.containers[0];
+    const ref = present(env.find(({ name }) => name === "OPENAI_API_KEY")?.valueFrom?.secretKeyRef);
+    const secret = present(f.objects.get(`Secret:${f.namespace}:${present(ref.name)}`));
+    return { name: secret.metadata.name, value: present(secret.data?.[ref.key]) };
+  };
+  const originalClaims = storageClaims();
+  assert.ok(originalClaims.gateway && originalClaims.agent);
+  assert.notEqual(originalClaims.gateway, originalClaims.agent);
+  const originalModel = modelCredential();
+
+  // The new revision has no bindings. The expired predecessor's Pods disappear
+  // through the fixture's Pod list, as they would during a normal stop.
+  const expiresAt = present(f.revision.repositoryCredentials).deadlineWallMs;
+  t.mock.method(Date, "now", () => expiresAt + 1);
+  f.observePods(() => f.setPods([]));
+  await f.driver.stopRevision(f.revision);
+  f.observePods(() => {});
+  const successor = { ...f.revision, id: "revision-without-git", revision: 2 };
+  delete successor.repositoryCredentials;
+  const successorContext = f.context(undefined);
+  f.enroll(successor);
+  await f.driver.prepareRevision(successor, successorContext);
+  f.markReady();
+  assert.equal((await f.driver.prepareRevision(successor, successorContext)).ready, true);
+  await f.driver.activateRevision(successor, successorContext);
+
+  assert.deepEqual(storageClaims(), originalClaims);
+  assert.ok(
+    !f.calls.some(
+      ({ operation, kind }) => operation === "delete" && kind === "PersistentVolumeClaim",
+    ),
+    "redeployment preserves the Agent's storage",
+  );
+  const selectedModel = modelCredential();
+  assert.notEqual(selectedModel.name, originalModel.name, "the model Secret is revision-owned");
+  assert.ok(selectedModel.value === originalModel.value, "retain the selected model credential");
+  assert.equal(f.secrets().length, 0);
+  for (const { spec } of f.deployments()) {
+    assert.equal(spec.template.metadata.labels["openclaw.dev/revision"], successor.id);
+    const { volumes, initContainers, containers } = spec.template.spec;
+    assert.ok(
+      containers.every(({ volumeMounts }) =>
+        volumeMounts.every(({ mountPath }) => mountPath !== "/run/oce/repository-credentials"),
+      ),
+      "the successor must not mount the predecessor's repository material",
+    );
+    assert.ok(volumes.every(({ name }) => !name.startsWith("repository-material")));
+    assert.ok(initContainers.every(({ name }) => !name.startsWith("prepare-repository-")));
   }
 });

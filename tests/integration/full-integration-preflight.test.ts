@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { copyFile, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import {
   assertSourceRef,
@@ -51,6 +56,7 @@ test("full integration preflight selects automatic main pushes and manual main l
     "helper-timeout",
     "logging-collector",
     "dev-up-k3d",
+    "keycloak-oidc-k3d",
     "skipper-prepared-git-installed",
   ]) {
     assert.deepEqual(requiredEnvironmentsForLane(lane), []);
@@ -168,6 +174,7 @@ test("manual preflight checks native team approval before reading integration cr
     ...credentialedLanes,
     "all",
     "dev-up-k3d",
+    "keycloak-oidc-k3d",
     "skipper-prepared-git-installed",
   ]) {
     const fetched: string[] = [];
@@ -199,6 +206,7 @@ test("preflight denies foreign sources, old branch routes and manual reruns befo
       { GITHUB_REF: "refs/pull/1/merge" },
       { GITHUB_REF: "refs/heads/dev/kevinlin/integration-main-cutover" },
       { GITHUB_REF: "refs/heads/reviewed-branch", INPUT_LANE: "dev-up-k3d" },
+      { GITHUB_REF: "refs/heads/reviewed-branch", INPUT_LANE: "keycloak-oidc-k3d" },
       { GITHUB_REF: "refs/heads/reviewed-branch", INPUT_LANE: "skipper-prepared-git-installed" },
       ...(eventName === "workflow_dispatch"
         ? [{ GITHUB_RUN_ATTEMPT: "2" }, { GITHUB_RUN_ATTEMPT: undefined }]
@@ -351,5 +359,26 @@ test("manual approval API failures stop before protected environment access", as
       /API unavailable/,
     );
     assert.equal(fetched.includes("/environments/integration-main"), false);
+  }
+});
+
+test("full integration preflight runs when started as the entry script", async () => {
+  // A path with a space makes a hand-built file:// entry guard fail on any OS.
+  const dir = await mkdtemp(join(tmpdir(), "preflight entry "));
+  try {
+    const script = join(dir, "full-integration-preflight.ts");
+    await copyFile(
+      fileURLToPath(new URL("../../scripts/ci/full-integration-preflight.ts", import.meta.url)),
+      script,
+    );
+    const result = spawnSync(process.execPath, [script], {
+      env: { PATH: process.env.PATH },
+      encoding: "utf8",
+    });
+
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /must run from main/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 });

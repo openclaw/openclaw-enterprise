@@ -1,5 +1,20 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import test from "node:test";
-import { InMemoryPlatformState } from "../../packages/occ/src/state/platform-state.ts";
+import {
+  createAgentCredentialAccess,
+  parseAgentCredentialSources,
+} from "../../packages/occ/src/agent-credential-access.ts";
+import { createControllerAuthority } from "../../packages/occ/src/controller-authority.ts";
+import {
+  AgentCredentialSourceBindingError,
+  ResourceStateConflictError,
+} from "../../packages/occ/src/errors.ts";
+import {
+  credentialSourcesMatch,
+  InMemoryPlatformState,
+  validCredentialDeploymentContext,
+} from "../../packages/occ/src/state/platform-state.ts";
 import {
   completeAgentDeletion,
   isolateRevisionHistory,
@@ -27,3 +42,386 @@ test(
   "memory state refuses an Agent backendId outside the API's Backend ID rule",
   refuseInvalidBackendIds,
 );
+
+test("parseAgentCredentialSources validates optional direct environment names and rejects duplicates or denylisted values", () => {
+  const first = `cs_${randomUUID()}`;
+  const second = `cs_${randomUUID()}`;
+  assert.equal(parseAgentCredentialSources(undefined), undefined);
+  assert.deepEqual(
+    parseAgentCredentialSources([
+      { sourceId: first },
+      { sourceId: second, environment: "REST_API_TOKEN" },
+    ]),
+    [{ sourceId: first }, { sourceId: second, environment: "REST_API_TOKEN" }],
+  );
+  assert.deepEqual(parseAgentCredentialSources([{ sourceId: first, environment: undefined }]), [
+    { sourceId: first },
+  ]);
+  for (const invalid of [
+    "not-an-array",
+    [null],
+    [{ sourceId: first, environment: "PATH" }],
+    [{ sourceId: first, environment: "LD_PRELOAD" }],
+    [{ sourceId: first, environment: "OCE_DIRECT_API_0" }],
+    [{ sourceId: first, environment: "GITHUB_TOKEN" }],
+    [{ sourceId: first, environment: "rest_api_token" }],
+    [{ sourceId: first, environment: "A".repeat(129) }],
+    [{ sourceId: first, environment: null }],
+    [{ sourceId: first, environment: "REST_API_TOKEN", extra: true }],
+    [
+      { sourceId: first, environment: "REST_API_TOKEN" },
+      { sourceId: second, environment: "REST_API_TOKEN" },
+    ],
+    [
+      { sourceId: first, environment: "Z_AI_API_KEY" },
+      { sourceId: second, environment: "ZAI_API_KEY" },
+    ],
+    [
+      { sourceId: first, environment: "ZAI_API_KEY" },
+      { sourceId: second, environment: "Z_AI_API_KEY" },
+    ],
+    [
+      { sourceId: first, environment: "REST_API_TOKEN" },
+      { sourceId: first, environment: "OTHER_TOKEN" },
+    ],
+  ]) {
+    assert.throws(
+      () => parseAgentCredentialSources(invalid),
+      (error) =>
+        error instanceof AgentCredentialSourceBindingError &&
+        /Agent credential sources are invalid/.test(error.message),
+      JSON.stringify(invalid),
+    );
+  }
+});
+
+function directCredentialFixture() {
+  const namespaceId = `ns_${randomUUID()}`;
+  const modelSourceId = `cs_${randomUUID()}`;
+  const directSourceId = `cs_${randomUUID()}`;
+  const templateId = `ctp_${randomUUID()}`;
+  const instanceId = randomUUID();
+  const owner = {
+    id: `agt_${randomUUID()}`,
+    namespaceId,
+    name: "direct-agent",
+    configurationId: `cfg_${randomUUID()}`,
+    backendId: null,
+    executionMode: "dedicated" as const,
+    gatewayManagedMode: false,
+    harnessAuth: { method: "credential_source" as const, sourceId: modelSourceId },
+    credentialSources: [
+      { sourceId: modelSourceId },
+      { sourceId: directSourceId, environment: "CRM_API_TOKEN" },
+    ],
+    servicePrincipalId: `service-agent-${randomUUID()}`,
+    desiredRuntimeState: "stopped" as const,
+    status: "active" as const,
+    createdAt: new Date().toISOString(),
+  };
+  const directReq = {
+    binary: "/usr/bin/curl",
+    host: "api.crm.example",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http" as const, method: "GET", path: "/v1/**" },
+  };
+  const modelReq = {
+    binary: "/usr/local/bin/node",
+    host: "api.openai.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http" as const, method: "POST", path: "/v1/responses" },
+  };
+  const revision = {
+    id: `rev_${randomUUID()}`,
+    namespaceId,
+    agentId: owner.id,
+    development: true,
+    revision: 1,
+    backendId: null,
+    configurationId: owner.configurationId,
+    configurationKind: "agent" as const,
+    configurationGeneration: 1,
+    configuration: {},
+    gatewayManagedMode: false,
+    harness: {
+      id: "openclaw",
+      version: "1.0.0",
+      mode: "dedicated" as const,
+      overrides: {},
+      configuration: {},
+    },
+    compute: { id: "k8s", implementation: "kubernetes" },
+    sandboxDriverId: "openshell",
+    harnessAuth: owner.harnessAuth,
+    credentialSources: [
+      { sourceId: modelSourceId, sourceType: "static", tokenServiceInstanceId: instanceId },
+      {
+        sourceId: directSourceId,
+        sourceType: "static",
+        tokenServiceInstanceId: instanceId,
+        connectionTemplate: { id: templateId, version: 1 },
+      },
+    ],
+    credentialDeployment: {
+      driver: { id: "openshell", implementation: "openshell", configurationId: "a".repeat(64) },
+      proxyDriverId: "openshell",
+      networkAccessPolicy: { allowed: [modelReq, directReq] },
+      bindings: [
+        {
+          bindingRef: "model",
+          sourceRef: { kind: "credential_source" as const, namespaceId, id: modelSourceId },
+          consumer: { kind: "model" as const, providerId: "openai" },
+          projection: { environment: "OPENAI_API_KEY" },
+          injectionPolicy: {
+            allowedRequests: [{ ...modelReq, presentation: { header: "authorization" } }],
+          },
+        },
+        {
+          bindingRef: `credential_source:${directSourceId}`,
+          sourceRef: { kind: "credential_source" as const, namespaceId, id: directSourceId },
+          consumer: { kind: "credential_source" as const },
+          projection: { environment: "CRM_API_TOKEN" },
+          injectionPolicy: {
+            allowedRequests: [{ ...directReq, presentation: { header: "authorization" } }],
+          },
+        },
+      ],
+    },
+    servicePrincipalId: owner.servicePrincipalId,
+    createdAt: new Date().toISOString(),
+  };
+
+  return { owner, revision, modelSourceId, directSourceId };
+}
+
+test("direct credential admission checks Template identity and request constraints", () => {
+  const { revision } = directCredentialFixture();
+  assert.equal(validCredentialDeploymentContext(revision), true);
+
+  const withoutTemplate = structuredClone(revision);
+  delete withoutTemplate.credentialSources[1]!.connectionTemplate;
+  assert.equal(validCredentialDeploymentContext(withoutTemplate), false);
+
+  for (const change of [
+    { ports: [{ from: 8443, to: 8443 }] },
+    { requestPolicy: { type: "http", method: "OPTIONS", path: "/v1/**" } },
+    { host: "*.example.org" },
+    { host: "127.0.0.1" },
+    { host: "localhost" },
+  ]) {
+    const candidate = structuredClone(revision);
+    Object.assign(
+      candidate.credentialDeployment.bindings[1]!.injectionPolicy.allowedRequests[0]!,
+      change,
+    );
+    assert.equal(validCredentialDeploymentContext(candidate), false, JSON.stringify(change));
+  }
+
+  // Reject malformed names
+  for (const malformed of ["lower", "1TOKEN", `T${"A".repeat(128)}`]) {
+    const candidate = structuredClone(revision);
+    candidate.credentialDeployment.bindings[1]!.projection.environment = malformed;
+    assert.equal(validCredentialDeploymentContext(candidate), false, malformed);
+  }
+
+  // Only new admissions apply the reserved-name list from the current OpenClaw pin.
+  revision.credentialDeployment.bindings[1]!.projection.environment = "PATH";
+  assert.equal(validCredentialDeploymentContext(revision), true);
+});
+
+test("credentialSourcesMatch requires exact bidirectional direct sourceId and environment parity", () => {
+  const { owner, revision, modelSourceId, directSourceId } = directCredentialFixture();
+  assert.equal(credentialSourcesMatch(owner, revision), true);
+
+  // Mismatched environment name between owner draft and revision binding
+  const wrongEnv = structuredClone(revision);
+  wrongEnv.credentialDeployment.bindings[1]!.projection.environment = "OTHER_API_TOKEN";
+  assert.equal(credentialSourcesMatch(owner, wrongEnv), false);
+
+  // Owner specifies direct environment, revision omits direct deployment binding
+  const missingBinding = structuredClone(revision);
+  missingBinding.credentialDeployment.bindings = [revision.credentialDeployment.bindings[0]!];
+  assert.equal(credentialSourcesMatch(owner, missingBinding), false);
+
+  // Revision emits direct binding not carrying an environment on owner draft
+  const ownerWithoutEnv = {
+    ...owner,
+    credentialSources: [{ sourceId: modelSourceId }, { sourceId: directSourceId }],
+  };
+  assert.equal(credentialSourcesMatch(ownerWithoutEnv, revision), false);
+
+  // Owner erroneously sets environment on harnessAuth model sourceId
+  const envOnModel = {
+    ...owner,
+    credentialSources: [
+      { sourceId: modelSourceId, environment: "BAD_MODEL_ENV" },
+      { sourceId: directSourceId, environment: "CRM_API_TOKEN" },
+    ],
+  };
+  assert.equal(credentialSourcesMatch(envOnModel, revision), false);
+});
+
+test("qualifyAssociatedTemplate uses the direct label for an unconfigured OAuth consent version", async () => {
+  const state = new InMemoryPlatformState();
+  const installationId = `ins_${randomUUID()}`;
+  const namespaceId = `ns_${randomUUID()}`;
+  const templateId = `ctp_${randomUUID()}`;
+  const sourceId = `cs_${randomUUID()}`;
+  const oauthClientId = `ccr_${randomUUID()}`;
+  const instanceId = randomUUID();
+  const now = new Date().toISOString();
+  const baseVersion = {
+    templateId,
+    mode: "manual" as const,
+    issuer: "https://auth.partner.example",
+    authorizationUrl: "https://auth.partner.example/authorize",
+    tokenUrl: "https://auth.partner.example/token",
+    scopes: ["read"],
+    authorizationParameters: {},
+    destinations: [
+      { host: "api.partner.example", port: 443, path: "/v1/**", methods: ["GET" as const] },
+    ],
+    useSharedCallback: false,
+    createdAt: now,
+  };
+
+  await state.transact(async (unit) => {
+    await unit.installations.createInstallation({
+      id: installationId,
+      name: "direct-label-test",
+      createdAt: now,
+    });
+    await unit.installations.selectTokenServiceInstance({
+      id: instanceId,
+      driverId: "occ",
+      storeIdentity: "occ:test",
+    });
+    await unit.namespaces.createNamespace({
+      id: namespaceId,
+      name: "direct-label-test",
+      status: "ready",
+      createdAt: now,
+    });
+    await unit.credentialClients.create({
+      id: oauthClientId,
+      namespaceId,
+      kind: "oauth2",
+      displayName: "Partner OAuth Client",
+      issuer: baseVersion.issuer,
+      allowedTokenUrls: [baseVersion.tokenUrl],
+      clientId: "partner-client",
+      tokenEndpointAuthMethod: "none",
+      createdAt: now,
+    });
+    await unit.connectionTemplates.createConnectionTemplate({
+      id: templateId,
+      namespaceId,
+      displayName: "Partner OAuth Template",
+      createdAt: now,
+      current: { ...baseVersion, version: 1, configured: true },
+    });
+    await unit.credentialSources.createCredentialSource({
+      id: sourceId,
+      namespaceId,
+      name: "Partner OAuth Direct Source",
+      type: "oauth2-refresh-token",
+      tokenServiceInstanceId: instanceId,
+      credentialClientId: oauthClientId,
+      connectionTemplateId: templateId,
+      consent: {
+        kind: "connection_template",
+        version: 1,
+        ownerPrincipalId: "operator",
+        requestedScopes: ["read"],
+        grantedScopes: ["read"],
+      },
+      state: "ready",
+      createdAt: now,
+      backendRef: { provider: "occ" },
+    });
+    await unit.connectionTemplates.updateConnectionTemplate(templateId, {
+      version: { ...baseVersion, version: 2, configured: true },
+    });
+  });
+
+  const iamDriver = {
+    capability: "iam" as const,
+    id: "test-iam",
+    implementation: "test/iam",
+    async lookupIdentity() {
+      return undefined;
+    },
+    async authorize() {
+      return {
+        driverId: "test-iam",
+        allowed: true,
+        reason: "test",
+        evidence: { groupIds: [], bindingIds: [], roleIds: [], restrictionIds: [] },
+      };
+    },
+  };
+  const access = createAgentCredentialAccess({
+    authority: createControllerAuthority({
+      selectedIAM: () => iamDriver,
+      authorizeOverride: undefined,
+    }),
+    iamPolicy: {
+      iamPolicyDriver: () => {
+        throw new Error("unexpected iamPolicyDriver call");
+      },
+      occBindingDriver: () => undefined,
+    },
+    installationId,
+    timestamp: () => now,
+    requireTokenServiceOwner: () => undefined,
+  });
+
+  await state.transact(async (unit) => {
+    const withUnconfiguredConsent = {
+      ...unit,
+      connectionTemplates: {
+        ...unit.connectionTemplates,
+        async findOAuthConnectionTemplateVersion(id: string, version: number) {
+          const found = await unit.connectionTemplates.findOAuthConnectionTemplateVersion(
+            id,
+            version,
+          );
+          return found ? { ...found, configured: false } : undefined;
+        },
+      },
+    };
+
+    await assert.rejects(
+      access.authorizeAgentCredentialSources(
+        withUnconfiguredConsent,
+        "operator",
+        namespaceId,
+        [{ sourceId, environment: "PARTNER_API_TOKEN" }],
+        null,
+      ),
+      (error: unknown) => {
+        assert.ok(error instanceof ResourceStateConflictError);
+        assert.equal(
+          error.message,
+          "Reconnect the direct Source using a configured OAuth Connection Template.",
+        );
+        assert.doesNotMatch(error.message, /\bPlugin\b/);
+        return true;
+      },
+    );
+
+    const source = await unit.credentialSources.findCredentialSource(namespaceId, sourceId);
+    assert.ok(source);
+    await assert.rejects(
+      access.qualifyPluginCredentialSource(withUnconfiguredConsent, namespaceId, source),
+      (error: unknown) => {
+        assert.ok(error instanceof ResourceStateConflictError);
+        assert.equal(
+          error.message,
+          "Reconnect the Plugin Source using a configured OAuth Connection Template.",
+        );
+        return true;
+      },
+    );
+  });
+});

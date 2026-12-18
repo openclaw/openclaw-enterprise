@@ -1,14 +1,7 @@
 import assert from "node:assert/strict";
-import { generateKeyPairSync, verify } from "node:crypto";
 import test from "node:test";
-import {
-  githubInstallationProfile as profile,
-  repositoryGitProfileAvailable,
-  type CredentialSourceControl,
-  type RepositoryGitRecipient,
-} from "../../packages/contracts/src/index.ts";
+import { githubInstallationProfile as profile } from "../../packages/contracts/src/index.ts";
 import { GitHubRepositoryPolicy } from "../../apps/controller/src/drivers/repo/github/policy.ts";
-import { signComputeExecutionRelease } from "../../apps/controller/src/drivers/compute/egress-enrollment.ts";
 import { validateGitHubRepositoryRegistry as registry } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import { normalizedRepositoryAccess } from "../../packages/occ/src/repository-credential-validation.ts";
 
@@ -173,100 +166,4 @@ test("only explicit Namespace and Agent selections allow GitHub installation sco
   );
 
   assert.equal("open" in repo, false);
-});
-
-test("installation access needs positive sender capability and a profile-bound signed recipient", async () => {
-  const signal = new AbortController().signal;
-  const identity = { id: "example", generation: 1 };
-  const oldControl = {
-    backend: identity,
-    sender: identity,
-    resolver: identity,
-    providers: [],
-    async assertAvailable() {
-      /* old counterpart ignores the requested profile */
-    },
-  } satisfies CredentialSourceControl;
-  assert.equal(await repositoryGitProfileAvailable(oldControl, signal, "repository_git"), true);
-  assert.equal(
-    await repositoryGitProfileAvailable(oldControl, signal, "github_installation"),
-    false,
-  );
-  assert.equal(
-    await repositoryGitProfileAvailable(
-      {
-        ...oldControl,
-        async assertAvailable(_signal, requested) {
-          assert.equal(requested, "github_installation");
-          return "github_installation";
-        },
-      },
-      signal,
-      "github_installation",
-    ),
-    true,
-  );
-
-  const selected = driver(config(policy)).resolve({
-    namespaceId,
-    bindings: [{ repositoryRef, profile }],
-  }).bindings[0]!;
-  const recipient = {
-    providerId: "provider",
-    attachmentEpoch: "one",
-    processInstanceId: "process",
-    networkInstanceId: "network",
-  };
-  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
-  const sign = (observed: RepositoryGitRecipient, selectedProfile: string = profile) =>
-    signComputeExecutionRelease(privateKey, "startup", {
-      plan: {
-        id: "test-installation",
-        generation: 1,
-        routes: [],
-        sandboxDriverId: identity.id,
-        egressDriverId: identity.id,
-        execution: {
-          installationId: "site",
-          namespaceId,
-          agentId: "agent",
-          servicePrincipalId: "principal",
-          revisionId: "revision",
-          executionId: "execution",
-        },
-        repositoryGit: {
-          driver: { id: "repo", implementation: "github" },
-          deadlineWallMs: Date.now() + 60_000,
-          bindings: [{ ...selected, profile: selectedProfile }],
-        },
-      },
-      sandboxId: "sandbox",
-      sender: identity,
-      installedAt: new Date().toISOString(),
-      enforcement: {
-        instanceId: "instance",
-        configurationId: "config",
-        peerKeyId: "peer",
-        policyHash: "policy",
-        authorityScope: "execution",
-        repositoryGitRecipient: observed,
-      },
-    });
-  assert.throws(() => sign(recipient), /verified recipient/);
-  assert.throws(() => sign(recipient, "unknown-profile"), /verified recipient/);
-  const broad = { ...recipient, deliveryProfile: "github_installation" as const };
-  assert.throws(() => sign(broad, "git-write"), /verified recipient/);
-  const { challenge, installation, expiresAt, signature } = sign(broad);
-  assert.deepEqual(
-    (installation as { repositoryGitRecipient: unknown }).repositoryGitRecipient,
-    broad,
-  );
-  assert.ok(
-    verify(
-      null,
-      Buffer.from(JSON.stringify([challenge, installation, expiresAt])),
-      publicKey,
-      Buffer.from(signature, "base64url"),
-    ),
-  );
 });

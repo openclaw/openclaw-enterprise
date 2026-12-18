@@ -17,11 +17,9 @@ configure the prepared path directly.
 
 Create `registry.json` using the [canonical registry schema](../../reference/repository-credentials.md#canonical-platform-registry).
 Use the real GitHub App, installation and numeric repository IDs, and the
-server-assigned OCC Namespace IDs. Installations always use a GitHub App; the
-[development token authority](../../reference/repository-credentials/development-token.md)
-is standalone and development-only. One App installation can serve several
-repository entries; each Agent binding still admits a separate single-repository
-session. The example below uses Backend ID `repository-backend`, registry
+server-assigned OCC Namespace IDs. One GitHub App installation can serve several
+repositories. Each Agent binding gets a session for one repository.
+The example below uses Backend ID `repository-backend`, registry
 maximum duration `86400`, `git-write`, and one exact branch ref.
 
 Choose the Namespace first with `occ namespace list` on an existing installation.
@@ -87,6 +85,15 @@ fail with a retryable `overloaded` error until slots free. To raise it, add
 such as 32 concurrent exchanges, stay unchanged; raise them only with measured
 load.
 
+Run these commands one at a time. Kubernetes rejects a request to create a
+ConfigMap or Secret that already exists. If a command fails, stop. Before
+continuing, verify that each existing input matches the intended values and
+that the registry ConfigMap, if present, is immutable. Create only the missing
+inputs.
+
+Keep key contents out of Installation YAML, Helm values, Agent configuration
+and command arguments.
+
 ```bash
 chmod 700 /secure/occ/repositories
 chmod 600 /secure/occ/repositories/config.json \
@@ -96,7 +103,7 @@ kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" -n openclaw-system 
   --from-file=registry.json=/secure/occ/repositories/registry.json \
   --dry-run=client -o json | \
   python3 -c 'import json,sys; value=json.load(sys.stdin); value["immutable"]=True; json.dump(value,sys.stdout)' | \
-  kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" apply -f -
+  kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" -n openclaw-system create -f -
 kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" -n openclaw-system \
   create secret generic occ-repository-service \
   --from-file=config.json=/secure/occ/repositories/config.json
@@ -108,10 +115,6 @@ kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" -n openclaw-system 
   --from-file=custody.key=/secure/occ/repositories/custody.key
 ```
 
-These commands create new operator-owned inputs and intentionally fail on
-existing ConfigMap or Secret names. Keep key contents out of Installation YAML,
-Helm values, Agent configuration and command arguments.
-
 ## Select composition and network access
 
 Add the [GitHub Backend and Driver fragment](../../reference/backends.md#github-repository-credentials)
@@ -119,9 +122,8 @@ to the existing Installation YAML. Set its Backend ID to `repository-backend`
 and `sessionDurationSeconds` to `86400`. Select the optional capability through
 `repository.nativeSender` and `repository.preparedGitHub`, with the matching
 Backend `drivers.repo` policy member. The worker alone mounts the App key and
-32-byte custody key. Deprecated protected Git instead selects a qualified legacy credential-egress Proxy
-and omits the native sender; see [sender selection](../../reference/drivers/selection.md#select-a-protected-sender). Keep the shown registry, control socket
-and public CA paths; Helm mounts exactly those locations.
+32-byte custody key. Keep the registry, control socket, and public CA paths shown
+in the fragment so they match the Helm mounts.
 
 For native delivery only, add this peer under the existing
 `drivers.compute.configuration.network` object, retaining its other settings.
@@ -291,13 +293,18 @@ kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" -n openclaw-system 
   rollout status deployment/openclaw-enterprise-worker
 ```
 
-Expect one worker Pod containing worker and credential-service containers, a
-`Recreate` deployment, and the internal HTTPS Service. The API mounts only the
-registry and public CA; the worker additionally mounts the private control
-socket; App/TLS private inputs stay in the service container. In the worker
-Pod, only the worker container receives a Kubernetes API service-account token;
-the credential-service container (`repository-credentials`) gets none. Confirm
-those mounts from the rendered manifests before deploying an Agent.
+Expect one worker Pod, a `Recreate` deployment and the internal HTTPS Service.
+Before deploying an Agent, check both `initContainers` and `containers` in
+the rendered worker Pod template.
+
+- Only the restartable `worker` init container mounts the GitHub App signing
+  key, custody key and Kubernetes API service-account token.
+- The `repository-credentials` container mounts the service configuration
+  and TLS certificate and key. It shares the private control socket with
+  `worker`.
+
+The API and both worker Pod containers mount the registry. The API and
+`worker` also mount the public CA.
 
 A ready sidecar confirms protected startup and the control listener. Continue
 with [Agent creation, deployment and a repository task](../repository-credentials.md#create-and-deploy-an-agent)
@@ -308,12 +315,15 @@ A worker Pod restart, such as a rollout, upgrade or node drain, stops the
 credential service and its in-memory sessions. On a normal shutdown the service
 records that each session is disposed. At its next maintenance pass, within
 about 30 seconds, the worker opens a new session for each running version and
-delivers new session files. This recreates each dedicated Codex Pod; Git works
-again without a new deployment, and the deployment status does not change. The
-Agent's workspace volume keeps `/home/node/workspace`, generated images and
-Codex thread history. Other Pod-local state is lost: files elsewhere in the home
-directory or in `/tmp`, and running processes. Plan restarts for times when
-Agents are idle.
+delivers new session files. This recreates each dedicated Codex Pod. Git access
+resumes without a new deployment or a change in deployment status. The Agent's
+[workspace volume](../../reference/drivers/kubernetes-compute/storage-and-credentials.md#harness-storage)
+keeps `/home/node/workspace`, generated images and the Codex session files in
+`/home/node/.codex/sessions`. Codex can show an empty thread history after Pod
+replacement even when those files remain. Before retrying an interrupted push,
+check whether the remote branch already contains your commit. Pod replacement
+stops running processes and discards files outside persistent mounts, including
+files in `/tmp`. Plan restarts for times when Agents are idle.
 
 If the service stops without recording disposal, for example when its container
 is killed, the worker cannot prove the old session ended and does not replace it.

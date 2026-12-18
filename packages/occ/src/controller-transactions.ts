@@ -13,6 +13,16 @@ import type {
 } from "./ports/platform-state-store.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 
+function cleanupOutcomeUnknown(failure: unknown): boolean {
+  try {
+    return failure instanceof PostgresCommitOutcomeUnknownError;
+  } catch {
+    // Even inspecting an opaque rejection can throw. Continue the remaining
+    // callbacks without exposing that failure or assuming a definite outcome.
+    return true;
+  }
+}
+
 interface TransactionScope {
   readonly state: PlatformUnitOfWork;
   readonly rollbacks: (() => Promise<void>)[];
@@ -29,6 +39,7 @@ export function createControllerTransactions({
   installation,
 }: ControllerTransactionDependencies) {
   const transaction = new AsyncLocalStorage<TransactionScope>();
+  const readScope = new AsyncLocalStorage<PlatformReadView>();
 
   async function transact<T>(
     work: (state: PlatformUnitOfWork) => Promise<T>,
@@ -68,12 +79,19 @@ export function createControllerTransactions({
         throw error;
       }
       let rollbackFailed = false;
+      let rollbackUncertain = false;
       for (const rollback of rollbacks.reverse()) {
         try {
           await rollback();
-        } catch {
+        } catch (failure) {
           rollbackFailed = true;
+          rollbackUncertain ||= cleanupOutcomeUnknown(failure);
         }
+      }
+      // A compensating write can lose its own COMMIT reply. Keep that
+      // uncertainty across enclosing transactions without exposing Driver text.
+      if (rollbackUncertain) {
+        throw new PostgresCommitOutcomeUnknownError();
       }
       if (rollbackFailed) {
         throw new DependencyUnavailableError(
@@ -94,7 +112,19 @@ export function createControllerTransactions({
 
   async function read<T>(work: (state: PlatformReadView) => Promise<T>): Promise<T> {
     const active = transaction.getStore();
-    return active ? work(active.state) : platformState.read(work);
+    if (active) {
+      return work(active.state);
+    }
+    const shared = readScope.getStore();
+    return shared ? work(shared) : platformState.read(work);
+  }
+
+  /** Hold one read unit for `work`: nested reads reuse its connection and policy snapshot. */
+  async function readSnapshot<T>(work: () => Promise<T>): Promise<T> {
+    if (hasContext() || readScope.getStore() !== undefined) {
+      return work();
+    }
+    return platformState.read(async (state) => readScope.run(state, work));
   }
 
   function requireIndependentMutation(operation: string): void {
@@ -108,7 +138,7 @@ export function createControllerTransactions({
     return transaction.getStore() !== undefined;
   }
 
-  return { transact, registerRollback, read, hasContext, requireIndependentMutation };
+  return { transact, registerRollback, read, readSnapshot, hasContext, requireIndependentMutation };
 }
 
 export type ControllerTransactions = ReturnType<typeof createControllerTransactions>;

@@ -1,6 +1,7 @@
 import type { PluginApprovers } from "@openclaw-enterprise/contracts";
 import { element } from "../dom.mjs";
-import { createSlackDirectoryField, type SlackDirectoryContext } from "./slack-directory.mjs";
+import { createChannelDirectoryField, type ChannelDirectoryContext } from "./channel-directory.mjs";
+import { SLACK_DIRECTORY } from "./slack-directory-provider.mjs";
 
 export function createSlackApproverField({
   context,
@@ -15,7 +16,7 @@ export function createSlackApproverField({
   directorySetup = null,
   onDirectoryVisibilityChange,
 }: {
-  context: SlackDirectoryContext;
+  context: ChannelDirectoryContext;
   label: string;
   getSourceId(): string | null | undefined;
   agentId?: string;
@@ -52,12 +53,16 @@ export function createSlackApproverField({
     id,
     type: "hidden",
   });
-  const picker = createSlackDirectoryField({
+  const picker = createChannelDirectoryField({
     context,
+    provider: SLACK_DIRECTORY,
     kind: "users",
     control,
     label: `${label} people`,
-    getSourceId,
+    lookupInput: () => {
+      const sourceId = getSourceId();
+      return sourceId ? { sourceId } : null;
+    },
     agentId,
     qualifyUsers: true,
     lazyNames,
@@ -113,16 +118,28 @@ export function createSlackApproverField({
     render();
     picker.refreshValue();
   }
+  const caption = document.createTextNode(label);
+  const modeLabel = element("label");
+  modeLabel.append(caption, select);
   const field = element(
     "div",
     { className: "slack-approver-field" },
-    element("label", {}, label, select),
+    modeLabel,
     helper,
     directorySetup,
     picker,
   );
   refresh();
   return Object.assign(field, {
+    isCurrent: picker.isCurrent,
+    setLabel(value: string) {
+      if (caption.data === value) {
+        return;
+      }
+      caption.data = value;
+      select.setAttribute("aria-label", `${value} mode`);
+      picker.setLabel(`${value} people`);
+    },
     refreshValue: refresh,
     refreshDirectory: picker.refreshValue,
     refreshNames() {

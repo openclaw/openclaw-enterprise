@@ -135,7 +135,7 @@ export function renderNamespaces(
       element(
         "p",
         { className: "muted" },
-        "Separate teams and workloads with their own Agents, Secrets, and access rules.",
+        "Separate teams and workloads with their own Agents, Credential Sources, and access rules.",
       ),
       create,
     ),
@@ -234,6 +234,11 @@ export function renderNamespaces(
       const deletion = createNamespaceDeletion(
         {
           ...context,
+          async readPermissions() {
+            return responseFields(
+              await context.request(`/namespaces/${encodeURIComponent(item.id)}/permissions`),
+            );
+          },
           statusChanged: setStatus,
           onRemoved(namespace, refocus) {
             // The check Refresh requested disabled it while it read, which dropped focus to the

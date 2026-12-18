@@ -25,9 +25,9 @@ redirects or transfers access.
 
 ## Who can open it
 
-Console access requires a human session and exact-Agent `operate` or `administer`. `operate` grants chat access;
-`administer` retains administration access and takes precedence when both are
-granted. Agent `read` alone and service API keys grant neither mode.
+Native access requires a human session and exact-Agent `operate` (chat) or
+`administer` (administration, takes precedence). Neither Namespace nor Agent
+`read` is required. Service API keys grant neither mode.
 
 Password and OIDC sign-in support native browser access with shared cookies.
 OIDC also supports the [host-only session exchange](#host-only-session-exchange).
@@ -127,9 +127,13 @@ no Gateway answer, so the Agent UI reconnects. Stopped and unsupported Agents re
 **Agent not responding** (Gateway silent), with a Console link. Callers without
 access get the same `403` in every state; refused WebSocket upgrades close.
 
-The Console’s authenticated `GET /native-admin/return/<key>` operation checks exact Agent `operate` or `administer` access and returns the Namespace and Agent IDs even if the Agent is stopped. Unknown and unauthorized keys receive the same `404`. Recovery ends at Agent detail; opening native chat is a separate action.
+Authenticated `GET /native-admin/return/<key>` checks exact-Agent access and returns
+Namespace and Agent IDs even for stopped Agents. Unknown and unauthorized keys
+return `404`. [Recovery](../flows/platform-console/sign-in-return.md) shows Agent
+detail if readable, otherwise only native status and actions. Launch is manual.
 
-A signed-in person who has neither chat nor administration access to the Agent is never redirected. Their top-level HTML navigation stays HTTP 403 on a page that does not name the Agent; its only link, **Go to your Agents**, points at `/console/agents`.
+Signed-in users without native access see HTTP 403, no redirect or Agent name,
+and only **Go to your Agents** (`/console/agents`) on top-level HTML navigation.
 
 If a failed reconnect's health probe and Control UI configuration get `401` or `403`, the Control UI shows **Sign in to continue loading content**, an access check, not proof of expiry. **Sign in** opens `/` in a new tab, then offers **Check again**. After **Not now** the prompt stays closed; the tab reconnects and recovers after a sign-in elsewhere or a reload, which drops the draft.
 
@@ -227,7 +231,7 @@ device state, plugins, or other persistent gateway data.
 - Native access setup rejects invalid enablement, origins, or transport prerequisites. A missing `OCC_GATEWAY_API_KEY_PATH` reports `GATEWAY_API_KEY_UNAVAILABLE`.
 - Host-only exchange requires guarded OIDC sign-in, same-site HTTPS Console and Agent origins, and disabled sandbox preview.
 - See [unsupported reasons](#unsupported-reasons) for native configuration and private gateway endpoint refusals.
-- The console hides native access for disabled and denied states and explains stopped, unsupported, or unavailable states. When available, **Open chat** or **Open Agent UI** opens a new tab directly in shared-cookie mode or completes the host-only exchange.
+- Agent detail hides disabled or denied access. Recovery explains both and offers **Refresh access**. Both views explain stopped, unsupported or unavailable states. **Open chat** or **Open Agent UI** opens a shared-cookie tab or completes host-only exchange.
 - Attributable IAM denials remain audit events for status checks, native-host proxy admission, and recurring WebSocket lease renewal. Those denial paths preserve the human IAM principal and exact Agent target.
 - Proxied HTTP and WebSocket requests strip browser credentials, service keys, forwarded headers, native identity/scope headers, and native `Set-Cookie` before responding through OCC. WebSocket upgrades require a non-null exact Agent `Origin`; accepted `101` connections audit `websocket.connect` with `connectionId` and `websocket.close` with the same `connectionId` plus `closeReason`, refresh authorization every 25 seconds, close when a lease check fails or takes more than 5 seconds, set `closeReason` to distinguish lifecycle, revocation, dependency, client, upstream, and shutdown paths, and are destroyed during API `preClose`.
 
@@ -245,6 +249,8 @@ device state, plugins, or other persistent gateway data.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-18 14:27: Explain restricted recovery. (authoring-run/f85aaa46-bbb7-4910-b139-e75a5e283a8b - dbc8c11de7523aab4a63bc025652b754348f5c05)
 
 - 2026-11-03: Documented the unactivated sign-in page.
 - 2026-10-14 01:20: Documented the Compute-owner mismatch warning and how to restore access. (fix-1287)

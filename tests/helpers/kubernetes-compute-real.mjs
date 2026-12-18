@@ -152,7 +152,7 @@ export async function assertKubernetesFixtureAvailable() {
 }
 
 export function namespace(label) {
-  const id = `ns_${label}_${randomUUID()}`;
+  const id = `ns_${randomUUID()}`;
   return {
     id,
     name: label,
@@ -162,31 +162,33 @@ export function namespace(label) {
 }
 
 export async function provisionFixtureAuth(owner) {
-  const auth = await createKubernetesFixtureHarnessAuth({
-    authentication: { mode: "kubeconfig", kubeconfigPath, context: kubernetesContext },
-    namespaceId: owner.id,
-  });
+  const auth = await createKubernetesFixtureHarnessAuth(
+    { mode: "kubeconfig", kubeconfigPath, context: kubernetesContext },
+    owner,
+  );
   harnessAuthentication.set(owner.id, auth);
 }
 
 export function revisionContext(candidate) {
   const auth = harnessAuthentication.get(candidate.namespaceId);
   assert.ok(auth, "the ready Namespace must have its fixture authentication provisioned");
-  return auth.context;
+  return auth(candidate.harness.mode).context;
 }
 
-export function revision(driver, owner, agentId, number) {
+export function revision(driver, owner, agentId, number, mode = "dedicated") {
   const identity = `${owner.id}:${agentId}`;
   let configurationId = configurationIds.get(identity);
   if (configurationId === undefined) {
     configurationId = `cfg_${randomUUID()}`;
     configurationIds.set(identity, configurationId);
   }
+  const auth = harnessAuthentication.get(owner.id)(mode);
   const loggingLevel = number === 1 ? "info" : "debug";
   const candidate = {
     id: `rev_${randomUUID()}`,
     namespaceId: owner.id,
     agentId,
+    development: true,
     revision: number,
     configurationId,
     configurationKind: "agent",
@@ -194,15 +196,15 @@ export function revision(driver, owner, agentId, number) {
     configuration: admitLoggingConfiguration(
       {
         gateway: { controlUi: { enabled: false } },
-        agents: { defaults: { model: "codex/gpt-5" } },
+        agents: { defaults: { model: mode === "embedded" ? "openai/gpt-5" : "codex/gpt-5" } },
         logging: { level: loggingLevel },
       },
       loggingLevel,
     ),
-    harness: { id: "codex", version: "1.0.0", mode: "dedicated" },
-    harnessAuth: harnessAuthentication.get(owner.id).snapshot,
+    harness: { id: mode === "embedded" ? "openclaw" : "codex", version: "1.0.0", mode },
+    harnessAuth: auth.snapshot,
+    credentialSources: auth.credentialSources,
     compute: { id: driver.id, implementation: driver.implementation },
-    executionAdmission: { version: 2, mode: "unprotected" },
     servicePrincipalId: `service-agent-${agentId}`,
     createdAt: new Date().toISOString(),
   };

@@ -4,7 +4,7 @@ Configure Gateway credential references and native channels for [Namespace Confi
 
 ## Secret bindings
 
-Use `Configuration.secretBindings` to map a stored credential to a Gateway environment variable. For a dedicated Kubernetes Gateway with OCC TokenService, select a ready static Credential Source in the same Namespace as the Configuration and Agent. The native
+Use `Configuration.secretBindings` to map a stored credential to a Gateway environment variable. Kubernetes accepts these bindings for dedicated Gateways and for [embedded testing](../drivers/kubernetes-compute/gateway-credentials.md#embedded-openclaw). Select a ready static Source in the same Namespace as the Configuration and Agent. Use OCC TokenService or configure [OpenShell operator access](../drivers/kubernetes-compute/gateway-credentials.md#openshell-operator-access). The native
 OpenClaw document in `values` then consumes that environment variable with its
 normal `env` SecretRef:
 
@@ -26,42 +26,25 @@ For example, native Slack configuration consumes `SLACK_BOT_TOKEN` with
 `{ "source": "env", "provider": "default", "id": "SLACK_BOT_TOKEN" }`.
 Supply model authentication through [Agent harnessAuth](../agents.md#harness-authentication). A Gateway binding is separate and never creates a Harness or Credential Proxy binding.
 
-Each binding contains `source.kind: "secret" | "credential_source"`, the source
-`namespaceId` and `id`, and optional `delivery.type: "env"`.
-Omitting `delivery` normalizes to `{ "type": "env" }`; no other delivery mode is
-implemented. Binding names must be valid environment variable names and cannot
-use reserved process-control prefixes such as `OPENCLAW_`, `CODEX_`, `OCC_`,
-`KUBERNETES_`, `OPENAI_`, `PATH`, `HOME`, or proxy variables. Model
-authentication destinations are reserved for `harnessAuth`.
+Set `source.kind` to `"credential_source"` and supply the Source's
+`namespaceId` and `id`. The only delivery mode is `env`, which is the default.
+Use a valid environment variable name. OCC reserves process settings such
+as `PATH`, `HOME`, proxy variables and platform and model prefixes.
 
 The caller needs `operate` on the exact Source when saving or assigning the Configuration. Deployment checks exact Source `operate` for both the deployer and the Agent service principal. OCC-managed transactional Native IAM can create a missing Agent grant. With other IAM policies, the Agent must already have access. See [Credential Source grants](../credential-sources.md#bind-a-source-to-an-agent).
 
-Explicit selection can reuse a Source already used by a model preset, Connection Template, or Credential Proxy. The dedicated Gateway receives a usable copy outside the Proxy's request restrictions. Other TokenService owners, embedded execution, and other Compute Drivers cannot deploy Source bindings until qualified. Active Slack credential fields require Source bindings, including the `appToken`, `botToken`, `signingSecret`, `userToken`, and `relay.authToken` fields of named accounts. The Slack Channel Driver validates app and bot tokens. The Gateway consumes the other fields directly.
+Explicit selection can reuse a Source already used by a model preset, Connection Template, or Credential Proxy. The Gateway receives a usable copy outside the Proxy's request restrictions. In Embedded testing, the Harness and its tools share the Gateway Pod and can read that copy. Channels require Dedicated execution. Active Slack credential fields require Source bindings, including the `appToken`, `botToken`, `signingSecret`, `userToken`, and `relay.authToken` fields of named accounts. The Teams `appPassword` also requires a Source binding. The Slack Channel Driver validates app and bot tokens, and the Teams Channel Driver validates the app password. The Gateway consumes the other fields directly.
 
 Kubernetes Compute stages Source values in a Secret for each Agent revision. A replacement Pod for that running revision reuses the staged value; a managed redeploy reads the current Source. Revocation prevents a later managed start but does not erase the running Gateway's environment. See [Gateway startup credentials](../drivers/kubernetes-compute/gateway-credentials.md) for cleanup and access.
 
-OCC rejects cross-Namespace references and missing or foreign backend objects
-even if IAM would otherwise allow the operation. When a Configuration write or Agent
-provisioning submits bindings, a reserved or invalid destination or a Secret
-reference to another Namespace fails with `400 INVALID_REQUEST` and a message
-naming the rule; so does an Agent `harnessAuth` source in another Namespace. A
-reference to a Secret or Source the Namespace does not hold fails with `404`. Creating or updating a
-Configuration whose resulting document contains bindings requires the normal
-Configuration mutation permission and `operate` on every selected Secret or Source,
-including retained bindings when PATCH omits `secretBindings`. Creating or
-updating an Agent assignment to a bound Configuration requires the normal Agent
-mutation permission and `operate` on each exact Secret or Source. For Namespace Secrets, each check also requires
-the selected SecretDriver to own the Secret: after the Installation selects
-another SecretDriver, a write that keeps an old binding, and every create,
-update, or deployment of an Agent assigned to that Configuration, fails with `503` and a
-message naming the fix. Update the Configuration with replacement
-`secretBindings`, or assign the Agent another Configuration. Namespace membership,
-Configuration access, Agent access, or possession of a ref does not grant
-consumption. Deployment stores normalized references and the selected
-SecretDriver identity, or selected TokenService instance for Source bindings, in the AgentRevision; it does not store backend
-locators or value bytes. Secret storage CRUD, update/restart semantics,
-Kubernetes Secret RBAC, no-leakage rules, and troubleshooting are owned by the
-[Kubernetes Secret Driver](../drivers/kubernetes-secret.md).
+A PATCH that omits `secretBindings` retains the map and rechecks access to each
+Source. Submit the full replacement map to change bindings, or `{}` to clear
+them. Cross-Namespace references and reserved names fail with `400`. A missing
+Source in the same Namespace fails with `404` after authorization.
+
+The revision records the normalized references and selected TokenService
+instance. To replace an old Namespace Secret binding, create a Source and
+select it explicitly. OCC does not import the old value.
 
 ## Secret boundaries
 
@@ -113,24 +96,20 @@ environment SecretRef. The other slots refuse a `$NAME` value.
 A stored document that predates one of these rules still reads, so its
 operator can replace it.
 
-OpenClaw owns SecretRef syntax, provider configuration, and validation. OCC,
-ConfigurationDriver, and Kubernetes Compute preserve native `env`, `file`, and
-`exec` SecretRefs as unresolved JSON. The selected SecretDriver only stores OCC
-Secret values and resolves approved env delivery metadata for the owning
-gateway. Dedicated OpenClaw or Codex can use a supported
-[managed model Source](../credential-sources.md#implementation-status) in
-`harnessAuth`. TokenService holds the credential and Credential Proxy delivers
-it for authorized model requests. Configuration `secretBindings`, including
-Channel credentials, use their own delivery path. A general Secret Broker, Secret
-value history, and automatic Namespace Secret rotation remain unimplemented.
+OpenClaw owns SecretRef syntax and validation. OCC preserves native `env`,
+`file`, and `exec` references as JSON. Only an explicit Configuration binding
+asks Compute to supply an environment variable. See
+[model authentication](../agents.md#harness-authentication) for Harness credentials.
 
 ### Native channel configuration
 
 Configure channels directly in the Agent's complete native OpenClaw
-Configuration. Slack is the channel with live Enterprise integration coverage.
+Configuration. See [Slack verification](../../testing/slack.md) and
+[Teams verification](../../testing/teams.md) for live delivery coverage.
 The Kubernetes Compute Driver recognizes enabled `slack` and `msteams`
-configuration shapes; unknown enabled providers fail closed. Teams requires
-operator-provided ingress and remains unverified end to end.
+configuration shapes. Unknown enabled providers fail closed. Teams uses a
+Compute-owned callback route when the operator enables its separate public
+listener.
 `channels.defaults` and `channels.modelByChannel` are shared settings, not
 providers. The recognized native channel configurations consume these
 gateway-only credential values:
@@ -142,7 +121,8 @@ gateway-only credential values:
 
 On bundled Kubernetes Compute, every `${NAME}` reference and environment
 SecretRef in an enabled native channel needs a matching `secretBindings` entry.
-Active Slack credential inputs require a Credential Source. For the default and
+Active Slack credential inputs and the Teams `appPassword` require a Credential
+Source. For the default and
 named accounts, save Slack user IDs directly in `allowFrom` and channel `users`
 lists. Use literal channel IDs as `channels` map keys. OCC refuses placeholders
 and SecretRefs for these selections. The supported `*` wildcard remains valid.
@@ -285,6 +265,7 @@ application password is an environment SecretRef:
       "enabled": true,
       "appId": "00000000-0000-0000-0000-000000000000",
       "tenantId": "11111111-1111-1111-1111-111111111111",
+      "authType": "secret",
       "appPassword": {
         "source": "env",
         "provider": "default",
@@ -295,13 +276,13 @@ application password is an environment SecretRef:
 }
 ```
 
-For Slack setup, use a dedicated Agent with Kubernetes Compute and OCC TokenService:
+To set up Slack or Teams on a dedicated Kubernetes Agent, follow these steps.
 
-1. In **Credentials**, [create a ready static Source](../credential-sources/managed-static.md#console) for each Slack credential, or reuse an existing Source in the Agent's Namespace. Creation requires `credential_source:create` on that Namespace.
-2. Enable the native Slack plugin and select the Sources in the Agent's Channel or Configuration editor. Saving requires `configuration:create` or `configuration:update` and `credential_source:operate` on each selected Source. Preserve the Agent's model settings.
-3. Deploy the updated Agent with `agent:deploy` and exact Source `operate` permission. The Agent service principal also needs exact Source `operate`. Managed transactional Native IAM can grant it during admission. Kubernetes Compute projects revision-scoped copies only into the dedicated Gateway. See [Gateway startup credentials](../drivers/kubernetes-compute/gateway-credentials.md).
+1. In **Credentials**, [create a ready static Source](../credential-sources/managed-static.md#console) for each Slack credential and the Teams app password, or reuse an existing Source in the Agent's Namespace. Creation requires `credential_source:create` on that Namespace.
+2. Enable the native Slack or Teams plugin and select the Sources in the Agent's Channel or Configuration editor. Saving requires `configuration:create` or `configuration:update` and `credential_source:operate` on each selected Source. Preserve the Agent's model settings and existing bindings that should remain.
+3. When the Agent is intended to run, deploy it with `agent:deploy` and exact Source `operate` permission. The Agent service principal also needs exact Source `operate`. Managed transactional Native IAM can grant it during admission. Kubernetes Compute delivers the channel credentials to that revision's Dedicated Gateway. See [Gateway startup credentials](../drivers/kubernetes-compute/gateway-credentials.md).
 
-Teams message ingress requires a separately deployed and reviewed public Bot
-Framework `/api/messages` webhook. Enterprise does not provide that webhook;
-end-to-end Teams behavior remains unverified. See [Slack testing](../../testing/slack.md)
-for channel integration coverage.
+Teams message ingress uses the `channels` public domain and its
+[exact callback route](../drivers/kubernetes-compute/networking-and-isolation.md#teams-callbacks).
+Configure the public origin, certificate and provider proxy before deployment;
+see [Teams setup](../../guides/integrations/teams.md).

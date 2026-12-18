@@ -91,10 +91,12 @@ export function withUnavailableIAM(unavailable) {
 // This boundary Driver supplies synthetic sessions backed by the actual receipt
 // owner. The real worker, IAM, State, and PostgreSQL queue own the lifecycle
 // decisions; these cases do not qualify the concrete credential service or Compute.
+/** @param {{ count?: number, backendId?: string, deadlineWallMs?: number, firstSessionLifetimeMs?: number }} [options] */
 export function repositoryBoundary({
   count = 1,
   backendId = "repository-provider",
   deadlineWallMs = Date.now() + 120_000,
+  firstSessionLifetimeMs,
 } = {}) {
   const bindings = Array.from({ length: count }, (_, index) => ({
     repositoryRef: `repository-${index}-${randomUUID()}`,
@@ -193,11 +195,15 @@ export function repositoryBoundary({
         return { kind: "missing" };
       }
       assert.equal(admission.kind, "reserved");
+      const lifetimeMs =
+        sessions.size === 0 && firstSessionLifetimeMs !== undefined
+          ? firstSessionLifetimeMs
+          : input.durationSeconds * 1000;
       /** @type {RepositoryCredentialSessionStatus} */
       const session = {
         sessionId: `session_${randomUUID()}`,
         state: "OPEN",
-        deadlineWallMs: Math.min(Date.now() + input.durationSeconds * 1000, input.deadlineWallMs),
+        deadlineWallMs: Math.min(Date.now() + lifetimeMs, input.deadlineWallMs),
         binding: input.binding.grant,
       };
       await receipts.bind(input.admissionId, bound, generation, session);

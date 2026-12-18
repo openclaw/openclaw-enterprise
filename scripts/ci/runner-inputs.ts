@@ -6,7 +6,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { openShellHarnessError } from "./openshell-model-inputs.ts";
-import { loadTestSuites } from "./test-suites.ts";
+import { installedLanes, loadTestSuites } from "./test-suites.ts";
 import { isRecord } from "./records.ts";
 
 type IssueDetails = {
@@ -17,6 +17,7 @@ type IssueDetails = {
 export type RunnerIssue = IssueDetails & { code: string; message: string };
 
 export type RunnerFile = {
+  ownership?: Record<string, unknown>;
   path: string;
   expectedTests: string[];
   env: Record<string, string>;
@@ -74,6 +75,9 @@ export function parseArgs(argv: readonly string[]) {
       throw new Error(
         "--test-name-pattern is unsupported; use --test-name with one literal case name.",
       );
+    }
+    if (token === "--file" && Object.hasOwn(options, "file")) {
+      throw new Error("--file may only be specified once. Run each file separately.");
     }
     if (
       (token === "--test-name" || token.startsWith("--test-name=")) &&
@@ -185,8 +189,13 @@ function normalizeFile(
     }
   }
 
+  const ownership = installedLanes.has(laneName) ? file.ownership : undefined;
+  if (installedLanes.has(laneName) && !isRecord(ownership)) {
+    issues.push(issue("invalid-manifest", `${path}: missing scenario ownership`));
+  }
   return {
     path: file.path,
+    ...(isRecord(ownership) && { ownership }),
     expectedTests: stringArray(file.expectedTests, `${path}.expectedTests`, issues),
     env: envObject(file.env, `${path}.env`, issues),
     requiredEnv: stringArray(file.requiredEnv, `${path}.requiredEnv`, issues),
@@ -546,6 +555,7 @@ function shouldRemoveInheritedEnv(name: string) {
     name === "NODE_TEST_CONTEXT" ||
     name === "NODE_TEST_WORKER_ID" ||
     name === "OPENCLAW_CI_COMPLETE_PHASE" ||
+    name === "OCC_CI_ADVISORY_OWNER" ||
     name === "OCC_MIGRATION_HISTORY_DATABASE_URL" ||
     name === "OCC_MIGRATION_HISTORY_CONTAINER" ||
     name === "OCC_MIGRATION_HISTORY_DATABASE_PREFIX" ||

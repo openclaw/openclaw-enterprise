@@ -9,7 +9,7 @@ import {
   type RepositoryPolicyInput,
 } from "./policy.ts";
 
-/** Explicit native delivery; installation composition keeps this module off protected startup. */
+/** Compose the native broker only when its control socket and public CA are configured. */
 export async function composeRepositoryAccess(
   input: RepositoryPolicyInput<Readonly<{ sessionDurationSeconds: number }>>,
   nativeSender: Readonly<{ controlSocket: string; publicCaPath: string }>,
@@ -20,6 +20,9 @@ export async function composeRepositoryAccess(
     GitHubNativeRepositorySender,
     nativeSender,
   );
+  if (!definition.configuration.registryPath) {
+    throw new Error("A native repository sender requires a configured registry.");
+  }
   const registry = await loadGitHubRepositoryRegistry(
     definition.configuration.registryPath,
     definition.id,
@@ -36,7 +39,6 @@ export async function composeRepositoryAccess(
   return Object.freeze({
     ...policy,
     authorityIdentity: undefined,
-    resolveRepositoryDelivery: undefined,
     repositoryOwner: Object.freeze({
       controlSocket: configuration.controlSocket,
       ...policy.repositoryOwner,

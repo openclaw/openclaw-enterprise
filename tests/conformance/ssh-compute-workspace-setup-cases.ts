@@ -29,7 +29,6 @@ test("SSH setup failures withhold activation, preserve private input, and reject
       bind(f.driver, first);
       const content = "private-setup-content-must-not-leak";
       const context: ComputeRevisionContext = {
-        secretEnvironment: [],
         harnessAuth: { method: "runtime" },
         workspaceSetup: {
           id: "setup-ssh",
@@ -85,7 +84,6 @@ test("SSH setup reads the main roster entry under any letter case, like Kubernet
       const first = revision(f.driver, 1, agentId, configuration);
       bind(f.driver, first);
       const prepared = await f.driver.prepareRevision(first, {
-        secretEnvironment: [],
         harnessAuth: { method: "runtime" },
         workspaceSetup: {
           id: "setup-ssh-roster",
@@ -118,7 +116,6 @@ test("SSH setup reads the main roster entry under any letter case, like Kubernet
       bind(f.driver, refused);
       await assert.rejects(
         f.driver.prepareRevision(refused, {
-          secretEnvironment: [],
           harnessAuth: { method: "runtime" },
           workspaceSetup: {
             id: "setup-ssh-refused",

@@ -24,14 +24,11 @@ import {
   createDevelopmentComputeDriver,
   registerAndSelectDrivers,
 } from "../helpers/development.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { authorizedPrincipal } from "../helpers/development-iam-state.ts";
-import {
-  createBackendWorkerDrivers,
-  databaseUrl,
-  ensureInstallation,
-  requiresPostgres,
-} from "../helpers/postgres-backend-state.mjs";
+import { createBackendWorkerDrivers } from "../helpers/postgres-backend-runtime.mjs";
+import { databaseUrl, requiresPostgres } from "../helpers/postgres-database.mjs";
+import { ensureInstallation } from "../helpers/postgres-backend-state.ts";
 import { waitFor } from "../helpers/wait-for.ts";
 
 type WorkRow = {
@@ -77,6 +74,7 @@ async function setup(t: TestContext) {
   const compute = createDevelopmentComputeDriver();
   const drivers: InstallationRuntimeDrivers = createBackendWorkerDrivers(compute, []);
   const controller = new OpenClawController(installation, { state });
+  assert.ok(drivers.secretDriver);
   registerAndSelectDrivers(controller, [
     compute,
     drivers.configurationDriver,
@@ -107,7 +105,7 @@ async function setup(t: TestContext) {
     async deploy(agent: Readonly<Agent>) {
       return controller.deployAgent(
         actor.id,
-        { namespaceId: namespace.id, agentId: agent.id },
+        { development: true, namespaceId: namespace.id, agentId: agent.id },
         resolveApprovedHarness,
       );
     },

@@ -44,6 +44,33 @@ turn() {
     env OCE_TEST_NAMESPACE_ID="$namespace" OCE_TEST_AGENT_ID="$agent" OCE_TEST_PROMPT="$prompt" \
     node --input-type=module-typescript < "$RUN_DIR/chat.mts"
 }
+# Only print recognized causes and fixed advice. Never echo the provider message.
+report_model_probe_failure() {
+  jq -r '
+    select(.data.error.code == "RUNTIME_MODEL_PROBE_FAILED")
+    | (try .data.error.data.runtimeFailure.cause catch null)
+    | (if .kind? == "PROBE_STATUS" then
+         {
+           model_not_found: "model_not_found. Check the model ID and account access.",
+           rate_limit: "rate_limit. Check quota and wait for the limit to reset.",
+           billing: "billing. Check the provider account.",
+           format: "format. Check the model ID and request protocol.",
+           no_model: "no_model. Check the configured model.",
+           "tool-event": "tool-event. The startup check requires a text reply.",
+           "turn-failed": "turn-failed. Check the provider route and protocol.",
+           "error-event": "error-event. Check the provider route and protocol.",
+           "no-reply": "no-reply. Check that the provider returned text."
+         }[.detail | strings | sub("-attempt2$"; "")]
+       else
+         {
+           PROCESS_EXIT: "PROCESS_EXIT. Check the probe process and runtime image.",
+           INVALID_OUTPUT: "INVALID_OUTPUT. Check the runtime image and probe output format.",
+           WRAPPER_ERROR: "WRAPPER_ERROR. Check the runtime setup."
+         }[.kind? | strings]
+       end) // "no specific cause. Check the provider route and the failed revision’s logs."
+    | "RUNTIME_MODEL_PROBE_FAILED: " + . + " See failed-deployment.json in the private run directory."
+  ' >&2
+}
 wait_deployment() {
   local revision=$1 result status attempt
   deployment_network || return 1
@@ -57,6 +84,7 @@ wait_deployment() {
       failed|cancelled)
         printf '%s\n' "$result" > "$RUN_DIR/failed-deployment.json"
         printf 'Deployment %s: %s\n' "$revision" "$status" >&2
+        report_model_probe_failure <<<"$result"
         return 1 ;;
     esac
     sleep 5

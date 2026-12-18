@@ -15,11 +15,13 @@ import { createServer } from "node:http";
 import type { ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { decodeOtlpLogs } from "../helpers/production-observability-collector.ts";
 import {
+  workerForwardReadiness,
   workerObserverCollectorBinary,
   writeWorkerObserverExporter,
 } from "../helpers/worker-termination-installed.ts";
@@ -133,6 +135,27 @@ async function until(check: () => boolean | Promise<boolean>) {
   }
   assert.fail("Timed out waiting for observable receiver output");
 }
+
+test("worker observer waits for a complete port-forward line on the selected local port", () => {
+  const stdout = new PassThrough();
+  const ready = workerForwardReadiness(stdout, 34567);
+  // Probe between writes so a partial banner cannot start the exporter.
+  stdout.write("warning: Forwarding from 127.0.0.1:34567 -> 4318\nForwar");
+  assert.equal(ready(), false);
+  stdout.write("ding from 127.0.0.1:34");
+  assert.equal(ready(), false);
+  stdout.write("567 -> 4318\r");
+  assert.equal(ready(), false);
+  stdout.end("\n");
+  assert.equal(ready(), true);
+
+  // A later matching line cannot repair a forward on the wrong port.
+  const other = new PassThrough();
+  const mismatched = workerForwardReadiness(other, 34567);
+  other.write("Forwarding from 127.0.0.1:12345 -> 4318\n");
+  other.end("Forwarding from 127.0.0.1:34567 -> 4318\n");
+  assert.throws(mismatched, { message: "Unexpected local port" });
+});
 
 test(
   "worker observer retains distinct exits through kubectl and OTLP without Pod payloads",

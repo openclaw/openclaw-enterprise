@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { dependencyUnavailableLogFields } from "../../apps/controller/src/http/errors.ts";
 import { DependencyUnavailableError } from "../../packages/occ/src/index.ts";
 import { grpc, loader, openShellService, type Grpc } from "../helpers/openshell-grpc-sdk.ts";
@@ -33,10 +33,7 @@ export function registerDependencyUnavailableOpenShellCase(clientText: string) {
 
     // A real loopback gateway can return a status with unsafe detail. Only the status may escape.
     const proto = fileURLToPath(
-      new URL(
-        "../../apps/controller/src/drivers/sandbox/proto/openshell-gateway.proto",
-        import.meta.url,
-      ),
+      new URL("../../apps/controller/src/backends/openshell/proto/gateway.proto", import.meta.url),
     );
     const server = new grpc.Server();
     t.after(() => server.forceShutdown());

@@ -1,19 +1,12 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { dirname, join, matchesGlob } from "node:path";
+import { matchesGlob } from "node:path";
 import test from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
 import { runInContext } from "node:vm";
 
 import { gatewayRuntimeEntrypoint } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
-import { workspaceNodeNetworkPolicy } from "../../apps/controller/src/drivers/sandbox/openshell-workspace-node-policy.ts";
-import {
-  admitsInspectedOpenClawWorkspace,
-  inspectedWorkspaceBuild,
-} from "../../apps/controller/src/drivers/sandbox/inspected-workspace-release.ts";
-import { WORKSPACE_NODE_BINDING_PATH, workspaceNodeBinding } from "../helpers/plugin-runtime.mjs";
+import { workspaceNodeNetworkPolicy } from "../../apps/controller/src/drivers/sandbox/openshell/workspace-node-policy.ts";
+import { admitsRepositoryWorkspace } from "../../apps/controller/src/drivers/sandbox/openshell/repository-workspace.ts";
+import { WORKSPACE_NODE_BINDING_PATH, workspaceNodeBinding } from "../helpers/plugin-runtime.ts";
 import {
   codexGatewayConfig,
   field,
@@ -73,22 +66,13 @@ function acknowledgedNode(sandbox: RuntimeSandbox) {
 }
 
 export function registerInspectedWorkspaceCases() {
-  test("Dedicated OpenClaw inspected placement requires a qualified immutable Gateway image and scopes node traffic", (t) => {
-    const gateway = "registry.example.test/gateway@sha256:" + "a".repeat(64);
-    const agent = "registry.example.test/codex@sha256:" + "b".repeat(64);
+  test("repository Workspace admission requires managed mode and the Agent-owned node route", () => {
     const revision = { namespaceId: "ns_123", agentId: "agt_456", gatewayManagedMode: true };
     const path = `/namespaces/${revision.namespaceId}/agents/${revision.agentId}/node`;
     const url = `wss://gateway.example.test${path}`;
-    assert.equal(admitsInspectedOpenClawWorkspace({ gateway, agent }, revision, url), false);
-    t.mock.getter(inspectedWorkspaceBuild, "openClawRelease", () => ({
-      gatewayDigest: "sha256:" + "a".repeat(64),
-    }));
-    assert.equal(admitsInspectedOpenClawWorkspace({ gateway, agent }, revision, url), true);
-    assert.equal(admitsInspectedOpenClawWorkspace({ gateway: agent, agent }, revision, url), false);
-    assert.equal(
-      admitsInspectedOpenClawWorkspace({ gateway, agent }, revision, url + "/other"),
-      false,
-    );
+    assert.equal(admitsRepositoryWorkspace(revision, url), true);
+    assert.equal(admitsRepositoryWorkspace({ ...revision, gatewayManagedMode: false }, url), false);
+    assert.equal(admitsRepositoryWorkspace(revision, url + "/other"), false);
     const policy = record(
       workspaceNodeNetworkPolicy({
         host: "gateway.example.test",
@@ -208,73 +192,6 @@ export function registerInspectedWorkspaceCases() {
         }),
         /revision-owned node binding/,
       );
-    }
-  });
-
-  test("controller builds pin a complete inspected Workspace image digest pair", async (t) => {
-    const directory = await mkdtemp(join(tmpdir(), "inspected-workspace-image-"));
-    t.after(() => rm(directory, { recursive: true, force: true }));
-    const pinPath = "apps/controller/src/drivers/sandbox/inspected-workspace-release.ts";
-    const target = join(directory, pinPath);
-    const sourceUrl = new URL(`../../${pinPath}`, import.meta.url);
-    const source = await readFile(sourceUrl, "utf8");
-    await mkdir(dirname(target), { recursive: true });
-    // Load the rendered release module against the same Driver dependencies as the controller.
-    await symlink(new URL("../compute", sourceUrl), join(dirname(target), "../compute"), "dir");
-    const nodePolicy = "openshell-workspace-node-policy.ts";
-    await symlink(new URL(nodePolicy, sourceUrl), join(dirname(target), nodePolicy));
-    await writeFile(target, source);
-    const render = (gateway: string, agent: string, openClaw: string) =>
-      spawnSync(
-        process.execPath,
-        [
-          fileURLToPath(
-            new URL("../../scripts/write-inspected-workspace-image-pin.ts", import.meta.url),
-          ),
-          gateway,
-          agent,
-          openClaw,
-        ],
-        { cwd: directory, encoding: "utf8" },
-      );
-
-    const gateway = `sha256:${enrolled}`;
-    const agent = `sha256:${replacement}`;
-    const openClaw = `sha256:${"3".repeat(64)}`;
-    assert.equal(render("", "", "").status, 0);
-    assert.equal(await readFile(target, "utf8"), source);
-    for (const [gatewayInput, agentInput, openClawInput] of [
-      [gateway, "", openClaw],
-      ["runtime:tag", agent, ""],
-      [gateway, agent, "runtime:tag"],
-    ] as const) {
-      const refused = render(gatewayInput, agentInput, openClawInput);
-      assert.equal(refused.status, 1, refused.stderr);
-      assert.match(refused.stderr, /image manifest digest/u);
-      assert.equal(await readFile(target, "utf8"), source);
-    }
-
-    const images = {
-      gateway: `registry.example.test/gateway@${gateway}`,
-      agent: `registry.example.test/agent@${agent}`,
-    };
-    for (const [codexGateway, codexAgent, openClawGateway] of [
-      [gateway, agent, ""],
-      ["", "", openClaw],
-      [gateway, agent, openClaw],
-    ] as const) {
-      await writeFile(target, source);
-      const pinned = render(codexGateway, codexAgent, openClawGateway);
-      assert.equal(pinned.status, 0, pinned.stderr);
-      const built = (await import(
-        `${pathToFileURL(target).href}?codex=${Boolean(codexGateway)}&openclaw=${Boolean(openClawGateway)}`
-      )) as typeof import("../../apps/controller/src/drivers/sandbox/inspected-workspace-release.ts");
-      assert.equal(built.hasInspectedWorkspaceImages(images), Boolean(codexGateway));
-      assert.equal(
-        built.hasInspectedOpenClawImage(`registry.example.test/runtime@${openClaw}`),
-        Boolean(openClawGateway),
-      );
-      assert.equal(built.hasInspectedOpenClawImage(images.gateway), false);
     }
   });
 

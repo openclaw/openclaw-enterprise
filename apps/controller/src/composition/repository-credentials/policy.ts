@@ -1,9 +1,6 @@
 import type { GitHubRepositoryCredentialBackendDefinition } from "@openclaw-enterprise/contracts";
 import { GitHubRepositoryPolicy } from "../../drivers/repo/github/policy.ts";
-import {
-  createGitHubRepositoryDeliveryResolver,
-  type GitHubRepositoryRegistry,
-} from "../../drivers/repo/github/access/registry.ts";
+import type { GitHubRepositoryRegistry } from "../../drivers/repo/github/access/registry.ts";
 import { loadGitHubRepositoryRegistry } from "./registry.ts";
 
 export type RepositoryPolicyInput<Configuration = Readonly<Record<string, unknown>>> = {
@@ -35,21 +32,15 @@ export async function loadRepositoryPolicy(
 ) {
   const repositoryOwner = repositoryPolicyOwner(input);
   const { sessionDurationSeconds } = input.selection.configuration;
+  if (!input.backend.configuration.registryPath) {
+    throw new Error("This repository delivery mode requires a configured registry.");
+  }
   const registry = await loadGitHubRepositoryRegistry(
     input.backend.configuration.registryPath,
     input.backend.id,
     options,
   );
-  const policy = composeRepositoryPolicy(
-    repositoryOwner,
-    registry,
-    sessionDurationSeconds,
-    options,
-  );
-  return Object.freeze({
-    ...policy,
-    resolveRepositoryDelivery: createGitHubRepositoryDeliveryResolver(registry),
-  });
+  return composeRepositoryPolicy(repositoryOwner, registry, sessionDurationSeconds, options);
 }
 
 /** Native composition calls this only after its registry and public CA have been read. */

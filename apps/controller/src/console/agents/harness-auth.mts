@@ -1,23 +1,26 @@
 import type {
+  ConnectionTemplate,
   CredentialSourceReference,
   HarnessAuthBinding,
   InstallationCapabilities,
-  SecretMetadata,
-  SecretReference,
-  ServiceAccount,
+  ModelProviderView,
 } from "@openclaw-enterprise/contracts";
-import {
-  INSTALLATION_ADMINISTRATION,
-  namedDenial,
-  requestFailure,
-  responseFields,
-} from "../api-client.mjs";
-import { element, setUnavailable } from "../dom.mjs";
+import { namedDenial, requestFailure, responseFields } from "../api-client.mjs";
+import { button, element, setUnavailable, statusBlock } from "../dom.mjs";
 import { normalizeOpenAiBaseUrl } from "../openai-endpoint-url.mjs";
-import { describeFailure, message, namespaceListNeed, namespacePath } from "./list.mjs";
-import { createSecretReferenceField, renderSecretReference } from "./secret-picker.mjs";
-import type { CredentialSourceSummary } from "../credential-source-metadata.mjs";
-import { createCredentialSourcePicker } from "../credential-source-picker.mjs";
+import { providerEnrollmentTemplates, providerTemplateLabel } from "../model-providers.mjs";
+import { isOAuthTemplate } from "../credential-consent.mjs";
+import { describeFailure } from "./list.mjs";
+import {
+  createFailure,
+  createSourceDialog,
+  prepareOAuthSource,
+} from "../credential-source-dialog.mjs";
+import {
+  readCredentialSourceMetadata,
+  type CredentialSourceSummary,
+} from "../credential-source-metadata.mjs";
+import { createStaticCredentialSourcePicker } from "../credential-source-picker.mjs";
 import type { AgentAccessContext } from "./credential-access.mjs";
 import { createDeviceLogin, deviceLoginOffered, type DeviceLogin } from "./device-login.mjs";
 
@@ -76,10 +79,64 @@ export function configuredHarnessId(values: unknown): "codex" | "openclaw" | und
 }
 
 type AuthBinding = HarnessAuthBinding | null | undefined;
-type ModelSourcePurpose = "openai" | "codex-pat" | "builtin_codex";
+export type ModelDeliveryCapabilities = InstallationCapabilities;
+export type ModelSourcePurpose =
+  | ModelProviderView
+  | "openai"
+  | "codex-pat"
+  | "builtin_codex"
+  | "embedded"
+  | "direct-api-key"
+  | "direct-codex-pat"
+  | "direct-model"
+  | "interceptor-api-key";
+
+type ModelCredentialMethod = "api_key" | "codex_pat" | "oauth";
+
+/** Console selection and enrollment follow the Installation-selected model delivery profile. */
+export function modelCredentialPolicy(
+  executionMode: string | undefined,
+  delivery: ModelDeliveryCapabilities["dedicatedModelDelivery"],
+  method: ModelCredentialMethod,
+): { purpose: ModelSourcePurpose; preset: "openai" | "codex-pat" | undefined; available: boolean } {
+  if (method === "oauth") {
+    return {
+      purpose: "builtin_codex",
+      preset: undefined,
+      available: executionMode === "dedicated" && delivery === "proxy",
+    };
+  }
+  if (executionMode === "embedded") {
+    return { purpose: "embedded", preset: undefined, available: method === "api_key" };
+  }
+  if (method === "codex_pat") {
+    return {
+      purpose: delivery === "proxy" ? "codex-pat" : "direct-codex-pat",
+      preset: "codex-pat",
+      available: delivery === "direct" || delivery === "proxy",
+    };
+  }
+  let purpose: ModelSourcePurpose = "direct-api-key";
+  if (delivery === "proxy") {
+    purpose = "openai";
+  } else if (delivery === "interceptor") {
+    purpose = "interceptor-api-key";
+  }
+  return {
+    purpose,
+    preset: delivery === "proxy" ? "openai" : undefined,
+    available: delivery !== undefined,
+  };
+}
 
 export const CODEX_SOURCE_DESTINATION_HINT =
   "An OpenAI Source requires the OpenAI Responses destination. The Console cannot check Codex's effective destination before saving; deployment checks it. If the Installation default differs, set Harness destination to an override with Provider base URL https://api.openai.com/v1 and Provider protocol Responses.";
+
+export const STARTUP_MODEL_DESTINATION_HINT =
+  "Startup API keys use the Installation-configured provider destination. Codex PATs use their fixed destination. Model provider overrides are unavailable.";
+
+export const EMBEDDED_SOURCE_HINT =
+  "Embedded OpenClaw is a testing mode. The Gateway and its tools can read and use the model key directly. Updating the Credential Source requires a managed redeploy.";
 
 /** Return the configured model provider only when managed model Sources can apply. */
 export function modelSourceProvider(
@@ -125,8 +182,51 @@ export function credentialSourceOperateDenial(cause: unknown, id: string, curren
 
 /** Model-specific admission candidates; saving still checks exact Source operate. */
 export const modelCredentialSourceSelection = {
+  sourceLabel(source: CredentialSourceSummary, purpose: ModelSourcePurpose | undefined) {
+    return typeof purpose === "object"
+      ? source.name + (source.type === "static" ? " · API key" : " · OAuth")
+      : source.name;
+  },
   eligible(source: CredentialSourceSummary, purpose: ModelSourcePurpose | undefined) {
-    if (source.state !== "ready" || source.connectionTemplateId !== undefined) {
+    if (source.state !== "ready") {
+      return false;
+    }
+    if (typeof purpose === "object") {
+      return (
+        source.connectionTemplateId !== undefined &&
+        purpose.connectionTemplateIds.includes(source.connectionTemplateId) &&
+        (source.type === "static" ||
+          (source.oauthConsentKind === "connection_template" && !source.reconnectRequired))
+      );
+    }
+    if (purpose === "embedded") {
+      return source.type === "static" && source.modelPreset !== "codex-pat";
+    }
+    if (purpose === "direct-model") {
+      return source.type === "static" && source.connectionTemplateId === undefined;
+    }
+    if (purpose === "direct-api-key") {
+      return (
+        source.type === "static" &&
+        source.modelPreset !== "codex-pat" &&
+        source.connectionTemplateId === undefined
+      );
+    }
+    if (purpose === "direct-codex-pat") {
+      return (
+        source.type === "static" &&
+        source.modelPreset === "codex-pat" &&
+        source.connectionTemplateId === undefined
+      );
+    }
+    if (purpose === "interceptor-api-key") {
+      return (
+        source.type === "static" &&
+        source.modelPreset === undefined &&
+        source.connectionTemplateId === undefined
+      );
+    }
+    if (source.connectionTemplateId !== undefined) {
       return false;
     }
     if (source.type === "oauth2-refresh-token") {
@@ -145,6 +245,9 @@ export const modelCredentialSourceSelection = {
     if (hasEligible) {
       return "Listing confirms read access. Saving the Agent checks Credential Source operate permission.";
     }
+    if (typeof purpose === "object") {
+      return `No ready credentials for ${purpose.displayName} are readable in this Namespace.`;
+    }
     if (purpose === "builtin_codex") {
       return "No matching ready ChatGPT OAuth Credential Sources are readable in this Namespace.";
     }
@@ -162,6 +265,149 @@ export const modelCredentialSourceSelection = {
   },
 };
 
+/** Only enrollment needs Template access. Reusing a credential uses its own Template ID. */
+export async function addProviderCredential(
+  context: AgentAccessContext,
+  provider: ModelProviderView,
+  picker: { control: HTMLSelectElement; selectCreated(source: CredentialSourceSummary): void },
+  createKey: (templateId: string) => void,
+) {
+  const anchor = picker.control;
+  let attempt: AbortController | null = null;
+  const dialog = createSourceDialog(
+    anchor.closest("main") ?? document.body,
+    provider.displayName,
+    () => {
+      attempt?.abort();
+      dialog.close();
+    },
+    () => {
+      if (context.isCurrent() && anchor.isConnected && document.activeElement === document.body) {
+        anchor.focus();
+      }
+    },
+  );
+  dialog.heading.textContent = "Add model credential";
+  const current = () => context.isCurrent() && anchor.isConnected && dialog.current.open;
+  const base = `/namespaces/${encodeURIComponent(context.namespaceId)}`;
+  dialog.body.append(
+    element("p", { role: "status" }, "Loading the provider’s connection templates…"),
+  );
+  try {
+    const templates = await providerEnrollmentTemplates(context, base, provider);
+    if (!current()) {
+      return;
+    }
+    const [first] = templates;
+    if (!first) {
+      dialog.body.replaceChildren(
+        statusBlock(
+          "warning",
+          null,
+          "No matching Connection Template is available. Ask an administrator to check the provider.",
+        ),
+      );
+    } else if (templates.length === 1) {
+      enroll(first);
+    } else {
+      dialog.body.replaceChildren(
+        element(
+          "div",
+          { className: "stack" },
+          element("p", {}, "Choose a Connection Template."),
+          ...templates.map((t) => button(providerTemplateLabel(t, templates), () => enroll(t))),
+        ),
+      );
+    }
+  } catch (cause) {
+    if (!current()) {
+      return;
+    }
+    const status = requestFailure(cause).status;
+    if (status === 401) {
+      context.onExpired();
+      return;
+    }
+    dialog.body.replaceChildren(
+      statusBlock(
+        "danger",
+        null,
+        status === 403
+          ? createFailure(cause)
+          : "Could not load the connection template. Close this dialog and try again.",
+      ),
+    );
+  }
+
+  function enroll(selected: ConnectionTemplate) {
+    if (!isOAuthTemplate(selected)) {
+      dialog.close();
+      createKey(selected.id);
+      return;
+    }
+    dialog.heading.textContent = "Connect account";
+    const details = element(
+      "div",
+      { className: "stack" },
+      element("p", {}, `${selected.displayName} · ${selected.current.issuer}`),
+      element(
+        "p",
+        { className: "hint" },
+        "This account stays in Credentials even if you discard the Agent draft.",
+      ),
+    );
+    const result = element("div", { role: "status" });
+    const submit = button("Continue to sign in", () => void start(), { tone: "primary" });
+    dialog.body.replaceChildren(details, result);
+    dialog.actions.append(submit);
+    const start = prepareOAuthSource(context, selected, {
+      details,
+      result,
+      submit,
+      onPending(active) {
+        attempt = active;
+      },
+      async onConnected(id) {
+        try {
+          const response = await context.request(
+            base + "/credential-sources/" + encodeURIComponent(id),
+          );
+          if (!current()) {
+            return;
+          }
+          const source = readCredentialSourceMetadata(response, context.namespaceId);
+          if (
+            source?.id === id &&
+            source.connectionTemplateId === selected.id &&
+            modelCredentialSourceSelection.eligible(source, provider)
+          ) {
+            picker.selectCreated(source);
+            dialog.close();
+            return;
+          }
+        } catch (error) {
+          if (requestFailure(error).status === 401) {
+            context.onExpired();
+            return;
+          }
+        }
+        if (current()) {
+          details.replaceChildren();
+          submit.hidden = true;
+          dialog.cancel.textContent = "Close";
+          result.replaceChildren(
+            statusBlock(
+              "warning",
+              "Account connected",
+              "The new credential could not be confirmed. Refresh the Source list or ask an administrator to check your access.",
+            ),
+          );
+        }
+      },
+    });
+  }
+}
+
 type HarnessAuthContext = AgentAccessContext & {
   agentId?: string | undefined;
   installationAdmin?: boolean | null;
@@ -177,52 +423,16 @@ export function harnessAuthDescription(binding: AuthBinding) {
   if (binding.method === "runtime") {
     return "Operator-managed credentials";
   }
-  if (binding.method === "codex_pat") {
-    return binding.source.kind === "service_account"
-      ? `ChatGPT service account · ${binding.source.id}`
-      : "Service Accounts · Secret configured";
+  if (binding.method === "codex_pat" && binding.source.kind === "service_account") {
+    return `ChatGPT service account · ${binding.source.id}`;
   }
-  return "API key · Secret configured";
-}
-
-export function renderHarnessAuthSummary(context: HarnessAuthContext, binding: AuthBinding) {
-  if (!binding || !("source" in binding) || binding.source.kind !== "secret") {
-    return harnessAuthDescription(binding);
-  }
-  return element(
-    "span",
-    {},
-    binding.method === "api_key" ? "API key · " : "Service Accounts · ",
-    renderSecretReference(context, binding.source),
-  );
+  return "Unsupported authentication binding";
 }
 
 interface HarnessAuthDraft {
   method: string;
-  account: string;
-  secretSource: SecretReference | null;
   credentialSource: CredentialSourceReference | null;
-  changedSecret: SecretMetadata | null;
   oauthLogin: DeviceLogin | null;
-}
-
-function issuedAccounts(
-  value: unknown,
-): (Pick<ServiceAccount, "id" | "name"> & { sourceId: string })[] {
-  if (!Array.isArray(value)) {
-    throw new Error("Invalid service account list");
-  }
-  return value.flatMap((item: unknown) => {
-    const { id, name, credential } = responseFields(item);
-    const issued = responseFields(credential);
-    if (issued.kind !== "access_token" || typeof issued.sourceId !== "string" || !issued.sourceId) {
-      return [];
-    }
-    if (typeof id !== "string" || typeof name !== "string") {
-      throw new Error("Invalid issued service account");
-    }
-    return [{ id, name, sourceId: issued.sourceId }];
-  });
 }
 
 export function createHarnessAuthFields(
@@ -231,108 +441,148 @@ export function createHarnessAuthFields(
   harnessId: ReturnType<typeof configuredHarnessId>,
   options: {
     draft?: HarnessAuthDraft | undefined;
-    agentName?: string;
     executionMode?: string;
     configuration?: unknown;
+    capabilities?: ModelDeliveryCapabilities;
+    // null means this Agent has a provider, but its catalog is unavailable to the editor.
+    modelProvider?: ModelProviderView | null;
     onChange?(): void;
     onStartSettled?(): void;
+    onEnrollmentPending?(pending: boolean): void;
   } = {},
 ) {
+  const named = options.modelProvider !== undefined;
   const providerId = modelSourceProvider(options.configuration, harnessId, options.executionMode);
-  const sourceCompatible = providerId !== undefined;
+  const embedded = harnessId === "openclaw" && options.executionMode === "embedded";
+  const delivery = options.capabilities?.dedicatedModelDelivery;
+  const startupDelivery = delivery === "direct" || delivery === "interceptor";
+  const placementUnavailable =
+    embedded &&
+    options.capabilities !== undefined &&
+    options.capabilities.openclaw?.embeddedModelSources !== true;
+  let initialPurpose: ModelSourcePurpose | undefined;
+  if (options.modelProvider) {
+    initialPurpose = options.modelProvider;
+  } else if (embedded) {
+    initialPurpose = "embedded";
+  } else if (delivery === "interceptor") {
+    initialPurpose = "interceptor-api-key";
+  } else if (delivery === "direct") {
+    initialPurpose = harnessId === "codex" ? "direct-model" : "direct-api-key";
+  } else if (providerId !== "codex") {
+    initialPurpose = "openai";
+  }
+  // Capability discovery authorizes Agent create. Editing relies on exact Agent PATCH and deploy admission.
+  const sourceCompatible = named
+    ? Boolean(options.modelProvider)
+    : providerId !== undefined || embedded || delivery !== undefined;
+  const currentAccount =
+    binding?.method === "codex_pat" && binding.source.kind === "service_account"
+      ? binding.source
+      : undefined;
   const method = element(
     "select",
     { id: "harness-auth-method" },
     element("option", { value: "" }, "None"),
     element("option", { value: "api_key" }, "API key"),
-    sourceCompatible || binding?.method === "credential_source"
+    harnessId === "codex" && !embedded && delivery !== "interceptor"
+      ? element("option", { value: "codex_pat" }, "Codex PAT")
+      : null,
+    sourceCompatible ||
+      binding?.method === "credential_source" ||
+      options.draft?.method === "credential_source"
       ? element("option", { value: "credential_source" }, "Credential Source")
       : null,
-    harnessId === "codex"
-      ? element("option", { value: "device_login" }, "ChatGPT OAuth (Experimental)")
+    harnessId === "codex" && delivery !== "direct" && delivery !== "interceptor"
+      ? element(
+          "option",
+          { value: "device_login", disabled: delivery !== "proxy" },
+          delivery === "proxy"
+            ? "ChatGPT OAuth (Experimental)"
+            : "ChatGPT OAuth (placement unavailable)",
+        )
       : null,
     element("option", { value: "runtime" }, "Operator-managed credentials"),
-    harnessId === "codex"
-      ? element("option", { value: "service_account" }, "Issued ChatGPT service account")
+    currentAccount
+      ? element(
+          "option",
+          { value: "service_account" },
+          "Issued ChatGPT service account (saved binding)",
+        )
       : null,
   );
-  const source = binding && "source" in binding ? binding.source : undefined;
-  const originalMethod =
-    source?.kind === "service_account" ? "service_account" : (binding?.method ?? "");
-  method.value = originalMethod;
-  const originalSecretSource = source?.kind === "secret" ? source : null;
-  let selectedSecretSource = originalSecretSource;
-  let changedSecret: SecretMetadata | null = null;
+  method.value = currentAccount
+    ? "service_account"
+    : binding?.method === "runtime" || binding?.method === "credential_source"
+      ? binding.method
+      : "";
   let selectedCredentialSource: CredentialSourceReference | null =
-    (options.draft?.method === "credential_source" ? options.draft.credentialSource : null) ??
+    options.draft?.credentialSource ??
     (binding?.method === "credential_source"
       ? { kind: "credential_source", namespaceId: context.namespaceId, id: binding.sourceId }
       : null);
   let clearingReplacement = false;
-  const issuedSources = new Map<string, string>();
-  const account = element(
-    "select",
-    { id: "service-account-id", disabled: true },
-    element("option", { value: "" }, "Select an issued account"),
-  );
-  if (source?.kind === "service_account") {
-    account.append(element("option", { value: source.id }, source.id));
-    account.value = source.id;
-  }
   const draft = options.draft;
   if (draft) {
     method.value = draft.method;
-    selectedSecretSource = draft.secretSource ?? null;
-    changedSecret = draft.changedSecret ?? null;
-    if (draft.account && ![...account.options].some((option) => option.value === draft.account)) {
-      account.append(element("option", { value: draft.account }, draft.account));
-    }
-    account.value = draft.account;
   }
-  let previousMethod = method.value;
-  let accountsLoaded = false;
+  if (named) {
+    method.value = "credential_source";
+  }
   let disabled = false;
   let disabledReason: HTMLElement | null = null;
-  const feedback = element("p", { className: "hint", role: "status" });
-  // An account select that cannot be used stays in the Tab order while its reason shows (findings
-  // 2899, 2925): the form's update denial, or the failed Service Account read. While the accounts
-  // load there is no reason to read, so it is natively disabled.
-  function updateAccount() {
-    setUnavailable(account, disabled || !accountsLoaded, disabled ? disabledReason : feedback);
-  }
-  const secretPicker = createSecretReferenceField({
-    context,
-    id: "harness-auth-secret",
-    label: "API key Secret",
-    getCurrentSource: () => selectedSecretSource,
-    onSecretSelected(secret) {
-      selectedSecretSource = secret.ref;
-      changedSecret = secret;
-      options.onChange?.();
-    },
-    createSecretName: () => {
-      const agentName =
-        typeof options.agentName === "string" && options.agentName.trim()
-          ? options.agentName.trim()
-          : "Agent";
-      return `${agentName} harness authentication`;
-    },
-    createDialogTitle: "Create harness authentication Secret",
-    metadataLabel: "View harness authentication Secret metadata",
-    required: method.value === "api_key",
-  });
-  const secretField = secretPicker.field;
-  const secretLabel = secretField.querySelector("label")!;
-  const sourcePicker = createCredentialSourcePicker(context, {
-    ...modelCredentialSourceSelection,
+  const section = element("fieldset", { className: "harness-auth-fields" });
+  const canEnroll = () => {
+    const openClawModeOffered =
+      harnessId !== "openclaw" ||
+      (options.executionMode !== undefined &&
+        options.capabilities?.openclaw?.executionModes.some(
+          (mode) => mode === options.executionMode,
+        ) === true);
+    const selectedMethod = method.value === "codex_pat" ? "codex_pat" : "api_key";
+    return (
+      !disabled &&
+      openClawModeOffered &&
+      options.capabilities !== undefined &&
+      !placementUnavailable &&
+      (named
+        ? Boolean(options.modelProvider) && delivery === "proxy"
+        : method.value === "api_key" || method.value === "codex_pat") &&
+      modelCredentialPolicy(options.executionMode, delivery, selectedMethod).available
+    );
+  };
+  const pickerOptions = {
     id: "harness-auth-existing-source",
+    label: "Model credential",
     initial: selectedCredentialSource,
-    ...(binding?.method === "credential_source" ? { currentId: binding.sourceId } : {}),
-    ...(harnessId !== "codex" || providerId !== "codex" ? { criteria: "openai" as const } : {}),
-    onChange(source) {
+    ...(binding?.method === "credential_source" && { currentId: binding.sourceId }),
+    ...(initialPurpose === undefined ? {} : { criteria: initialPurpose }),
+    onChange(source: CredentialSourceReference | null) {
       selectedCredentialSource = source;
       options.onChange?.();
     },
+  };
+  const provider = options.modelProvider;
+  const sourcePicker = createStaticCredentialSourcePicker<ModelSourcePurpose>(context, section, {
+    ...pickerOptions,
+    selection: modelCredentialSourceSelection,
+    currentId: pickerOptions.currentId ?? null,
+    deliveryHint: "Save authentication and deploy a new version to apply it.",
+    enrollmentAllowed: canEnroll,
+    ...(provider && {
+      onAddNew(createKey) {
+        void addProviderCredential(context, provider, sourcePicker, createKey);
+      },
+    }),
+    enrollmentPreset: () =>
+      named
+        ? undefined
+        : modelCredentialPolicy(
+            options.executionMode,
+            delivery,
+            method.value === "codex_pat" ? "codex_pat" : "api_key",
+          ).preset,
+    onPending: (pending) => options.onEnrollmentPending?.(pending),
   });
   const oauthLogin = createDeviceLogin({
     context,
@@ -361,50 +611,20 @@ export function createHarnessAuthFields(
     },
     onStartSettled: () => options.onStartSettled?.(),
   });
-  // Only an Installation administrator reads the Installation, which says whether its Drivers
-  // offer a device login at all (finding 2991). Read once, when ChatGPT OAuth is first chosen; a
-  // failed read leaves Sign in offered.
-  let offerRead = false;
-  function readOffer() {
-    if (offerRead || context.installationAdmin !== true) {
-      return;
-    }
-    offerRead = true;
-    context.request("/installation", INSTALLATION_ADMINISTRATION).then(
-      (installation) => {
-        if (context.isCurrent()) {
-          const { capabilities } = responseFields(installation);
-          oauthLogin.setOffered(deviceLoginOffered(capabilities as InstallationCapabilities));
-        }
-      },
-      (error: unknown) => {
-        if (context.isCurrent() && requestFailure(error).status === 401) {
-          context.onExpired();
-        }
-      },
-    );
+  oauthLogin.setOffered(deviceLoginOffered(options.capabilities));
+  const currentSourceHint = element("p", { className: "hint" });
+  let codexDestinationHint = CODEX_SOURCE_DESTINATION_HINT;
+  if (startupDelivery) {
+    codexDestinationHint = STARTUP_MODEL_DESTINATION_HINT;
+  } else if (providerId === "codex") {
+    codexDestinationHint +=
+      " Codex PAT and built-in ChatGPT OAuth Sources have fixed destinations. When the Console can read the Source, it selects Use Installation default and disables model provider overrides. Deployment checks compatibility.";
   }
-  let currentSourceText =
-    "If this Agent has an active revision, complete Stop before deploying this managed Source.";
-  if (binding?.method === "credential_source") {
-    currentSourceText = sourceCompatible
-      ? "The Agent's current credential source is preserved until you select and save another authentication source. If this Agent has an active revision, complete Stop before deploying the replacement."
-      : "The Agent's current credential source is preserved. Source replacement is unavailable for the configured model provider or destination.";
-  }
-  const currentSourceHint = element("p", { className: "hint" }, currentSourceText);
-  const codexSourceHint = element(
+  const codexSourceHint = element("p", { className: "hint" }, codexDestinationHint);
+  const accountField = element(
     "p",
     { className: "hint" },
-    providerId === "codex"
-      ? `${CODEX_SOURCE_DESTINATION_HINT} Codex PAT and built-in ChatGPT OAuth Sources have fixed destinations. When the Console can read the Source, it selects Use Installation default and disables model provider overrides. Deployment checks compatibility.`
-      : CODEX_SOURCE_DESTINATION_HINT,
-  );
-  const accountField = element(
-    "div",
-    { className: "form-field" },
-    element("label", { for: account.id }, "Issued ChatGPT service account"),
-    account,
-    feedback,
+    `This saved binding refers to issued ChatGPT service account ${currentAccount?.id ?? ""}. It cannot be deployed. Choose the account's issued Credential Source under Codex PAT or Credential Source, or clear the binding.`,
   );
   const runtimeHint = element(
     "p",
@@ -416,17 +636,16 @@ export function createHarnessAuthFields(
     { className: "hint" },
     "Managed sources are checked during deployment. OpenClaw Enterprise does not check operator-managed credentials. Selection does not establish provider login or model readiness.",
   );
-  const section = element(
-    "fieldset",
-    { className: "harness-auth-fields" },
+  section.append(
     element("legend", {}, "Harness authentication"),
-    element(
-      "div",
-      { className: "form-field" },
-      element("label", { for: method.id }, "Authentication source"),
-      method,
-    ),
-    secretField,
+    named
+      ? element("p", {}, provider?.displayName ?? "Saved model provider")
+      : element(
+          "div",
+          { className: "form-field" },
+          element("label", { for: method.id }, "Authentication source"),
+          method,
+        ),
     sourcePicker.field,
     currentSourceHint,
     codexSourceHint,
@@ -437,107 +656,87 @@ export function createHarnessAuthFields(
   );
   function update() {
     runtimeHint.hidden = method.value !== "runtime";
-    const directSecret = method.value === "api_key";
+    const directApiKey = method.value === "api_key";
+    const directPat = method.value === "codex_pat";
+    const picksSource = directApiKey || directPat || method.value === "credential_source";
     const usesOAuth = method.value === "device_login" && harnessId === "codex";
-    feedback.hidden = usesOAuth;
     validationHint.hidden = usesOAuth;
     oauthLogin.setActive(usesOAuth);
-    oauthLogin.setDisabled(disabled);
-    if (usesOAuth) {
-      readOffer();
+    oauthLogin.setDisabled(disabled || delivery !== "proxy");
+    currentSourceHint.hidden = !picksSource;
+    if (options.modelProvider === null) {
+      currentSourceHint.textContent =
+        "The saved model provider is unavailable. The current credential is preserved. Ask an administrator to check the provider before replacing it.";
+    } else if (placementUnavailable) {
+      currentSourceHint.textContent =
+        "This Installation does not support Embedded model credential delivery.";
+    } else if (embedded) {
+      currentSourceHint.textContent = `${EMBEDDED_SOURCE_HINT} Saving changes the draft; deployment checks Source delivery.`;
+    } else if (directApiKey || directPat) {
+      currentSourceHint.textContent = canEnroll()
+        ? "Select a ready static Credential Source. Saving checks exact Source operate permission; deployment checks the configured placement and delivery requirements."
+        : "Select a saved Credential Source, or create one in Credentials if you have access. Saving checks exact Source operate permission; deployment checks delivery.";
+    } else if (binding?.method === "credential_source") {
+      if (!sourceCompatible) {
+        currentSourceHint.textContent =
+          "The Agent's current credential source is preserved. Source replacement is unavailable for the configured model provider or destination.";
+      } else {
+        const replacement = startupDelivery
+          ? "Deploy a new version to apply the replacement."
+          : "If this Agent has an active revision, complete Stop before deploying the replacement.";
+        currentSourceHint.textContent = `The Agent's current credential source is preserved until you select and save another authentication source. ${replacement}`;
+      }
+    } else {
+      currentSourceHint.textContent = startupDelivery
+        ? "Save this Credential Source and deploy a new version to apply it."
+        : "If this Agent has an active revision, complete Stop before deploying this managed Source.";
     }
-    currentSourceHint.hidden = method.value !== "credential_source";
-    codexSourceHint.hidden = method.value !== "credential_source" || harnessId !== "codex";
-    sourcePicker.setActive(method.value === "credential_source" && sourceCompatible);
-    sourcePicker.setDisabled(disabled);
-    secretField.hidden = !directSecret;
-    secretLabel.textContent = "API key Secret";
+    codexSourceHint.hidden = named || method.value !== "credential_source" || harnessId !== "codex";
+    const purpose =
+      directApiKey || directPat
+        ? modelCredentialPolicy(
+            options.executionMode,
+            delivery,
+            directPat ? "codex_pat" : "api_key",
+          ).purpose
+        : initialPurpose;
+    sourcePicker.setActive(picksSource && (directApiKey || directPat || sourceCompatible), purpose);
+    sourcePicker.setDisabled(disabled || placementUnavailable, disabled ? disabledReason : null);
+    sourcePicker.refreshEnrollment();
     accountField.hidden = method.value !== "service_account";
-    const methodChanged = method.value !== previousMethod;
-    previousMethod = method.value;
-    if (methodChanged && directSecret && method.value === originalMethod) {
-      selectedSecretSource = originalSecretSource;
-      changedSecret = null;
-    } else if (methodChanged && (!directSecret || method.value !== originalMethod)) {
-      selectedSecretSource = null;
-      changedSecret = null;
-    }
     if (usesOAuth) {
       selectedCredentialSource = oauthLogin.source;
-    } else if (method.value === "credential_source") {
+    } else if (picksSource) {
       selectedCredentialSource = sourcePicker.source;
     } else {
       selectedCredentialSource = null;
     }
-    secretPicker.setRequired(directSecret);
-    secretPicker.setDisabled(disabled || !directSecret);
-    secretPicker.refresh();
-    account.required = method.value === "service_account";
-    // The read's failure shows only beside this select's own method.
-    updateAccount();
   }
   method.addEventListener("change", () => {
     clearingReplacement = false;
     update();
   });
   update();
-  context
-    .request(`${namespacePath(context.namespaceId)}/service-accounts`)
-    .then((items) => {
-      if (!context.isCurrent()) {
-        return;
-      }
-      const issued = issuedAccounts(items);
-      issuedSources.clear();
-      for (const item of issued) {
-        issuedSources.set(item.id, item.sourceId);
-      }
-      accountsLoaded = true;
-      const selected = account.value;
-      account.replaceChildren(
-        element("option", { value: "" }, "Select an issued account"),
-        ...issued.map((item) => element("option", { value: item.id }, `${item.name} · ${item.id}`)),
-      );
-      if (selected && !issued.some((item) => item.id === selected)) {
-        account.append(element("option", { value: selected }, `${selected} · unavailable`));
-      }
-      account.value = selected;
-      feedback.textContent = issued.length
-        ? "Issued accounts in this Namespace are available."
-        : "No issued ChatGPT accounts available in this Namespace.";
-      updateAccount();
-    })
-    .catch((error: unknown) => {
-      if (!context.isCurrent()) {
-        return;
-      }
-      if (requestFailure(error).status === 401) {
-        context.onExpired();
-      } else {
-        feedback.textContent = `Service Accounts unavailable. ${message(error, false, namespaceListNeed("Service Accounts"))}`;
-        updateAccount();
-      }
-    });
   return {
     section,
     capture: (): HarnessAuthDraft => ({
       method: method.value,
-      secretSource: selectedSecretSource,
       credentialSource: selectedCredentialSource,
-      changedSecret,
-      account: account.value,
       oauthLogin: oauthLogin.capture(),
     }),
-    // A disabled method or account select with a shown `reason` stays in the Tab order
-    // (findings 2899, 2925).
+    // A disabled method with a shown reason remains keyboard-reachable.
     setDisabled(value: boolean, reason: HTMLElement | null = null) {
       disabled = value;
-      disabledReason = reason;
+      disabledReason = value ? reason : null;
       setUnavailable(method, value, reason);
-      secretPicker.setDisabled(value || method.value !== "api_key");
-      sourcePicker.setDisabled(value || method.value !== "credential_source");
-      updateAccount();
-      oauthLogin.setDisabled(value);
+      sourcePicker.setDisabled(
+        value ||
+          placementUnavailable ||
+          !["api_key", "codex_pat", "credential_source"].includes(method.value),
+        disabledReason,
+      );
+      sourcePicker.refreshEnrollment();
+      oauthLogin.setDisabled(value || delivery !== "proxy");
     },
     async readBinding(): Promise<HarnessAuthBinding | null> {
       if (!method.value) {
@@ -546,14 +745,10 @@ export function createHarnessAuthFields(
       if (method.value === "runtime") {
         return { method: "runtime" };
       }
-      if (method.value === "service_account") {
-        const sourceId = issuedSources.get(account.value);
-        if (!sourceId) {
-          throw new Error("Select an issued ChatGPT service account.");
-        }
-        return { method: "credential_source", sourceId };
+      if (method.value === "service_account" && currentAccount) {
+        return { method: "codex_pat", source: currentAccount };
       }
-      if (method.value === "credential_source") {
+      if (["api_key", "codex_pat", "credential_source"].includes(method.value)) {
         if (!selectedCredentialSource) {
           throw new Error("Choose an existing Credential Source.");
         }
@@ -566,13 +761,13 @@ export function createHarnessAuthFields(
         }
         return { method: "credential_source", sourceId };
       }
-      if (method.value !== "api_key" || !selectedSecretSource?.id) {
-        throw new Error("Choose a Secret.");
-      }
-      return { method: "api_key", source: selectedSecretSource };
+      throw new Error("Choose an authentication source.");
     },
-    get changedSecret() {
-      return changedSecret;
+    get managedGrantRequested() {
+      if (embedded || delivery !== "proxy") {
+        return false;
+      }
+      return ["api_key", "codex_pat", "credential_source", "device_login"].includes(method.value);
     },
   };
 }

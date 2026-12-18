@@ -624,7 +624,8 @@ test("Namespaces read as a table whose rows open each Namespace's Agents", async
     outlineOffset: "-3px",
   });
 
-  // Keep the record identifiable when its Delete button has focus, even without shadows.
+  // Namespace rows lead directly to Delete; plugin imports belong to the Plugins page.
+  assert.equal(await list.getByRole("button", { name: /Import plugin/ }).count(), 0);
   await page.keyboard.press("Tab");
   const action = row.getByRole("button", { name: `Delete ${provisioning.name}`, exact: true });
   assert.equal(await action.evaluate((node) => node.matches(":focus-visible")), true);

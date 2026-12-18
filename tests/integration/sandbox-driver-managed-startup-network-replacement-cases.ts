@@ -1,17 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { openShellProviderName } from "../../apps/controller/src/backends/openshell.ts";
-import type { OpenShellSandboxDriverOptions } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
 import type {
   OpenShellGatewayClient,
   OpenShellSandboxCreateRequest,
   OpenShellSandboxResponse,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import type {
   HarnessWorkloadRequirements,
   SandboxLogContext,
 } from "../../packages/contracts/src/index.ts";
 import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
+import { PUBLIC_GIT_READ_RULE_NAME } from "../../apps/controller/src/drivers/sandbox/openshell/git-network-policy.ts";
 import { storedSandbox } from "./sandbox-driver-gateway-response-fixture.ts";
 import { backendFor } from "./sandbox-driver-openshell-fixture.ts";
 import { buildSandboxInstallation as sandboxInstallation } from "./sandbox-driver-startup-installation-fixture.ts";
@@ -51,16 +50,17 @@ type ReplacementStep = "clear" | "detach" | "attach" | "reject-final" | "final" 
 export function registerManagedStartupNetworkReplacementCases(): void {
   test("managed network policy replacement survives lost responses and gates activation", async (t) => {
     const client = workspaceGatewayClient();
-    const options = sandboxInstallation().drivers.sandbox.configuration;
-    options.integrationMode = "service";
+    // The file Provider changes independently of network policy. It carries no credentials.
+    const sourceA = "workspace-files-a";
+    const options = {
+      ...sandboxInstallation().drivers.sandbox.configuration,
+      providers: [sourceA],
+    };
+
     options.gateway = {};
     options.kubernetes.sandboxDataMount.mountPath = "/sandbox/oce/workspace";
-    const makeDriver = (configuration: OpenShellSandboxDriverOptions) =>
-      new ManagedOpenShellSandbox(configuration, {
-        id: "openshell-sandbox",
-        backend: backendFor(client),
-      });
-    const original = makeDriver(options);
+    const selection = { id: "openshell-sandbox", backend: backendFor(client) };
+    const original = new ManagedOpenShellSandbox(options, selection);
     const { context, revision: fixtureRevision, requirements } = runtimeSandboxFixture(original);
     const revision = completeWorkspaceRevision(fixtureRevision, requirements);
     requirements.workspaceMounts = [];
@@ -147,7 +147,11 @@ export function registerManagedStartupNetworkReplacementCases(): void {
       };
       return driver.provisionHarness({
         ...context,
-        revision: { ...completeWorkspaceRevision(fixtureRevision, effectiveRequirements), id },
+        revision: {
+          ...completeWorkspaceRevision(fixtureRevision, effectiveRequirements),
+          id,
+          sandboxPolicy: driver.admitNetworkPolicy([], 1),
+        },
         requirements: effectiveRequirements,
       });
     };
@@ -160,7 +164,10 @@ export function registerManagedStartupNetworkReplacementCases(): void {
       endpoints: [{ host: "example.org", ports: [443] }],
       binaries: [{ path: "/usr/bin/curl" }],
     });
-    const replacement = makeDriver(changed);
+    const replacement = new ManagedOpenShellSandbox(changed, {
+      ...selection,
+      sandboxNetworkPolicyDefaults: [],
+    });
     const next = "rev_00000000-0000-4000-8000-000000000008";
     await assert.rejects(provision(replacement, revision.id), /Stop the previous managed workload/);
     currentSandbox().phase = "SANDBOX_PHASE_STOPPED";
@@ -168,10 +175,7 @@ export function registerManagedStartupNetworkReplacementCases(): void {
     for (const field of ["process", "network_middlewares"]) {
       const saved = structuredClone(currentPolicy());
       currentPolicy()[field] = { changed: true };
-      await assert.rejects(
-        provision(replacement, next),
-        /static policy or non-Git middleware bindings/,
-      );
+      await assert.rejects(provision(replacement, next), /static policy or middleware bindings/);
       policy = saved;
     }
     assert.equal(writes, 0);
@@ -193,12 +197,19 @@ export function registerManagedStartupNetworkReplacementCases(): void {
       "Workload updates retain the creation policy",
     );
     assert.ok(currentPolicy().network_policies.documentation);
+    assert.ok(baseline.network_policies[PUBLIC_GIT_READ_RULE_NAME]);
+    assert.equal(currentPolicy().network_policies[PUBLIC_GIT_READ_RULE_NAME], undefined);
     assert.equal(currentSandbox().id, "stable-policy-sandbox");
     await provision(replacement, next);
     assert.equal(writes, 2, "An unchanged retry must not restore the creation policy");
+    const snapshot = replacement.admitNetworkPolicy([], 1);
     const observationContext: SandboxLogContext = {
       ...context,
-      revision: { ...revision, id: next, executionAdmission: { version: 2, mode: "unprotected" } },
+      revision: {
+        ...revision,
+        id: next,
+        sandboxPolicy: snapshot,
+      },
     };
     assert.deepEqual(await replacement.observeHarness(observationContext), { state: "starting" });
     policyState = "POLICY_STATUS_LOADED";
@@ -206,7 +217,6 @@ export function registerManagedStartupNetworkReplacementCases(): void {
     activeVersion = policyVersion;
     assert.deepEqual(await replacement.observeHarness(observationContext), { state: "running" });
     // A subsequent live edit must use the new defaults, not the creation-time rules.
-    const snapshot = replacement.admitNetworkPolicy([], 1);
     assert.equal(
       (await replacement.observeNetworkPolicy(observationContext, snapshot)).matches,
       true,
@@ -258,6 +268,10 @@ export function registerManagedStartupNetworkReplacementCases(): void {
     await provision(original, later);
     assert.equal(currentSandbox().phase, "SANDBOX_PHASE_READY");
     assert.equal(currentSandbox().labels["openclaw.dev/revision"], later);
+    assert.deepEqual(
+      currentPolicy().network_policies[PUBLIC_GIT_READ_RULE_NAME],
+      baseline.network_policies[PUBLIC_GIT_READ_RULE_NAME],
+    );
     assert.equal(
       currentPolicy().network_policies.documentation,
       undefined,
@@ -269,10 +283,7 @@ export function registerManagedStartupNetworkReplacementCases(): void {
       async () => {
         // These controlled RPC responses exercise OCE recovery and ordering. Actual
         // OpenShell policy validation is covered by the real replacement scenario.
-        const attachment = requirements.credentialAttachments[0];
-        assert.ok(attachment);
-        const sourceA = attachment.ref;
-        const sourceB = openShellProviderName("combined-source");
+        const sourceB = "workspace-files-b";
         const target = "rev_00000000-0000-4000-8000-000000000010";
         const mutations: ReplacementStep[] = [];
         let interrupt: ReplacementStep | undefined;
@@ -333,10 +344,11 @@ export function registerManagedStartupNetworkReplacementCases(): void {
           committed("workload");
           return response;
         };
-        const replace = () =>
-          provision(replacement, target, {
-            credentialAttachments: [{ sourceId: "combined-source", ref: sourceB }],
-          });
+        const combined = new ManagedOpenShellSandbox(
+          { ...changed, providers: [sourceB] },
+          { ...selection, sandboxNetworkPolicyDefaults: [] },
+        );
+        const replace = () => provision(combined, target);
         currentSandbox().phase = "SANDBOX_PHASE_STOPPED";
         // Each response is lost after the gateway commits. The next attempt must
         // adopt that state, even after all attachments or the workload already match.

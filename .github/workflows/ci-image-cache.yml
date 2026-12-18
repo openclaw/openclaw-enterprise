@@ -51,7 +51,6 @@ on:
       - scripts/migration-catalog.ts
       - scripts/migration-history-preflight.ts
       - scripts/production-healthcheck.ts
-      - scripts/write-inspected-workspace-image-pin.ts
       - tsconfig.base.json
       - tsconfig.json
   # The kept runtime image reaches Blacksmith's shared Docker store only if this
@@ -114,7 +113,7 @@ jobs:
         uses: ./.github/actions/select-integration-source
         with:
           source-sha: ${{ inputs.source_sha }}
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: ${{ env.NODE_VERSION }}
       - name: Validate required cache input

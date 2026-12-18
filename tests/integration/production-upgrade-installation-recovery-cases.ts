@@ -16,6 +16,7 @@ import {
   runWithInjectedFault,
 } from "../helpers/production-upgrade-recovery-evidence.ts";
 import type {
+  RecoveryFixture,
   RecoveryFixtureFactory,
   RecoveryFixtureOptions,
 } from "../helpers/production-upgrade-recovery-fixture.ts";
@@ -73,6 +74,11 @@ function decodedInstallation(encoded: unknown): string {
 
 function firstMapping(value: unknown): Record<string, unknown> {
   return mapping(list(value, "test document")[0]);
+}
+
+function operatorDirectory(container: Record<string, unknown>) {
+  const env = list(container.env, "container environment");
+  return mapping(env.find((entry) => mapping(entry).name === "OCC_CHART_OPENSHELL_OPERATOR_DIR"));
 }
 
 function changeFirstInitContainerMount(spec: unknown): void {
@@ -388,6 +394,100 @@ export function registerInstallationRecoveryCases({
     }
   });
 
+  test("immutable Installation completion leaves initializer identity to admission when selected", async (t) => {
+    const f = await immutableInstallationSwitch(fixture, t, {
+      agent: true,
+      controlPlanePodIdentity: "admission",
+    });
+    const state = await f.state();
+    // Let Helm accept the successor but pause before dispatch so the fixture can
+    // supply the retained Pod as it appears after SCC admission.
+    state.installationDeploymentMountPath = "/not-the-config-directory";
+    await writeFile(join(f.directory, "state.json"), JSON.stringify(state));
+    await assert.rejects(f.run(), /Installation consumer mount differs/);
+    const accepted = await f.state();
+    delete accepted.installationDeploymentMountPath;
+    const podOf = (value: RecoveryState) => mapping(mapping(value.installationInitializer).pod);
+    const pod = podOf(accepted);
+    mappingAt(pod, "metadata", "annotations")["openshift.io/scc"] = "restricted-v2";
+    const spec = mapping(pod.spec);
+    // Admission can assign different UID and filesystem group values. The
+    // operator need not expose the policy or the Namespace allocations.
+    Object.assign(mapping(spec.securityContext), {
+      seLinuxOptions: { level: "s0:c29,c9" },
+      fsGroup: 1000840000,
+    });
+    for (const placement of ["containers", "initContainers"]) {
+      for (const container of list(spec[placement], "initializer containers")) {
+        mappingAt(container, "securityContext").runAsUser = 1000830000;
+      }
+    }
+    // Delegation covers only fields SCC admission sets on a Pod it admitted.
+    // It excludes the Job template, declared settings, and other additions.
+    for (const [name, mutate, refusal] of [
+      [
+        "delegated field on the Job template",
+        (value: RecoveryState) => {
+          const job = mapping(value.installationInitializer).job;
+          mappingAt(job, "spec", "template", "spec", "securityContext").fsGroup = 1000840000;
+        },
+        /initializer Job execution differs/,
+      ],
+      [
+        "changed declared filesystem group policy",
+        (value: RecoveryState) => {
+          mappingAt(podOf(value), "spec", "securityContext").fsGroupChangePolicy = "Always";
+        },
+        /initializer Pod identity/,
+      ],
+      [
+        "retained Pod without SCC admission",
+        (value: RecoveryState) => {
+          delete mappingAt(podOf(value), "metadata", "annotations")["openshift.io/scc"];
+        },
+        /initializer Pod identity/,
+      ],
+      [
+        // SCC assigns container UIDs, never a Pod-level UID or any primary group.
+        "added Pod user",
+        (value: RecoveryState) => {
+          mappingAt(podOf(value), "spec", "securityContext").runAsUser = 1000830000;
+        },
+        /initializer Pod identity/,
+      ],
+      [
+        "added container group",
+        (value: RecoveryState) => {
+          const init = firstMapping(mapping(podOf(value).spec).initContainers);
+          mappingAt(init, "securityContext").runAsGroup = 0;
+        },
+        /initializer Pod identity/,
+      ],
+      [
+        "added nondelegated container security setting",
+        (value: RecoveryState) => {
+          const init = firstMapping(mapping(podOf(value).spec).initContainers);
+          mappingAt(init, "securityContext").seccompProfile = { type: "Unconfined" };
+        },
+        /initializer Pod identity/,
+      ],
+    ] as const) {
+      await t.test(name, async () => {
+        const changed = structuredClone(accepted);
+        mutate(changed);
+        await writeFile(join(f.directory, "state.json"), JSON.stringify(changed));
+        await assert.rejects(f.run("--resume"), refusal);
+        assert.equal((await f.state()).dispatches, 0);
+      });
+    }
+    await writeFile(join(f.directory, "state.json"), JSON.stringify(accepted));
+    await f.run("--resume");
+    const completed = await f.state();
+    assert.equal(completed.helmSubmissions, 1);
+    assert.equal(completed.dispatches, 1);
+    await assertImmutableInstallationRetained(f);
+  });
+
   test("immutable Installation completion verifies mounted consumers and the owned initializer", async (t) => {
     const f = await immutableInstallationSwitch(fixture, t, { agent: true });
     const state = await f.state();
@@ -398,6 +498,16 @@ export function registerInstallationRecoveryCases({
     await assert.rejects(f.run(), /Installation consumer mount differs/);
     const accepted = await f.state();
     delete accepted.installationDeploymentMountPath;
+    // Helm retains the explicit empty string. The API omits only its value field
+    // when it serializes the same EnvVar in the Job template and its Pod.
+    const initializer = mapping(accepted.installationInitializer);
+    const jobSpec = mappingAt(initializer.job, "spec", "template", "spec");
+    const podSpec = mappingAt(initializer.pod, "spec");
+    for (const spec of [jobSpec, podSpec]) {
+      const entry = operatorDirectory(firstMapping(spec.initContainers));
+      assert.equal(entry.value, "");
+      delete entry.value;
+    }
     const mutations: [string, (value: RecoveryState) => void][] = [
       [
         "controller Pod mount",
@@ -419,6 +529,31 @@ export function registerInstallationRecoveryCases({
         (value) => {
           assert.ok(value.installationInitializer);
           changeFirstInitContainerMount(mapping(mapping(value.installationInitializer).pod).spec);
+        },
+      ],
+      [
+        "removed empty initializer variable",
+        (value) => {
+          const spec = mappingAt(mapping(value.installationInitializer).pod, "spec");
+          const container = firstMapping(spec.initContainers);
+          const entry = operatorDirectory(container);
+          container.env = list(container.env, "installation check environment").filter(
+            (item) => item !== entry,
+          );
+        },
+      ],
+      [
+        "initializer value source override",
+        (value) => {
+          const spec = mappingAt(
+            mapping(value.installationInitializer).job,
+            "spec",
+            "template",
+            "spec",
+          );
+          operatorDirectory(firstMapping(spec.initContainers)).valueFrom = {
+            secretKeyRef: { name: "other", key: "directory" },
+          };
         },
       ],
       [
@@ -630,10 +765,32 @@ export function registerInstallationRecoveryCases({
 
   test("immutable Installation reference survives same-candidate Helm recovery and acknowledged resume", async (t) => {
     const f = await immutableInstallationSwitch(fixture, t, { recoveryHooks: true });
-    await loseHelmResponseWithCompletedHook(f);
+    const apiDirectory = (state: RecoveryState) => {
+      const spec = mappingAt(
+        state.recoveryResources,
+        "Deployment/openclaw-enterprise-api",
+        "spec",
+        "template",
+        "spec",
+      );
+      return operatorDirectory(firstMapping(spec.containers));
+    };
+    const pending = await loseHelmResponseWithCompletedHook(f);
+    // The candidate adds the variable to the API. Its live Deployment omits the empty value.
+    delete apiDirectory(pending).value;
+    await writeFile(join(f.directory, "state.json"), JSON.stringify(pending));
     await runWithInjectedFault(f, "fail-rollout-api", ...recoverHelm);
     assert.equal((await f.state()).version, 3);
     assert.equal((await f.state()).rollbackSubmissions, 1);
+    const acknowledged = await f.state();
+    const changed = structuredClone(acknowledged);
+    apiDirectory(changed).value = "/other";
+    await writeFile(join(f.directory, "state.json"), JSON.stringify(changed));
+    await assert.rejects(
+      f.run("--resume"),
+      /live environment differs from a changed candidate selection/,
+    );
+    await writeFile(join(f.directory, "state.json"), JSON.stringify(acknowledged));
     await f.run("--resume");
     await assertImmutableInstallationRetained(f);
     assert.equal((await f.state()).helmSubmissions, 1);
@@ -642,20 +799,23 @@ export function registerInstallationRecoveryCases({
     assert.ok(existsSync(join(f.evidence, "completed")));
   });
 
-  test("an image upgrade can select curated Codex while preserving both plugin registrations", async (t) => {
+  test("an image upgrade requires explicit hosted discovery to replace a retired Codex catalog", async (t) => {
     const pluginDrivers = [
       { id: "occ-plugin", configuration: {} },
       {
         id: "codex-plugin",
         configuration: {
-          catalogSource: "hosted",
+          catalogSource: "openai-curated",
           codexExecutable: "/usr/bin/codex",
           codexHome: "/var/lib/codex",
         },
       },
     ] satisfies [PluginRegistration, PluginRegistration];
     const candidatePluginDrivers = structuredClone(pluginDrivers);
-    candidatePluginDrivers[1].configuration.catalogSource = "openai-curated";
+    const unchanged = await fixture(t, { pluginDrivers });
+    await assert.rejects(unchanged.run(), /catalogSource.*hosted/);
+    assert.deepEqual(await unchanged.events(), []);
+    candidatePluginDrivers[1].configuration.catalogSource = "hosted";
     const f = await fixture(t, { candidates: true, pluginDrivers, candidatePluginDrivers });
     await f.run();
     const state = await f.state();
@@ -667,23 +827,23 @@ export function registerInstallationRecoveryCases({
   // Existing installations can retain the former single-registration shape. Only
   // an explicit candidate may convert it, without changing the selected Driver.
   test("an image upgrade can explicitly wrap an existing plugin registration", async (t) => {
-    for (const selection of ["occ-plugin", "codex-plugin", "curated-codex"]) {
+    for (const selection of ["occ-plugin", "codex-plugin", "migrate-codex"]) {
       await t.test(selection, async (subtest) => {
-        const id = selection === "curated-codex" ? "codex-plugin" : selection;
+        const id = selection === "migrate-codex" ? "codex-plugin" : selection;
         const pluginDrivers = {
           id,
           configuration:
             id === "codex-plugin"
               ? {
-                  catalogSource: "hosted",
+                  catalogSource: selection === "migrate-codex" ? "openai-curated" : "hosted",
                   codexExecutable: "/usr/bin/codex",
                   codexHome: "/var/lib/codex",
                 }
               : {},
         };
         const candidate = structuredClone(pluginDrivers);
-        if (selection === "curated-codex") {
-          candidate.configuration.catalogSource = "openai-curated";
+        if (selection === "migrate-codex") {
+          candidate.configuration.catalogSource = "hosted";
         }
         const candidatePluginDrivers = [candidate];
         const f = await fixture(subtest, {
@@ -783,16 +943,96 @@ export function registerInstallationRecoveryCases({
 
   registerDispatchRestoreTests(fixture, injectedFault);
 
-  test("resume reads an accepted Secret write before Helm and preserves its other data", async (t) => {
+  for (const lostReply of [false, true]) {
+    test(`refuse reformatted Installation bytes ${lostReply ? "on resume after a lost reply" : "after an acknowledged replacement"}`, async (t) => {
+      const f = await fixture(t);
+      await f.failNext("reformat-installation");
+      if (lostReply) {
+        await runWithInjectedFault(f, "lost-secret-response");
+      }
+      await assert.rejects(lostReply ? f.run("--resume") : f.run(), {
+        stderr: /live Installation Secret does not match the prepared bytes/,
+      });
+      const state = await f.state();
+      const candidate = await readFile(join(f.evidence, "candidate-installation.yaml"), "utf8");
+      assert.equal(
+        decodedInstallation(mappingAt(state.secret, "data")["installation.yaml"]),
+        candidate + "\n",
+      );
+      assert.deepEqual(await f.events(), ["scale-api", "scale-worker", "secret-replaced"]);
+      assert.equal(state.helmSubmissions ?? 0, 0);
+      assert.equal(existsSync(join(f.evidence, "completed")), false);
+    });
+  }
+
+  test("a changed Installation after rollout blocks completion of the Agent upgrade", async (t) => {
+    const f: RecoveryFixture = await fixture(t, {
+      agent: true,
+      afterDeploy: async () => {
+        // The rollout already passed. A later edit must invalidate completion even
+        // when the Agent deployment and its health checks succeed.
+        const state = await f.state();
+        const data = mappingAt(state.secret, "data");
+        const metadata = mappingAt(state.secret, "metadata");
+        const edited = decodedInstallation(data["installation.yaml"]) + "\n";
+        data["installation.yaml"] = Buffer.from(edited).toString("base64");
+        metadata.resourceVersion = String(Number(metadata.resourceVersion) + 1);
+        await writeFile(join(f.directory, "state.json"), JSON.stringify(state));
+      },
+    });
+    await assert.rejects(f.run(), {
+      stderr: /live Installation Secret does not match the prepared bytes/,
+    });
+    const state = await f.state();
+    assert.equal(state.helmSubmissions, 1);
+    assert.equal(state.dispatches, 1);
+    assert.equal(existsSync(join(f.evidence, "completed")), false);
+  });
+
+  test("resume requires update access only while the Installation Secret write is pending", async (t) => {
     const f = await fixture(t);
-    await runWithInjectedFault(f, "lost-secret-response");
+    // Preparation passed, but the operator loses access before either writer stops.
+    await runWithInjectedFault(f, "fail-scale-api");
+    const prepared = await f.state();
+    const stateFile = join(f.directory, "state.json");
+    const installation = join(f.directory, "installation.json");
+    const values = join(f.directory, "values.json");
+    const originalInstallation = await readFile(installation);
+    const originalValues = await readFile(values);
+    await writeFile(stateFile, JSON.stringify({ ...prepared, denyInstallationUpdate: true }));
+    await assert.rejects(f.run("--resume"), (error) => {
+      const { code, stderr } = mapping(error);
+      assert.equal(code, 1);
+      assert.ok(typeof stderr === "string");
+      assert.ok(
+        stderr.includes(
+          "Kubernetes denied update on Installation Secret system/occ-installation-startup",
+        ),
+        "expected an update denial for the named Installation Secret",
+      );
+      assert.ok(stderr.includes("resume with the original inputs and evidence"));
+      assert.ok(!stderr.includes("private self-review reason"));
+      return true;
+    });
+    const denied = await assertStoppedBeforeWriters(f);
+    assert.equal(denied.helmSubmissions ?? 0, 0);
+    assert.deepEqual(denied.secret, prepared.secret);
+    assert.deepEqual(await readFile(installation), originalInstallation);
+    assert.deepEqual(await readFile(values), originalValues);
+
+    // Restore access, then lose the reply to the accepted write. Resume must
+    // recognize the live data even if the operator can no longer update it.
+    denied.denyInstallationUpdate = false;
+    await writeFile(stateFile, JSON.stringify(denied));
+    await runWithInjectedFault(f, "lost-secret-response", "--resume");
     const interrupted = await f.state();
     assert.match(
       decodedInstallation(mapping(mapping(interrupted.secret).data)["installation.yaml"]),
       /bbbbbbbbbbbbbbbb/,
     );
     mapping(interrupted.secret).immutable = true;
-    await writeFile(join(f.directory, "state.json"), JSON.stringify(interrupted));
+    interrupted.denyInstallationUpdate = true;
+    await writeFile(stateFile, JSON.stringify(interrupted));
     await f.run("--resume");
     assert.deepEqual(await f.events(), [
       "scale-api",
@@ -814,7 +1054,8 @@ export function registerInstallationRecoveryCases({
       ["fail-rollout-worker", "rollout-status", "worker"],
     ] as const) {
       await t.test(fault, async (subtest) => {
-        const f = await fixture(subtest);
+        const lostHelmReply = fault === "lost-helm-response";
+        const f = await fixture(subtest, { agent: lostHelmReply });
         await f.failNext(fault);
         await assert.rejects(f.run(), (error) => {
           assert.ok(error instanceof Error && "code" in error);
@@ -833,8 +1074,25 @@ export function registerInstallationRecoveryCases({
         assert.equal(state.api, 1);
         assert.equal(state.worker, 1);
         await assertHelmIntent(f, 1, 2);
+        if (lostHelmReply) {
+          // Rollout can succeed at zero desired replicas. Resume must wait for
+          // the Worker before sending the Agent deployment, even if Helm committed.
+          const statePath = join(f.directory, "state.json");
+          state.worker = 0;
+          await writeFile(statePath, JSON.stringify(state));
+          await assert.rejects(f.run("--resume"), {
+            stderr: /openclaw-enterprise-worker.*replica/,
+          });
+          const stopped = await f.state();
+          assert.equal(stopped.dispatches, 0);
+          stopped.worker = 1;
+          await writeFile(statePath, JSON.stringify(stopped));
+        }
         await f.run("--resume");
         const resumed = await f.state();
+        assert.equal(resumed.helmSubmissions, 1);
+        assert.equal(resumed.dispatches, lostHelmReply ? 1 : 0);
+        assert.ok(existsSync(join(f.evidence, "completed")));
         const created = list(requireRecoveryPreflight(state).created, "preflight creations");
         assert.equal(
           optionalField(optionalField(resumed.preflight, "created"), "length"),
@@ -845,6 +1103,24 @@ export function registerInstallationRecoveryCases({
         assert.equal((await f.events()).filter((event) => event === "migration").length, 1);
       });
     }
+  });
+
+  test("resume refuses a case-only change to protected Helm values", async (t) => {
+    const f = await fixture(t, { controllerOnly: true });
+    await runWithInjectedFault(f, "fail-scale-api");
+
+    // A Secret key is case-sensitive. Resume must preserve the edit and leave both writers up.
+    const path = join(f.directory, "values.json");
+    const values = mapping(await yamlFile(path));
+    mappingAt(values, "installation").key = "Installation.yaml";
+    const edited = JSON.stringify(values);
+    await writeFile(path, edited);
+    await assert.rejects(f.resumeWithNocasematch(), {
+      code: 1,
+      stderr: /protected Helm values changed outside this upgrade/,
+    });
+    await assertStoppedBeforeWriters(f);
+    assert.equal(await readFile(path, "utf8"), edited);
   });
 
   test("resume refuses an intervening same-values Helm revision even with checked history", async (t) => {

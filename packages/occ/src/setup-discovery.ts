@@ -5,11 +5,13 @@ import type {
   ComputeDriver,
   ConfigurationContext,
   CredentialSourceReference,
+  DiscoverAgentModelsBody,
   DriverConfigurationDescriptor,
   SandboxFacet,
   StaticCredentialSource,
   TokenServiceDriver,
 } from "@openclaw-enterprise/contracts";
+import { isModelProviderModelId, validateConfiguration } from "@openclaw-enterprise/contracts";
 import {
   asRecord,
   hasControlCharacter,
@@ -30,10 +32,22 @@ import {
 } from "./errors.ts";
 import { exactNamespace } from "./resource-scope.ts";
 import { driverOperation } from "./driver-operation.ts";
-import { PROTECTED_SOURCE_TIMEOUT_MS } from "./credential-source-drivers.ts";
+import type { AgentCredentialAccess } from "./agent-credential-access.ts";
+import { credentialSourceRef } from "./credential-source-metadata.ts";
+import { CHANNEL_SOURCE_RESOLUTION_TIMEOUT_MS } from "./channel-secret-bindings.ts";
+
+/** The controller's HTTP client receives the key only after OCC authorizes the request. */
+export type ModelCatalogReader = (
+  input:
+    | Extract<DiscoverAgentModelsBody, { apiKey: string }>
+    | { readonly baseUrl: string; readonly apiKey: string },
+) => Promise<readonly { readonly id: string; readonly name: string }[]>;
 
 export interface LookupChannelDirectoryInput {
   readonly sourceId: string;
+  /** The channel provider whose installed Channel Driver serves this lookup. */
+  readonly provider: string;
+  readonly context?: ChannelDirectoryLookupInput["context"];
   readonly kind: ChannelDirectoryLookupInput["kind"];
   readonly query?: string;
   readonly cursor?: string;
@@ -54,11 +68,13 @@ interface SetupDiscoveryDependencies {
     agentId: string,
     facet: SandboxFacet,
   ) => Promise<{ readonly configuration: DriverConfigurationDescriptor | undefined }>;
-  readonly selectCompute: () => ComputeDriver;
-  readonly selectChannel: () => ChannelDriver;
+  readonly selectedModelProvider: AgentCredentialAccess["selectedModelProvider"];
   readonly ownedTokenServiceDriver: (instanceId: string) => TokenServiceDriver;
-  readonly gatewayStartupSourceDelivery:
-    ((compute: ComputeDriver, owner: TokenServiceDriver) => boolean) | undefined;
+  readonly channelDriver: (provider: string) => ChannelDriver | undefined;
+  readonly requireGatewaySourceDelivery: (instanceId: string) => {
+    owner: TokenServiceDriver;
+    compute: ComputeDriver;
+  };
 }
 
 function validateChannelDirectoryInput(
@@ -74,6 +90,17 @@ function validateChannelDirectoryInput(
     !value.includes("\u0000");
   if (
     !bounded(input.sourceId, 200) ||
+    !bounded(input.provider, 64) ||
+    !/^[a-z][a-z0-9_-]*$/.test(input.provider) ||
+    (input.context !== undefined &&
+      (!asRecord(input.context) ||
+        Object.keys(input.context).length > 8 ||
+        Object.entries(input.context).some(
+          ([key, value]) =>
+            !/^[a-zA-Z][a-zA-Z0-9_]{0,63}$/.test(key) ||
+            !bounded(value, 200) ||
+            hasControlCharacter(value),
+        ))) ||
     (input.kind !== "users" && input.kind !== "channels") ||
     (input.query !== undefined && !bounded(input.query, 200, true)) ||
     (input.cursor !== undefined && !bounded(input.cursor, 2048)) ||
@@ -176,33 +203,95 @@ export class SetupDiscovery {
   async discoverAgentModels(
     principalId: string,
     namespaceId: string,
-    input: {
-      readonly provider: string;
-      readonly authMethod: "api_key" | "codex_pat";
-      readonly apiKey: string;
-    },
+    input: DiscoverAgentModelsBody,
+    readModels: ModelCatalogReader,
   ) {
-    await this.dependencies.authority.authorize(principalId, "create", {
-      kind: "agent",
-      id: namespaceId,
-      namespaceId,
-    });
-    await this.dependencies.transactions.read((state) => exactNamespace(state, namespaceId));
-    const driver = this.dependencies.selectCompute();
-    if (!driver.discoverHarnessModels) {
-      throw new NotImplementedError(
-        "agent_models.discovery",
-        "Model discovery is unavailable. Enter a model ID manually.",
-      );
+    const { authority, transactions, ownedTokenServiceDriver } = this.dependencies;
+    const authorize = async () => {
+      await authority.authorize(principalId, "create", {
+        kind: "agent",
+        id: namespaceId,
+        namespaceId,
+      });
+      if ("sourceId" in input) {
+        await authority.authorize(principalId, "operate", {
+          kind: "credential_source",
+          id: input.sourceId,
+          namespaceId,
+        });
+      }
+    };
+    await authorize();
+    if ("apiKey" in input) {
+      await transactions.read((state) => exactNamespace(state, namespaceId));
+      // Built-in requests cannot supply a destination. Only the saved provider sets one.
+      const { provider, authMethod, apiKey } = input;
+      return readModels({ provider, authMethod, apiKey });
     }
-    // Discovery performs no platform writes and must not hold a transaction over provider I/O.
-    try {
-      return await driver.discoverHarnessModels(input);
-    } catch (error) {
-      throw new ModelDiscoveryError(
-        error instanceof ModelDiscoveryError ? error.reason : "unavailable",
-      );
+
+    // The admin opts this provider into discovery. Its inference route must still be
+    // approved, but the control plane GET is not an Agent injection permission.
+    const target = () =>
+      transactions.read(async (state) => {
+        await exactNamespace(state, namespaceId);
+        const source = await state.credentialSources.findCredentialSource(
+          namespaceId,
+          input.sourceId,
+        );
+        if (source?.state !== "ready") {
+          throw new ResourceStateConflictError("Select a ready Credential Source.");
+        }
+        const selection = await this.dependencies.selectedModelProvider(
+          state,
+          input.modelProviderId,
+          source,
+        );
+        const provider = selection?.provider;
+        if (!provider?.discovery) {
+          throw new ResourceStateConflictError("Discovery is unavailable for this Model Provider.");
+        }
+        return { provider, source, owner: ownedTokenServiceDriver(source.tokenServiceInstanceId) };
+      });
+    const first = await target();
+    const { credential } = await driverOperation(
+      () =>
+        first.owner.resolveCredential(
+          {
+            sourceRef: credentialSourceRef(first.source),
+            tokenServiceInstanceId: first.source.tokenServiceInstanceId,
+          },
+          AbortSignal.timeout(10_000),
+        ),
+      "TokenService",
+    );
+    // HTTP strips surrounding whitespace. Never send a different bearer than the
+    // one we check for echoes in the returned model IDs and names.
+    if (!isNonEmptyString(credential) || credential.trim() !== credential) {
+      throw new ModelDiscoveryError("credentials_rejected");
     }
+    // TokenService I/O can outlive a permission grant or a change to the saved route.
+    await authorize();
+    const { provider, source, owner } = await target();
+    if (
+      owner !== first.owner ||
+      source.tokenServiceInstanceId !== first.source.tokenServiceInstanceId ||
+      provider.baseUrl !== first.provider.baseUrl
+    ) {
+      throw new ResourceStateConflictError("The discovery target changed. Refresh and retry.");
+    }
+    const rows = await readModels({ baseUrl: provider.baseUrl, apiKey: credential });
+    const catalog = new Map(provider.models.map((model) => [model.id, model]));
+    const choices = [];
+    for (const { id, name } of rows) {
+      if (!isModelProviderModelId(id) || id.includes(credential) || name.includes(credential)) {
+        throw new ModelDiscoveryError("invalid_response");
+      }
+      const configured = catalog.get(id);
+      if (provider.discovery === "all" || configured) {
+        choices.push({ id, name: configured?.name ?? name });
+      }
+    }
+    return choices;
   }
 
   async lookupChannelDirectory(
@@ -213,20 +302,26 @@ export class SetupDiscovery {
   ): Promise<ChannelDirectoryResult> {
     const ids = validateChannelDirectoryInput(input);
     const first = await this.channelDirectorySource(principalId, namespaceId, input);
-    let driver: ChannelDriver;
-    try {
-      driver = this.dependencies.selectChannel();
-    } catch {
+    const driver = this.dependencies.channelDriver(input.provider);
+    if (driver === undefined) {
       throw new NotImplementedError(
         "channel_directory.lookup",
-        "Channel directory lookup is unavailable.",
+        "Channel directory lookup is unavailable for this provider.",
+      );
+    }
+    // The provider's Driver declares its lookup fields; refuse others before resolving the Source.
+    const context = validateConfiguration(driver.directoryContextSchema(), input.context ?? {});
+    if (!context.success) {
+      throw new ChannelDirectoryError(
+        "invalid_request",
+        context.error.details.map(({ path, code }) => ({ path: `/context${path}`, code })),
       );
     }
     // Source metadata lookup is asynchronous. Repeat exact authority immediately before custody.
     await this.authorizeChannelDirectoryUse(principalId, namespaceId, input);
     let token: string;
     try {
-      const timeout = AbortSignal.timeout(PROTECTED_SOURCE_TIMEOUT_MS);
+      const timeout = AbortSignal.timeout(CHANNEL_SOURCE_RESOLUTION_TIMEOUT_MS);
       const resolved = await driverOperation(
         () =>
           first.owner.resolveCredential(
@@ -243,7 +338,7 @@ export class SetupDiscovery {
       throw new ChannelDirectoryError("unavailable");
     }
     // Recheck both target and Source authority, readiness, selected owner, and delivery
-    // qualification after owner I/O before the Channel Driver can contact Slack.
+    // qualification after owner I/O before the Channel Driver can contact its provider.
     const current = await this.channelDirectorySource(principalId, namespaceId, input);
     if (
       current.source.tokenServiceInstanceId !== first.source.tokenServiceInstanceId ||
@@ -260,6 +355,7 @@ export class SetupDiscovery {
       result = await driver.lookupDirectory(
         {
           token,
+          ...(input.context === undefined ? {} : { context: input.context }),
           kind: input.kind,
           ...(input.query === undefined ? {} : { query: input.query }),
           ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
@@ -268,9 +364,12 @@ export class SetupDiscovery {
         signal,
       );
     } catch (error) {
-      throw new ChannelDirectoryError(
-        error instanceof ChannelDirectoryError ? error.reason : "unavailable",
-      );
+      if (!(error instanceof ChannelDirectoryError)) {
+        throw new ChannelDirectoryError("unavailable");
+      }
+      // Keep only the field path and code a Driver names; never its messages.
+      const details = error.details?.slice(0, 32).map(({ path, code }) => ({ path, code }));
+      throw new ChannelDirectoryError(error.reason, details);
     }
     const outcome = safeChannelDirectoryResult(result, ids, token);
     if ("error" in outcome) {
@@ -351,22 +450,14 @@ export class SetupDiscovery {
           "The Credential Source does not belong to the exact Namespace.",
         );
       }
-      if (
-        source.ownerCapability !== "token_service" ||
-        source.type !== "static" ||
-        source.state !== "ready"
-      ) {
+      if (source.type !== "static" || source.state !== "ready") {
         throw new ResourceStateConflictError(
           "Channel directory lookup requires a ready static TokenService Credential Source.",
         );
       }
-      const owner = this.dependencies.ownedTokenServiceDriver(source.tokenServiceInstanceId);
-      const compute = this.dependencies.selectCompute();
-      if (this.dependencies.gatewayStartupSourceDelivery?.(compute, owner) !== true) {
-        throw new ResourceStateConflictError(
-          "The selected Compute and TokenService do not support Gateway Source delivery.",
-        );
-      }
+      const { owner, compute } = this.dependencies.requireGatewaySourceDelivery(
+        source.tokenServiceInstanceId,
+      );
       return {
         ref: { kind: "credential_source", namespaceId: namespace.id, id: source.id },
         source,
@@ -393,6 +484,9 @@ export class SetupDiscovery {
         .map((entry) => ({
           capability: entry.capability,
           driverId: entry.driverId,
+          ...(entry.configuredDriverId === undefined
+            ? {}
+            : { configuredDriverId: entry.configuredDriverId }),
           implementation: entry.implementation,
           scope: entry.contribution.scope,
           key: entry.contribution.key,

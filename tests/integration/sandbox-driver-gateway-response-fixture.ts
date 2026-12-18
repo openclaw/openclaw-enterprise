@@ -1,7 +1,7 @@
 import type {
   OpenShellSandboxCreateRequest,
   OpenShellSandboxResponse,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import type { workspaceGatewayClient } from "./sandbox-workspace-gateway-fixture.ts";
 
 /** The gateway's record of a created Sandbox, serving its Harness at a per-Sandbox URL. */
@@ -19,6 +19,7 @@ export function storedSandbox(
     labels: request.labels,
     annotations: request.annotations,
     spec: request.spec,
+    phase: "SANDBOX_PHASE_READY",
     serviceUrls: { "": url },
     ...fields,
   };

@@ -8,13 +8,9 @@ import {
   ServiceAccountDriverNotConfiguredError,
 } from "../../packages/occ/src/index.ts";
 import { registerAndSelectDrivers } from "../helpers/development.ts";
-import {
-  backendId,
-  createBackendFixture,
-  requiresPostgres,
-  seedBackendBinding,
-  workspaceId,
-} from "../helpers/postgres-backend-state.mjs";
+import { backendId, seedBackendBinding, workspaceId } from "../helpers/postgres-backend-state.ts";
+import { createBackendFixture } from "../helpers/postgres-backend-runtime.mjs";
+import { requiresPostgres } from "../helpers/postgres-database.mjs";
 
 test(
   "a forced ServiceAccount delete without a Driver returns the issuer receipt and preserves its Source",
@@ -47,7 +43,6 @@ test(
         name: "Retained issued PAT",
         type: "static",
         config: { provider_preset: "codex-pat" },
-        ownerCapability: "token_service",
         tokenServiceInstanceId: tokenService.id,
         state: "ready",
         createdAt: new Date().toISOString(),
@@ -56,7 +51,7 @@ test(
         id: `sa_${randomUUID()}`,
         namespaceId: namespace.id,
         name: "Issued account with retired Backend",
-        credential: { kind: "access_token", sourceId: source.id },
+        credentialSourceId: source.id,
       });
       return { account, source };
     });

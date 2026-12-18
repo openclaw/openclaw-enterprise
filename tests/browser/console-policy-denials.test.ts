@@ -16,7 +16,6 @@ import {
   hasFocus,
   login,
   newPage,
-  nextFrames,
   pathRequests,
   waitForEnabled,
 } from "./console-agents-browser-helpers.ts";
@@ -141,7 +140,6 @@ test("a policy reader can inspect repository limits without opening a proposal",
         data: {
           ...body.data,
           repositoryNetworkPolicyCeiling: repositoryCeiling,
-          repositoryNetworkPolicySaveSupported: false,
         },
       },
     });
@@ -156,12 +154,9 @@ test("a policy reader can inspect repository limits without opening a proposal",
   assert.match(await limits.innerText(), /No ordinary network rules are delegated/);
   await limits.getByRole("button", { name: "Done", exact: true }).click();
   await page.getByRole("button", { name: /^(Manage|View) rules$/ }).click();
-  const repositoryPanel = page.getByRole("region", { name: "Repository network policy" });
-  assert.match(await repositoryPanel.innerText(), /No repository policy saved/);
-  assert.equal(
-    await page.getByRole("button", { name: "Withdraw saved repository grants" }).count(),
-    0,
-  );
+  const rules = page.getByRole("dialog", { name: /^(Manage|View) network rules$/ });
+  assert.match(await rules.innerText(), /Agent-specific rules/);
+  assert.doesNotMatch(await rules.innerText(), /example\/(application|tooling)/);
   assert.equal(pathRequests(requests, "PUT", base).length, 0);
   assert.equal(pathRequests(requests, "POST", `${base}/apply`).length, 0);
 
@@ -169,9 +164,6 @@ test("a policy reader can inspect repository limits without opening a proposal",
   await page.reload();
   await openLimits.click();
   assert.match(await limits.innerText(), /No repository access is delegated to this Namespace/);
-  await limits.getByRole("button", { name: "Done", exact: true }).click();
-  await page.getByRole("button", { name: /^(Manage|View) rules$/ }).click();
-  assert.equal(await repositoryPanel.count(), 0, "no saved policy or delegated repositories");
 });
 
 test("the Policy denials page controls policy editing and disabling preserves saved rules", async (t) => {
@@ -318,14 +310,16 @@ test("denial selection spans pages, keeps the inspected window, and requests app
   await tab.getByRole("button", { name: "Allow selected (5)", exact: true }).waitFor();
   const refreshed = page.waitForResponse(
     (response) =>
+      response.request().method() === "GET" &&
       response
         .url()
         .startsWith(`${fixture.origin}${agentPath}/deployments/${revision.id}/runtime/logs?`) &&
       !new URL(response.url()).searchParams.has("cursor"),
   );
   await tab.getByRole("button", { name: "Refresh denials", exact: true }).click();
-  await refreshed;
-  await nextFrames(page);
+  assert.equal((await refreshed).status(), 200);
+  // The response headers can arrive before the refreshed window replaces the old selection.
+  await tab.getByText("Loading policy denials…", { exact: true }).waitFor({ state: "hidden" });
   assert.equal(await tab.locator(".sandbox-selection-actions").isVisible(), false);
   assert.equal(await tab.getByRole("button", { name: /^Allow selected/ }).count(), 0);
   assert.equal(await tab.getByLabel(/^Select page/).isChecked(), false);

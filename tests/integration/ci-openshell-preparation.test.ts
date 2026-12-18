@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { execFile as execFileCallback, spawnSync } from "node:child_process";
-import { chmod, mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -122,7 +124,7 @@ test("prepareOpenShell rejects mutable OpenShell image overrides before kubectl 
           assert.fail("OpenShell must refuse before image registration");
         },
         env: {
-          OCC_TEST_OPENSHELL_GATEWAY_IMAGE: "ghcr.io/nvidia/openshell/gateway:latest",
+          OCC_TEST_OPENSHELL_GATEWAY_IMAGE: "quay.io/ai-openshell/gateway:latest",
         },
       }),
     /OCC_TEST_OPENSHELL_GATEWAY_IMAGE must be an immutable image@sha256 reference/,
@@ -171,18 +173,12 @@ function candidateCommands(handlers: CandidateCommandHandlers): PrepareOptions["
 async function candidateCheckout(t: TestContext, { gatewayAppVersion = "0.0.0" } = {}) {
   const root = await openShellTestDirectory(t, "openshell-candidate");
   const gatewayChart = join(root, "deploy", "helm", "openshell");
-  const workspaceChart = join(root, "deploy", "helm", "openshell-workspace");
-  for (const [directory, name] of Object.entries({
-    [gatewayChart]: "openshell",
-    [workspaceChart]: "openshell-workspace",
-  })) {
-    await mkdir(directory, { recursive: true });
-    await writeFile(
-      join(directory, "Chart.yaml"),
-      `apiVersion: v2\nname: ${name}\nversion: 0.1.6\n${directory === gatewayChart && gatewayAppVersion ? `appVersion: "${gatewayAppVersion}"\n` : ""}`,
-    );
-    await writeFile(join(directory, "values.yaml"), "replicaCount: 1\n");
-  }
+  await mkdir(gatewayChart, { recursive: true });
+  await writeFile(
+    join(gatewayChart, "Chart.yaml"),
+    `apiVersion: v2\nname: openshell\nversion: 0.1.6\n${gatewayAppVersion ? `appVersion: "${gatewayAppVersion}"\n` : ""}`,
+  );
+  await writeFile(join(gatewayChart, "values.yaml"), "replicaCount: 1\n");
   await writeFile(join(root, ".gitignore"), "ignored.yaml\n");
   await execFileAsync("git", ["init", "--quiet", "--initial-branch=main", root]);
   await execFileAsync("git", ["-C", root, "add", "."]);
@@ -204,7 +200,6 @@ async function candidateCheckout(t: TestContext, { gatewayAppVersion = "0.0.0" }
     env: {
       OCC_TEST_OPENSHELL_SOURCE_REVISION: stdout.trim(),
       OCC_TEST_OPENSHELL_HELM_CHART: gatewayChart,
-      OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART: workspaceChart,
       OCC_TEST_OPENSHELL_GATEWAY_IMAGE: `localhost/candidate/gateway@sha256:${"a".repeat(64)}`,
       OCC_TEST_OPENSHELL_SANDBOX_IMAGE: `localhost/candidate/sandbox@sha256:${"b".repeat(64)}`,
       OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE: `localhost/candidate/supervisor@sha256:${"c".repeat(64)}`,
@@ -219,18 +214,17 @@ test("OpenShell stock selection accepts empty selectors and mirrors of released 
     {
       OCC_TEST_OPENSHELL_SOURCE_REVISION: "",
       OCC_TEST_OPENSHELL_HELM_CHART: "",
-      OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART: "",
       OCC_TEST_OPENSHELL_GATEWAY_IMAGE: "",
       OCC_TEST_OPENSHELL_SANDBOX_IMAGE: "",
       OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE: "",
     },
     {
       OCC_TEST_OPENSHELL_GATEWAY_IMAGE:
-        "localhost/mirror/gateway@sha256:1fd9e1e807990e66c9486a28d3ce9d649fd7528df48d0e830d2de2148b52dfe5",
+        "localhost/mirror/gateway@sha256:bd9d96fe8c9dd178028e74a99f9212fc00098123bae238a25d340ad9426b646e",
       OCC_TEST_OPENSHELL_SANDBOX_IMAGE:
-        "localhost/mirror/sandbox@sha256:e57d07cd6cc1fc314b80368d6b51ec6fbf825fb62cd8f081312941180846866f",
+        "localhost/mirror/sandbox@sha256:bb4acf54be4389e49bd51da83d6dbbd2c37e4ef889fc8e5b961f57179b7a77ae",
       OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE:
-        "localhost/mirror/supervisor@sha256:f1ec231b5dbe5b6a40c33acb2ac847995aabb959a56134ef6d7d7aa4f43199d3",
+        "localhost/mirror/supervisor@sha256:32be028b0d174e7e2144d3c373ff7b377110f2ed6456c51a2fbd0d66f5365820",
     },
   ]) {
     assert.equal(await validateOpenShellSelection(env, execFile), null);
@@ -255,7 +249,7 @@ test("prepareOpenShell rejects incomplete candidate tuples before commands or im
         registerImage,
         env: { ...env, [missing]: "" },
       }),
-      /requires a source revision, all three images, and both Helm charts/,
+      /requires a source revision, all three images, and the Gateway Helm chart/,
       missing,
     );
   }
@@ -275,7 +269,7 @@ test("prepareOpenShell rejects incomplete candidate tuples before commands or im
 test("OpenShell candidate preflight uses verified chart bytes and removes its snapshot", async (t) => {
   const { env } = await candidateCheckout(t);
   const inspected: string[] = [];
-  let charts: { gateway: string; directory: string; workspace: string } | undefined;
+  let snapshot: { chart: string; directory: string; values: string } | undefined;
   const selection = await validateOpenShellSelection(
     env,
     candidateCommands({
@@ -287,7 +281,7 @@ test("OpenShell candidate preflight uses verified chart bytes and removes its sn
             "appVersion: 9.9.9\n",
           );
           await writeFile(
-            join(env.OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART, "values.yaml"),
+            join(env.OCC_TEST_OPENSHELL_HELM_CHART, "values.yaml"),
             "replicaCount: 99\n",
           );
         }
@@ -297,11 +291,8 @@ test("OpenShell candidate preflight uses verified chart bytes and removes its sn
       async showChart(chart) {
         const gateway = await readFile(join(chart, "Chart.yaml"), "utf8");
         const directory = dirname(chart);
-        const workspace = await readFile(
-          join(directory, "openshell-workspace", "values.yaml"),
-          "utf8",
-        );
-        charts = { gateway, directory, workspace };
+        const values = await readFile(join(chart, "values.yaml"), "utf8");
+        snapshot = { chart: gateway, directory, values };
         return { stdout: gateway };
       },
     }),
@@ -314,11 +305,11 @@ test("OpenShell candidate preflight uses verified chart bytes and removes its sn
       env.OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE,
     ]),
   );
-  assert.ok(charts);
-  assert.match(charts.gateway, /appVersion: "0\.0\.0"/);
-  assert.equal(charts.workspace, "replicaCount: 1\n");
+  assert.ok(snapshot);
+  assert.match(snapshot.chart, /appVersion: "0\.0\.0"/);
+  assert.equal(snapshot.values, "replicaCount: 1\n");
   assert.equal(selection, null, "preflight must not return paths it has removed");
-  await assert.rejects(readdir(charts.directory), { code: "ENOENT" });
+  await assert.rejects(readdir(snapshot.directory), { code: "ENOENT" });
 });
 
 test("OpenShell candidate CLI reports verified JSON and rejects unselected or invalid candidates", async (t) => {
@@ -389,7 +380,7 @@ cat "$3/Chart.yaml"
   for (const role of ["GATEWAY", "SANDBOX", "SUPERVISOR"] as const) {
     assert.ok(calls.some((call) => call.endsWith(env[`OCC_TEST_OPENSHELL_${role}_IMAGE`])));
   }
-  await writeFile(join(env.OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART, "values.yaml"), "changed\n");
+  await writeFile(join(env.OCC_TEST_OPENSHELL_HELM_CHART, "values.yaml"), "changed\n");
   for (const selection of [
     {},
     { OCC_TEST_OPENSHELL_SOURCE_REVISION: env.OCC_TEST_OPENSHELL_SOURCE_REVISION },
@@ -409,8 +400,8 @@ cat "$3/Chart.yaml"
     assert.equal(
       failure.message,
       Object.keys(selection).length === 0
-        ? "No OpenShell candidate selected. Set all six candidate inputs."
-        : "OpenShell candidate verification failed. Check all six inputs and local artifacts.",
+        ? "No OpenShell candidate selected. Set all five candidate inputs."
+        : "OpenShell candidate verification failed. Check all five inputs and local artifacts.",
     );
   }
   assert.deepEqual(await commandCalls(log), calls, "rejections precede Docker and Helm");
@@ -477,12 +468,12 @@ test("prepareOpenShell rejects source, chart, and image mismatches before cluste
   await chmod(values, 0o755);
   await assert.rejects(prepare(), /chart contents do not match the selected source revision/);
   await rm(values);
-  await symlink(join(env.OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART, "values.yaml"), values);
+  await symlink(join(env.OCC_TEST_OPENSHELL_HELM_CHART, "Chart.yaml"), values);
   await assert.rejects(prepare(), /chart contents do not match the selected source revision/);
   await rm(values);
   await writeFile(values, "replicaCount: 1\n");
   for (const name of ["extra.yaml", "ignored.yaml"]) {
-    const extra = join(env.OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART, name);
+    const extra = join(env.OCC_TEST_OPENSHELL_HELM_CHART, name);
     await writeFile(extra, "replicaCount: 99\n");
     await assert.rejects(prepare(), /chart contents do not match the selected source revision/);
     await rm(extra);
@@ -842,5 +833,146 @@ test("Agent Sandbox installed verification binds readiness and CRI identity to t
       source: agentSandboxControllerForNodes(controllerNodes("arm64")).source,
     }),
     /node platform release/,
+  );
+});
+
+async function startSequenceServer(
+  t: TestContext,
+  responses: readonly { status: number; body?: string }[],
+) {
+  let requests = 0;
+  const server = createServer((_req, res) => {
+    const entry = responses[Math.min(requests, responses.length - 1)] ?? { status: 500 };
+    requests += 1;
+    res.writeHead(entry.status, { "content-type": "application/octet-stream" });
+    res.end(entry.body ?? "");
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const address = server.address() as AddressInfo;
+  return {
+    url: `http://127.0.0.1:${address.port}/artifact`,
+    requests: () => requests,
+  };
+}
+
+test("OpenShell downloads reuse pinned retry (including HTTP 618), timeout signal, and SHA-256 verification", async (t) => {
+  const realFetch = globalThis.fetch;
+
+  await t.test(
+    "acquireOpenShellCharts retries HTTP 618 and rejects mismatched digest without writing file",
+    async (t) => {
+      const clusterName = "openclaw-k8s-openshell-retry";
+      const root = await openShellTestDirectory(t, clusterName);
+      const server = await startSequenceServer(t, [
+        { status: 618 },
+        { status: 200, body: "corrupt-source-archive" },
+      ]);
+      const seenUrls: string[] = [];
+      const seenSignals: boolean[] = [];
+      t.mock.method(globalThis, "fetch", (input: string | URL | Request, init?: RequestInit) => {
+        const target =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        seenUrls.push(target);
+        seenSignals.push(init?.signal instanceof AbortSignal);
+        return realFetch(server.url, init);
+      });
+
+      await assert.rejects(
+        prepareOpenShell({
+          cluster: ownedCluster(root, clusterName),
+          execFile: async (command, args) => {
+            if (command === "kubectl" && args.includes("--dry-run=server")) {
+              throw Object.assign(new Error("rejected"), {
+                stderr: 'Error: violates PodSecurity "restricted:latest"',
+              });
+            }
+            return { stdout: "", stderr: "" };
+          },
+          registerImage: async () => assert.fail("must fail before image registration"),
+          env: {
+            OCC_TEST_KUBERNETES_AGENT_IMAGE: `localhost/agent@sha256:${"a".repeat(64)}`,
+          },
+        }),
+        /OpenShell source archive .* SHA256 mismatch/,
+      );
+      assert.equal(server.requests(), 2);
+      assert.equal(seenUrls.length, 2);
+      assert.ok(
+        seenUrls.every((url) =>
+          url.startsWith("https://codeload.github.com/ai-openshell/openshell/"),
+        ),
+      );
+      assert.deepEqual(seenSignals, [true, true]);
+      await assert.rejects(stat(join(root, "openshell", "source", "openshell-v0.1.11.tar.gz")), {
+        code: "ENOENT",
+      });
+    },
+  );
+
+  await t.test(
+    "acquireOpenShellCharts fails immediately on HTTP 404 without retrying",
+    async (t) => {
+      const clusterName = "openclaw-k8s-openshell-404";
+      const root = await openShellTestDirectory(t, clusterName);
+      const server = await startSequenceServer(t, [{ status: 404 }, { status: 200, body: "late" }]);
+      t.mock.method(globalThis, "fetch", (_input: string | URL | Request, init?: RequestInit) =>
+        realFetch(server.url, init),
+      );
+
+      await assert.rejects(
+        prepareOpenShell({
+          cluster: ownedCluster(root, clusterName),
+          execFile: async (command, args) => {
+            if (command === "kubectl" && args.includes("--dry-run=server")) {
+              throw Object.assign(new Error("rejected"), {
+                stderr: 'Error: violates PodSecurity "restricted:latest"',
+              });
+            }
+            return { stdout: "", stderr: "" };
+          },
+          registerImage: async () => assert.fail("must fail before image registration"),
+          env: {
+            OCC_TEST_KUBERNETES_AGENT_IMAGE: `localhost/agent@sha256:${"a".repeat(64)}`,
+          },
+        }),
+        /OpenShell source archive download failed: HTTP 404 after 1 attempt\(s\)/,
+      );
+      assert.equal(server.requests(), 1);
+    },
+  );
+
+  await t.test(
+    "prepareOpenShellClusterBootstrap default downloader retries HTTP 618 and verifies SHA-256",
+    async (t) => {
+      const root = await openShellTestDirectory(t, "openshell-kubectl-retry");
+      const server = await startSequenceServer(t, [
+        { status: 618 },
+        { status: 200, body: "wrong-kubectl-bytes" },
+      ]);
+      const seenSignals: boolean[] = [];
+      t.mock.method(globalThis, "fetch", (_input: string | URL | Request, init?: RequestInit) => {
+        seenSignals.push(init?.signal instanceof AbortSignal);
+        return realFetch(server.url, init);
+      });
+
+      await assert.rejects(
+        prepareOpenShellClusterBootstrap({
+          directory: root,
+          execFile: async () => assert.fail("must not execute unverified kubectl"),
+          hostPlatform: "linux",
+          hostArch: "x64",
+        }),
+        /kubectl v1\.36\.4 SHA256 mismatch/,
+      );
+      assert.equal(server.requests(), 2);
+      assert.deepEqual(seenSignals, [true, true]);
+      await assert.rejects(stat(join(root, "bin", "kubectl-linux-amd64-v1.36.4")), {
+        code: "ENOENT",
+      });
+    },
   );
 });

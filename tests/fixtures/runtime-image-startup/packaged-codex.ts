@@ -3,11 +3,13 @@ import type { codexRpc, list, parseJson, record, text } from "./wire.ts";
 export async function probePackagedCodex(
   {
     historicalCodex,
+    codexArtifactBinaries,
     verifyPackagedRepositoryRestSkill,
     stagingCodexVersion,
     deadlineMs,
   }: {
     historicalCodex: boolean;
+    codexArtifactBinaries: readonly string[];
     verifyPackagedRepositoryRestSkill: boolean;
     stagingCodexVersion: string;
     deadlineMs: number;
@@ -48,7 +50,9 @@ export async function probePackagedCodex(
   assert.equal(provenance.sourceArchiveSha256, expectedSource.sourceArchiveSha256);
   assert.equal(
     provenance.openclawBridgePatchSha256,
-    "f8d1e51706f59964839d231818909ffb2ee5f6b951385a353a1a4fd07c45e2cc",
+    historicalCodex
+      ? "f8d1e51706f59964839d231818909ffb2ee5f6b951385a353a1a4fd07c45e2cc"
+      : "c2e477ff0acacad2bacac966516d4b36d784caf4624df85a316465ff489bc30f",
   );
   assert.equal(Object.hasOwn(provenance, "openclawConnectPatchSha256"), false);
   if (historicalCodex) {
@@ -74,12 +78,11 @@ export async function probePackagedCodex(
     "openclaw-codex-read-only-paths.patch": provenance.openclawBridgePatchSha256,
     "openclaw-codex-full-access-profile.patch": historicalCodex
       ? "7c95a5a3727bd4c73bb9ccf3022eb4b33d182cd7f6b761dc93ecfe08ef08e27a"
-      : "a2f5fcb96f56a58c5e39d44d3597640d3d0780746ab3ddcb66762630851806d7",
-    "openclaw-google-worker-placeholder.patch": historicalCodex
-      ? "55be2c531b9335da06799f934200bb34a4fbc98608d4433ca6e955bbe966af31"
-      : "cfd027b90c833f0a0266c94e01dc9387143a265c711868d168fb01864468bb38",
+      : "ef0f4c95a58df3ad3c028ca803b067a017f61f993f79a0e00837a471fdc26fe2",
     ...(historicalCodex
       ? {
+          "openclaw-google-worker-placeholder.patch":
+            "55be2c531b9335da06799f934200bb34a4fbc98608d4433ca6e955bbe966af31",
           "openclaw-required-worker-authority-regression.patch":
             provenance.openclawRequiredWorkerAuthorityRegressionPatchSha256,
           "openclaw-control-ui-browser-reconnect.patch":
@@ -91,13 +94,13 @@ export async function probePackagedCodex(
         }
       : {
           "stock-codex-0.164.0-dependency-pin.patch":
-            "c688852ebcf1941452bfcb43ea07b307c4b9e464da444c3d02f4777523eff602",
+            "ff9db6abfacba1b9b8547495bdba6b6fb7c8d3f8cf598ba548c5e97b88bbe041",
           "openclaw-planned-completion.patch":
-            "600f0f401ceedf4f158b3becc85b21404afaea0e14e6fec00851c08637520cbe",
+            "03b782b17e25b741cec081dfe9aaa9f5271589d967b0935c5d1c217b0692971c",
           "openclaw-http-chat-input.patch":
-            "5a90575bfe5c44b76dab5c68d2ab21f219c2e66dc2b3d3d7660da2f70b1b2087",
+            "4df7f017911f9761237e5af4b1a32a46200644b1fd2440e4f8624b821d2a496b",
           "openclaw-node-setup-renewal.patch":
-            "f74c60e4fb562e5528fad7fed32a77d26639dbfed4ab97f5d115bc0a822764b1",
+            "20c24d89c7e4db86a5403d128fe2ee629653ce0d750c9c59169b9747c564d85d",
         }),
   });
   assert.equal(read(provenance.codex).version, stagingCodexVersion);
@@ -165,14 +168,19 @@ export async function probePackagedCodex(
     harnessCodex.startsWith("/"),
     "codexExecutable() fell back to " + harnessCodex + " on PATH " + process.env.PATH,
   );
-  assert.equal(realpathSync(harnessCodex), realpathSync(platformBinary));
+  const executable = realpathSync(harnessCodex);
+  assert.equal(executable, realpathSync(platformBinary));
+  // The historical controller predates OpenShell's binary-scoped artifact rules.
+  if (!historicalCodex) {
+    assert.ok(
+      codexArtifactBinaries.includes(executable),
+      "OpenShell artifact policy does not authorize the packaged Codex executable " + executable,
+    );
+  }
   const platformBinarySha256 = createHash("sha256")
     .update(readFileSync(platformBinary))
     .digest("hex");
-  const platformInventoryPath = relative(
-    "/app/node_modules/openclaw",
-    realpathSync(platformBinary),
-  );
+  const platformInventoryPath = relative("/app/node_modules/openclaw", executable);
   assert.ok(
     !platformInventoryPath.startsWith(".."),
     "Codex platform binary must live under the inventoried OpenClaw package root.",
@@ -207,6 +215,18 @@ export async function probePackagedCodex(
     "Codex platform binary must stay executable.",
   );
   assert.equal(platformInventoryEntry.sha256, platformBinarySha256);
+  if (!historicalCodex) {
+    const host = resolve(dirname(realpathSync(platformBinary)), "codex-code-mode-host");
+    const hostPath = relative("/app/node_modules/openclaw", host);
+    const entry = inventory.map(read).find((item) => item.path === hostPath);
+    assert.ok(entry, "The final runtime inventory must include codex-code-mode-host.");
+    const { accessSync, constants, statSync } = process.getBuiltinModule("node:fs");
+    const info = statSync(host);
+    assert.ok(info.isFile(), "The stock Code Mode host must be a regular file.");
+    accessSync(host, constants.X_OK);
+    assert.equal(entry.mode, info.mode & 0o777);
+    assert.equal(entry.sha256, createHash("sha256").update(readFileSync(host)).digest("hex"));
+  }
   // Codex runs its bundled bubblewrap. A bwrap on PATH would make Codex probe
   // --unshare-user --unshare-net at start, which the reviewed seccomp profile
   // denies, and log a false user-namespace error.
