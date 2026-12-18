@@ -88,13 +88,35 @@ delivery.
 
 ## Managed egress on Helm
 
-`tests/integration/channel-egress-helm-real.test.ts` checks Teams-only,
-Slack-only and combined provider egress through real Envoy. For the Teams cases,
-supply `OCC_TEST_TEAMS_APP_ID`, `OCC_TEST_TEAMS_TENANT_ID` and
-`OCC_TEST_TEAMS_APP_PASSWORD_FILE` as the [Slack Helm setup](slack.md) describes.
-The case uses Microsoft OAuth during deployment. It does not change a Teams
-endpoint or send a Teams message. The [managed egress suite](kubernetes.md)
-covers denied addresses and listener isolation.
+The [Kubernetes configuration lane](../../scripts/ci/test-suites/k3d-fixture-configuration.json)
+runs the [pinned Envoy test](slack.md#slack) on merge and in Full Integration.
+It uses the installed Slack and Teams Driver rules to check which requests
+reach a loopback proxy from each listener. It checks Slack, Microsoft Graph,
+the configured OneDrive host and an unlisted host. It does not deploy Agents.
+
+To check isolation between Pods on a fresh Helm installation, prepare the
+[Slack Live inputs](slack.md#slack), including an authorized `OPENAI_API_KEY`,
+`OCC_TEST_OPENAI_MODEL` and `NODE_BASE_IMAGE`. Reserve the Slack app for this run.
+In the private environment file, set `OCC_TEST_TEAMS_APP_ID` and
+`OCC_TEST_TEAMS_TENANT_ID` to the GUIDs for a dedicated test bot and its tenant.
+Set `OCC_TEST_TEAMS_APP_PASSWORD_FILE` to the path of a private regular file
+that contains the bot password.
+
+```sh
+OCC_TEST_TEAMS_LIVE=1 node --env-file="$TEST_ENV_FILE" scripts/ci/run-tests.ts run slack \
+  --file tests/integration/channel-egress-helm-real.test.ts \
+  --lifecycle complete --attempt "${PRIVATE_FRESH_ATTEMPT:?}"
+```
+
+Use a [new attempt directory](ci/run-lanes.md#run-a-complete-local-attempt). The flag or
+any one of the three bot inputs makes all three mandatory. The test posts to
+Slack and uses Microsoft OAuth. It checks TLS, refusal of another Agent's
+listener, Harness denial and listener removal for Teams-only and combined
+deployments. It does not send a Teams message or change a Teams endpoint.
+Run the whole file. Check `run.json` for a passing
+`Helm retires the listener after Teams-only and combined isolation checks`
+subtest and `result.json` for successful cleanup. A Slack-only result does not
+establish these checks.
 
 ## QA matrix scenario
 
