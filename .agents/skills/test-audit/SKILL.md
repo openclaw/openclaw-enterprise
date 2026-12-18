@@ -22,8 +22,11 @@ Before adding a test, answer all four questions:
    restriction, check what must still work and what must be refused.
 3. Why does existing coverage not already catch that failure? Prefer extending
    an existing case or fixture over duplicating the same proof.
-4. Does it need an export, flag, wrapper, or injection hook that no production
-   caller needs? If so, test at the real owning boundary instead.
+4. Does the test exercise the real decision at its owning boundary? Control
+   inputs through existing dependencies where possible. For example, inject
+   a clock and let the log reader decide when a cursor expires. Don't add
+   production exports, wrappers or flags solely for tests. Never bypass the
+   decision or let deployments select a fake.
 
 A missing answer means the test is not ready. Demonstrate that a bug regression
 test fails on the pre-fix implementation for the intended reason and passes with
