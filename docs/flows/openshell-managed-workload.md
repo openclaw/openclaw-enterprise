@@ -225,11 +225,22 @@ classification does not apply to Agent revision cleanup.
 
 #### Stop and replacement ordering
 
-OCE requires a confirmed stop before replacement. A retry reads the Sandbox
+OCE requires a confirmed stop before replacement. Replacement admission
+first checks every predecessor’s retained Sandbox through the Compute
+`assertRevisionReplaceable` hook: a Sandbox whose stored template still
+carries client Pod labels (created before this change) is refused with
+`SANDBOX_RECREATION_REQUIRED` before any predecessor state changes —
+phase stays as-is, credentials stay open, and the serving workload keeps
+running. Recover by copying the serving Agent’s files, creating a
+replacement Agent, and deleting the original.
+
+For compatible predecessors, a retry reads the Sandbox
 and repeats the stop if needed within the worker's convergence limits.
 Cancellation removes a pending stop before admission. After admission OpenShell
 finishes the stop despite disconnection, serializing subsequent lifecycle calls.
-This ordering covers one worker. Provider writes and exposure withdrawal need
+Explicit Agent Stop does not call the replaceability hook: an operator can
+always stop a running Agent regardless of its retained layout. This
+ordering covers one worker. Provider writes and exposure withdrawal need
 separate verification.
 
 ## Debugging and Verification
