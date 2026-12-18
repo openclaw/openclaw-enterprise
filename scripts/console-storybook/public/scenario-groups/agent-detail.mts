@@ -20,7 +20,12 @@ import type { installFixture } from "../fixtures.mts";
 import type { servePluginDiscovery } from "../plugin-discovery-fixture.mts";
 import { retiredDeploymentRules } from "../deployment-fixture.mts";
 import { click } from "../create-agent-form-data.mts";
-import { previewChannelProxyCredential, previewTemplateSource } from "./credential-sources.mts";
+import {
+  previewChannelProxyCredential,
+  previewModelSources,
+  previewResearchAccount,
+  previewTemplateSource,
+} from "./credential-sources.mts";
 import {
   calendarPlugin,
   googleWorkspaceEntry,
@@ -69,6 +74,7 @@ type AgentDetailScenario = {
   pluginCapabilities?: PluginFieldsOptions["capabilities"];
   pluginDiscovery?: Parameters<typeof servePluginDiscovery>[0];
   oauthCatalog?: string;
+  modelProviderId?: string;
   firstDeploymentFailed?: true;
   scrollToTabs?: false;
   readOnlyPermissionSummary?: true;
@@ -1384,6 +1390,28 @@ export function createAgentDetailScenarios({
           'Replace the draft with {"sample":{"enabled":true,"driverPolicy":{"destructiveEnabled":1e400}}}. Collapse the JSON editor and choose Save plugin selections. The editor opens and takes focus with a number-range error; no save request starts.',
           "Open Configure plugins. The existing invalid-JSON guidance appears, focus stays in the dialog, and the raw draft remains unchanged. Correct the number before using policy controls.",
           'Close Configure plugins. Paste {"sample":{“enabled":false}} into Plugin selections JSON. Tab to Save plugin selections and press Enter. Replace the curly quote at the cursor with a straight double quote. The error clears without saving the draft.',
+        ],
+      },
+      agentProviderMethod: {
+        group: "Pages/Agent detail",
+        name: "Change provider authentication",
+        path: `${draft}&tab=credentials`,
+        modelProviderId: "mpr_00000000-0000-4000-8000-000000000027",
+        dedicatedModelDelivery: "proxy",
+        oauthCatalog: "model-providers",
+        initialCredentialSources: [
+          {
+            ...previewModelSources[0],
+            name: "Research inference key",
+            config: {},
+            connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000024",
+          },
+          previewResearchAccount,
+        ],
+        description: "Replace the draft’s API key with an account for the same provider.",
+        steps: [
+          "Check that Research shared shows the current API key.",
+          "Select Research account in Model credential. Check the replacement before saving.",
         ],
       },
       agentAuthenticationRequiredFields: {
@@ -4786,6 +4814,53 @@ export function createAgentDetailScenarios({
         actions: [click("Deploy new version")],
         description:
           "A typed conflict shows the API's sentence, which names the setting to change. No version is created.",
+      },
+      deployRequiresStop: {
+        group: "Pages/Agent detail",
+        name: "Stop required before deploying a new version",
+        path: draft,
+        deployed: true,
+        auth: "api-source",
+        dedicatedModelDelivery: "proxy",
+        rules: [
+          {
+            method: "POST",
+            suffix: "/deploy",
+            status: 409,
+            code: "RESOURCE_CONFLICT",
+            message:
+              "Stop the current version to remove its access to managed credentials. On the Configuration tab, select Stop Agent in Danger zone. Use Refresh stop status until you see No current version, then deploy again. Ask an operator to stop it if needed.",
+          },
+        ],
+        description: "The current Agent version uses managed credentials and must stop first.",
+        steps: [
+          "Select Deploy new version. Read why the current version must shut down and what to check before retrying.",
+          "In Danger zone, select Stop Agent and check that the confirmation names the same Agent. Cancel to replay the refusal.",
+        ],
+      },
+      deployStopAlreadyRequested: {
+        group: "Pages/Agent detail",
+        name: "Stop already requested",
+        path: draft,
+        deployed: true,
+        stopped: true,
+        auth: "api-source",
+        dedicatedModelDelivery: "proxy",
+        rules: [
+          {
+            method: "POST",
+            suffix: "/deploy",
+            status: 409,
+            code: "RESOURCE_CONFLICT",
+            message:
+              "Stop has been requested. On the Configuration tab, use Refresh stop status in Danger zone until you see No current version, then deploy again. Ask an operator to check the Stop status if needed.",
+          },
+        ],
+        description: "Stop was requested and the previous version is still selected for service.",
+        steps: [
+          "Select Deploy new version. Check that the refusal sends you to Refresh stop status.",
+          "In Danger zone, select Refresh stop status and check that the current version is still listed.",
+        ],
       },
       deployOpensVersion: {
         group: "Pages/Agent detail",

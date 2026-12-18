@@ -1093,6 +1093,13 @@
       "when": 1787000000158,
       "tag": "0158_retire_saved_repository_policy",
       "breakpoints": true
+    },
+    {
+      "idx": 159,
+      "version": "7",
+      "when": 1787000000159,
+      "tag": "0159_model_provider_templates",
+      "breakpoints": true
     }
   ]
 }

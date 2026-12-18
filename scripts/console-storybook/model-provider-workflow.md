@@ -46,28 +46,33 @@ where the member cannot create Agents. The provider list should disappear.
 Switch back to Engineering to restore it. In **Creator Unavailable**,
 retry the request and check that the providers appear.
 
-Open **Pages/Model providers → Administrator**. Edit **Team gateway**. Check
-that the POST request uses `10.42.0.12:8443` and that the form lists Dedicated
-OpenClaw for Chat Completions. Cancel. Select **Add model provider** and
-enter a name and `https://models.example.com/team/ai/`. For **OpenAI Responses**,
-check that the preview shows `POST https://models.example.com/team/ai/responses`.
-Select **Create connection template** and verify the host, port 443 and the same
-POST path. Save the Template. Select **Specific models**, enter a model ID,
-choose the default and save the provider.
-Reopen the provider and change **API format** to **OpenAI Chat Completions**.
-Check that the path changes to `/team/ai/chat/completions` and that the previous
-Template no longer matches.
+In **Pages/Model providers → Administrator**, edit **Team gateway**.
+Check the POST to `10.42.0.12:8443` and Dedicated OpenClaw for Chat Completions.
+Cancel. In **Add model provider**, enter a name and
+`https://models.example.com/team/ai/`. For **OpenAI Responses**, expect
+`POST https://models.example.com/team/ai/responses`. Choose **Create connection template**.
+Verify the host, port 443 and POST path. Save the Template.
+Under **Specific models**, enter a default model ID and save.
+Reopen and switch to **OpenAI Chat Completions**.
+`/team/ai/chat/completions` no longer matches the Template. Cancel.
 
-Edit **Research OAuth**. The matching Connection Templates include **Research
-sign-in · OAuth account** and **Research inference API · API key**.
-Open **Pages/Create Agent → Saved provider with an OAuth account**. Choose
-**Connect account…** and select **Research client**. Check that the dialog
-has no API key field. Cancel before sign-in. Choose **Research account** and
-check the model list. The preview simulates a connected account and discovery.
+Open **Add model provider → Presets**. Choose **Google Vertex AI**, enter
+`demo-project` and select **Apply preset**. Check the global Chat Completions
+POST and the starter model without discovery. Cancel.
+
+Edit **Research inference**. Select both templates, save and reopen. Both
+should stay checked. Clear both and verify that you cannot save.
+
+In **Pages/Create Agent → Saved provider with a key and an account**, switch
+from **Research key · 32B only** to **Research account** in **Model credential**.
+Three models replace one. Choose **Add new credential…**, **Research sign-in**
+and **Research client**. Cancel before sign-in.
 In **Connect model account denied**, check that the permission error prevents
 sign-in.
+In **Pages/Agent detail → Change provider authentication**, replace the draft key
+with **Research account**.
 
-In **Proxy without saved model providers**, check that **Research OAuth** and
+In **Proxy without saved model providers**, check that **Research shared** and
 **Add model provider** are unavailable. For the built-in **OpenAI** provider,
 check that you can still select **Research model** as the API key credential.
 

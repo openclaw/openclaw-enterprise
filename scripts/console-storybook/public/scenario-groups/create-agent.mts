@@ -446,6 +446,7 @@ export const createAgentFormScenarios = {
     description:
       "Register an endpoint and choose the Namespace key without leaving the Agent draft.",
     steps: [
+      "Open Add model provider → Presets. Choose Google Vertex AI and apply the preset for demo-project. Create a matching template and add a second model. Save and check that the draft selects Google Vertex AI and Dedicated OpenClaw. Select both models. Reload.",
       "Select Add model provider. Enter a name and https://10.42.0.12:8443/v1.",
       "Select OpenAI Chat Completions. Check the request preview and select Team gateway's template.",
       "Keep All discovered models. Check the GET /v1/models preview and save the provider.",
@@ -477,14 +478,13 @@ export const createAgentFormScenarios = {
   },
   createOAuthModelProvider: {
     ...oauthProviderForm,
-    name: "Saved provider with an OAuth account",
+    name: "Saved provider with a key and an account",
     initialCredentialSources: [previewResearchAccount, ...providerForm.initialCredentialSources],
-    description:
-      "Use an existing account or connect another account with the provider’s OAuth template.",
+    description: "Select a key or an OAuth account for the same provider.",
     steps: [
-      "Choose Connect account… and select Research client. Check that the form requests no API key. Cancel.",
-      "Choose Research account. Check the discovered models and set the default.",
-      "Switch to Research inference. Check that the account clears and the picker offers API keys instead.",
+      "Choose Research key · 32B only. Switch to Research account in the same picker. Three models replace one.",
+      "Choose Add new credential… and Research sign-in. Select Research client. Cancel before sign-in.",
+      "Switch to Research inference. Check that the picker now offers only keys.",
     ],
   },
   createOAuthModelProviderDenied: {
@@ -502,7 +502,7 @@ export const createAgentFormScenarios = {
     nativeWorkerSupport: false,
     openclawExecutionModes: [],
     description:
-      "The catalog includes Research OAuth, but this proxy supports only the built-in OpenAI preset.",
+      "The catalog includes Research shared, but this proxy supports only the built-in OpenAI preset.",
     steps: [
       "Check that Provider offers no saved providers and Add model provider is hidden.",
       "Choose Research model under Model credential. Check that Codex uses an OpenAI API key.",

@@ -2134,11 +2134,13 @@ function repositories(
     },
   };
   const storeProvider = (provider: ModelProvider) => {
-    const template = snapshot.connectionTemplates.get(provider.connectionTemplateId);
-    if (!template || template.namespaceId !== undefined) {
-      throw new ScopeViolationError(
-        "The model provider needs an Installation Connection Template.",
-      );
+    for (const id of provider.connectionTemplateIds) {
+      const template = snapshot.connectionTemplates.get(id);
+      if (!template || template.namespaceId !== undefined) {
+        throw new ScopeViolationError(
+          "The model provider needs Installation Connection Templates.",
+        );
+      }
     }
     snapshot.modelProviders.set(provider.id, immutableCopy(provider));
   };
@@ -2225,8 +2227,8 @@ function repositories(
         return false;
       }
       if (
-        [...snapshot.modelProviders.values()].some(
-          (provider) => provider.connectionTemplateId === templateId,
+        [...snapshot.modelProviders.values()].some((provider) =>
+          provider.connectionTemplateIds.includes(templateId),
         ) ||
         [...snapshot.credentialSources.values()].some(
           (source) =>

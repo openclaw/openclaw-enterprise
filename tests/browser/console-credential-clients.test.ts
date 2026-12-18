@@ -672,12 +672,13 @@ test("an administrator publishes a model provider with a matching static templat
 
   // Chat Completions on the same host needs a different request authorization.
   const format = editor.getByLabel("API format", { exact: true });
-  const selected = editor.getByRole("combobox", { name: "Connection template", exact: true });
+  const selected = editor.getByRole("checkbox", { name: "Team gateway · API key" });
   await format.selectOption("openai-completions");
-  assert.equal(await selected.inputValue(), "");
+  assert.equal(await selected.count(), 0);
   await editor.getByText("POST https://10.42.0.12:8443/team/ai/chat/completions").waitFor();
   await format.selectOption("openai-responses");
-  assert.equal(await selected.inputValue(), approved.id);
+  assert.ok(await selected.isChecked());
+
   // Discovery is an optional control-plane request, never an extra template destination.
   await editor.getByRole("radio", { name: "Specific models" }).check();
   const filter = editor.getByRole("checkbox", { name: /Show only models/ });
@@ -697,10 +698,11 @@ test("an administrator publishes a model provider with a matching static templat
   assert.ok(await edit.getByRole("radio", { name: "Specific models" }).isChecked());
   assert.ok(await edit.getByRole("checkbox", { name: /Show only models/ }).isChecked());
   assert.equal(await edit.getByLabel("Default model", { exact: true }).inputValue(), "qwen3-32b");
-  assert.equal(
-    await edit.getByLabel("Connection template", { exact: true }).inputValue(),
-    approved.id,
-  );
+  const choice = edit.getByRole("checkbox", { name: "Team gateway · API key" });
+  assert.ok(await choice.isChecked());
+  await choice.uncheck();
+  await edit.getByRole("button", { name: "Save provider" }).click();
+  await edit.getByText("Choose at least one matching connection template.").waitFor();
 
   // The same member can create Agents in only one of two readable Namespaces.
   const team = await fixture.createNamespace("Research", { ready: true });

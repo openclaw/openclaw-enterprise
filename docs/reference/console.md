@@ -280,8 +280,9 @@ For an unavailable gateway, follow the
 
 ## Open the native admin UI
 
-When browser access is available, the Agent header shows **Open chat** for
-`operate` or **Open Agent UI** for `administer`. See [native access](agent-native-admin.md).
+The header shows **Open chat** for `operate` or **Open Agent UI** for
+`administer` when [browser access](agent-native-admin.md) is available.
+Deployment success triggers another check.
 
 After a denied status check, the link stays hidden across navigation, reloads
 and background updates. If you regain access, click **Refresh** in the page
