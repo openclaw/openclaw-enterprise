@@ -182,6 +182,16 @@ export const previewWorkloadIdentity = {
   serviceAccountEmail: "vertex@example.iam.gserviceaccount.com",
   connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000031",
 } satisfies CredentialSourceResponse["data"];
+const reportsReaderId = "cs_00000000-0000-4000-8000-000000000023";
+export const previewReportsReader = {
+  ...previewWorkloadIdentity,
+  id: reportsReaderId,
+  ref: { kind: "credential_source", namespaceId, id: reportsReaderId },
+  name: "Reports reader",
+  serviceAccountEmail: "reports@example.iam.gserviceaccount.com",
+  connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000023",
+  directCapable: true,
+} satisfies CredentialSourceResponse["data"];
 export const vertexBaseUrl = new URL(
   "https://us-central1-aiplatform.googleapis.com/v1/projects/example/locations/us-central1/endpoints/openapi",
 );

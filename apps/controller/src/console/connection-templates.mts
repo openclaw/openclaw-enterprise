@@ -542,7 +542,7 @@ export function openConnectionTemplateEditor(
     examples?: readonly TemplateDraft[];
     initialAvailability?: string | null;
     lockAvailability?: boolean;
-    destinationsOnly?: boolean;
+    modes?: readonly TemplateMode[];
     example?: TemplateDraft | undefined;
     currentNamespace: string | null;
     template?: ConnectionTemplate | undefined;
@@ -572,12 +572,15 @@ export function openConnectionTemplateEditor(
     scope.value = options.initialAvailability ?? installationWide;
     scope.disabled = !!options.lockAvailability;
   }
+  const modes = options.modes ?? (Object.keys(templateAuthentication) as TemplateMode[]);
   const mode = element(
     "select",
-    { id: "connection-template-authentication", disabled: !!template },
-    ...Object.entries(templateAuthentication).map(([value, { label }]) => option(value, label)),
+    { id: "connection-template-authentication", disabled: !!template || modes.length === 1 },
+    ...modes.map((value) => option(value, templateAuthentication[value].label)),
   );
-  mode.value = version?.mode ?? "oauth";
+  if (version) {
+    mode.value = version.mode;
+  }
   const oauthSetup = element(
     "select",
     { id: "connection-template-oauth-setup" },
@@ -1144,6 +1147,9 @@ export function openConnectionTemplateEditor(
         trigger.focus();
       }
       const importer = templateImport((draft) => {
+        if (!modes.includes(draft.mode)) {
+          return "To connect an account, import an OAuth template.";
+        }
         finish();
         apply(draft);
         if (dialog.open) {
@@ -1193,9 +1199,7 @@ export function openConnectionTemplateEditor(
         start.value = previous;
         importJson(start, showImported);
       });
-    } else if (options.destinationsOnly) {
-      mode.querySelector('option[value="oauth"]')?.remove();
-    } else {
+    } else if (modes.includes("oauth")) {
       const load = button("Import JSON", () => importJson(load), {
         tone: "link",
         size: "sm",

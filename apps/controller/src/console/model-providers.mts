@@ -687,7 +687,7 @@ export function openModelProviderEditor(
       currentNamespace: null,
       initialAvailability: null,
       lockAvailability: true,
-      destinationsOnly: true,
+      modes: ["static", "gcp-workload-identity"],
       example: {
         displayName: name.value.trim(),
         mode: "static",

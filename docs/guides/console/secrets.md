@@ -24,6 +24,12 @@ read it.
 Creating a Source does not give an Agent access. Select the Source where the
 Agent needs the credential. This requires `operate` on that Source.
 
+For direct API access, open **Direct API credentials** on the Agent. Select
+the Source and name its placeholder, for example `REPORTS_TOKEN`. Check
+[all requests on the Template](../../reference/credential-sources.md#bind-a-source-to-an-agent)
+before you deploy. A Google service account does not need a Model Provider
+to call an API.
+
 For [saved Model Providers](../../reference/drivers/kubernetes-compute/model-provider.md#saved-model-providers),
 select a Source under **Model credential** in Create Agent. To enter a key or
 sign in, select **Add new credential…**. Choose a Template if prompted. Another Agent in the same Namespace can

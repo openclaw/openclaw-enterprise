@@ -1550,6 +1550,20 @@ test("A Namespace publisher can import without Agents, then an Agent owner can s
     await editor.getByLabel("MCP server URL").inputValue(),
     "https://reports.example.com/mcp",
   );
+  // Connecting an account needs OAuth. An existing service account is selected on the slot.
+  const authentication = editor.getByLabel("Authentication method");
+  assert.deepEqual(await authentication.locator("option").allTextContents(), ["OAuth"]);
+  await editor.getByRole("button", { name: "Import JSON" }).click();
+  await editor.getByLabel("Template JSON").fill(
+    JSON.stringify({
+      displayName: "Reports",
+      mode: "gcp-workload-identity",
+      destinations: [{ host: "reports.example.com", port: 443, path: "/mcp", methods: ["POST"] }],
+    }),
+  );
+  await editor.getByRole("button", { name: "Use JSON" }).click();
+  await editor.getByText("To connect an account, import an OAuth template.").waitFor();
+  await editor.getByRole("button", { name: "Cancel", exact: true }).click();
   // The plugin URL is a starting point. Compatibility matters when selecting a saved template.
   const reports = "https://reports.example.com/mcp";
   async function reviewImport(settings: Record<string, unknown>) {

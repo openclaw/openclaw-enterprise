@@ -1,6 +1,6 @@
 ---
 status: Proposed
-implementation_status: Partially implemented
+implementation_status: Implemented
 author: stevenlee-oai
 ---
 
@@ -129,7 +129,8 @@ Agent editor selects an existing Source, not a new sign-in.
   Templates when different callers need different access.
 - **Plugin:** A Plugin Driver can offer a WIF Source for a Bearer token slot.
   OCC admits only requests that both the Plugin and the Template allow.
-  For MCP, check the approved server and method before tool discovery too.
+  For MCP, check the approved server and method before each discovery request.
+  At runtime, the [MCP transport limits](../../docs/reference/drivers/credential-proxy.md#limits) apply.
   WIF cannot stand in for a user's OAuth consent.
 - **Model:** Keep the exact inference request. Do not grant the Template's
   other requests to the model binding.
@@ -183,5 +184,5 @@ groups explicit `methods` on each destination for both WIF and static keys.
 [#8913](https://github.com/openclaw/openclaw-enterprise/pull/8913) implements
 [Source registration](../../docs/reference/credential-sources.md#register-a-source)
 and verifies the configured federation source before issuance and renewal.
-The [implementation plan](../plans/20261218-gcp-workload-identity.md) tracks
-the direct API and Plugin work and the remaining live checks.
+Agents can use that Source for model, direct API or compatible Plugin bindings.
+See the [verification limits](../plans/20261218-gcp-workload-identity.md#verification).

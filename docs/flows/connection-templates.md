@@ -1,7 +1,7 @@
 ---
 created: "2026-11-04"
 updated: "2026-12-18"
-last_updated_session: authoring-run/caa935ab-d702-49a4-b00e-0fbe8b0dc7b4
+last_updated_session: "authoring-run/f8ccd666-2056-46cb-aa2c-6f9b7f68eaed"
 ---
 
 # How OCC saves a connection template
@@ -64,11 +64,11 @@ the bundled plugin, not imported JSON. For [Google Workspace](../../apps/control
 it builds the API link from selected servers and lists distinct scopes for Data Access.
 OCC checks Installation administration and Namespace access on save.
 
-Each version records `mode`, `destinations` and, for OAuth, `oauthMetadata`.
-Static and Google workload identity Templates require explicit methods.
+OCC stores immutable `mode` on the Template. Versions hold destinations and OAuth settings, if applicable.
+For static keys and Google workload identity,
 `packages/occ/src/state/postgres-connection-templates.ts:insertVersion` stores
-one entry per request. `explicitVersionFromRow` groups methods by host, port
-and path. Reordering and renaming preserve the version. Other changes create one. [Audit delivery](audit-ledger.md) follows commit.
+explicit methods per request. `explicitVersionFromRow` groups them by host, port
+and path. Reordering and renaming preserve the version. [Audit delivery](audit-ledger.md) follows commit.
 
 Manual OAuth uses administrator-supplied HTTPS endpoints.
 **Use shared callback URL** defaults off and requires the exact `iss` on every response, including errors.
@@ -262,6 +262,7 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 
 ## Changelog
 
+- 2026-12-18 23:26: Store mode on the Template. (authoring-run/f8ccd666-2056-46cb-aa2c-6f9b7f68eaed - 210a6aace3a652e305bf7525f329b547b9c99521)
 - 2026-12-18 22:48: Share explicit methods between static and Google workload identity Templates. (authoring-run/caa935ab-d702-49a4-b00e-0fbe8b0dc7b4 - e8697cb92a6973e535dd6bb9cf9f3caad671cd3e)
 
 - 2026-12-18 21:34: Group methods per destination and separate authentication. (authoring-run/fa5d79c0-56ca-4b4f-98bb-c9d3f9105bf0 - 3ddcd2cebb899f4b640fde06ec3395951ff617d4)
