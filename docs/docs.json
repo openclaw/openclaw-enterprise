@@ -409,6 +409,7 @@
               "reference/credential-sources/protected-repository-metadata",
               "reference/security/credential-proxy",
               "reference/configuration/secrets",
+              "reference/configuration/runtime-schema",
               "reference/security/runtime-isolation",
               "reference/agents",
               "reference/agents/workspace-files",
@@ -562,6 +563,10 @@
                       {
                         "page": "reference/drivers/slack-channel",
                         "label": "Slack Directory"
+                      },
+                      {
+                        "page": "reference/drivers/teams-channel",
+                        "label": "Teams Directory"
                       }
                     ]
                   },
@@ -649,6 +654,10 @@
                   {
                     "page": "guides/integrations/slack",
                     "label": "Slack"
+                  },
+                  {
+                    "page": "guides/integrations/teams",
+                    "label": "Microsoft Teams"
                   }
                 ]
               }
@@ -1107,6 +1116,7 @@
               "testing/native-agent-browser",
               "testing/populated-controller-return",
               "testing/slack",
+              "testing/teams",
               "testing/plugins",
               "testing/openshell",
               "testing/openshell-git-replacement",
@@ -1119,7 +1129,8 @@
               "testing/static-egress",
               "testing/static-egress-upgrade",
               "testing/protected-repository-custody",
-              "testing/sandbox-github-actions"
+              "testing/sandbox-github-actions",
+              "testing/sandbox-network-policy"
             ]
           },
           {
@@ -1407,6 +1418,7 @@
               "flows/platform-console/observability-link",
               "flows/configuration-driver",
               "flows/configuration-driver/persistence-and-revisions",
+              "flows/agent-configuration-schema",
               "flows/local-password-authentication",
               "flows/scim-provisioning",
               "flows/namespace-iam-policy",
@@ -1427,6 +1439,7 @@
               "flows/agent-plugins",
               "flows/agent-channel-directory",
               "flows/channel-egress",
+              "flows/agent-channel-ingress",
               "flows/agent-plugin-approvals",
               "flows/agent-provisioning",
               "flows/agent-native-admin",

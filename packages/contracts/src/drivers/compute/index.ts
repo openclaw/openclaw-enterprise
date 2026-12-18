@@ -316,12 +316,6 @@ export interface ComputeDriver extends Driver {
    */
   requiresStoppedPredecessors?(revision: AgentRevision): boolean;
   getRuntimeImages?(revision: AgentRevision): Promise<readonly RuntimeImage[]>;
-  /** Read-only native model discovery; supplied credentials must never be persisted. */
-  discoverHarnessModels?(input: {
-    readonly authMethod: "api_key" | "codex_pat";
-    readonly provider: string;
-    readonly apiKey: string;
-  }): Promise<readonly { readonly id: string; readonly name: string }[]>;
   validateAgentProvisioning?(input: ComputeAgentProvisioningInput): void;
   /**
    * Side-effect-free deployment admission check of the caller's native gateway settings.

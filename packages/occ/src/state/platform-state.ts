@@ -1,6 +1,7 @@
 import type { InstallationSandboxNetworkPolicyCeiling } from "@openclaw-enterprise/contracts";
 import { BackgroundAuditDelivery } from "@openclaw-enterprise/audit";
 import { GIT_SOURCE_GRACE_MS } from "../ports/credential-sources.ts";
+import { canonicalProvisioningJson } from "../agent-provisioning.ts";
 import { connectionCallbackPath, matchesOAuthTemplate } from "../oauth-template.ts";
 import type { SelectedPluginBinding } from "../plugin-credential-bindings.ts";
 import {
@@ -80,7 +81,10 @@ import type {
   StoredCredentialClient,
 } from "../ports/credential-clients.ts";
 import type { TokenServiceInstance } from "../ports/token-service.ts";
-import { validateSandboxNetworkGrants } from "@openclaw-enterprise/contracts";
+import {
+  validatePublicOnlyAdditions,
+  validateSandboxNetworkGrants,
+} from "@openclaw-enterprise/contracts";
 import { RepositoryTransactionLifetime } from "../ports/transaction.ts";
 import { bindPlatformUnitOfWork } from "../ports/platform-unit-of-work.ts";
 import { createPlatformReadView } from "../ports/platform-read-view.ts";
@@ -491,7 +495,11 @@ export function credentialSourcesMatch(
   const bindings = (revision.credentialDeployment?.bindings ?? []).filter(
     (binding) => binding.consumer.kind === "plugin",
   );
-  if (selected.length > 0 || bindings.length > 0) {
+  if (
+    selected.length > 0 ||
+    bindings.length > 0 ||
+    revision.plugins?.publicNetworkRequests?.length
+  ) {
     if (!owner.plugins || !isDeepStrictEqual(revision.plugins?.driver, owner.pluginDriver)) {
       return false;
     }
@@ -666,6 +674,30 @@ function validCredentialSourceSnapshots(value: unknown): boolean {
   });
 }
 
+/** A public Plugin request must be one of the approved matches in this same revision. */
+export function validRevisionPlugins(
+  plugins: AgentRevision["plugins"],
+  deployment: AgentRevision["credentialDeployment"],
+  operation: "read" | "write",
+): boolean {
+  if (!validPluginRevisionState(plugins)) {
+    return false;
+  }
+  if (!plugins || !deployment) {
+    return plugins?.publicNetworkRequests === undefined;
+  }
+  const requests = plugins.publicNetworkRequests;
+  if (!requests) {
+    // Historical revisions remain readable for cleanup. Worker refuses to run them.
+    return operation === "read";
+  }
+  if (!requests.length) {
+    return true;
+  }
+  const allowed = new Set(deployment.networkAccessPolicy.allowed.map(canonicalProvisioningJson));
+  return requests.every(({ request }) => allowed.has(canonicalProvisioningJson(request)));
+}
+
 type RevisionCredentialSnapshot = Pick<
   AgentRevision,
   | "namespaceId"
@@ -829,7 +861,7 @@ function assertAdmittedAgentRevision(revision: AgentRevision): void {
       )) ||
     Object.hasOwn(revision, "serviceAccount") ||
     credentialIssue !== undefined ||
-    !validPluginRevisionState(revision.plugins) ||
+    !validRevisionPlugins(revision.plugins, revision.credentialDeployment, "write") ||
     !validPluginApprovers(revision.pluginApprovers)
   ) {
     throw new ScopeViolationError(
@@ -3362,6 +3394,7 @@ function repositories(
         ) {
           throw new ScopeViolationError("Invalid SandboxPolicy application ownership or snapshot.");
         }
+        validatePublicOnlyAdditions(application.snapshot);
         if (application.id === previousApplication?.id) {
           const {
             state: _state,

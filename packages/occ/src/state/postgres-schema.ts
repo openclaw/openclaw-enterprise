@@ -789,6 +789,10 @@ export const agentRevisions = occSchema.table(
       sql`occ.sandbox_deployment_network_grants_are_valid(${table.admittedSpec})`,
     ),
     check(
+      "agent_revisions_network_selectors",
+      sql`occ.sandbox_revision_network_is_current(${table.admittedSpec})`,
+    ),
+    check(
       "agent_revisions_admitted_snapshot",
       sql`(${table.admittedSpec} ?& ARRAY['configuration_id', 'configuration_generation', 'harness'])
         AND jsonb_typeof(${table.admittedSpec}->'configuration_id') = 'string'
@@ -3199,6 +3203,7 @@ export const modelProviders = occSchema.table(
     displayName: text("display_name").notNull(),
     baseUrl: text("base_url").notNull(),
     protocol: text("protocol").$type<ModelProvider["protocol"]>().notNull(),
+    discovery: text("discovery").$type<NonNullable<ModelProvider["discovery"]>>(),
     models: jsonb("models").$type<ModelProvider["models"]>().notNull(),
     defaultModelId: text("default_model_id"),
     connectionTemplateId: text("connection_template_id")
@@ -3219,13 +3224,17 @@ export const modelProviders = occSchema.table(
       "model_providers_protocol_check",
       sql`${table.protocol} IN ('openai-responses', 'openai-completions')`,
     ),
+    check("model_providers_discovery_check", sql`${table.discovery} IN ('all', 'specific')`),
     check(
       "model_providers_models_check",
-      sql`jsonb_typeof(${table.models}) = 'array' AND jsonb_array_length(${table.models}) BETWEEN 1 AND 256`,
+      sql`jsonb_typeof(${table.models}) = 'array' AND jsonb_array_length(${table.models}) <= 256`,
     ),
     check(
       "model_providers_check",
-      sql`${table.defaultModelId} IS NULL OR ${table.models} @> jsonb_build_array(jsonb_build_object('id', ${table.defaultModelId}))`,
+      sql`${table.discovery} IS NOT DISTINCT FROM 'all' OR (
+        jsonb_array_length(${table.models}) > 0 AND
+        (${table.defaultModelId} IS NULL OR ${table.models} @> jsonb_build_array(jsonb_build_object('id', ${table.defaultModelId})))
+      )`,
     ),
   ],
 );

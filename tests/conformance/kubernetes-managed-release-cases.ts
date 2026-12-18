@@ -13,6 +13,7 @@ import {
   type ManagedMcpInstall,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import {
+  ANY_EXECUTABLE,
   canonicalPluginPackageContent,
   pluginReleaseSummary,
   normalizeSecretBindings,
@@ -193,7 +194,7 @@ export function stagedManagedRelease(
   } as const;
   const sourceRef = (id: string) => ({ kind: "credential_source", id, namespaceId }) as const;
   const modelRoute: DeploymentRequestMatch = {
-    binary: harnessId === "codex" ? OPEN_SHELL_CODEX_BINARIES[0]! : "/usr/local/bin/node",
+    binary: ANY_EXECUTABLE,
     host: "api.openai.com",
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
@@ -282,14 +283,7 @@ export function stagedManagedRelease(
         implementation: sandbox.implementation,
         version: 1,
         defaults: {},
-        additions: [
-          {
-            id: "model",
-            binary: modelRoute.binary,
-            host: modelRoute.host,
-            ports: modelRoute.ports,
-          },
-        ],
+        additions: [],
       },
       credentialDeployment: {
         driver: registration.ref,
@@ -372,7 +366,12 @@ export function managedSandbox(
 ): SandboxDriver {
   return {
     ...nativeSandboxIdentity(),
-    networkPolicy: { wildcards: false, portRanges: false, live: false },
+    networkPolicy: {
+      distinguishesExecutable: true,
+      wildcards: false,
+      portRanges: false,
+      live: false,
+    },
     admitNetworkPolicy() {
       assert.fail("Preparation consumes the already-admitted policy");
     },

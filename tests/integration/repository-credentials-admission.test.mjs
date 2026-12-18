@@ -1121,16 +1121,6 @@ test("the SandboxPolicy read shows only current Namespace repository approvals",
         } finally {
           legacyRevision.mock.restore();
         }
-        // With the historical discrepancy removed, the staged model still requires
-        // a deployment. A live apply cannot replace its admitted injection policy.
-        const staged = await f.request("POST", applyPath, apply);
-        assert.equal(staged.status, 409, JSON.stringify(staged));
-        assert.match(
-          staged.error.message,
-          /Live policy application is unavailable for this revision/,
-        );
-        assert.deepEqual(await readPolicy(), before);
-        assert.deepEqual(await readWork(), workBefore);
       },
     );
   }

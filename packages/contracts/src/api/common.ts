@@ -489,14 +489,21 @@ export const SecretValue = Type.String({
 
 export const AgentRuntimeCredentialsBody = Type.Object({}, { additionalProperties: false });
 
-export const DiscoverAgentModelsBody = Type.Object(
-  {
-    provider: Type.Union([Type.Literal("openai"), Type.Literal("anthropic")]),
-    authMethod: Type.Union([Type.Literal("api_key"), Type.Literal("codex_pat")]),
-    apiKey: Type.String({ minLength: 1, maxLength: 8192, pattern: "\\S", writeOnly: true }),
-  },
-  { additionalProperties: false },
-);
+export const DiscoverAgentModelsBody = Type.Union([
+  Type.Object(
+    { modelProviderId: ModelProviderId, sourceId: CredentialSourceId },
+    { additionalProperties: false, title: "Saved Model Provider and Namespace Credential Source" },
+  ),
+  Type.Object(
+    {
+      provider: Type.Union([Type.Literal("openai"), Type.Literal("anthropic")]),
+      authMethod: Type.Union([Type.Literal("api_key"), Type.Literal("codex_pat")]),
+      apiKey: Type.String({ minLength: 1, maxLength: 8192, pattern: "\\S", writeOnly: true }),
+    },
+    { additionalProperties: false, title: "Built-in provider and supplied credential" },
+  ),
+]);
+export type DiscoverAgentModelsBody = Type.Static<typeof DiscoverAgentModelsBody>;
 
 export const PLUGIN_CATALOG_HARNESSES = ["openclaw", "codex"] as const;
 export const PluginCatalogHarnessId = Type.Union(
@@ -1106,7 +1113,6 @@ export const ERROR_CODES = Object.freeze([
   "AUDIT_CAPACITY_EXCEEDED",
   "CREDENTIAL_WITHDRAWAL_IN_PROGRESS",
   "CREDENTIAL_TOKEN_UNSETTLED",
-  "SANDBOX_POLICY_PROTECTED_EXECUTION",
   "REPOSITORY_GIT_SENDER_UNQUALIFIED",
   "REPOSITORY_GIT_PROFILE_UNSUPPORTED",
   "SERVICE_ACCOUNT_DRIVER_NOT_CONFIGURED",
@@ -1193,10 +1199,6 @@ export const ErrorResponse = Type.Object(
           Type.Literal("CREDENTIAL_TOKEN_UNSETTLED", {
             description:
               "A provider token issued for the source may still be valid after a lost issue or revocation outcome; retry the deletion after the time in the message.",
-          }),
-          Type.Literal("SANDBOX_POLICY_PROTECTED_EXECUTION", {
-            description:
-              "The active version has a fixed network policy. The controller refuses new additions and live changes to its network rules.",
           }),
           Type.Literal("REPOSITORY_GIT_SENDER_UNQUALIFIED", {
             description:

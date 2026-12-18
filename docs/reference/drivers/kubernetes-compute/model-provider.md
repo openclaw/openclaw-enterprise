@@ -15,6 +15,11 @@ name the endpoint and enter the server’s HTTPS base URL. Use the host root
 Include `/v1` only if the server uses it. Omit the operation path. The Console
 appends it to the base URL when you choose the API format.
 
+On **Create Agent → Basics**, Installation administrators can also select
+**Add model provider**. The same editor publishes to the Installation catalog.
+The form selects the provider if it is available to the Namespace and supports
+a Harness. You can then select a Namespace Credential Source that uses its Template.
+
 | Request at the host root                 | API format                                                                            | Dedicated Harness on OpenShell |
 | ---------------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------ |
 | `POST /responses` with `input`           | [OpenAI Responses](https://platform.openai.com/docs/api-reference/responses/create)   | Codex or OpenClaw              |
@@ -24,18 +29,31 @@ Use a DNS name or a [private IPv4 address](../../credential-sources/managed-stat
 OCC retains the HTTPS port and base path. Check the request
 preview and select or create an Installation-wide Static Template that approves it.
 
-Enter each offered model ID and optionally select a default for new Agents.
-For Dedicated OpenClaw, enter the context window, maximum output tokens and
-all four cost values for each model you want to offer on that Harness. Enter
-zero for costs that do not apply. Choose **Save provider**. Each team
-[selects its own Namespace key](../../console/create-and-deploy.md#create-an-agent).
+Under **Models offered by this provider**, choose how to build the checklist:
+
+- **All discovered models** (`discovery: "all"`, the Console default) shows
+  every model the selected key lists. Leave `models` empty or add overrides.
+- **Specific models** (`discovery: "specific"`) shows only IDs in both the
+  saved list and the key's results. To use the saved list without discovery,
+  clear **Show only models listed for the selected credential**. The API omits
+  `discovery` for that setting. Existing providers keep it off until you enable it.
+
+Review the separate `GET <baseUrl>/models` request before saving. OCC sends it
+when an Agent creator [selects a Namespace key](../../console/create-and-deploy.md#create-an-agent),
+not when you publish the provider. The provider stores neither the key nor its results.
+An optional default applies only if the model is available. You can override
+display names, token limits and prices.
+
+OCC lists models from the API Pod, independently of Compute. The provider must
+be reachable from that Pod for discovery to work. OCC rejects redirects and
+limits the lookup to 10 seconds, 4 MiB per response, 10 pages and 10,000 IDs.
 
 Agent create and provisioning accept `modelProviderId`. On update, omit it to
 keep the selection or send `null` to clear it. The Source must use the selected
 Template even if another Template approves the same request. On each deployment,
-OCC loads the current provider and Template, validates the selected models and
-records the resolved settings on the revision. A removed model or withdrawn
-approval can block the next deployment. Running revisions keep their saved route.
+OCC resolves the selected IDs and current settings without listing models again.
+Removing a specific model or withdrawing Template approval can block the next
+deployment. Running revisions keep their saved route and models.
 A named provider rejects inline Harness overrides.
 
 ## Defaults without a saved provider
@@ -85,8 +103,11 @@ transport. Source authorization never overrides the inference endpoint.
 For OpenClaw, Compute replaces the default OpenAI URL in model metadata with
 the selected endpoint. Custom URLs and API adapters must match the selected
 provider, even with an override. Compute checks every Embedded model row and
-every row it renders for Dedicated OpenClaw. Dedicated OpenClaw requires
-complete model metadata and a Credential Source for custom endpoints.
+every row it renders for Dedicated OpenClaw. For a custom endpoint, Dedicated
+OpenClaw needs a Credential Source. Whether you select a saved provider or
+write the Configuration yourself, you can omit the context window, maximum
+output tokens and pricing. OpenClaw uses its catalog and defaults. If you
+supply prices, include input, output, cache read and cache write.
 
 New deployments save requested overrides in `harness.overrides` and resolved
 settings in `harness.configuration`. Compute fingerprints the saved provider.
@@ -229,7 +250,9 @@ before deploying the replacement.
 URLs reject credentials, `@`, wildcards, whitespace, controls, queries, fragments,
 port zero, and ambiguous IPv4 spellings. For a private OpenShell endpoint
 such as `https://10.42.0.12:8443/v1`, approve `10.42.0.12` on port `8443`
-in the Static Template. If deployment fails, [check the route from the
+in the Static Template. The address must be outside the
+[protected cluster ranges](configuration.md#network).
+If deployment fails, [check the route from the
 OpenShell supervisor](../../../guides/operate/model-verification.md#check-a-private-endpoint-on-openshell).
 
 The removed `runtime.codexModelBaseUrl` and

@@ -871,7 +871,7 @@ test("production embedded replacements preserve their active Service across fail
       workspaceSetup: computeDriver.options.images.gateway,
     },
     serviceAccountName: `agent-${shortHash(agentId, 12)}`,
-    role: "gateway",
+    program: { kind: "gateway" },
     environment: {},
     loggingLevel: "info",
     configuration: computeDriver.gatewayConfiguration(candidate),

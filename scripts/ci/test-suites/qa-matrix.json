@@ -101,11 +101,13 @@
     "OCC_TEST_CHANNEL_EGRESS_DATABASE_MODE",
     "OCC_TEST_QA_CONTAINER_ENGINE",
     "OCC_TEST_QA_SANDBOX_DRIVER",
+    "OCC_TEST_SANDBOX_NETWORK_INPUT_FILE",
     "OCC_TEST_SANDBOX_ACTIONS_INPUT_FILE"
   ],
   "prepare": {
     "sourceBuildFiles": [
       "tests/integration/qa-matrix-real.test.mjs",
+      "tests/helpers/qa-teams.ts",
       "tests/integration/openshell-token-service-agent-real.test.ts",
       "tests/integration/channel-egress-disabled-helm-real.test.ts",
       "tests/integration/channel-egress-upgrade-helm-real.test.ts",
@@ -229,6 +231,11 @@
             "otherConfigurations": ["compose/Codex", "kubernetes/Codex"],
             "fullIntegration": []
           },
+          "teams": {
+            "scenario": "drivers/channel/change-proxy",
+            "advisory": ["kubernetes/Codex"],
+            "fullIntegration": ["kubernetes/Codex"]
+          },
           "channel-egress-upgrade": {
             "scenario": "installation/upgrade",
             "otherConfigurations": ["kubernetes/Codex"],
@@ -254,6 +261,11 @@
             "scenario": "drivers/sandbox/openshell/rotate-credential",
             "otherConfigurations": ["kubernetes/OpenClaw/OpenShell"],
             "calls": ["tests/integration/openshell-token-service-agent-real.test.ts"],
+            "fullIntegration": []
+          },
+          "sandbox-network-policy": {
+            "scenario": "network/enforce-egress",
+            "otherConfigurations": ["kubernetes/Codex/OpenShell", "kubernetes/Codex/StrandsBox"],
             "fullIntegration": []
           },
           "sandbox-github-actions": {

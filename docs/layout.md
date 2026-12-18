@@ -136,7 +136,8 @@ and `drivers/repo/github/driver.ts`, respectively. Under `apps/controller/src/`,
 OCC owns immutable Agent bindings and safe session State; worker helpers connect
 those records to Compute delivery. Public status omits private cleanup diagnostics.
 The common engine's `RepositoryBackend` protocol is separate from these interfaces.
-OCC’s GitHub integration in `connections/` discovers installations and repositories.
+`apps/controller/src/connections/` contains OCC’s HTTP clients for model discovery,
+MCP discovery and GitHub. The GitHub client discovers installations and repositories.
 TokenService holds the Client key and maintains each Source’s installation token.
 The native sender consumes prepared material without an App key.
 See the [Agent repository flow](flows/agent-repository-credentials.md).

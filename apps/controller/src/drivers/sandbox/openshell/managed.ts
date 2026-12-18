@@ -41,9 +41,11 @@ import {
   verifyActiveWorkspace,
   workspaceLabels,
 } from "../../../backends/openshell/workspace.ts";
+import { stagedCredentialPolicies } from "./staged-credential-policy.ts";
 import type { openShellManagedMcpPolicies } from "./managed-mcp-policy.ts";
 import {
   MANAGED_POLICY_BASELINE,
+  isAgentNetworkRule,
   matchesManagedPolicyBaseline,
   openShellPolicyBaselineDigest,
   sameOpenShellPolicy,
@@ -199,7 +201,6 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
       requests: { ...asRecord(configuredResources.requests), "ephemeral-storage": "256Mi" },
       limits: { ...asRecord(configuredResources.limits), "ephemeral-storage": "1Gi" },
     };
-    const filesystem = this.harnessFilesystemPolicy(`${DATA}/workspace`, []);
     return this.harnessSpecForLayout(
       context,
       runtimeProvider,
@@ -215,21 +216,26 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
         environment,
         command,
         resources,
-        filesystem: {
-          ...filesystem,
-          read_only: [
-            ...filesystem.read_only.filter((path) => !path.startsWith("/sandbox/")),
-            BOOTSTRAP,
-          ],
-          read_write: [
-            ...filesystem.read_write.filter((path) => !path.startsWith("/sandbox/")),
-            "/sandbox",
-            RUNTIME_PARENT,
-          ],
-        },
+        filesystem: this.workspaceFilesystemPolicy(),
       },
       mcpPolicies,
     );
+  }
+
+  protected override workspaceFilesystemPolicy() {
+    const filesystem = this.harnessFilesystemPolicy(`${DATA}/workspace`, []);
+    return {
+      ...filesystem,
+      read_only: [
+        ...filesystem.read_only.filter((path) => !path.startsWith("/sandbox/")),
+        BOOTSTRAP,
+      ],
+      read_write: [
+        ...filesystem.read_write.filter((path) => !path.startsWith("/sandbox/")),
+        "/sandbox",
+        RUNTIME_PARENT,
+      ],
+    };
   }
 
   protected override async ensureRuntimeProvider(
@@ -610,14 +616,19 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     if (client.getPolicyStatus === undefined) {
       throw new Error("Managed replacement requires current Sandbox policy observation.");
     }
-    const current = await client.getPolicyStatus(request, context.signal);
+    const replacing = stopped(existing) && existing.annotations[REVISION] !== context.revision.id;
+    const current = await client.getPolicyStatus(
+      request,
+      context.signal,
+      replacing ? "replace-stopped" : undefined,
+    );
     if (
       !sameOpenShellPolicy(fixedPolicy(existing.spec?.policy), fixedPolicy(desired.policy)) ||
       !sameOpenShellPolicy(fixedPolicy(current.policy), fixedPolicy(desired.policy))
     ) {
       throw new Error("Managed replacement cannot change static policy or middleware bindings.");
     }
-    if (sameOpenShellPolicy(current.policy, desired.policy)) {
+    if (!current.requiresReplacement && sameOpenShellPolicy(current.policy, desired.policy)) {
       return existing;
     }
     if (!stopped(existing)) {
@@ -695,22 +706,40 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     // the generated prefix. For withdrawal, the reducer checks the full contents
     // of each attachment separately, including reads from earlier revisions.
     if (staged && !stagedRepository && revision.sandboxPolicy) {
-      const attached = this.stagedPolicyForAttachments(
-        revision,
-        sandbox,
+      // Provider detach can precede observation of the reduced policy. Identify
+      // generated rules from the revision, then check attachments separately.
+      const compiled = stagedCredentialPolicies(
         policy,
+        revision,
         revision.sandboxPolicy,
-      )!;
+        undefined,
+        this.nativeSourceOwner,
+      );
       const fixed = { ...asRecord(policy.network_policies) };
-      for (const [name, rule] of Object.entries(attached.admitted.network_policies)) {
+      for (const [name, rule] of Object.entries(compiled.admitted.network_policies)) {
         if (
-          !Object.hasOwn(attached.idle.network_policies, name) &&
+          !Object.hasOwn(compiled.idle.network_policies, name) &&
           (operation === "withdraw" || sameOpenShellPolicy(fixed[name], rule))
         ) {
           delete fixed[name];
         }
       }
-      if (matchesManagedPolicyBaseline(sandbox, { ...policy, network_policies: fixed })) {
+      // Creation digests include the residual ports of narrowed grants. Restore
+      // their original shape for this comparison only, never for a policy write.
+      for (const [name, rule] of Object.entries(fixed)) {
+        if (
+          !Object.hasOwn(revision.sandboxPolicy.defaults, name) &&
+          isAgentNetworkRule(name, rule)
+        ) {
+          delete fixed[name];
+        }
+      }
+      if (
+        matchesManagedPolicyBaseline(sandbox, {
+          ...policy,
+          network_policies: { ...compiled.ordinary, ...fixed },
+        })
+      ) {
         // Activation and withdrawal still verify the full live policy.
         return policy;
       }

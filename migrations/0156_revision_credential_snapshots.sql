@@ -141,6 +141,24 @@ BEGIN
     OR jsonb_typeof(auth) IS DISTINCT FROM 'object'
     OR NOT occ.harness_auth_is_valid(auth, owner_namespace, true)
     OR NOT occ.credential_source_snapshots_are_valid(snapshots) THEN RETURN false; END IF;
+  -- Keep each public Plugin approval, including requests shared with other owners.
+  -- The NOT VALID constraint from 0154 leaves historical revisions readable for cleanup.
+  IF spec ? 'plugins' THEN
+    IF jsonb_typeof(spec #> '{plugins,publicNetworkRequests}') IS DISTINCT FROM 'array'
+      THEN RETURN false; END IF;
+    FOR requested IN SELECT value FROM jsonb_array_elements(spec #> '{plugins,publicNetworkRequests}') LOOP
+      IF jsonb_typeof(requested) IS DISTINCT FROM 'object'
+        OR requested - 'pluginId' - 'request' <> '{}'::jsonb
+        OR jsonb_typeof(requested->'pluginId') IS DISTINCT FROM 'string'
+        OR btrim(requested->>'pluginId') = ''
+        OR spec #> ARRAY['plugins','plugins',requested->>'pluginId','enabled'] IS DISTINCT FROM 'true'::jsonb
+        OR NOT EXISTS (SELECT 1 FROM jsonb_array_elements(policy #> '{networkAccessPolicy,allowed}') AS a(value)
+                       WHERE a.value = requested->'request')
+      THEN RETURN false; END IF;
+    END LOOP;
+  END IF;
+  IF policy #>> '{driver,implementation}' = 'strands-box'
+    AND policy @? '$.networkAccessPolicy.allowed[*] ? (@.binary != "/**")' THEN RETURN false; END IF;
   IF jsonb_array_length(policy->'bindings') = 0 THEN RETURN false; END IF;
   FOR binding IN SELECT value FROM jsonb_array_elements(policy->'bindings') LOOP
     IF jsonb_typeof(binding) IS DISTINCT FROM 'object'
@@ -238,8 +256,8 @@ BEGIN
                   AND requested #>> '{requestPolicy,path}' = '/' || (value->>'repository') || '.git/git-receive-pack')))
             WHEN 'api.github.com' THEN
               ((requested #>> '{requestPolicy,method}' = 'GET'
-                AND ((policy #>> '{driver,implementation}' = 'openshell' AND requested->>'binary' = '/**')
-                  OR (policy #>> '{driver,implementation}' = 'strands-box' AND requested->>'subject' = 'agent'))
+                AND policy #>> '{driver,implementation}' IN ('openshell','strands-box')
+                AND requested->>'binary' = '/**'
                 AND (
                   requested #>> '{requestPolicy,path}' IN (
                     '/repos/' || (value->>'repository') || '/issues/**',
@@ -262,7 +280,7 @@ BEGIN
                 AND ((policy #>> '{driver,implementation}' = 'openshell'
                     AND requested->>'binary' = '/usr/local/bin/gh')
                   OR (policy #>> '{driver,implementation}' = 'strands-box'
-                    AND requested->>'subject' = 'agent'))
+                    AND requested->>'binary' = '/**'))
                 AND COALESCE(value #>> '{apiLimits,default}', 'read') <> 'none'
                 AND requested #>> '{requestPolicy,path}' IN (
                   '/repos/' || (value->>'repository') || '/actions/runs/**',
@@ -272,20 +290,20 @@ BEGIN
               AND requested #>> '{requestPolicy,method}' = 'POST'
               AND ((
                 COALESCE(value #>> '{apiLimits,pull_requests}', value #>> '{apiLimits,default}', 'write') = 'write'
-                AND (requested->>'binary' = '/usr/local/bin/gh' OR requested->>'subject' = 'agent'
-                  OR (policy #>> '{driver,implementation}' = 'openshell' AND requested->>'binary' = '/**'))
+                AND policy #>> '{driver,implementation}' IN ('openshell','strands-box')
+                AND requested->>'binary' IN ('/**','/usr/local/bin/gh')
                 AND requested #>> '{requestPolicy,path}' = '/repos/' || (value->>'repository') || '/pulls'
               ) OR (
-                ((policy #>> '{driver,implementation}' = 'strands-box' AND requested->>'subject' = 'agent')
-                  OR (policy #>> '{driver,implementation}' = 'openshell' AND requested->>'binary' = '/**'))
+                policy #>> '{driver,implementation}' IN ('openshell','strands-box')
+                AND requested->>'binary' = '/**'
                 AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(repository_grants) g
                   WHERE g->>'access' IS DISTINCT FROM 'write'
                     OR COALESCE(g #>> '{apiLimits,issues}', g #>> '{apiLimits,default}', 'write') <> 'write')
                 AND requested #>> '{requestPolicy,path}' = '/repos/' || (value->>'repository') || '/issues'
               )))
               OR (requested #>> '{requestPolicy,method}' IN ('POST', 'PATCH', 'PUT', 'DELETE')
-                AND ((policy #>> '{driver,implementation}' = 'strands-box' AND requested->>'subject' = 'agent')
-                  OR (policy #>> '{driver,implementation}' = 'openshell' AND requested->>'binary' = '/**'))
+                AND policy #>> '{driver,implementation}' IN ('openshell','strands-box')
+                AND requested->>'binary' = '/**'
                 AND EXISTS (SELECT 1 FROM (VALUES ('issues', 'issues'), ('pulls', 'pull_requests')) AS f(family, api)
                   WHERE requested #>> '{requestPolicy,path}' = '/repos/' || (value->>'repository') || '/' || f.family || '/**'
                     AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(repository_grants) g
@@ -316,11 +334,11 @@ BEGIN
         INTO covered
         FROM jsonb_array_elements(policy #> '{networkAccessPolicy,allowed}') AS network(value)
         CROSS JOIN LATERAL jsonb_array_elements(network.value->'ports') AS allowed_port(value)
-        WHERE (network.value->'binary' = requested->'binary'
-          OR network.value->'subject' = requested->'subject')
+        WHERE network.value->'binary' = requested->'binary'
           AND (
             network.value->>'host' = requested->>'host'
             OR (left(network.value->>'host', 2) = '*.'
+              AND (requested->>'host') !~ '(^|\.)[0-9]+$'
               AND left(requested->>'host', 2) <> '*.'
               AND length(requested->>'host') > length(network.value->>'host') - 1
               AND right(requested->>'host', length(network.value->>'host') - 1)

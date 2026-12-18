@@ -124,11 +124,16 @@ export function createModelProviderOperations({
       if (modelIds.size !== input.models.length) {
         throw new ModelProviderValidationError("models", "List each model ID only once.");
       }
-      if (input.defaultModelId !== undefined && !modelIds.has(input.defaultModelId)) {
-        throw new ModelProviderValidationError(
-          "defaultModelId",
-          "Choose a default from the listed models.",
-        );
+      if (input.discovery !== "all") {
+        if (modelIds.size === 0) {
+          throw new ModelProviderValidationError("models", "List at least one model.");
+        }
+        if (input.defaultModelId !== undefined && !modelIds.has(input.defaultModelId)) {
+          throw new ModelProviderValidationError(
+            "defaultModelId",
+            "Choose a default from the listed models.",
+          );
+        }
       }
       const provider = {
         ...input,

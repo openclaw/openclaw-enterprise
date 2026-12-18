@@ -77,9 +77,10 @@ for requirement/grant comparisons, fallback-source observations and proof limits
 
 Run [Dedicated Codex and OpenClaw](../../scripts/ci/test-suites/openshell-private-model.json)
 in parallel against controlled HTTPS Responses servers. Each test has its
-own database and namespaces in the same disposable cluster. Use the
-[OpenShell test prerequisites](openshell.md#openshell) with a local controller
-build. Each test creates a synthetic key and needs no provider account.
+own database and namespaces in the same disposable cluster. For a local
+controller build, [export `NODE_BASE_IMAGE`](openshell.md#openshell)
+to an approved Node 24 image pinned by digest. Each test creates a synthetic
+key and needs no provider account.
 
 ```sh
 (
@@ -92,8 +93,11 @@ build. Each test creates a synthetic key and needs no provider account.
 )
 ```
 
-The server checks the injected key and a tool result over the Service’s
-private IPv4 address and DNS name on port 8443. Between those turns, a closed
+The server runs on the private k3d network outside the
+[protected cluster ranges](../reference/drivers/kubernetes-compute/configuration.md#network).
+A headless Service resolves to the server’s IPv4 address. The server checks
+the injected key and a tool result on port 8443 for both the IP address and
+the Service DNS name. Between those turns, a closed
 port blocks Codex startup and a certificate name mismatch blocks OpenClaw
 startup. Both must recover with the valid Service name. These tests do not
 check model quality or enforce TLS for arbitrary Sandbox clients.
@@ -110,8 +114,12 @@ After a successful Gateway shell turn, the test suspends the original provider
 Sandbox and waits for its Pod to disappear. Redeploying the active Agent must be
 refused. Stop retires the old Sandbox. The replacement must serve the same
 Workspace file. The supervisor trusts the Workspace Gateway CA for inspected
-node enrollment and the Git receiver CA for the relay. Redirecting the model
-hostname to a receiver with an untrusted certificate must fail the TLS handshake
+node enrollment and the Git receiver CA for the relay.
+
+Both model DNS overrides use private k3d peers outside the
+[protected cluster ranges](../reference/drivers/kubernetes-compute/configuration.md#network).
+Each peer forwards TCP to one test Pod without terminating TLS. For the first
+override, OpenShell must reach the receiver and reject its untrusted certificate
 without sending an HTTP request. The test restores DNS before checking the outages.
 
 - **Git upstream.** A local GitHub App issuer grants read access to one repository.

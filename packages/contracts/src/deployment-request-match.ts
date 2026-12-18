@@ -8,14 +8,15 @@ import type {
   DeploymentRequestMatch,
   DeploymentRequestPolicy,
 } from "./credential-deployment.ts";
-import { networkMatchDetails, SandboxNetworkGrantSchema, validDnsHost } from "./sandbox-policy.ts";
+import {
+  ANY_EXECUTABLE,
+  hasExecutableSelector,
+  mergedPortRanges,
+  networkMatchDetails,
+  SandboxNetworkGrantSchema,
+  validDnsHost,
+} from "./sandbox-policy.ts";
 import { validRequestPath } from "./request-path.ts";
-
-/**
- * The executable path of a credentialed HTTP route that every process in the Sandbox may use.
- * OpenShell matches this glob against every absolute executable path.
- */
-export const ANY_EXECUTABLE = "/**";
 
 type Destination = Pick<DeploymentRequestMatch, "host" | "ports">;
 type PortRanges = DeploymentRequestMatch["ports"];
@@ -43,29 +44,14 @@ const requestSchema = Type.Union([
 ]);
 
 const { binary, host, ports } = SandboxNetworkGrantSchema.properties;
-const route = { host, ports, requestPolicy: Type.Optional(requestSchema) };
-const matchSchema = Type.Union([
-  Type.Object({ binary, ...route }, strict),
-  Type.Object({ subject: Type.Literal("agent"), ...route }, strict),
-]);
+const matchSchema = Type.Object(
+  { binary, host, ports, requestPolicy: Type.Optional(requestSchema) },
+  strict,
+);
 
-// Coverage requires an explicit grant to the same principal. Missing executable paths
-// cannot establish Agent authority, even when neither side has a path.
-function sameSubject(match: DeploymentRequestMatch, limit: DeploymentRequestMatch): boolean {
-  if (match.subject === "agent" && limit.subject === "agent") {
-    return (
-      Object.hasOwn(match, "subject") &&
-      Object.hasOwn(limit, "subject") &&
-      !("binary" in match) &&
-      !("binary" in limit)
-    );
-  }
-  return (
-    !("subject" in match) &&
-    !("subject" in limit) &&
-    typeof match.binary === "string" &&
-    match.binary === limit.binary
-  );
+/** A whole-Agent rule can reach an executable-specific route on the same destination. */
+export function executablesOverlap(left: string, right: string): boolean {
+  return left === right || left === ANY_EXECUTABLE || right === ANY_EXECUTABLE;
 }
 
 export const hostCovered = hostPatternCovered;
@@ -131,10 +117,14 @@ export function requestCovered(
   match: DeploymentRequestMatch,
   allowed: readonly DeploymentRequestMatch[],
 ): boolean {
+  if (!hasExecutableSelector(match)) {
+    return false;
+  }
   const allowedPorts = allowed
     .filter(
       (limit) =>
-        sameSubject(match, limit) &&
+        match.binary === limit.binary &&
+        hasExecutableSelector(limit) &&
         hostCovered(match.host, limit.host) &&
         requestPolicyCovered(match.requestPolicy, limit.requestPolicy),
     )
@@ -215,15 +205,9 @@ export function disjointRequests(
   );
 }
 
-export function conflictingAllowances(
-  a: DeploymentRequestMatch,
-  b: DeploymentRequestMatch,
-): boolean {
-  // Same-kind allowances retain their own ports and requests. Mixing selector kinds on
-  // the same traffic can leave an HTTP or MCP restriction unenforced.
+function conflictingAllowances(a: DeploymentRequestMatch, b: DeploymentRequestMatch): boolean {
   return (
-    sameSubject(a, b) &&
-    a.requestPolicy?.type !== b.requestPolicy?.type &&
+    executablesOverlap(a.binary, b.binary) &&
     destinationsOverlap(a, b) &&
     !disjointRequests(a.requestPolicy, b.requestPolicy)
   );
@@ -267,26 +251,25 @@ export function validateMatches(
   if (details.length) {
     return details;
   }
-  // An Agent includes every executable. Refuse even disjoint routes with mixed
-  // subjects until the selected pair can qualify that combination.
-  if (matches.some((rule) => rule.subject !== matches[0]?.subject)) {
-    return [
-      {
-        path: pointer,
-        code: "INVALID_VALUE",
-        message: "Agent and executable grants cannot be combined.",
-      },
-    ];
-  }
-  matches.forEach((grant, index) => {
-    if (matches.slice(0, index).some((other) => conflictingAllowances(grant, other))) {
-      details.push({
-        path: `${pointer}/${index}`,
-        code: "INVALID_VALUE",
-        message: "Overlapping allowances would weaken a request restriction.",
-      });
+  // Thousands of ordinary additions can coexist with a few restricted requests.
+  // Same-kind allowances compose, so compare only across kinds.
+  const groups = new Map<DeploymentRequestPolicy["type"] | undefined, DeploymentRequestMatch[]>();
+  for (const [index, grant] of matches.entries()) {
+    const kind = grant.requestPolicy?.type;
+    for (const [previousKind, previous] of groups) {
+      if (kind !== previousKind && previous.some((other) => conflictingAllowances(grant, other))) {
+        details.push({
+          path: `${pointer}/${index}`,
+          code: "INVALID_VALUE",
+          message: "Overlapping allowances would weaken a request restriction.",
+        });
+        break;
+      }
     }
-  });
+    const group = groups.get(kind) ?? [];
+    group.push(grant);
+    groups.set(kind, group);
+  }
   return details;
 }
 
@@ -339,7 +322,7 @@ export function validateInjectionRules(
         .some(
           (other, i) =>
             headers[i] !== headers[index] &&
-            sameSubject(rule, other) &&
+            executablesOverlap(rule.binary, other.binary) &&
             destinationsOverlap(rule, other) &&
             !disjointRequests(rule.requestPolicy, other.requestPolicy),
         )
@@ -356,12 +339,33 @@ export function validateInjectionRules(
   return [];
 }
 
-export function intersectPorts(a: PortRanges, b: PortRanges): PortRanges {
-  return a.flatMap((x) =>
-    b.flatMap((y) => {
-      const from = Math.max(x.from, y.from);
-      const to = Math.min(x.to, y.to);
-      return from <= to ? [{ from, to }] : [];
-    }),
-  );
+export function intersectPorts(
+  a: readonly PortRanges[number][],
+  b: readonly PortRanges[number][],
+): PortRanges {
+  if (!a.length || !b.length) {
+    return [];
+  }
+  // Intersect the unions once. Pairwise expansion multiplies duplicate rules.
+  const left = mergedPortRanges(a);
+  const right = mergedPortRanges(b);
+  const result: PortRanges = [];
+  let i = 0;
+  let j = 0;
+  while (i < left.length && j < right.length) {
+    const x = left[i]!;
+    const y = right[j]!;
+    const from = Math.max(x.from, y.from);
+    const to = Math.min(x.to, y.to);
+    if (from <= to) {
+      result.push({ from, to });
+    }
+    if (x.to <= y.to) {
+      i++;
+    }
+    if (y.to <= x.to) {
+      j++;
+    }
+  }
+  return result;
 }

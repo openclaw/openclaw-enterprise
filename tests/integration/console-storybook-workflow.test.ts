@@ -16,8 +16,10 @@ import {
   validateSandboxNetworkGrants,
 } from "../../packages/contracts/src/sandbox-policy.ts";
 import { ConfigurationValidationError } from "../../packages/contracts/src/configuration-definition.ts";
-import { SandboxPolicyValidateBody } from "../../packages/contracts/src/api/sandbox-policy.ts";
-import { ConfigurationValidationResponse } from "../../packages/contracts/src/api/driver-configurations.ts";
+import {
+  SandboxPolicyValidateBody,
+  SandboxPolicyValidateResponse,
+} from "../../packages/contracts/src/api/sandbox-policy.ts";
 import networkPolicySchema from "../../scripts/console-storybook/public/network-policy-schema.mts";
 import { createFixtureFetch } from "../../scripts/console-storybook/public/preview-rules.mts";
 
@@ -337,6 +339,16 @@ test("directory preview uses Credential Sources and rejects malformed lookups", 
     { id: "GDEMO124", name: "incident-private" },
   ]);
   assert.deepEqual((await lookup({ query: "😀".repeat(200) })).candidates, []);
+  // Teams lookups carry the app, tenant and Team the editor searches.
+  const teamsContext = {
+    appId: "11111111-1111-4111-8111-111111111111",
+    tenantId: "22222222-2222-4222-8222-222222222222",
+    teamId: "33333333-3333-4333-8333-333333333333",
+  };
+  assert.deepEqual(
+    (await lookup({ provider: "msteams", context: teamsContext, query: "sam" })).candidates,
+    [{ id: "55555555-5555-4555-8555-555555555555", name: "Sam Rivers" }],
+  );
 
   const count = evidence.directoryResponses.length;
   async function rejected(body: unknown, message: string) {
@@ -359,6 +371,7 @@ test("directory preview uses Credential Sources and rejects malformed lookups", 
     { ...base, query: "😀".repeat(201) },
     { ...base, agentId, configurationId },
     { ...base, unexpected: true },
+    { ...base, provider: "discord" },
   ]) {
     await rejected(body, "Malformed channel directory preview request.");
   }
@@ -790,7 +803,7 @@ test("Storybook creation routes preserve persistence, recovery and malformed ter
         const result = await request(`${policyPath}/validate`, "POST", body);
         assert.equal(result.status, 200);
         const envelope = await result.json();
-        assert.equal(Check(ConfigurationValidationResponse, envelope), true);
+        assert.equal(Check(SandboxPolicyValidateResponse, envelope), true);
         assert.deepEqual(envelope, {
           data: { success: false, error: { details: [detail] } },
           meta: { requestId: id("req", 1) },
@@ -817,11 +830,11 @@ test("Storybook creation routes preserve persistence, recovery and malformed ter
         const result = await request(`${policyPath}/validate`, "POST", body);
         assert.equal(result.status, 200);
         const wire = await result.text();
-        assert.equal(Check(ConfigurationValidationResponse, JSON.parse(wire)), true);
+        assert.equal(Check(SandboxPolicyValidateResponse, JSON.parse(wire)), true);
         assert.equal(
           wire,
           JSON.stringify({
-            data: { success: true, data: { additions } },
+            data: { success: true, data: { additions, restrictions: [] } },
             meta: { requestId: id("req", 1) },
           }),
         );

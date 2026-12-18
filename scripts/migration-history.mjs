@@ -11,6 +11,7 @@ import {
   reportProtectedCleanup,
   requireMigrationReady,
   requireReceiptsMatchEntries,
+  sandboxPolicyRetirement,
 } from "./migration-history-preflight.ts";
 
 const directory = fileURLToPath(new URL("../migrations", import.meta.url));
@@ -23,6 +24,79 @@ const installationIdPattern =
   "pattern" in InstallationId && typeof InstallationId.pattern === "string"
     ? new RegExp(InstallationId.pattern, "u")
     : undefined;
+
+// TODO: Remove the 0153 preflight and conversion when the minimum supported
+// upgrade and database restore baseline includes migration 0153.
+const credentialBindingMigration = "0153_credential_deployment_bindings";
+const credentialBindingUpgradeRefusal = {
+  code: "MIGRATION_CREDENTIAL_BINDING_UPGRADE",
+  message:
+    "Migration 0153 cannot safely match a saved credential policy to its binding or saved Harness credentials to their Source. Preserve the Agent revisions and reconcile their credential settings before retrying.",
+};
+const legacyCredentialBindings = `(admitted_spec->'credential_deployment') ? 'injectionPolicies'`;
+// Earlier migrations handle Credential Gateway snapshots, which also carry sourceType.
+const legacyHarnessSource = `admitted_spec #>> '{harness_auth,method}' = 'credential_source'
+  AND (admitted_spec->'harness_auth') ? 'tokenServiceInstanceId'`;
+const credentialBindingUpgradeGuard = `
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM occ.agent_revisions
+    CROSS JOIN LATERAL (SELECT admitted_spec->'credential_deployment' AS policy) deployment
+    WHERE (${legacyCredentialBindings}
+      AND CASE
+        WHEN jsonb_typeof(policy->'bindings') IS DISTINCT FROM 'array'
+          OR jsonb_typeof(policy->'injectionPolicies') IS DISTINCT FROM 'array' THEN true
+        ELSE jsonb_array_length(policy->'bindings') = 0
+          OR jsonb_array_length(policy->'bindings') <> jsonb_array_length(policy->'injectionPolicies')
+          OR EXISTS (
+            SELECT 1 FROM jsonb_array_elements(policy->'bindings') b
+            WHERE COALESCE(btrim(b->>'bindingRef'), '') = ''
+              OR b ? 'injectionPolicy'
+              OR (b #>> '{consumer,kind}' = 'credential_source'
+                  AND b #>> '{consumer,sourceId}' IS DISTINCT FROM b #>> '{sourceRef,id}')
+              OR (SELECT count(*) FROM jsonb_array_elements(policy->'injectionPolicies') p
+                  WHERE p->>'bindingRef'=b->>'bindingRef'
+                    AND jsonb_typeof(p->'allowedRequests')='array'
+                    AND p - 'bindingRef' - 'allowedRequests' = '{}'::jsonb) <> 1
+          )
+          OR (SELECT count(DISTINCT b->>'bindingRef') FROM jsonb_array_elements(policy->'bindings') b)
+            <> jsonb_array_length(policy->'bindings')
+      END)
+      OR (${legacyHarnessSource}
+        AND CASE
+          WHEN jsonb_typeof(admitted_spec->'credential_sources') IS DISTINCT FROM 'array' THEN true
+          ELSE (SELECT count(*) FROM jsonb_array_elements(admitted_spec->'credential_sources') source
+                WHERE source->>'sourceId'=admitted_spec #>> '{harness_auth,sourceId}'
+                  AND source->'sourceType'=admitted_spec #> '{harness_auth,sourceType}'
+                  AND source->'tokenServiceInstanceId'=admitted_spec #> '{harness_auth,tokenServiceInstanceId}') <> 1
+        END)
+  ) THEN
+    RAISE EXCEPTION 'Saved credential binding or Source association is missing or ambiguous' USING ERRCODE='55000';
+  END IF;
+END $$;`;
+
+const convertCredentialBindings = `
+UPDATE occ.agent_revisions r
+SET admitted_spec = r.admitted_spec
+  || CASE WHEN ${legacyHarnessSource} THEN jsonb_build_object(
+    'harness_auth', (r.admitted_spec->'harness_auth') - 'sourceType' - 'tokenServiceInstanceId'
+  ) ELSE '{}'::jsonb END
+  || CASE WHEN ${legacyCredentialBindings} THEN jsonb_build_object(
+    'credential_deployment', (r.admitted_spec->'credential_deployment') - 'injectionPolicies' ||
+    jsonb_build_object('bindings', (
+      SELECT jsonb_agg(
+        CASE WHEN b.value #>> '{consumer,kind}' = 'credential_source'
+          THEN b.value #- '{consumer,sourceId}' ELSE b.value END ||
+        jsonb_build_object('injectionPolicy', p.value - 'bindingRef')
+        ORDER BY b.position)
+      FROM jsonb_array_elements(r.admitted_spec #> '{credential_deployment,bindings}')
+        WITH ORDINALITY AS b(value, position)
+      JOIN jsonb_array_elements(r.admitted_spec #> '{credential_deployment,injectionPolicies}') p(value)
+        ON p.value->>'bindingRef'=b.value->>'bindingRef'
+    ))
+  ) ELSE '{}'::jsonb END
+WHERE ${legacyCredentialBindings} OR (${legacyHarnessSource});`;
 
 export class UnsupportedPostgresVersionError extends Error {
   constructor() {
@@ -322,6 +396,12 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preCredentialDeploymentBindings";
   }
   if (count === 151 && completedCount > 151) {
+    return "preSharedSandboxNetworkPolicy";
+  }
+  if (count === 152 && completedCount > 152) {
+    return "preModelProviderDiscovery";
+  }
+  if (count === 153 && completedCount > 153) {
     return "preRevisionCredentialSnapshots";
   }
   if (count === completedCount) {
@@ -805,10 +885,22 @@ export async function migrateWithHistory(
         );
       }
     }
+    const credentialBindings = manifest.entries.findIndex(
+      ({ tag }) => tag === credentialBindingMigration,
+    );
+    const needsCredentialBindingUpgrade = installedCount <= credentialBindings;
     // Check before stopping writers, while the old controller can still retire affected
     // records. The SQL migrations repeat these checks atomically on apply.
     if (checkOnly) {
       await checkMigration0095(client, installedCount, migrations.length);
+      // Standalone credential delivery first appears in migration 0088.
+      if (installedCount >= 88 && needsCredentialBindingUpgrade) {
+        await requireMigrationReady(
+          client,
+          credentialBindingUpgradeGuard,
+          credentialBindingUpgradeRefusal,
+        );
+      }
       await checkMigration0097(client, installedCount, migrations.length);
       // 0060 introduced the Proxy. The first supported history with it is 0062,
       // which already has both the enrollment and prepared Git tables.
@@ -836,6 +928,18 @@ export async function migrateWithHistory(
           refuse("the pending legacy Proxy retirement has no readiness guard");
         }
         await requireMigrationReady(client, guard, legacyProxyRetirement);
+      }
+      // 0084 added the retirement marker used by the guard. Agent selectors
+      // first became valid in 0101. Use the same guard again under lock on apply.
+      const network = manifest.entries.findIndex(({ tag }) =>
+        tag.endsWith("_shared_sandbox_network_policy"),
+      );
+      if (installedCount >= 84 && installedCount <= network) {
+        const guard = migrations[network]?.sql[1];
+        if (!guard) {
+          refuse("the pending sandbox network policy migration has no readiness guard");
+        }
+        await requireMigrationReady(client, guard, sandboxPolicyRetirement);
       }
       await checkMigration0120(client, installedCount, migrations.length);
       const bindings = manifest.entries.findIndex(({ tag }) =>
@@ -920,6 +1024,25 @@ export async function migrateWithHistory(
                 });
               },
             };
+      if (needsCredentialBindingUpgrade) {
+        // Preserve the verified 0153 SQL and receipt. Run the one-time data conversion
+        // after 0153 drops the old checks and before it validates the new representation.
+        const statements = migrations[credentialBindings]?.sql;
+        const validate = statements?.findIndex((statement) =>
+          statement.includes("ADD CONSTRAINT agent_revisions_credential_deployment CHECK"),
+        );
+        if (statements === undefined || validate === undefined || validate < 1) {
+          refuse("migration 0153 has no credential binding validation statement");
+        }
+        statements.splice(
+          validate,
+          0,
+          credentialBindingUpgradeGuard,
+          "ALTER TABLE occ.agent_revisions DISABLE TRIGGER agent_revisions_are_immutable",
+          convertCredentialBindings,
+          "ALTER TABLE occ.agent_revisions ENABLE TRIGGER agent_revisions_are_immutable",
+        );
+      }
       await db.dialect.migrate(migrations, migrationSession, { migrationsFolder: directory });
     }
     return history;
