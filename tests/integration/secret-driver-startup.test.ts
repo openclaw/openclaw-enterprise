@@ -474,9 +474,7 @@ test("JWT Bearer signs a new grant for each exchange at the approved TLS endpoin
   const next = await issue();
   assert.deepEqual(next.grantedScopes, template.scopes);
   assert.equal(first.accessToken, tokens.access_token);
-  assert.ok(Date.parse(first.nextRefreshAt) < Date.parse(first.expiresAt));
   assert.equal("refreshToken" in first, false);
-  assert.notEqual(next.version, first.version);
   const jwtIds = new Set<string>();
   for (const { authorization, url, parameters } of provider.requests) {
     assert.equal(url, template.tokenUrl);

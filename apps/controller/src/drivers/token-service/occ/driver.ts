@@ -12,7 +12,6 @@ import type {
   CredentialClientSecretRegistration,
   JwtBearerClientSecretInstance,
   OAuthClientSecretInstance,
-  OAuthConnectionAccessToken,
   CredentialSourceReference,
   ErrorDetail,
   GitHubAppClient,
@@ -47,10 +46,7 @@ import {
   jwtBearerAuthority,
   validateJwtBearerClient,
 } from "../../../connections/jwt-bearer-issuer.ts";
-import {
-  oauthRenewalTime,
-  type OAuthAccountTokens,
-} from "../../../backends/token-service/oauth-connection.ts";
+import type { OAuthAccountTokens } from "../../../backends/token-service/oauth-connection.ts";
 import { withComputeAbortSignal } from "../../compute/operation-context.ts";
 import { parseGitHubNumericId } from "../../repo/github/access/repository-grant.ts";
 import { providerClockSkewMs } from "../../repo/github/access/driver/lifetime.ts";
@@ -412,24 +408,16 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
   }
 
   /** Only the expiring grant leaves the private store read. */
-  async issueJwtBearerToken(
-    client: JwtBearerClientSecretInstance,
-    signal: AbortSignal,
-  ): Promise<OAuthConnectionAccessToken> {
+  async issueJwtBearerToken(client: JwtBearerClientSecretInstance, signal: AbortSignal) {
     signal.throwIfAborted();
     if (client.kind !== "oauth2-signing") {
       throw new ScopeViolationError("This Client cannot sign a JWT Bearer grant.");
     }
-    const grant = await withComputeAbortSignal(signal, () =>
+    return withComputeAbortSignal(signal, () =>
       this.store.withValue(this.clientSecretRef(client), (key) =>
         issueJwtBearerToken(client, key, signal),
       ),
     );
-    return {
-      ...grant,
-      version: randomUUID(),
-      nextRefreshAt: oauthRenewalTime(grant.expiresAt, Date.now()),
-    };
   }
 
   /** Only OCC's GitHub integration receives the assertion. The key stays inside the store read. */

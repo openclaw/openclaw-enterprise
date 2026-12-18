@@ -140,7 +140,13 @@ function ready(
   now = Date.now(),
   version: string = randomUUID(),
 ): OAuthMaterial {
-  const renewAt = oauthRenewalTime(grant.expiresAt, now);
+  const expires = Date.parse(grant.expiresAt);
+  if (!Number.isFinite(expires) || expires <= now) {
+    throw new BrowserAuthorizationError("access_token_expired", "retry");
+  }
+  // Begin renewal ten minutes before expiry, or halfway through a shorter token's lifetime.
+  // A projected file (Strands Box) reaches the Pod only after the kubelet's volume sync.
+  const renewAt = expires - Math.min(600_000, Math.ceil((expires - now) / 2));
   return {
     grantedScopes: grant.grantedScopes,
     accessToken: grant.accessToken,
@@ -150,19 +156,8 @@ function ready(
     expiresAt: grant.expiresAt,
     phase: "ready",
     version,
-    renewAt,
+    renewAt: new Date(renewAt).toISOString(),
   };
-}
-
-export function oauthRenewalTime(expiresAt: string, now: number): string {
-  const expires = Date.parse(expiresAt);
-  if (!Number.isFinite(expires) || expires <= now) {
-    throw new BrowserAuthorizationError("access_token_expired", "retry");
-  }
-  // Begin renewal ten minutes before expiry, or halfway through a shorter token's lifetime.
-  // A projected file (Strands Box) reaches the Pod only after the kubelet's volume sync.
-  const renewAt = expires - Math.min(600_000, Math.ceil((expires - now) / 2));
-  return new Date(renewAt).toISOString();
 }
 
 function status(current: StoredConnection): OAuthConnectionStatus {
