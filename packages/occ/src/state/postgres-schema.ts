@@ -318,6 +318,11 @@ export const agents = occSchema.table(
     }),
     backendId: text("backend_id"),
     executionMode: text("execution_mode").$type<HarnessExecutionMode>().notNull(),
+    platformState: jsonb("platform_state").notNull().default({ withdrawn: [] }),
+    platformDrivers: text("platform_drivers")
+      .array()
+      .notNull()
+      .default(sql`ARRAY[]::text[]`),
     gatewayManagedMode: boolean("gateway_managed_mode").notNull().default(true),
     networkProxyUrl: text("network_proxy_url"),
     networkProxyCredentialSourceId: text("network_proxy_credential_source_id"),
@@ -345,6 +350,11 @@ export const agents = occSchema.table(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
+    check("agents_platform_ids", sql`occ.platform_ids_valid(${table.platformDrivers})`),
+    check(
+      "agents_platform_state",
+      sql`jsonb_typeof(${table.platformState}->'withdrawn') = 'array' AND ${table.platformState} ? 'withdrawn'`,
+    ),
     check(
       "agents_network_proxy_shape",
       sql`(${table.networkProxyUrl} IS NULL AND ${table.networkProxyCredentialSourceId} IS NULL) OR (${table.networkProxyUrl} IS NOT NULL AND length(${table.networkProxyUrl}) <= 2048 AND ${table.networkProxyUrl} ~ '^https?://[^/@[:space:]]+$' AND (${table.networkProxyCredentialSourceId} IS NULL OR ${table.networkProxyCredentialSourceId} ~ ${identifierPatterns.credentialSource}))`.inlineParams(),
@@ -712,12 +722,14 @@ export const agentRevisions = occSchema.table(
     networkProxyUrl: text("network_proxy_url"),
     networkProxyCredentialSourceId: text("network_proxy_credential_source_id"),
     firstDeploymentDigest: text("first_deployment_digest"),
+    platform: jsonb("platform").notNull().default([]),
     networkProxyAdmission: text("network_proxy_admission"),
     networkProxyTokenServiceInstanceId: uuid("network_proxy_token_service_instance_id"),
     admittedSpec: jsonb("admitted_spec").$type<Record<string, unknown>>().notNull(),
     admittedAt: timestamp("admitted_at", { withTimezone: true }).notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
+    check("revisions_platform_array", sql`jsonb_typeof(${table.platform}) = 'array'`),
     check(
       "agent_revisions_network_proxy_shape",
       sql`(${table.networkProxyUrl} IS NULL AND ${table.networkProxyCredentialSourceId} IS NULL) OR (${table.networkProxyUrl} IS NOT NULL AND length(${table.networkProxyUrl}) <= 2048 AND ${table.networkProxyUrl} ~ '^https?://[^/@[:space:]]+$' AND (${table.networkProxyCredentialSourceId} IS NULL OR ${table.networkProxyCredentialSourceId} ~ ${identifierPatterns.credentialSource}))`.inlineParams(),

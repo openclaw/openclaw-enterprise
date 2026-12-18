@@ -680,6 +680,7 @@ export function createControllerComposition(
   );
   const sandboxPolicyOperations = createSandboxPolicyOperations({
     reviewCredentialNetwork: (...args) => deploymentRequests.reviewCredentialNetwork(...args),
+    checkLiveCredentialNetwork: (...args) => deploymentRequests.checkLiveCredentialNetwork(...args),
     repositoryCeiling: (namespaceId) =>
       repositoryPolicy.namespaceRepositoryNetworkPolicyCeiling(namespaceId),
     installationId: admittedInstallation.id,
@@ -922,6 +923,7 @@ export function createControllerComposition(
     requireSourceDelivery: requireGatewaySourceDelivery,
   });
   const agentDrafts = createAgentDraftOperations({
+    platformDrivers: (ids) => drivers.platformDrivers(ids),
     authority,
     transactions,
     harnessAuth: harnessAuthOperations,
@@ -1003,6 +1005,7 @@ export function createControllerComposition(
       publicController.deployAgent(principalId, input, resolveHarness),
   });
   const deploymentRequests = createAgentDeploymentOperations(admittedInstallation.id, {
+    platformDrivers: (ids) => drivers.platformDrivers(ids),
     credentialPolicy: options,
     transactions,
     authority,

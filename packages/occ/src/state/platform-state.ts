@@ -948,6 +948,7 @@ interface PlatformSnapshot {
   readonly credentialSources: Map<string, Readonly<CredentialSource>>;
   readonly credentialWithdrawals: Map<string, Readonly<StoredCredentialWithdrawal>>;
   readonly serviceAccounts: Map<string, Readonly<ServiceAccount>>;
+  readonly platformStates: Map<string, import("../ports/agent-reads.ts").PlatformAgentState>;
   readonly agents: Map<string, Readonly<Agent>>;
   readonly predecessorReplacements: Map<string, Readonly<PredecessorReplacement>>;
   readonly sandboxPolicies: Map<string, Readonly<SandboxPolicy>>;
@@ -1095,6 +1096,7 @@ function cloneSnapshot(snapshot: PlatformSnapshot): PlatformSnapshot {
     gitCleanup: new Map(snapshot.gitCleanup),
     credentialSources: copyStoredMap(snapshot.credentialSources),
     serviceAccounts: copyStoredMap(snapshot.serviceAccounts),
+    platformStates: copyStoredMap(snapshot.platformStates),
     agents: copyStoredMap(snapshot.agents),
     predecessorReplacements: copyStoredMap(snapshot.predecessorReplacements),
     sandboxPolicies: copyStoredMap(snapshot.sandboxPolicies),
@@ -3535,6 +3537,11 @@ function repositories(
       snapshot.predecessorReplacements.set(key, saved);
       return saved;
     },
+    platformState: async (ns, id) =>
+      snapshot.platformStates.get(agentKey(ns, id)) ?? { withdrawn: [] },
+    savePlatformState: async (ns, id, saved) => {
+      snapshot.platformStates.set(agentKey(ns, id), immutableCopy(saved));
+    },
     findAgentForBrowsing: async (namespaceId, agentId) => agents.findAgent(namespaceId, agentId),
     listAgentsForBrowsing: async (namespaceId) => agents.listAgents(namespaceId),
     findAgent: async (namespaceId, agentId) => {
@@ -3738,6 +3745,7 @@ function repositories(
       nextPluginDriver,
       nextNetworkProxy,
       nextModelProviderId,
+      platformDrivers,
     ) => {
       const current = await agents.findAgent(namespaceId, agentId);
       if (!current) {
@@ -3816,6 +3824,7 @@ function repositories(
         configurationId,
         backendId: nextBackendId,
         executionMode: executionMode ?? current.executionMode,
+        ...(platformDrivers && { platformDrivers }),
         gatewayManagedMode: gatewayManagedMode ?? current.gatewayManagedMode,
         ...(networkProxy === undefined ? {} : { networkProxy }),
         ...(pluginDriver === undefined ? {} : { pluginDriver }),
@@ -4021,6 +4030,7 @@ function repositories(
             development,
             configurationId,
             configurationGeneration,
+            platform,
             networkProxy,
             harness,
             createdAt,
@@ -4034,6 +4044,7 @@ function repositories(
               development,
               configurationId,
               configurationGeneration,
+              ...(platform?.length && { platformDrivers: platform.map((d) => d.id) }),
               ...(networkProxy === undefined ? {} : { networkProxy }),
               harness,
               createdAt,
@@ -4833,6 +4844,7 @@ function finalizeAgentDeletion(
   }
   snapshot.revisions.delete(key);
   snapshot.sandboxPolicies.delete(key);
+  snapshot.platformStates.delete(key);
   snapshot.agents.delete(key);
   snapshot.predecessorReplacements.delete(key);
 
@@ -4909,6 +4921,7 @@ export class InMemoryPlatformState implements PlatformStateStore {
     credentialSources: new Map(),
     credentialWithdrawals: new Map(),
     serviceAccounts: new Map(),
+    platformStates: new Map(),
     agents: new Map(),
     predecessorReplacements: new Map(),
     sandboxPolicies: new Map(),

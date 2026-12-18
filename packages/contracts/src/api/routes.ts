@@ -2854,6 +2854,7 @@ export const occApiRoutes = [
               description: "Match the original deployment choice. Omission means false.",
             }),
           ),
+          expectedPlatformDrivers: Type.Optional(Type.String({ maxLength: 4096 })),
           harnessOverrides: Type.Optional(Type.String({ maxLength: 8192 })),
         },
         { additionalProperties: false },

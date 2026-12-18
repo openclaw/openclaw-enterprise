@@ -402,6 +402,9 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preModelProviderDiscovery";
   }
   if (count === 153 && completedCount > 153) {
+    return "prePlatformDrivers";
+  }
+  if (count === 154 && completedCount > 154) {
     return "preOAuthModelProviders";
   }
   if (count === completedCount) {

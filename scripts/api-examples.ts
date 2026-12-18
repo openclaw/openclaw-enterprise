@@ -456,6 +456,7 @@ export const parameterExamples = {
   key: "review-1",
   expectedConfigurationId: configurationId,
   expectedActiveRevisionId: revisionId,
+  expectedPlatformDrivers: '["reports"]',
   expectedGeneration: "1",
   development: "true",
   harnessOverrides: "{}",
