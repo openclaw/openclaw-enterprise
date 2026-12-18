@@ -401,6 +401,9 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 152 && completedCount > 152) {
     return "preModelProviderDiscovery";
   }
+  if (count === 153 && completedCount > 153) {
+    return "prePlatformDrivers";
+  }
   if (count === completedCount) {
     return "completed";
   }

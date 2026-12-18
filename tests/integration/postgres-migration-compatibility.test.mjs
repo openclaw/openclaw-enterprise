@@ -1672,6 +1672,8 @@ function upgradedCanonicalData(data, { backfillExecution = false } = {}) {
     agents: data.agents.map(({ value }) => {
       const current = {
         ...upgradedProxy(value),
+        platform_drivers: value.platform_drivers ?? [],
+        platform_state: value.platform_state ?? { withdrawn: [] },
         predecessor_replacement: value.predecessor_replacement ?? null,
       };
       delete current.restart_generation;
@@ -1685,6 +1687,7 @@ function upgradedCanonicalData(data, { backfillExecution = false } = {}) {
         network_proxy_token_service_instance_id:
           value.network_proxy_token_service_instance_id ?? null,
         first_deployment_digest: null,
+        platform: value.platform ?? [],
         development: value.development ?? false,
         admitted_spec: {
           ...(backfillExecution
@@ -1925,6 +1928,7 @@ test(
       [150, "preCredentialDeploymentBindings"],
       [151, "preSharedSandboxNetworkPolicy"],
       [152, "preModelProviderDiscovery"],
+      [153, "prePlatformDrivers"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3995,6 +3999,7 @@ test(
       [150, "preCredentialDeploymentBindings"],
       [151, "preSharedSandboxNetworkPolicy"],
       [152, "preModelProviderDiscovery"],
+      [153, "prePlatformDrivers"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -4395,17 +4400,15 @@ test(
             ]);
           }
           await assertCompletedHistory(db, receipts, prefix === 94 ? 1 : 0, policyVersion);
-          if (beforeNetwork) {
-            // 0154 leaves every inactive revision unchanged. Probe the new
-            // runtime filter separately after restoring this multi-revision fixture.
-            assert.deepEqual(await canonicalData(db), before);
-          } else {
+          // The network policy fixture contains several historical revisions.
+          // It probes the runtime filter separately after the upgrade.
+          if (!beforeNetwork) {
             await assertUpgradedRevisionReadable(db);
-            assert.deepEqual(
-              await canonicalData(db),
-              upgradedCanonicalData(before, { backfillExecution: prefix < 60 }),
-            );
           }
+          assert.deepEqual(
+            await canonicalData(db),
+            upgradedCanonicalData(before, { backfillExecution: prefix < 60 }),
+          );
           if (history === "preRuntimeAudit") {
             // Verify that the application can also deny access to the saved message.
             const result = await db.app.query(
@@ -6848,6 +6851,7 @@ test(
       [150, "preCredentialDeploymentBindings"],
       [151, "preSharedSandboxNetworkPolicy"],
       [152, "preModelProviderDiscovery"],
+      [153, "prePlatformDrivers"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7095,6 +7099,7 @@ test(
       [150, "preCredentialDeploymentBindings"],
       [151, "preSharedSandboxNetworkPolicy"],
       [152, "preModelProviderDiscovery"],
+      [153, "prePlatformDrivers"],
     ]) {
       assert.ok(Object.hasOwn(catalogs, history), `Missing catalog for ${history}`);
       histories.set(prefix, history);
@@ -7798,7 +7803,8 @@ async function prepareProtectedCleanup(db) {
     const {
       rows: [current, retired],
     } = await db.app.query("SELECT * FROM occ.agent_revisions ORDER BY revision_number");
-    assert.deepEqual(current, original);
+    assert.deepEqual(current, { ...original, platform: [] });
+    assert.deepEqual(retired.platform, []);
     assert.equal(retired.id, id);
     assert.equal(retired.network_proxy_url, null);
     assert.equal(retired.network_proxy_admission, null);
@@ -7944,6 +7950,7 @@ test(
       [150, "preCredentialDeploymentBindings"],
       [151, "preSharedSandboxNetworkPolicy"],
       [152, "preModelProviderDiscovery"],
+      [153, "prePlatformDrivers"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -8114,6 +8121,9 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (history === "prePlatformDrivers") {
+          failAt =
+            "IF to_regprocedure('occ.platform_ids_valid(text[])') IS NULL THEN RETURN; END IF;";
         } else if (history === "preAuditOtlpOutbox") {
           // Abort the ledger trigger after creating the queue, grants and approval guards.
           failAt = "IF to_regprocedure('occ.enqueue_audit_otlp()') IS NULL THEN RETURN; END IF;";

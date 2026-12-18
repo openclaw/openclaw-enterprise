@@ -161,7 +161,8 @@
     "tests/integration/refusal-answers.test.ts",
     "tests/integration/namespace-deletion-console-api.test.ts",
     "tests/integration/github-selected-repositories.test.ts",
-    "tests/integration/sandbox-policy-capacity.test.mjs"
+    "tests/integration/sandbox-policy-capacity.test.mjs",
+    "tests/conformance/platform-driver.test.ts"
   ],
   "files": [
     {
@@ -2994,6 +2995,12 @@
       "path": "tests/integration/channel-egress-upgrade.test.ts",
       "ownership": {
         "scenario": "installation/upgrade"
+      }
+    },
+    {
+      "path": "tests/conformance/platform-driver.test.ts",
+      "ownership": {
+        "scenario": "drivers/platform/customize-gateway"
       }
     }
   ]

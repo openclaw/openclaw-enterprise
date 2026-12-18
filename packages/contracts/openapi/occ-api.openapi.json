@@ -25153,6 +25153,7 @@
                                 "required": ["url"],
                                 "type": "object"
                               },
+                              "platformDrivers": { "items": { "type": "string" }, "type": "array" },
                               "pluginApprovers": { "$ref": "#/components/schemas/def-2" },
                               "pluginDriver": { "$ref": "#/components/schemas/def-1" },
                               "plugins": { "$ref": "#/components/schemas/def-6" },
@@ -25337,6 +25338,7 @@
                                 "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                 "type": "string"
                               },
+                              "platformDrivers": { "items": { "type": "string" }, "type": "array" },
                               "sandboxPolicyEditing": { "type": "boolean" },
                               "servicePrincipalId": {
                                 "maxLength": 200,
@@ -25653,6 +25655,15 @@
                     "required": ["url"],
                     "type": "object"
                   },
+                  "platformDrivers": {
+                    "items": {
+                      "pattern": "^[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?$",
+                      "type": "string"
+                    },
+                    "maxItems": 32,
+                    "type": "array",
+                    "uniqueItems": true
+                  },
                   "pluginApprovers": { "$ref": "#/components/schemas/def-2" },
                   "plugins": { "$ref": "#/components/schemas/def-6" },
                   "repositoryAccess": {
@@ -25914,6 +25925,7 @@
                           "required": ["url"],
                           "type": "object"
                         },
+                        "platformDrivers": { "items": { "type": "string" }, "type": "array" },
                         "pluginApprovers": { "$ref": "#/components/schemas/def-2" },
                         "pluginDriver": { "$ref": "#/components/schemas/def-1" },
                         "plugins": { "$ref": "#/components/schemas/def-6" },
@@ -30129,6 +30141,7 @@
                           "required": ["url"],
                           "type": "object"
                         },
+                        "platformDrivers": { "items": { "type": "string" }, "type": "array" },
                         "pluginApprovers": { "$ref": "#/components/schemas/def-2" },
                         "pluginDriver": { "$ref": "#/components/schemas/def-1" },
                         "plugins": { "$ref": "#/components/schemas/def-6" },
@@ -30552,6 +30565,7 @@
                               "required": ["url"],
                               "type": "object"
                             },
+                            "platformDrivers": { "items": { "type": "string" }, "type": "array" },
                             "pluginApprovers": { "$ref": "#/components/schemas/def-2" },
                             "pluginDriver": { "$ref": "#/components/schemas/def-1" },
                             "plugins": { "$ref": "#/components/schemas/def-6" },
@@ -30736,6 +30750,7 @@
                               "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                               "type": "string"
                             },
+                            "platformDrivers": { "items": { "type": "string" }, "type": "array" },
                             "sandboxPolicyEditing": { "type": "boolean" },
                             "servicePrincipalId": {
                               "maxLength": 200,
@@ -30909,6 +30924,7 @@
                 "anyOf": [
                   { "required": ["configurationId"] },
                   { "required": ["gatewayManagedMode"] },
+                  { "required": ["platformDrivers"] },
                   { "required": ["networkProxy"] },
                   { "required": ["modelProviderId"] }
                 ],
@@ -31048,6 +31064,15 @@
                       },
                       { "type": "null" }
                     ]
+                  },
+                  "platformDrivers": {
+                    "items": {
+                      "pattern": "^[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?$",
+                      "type": "string"
+                    },
+                    "maxItems": 32,
+                    "type": "array",
+                    "uniqueItems": true
                   },
                   "pluginApprovers": {
                     "anyOf": [{ "$ref": "#/components/schemas/def-2" }, { "type": "null" }]
@@ -31366,6 +31391,7 @@
                           "required": ["url"],
                           "type": "object"
                         },
+                        "platformDrivers": { "items": { "type": "string" }, "type": "array" },
                         "pluginApprovers": { "$ref": "#/components/schemas/def-2" },
                         "pluginDriver": { "$ref": "#/components/schemas/def-1" },
                         "plugins": { "$ref": "#/components/schemas/def-6" },
@@ -38084,6 +38110,7 @@
                           "required": ["url"],
                           "type": "object"
                         },
+                        "platformDrivers": { "items": { "type": "string" }, "type": "array" },
                         "pluginApprovers": { "$ref": "#/components/schemas/def-2" },
                         "plugins": {
                           "additionalProperties": false,
@@ -38453,6 +38480,15 @@
                     "minimum": 1,
                     "type": "integer"
                   },
+                  "expectedPlatformDrivers": {
+                    "items": {
+                      "pattern": "^[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?$",
+                      "type": "string"
+                    },
+                    "maxItems": 32,
+                    "type": "array",
+                    "uniqueItems": true
+                  },
                   "harnessOverrides": {
                     "additionalProperties": {},
                     "description": "Nonsecret settings owned and validated by the selected Compute Driver.",
@@ -38726,6 +38762,18 @@
                 { "const": "false", "type": "string" }
               ]
             }
+          },
+          {
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "[\"reports\"]"
+              }
+            },
+            "in": "query",
+            "name": "expectedPlatformDrivers",
+            "required": false,
+            "schema": { "maxLength": 4096, "type": "string" }
           },
           {
             "examples": {
@@ -45198,6 +45246,7 @@
                             "required": ["url"],
                             "type": "object"
                           },
+                          "platformDrivers": { "items": { "type": "string" }, "type": "array" },
                           "revision": { "minimum": 1, "type": "integer" }
                         },
                         "required": [
@@ -45641,6 +45690,7 @@
                               "required": ["url"],
                               "type": "object"
                             },
+                            "platformDrivers": { "items": { "type": "string" }, "type": "array" },
                             "pluginApprovers": { "$ref": "#/components/schemas/def-2" },
                             "plugins": {
                               "additionalProperties": false,
@@ -48539,6 +48589,7 @@
                           "required": ["url"],
                           "type": "object"
                         },
+                        "platformDrivers": { "items": { "type": "string" }, "type": "array" },
                         "pluginApprovers": { "$ref": "#/components/schemas/def-2" },
                         "pluginDriver": { "$ref": "#/components/schemas/def-1" },
                         "plugins": { "$ref": "#/components/schemas/def-6" },
@@ -49367,6 +49418,7 @@
                           "required": ["url"],
                           "type": "object"
                         },
+                        "platformDrivers": { "items": { "type": "string" }, "type": "array" },
                         "pluginApprovers": { "$ref": "#/components/schemas/def-2" },
                         "pluginDriver": { "$ref": "#/components/schemas/def-1" },
                         "plugins": { "$ref": "#/components/schemas/def-6" },
