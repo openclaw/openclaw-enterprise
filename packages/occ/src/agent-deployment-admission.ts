@@ -306,8 +306,16 @@ export interface DeploymentAdmissionDependencies {
 // The port range limit of a saved network rule and of a deployment request.
 const MAX_REQUEST_PORT_RANGES = 16;
 
-const REDEPLOY_AFTER_STOP_GUIDANCE =
-  "On the Configuration tab, select Stop Agent in Danger zone. Use Refresh stop status until you see No current version, then deploy again. Ask an operator to stop it if needed.";
+function managedCredentialReplacementConflict(
+  desiredRuntimeState: Agent["desiredRuntimeState"],
+  reason: string,
+) {
+  return new ResourceStateConflictError(
+    desiredRuntimeState === "stopped"
+      ? "Stop has been requested. On the Configuration tab, use Refresh stop status in Danger zone until you see No current version, then deploy again. Ask an operator to check the Stop status if needed."
+      : `${reason} On the Configuration tab, select Stop Agent in Danger zone. Use Refresh stop status until you see No current version, then deploy again. Ask an operator to stop it if needed.`,
+  );
+}
 
 function stripPortFromRanges(
   ports: readonly { readonly from: number; readonly to: number }[],
@@ -1831,8 +1839,9 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         modelSource !== undefined &&
         startupModel === undefined
       ) {
-        throw new ResourceStateConflictError(
-          `Stop the current version before the new version can use managed credentials. ${REDEPLOY_AFTER_STOP_GUIDANCE}`,
+        throw managedCredentialReplacementConflict(
+          lockedAgent.desiredRuntimeState,
+          "Stop the current version before the new version can use managed credentials.",
         );
       }
       requireStartupModelDelivery(startupModel, modelSource, compute, metadata.secretBindings);
@@ -2413,8 +2422,9 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       agent.activeRevisionId,
     );
     if (active?.credentialDeployment !== undefined) {
-      throw new ResourceStateConflictError(
-        `Stop the current version to remove its access to managed credentials. ${REDEPLOY_AFTER_STOP_GUIDANCE}`,
+      throw managedCredentialReplacementConflict(
+        agent.desiredRuntimeState,
+        "Stop the current version to remove its access to managed credentials.",
       );
     }
   }

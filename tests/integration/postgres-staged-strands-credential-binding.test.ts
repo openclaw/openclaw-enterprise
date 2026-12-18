@@ -1701,7 +1701,7 @@ test(
                   assert.equal(error.code, "RESOURCE_CONFLICT");
                   assert.equal(
                     error.message,
-                    "Stop the current version to remove its access to managed credentials. On the Configuration tab, select Stop Agent in Danger zone. Use Refresh stop status until you see No current version, then deploy again. Ask an operator to stop it if needed.",
+                    "Stop has been requested. On the Configuration tab, use Refresh stop status in Danger zone until you see No current version, then deploy again. Ask an operator to check the Stop status if needed.",
                   );
                   const agent = await request("GET", path, undefined, 200, box.app);
                   assert.equal(agent.activeRevisionId, revision.id);

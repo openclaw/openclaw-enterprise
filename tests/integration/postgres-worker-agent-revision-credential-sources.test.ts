@@ -3616,7 +3616,7 @@ cases.revisionTest(
       controller.deployAgent(actorId, { namespaceId, agentId: owner.id }, resolveApprovedHarness),
       (error: unknown) =>
         error instanceof ResourceStateConflictError &&
-        /active staged managed-credential revision/.test(error.message),
+        /select Stop Agent in Danger zone/.test(error.message),
     );
     assert.equal((await currentAgent())?.activeRevisionId, revision.id);
     assert.equal(preparations, 1);

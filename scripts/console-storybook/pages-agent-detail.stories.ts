@@ -368,6 +368,10 @@ export const DeployRequiresStop = {
   ...story("deployRequiresStop"),
   name: "Stop required before deploying a new version",
 };
+export const DeployStopAlreadyRequested = {
+  ...story("deployStopAlreadyRequested"),
+  name: "Stop already requested",
+};
 export const DeployOpensVersion = {
   ...story("deployOpensVersion"),
   name: "Deployment opens the new version",
