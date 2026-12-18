@@ -57,6 +57,16 @@ or failed chart upgrade stops startup.
 before provisioning. Installation-level `sandboxNetworkPolicyDefaults` preserves
 `[]` across reloads. Omission selects compatible defaults for new revisions only.
 
+`internal/occdev/sandbox_network_policy.go:prepareOpenShellNetwork` calls
+`internal/occdev/channel_egress.go:developmentClusterExclusions` for both
+k3d profiles. It reads Pod CIDRs and IP addresses from Nodes and reads
+the cluster's ServiceCIDRs. Missing inventory stops setup, even with a
+custom ceiling or managed channel egress off. `internal/occdev/kubernetes.go:writeInstallation`
+writes the list to `network.excludedCidrs`. Enabled channel egress reuses it.
+`scripts/first-agent.ts:ensureModelCredentialGrant` authorizes the model Source.
+The first deployment needs no generated ceiling or saved Agent addition.
+OpenShell checks the approved request under its [native transport limits](../reference/drivers/credential-proxy.md#limits).
+
 `writeInstallation` selects the GitHub Backend and Repo Driver only for the
 Kubernetes-only profile (`authenticatedOpenShell()`). The bundled Gateway uses
 mutual TLS. An external Gateway uses OIDC client credentials. Compose
@@ -107,6 +117,20 @@ mutation. OpenShell allows 32 KiB per command argument and 256 KiB total.
 ### 4. Call the versioned gateway contract
 
 `apps/controller/src/backends/openshell/gateway-client.ts:createSandbox`
+
+`apps/controller/src/drivers/sandbox/openshell/endpoint-addresses.ts:openShellEndpointAddresses`
+derives the IP ranges outside the [protected destinations](../../apps/controller/src/drivers/compute/kubernetes/sandbox-destinations.ts).
+DNS wildcards and exact additions authorized only by a wildcard exclude
+private addresses. An IPv4 literal allows only itself. `apps/controller/src/backends/openshell/gateway-client.ts:sandboxPolicyAddresses`
+sets `allowed_ips` on outgoing policies. The generated Workspace enrollment
+route has its own checks. `GetSandbox` retains the original creation spec.
+OCC checks the current addresses through `GetSandboxPolicyStatus`.
+
+`apps/controller/src/drivers/sandbox/openshell/managed.ts:reconcilePolicy`
+refuses an unverified address list for execution. When a new revision reuses
+a stopped Sandbox, OCC checks the fixed policy and replaces unverified
+network rules. Before starting the Sandbox, it rereads the policy and
+verifies the new addresses and unchanged ownership.
 
 The managed request includes the Workspace, stable Agent Sandbox name,
 Agent ownership labels and revision annotations. It sends sizing in
@@ -231,6 +255,12 @@ setup, retry and restart under setgid parents. It excludes Kubernetes and model 
 ## Changelog
 
 - 2026-12-16 11:45: Trace inventory failure before Workspace deletion. (authoring-run/0559520f-ae4e-4d23-9b0f-0dce8dc1c045 - e8b43e25c284bffb9fd7d8e2f4d9d970a4cca667)
+
+- 2026-12-15 22:57: Describe the native model request after Source authorization. (authoring-run/a075746a-72dd-488f-a764-4deb0b43e237 - 8e06d5ad9120e99ed47ac5a87894e5182d0ea842)
+
+- 2026-12-15 01:05: Distinguish Source authorization from blocked delivery. (authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601 - 1f91cb88bb9121a7616874b1a003a5dbb52f5d95)
+
+- 2026-12-15 00:47: Trace local cluster exclusions and address checks at the OpenShell Gateway. (authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601 - a31e11ea27c13d91d92e28043505f3c382ba7406)
 
 - 2026-12-09 01:27: Trace local built-in network policy defaults and authenticated OpenShell managed GitHub setup. (authoring-run/d049cef7-9bfc-4a3e-9f7c-ec0ed20ef67b - c91470cd78f8dc536a0c58b39b88d65455a58b6c)
 

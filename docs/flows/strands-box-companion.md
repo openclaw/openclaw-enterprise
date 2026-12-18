@@ -1,14 +1,16 @@
 ---
 created: "2026-11-18"
-updated: "2026-12-08"
-last_updated_session: "authoring-run/4c372366-7e0d-40c9-a8f2-1cd344da411c"
+updated: "2026-12-16"
+last_updated_session: "authoring-run/eb1b331e-5a41-41a3-8ae1-738bbaf36a90"
 ---
 
 # Run the Strands Box companion
 
 ## Overview
 
-Compute prepares a Strands Box Harness for each dedicated Kubernetes Codex Agent revision. Both launchers use the pinned listener certificate for readiness and Gateway connections.
+Both Box launchers pin the listener certificate for each Dedicated Codex revision.
+Managed stock Box injects credentials on approved HTTPS requests. On other
+allowed requests, [the Proxy can forward an opaque placeholder](../reference/drivers/credential-proxy.md#limits).
 
 ## Entry Points
 
@@ -135,8 +137,8 @@ it forwards shutdown to Box. Loss of supervision ends the workload.
 
 ### Managed Source startup
 
-In [staged mode](../reference/drivers/strands-box.md#use-a-managed-openai-source),
-only the trusted launcher mounts credentials. Over pinned TLS it reports Source
+Use the [managed stock launcher](../reference/drivers/strands-box.md#use-a-managed-openai-source).
+Only the trusted launcher mounts credentials. Over pinned TLS it reports Source
 versions, policy and config hashes, and a challenge. The Worker verifies the
 challenge and model key by HMAC with a fresh Secret key. Neither the proof nor
 the key enters the release ConfigMap. Verify procfs masks separately.
@@ -236,19 +238,36 @@ The [Worker](../../apps/controller/src/worker.ts) defers pending startup, and th
 
 ## Resource adoption and endpoint refresh
 
-Before creating a Deployment, the [Sandbox Driver](../../apps/controller/src/drivers/sandbox/strands-box/driver.ts) verifies name, kind, namespace, owner, Agent, revision, input hash and deletion state on reads and creates, including conflict recovery. ConfigMaps must be immutable, match rendered files and omit binary data.
+[Provisioning](../../apps/controller/src/drivers/sandbox/strands-box/provisioning.ts)
+checks name, kind, namespace, owner, Agent, revision, input hash and deletion
+state, including after create conflicts. Immutable ConfigMaps must match the
+rendered files and omit binary data. Both Services require `ClusterIP`, the
+revision selector and one matching TCP port and target. Only the diagnostic
+Service publishes unready Pods. Discovery rechecks both routes.
 
-Both Services require `ClusterIP`, the revision selector and one TCP port matching its expected number and target. Only the diagnostic Service publishes unready Pods. Discovery rechecks each route.
+Both launchers compile the revision's defaults and additions.
+[Box](../../apps/controller/src/drivers/sandbox/strands-box/config.ts)
+checks `net:connect` and `http:request`. [Destination checks](../../apps/controller/src/drivers/sandbox/strands-box/network.ts)
+exclude [protected ranges](../../apps/controller/src/drivers/compute/kubernetes/sandbox-destinations.ts)
+and keep wildcards and `publicOnlyAdditions` off private routes.
 
-The Driver converts the live NetworkPolicy to its [wire representation](../../apps/controller/src/drivers/kubernetes/network-policy.ts) and compares selector, policy types, ingress and static egress against the [rendered policy](../../apps/controller/src/drivers/sandbox/strands-box/resources.ts). Receiver default `pinned-endpoints` mode (also the stock hardening opt-out) checks IPv4 `/32` or IPv6 `/128` rules on approved TCP ports and replaces stale endpoints using the UID and `resourceVersion`; stock default `public-https-443` mode verifies static IPv4/IPv6 `ipBlock.except` TCP `443` rules without DNS refresh. The [adoption tests](../../tests/conformance/strands-box-adoption.test.ts) cover these checks.
+`networkEndpointEgress` allows public ranges on hostname ports. It combines
+private answers for eligible exact names and private literals into
+[Pod-wide address and port pairs](../reference/drivers/strands-box.md#private-addresses-on-shared-ports).
+`refreshRetainedPolicy` recomputes the pairs from the frozen grants and current
+DNS answers. `refreshEndpointPolicy` replaces stale rules using UID and
+`resourceVersion` preconditions and verifies readback.
 
-With an existing Deployment, the Driver checks metadata, refreshes policy and verifies or recreates the diagnostic Service. It skips ConfigMap rendering and full Pod template comparison. Concurrent writes and extra policies remain possible. Refusal preserves workloads and stored mutations.
+On reuse the Driver checks Deployment metadata, refreshes policy and verifies
+or recreates diagnostics. It skips ConfigMap rendering and full Pod comparison.
+Concurrent writes and extra policies remain possible. Refusal preserves
+workloads and prior writes. See [adoption checks](../../tests/conformance/strands-box-adoption.test.ts).
 
 ## Inspect standalone Git routes
 
-Stock Git uses each Agent’s repository grants and requires the GitHub endpoint in the Installation policy. Dedicated-key mode refuses Git.
-With `api.github.com:443`, [Box admission](../../apps/controller/src/composition/strands-box-credential-admission.ts)
-applies [issue and pull request permissions](../reference/drivers/strands-box.md#repository-access-and-direct-api-sources) to the whole Agent.
+[Shared GitHub admission](../../apps/controller/src/composition/github-repository-admission.ts)
+derives Git and [API requests](../reference/drivers/strands-box.md#repository-access-and-direct-api-sources)
+from repository grants. Dedicated-key mode refuses managed Git.
 
 Run the [standalone renderer](../../scripts/render-strands-box-git.ts) from the repository root.
 
@@ -260,15 +279,14 @@ Supply three nonsecret inputs.
 
 - `policy.json` supplies the saved Strands `SandboxPolicySnapshot` with empty defaults
   and additions and canonical `repositoryNetworkPolicy`. API grants are unsupported.
-- `delegation.json` sets `subject` to `"agent"` and supplies the Installation's
-  `repositoryNetworkPolicyCeiling`, which the command checks locally. Operator
-  authorization covers the Agent and its children.
+- `delegation.json` requires `binary: "/**"` and the Installation's
+  `repositoryNetworkPolicyCeiling`. The command checks both locally.
 - `layout.json` supplies `name`, `workspace`, a single-executable `command` array,
   and `read`, `write` and `exec` path arrays.
 
-The command prints JSON `box.toml` and `policy.dw` for HTTPS Git at
-`github.com:443` using `credsd://github` Basic auth without starting a workload,
-issuing credentials, or changing revisions. Verify mounts and links cannot reach
+It prints `box.toml` and `policy.dw` as JSON for `github.com:443` and
+`credsd://github` Basic authentication. It starts no workload, issues no
+credentials and changes no revisions. Verify mounts and links cannot reach
 `/etc/strands-box`, `/run/strands-box` or the issuer socket before launch.
 
 Read and write permit `GET /{owner}/{repo}.git/info/refs` (query selects service;
@@ -297,6 +315,14 @@ Inspect revision and Pod status. Keep bearer headers and Secret values out of lo
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-16 19:38: Trace private addresses shared across approved Box routes. (authoring-run/eb1b331e-5a41-41a3-8ae1-738bbaf36a90 - 2f8e9e4b2a7a41823ad1c05d60ba3e5024d603a8)
+
+- 2026-12-15 22:57: Distinguish bound credential injection from forwarding a placeholder. (authoring-run/a075746a-72dd-488f-a764-4deb0b43e237 - 8e06d5ad9120e99ed47ac5a87894e5182d0ea842)
+
+- 2026-12-15 01:03: Flag the managed delivery block. (authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601 - 1f91cb88bb9121a7616874b1a003a5dbb52f5d95)
+
+- 2026-12-15 00:32: Trace Box route compilation and cluster exclusions. (authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601 - a31e11ea27c13d91d92e28043505f3c382ba7406)
 
 - 2026-12-08 18:32: Tighten retirement and startup guidance. (authoring-run/4c372366-7e0d-40c9-a8f2-1cd344da411c - 68f0a7c9894ed50cbd3931d362c4b3ac01f175a7)
 - 2026-12-08 07:21: Explain how a missed delivery survives restart and later renewal. (authoring-run/c68d22f9-b64d-4dbc-bf14-56511feb3960 - 37e6be8bc12ee7a0f2747a643ba5dfb2253ac401)

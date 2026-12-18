@@ -1,8 +1,9 @@
-import type {
-  ConfigurationValidationOptions,
-  ModelProvider,
-  ResolvedModelProvider,
-  OpenClawConfigurationDocument,
+import {
+  isModelProviderModelId,
+  type ConfigurationValidationOptions,
+  type ModelProvider,
+  type ResolvedModelProvider,
+  type OpenClawConfigurationDocument,
 } from "@openclaw-enterprise/contracts";
 import { asRecord, isNonEmptyString, splitModelRef } from "@openclaw-enterprise/utils";
 
@@ -993,7 +994,7 @@ export function resolveConfiguredHarness(
   return resolveModelPolicy(values, false, agent)!;
 }
 
-/** Select only the administrator's metadata for the models admitted by the Agent's policy. */
+/** Resolve only the Agent's selections. Discovery results never become deployment inputs. */
 export function resolveModelProvider(
   provider: Readonly<ModelProvider>,
   modelIds: ReadonlySet<string>,
@@ -1001,12 +1002,18 @@ export function resolveModelProvider(
   const catalog = new Map(provider.models.map((row) => [row.id, row]));
   const models = Array.from(modelIds, (id) => {
     const row = catalog.get(id);
-    if (!row) {
+    if (row) {
+      return row;
+    }
+    if (provider.discovery !== "all") {
       throw new ConfigurationHarnessError(
         "Each selected model must be offered by the named Model Provider.",
       );
     }
-    return row;
+    if (!isModelProviderModelId(id)) {
+      throw new ConfigurationHarnessError("The selected Model Provider model ID is invalid.");
+    }
+    return { id };
   });
   return { baseUrl: provider.baseUrl, protocol: provider.protocol, models };
 }

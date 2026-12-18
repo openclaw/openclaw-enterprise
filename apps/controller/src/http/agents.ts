@@ -1,3 +1,4 @@
+import { runtimeAuditReference } from "@openclaw-enterprise/audit";
 import { Check } from "typebox/value";
 
 import {
@@ -12,6 +13,7 @@ import {
   type AgentStopQuery,
   type FirstDeploymentIntent,
   RepositoryOptionSchema,
+  PlatformIds,
 } from "@openclaw-enterprise/contracts";
 import {
   AuditAppendUnavailableError,
@@ -26,6 +28,7 @@ import {
   type ValidateAgentCreateInput,
 } from "@openclaw-enterprise/occ";
 import type { FastifyRequest } from "fastify";
+import { loadRuntimeConfigurationSchema } from "../admission/runtime-configuration-schema.ts";
 import {
   normalizeNativeAdminDomain,
   prepareNativeAdminConfiguration,
@@ -56,7 +59,7 @@ export function clientRepositoryAssignment(access: Agent["repositoryAccess"]) {
 
 function clientAgent(agent: Readonly<AgentRead>): Record<string, unknown> {
   if ("configurationReadError" in agent) {
-    return { ...agent };
+    return { ...agent, platformDrivers: agent.platformDrivers ?? [] };
   }
   return {
     sandboxPolicyEditing: agent.sandboxPolicyEditing === true,
@@ -68,6 +71,7 @@ function clientAgent(agent: Readonly<AgentRead>): Record<string, unknown> {
     backendId: agent.backendId,
     executionMode: agent.executionMode,
     gatewayManagedMode: agent.gatewayManagedMode,
+    platformDrivers: agent.platformDrivers ?? [],
     networkProxy: agent.networkProxy,
     modelProviderId: agent.modelProviderId,
     plugins: agent.plugins,
@@ -129,6 +133,7 @@ function clientRevision(revision: Readonly<AgentRevisionRead>): Record<string, u
     backendId: revision.backendId,
     development: revision.development,
     gatewayManagedMode: revision.gatewayManagedMode,
+    platformDrivers: revision.platform?.map((d) => d.id) ?? [],
     networkProxy: revision.networkProxy,
     configuration: revision.configuration,
     harness: revision.harness,
@@ -378,15 +383,18 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
         await unit.audit.append(
           mutationEvent(
             { kind: "agent", id: created.id, namespaceId },
-            nativeAdmin === true
-              ? {
-                  browserAccess: true,
-                  preparedConfiguration: {
-                    id: input.configurationId,
-                    previousGeneration: expectedConfigurationGeneration,
-                  },
-                }
-              : undefined,
+            {
+              ...(input.platformDrivers !== undefined && {
+                platformDrivers: (created.platformDrivers ?? []).map(runtimeAuditReference),
+              }),
+              ...(nativeAdmin === true && {
+                browserAccess: true,
+                preparedConfiguration: {
+                  id: input.configurationId,
+                  previousGeneration: expectedConfigurationGeneration,
+                },
+              }),
+            },
           ),
         );
         return clientAgent(created);
@@ -404,6 +412,24 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
       );
       reply.header("cache-control", "no-store");
       reply.status(204).send();
+    },
+    // The schema is the same in every Namespace. Namespace read admits it, as it admits the
+    // Namespace's permission answers the console reads beside it.
+    async getAgentConfigurationSchema({
+      controller,
+      context,
+      request,
+      reply,
+      namespaceId,
+      setAuditReadTarget,
+    }) {
+      const namespace = await controller.getNamespace(context.actorId, namespaceId);
+      setAuditReadTarget({ kind: "namespace", id: namespace.id, namespaceId: namespace.id });
+      const { commit, schema, uiHints } = loadRuntimeConfigurationSchema();
+      reply.send({
+        data: { runtime: { commit }, schema, uiHints },
+        meta: { requestId: request.id },
+      });
     },
     async listAgents({ controller, context, request, reply, namespaceId }) {
       const agents = await controller.listAgents(context.actorId, namespaceId);
@@ -499,7 +525,14 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
       );
       const agent = await transact(async (unit) => {
         const updated = await save();
-        await unit.audit.append(mutationEvent({ kind: "agent", id: updated.id, namespaceId }));
+        await unit.audit.append(
+          mutationEvent(
+            { kind: "agent", id: updated.id, namespaceId },
+            update.platformDrivers === undefined
+              ? undefined
+              : { platformDrivers: (updated.platformDrivers ?? []).map(runtimeAuditReference) },
+          ),
+        );
         return clientAgent(updated);
       });
       reply.send({ data: agent, meta: { requestId: request.id } });
@@ -586,7 +619,10 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
           (admitted) =>
             mutationEvent(
               { kind: "agent_revision", id: admitted.revision.id, namespaceId },
-              undefined,
+              {
+                platformDrivers:
+                  admitted.revision.platform?.map(({ id }) => runtimeAuditReference(id)) ?? [],
+              },
               admitted.authorization,
             ),
         );
@@ -607,7 +643,11 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
       namespaceId,
     }) {
       let harnessOverrides: DeployAgentInput["harnessOverrides"];
-      const query = request.query as { development?: "true" | "false"; harnessOverrides?: string };
+      const query = request.query as {
+        development?: "true" | "false";
+        harnessOverrides?: string;
+        expectedPlatformDrivers?: string;
+      };
       if (query.harnessOverrides !== undefined) {
         try {
           harnessOverrides = JSON.parse(query.harnessOverrides);
@@ -616,6 +656,26 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
         }
       }
       reply.header("cache-control", "no-store");
+      let platform: Partial<FirstDeploymentIntent>;
+      try {
+        platform = {
+          ...(query.expectedPlatformDrivers !== undefined && {
+            expectedPlatformDrivers: JSON.parse(query.expectedPlatformDrivers),
+          }),
+        };
+      } catch {
+        throw failure(400, "INVALID_REQUEST", "Platform expectations must be JSON.");
+      }
+      if (
+        platform.expectedPlatformDrivers !== undefined &&
+        !Check(PlatformIds, platform.expectedPlatformDrivers)
+      ) {
+        throw failure(
+          400,
+          "INVALID_REQUEST",
+          "Expected Platform Drivers must be a list of unique IDs.",
+        );
+      }
       const receipt = await controller.recoverAgentFirstDeployment(
         context.actorId,
         {
@@ -625,6 +685,7 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
           harnessOverrides,
         },
         {
+          ...platform,
           key: params.key!,
           expectedConfigurationId: params.expectedConfigurationId!,
           expectedGeneration: Number(params.expectedGeneration),
@@ -643,13 +704,15 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
             agentId,
             development: body?.development,
             harnessOverrides: body?.harnessOverrides,
-            expectedRepositoryPolicyVersion: body?.expectedRepositoryPolicyVersion,
           },
           options.resolveHarness,
           (admitted) =>
             mutationEvent(
               { kind: "agent_revision", id: admitted.revision.id, namespaceId },
-              undefined,
+              {
+                platformDrivers:
+                  admitted.revision.platform?.map(({ id }) => runtimeAuditReference(id)) ?? [],
+              },
               admitted.authorization,
             ),
         );
@@ -702,6 +765,7 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
           backendId: summary.backendId,
           configurationId: summary.configurationId,
           configurationGeneration: summary.configurationGeneration,
+          platformDrivers: summary.platformDrivers ?? [],
           networkProxy: summary.networkProxy,
           harness: summary.harness,
           createdAt: summary.createdAt,

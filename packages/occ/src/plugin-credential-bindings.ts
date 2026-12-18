@@ -1,4 +1,5 @@
 import {
+  ANY_EXECUTABLE,
   credentialHeader,
   intersectCredentialRequests,
   pathCovered,
@@ -8,6 +9,7 @@ import {
   type CredentialSourceReference,
   type CredentialInjectionRule,
   validateInjectionRules,
+  validateMatches,
   type DeploymentRequestMatch,
   type PluginCredentialConnection,
   type PluginReleaseMap,
@@ -83,6 +85,13 @@ export async function describePluginBindings(
       selection,
       connections,
     });
+    // Check the Driver's original selectors before any Template intersection or MCP
+    // executable substitution can hide an invalid or conflicting match.
+    if (description.networkRequirements.some(({ match }) => validateMatches([match], "").length)) {
+      throw new ResourceStateConflictError(
+        "The Plugin Driver supplied an invalid network request.",
+      );
+    }
     let count = 0;
     for (const [requirement, accounts] of Object.entries(description.credentials)) {
       for (const [connection, account] of Object.entries(accounts)) {
@@ -130,7 +139,11 @@ export function publicMcpEndpoints({
     }
     const url = new URL(tool.installation.endpoint);
     const port = Number(url.port || 443);
-    endpoints.push({ subject: "agent", host: url.hostname, ports: [{ from: port, to: port }] });
+    endpoints.push({
+      binary: ANY_EXECUTABLE,
+      host: url.hostname,
+      ports: [{ from: port, to: port }],
+    });
   }
   return endpoints;
 }
@@ -210,7 +223,7 @@ export function pluginCredentialRequests(
     // A Sandbox can qualify different client executables for a hosted MCP server.
     // Keep the reviewed endpoint, operations and tool names for each executable.
     if (managedMcpBinaries && tools.get(rule.toolId)?.installation?.kind === "hosted-mcp") {
-      if (!managedMcpBinaries.length || !rule.match.binary) {
+      if (!managedMcpBinaries.length) {
         throw new ResourceStateConflictError(
           "The selected Sandbox cannot deliver this managed MCP connection.",
         );

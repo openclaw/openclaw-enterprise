@@ -52,9 +52,10 @@ Open the failed revision’s [Sandbox logs](../topics/agent-logs.md#sandbox-sour
 Look for the configured host and port. A policy decision to allow the connection
 does not confirm that TLS succeeded.
 
-Check that the OpenShell supervisor can reach the endpoint. For a Kubernetes
-Service, use its full DNS name, such as `model.team.svc.cluster.local`, and
-the Service port. Check DNS resolution and ingress to the backing Pods.
+Check that the OpenShell supervisor can reach the endpoint. Confirm the
+port and DNS answers. The [cluster exclusions](../../reference/drivers/kubernetes-compute/configuration.md#network)
+block protected Pod, Service and node addresses even when a Template
+approves the exact name. Use an endpoint outside those ranges.
 For exact private destinations, the [OpenShell supervisor](https://github.com/ai-openshell/openshell/blob/v0.1.11/crates/openshell-supervisor-network/src/proxy.rs#L5038-L5044)
 reserves ports 2379, 2380, 6443, 10250 and 10255 for control plane services.
 

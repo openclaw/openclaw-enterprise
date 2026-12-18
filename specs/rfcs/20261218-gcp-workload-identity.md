@@ -1,0 +1,150 @@
+---
+status: Proposed
+implementation_status: Not implemented
+author: stevenlee-oai
+---
+
+# Use Google Cloud Workload Identity Federation for Credential Sources
+
+Teams that use Workload Identity Federation (WIF) to access Vertex AI should
+not need a service account key or a user sign-in to deploy an Agent.
+**Federate once per Installation. Let each Namespace Credential Source name
+the Google service account to impersonate.**
+
+Research and Finance can share a [Model Provider](0034-reusable-model-providers/index.md)
+and Connection Template. Each team selects its own Source. Vertex AI sees
+the service account for that team.
+
+## Installation setup
+
+The operator grants the OpenClaw Control Plane (OCC) API Pod's Kubernetes
+ServiceAccount `roles/iam.workloadIdentityUser` on each approved Google service
+account. Each target account needs its own Vertex AI permissions. Neither
+the Worker nor the Agent needs impersonation grants.
+
+OCC TokenService uses [Google's authentication library](https://docs.cloud.google.com/nodejs/docs/reference/google-auth-library/latest).
+Before issuing or renewing a token, it must verify that Application Default
+Credentials use the Installation's configured federation source. If the source
+is missing or does not match, fail without using node or other credentials.
+
+- **[Google Kubernetes Engine (GKE)](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/workload-identity):**
+  The GKE metadata server exchanges the API Pod's Kubernetes identity for
+  a federated token. On Standard clusters, schedule the API Pod only on
+  [node pools with the GKE metadata server](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/workload-identity).
+  Set `iam.gke.io/gke-metadata-server-enabled: "true"` under
+  `controlPlane.nodeSelector`. Omit that selector on Autopilot.
+
+  In a shared pool, Google IAM can treat [identically named ServiceAccounts](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/workload-identity#identity_sameness)
+  in the same namespace on different clusters as one principal. Restrict each
+  impersonation grant to the Installation's cluster with an IAM condition or
+  use a separate pool. OCC permissions cannot restrict a Google IAM grant.
+
+- **[Self-managed Kubernetes](https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-kubernetes):**
+  The operator selects a Google workload identity pool provider that trusts
+  the cluster's OpenID Connect issuer. To enable WIF, set one Helm value:
+
+  ```yaml
+  googleWorkloadIdentity:
+    provider: projects/123456/locations/global/workloadIdentityPools/production/providers/kubernetes
+  ```
+
+  The [chart](../../deploy/helm/openclaw-enterprise/templates/deployments.yaml)
+  projects a Kubernetes ServiceAccount JWT into the API Pod with audience
+  `https://iam.googleapis.com/<provider>`. It mounts a Google external-account
+  configuration that points to the JWT file and sets
+  `GOOGLE_APPLICATION_CREDENTIALS` to the configuration file's path.
+  Kubernetes issues and rotates the JWT. Google's library exchanges it at
+  the default Security Token Service endpoint. OCC never persists the JWT.
+
+## Interface changes
+
+### APIs
+
+Extend the [Connection Template](../../packages/contracts/src/connection-templates.ts)
+and [Credential Source](../../docs/reference/credential-sources.md) APIs:
+
+```ts
+interface GcpWorkloadIdentityTemplate {
+  mode: "gcp-workload-identity";
+  destinations: StaticKeyDestination[];
+}
+
+interface GcpWorkloadIdentitySource {
+  type: "gcp-workload-identity";
+  connectionTemplateId: string;
+  serviceAccountEmail: string;
+}
+```
+
+WIF reuses static destination rules, but the mode tells TokenService to mint
+and renew tokens instead of storing a supplied key. No Credential Client,
+private key, client secret, refresh token or interactive consent is required.
+
+Extend the [saved provider workflow](https://github.com/openclaw/openclaw-enterprise/pull/8908):
+
+1. An administrator selects an Installation WIF Template that approves the
+   inference POST. The Model Provider derives `credentialType` from the Template.
+2. The administrator creates a Source in each team's Namespace with that
+   Template and the team's service account email.
+3. In **Create Agent**, the user selects the provider and an authorized,
+   ready Source from the same Template in the Agent's Namespace.
+4. OCC rechecks access and Template approval and records the exact inference
+   destination in the Agent revision. Credential Proxy injects the access token
+   for that request. The Harness receives a placeholder.
+   Existing [Proxy transport limits](../../docs/reference/drivers/credential-proxy.md#limits) still apply.
+
+### IAM
+
+Only Installation administrators may create WIF Sources. Otherwise a user
+allowed to create credentials in Research could select Finance's service
+account. Existing `credential_source:operate` checks govern use of each Source.
+
+### Database entities
+
+Store the new Template mode and Source type. The Source's target email and
+Template reference are immutable. Keep tokens in TokenService custody, not
+in Source metadata or Agent revisions.
+
+### Driver contracts
+
+Extend [TokenService registration](../../packages/contracts/src/drivers/token-service/index.ts)
+with the new Source type. OCC TokenService in the API process calls
+[`generateAccessToken`](https://docs.cloud.google.com/iam/docs/reference/credentials/rest/v1/projects.serviceAccounts/generateAccessToken)
+with the federated token, the Source's target and the `cloud-platform` scope.
+Only mark the Source ready after Google issues the first short-lived access
+token for that account. The Worker resolves the current token for deployment.
+
+The API renews before expiry and uses [existing delivery and withdrawal](../../docs/flows/credential-source-lifecycle.md).
+Retry failed delivery with the committed token. If renewal fails, retry
+without switching identities. Do not serve expired credentials. No Google
+configuration belongs on the Model Provider, Compute or Harness.
+
+## Simplifications
+
+Reuse [Credential Design 1.0](20261124-credential-design-1-0/index.md) instead
+of provisioning an identity per Agent. Defer dynamic provider selection via
+Kubernetes TokenRequest, configurable scopes, regional endpoints and AWS or
+Azure federation. A separate TokenService deployment can come later: grant its
+identity access, verify issuance, then retire the API identity's grants.
+
+## Acceptance Criteria
+
+- **AC-1:** On GKE and self-managed Kubernetes, deploy a Dedicated OpenClaw
+  Agent on OpenShell through the Console with an authorized WIF Source.
+  Verify Vertex AI inference as the selected account before and after
+  renewal on the same running revision.
+- **AC-2:** Reject creation by a non-admin, unauthorized Source use and
+  impersonation of an ungranted account. With the federation source missing
+  or misconfigured, verify that issuance and renewal fail even if the node
+  identity could impersonate the target. On GKE, verify that the same
+  namespace and ServiceAccount name in another cluster sharing the pool
+  cannot impersonate the target.
+- **AC-3:** Verify the Harness has neither the workload JWT nor the access
+  token. Confirm an unapproved path receives no credential. Withdraw the
+  binding and verify further inference fails without restarting the Agent.
+
+## Delivery and verification
+
+The implementation plan should cover OCC TokenService, Helm and the saved
+provider workflow together. All three criteria need live verification on
+both cluster types with test identities and a real Google project.
