@@ -1,7 +1,35 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { request } from "node:https";
+import { isIP } from "node:net";
 
+// The kubelet supplies the in-cluster API endpoint. Refuse missing or malformed
+// values rather than allowing the HTTPS client to fall back to localhost.
+const hostname = process.env.KUBERNETES_SERVICE_HOST;
+const portValue = process.env.KUBERNETES_SERVICE_PORT_HTTPS;
+const port = Number(portValue);
+const validDnsName =
+  hostname &&
+  hostname.length <= 253 &&
+  hostname
+    .replace(/\.$/, "")
+    .split(".")
+    .every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label));
+if (
+  !hostname ||
+  (!isIP(hostname) && !validDnsName) ||
+  !portValue ||
+  !/^\d+$/.test(portValue) ||
+  !Number.isSafeInteger(port) ||
+  port < 1 ||
+  port > 65535
+) {
+  throw new Error("Invalid in-cluster Kubernetes API endpoint");
+}
+
+// Kubernetes projects the credential and trust bundle for API authentication.
+// Send the token only to the kubelet-selected, CA-verified API endpoint.
+// The chart also limits egress to the configured API CIDRs and port.
 const serviceAccount = "/var/run/secrets/kubernetes.io/serviceaccount";
 const token = readFileSync(serviceAccount + "/token", "utf8").trim();
 const ca = readFileSync(serviceAccount + "/ca.crt");
@@ -14,9 +42,10 @@ async function api(path, { method = "GET", body, contentType = "application/json
   return new Promise((resolve, reject) => {
     const req = request(
       {
-        hostname: process.env.KUBERNETES_SERVICE_HOST,
-        port: process.env.KUBERNETES_SERVICE_PORT_HTTPS,
+        hostname,
+        port,
         ca,
+        rejectUnauthorized: true,
         path,
         method,
         headers: {

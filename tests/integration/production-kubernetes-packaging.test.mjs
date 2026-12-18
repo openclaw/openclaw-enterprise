@@ -84,6 +84,24 @@ import {
 const execute = promisify(execFile);
 
 test("automatic tenant bindings are opt-in and limit bind authority to the chart roles", async () => {
+  // Even outside Kubernetes, invalid endpoint settings must fail before the
+  // script tries to load the projected credentials or open a connection.
+  const reconcilerScript = fileURLToPath(
+    new URL(
+      "../../deploy/helm/openclaw-enterprise/files/reconcile-tenant-bindings.mjs",
+      import.meta.url,
+    ),
+  );
+  for (const invalid of [
+    { KUBERNETES_SERVICE_HOST: "", KUBERNETES_SERVICE_PORT_HTTPS: "443" },
+    { KUBERNETES_SERVICE_HOST: "https://example.invalid/", KUBERNETES_SERVICE_PORT_HTTPS: "443" },
+    { KUBERNETES_SERVICE_HOST: "10.43.0.1", KUBERNETES_SERVICE_PORT_HTTPS: "65536" },
+  ]) {
+    await assert.rejects(
+      execute(process.execPath, [reconcilerScript], { env: { ...process.env, ...invalid } }),
+      /Invalid in-cluster Kubernetes API endpoint/,
+    );
+  }
   const component = "openclaw-enterprise-tenant-bindings";
   const defaults = await resources((await renderProductionChart()).stdout);
   assert.ok(!findResource(defaults, "CronJob", component));
