@@ -6811,6 +6811,10 @@ export async function renderAgentDetail(
         }
       };
       const applyUpdateDenial = (reason: string | undefined) => {
+        if (agent.modelProviderUnpublished) {
+          reason ??=
+            "You can change the authentication source after the model provider is republished.";
+        }
         // Retry credential access only rechecks the Source grant; it is not an Agent update.
         if (savedAuthentication || (reason === undefined && !updateDenied)) {
           return;

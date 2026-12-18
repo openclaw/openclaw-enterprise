@@ -1404,6 +1404,7 @@ export function createAgentDetailScenarios({
         steps: [
           "Check the warning in Prepare this version. Deploy new version is unavailable.",
           "Change Gateway managed mode. Check that the draft saves and the warning remains.",
+          "In Credentials, check that you can reload but not replace the authentication source.",
         ],
       },
       agentProviderMethod: {

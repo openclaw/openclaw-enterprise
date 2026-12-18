@@ -2676,6 +2676,10 @@ test("Create Agent binds a saved provider to a matching Namespace credential", a
   await page.getByText("Managed mode saved.", { exact: true }).waitFor();
   assert.ok(await warning.isVisible());
   assert.ok(await deploy.isDisabled());
+  await page.getByRole("tab", { name: "Credentials", exact: true }).click();
+  await page.getByText(/change the authentication source after/).waitFor();
+  assert.ok(await page.getByRole("button", { name: "Save authentication source" }).isDisabled());
+  assert.ok(await page.getByRole("button", { name: "Reload authentication source" }).isEnabled());
 });
 
 test("Create Agent applies the Vertex AI preset and preserves the endpoint model ID", async (t) => {
