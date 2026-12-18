@@ -400,8 +400,20 @@ export async function installObservabilityDemo(t: TestContext) {
       const unrelated = await request(url, options, traceRoot, { name: "worker", namespace });
       assert.equal(unrelated.status, 0, "the receiver must deny a Pod without the Gateway labels");
     }
-    const response = await request(url, options, traceRoot, { name: "collector", namespace });
-    assert.equal(response.status, 200, "the fixture Gateway can deliver over verified TLS");
+    // The replacement Collector can be Ready before the Service routes to it.
+    // Wait for transport convergence and fail immediately on an HTTP rejection.
+    await kubernetes.waitFor(
+      `verified TLS delivery from ${namespace}`,
+      async () => {
+        const response = await request(url, options, traceRoot, { name: "collector", namespace });
+        if (response.status === 0) {
+          return false;
+        }
+        assert.equal(response.status, 200, `the fixture Gateway in ${namespace} can send spans`);
+        return true;
+      },
+      45_000,
+    );
     return traceId;
   }
   async function query(source: "prometheus", path: string): Promise<PrometheusSample[]>;
