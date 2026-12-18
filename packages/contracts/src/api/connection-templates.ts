@@ -11,29 +11,34 @@ const ConnectionDestinationMethodsSchema = Type.Array(Type.Enum(STANDARD_HTTP_ME
     "Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates.",
 });
 
+const Destination = {
+  host: Type.String({ minLength: 1, maxLength: 253 }),
+  port: Type.Integer({ minimum: 1, maximum: 65535 }),
+  path: Type.String({ minLength: 1, maxLength: 512, pattern: "^/" }),
+};
+const strict = { additionalProperties: false };
 const ConnectionEndpointSchema = Type.Object(
   {
-    host: Type.String({ minLength: 1, maxLength: 253 }),
-    port: Type.Optional(Type.Integer({ minimum: 1, maximum: 65535 })),
-    path: Type.Optional(Type.String({ minLength: 1, maxLength: 512, pattern: "^/" })),
+    ...Destination,
+    port: Type.Optional(Destination.port),
+    path: Type.Optional(Destination.path),
     methods: Type.Optional(ConnectionDestinationMethodsSchema),
   },
-  { additionalProperties: false },
+  strict,
 );
-
 const StaticKeyDestinationsSchema = Type.Array(
   Type.Object(
     {
-      host: Type.String({ minLength: 1, maxLength: 253 }),
-      port: Type.Integer({ minimum: 1, maximum: 65535 }),
-      path: Type.String({ minLength: 1, maxLength: 512, pattern: "^/" }),
-      method: Type.String({
-        minLength: 1,
-        maxLength: 16,
-        pattern: staticKeyHttpMethodPattern.source,
+      ...Destination,
+      methods: Type.Array(Type.String({ pattern: staticKeyHttpMethodPattern.source }), {
+        minItems: 1,
+        maxItems: 128,
+        uniqueItems: true,
+        description:
+          "Explicit uppercase HTTP methods. The Template can authorize up to 128 requests in total.",
       }),
     },
-    { additionalProperties: false },
+    strict,
   ),
   { minItems: 1, maxItems: 128 },
 );
@@ -71,7 +76,7 @@ const staticTemplate = {
   destinations: StaticKeyDestinationsSchema,
 };
 const manual = {
-  mode: Type.Literal("manual"),
+  setup: Type.Literal("manual"),
   useSharedCallback: Type.Optional(
     Type.Boolean({
       default: false,
@@ -83,16 +88,14 @@ const manual = {
   authorizationUrl: HttpsUrl,
   tokenUrl: HttpsUrl,
   revocationUrl: Type.Optional(HttpsUrl),
-  destinations: Type.Array(ConnectionEndpointSchema, { minItems: 1 }),
 };
-const mcp = { mode: Type.Literal("mcp_discovery"), serverUrl: HttpsUrl, issuer: HttpsUrl };
-const strict = { additionalProperties: false };
+const mcp = { setup: Type.Literal("mcp_discovery"), serverUrl: HttpsUrl, issuer: HttpsUrl };
 const serverScopes = {
   serverUrl: HttpsUrl,
   scopes: Type.Array(OAuthScope, { minItems: 1, uniqueItems: true }),
 };
 const sharedMcp = {
-  mode: Type.Literal("mcp_discovery"),
+  setup: Type.Literal("mcp_discovery"),
   issuer: HttpsUrl,
   authorizationParameters: Type.Optional(Parameters),
   mcpServers: Type.Array(Type.Object(serverScopes, strict), {
@@ -105,37 +108,47 @@ const sharedMcp = {
 const expectedVersion = Type.Integer({ minimum: 1 });
 const create = { displayName: DisplayName, namespaceId: Type.Optional(NamespaceId) };
 const rename = { displayName: Type.Optional(DisplayName) };
+const manualTemplate = {
+  mode: Type.Literal("oauth"),
+  oauthMetadata: Type.Object({ ...fields, ...manual }, strict),
+  destinations: Type.Array(ConnectionEndpointSchema, { minItems: 1 }),
+};
+const singleServer = {
+  mode: Type.Literal("oauth"),
+  oauthMetadata: Type.Object({ ...fields, ...mcp }, strict),
+};
+const sharedServers = {
+  mode: Type.Literal("oauth"),
+  oauthMetadata: Type.Object(sharedMcp, strict),
+};
 export const CreateConnectionTemplateBody = Type.Union([
+  Type.Object({ ...create, ...staticTemplate }, { ...strict, title: "Static key" }),
+  Type.Object({ ...create, ...manualTemplate }, { ...strict, title: "Manual OAuth" }),
+  Type.Object({ ...create, ...singleServer }, { ...strict, title: "OAuth via MCP discovery" }),
   Type.Object(
-    {
-      ...create,
-      ...staticTemplate,
-    },
-    strict,
+    { ...create, ...sharedServers },
+    { ...strict, title: "OAuth with multiple MCP servers" },
   ),
-  Type.Object({ ...create, ...fields, ...manual }, strict),
-  Type.Object({ ...create, ...fields, ...mcp }, strict),
-  Type.Object({ ...create, ...sharedMcp }, strict),
 ]);
 export const UpdateConnectionTemplateBody = Type.Union([
-  Type.Object({ displayName: DisplayName }, strict),
+  Type.Object({ displayName: DisplayName }, { ...strict, title: "Rename only" }),
+  Type.Object({ ...rename, ...staticTemplate }, { ...strict, title: "Static key" }),
   Type.Object(
-    {
-      ...rename,
-      ...staticTemplate,
-    },
-    strict,
+    { ...rename, ...manualTemplate, expectedVersion: Type.Optional(expectedVersion) },
+    { ...strict, title: "Manual OAuth" },
   ),
   Type.Object(
-    { ...rename, ...fields, ...manual, expectedVersion: Type.Optional(expectedVersion) },
-    strict,
+    { ...rename, ...singleServer, expectedVersion: Type.Optional(expectedVersion) },
+    { ...strict, title: "OAuth via MCP discovery" },
   ),
   Type.Object(
-    { ...rename, ...fields, ...mcp, expectedVersion: Type.Optional(expectedVersion) },
-    strict,
+    { ...rename, ...sharedServers, expectedVersion },
+    { ...strict, title: "OAuth with multiple MCP servers" },
   ),
-  Type.Object({ ...rename, ...sharedMcp, expectedVersion }, strict),
 ]);
+export type CreateConnectionTemplateInput = Type.Static<typeof CreateConnectionTemplateBody>;
+export type UpdateConnectionTemplateInput = Type.Static<typeof UpdateConnectionTemplateBody>;
+
 export const ConnectionTemplateParams = Type.Object(
   { connectionTemplateId: ConnectionTemplateId },
   strict,
@@ -167,41 +180,47 @@ export const OAuthConnectionTemplateVersionSchema = Type.Object(
     templateId: ConnectionTemplateId,
     version: Type.Integer({ minimum: 1 }),
     createdAt: Type.String(),
-    mode: Type.Union([Type.Literal("manual"), Type.Literal("mcp_discovery")]),
-    issuer: HttpsUrl,
-    authorizationUrl: HttpsUrl,
-    tokenUrl: HttpsUrl,
-    revocationUrl: Type.Optional(HttpsUrl),
-    destinations: ConnectionDestinationsSchema,
-    scopes: Scopes,
-    authorizationParameters: Parameters,
-    mcp: Type.Optional(Type.Object({ serverUrl: HttpsUrl, resource: HttpsUrl }, strict)),
-    mcpServers: Type.Optional(
-      Type.Array(
-        Type.Object(
-          { ...serverScopes, resource: HttpsUrl, requestedScopes: Type.Array(OAuthScope) },
-          strict,
+    mode: Type.Literal("oauth"),
+    oauthMetadata: Type.Object(
+      {
+        setup: Type.Union([Type.Literal("manual"), Type.Literal("mcp_discovery")]),
+        issuer: HttpsUrl,
+        authorizationUrl: HttpsUrl,
+        tokenUrl: HttpsUrl,
+        revocationUrl: Type.Optional(HttpsUrl),
+        scopes: Scopes,
+        authorizationParameters: Parameters,
+        mcp: Type.Optional(Type.Object({ serverUrl: HttpsUrl, resource: HttpsUrl }, strict)),
+        mcpServers: Type.Optional(
+          Type.Array(
+            Type.Object(
+              { ...serverScopes, resource: HttpsUrl, requestedScopes: Type.Array(OAuthScope) },
+              strict,
+            ),
+          ),
         ),
-      ),
+        observed: Type.Optional(Observed),
+        useSharedCallback: Type.Boolean({
+          readOnly: true,
+          description:
+            "Whether this version uses /oauth/callback and requires a matching iss parameter on every response, including errors. Manual Templates use the saved choice. For configured MCP Templates, discovery determines whether the issuer supports iss.",
+        }),
+        configured: Type.Boolean({
+          readOnly: true,
+          description:
+            "Whether this version has a callback policy. If false, an administrator must save the Template settings before anyone can start consent.",
+        }),
+        redirectUri: Type.Optional(
+          Type.String({
+            readOnly: true,
+            description:
+              "Register this exact callback URI with the authorization server. OCC supplies it for configured Templates when it has a public origin.",
+          }),
+        ),
+      },
+      strict,
     ),
-    observed: Type.Optional(Observed),
-    useSharedCallback: Type.Boolean({
-      readOnly: true,
-      description:
-        "Whether this version uses /oauth/callback and requires a matching iss parameter on every response, including errors. Manual Templates use the saved choice. For configured MCP Templates, discovery determines whether the issuer supports iss.",
-    }),
-    configured: Type.Boolean({
-      readOnly: true,
-      description:
-        "Whether this version has a callback policy. If false, an administrator must save the Template settings before anyone can start consent.",
-    }),
-    redirectUri: Type.Optional(
-      Type.String({
-        readOnly: true,
-        description:
-          "Register this exact callback URI with the authorization server. OCC supplies it for configured Templates when it has a public origin.",
-      }),
-    ),
+    destinations: ConnectionDestinationsSchema,
   },
   { $id: "OAuthConnectionTemplateVersion", title: "OAuth connection template version", ...strict },
 );

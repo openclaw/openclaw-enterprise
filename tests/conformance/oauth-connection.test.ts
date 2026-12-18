@@ -184,7 +184,7 @@ test("the Token Service keeps the first access token in custody and serializes r
     t.signal,
     (init) =>
       provider.operations.fetchToken(
-        { mode: "manual", tokenUrl: provider.tokenUrl },
+        { setup: "manual", tokenUrl: provider.tokenUrl },
         { init, attempt: undefined },
       ),
   );
@@ -383,15 +383,18 @@ test("a stalled OAuth delivery notification aborts at the bounded delivery timeo
       current: {
         templateId,
         version: 1,
-        mode: "manual",
-        issuer: issuer.issuer,
-        authorizationUrl: `${issuer.issuer}/authorize`,
-        tokenUrl: issuer.tokenUrl,
-        scopes: ["read"],
-        authorizationParameters: {},
+        mode: "oauth",
+        oauthMetadata: {
+          setup: "manual",
+          issuer: issuer.issuer,
+          authorizationUrl: `${issuer.issuer}/authorize`,
+          tokenUrl: issuer.tokenUrl,
+          scopes: ["read"],
+          authorizationParameters: {},
+          configured: true,
+          useSharedCallback: false,
+        },
         destinations: [{ host: "api.example.test", port: 443, path: "/v1", methods: ["GET"] }],
-        configured: true,
-        useSharedCallback: false,
         createdAt: now,
       },
     });
@@ -405,7 +408,7 @@ test("a stalled OAuth delivery notification aborts at the bounded delivery timeo
       tokenEndpointAuthMethod: "none",
     },
     fetchToken: (request) =>
-      issuer.operations.fetchToken({ mode: "manual", tokenUrl: issuer.tokenUrl }, request),
+      issuer.operations.fetchToken({ setup: "manual", tokenUrl: issuer.tokenUrl }, request),
   };
 
   let observedAbortReason: unknown;
@@ -546,15 +549,18 @@ test("OAuthAccountTokens bounds non-cooperative Box renewalAuthorizer, fences la
       current: {
         templateId,
         version: 1,
-        mode: "manual",
-        issuer: issuer.issuer,
-        authorizationUrl: `${issuer.issuer}/authorize`,
-        tokenUrl: issuer.tokenUrl,
-        scopes: ["read"],
-        authorizationParameters: {},
+        mode: "oauth",
+        oauthMetadata: {
+          setup: "manual",
+          issuer: issuer.issuer,
+          authorizationUrl: `${issuer.issuer}/authorize`,
+          tokenUrl: issuer.tokenUrl,
+          scopes: ["read"],
+          authorizationParameters: {},
+          configured: true,
+          useSharedCallback: false,
+        },
         destinations: [{ host: "api.example.test", port: 443, path: "/v1", methods: ["GET"] }],
-        configured: true,
-        useSharedCallback: false,
         createdAt: now,
       },
     });
@@ -568,7 +574,7 @@ test("OAuthAccountTokens bounds non-cooperative Box renewalAuthorizer, fences la
       tokenEndpointAuthMethod: "none",
     },
     fetchToken: (request) =>
-      issuer.operations.fetchToken({ mode: "manual", tokenUrl: issuer.tokenUrl }, request),
+      issuer.operations.fetchToken({ setup: "manual", tokenUrl: issuer.tokenUrl }, request),
   };
 
   const agentA = "agt_" + randomUUID();

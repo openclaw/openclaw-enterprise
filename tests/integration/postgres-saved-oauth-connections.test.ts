@@ -120,7 +120,7 @@ test(
     const { app, adminAccount, controller, pool, state } = f.context;
     const destinations = [{ host: "api.scope.test", port: 443, path: "/resource" }];
     const settings = {
-      mode: "manual",
+      setup: "manual",
       issuer: localIssuer,
       authorizationUrl: controlled.authorizationUrl,
       destinations,
@@ -159,7 +159,7 @@ test(
       assert.equal(refused.statusCode, 409, refused.body);
     }
 
-    const callbackUri = template.current.redirectUri;
+    const callbackUri = template.current.oauthMetadata.redirectUri;
     const callbackPath = new URL(callbackUri).pathname;
     const secondAdmin = await accountSession(app, adminAccount.email, adminAccount.password);
     const wrongHost = await secondAdmin(
@@ -172,7 +172,11 @@ test(
     assert.match(String(wrongHost.headers.location), /reason=callback_mismatch/, wrongHost.body);
     for (const [path, iss, reason] of [
       ["/oauth/callback", localIssuer, "callback_mismatch"],
-      [new URL(unlisted.current.redirectUri).pathname, localIssuer, "callback_mismatch"],
+      [
+        new URL(unlisted.current.oauthMetadata.redirectUri).pathname,
+        localIssuer,
+        "callback_mismatch",
+      ],
       [callbackPath, "https://other.oauth.test", "issuer_mismatch"],
     ] as const) {
       const denied = await f.start(template, clientId);
@@ -718,18 +722,25 @@ test(
       { host: "files.connections.test", port: 443, path: "/exports/**" },
     ];
     const manualConfig = {
-      mode: "manual",
-      issuer,
-      authorizationUrl: `${issuer}/protocol/openid-connect/auth`,
-      tokenUrl,
+      mode: "oauth",
+      oauthMetadata: {
+        setup: "manual",
+        issuer,
+        authorizationUrl: `${issuer}/protocol/openid-connect/auth`,
+        tokenUrl,
+        scopes: ["openid"],
+      },
       destinations: manualDestinations,
-      scopes: ["openid"],
     };
     const template = await inject("POST", "/connection-templates", {
       ...manualConfig,
       namespaceId,
       displayName: "Keycloak",
-      revocationUrl: `${issuer}/protocol/openid-connect/revoke`,
+      mode: "oauth",
+      oauthMetadata: {
+        ...manualConfig.oauthMetadata,
+        revocationUrl: `${issuer}/protocol/openid-connect/revoke`,
+      },
     });
     assert.equal(template.statusCode, 201, template.body);
     await keycloakRealmAdmin(issuer, secrets.admin, "POST", "/clients", {
@@ -740,7 +751,7 @@ test(
       standardFlowEnabled: true,
       defaultClientScopes: [],
       directAccessGrantsEnabled: false,
-      redirectUris: [template.json().data.current.redirectUri, redirectUri],
+      redirectUris: [template.json().data.current.oauthMetadata.redirectUri, redirectUri],
       attributes: {
         "pkce.code.challenge.method": "S256",
         "access.token.lifespan": "90",
@@ -802,7 +813,7 @@ test(
     assert.ok(manualState);
     const deniedManual = await inject(
       "GET",
-      new URL(template.json().data.current.redirectUri).pathname +
+      new URL(template.json().data.current.oauthMetadata.redirectUri).pathname +
         `?${new URLSearchParams({ state: manualState, error: "access_denied" })}`,
     );
     assert.match(String(deniedManual.headers.location), /reason=consent_denied/);
@@ -837,10 +848,8 @@ test(
     }
     const mcpConfig = {
       displayName: "Scope selection",
-      mode: "mcp_discovery",
-      issuer,
-      serverUrl,
-      scopes: ["openid", "profile"],
+      mode: "oauth",
+      oauthMetadata: { setup: "mcp_discovery", issuer, serverUrl, scopes: ["openid", "profile"] },
     };
     const mcp = await inject("POST", "/connection-templates", { ...mcpConfig, namespaceId });
     assert.equal(mcp.statusCode, 201, mcp.body);
@@ -861,7 +870,8 @@ test(
     const unrestrictedMcp = await inject("POST", "/connection-templates", {
       ...mcpConfig,
       namespaceId,
-      scopes: [],
+      mode: "oauth",
+      oauthMetadata: { ...mcpConfig.oauthMetadata, scopes: [] },
       displayName: "Open MCP scope selection",
     });
     assert.equal(unrestrictedMcp.statusCode, 201, unrestrictedMcp.body);
@@ -937,7 +947,8 @@ test(
     const unrestrictedManual = await inject("POST", "/connection-templates", {
       ...manualConfig,
       namespaceId,
-      scopes: [],
+      mode: "oauth",
+      oauthMetadata: { ...manualConfig.oauthMetadata, scopes: [] },
       displayName: "Provider defaults",
     });
     assert.equal(unrestrictedManual.statusCode, 201, unrestrictedManual.body);
@@ -984,7 +995,8 @@ test(
       "/connection-templates/" + defaultSource.connectionTemplateId,
       {
         ...manualConfig,
-        scopes: [],
+        mode: "oauth",
+        oauthMetadata: { ...manualConfig.oauthMetadata, scopes: [] },
         destinations: widened,
       },
     );
@@ -997,10 +1009,14 @@ test(
     // The provider grant remains refreshable through its original consent even if the current issuer changes.
     const incompatible = await inject("PATCH", templatePath, {
       ...manualConfig,
-      issuer: secondIssuer,
-      authorizationUrl: secondIssuer + "/authorize",
-      tokenUrl: secondIssuer + "/token",
-      scopes: [],
+      mode: "oauth",
+      oauthMetadata: {
+        ...manualConfig.oauthMetadata,
+        issuer: secondIssuer,
+        authorizationUrl: secondIssuer + "/authorize",
+        tokenUrl: secondIssuer + "/token",
+        scopes: [],
+      },
     });
     assert.equal(incompatible.statusCode, 200, incompatible.body);
     // Refresh keeps using the original grant, but a Plugin cannot admit it under a new issuer.
@@ -1341,7 +1357,14 @@ test(
     const switchRegistration = await inject(
       "PATCH",
       "/connection-templates/" + mcp.json().data.id,
-      { ...mcpConfig, authorizationParameters: { prompt: "login" } },
+      {
+        ...mcpConfig,
+        mode: "oauth",
+        oauthMetadata: {
+          ...mcpConfig.oauthMetadata,
+          authorizationParameters: { prompt: "login" },
+        },
+      },
     );
     assert.equal(switchRegistration.statusCode, 200, switchRegistration.body);
     // Consent stays pinned to the original version and client when the Template advances.
@@ -1387,7 +1410,11 @@ test(
     discoveredResource = serverUrl;
     const otherMcp = await inject("PATCH", "/connection-templates/" + mcp.json().data.id, {
       ...mcpConfig,
-      serverUrl: "https://other.connections.test/mcp",
+      mode: "oauth",
+      oauthMetadata: {
+        ...mcpConfig.oauthMetadata,
+        serverUrl: "https://other.connections.test/mcp",
+      },
     });
     assert.equal(otherMcp.statusCode, 200, otherMcp.body);
     assert.deepEqual(await currentMcp(), savedConsent);
@@ -1575,9 +1602,13 @@ test(
       ...manualConfig,
       namespaceId,
       displayName: "Second authorization server",
-      issuer: secondIssuer,
-      authorizationUrl: secondIssuer + "/authorize",
-      tokenUrl: secondIssuer + "/token",
+      mode: "oauth",
+      oauthMetadata: {
+        ...manualConfig.oauthMetadata,
+        issuer: secondIssuer,
+        authorizationUrl: secondIssuer + "/authorize",
+        tokenUrl: secondIssuer + "/token",
+      },
     });
     assert.equal(secondTemplate.statusCode, 201, secondTemplate.body);
     const secondTemplateId = secondTemplate.json().data.id;
@@ -1607,13 +1638,13 @@ test(
     assert.equal(switchIssuer.statusCode, 200, switchIssuer.body);
     // A code sent to another server's callback must fail even with valid state and issuer.
     const swapped =
-      new URL(secondTemplate.json().data.current.redirectUri).pathname +
+      new URL(secondTemplate.json().data.current.oauthMetadata.redirectUri).pathname +
       new URL(pending.callback, publicOrigin).search;
     const refusedRoute = await owner("GET", swapped);
     assert.match(String(refusedRoute.headers.location), /reason=callback_mismatch/);
     const cancelSecond = await inject(
       "GET",
-      new URL(secondTemplate.json().data.current.redirectUri).pathname +
+      new URL(secondTemplate.json().data.current.oauthMetadata.redirectUri).pathname +
         `?${new URLSearchParams({ state: secondState, error: "access_denied", iss: secondIssuer })}`,
     );
     assert.match(String(cancelSecond.headers.location), /reason=consent_denied/);
@@ -1661,7 +1692,7 @@ test(
         grant_type: "authorization_code",
         code: new URL(waiting.callback, publicOrigin).searchParams.get("code")!,
         code_verifier: verifier,
-        redirect_uri: mcp.json().data.current.redirectUri,
+        redirect_uri: mcp.json().data.current.oauthMetadata.redirectUri,
       }),
       signal: t.signal,
     });

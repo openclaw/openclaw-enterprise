@@ -200,7 +200,8 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
     },
   );
   const configuration = createOpenShellTokenServiceInstallationConfiguration({
-    authentication: { mode: "kubeconfig", kubeconfigPath, context: kubernetesContext },
+    mode: "oauth",
+    oauthMetadata: { mode: "kubeconfig", kubeconfigPath, context: kubernetesContext },
     excludedCidrs,
     platformNamespace,
     gatewayImage,
@@ -379,7 +380,9 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
       namespaceId: namespace.id,
       displayName: "Imported fixture server",
       mode: "static",
-      destinations: [{ method: "POST", host: peerUrl.hostname, port: 443, path: peerUrl.pathname }],
+      destinations: [
+        { methods: ["POST"], host: peerUrl.hostname, port: 443, path: peerUrl.pathname },
+      ],
     },
     201,
   );
@@ -403,7 +406,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
       mode: "static",
       destinations: [
         {
-          method: "POST",
+          methods: ["POST"],
           host: slack.endpoint.host,
           port: slack.endpoint.port,
           path: slack.endpoint.path,
@@ -432,11 +435,14 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
   };
   const templateSettings = {
     displayName: "Graph account",
-    mode: "manual",
-    issuer: "https://login.microsoftonline.com/consumers/v2.0",
-    authorizationUrl: "https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize",
-    tokenUrl: "https://login.microsoftonline.com/consumers/oauth2/v2.0/token",
-    scopes,
+    mode: "oauth",
+    oauthMetadata: {
+      setup: "manual",
+      issuer: "https://login.microsoftonline.com/consumers/v2.0",
+      authorizationUrl: "https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize",
+      tokenUrl: "https://login.microsoftonline.com/consumers/oauth2/v2.0/token",
+      scopes,
+    },
     destinations: [inbox],
   };
   const graphTemplate = await request(
@@ -454,10 +460,10 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
     {
       kind: "oauth2",
       namespaceId: namespace.id,
-      issuer: templateSettings.issuer,
+      issuer: templateSettings.oauthMetadata.issuer,
       displayName: "Graph fixture client",
       clientId: randomUUID(),
-      allowedTokenUrls: [templateSettings.tokenUrl],
+      allowedTokenUrls: [templateSettings.oauthMetadata.tokenUrl],
       tokenEndpointAuthMethod: "none",
     },
     201,

@@ -1,7 +1,7 @@
 ---
 created: "2026-11-04"
-updated: "2026-12-15"
-last_updated_session: "authoring-run/df3cac5a-25b8-44d3-9cea-a76c5f7dc454"
+updated: "2026-12-18"
+last_updated_session: "authoring-run/fa5d79c0-56ca-4b4f-98bb-c9d3f9105bf0"
 ---
 
 # How OCC saves a connection template
@@ -64,9 +64,10 @@ the bundled plugin, not imported JSON. For [Google Workspace](../../apps/control
 it builds the API link from selected servers and lists distinct scopes for Data Access.
 OCC checks Installation administration and Namespace access on save.
 
-OCC validates and canonicalizes each Static Template rule (method, host, port and path). Credential policies share `packages/contracts/src/request-path.ts:validRequestPath`. PostgreSQL enforces the same path grammar. Static Templates need no discovery or OAuth client.
-
-Templates start at version 1. Settings changes create an immutable current version. Renaming preserves it. [Audit delivery](audit-ledger.md) follows commit.
+OCC saves `mode`, `destinations` and, for OAuth, `oauthMetadata` per version.
+It groups methods by host, port and path. The PostgreSQL adapter writes one
+entry per static request and groups them on read. Reordering or renaming
+preserves the version. Settings changes create a version. [Audit delivery](audit-ledger.md) follows commit.
 
 Manual OAuth uses administrator-supplied HTTPS endpoints.
 **Use shared callback URL** defaults off and requires the exact `iss` on every response, including errors.
@@ -89,7 +90,7 @@ Otherwise it hashes the exact issuer, authorization URL and token URL into a
 distinct path. OCC rejects collisions between different endpoint combinations.
 
 `apps/controller/src/http/connection-templates.ts:withConnectionCallback`
-returns `current.redirectUri` for configured OAuth versions with a public
+returns `current.oauthMetadata.redirectUri` for configured OAuth versions with a public
 origin. For **Setup required**, review and save the Template. For
 **Public origin required**, configure the origin. Check uncertain saves in the catalog.
 
@@ -245,7 +246,7 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 - For `cannot run in a controller transaction`, run registration or rotation outside the transaction.
 - For `unknown_session`, restart consent in the original signed-in browser. OCC rejects expired and consumed attempts.
 - For `issuer_required` or `issuer_mismatch`, check the issuer on success and error responses. If a manual provider omits `iss`, disable sharing, register the displayed URL and restart consent.
-- For `callback_mismatch`, compare the returned origin and path with the original callback. Edits can change `current.redirectUri`.
+- For `callback_mismatch`, compare the returned origin and path with the original callback. Edits can change `current.oauthMetadata.redirectUri`.
 - For `client_refused`, check the Client registration and secret. [Reconnect](../reference/connection-templates.md) if the provider refused the refresh grant.
 
 ## Related docs
@@ -259,6 +260,8 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-18 21:34: Group methods per destination and separate authentication. (authoring-run/fa5d79c0-56ca-4b4f-98bb-c9d3f9105bf0 - 3ddcd2cebb899f4b640fde06ec3395951ff617d4)
 
 - 2026-12-15 17:58: Trace plugin setup links and the selected scopes in the editor. (authoring-run/df3cac5a-25b8-44d3-9cea-a76c5f7dc454 - 0bc2963ac36ec8847225e4e50ec69555c5ad2e25)
 - 2026-12-15 01:58: Trace administrator approval of shared MCP recipients. (authoring-run/77f9e691-cdd6-441f-8d33-af795435c9dc - 2afc4f3ee134c051a1d7fbcc2811b40749b65bfd)

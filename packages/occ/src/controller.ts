@@ -5,7 +5,9 @@ import type { CredentialSourceManagementMetadata } from "./credential-source-met
 import { ScopeViolationError } from "./errors.ts";
 import type { GitHubAppIntegration } from "./ports/github-app.ts";
 import type {
+  CreateConnectionTemplateInput,
   DiscoverAgentModelsBody,
+  UpdateConnectionTemplateInput,
   GitHubAppInstallation,
   TokenServiceDriver,
   PluginReleaseDetailsQuery,
@@ -27,11 +29,7 @@ import type {
 } from "./agent-credential-retry.ts";
 import { type CreateNamespaceInput } from "./namespace-operations.ts";
 import type { PluginReleaseInput, PluginReleasePublication } from "./plugin-releases.ts";
-import {
-  type CreateConnectionTemplateInput,
-  type DiscoverMcp,
-  type UpdateConnectionTemplateInput,
-} from "./connection-administration.ts";
+import type { DiscoverMcp } from "./connection-administration.ts";
 import type {
   CreateCredentialClientInput,
   RotateCredentialClientInput,

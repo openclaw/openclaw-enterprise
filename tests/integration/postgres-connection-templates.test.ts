@@ -93,12 +93,15 @@ async function installClientOwner(
 }
 const manual = {
   displayName: "Engineering mail",
-  mode: "manual",
-  issuer,
-  authorizationUrl: issuer + "/authorize",
-  tokenUrl,
-  revocationUrl: issuer + "/revoke",
-  scopes: ["mail.read"],
+  mode: "oauth",
+  oauthMetadata: {
+    setup: "manual",
+    issuer,
+    authorizationUrl: issuer + "/authorize",
+    tokenUrl,
+    revocationUrl: issuer + "/revoke",
+    scopes: ["mail.read"],
+  },
   destinations: [{ host: "mail.example.test", path: "/v1/**" }],
 };
 
@@ -128,28 +131,30 @@ test(
     }
     const [namespaceId, peerId] = namespaces;
     assert.ok(namespaceId && peerId);
-    const destinations = [
+    const stored = [
       { method: "POST", host: "10.42.0.8", port: 8443, path: "/inference" },
       { method: "GET", host: "api.example.test", port: 443, path: "/v1/**" },
       { method: "POST", host: "api.example.test", port: 443, path: "/v1/**" },
+    ];
+    const destinations = [
+      { methods: ["POST"], host: "10.42.0.8", port: 8443, path: "/inference" },
+      { methods: ["GET", "POST"], host: "api.example.test", port: 443, path: "/v1/**" },
     ];
     const settings = { mode: "static", destinations };
     const invalid = await inject("POST", "/connection-templates", {
       displayName: "Static with OAuth settings",
       ...settings,
-      useSharedCallback: false,
+      oauthMetadata: { useSharedCallback: false },
     });
     assert.equal(invalid.statusCode, 400, invalid.body);
-    // The administrator configures whole request rows. Reordering, casing, and duplicate rows
-    // cannot change the canonical policy or erase the distinction between HTTP methods.
+    // Reordering methods, repeating destinations and changing host case preserve the same policy.
     const installed = await inject("POST", "/connection-templates", {
       displayName: "Shared API key",
       ...settings,
       destinations: [
-        destinations[2],
-        { ...destinations[1], host: "API.example.test" },
+        { ...destinations[1], host: "API.example.test", methods: ["POST", "GET"] },
         destinations[0],
-        destinations[2],
+        destinations[1],
       ],
     });
     assert.equal(installed.statusCode, 201, installed.body);
@@ -224,14 +229,11 @@ test(
     }
 
     const path = `/connection-templates/${shared.id}`;
-    const oldMode = { mode: "static_bearer", destinations };
-    const oldCreate = await inject("POST", "/connection-templates", {
-      displayName: "Obsolete template mode",
-      ...oldMode,
+    const missingMethods = await inject("PATCH", path, {
+      ...settings,
+      destinations: [{ host: "api.example.test", port: 443, path: "/v1/**" }],
     });
-    assert.equal(oldCreate.statusCode, 400, oldCreate.body);
-    const oldUpdate = await inject("PATCH", path, oldMode);
-    assert.equal(oldUpdate.statusCode, 400, oldUpdate.body);
+    assert.equal(missingMethods.statusCode, 400, missingMethods.body);
     const read = await inject("GET", path);
     assert.equal(read.statusCode, 200, read.body);
     assert.deepEqual(read.json().data.current.destinations, destinations);
@@ -240,7 +242,7 @@ test(
     for (const invalidPath of invalidPaths) {
       const refused = await inject("PATCH", path, {
         ...settings,
-        destinations: [{ ...destinations[2], path: invalidPath }],
+        destinations: [{ ...destinations[1], path: invalidPath }],
       });
       assert.equal(refused.statusCode, 400, refused.body);
     }
@@ -249,11 +251,11 @@ test(
     assert.equal(renamed.json().data.current.version, 1);
     const reordered = await inject("PATCH", path, {
       ...settings,
-      destinations: [...destinations].reverse(),
+      destinations: [{ ...destinations[1], methods: ["POST", "GET"] }, destinations[0]],
     });
     assert.equal(reordered.statusCode, 200, reordered.body);
     assert.equal(reordered.json().data.current.version, 1);
-    const next = [{ ...destinations[2], path: "/v2/%C3%A9" }];
+    const next = [{ ...destinations[1], methods: ["POST"], path: "/v2/%C3%A9" }];
     const changed = await inject("PATCH", path, { ...settings, destinations: next });
     assert.equal(changed.statusCode, 200, changed.body);
     assert.equal(changed.json().data.current.version, 2);
@@ -268,13 +270,13 @@ test(
       [shared.id],
     );
     assert.deepEqual(history.rows, [
-      { version: 1, destinations },
-      { version: 2, destinations: next },
+      { version: 1, destinations: stored },
+      { version: 2, destinations: [{ ...stored[2], path: "/v2/%C3%A9" }] },
     ]);
     // The database rejects invalid policy even when a caller bypasses public route validation.
     for (const invalid of [
-      [next[0], next[0]],
-      ...invalidPaths.map((invalidPath) => [{ ...next[0], path: invalidPath }]),
+      [stored[2], stored[2]],
+      ...invalidPaths.map((invalidPath) => [{ ...stored[2], path: invalidPath }]),
     ]) {
       await assert.rejects(
         pool.query(
@@ -293,10 +295,13 @@ test(
     assert.equal(wrongFamily.statusCode, 409, wrongFamily.body);
     // Reject an immutable authentication change before attempting outbound MCP discovery.
     const discoveredFamily = await inject("PATCH", path, {
-      mode: "mcp_discovery",
-      serverUrl: "https://127.0.0.1/metadata",
-      issuer: "https://issuer.example.test",
-      scopes: [],
+      mode: "oauth",
+      oauthMetadata: {
+        setup: "mcp_discovery",
+        serverUrl: "https://127.0.0.1/metadata",
+        issuer: "https://issuer.example.test",
+        scopes: [],
+      },
     });
     assert.equal(discoveredFamily.statusCode, 409, discoveredFamily.body);
     const removed = await inject("DELETE", path);
@@ -335,10 +340,10 @@ test(
     await controller.handleNamespaceLifecycle(principal.id, namespaceId, "ready");
 
     const settings = {
-      mode: "static",
       displayName: "Team inference",
+      mode: "static",
       destinations: [
-        { method: "POST", host: "models.example.test", port: 443, path: "/api/v1/responses" },
+        { methods: ["POST"], host: "models.example.test", port: 443, path: "/api/v1/responses" },
       ],
     };
     const shared = await inject("POST", "/connection-templates", settings);
@@ -518,7 +523,10 @@ test(
     const { inject, controller, principal, state, pool } = await createPostgresAgentApp(t, options);
     const settings = {
       ...manual,
-      authorizationParameters: { access_type: "offline", prompt: "consent" },
+      oauthMetadata: {
+        ...manual.oauthMetadata,
+        authorizationParameters: { access_type: "offline", prompt: "consent" },
+      },
     };
     const defaults = [{ host: "mail.example.test", port: 443, path: "/v1/**" }];
     const ns = await inject("POST", "/namespaces", { name: "Mail API test " + randomUUID() });
@@ -544,9 +552,9 @@ test(
     assert.equal(created.statusCode, 201, created.body);
     const template = created.json().data;
     const url = "/connection-templates/" + template.id;
-    assert.equal(template.current.configured, true);
-    assert.ok(template.current.redirectUri);
-    assert.deepEqual(template.current.authorizationParameters, {
+    assert.equal(template.current.oauthMetadata.configured, true);
+    assert.ok(template.current.oauthMetadata.redirectUri);
+    assert.deepEqual(template.current.oauthMetadata.authorizationParameters, {
       access_type: "offline",
       prompt: "consent",
     });
@@ -555,8 +563,8 @@ test(
     const withoutOrigin = await createPostgresAgentApp(t, { ...options, appOptions: {} });
     const saved = await withoutOrigin.inject("GET", url);
     assert.equal(saved.statusCode, 200, saved.body);
-    assert.equal(saved.json().data.current.configured, true);
-    assert.equal(saved.json().data.current.redirectUri, undefined);
+    assert.equal(saved.json().data.current.oauthMetadata.configured, true);
+    assert.equal(saved.json().data.current.oauthMetadata.redirectUri, undefined);
     const unavailable = await withoutOrigin.inject("POST", connections, {
       connectionTemplateId: template.id,
       oauthClientId: matching.json().data.id,
@@ -621,28 +629,37 @@ test(
   async (t) => {
     const { inject, pool } = await createPostgresAgentApp(t, options);
     const team = {
-      ...manual,
+      ...manual.oauthMetadata,
       issuer: "https://login.example.org",
       authorizationUrl: "https://login.example.org/authorize",
       tokenUrl: "https://tokens.example.org/team-a/token",
     };
-    const created = await inject("POST", "/connection-templates", team);
+    const created = await inject("POST", "/connection-templates", {
+      ...manual,
+      oauthMetadata: team,
+    });
     assert.equal(created.statusCode, 201, created.body);
     const { id, current } = created.json().data;
     const prefix = options.appOptions.publicOrigin + "/oauth/callback/";
-    assert.equal(current.redirectUri, prefix + "Xhul5EOFX0P5wrIuAh8-IA");
-    assert.equal(current.configured, true);
-    assert.equal(current.useSharedCallback, false);
+    assert.equal(current.oauthMetadata.redirectUri, prefix + "Xhul5EOFX0P5wrIuAh8-IA");
+    assert.equal(current.oauthMetadata.configured, true);
+    assert.equal(current.oauthMetadata.useSharedCallback, false);
     const update = async (changes: Partial<typeof team>) => {
-      const result = await inject("PATCH", "/connection-templates/" + id, { ...team, ...changes });
+      const result = await inject("PATCH", "/connection-templates/" + id, {
+        ...manual,
+        oauthMetadata: { ...team, ...changes },
+      });
       assert.equal(result.statusCode, 200, result.body);
-      return result.json().data.current.redirectUri;
+      return result.json().data.current.oauthMetadata.redirectUri;
     };
-    assert.equal(await update({ scopes: ["different"] }), current.redirectUri);
-    assert.notEqual(await update({ issuer: team.issuer + "/tenant" }), current.redirectUri);
+    assert.equal(await update({ scopes: ["different"] }), current.oauthMetadata.redirectUri);
+    assert.notEqual(
+      await update({ issuer: team.issuer + "/tenant" }),
+      current.oauthMetadata.redirectUri,
+    );
     assert.notEqual(
       await update({ authorizationUrl: team.authorizationUrl + "?tenant=B" }),
-      current.redirectUri,
+      current.oauthMetadata.redirectUri,
     );
     assert.equal(
       await update({ tokenUrl: "https://tokens.example.org/team-b/token" }),
@@ -660,7 +677,7 @@ test(
       ),
       { code: "23505", constraint: "oauth_template_callback_collision" },
     );
-    assert.equal(await update({}), current.redirectUri);
+    assert.equal(await update({}), current.oauthMetadata.redirectUri);
   },
 );
 
@@ -707,13 +724,16 @@ test(
   "OAuth consent publishes a reserved Source with owner access and audit unless retirement has started",
   requiresPostgres,
   async (t) => {
-    const oauthIssuer = fixtureOAuthIssuer(manual, ["client_secret_basic"], async () =>
-      Response.json({
-        access_token: randomUUID(),
-        refresh_token: randomUUID(),
-        token_type: "Bearer",
-        expires_in: 3600,
-      }),
+    const oauthIssuer = fixtureOAuthIssuer(
+      manual.oauthMetadata,
+      ["client_secret_basic"],
+      async () =>
+        Response.json({
+          access_token: randomUUID(),
+          refresh_token: randomUUID(),
+          token_type: "Bearer",
+          expires_in: 3600,
+        }),
     );
     const { controller, state, principal, inject, pool } = await createPostgresAgentApp(t, {
       ...options,
@@ -802,7 +822,10 @@ test(
       { authorizationParameters: { state: "custom" } },
       { useSharedCallback: "true" },
     ]) {
-      const refused = await inject("POST", "/connection-templates", { ...manual, ...fields });
+      const refused = await inject("POST", "/connection-templates", {
+        ...manual,
+        oauthMetadata: { ...manual.oauthMetadata, ...fields },
+      });
       assert.equal(refused.statusCode, 400, refused.body);
     }
     const templateId = await createManualDraft(inject);
@@ -1584,26 +1607,32 @@ test(
     }
 
     const config = {
-      mode: "mcp_discovery",
       displayName: "Team messaging",
-      serverUrl,
-      issuer: selected.json().data.issuer,
+      mode: "oauth",
+      oauthMetadata: { setup: "mcp_discovery", serverUrl, issuer: selected.json().data.issuer },
     };
     assert.equal(
-      (await inject("POST", "/connection-templates", { ...config, scopes: ["unadvertised"] }))
-        .statusCode,
+      (
+        await inject("POST", "/connection-templates", {
+          ...config,
+          oauthMetadata: { ...config.oauthMetadata, scopes: ["unadvertised"] },
+        })
+      ).statusCode,
       400,
     );
     const override = await inject("POST", "/connection-templates", {
       ...config,
-      scopes: ["messages.read"],
-      useSharedCallback: true,
+      oauthMetadata: {
+        ...config.oauthMetadata,
+        scopes: ["messages.read"],
+        useSharedCallback: true,
+      },
     });
     assert.equal(override.statusCode, 400, override.body);
     const beforeSave = fetched.length;
     const result = await inject("POST", "/connection-templates", {
       ...config,
-      scopes: ["messages.read"],
+      oauthMetadata: { ...config.oauthMetadata, scopes: ["messages.read"] },
     });
     assert.equal(result.statusCode, 201, result.body);
     assert.equal(
@@ -1615,20 +1644,25 @@ test(
     );
     const unrestricted = await inject("PATCH", `/connection-templates/${result.json().data.id}`, {
       ...config,
-      scopes: [],
+      oauthMetadata: { ...config.oauthMetadata, scopes: [] },
     });
     assert.equal(unrestricted.statusCode, 200, unrestricted.body);
-    assert.deepEqual(unrestricted.json().data.current.scopes, []);
-    assert.deepEqual(unrestricted.json().data.current.observed.requestedScopes, ["messages.read"]);
+    assert.deepEqual(unrestricted.json().data.current.oauthMetadata.scopes, []);
+    assert.deepEqual(unrestricted.json().data.current.oauthMetadata.observed.requestedScopes, [
+      "messages.read",
+    ]);
     const { current } = result.json().data;
-    assert.equal(current.configured, true);
-    assert.equal(current.issuer, endpoints.issuer);
-    assert.equal(current.useSharedCallback, false);
-    assert.deepEqual(current.scopes, ["messages.read"]);
-    assert.deepEqual(current.observed.resourceScopes, ["messages.read", "messages.write"]);
+    assert.equal(current.oauthMetadata.configured, true);
+    assert.equal(current.oauthMetadata.issuer, endpoints.issuer);
+    assert.equal(current.oauthMetadata.useSharedCallback, false);
+    assert.deepEqual(current.oauthMetadata.scopes, ["messages.read"]);
+    assert.deepEqual(current.oauthMetadata.observed.resourceScopes, [
+      "messages.read",
+      "messages.write",
+    ]);
     assert.deepEqual(current.destinations, [{ host: "mcp.example.test", port: 443, path: "/mcp" }]);
-    assert.deepEqual(current.mcp, { serverUrl, resource });
-    assert.equal(current.tokenUrl, issuer + "/token?tenant=acme");
+    assert.deepEqual(current.oauthMetadata.mcp, { serverUrl, resource });
+    assert.equal(current.oauthMetadata.tokenUrl, issuer + "/token?tenant=acme");
 
     // Two independently configured servers can share a scope. The first
     // resource protects a subtree, not just its exact server URL.
@@ -1636,17 +1670,20 @@ test(
     const archive = { serverUrl: archiveUrl, scopes: ["messages.read"] };
     const saveShared = (peer = archive) =>
       inject("POST", "/connection-templates", {
-        mode: config.mode,
         displayName: "Team messaging and archive",
-        issuer: endpoints.issuer,
-        mcpServers: [inbox, peer],
+        mode: "oauth",
+        oauthMetadata: {
+          setup: "mcp_discovery",
+          issuer: endpoints.issuer,
+          mcpServers: [inbox, peer],
+        },
       });
 
     // Query parameters do not distinguish credential delivery destinations.
     const duplicate = await saveShared({ ...inbox, serverUrl: mobileUrl });
     assert.equal(duplicate.statusCode, 400, duplicate.body);
     assert.deepEqual(duplicate.json().error.details, [
-      { path: "/mcpServers", code: "INVALID_VALUE" },
+      { path: "/oauthMetadata/mcpServers", code: "INVALID_VALUE" },
     ]);
 
     // Neither a resource from the wrong origin nor conflicting token endpoints
@@ -1655,26 +1692,28 @@ test(
     const changedEndpoint = await saveShared();
     assert.equal(changedEndpoint.statusCode, 400, changedEndpoint.body);
     assert.deepEqual(changedEndpoint.json().error.details, [
-      { path: "/mcpServers", code: "INVALID_VALUE" },
+      { path: "/oauthMetadata/mcpServers", code: "INVALID_VALUE" },
     ]);
     archiveResource = resource;
     const wrongResource = await saveShared();
     assert.equal(wrongResource.statusCode, 400, wrongResource.body);
     assert.deepEqual(wrongResource.json().error.details, [
-      { path: "/serverUrl", code: "INVALID_VALUE" },
+      { path: "/oauthMetadata/mcpServers/1/serverUrl", code: "INVALID_VALUE" },
     ]);
     archiveResource = archiveUrl;
 
     // The issuer supports writes, but the archive challenge only asks for reads.
     const write = await saveShared({ ...archive, scopes: ["messages.read", "messages.write"] });
     assert.equal(write.statusCode, 400, write.body);
-    assert.deepEqual(write.json().error.details, [{ path: "/scopes", code: "INVALID_VALUE" }]);
+    assert.deepEqual(write.json().error.details, [
+      { path: "/oauthMetadata/mcpServers/1/scopes", code: "INVALID_VALUE" },
+    ]);
 
     const shared = await saveShared();
     assert.equal(shared.statusCode, 201, shared.body);
     const saved = await inject("GET", "/connection-templates/" + shared.json().data.id);
     assert.equal(saved.statusCode, 200, saved.body);
-    assert.deepEqual(saved.json().data.current.mcpServers, [
+    assert.deepEqual(saved.json().data.current.oauthMetadata.mcpServers, [
       { ...inbox, resource, requestedScopes: ["messages.read"] },
       { ...archive, resource: archiveUrl, requestedScopes: ["messages.read"] },
     ]);
@@ -1776,14 +1815,10 @@ test(
       { host: "api.example.test", port: 443, path: "/v1/**" },
     ]);
 
-    // Invalid methods and non-canonical paths with methods are refused with HTTP 400.
+    // Exercise both route schema and canonical path rejection through the API.
     for (const destinations of [
       [{ host: "api.example.test", path: "/v1/**", methods: [] }],
-      [{ host: "api.example.test", path: "/v1/**", methods: ["*"] }],
       [{ host: "api.example.test", path: "/v1/**", methods: ["OPTIONS"] }],
-      [{ host: "api.example.test", path: "/v1/../admin", methods: ["GET"] }],
-      [{ host: "api.example.test", path: "/v1//items", methods: ["GET"] }],
-      [{ host: "api.example.test", path: "/v1/*/items", methods: ["GET"] }],
       [{ host: "api.example.test", path: "/v1/%2f/items", methods: ["GET"] }],
     ]) {
       const rejected = await inject("POST", "/connection-templates", {

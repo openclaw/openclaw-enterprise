@@ -1336,7 +1336,7 @@ test("Credential Sources lists and creates public metadata; an exact create deni
       displayName: "Reporting API",
       mode: "static",
       destinations: [
-        { method: "GET", host: "reports.example.test", port: 443, path: "/reports/**" },
+        { methods: ["GET"], host: "reports.example.test", port: 443, path: "/reports/**" },
       ],
     },
   });
@@ -1581,17 +1581,20 @@ test("Credentials creates an OAuth Template Source only after eligible-client co
     body: {
       namespaceId: namespace.id,
       displayName: "Support API",
-      mode: "manual",
-      issuer: issuer.issuer,
-      authorizationUrl: issuer.authorizationUrl,
-      tokenUrl: issuer.tokenUrl,
-      scopes: ["messages.read"],
+      mode: "oauth",
+      oauthMetadata: {
+        setup: "manual",
+        issuer: issuer.issuer,
+        authorizationUrl: issuer.authorizationUrl,
+        tokenUrl: issuer.tokenUrl,
+        scopes: ["messages.read"],
+      },
       destinations: [{ host: "api.support.test", port: 443, path: "/messages/**" }],
     },
   });
   assert.equal(template.status, 201);
   const templateId = resourceId(template.data);
-  const redirectUri = object(object(template.data).current).redirectUri;
+  const redirectUri = object(object(object(template.data).current).oauthMetadata).redirectUri;
   assert.ok(typeof redirectUri === "string");
   const register = async (
     displayName: string,
@@ -1984,7 +1987,7 @@ test("Create Agent reuses API key and Codex PAT Sources without enrollment; repl
       displayName: "Reports",
       mode: "static",
       destinations: [
-        { method: "GET", host: "reports.example.test", port: 443, path: "/reports/**" },
+        { methods: ["GET"], host: "reports.example.test", port: 443, path: "/reports/**" },
       ],
     },
   });

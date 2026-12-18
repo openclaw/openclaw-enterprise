@@ -218,7 +218,7 @@
       "kind": "import",
       "typeOnly": false,
       "bindings": [
-        "value:inferenceKeyDestination",
+        "value:inferenceTemplateDestination",
         "value:modelProviderRequestApproved",
         "value:normalizeInferenceBaseUrl"
       ],
