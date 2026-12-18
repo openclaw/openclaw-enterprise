@@ -75,6 +75,7 @@ export function selectQaMatrix(env = process.env) {
         "OCC_TEST_OPENAI_MODEL",
         ...(managed
           ? [
+              "OPENCLAW_ENTERPRISE_CI_STATE",
               "OCC_TEST_OPENSHELL_GATEWAY_IMAGE",
               "OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE",
               "OCC_TEST_OPENSHELL_SANDBOX_IMAGE",
