@@ -4403,7 +4403,9 @@ test(
               },
             ]);
           }
-          await assertCompletedHistory(db, receipts, prefix === 94 ? 1 : 0, policyVersion);
+          const selectedRepositories =
+            prefix === 94 || history === "preRepositoryTokenSources" ? 1 : 0;
+          await assertCompletedHistory(db, receipts, selectedRepositories, policyVersion);
           // The network policy fixture contains several historical revisions.
           // It probes the runtime filter separately after the upgrade.
           if (!beforeNetwork) {
