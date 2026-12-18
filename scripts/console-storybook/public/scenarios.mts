@@ -1859,6 +1859,37 @@ const authoredScenarios = {
     ],
     gap: "The deployment and browser route are simulated.",
   } satisfies LocalScenario,
+  nativeAvailableAfterCancel: {
+    group: "Components/Native admin",
+    name: "Browser access after canceling a draft edit",
+    path: `${draft}&tab=repositories`,
+    deployed: true,
+    candidateDeploymentStatus: "running",
+    candidateSelected: true,
+    candidateActivates: true,
+    nativeAdmin: "available",
+    repositoryAccess: {
+      defaultProfile: "git-full",
+      repositories: [{ repositoryRef: "application" }],
+    },
+    rules: [
+      { suffix: "/native-admin", once: true, status: 503, code: "DEPENDENCY_UNAVAILABLE" },
+      // Hold the deployment's Agent read so Cancel can finish its own read first.
+      {
+        suffix: "/agents/agt_00000000-0000-4000-8000-000000000001",
+        skip: 1,
+        once: true,
+        delayMs: 12000,
+      },
+    ],
+    description:
+      "v7 is selected, but the first access check fails. The deployment poll and Cancel read the same Agent.",
+    steps: [
+      "Change the Agent default to Read-only. When v7 shows Completed, choose Cancel while Open Agent UI is still unavailable.",
+      "Check that Cancel clears the edit. Wait for Open Agent UI to become available on the same page, then open the fixture.",
+    ],
+    gap: "Deployment, draft and browser access responses are simulated.",
+  } satisfies LocalScenario,
   ...agentDetailScenarios.layout,
   workspaceLoading: {
     group: "Components/Workspace",

@@ -1,7 +1,7 @@
 ---
 created: "2026-09-19"
-updated: 2026-12-17
-last_updated_session: authoring-run/1b392e72-1de9-444f-a9c0-4c6e1d8146ef
+updated: 2026-12-18
+last_updated_session: authoring-run/449e8675-0b21-4781-b5eb-4b8449a4f4c0
 ---
 
 # Agent Native Admin UI Flow
@@ -142,9 +142,10 @@ and caches the denial in `sessionStorage`. **Refresh** retries once with fresh
 affirmative permissions. Only a current, successful response clears that path.
 Navigation, reload and polling respect the denial. New sessions and tabs start
 fresh. Changes to `activeRevisionId` or `desiredRuntimeState` refresh access.
-The Console also checks access when it first confirms the selected version
-after a successful deployment. The worker can select the version before
-Compute publishes its browser route. Concurrent reads queue one follow-up.
+Deployment reconciliation checks access once when the completed version is
+selected and the Agent is set to run. It uses newer Agent state if a draft
+refresh supersedes the Agent read. Compute can publish the browser route
+after version selection. Concurrent checks queue one follow-up.
 Shared cookies use `noopener noreferrer`. Step 5a checks window and origin, clears
 `window.opener` on redemption, and closes on error.
 
@@ -355,6 +356,7 @@ admin Configuration remains Pod-local.
 
 ## Changelog
 
+- 2026-12-18 11:48: Preserve the access check when a newer Agent read supersedes deployment reconciliation. (authoring-run/449e8675-0b21-4781-b5eb-4b8449a4f4c0 - 371f356275e06a8b00754f2ea82fbbab987fe344)
 - 2026-12-17 16:57: Recheck Console browser access after deployment success. Accompanying uncommitted changes. (authoring-run/1b392e72-1de9-444f-a9c0-4c6e1d8146ef - 450f2410099b588bdc4b8e2a3a4cd0f0f7b4a3fd)
 - 2026-12-08 20:49: Refuse browser transport until activation publishes the browser rules for the selected Agent revision. Accompanying uncommitted changes. (authoring-run/7496ae2a-37c5-4617-9200-4874909f270e - 01cf4118cbabe03edf2aed3c19c16bfa93d4e3a2)
 - 2026-12-04 00:56: Trace delegated subject matching before native authentication. (authoring-run/7a40b8d4-70fb-4884-96ff-56887a31038c - 5001ea325fff3e036168e6c8f48ab1a76fb4a342)
@@ -376,9 +378,5 @@ admin Configuration remains Pod-local.
 - 2026-11-12 00:02: Shorten relay trace. (authoring-run/bae4d18e-05ed-457e-9c6a-96ef2b959619 - cbca5166c168531ada145c95da19ef04c7a34488)
 
 - 2026-11-11 23:34: Clarify request framing. (authoring-run/2dccf6f5-0340-47b6-88a4-eb047f929fff - a8ccd21095bf8f651c8dbc270e069808251fd0db)
-
-- 2026-11-11 23:20: Document native admin HTTP relay handling. (authoring-run/30741f75-946a-4c47-952b-1afd8ff10888 - a8ccd21095bf8f651c8dbc270e069808251fd0db)
-
-- 2026-11-11 21:13: Describe hostname validation before Agent-reference lookup. (authoring-run/c70a6869-705d-495a-85dd-f0c603db8196 - dfbdd7bfa6ccfba7d3d2e6b28f2770988c0cfc0d)
 
 [Agent native admin documentation history](agent-native-admin/history.md) preserves the older dated entries.

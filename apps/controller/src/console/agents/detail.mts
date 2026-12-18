@@ -3092,11 +3092,6 @@ export async function renderAgentDetail(
       formerCurrent.add(currentRevisionId);
     }
     const revisionChanged = freshAgent.activeRevisionId !== currentRevisionId;
-    const confirmedDeployment =
-      afterSuccess &&
-      !selectionConfirmedAfterSuccess &&
-      freshAgent.activeRevisionId === activityRevisionId &&
-      freshAgent.desiredRuntimeState === "running";
     if (revisionChanged || afterSuccess) {
       selectionConfirmedAfterSuccess = afterSuccess;
     }
@@ -3137,8 +3132,7 @@ export async function renderAgentDetail(
         }
       }
     }
-    // Compute can publish the browser route after the version is already selected.
-    if (servingChanged || confirmedDeployment) {
+    if (servingChanged) {
       nativeAdmin.refresh();
     }
     if (revisionResult) {
@@ -3151,6 +3145,7 @@ export async function renderAgentDetail(
     versionRecord?.renderDiagnostics();
     logsServingChange?.(servingChange());
     restoreVerticalPosition(action?.top ?? stripTop, action?.link);
+    return servingChanged;
   }
 
   // The Logs view of a version with no running Pod asks which version serves now. A stop and
@@ -3875,6 +3870,7 @@ export async function renderAgentDetail(
           revealDetail,
         );
       };
+      let refreshedAccessAfterCompletion = false;
       const nextActivity = mostRecent
         ? createDeploymentStatusPanel(
             {
@@ -3900,11 +3896,27 @@ export async function renderAgentDetail(
                     recordOutcomes: applyRevisions,
                   });
                   const result = { status: "fulfilled", value } as const;
-                  if (agentCurrent) {
-                    updateCurrentAgent(next, result, snapshot, afterSuccess);
-                  } else if (applyRevisions) {
+                  const servingChanged =
+                    agentCurrent && updateCurrentAgent(next, result, snapshot, afterSuccess);
+                  if (!agentCurrent && applyRevisions) {
                     renderOverview(result, viewedSnapshot);
                     renderDetailHeading();
+                  }
+                  // Completion can make the route ready even if a newer Agent read
+                  // already applied the same selection.
+                  if (
+                    afterSuccess &&
+                    !refreshedAccessAfterCompletion &&
+                    !deleting &&
+                    !servingProjectionPending &&
+                    activityRevisionId === mostRecent.id &&
+                    currentRevisionId === mostRecent.id &&
+                    currentRuntimeState === "running"
+                  ) {
+                    refreshedAccessAfterCompletion = true;
+                    if (!servingChanged) {
+                      nativeAdmin.refresh();
+                    }
                   }
                   return !servingProjectionPending;
                 },
