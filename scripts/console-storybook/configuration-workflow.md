@@ -252,10 +252,8 @@ to the Agent. Choose **Done**, then **Manage rules**. Check that the dialog
 shows network rules without repository controls. To select repositories, use
 the [Agent draft](repository-access-workflow.md).
 
-## Remove saved network rules
+## Review network rules for managed credentials
 
-Open **Standalone credentials block new network rules**. Choose **Manage
-rules**. Check that you cannot add rules or edit the saved rule. Choose
-**Remove saved network rules**, review the removal, then choose **Save for
-later**. Reopen **Manage rules** and verify that no rules remain. The preview
-simulates a save without changing the running version.
+In **Pages / Agent detail**, follow the [Agent policy walkthrough](policy-workflow.md)
+for **Policy Denials Protected** and **Policy Whole Agent Box**. Verify that the
+review identifies restricted ports and shows when saved changes take effect.

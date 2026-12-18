@@ -2,10 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
-import {
-  STRANDS_BOX_PUBLIC_GIT_READ_RULE_NAME,
-  strandsBoxPublicGitReadRule,
-} from "../../apps/controller/src/drivers/sandbox/strands-box/model.ts";
 import { ConfigurationValidationError } from "../../packages/contracts/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import {
@@ -482,134 +478,102 @@ test("Installation startup distinguishes omitted defaults, an empty list and uns
   }
 });
 
-test("Strands Box validates sandboxNetworkPolicyDefaults and freezes oce-public-git-reads only when github.com:443 is permitted", async (t) => {
-  const path = "/sandboxNetworkPolicyDefaults/0";
+test("Strands Box freezes public Git reads on managed stock launchers unless operator rules conflict", async (t) => {
   const loadBox = async (configuration: Record<string, unknown>) => {
     const loaded = await loadInstallationFile(t, configuration);
     assert.ok(loaded?.sandboxDriver instanceof StrandsBoxSandboxDriver);
     return loaded.sandboxDriver;
   };
-
-  // OpenAI-only managed stock Box (no github.com:443): omission skips, [] opts out, explicit fails.
-  const openAiOnly = createStrandsCredentialProxyInstallationConfiguration();
-  const openAiOmitted = await loadBox(openAiOnly);
-  assert.equal(openAiOmitted.publicGitReadsEnabled, false);
-  assert.deepEqual(openAiOmitted.admitNetworkPolicy!([], 1).defaults, {});
-  const openAiOptOut = await loadBox({ ...openAiOnly, sandboxNetworkPolicyDefaults: [] });
-  assert.equal(openAiOptOut.publicGitReadsEnabled, false);
-  assert.deepEqual(openAiOptOut.admitNetworkPolicy!([], 1).defaults, {});
-  await assertStartupRefusal(
-    t,
-    { ...openAiOnly, sandboxNetworkPolicyDefaults: ["github-public-git"] },
-    invalidValue(
-      path,
-      "github-public-git on Strands Box requires the managed stock launcher with the Strands Box Credential Proxy and github.com:443 in policy.network.endpoints.",
-    ),
+  // Public reads need no ordinary GitHub grant. A change of defaults applies at deployment.
+  const base = createStrandsCredentialProxyInstallationConfiguration();
+  const enabled = await loadBox(base);
+  const admitted = enabled.admitNetworkPolicy!([], 1);
+  assert.deepEqual(Object.keys(admitted.defaults), ["oce-public-git-reads"]);
+  assert.deepEqual(enabled.admitNetworkPolicy!([], 2, {}).defaults, {});
+  const pinned = await loadBox({ ...base, sandboxNetworkPolicyDefaults: ["github-public-git"] });
+  assert.deepEqual(pinned.admitNetworkPolicy!([], 1), admitted);
+  const disabled = await loadBox({ ...base, sandboxNetworkPolicyDefaults: [] });
+  assert.deepEqual(disabled.admitNetworkPolicy!([], 1).defaults, {});
+  assert.deepEqual(
+    disabled.admitNetworkPolicy!([], 2, admitted.defaults).defaults,
+    admitted.defaults,
+  );
+  assert.throws(
+    () => disabled.admitNetworkPolicy!([], 2, { custom: { allow: true } }),
+    /whole-Agent selector/,
   );
 
-  // Managed stock Box with github.com:443 (both default public-https-443 and pinned-endpoints):
-  // omission and explicit enable oce-public-git-reads; [] disables while preserving frozen defaults.
-  for (const egressMode of [undefined, "pinned-endpoints"] as const) {
-    const base = createStrandsCredentialProxyInstallationConfiguration();
-    const withGitHub = {
-      ...base,
-      drivers: {
-        ...base.drivers,
-        sandbox: {
-          ...base.drivers.sandbox,
-          configuration: {
-            ...base.drivers.sandbox.configuration,
-            policy: {
-              ...base.drivers.sandbox.configuration.policy,
-              network: {
-                endpoints: [
-                  { host: "api.openai.com", ports: [443] },
-                  { host: "github.com", ports: [443] },
-                ],
-                ...(egressMode !== undefined ? { egressMode } : {}),
-              },
-            },
-          },
-        },
-      },
-    };
-    const omitted = await loadBox(withGitHub);
-    assert.equal(omitted.publicGitReadsEnabled, true);
-    const admitted = omitted.admitNetworkPolicy!([], 1);
-    assert.deepEqual(admitted.defaults, {
-      [STRANDS_BOX_PUBLIC_GIT_READ_RULE_NAME]: strandsBoxPublicGitReadRule(),
-    });
-    // Preserves older revisions' empty defaults without retrofitting.
-    assert.deepEqual(omitted.admitNetworkPolicy!([], 2, {}).defaults, {});
+  // An operator's own rule takes precedence on omission. An explicit request must fail.
+  const unsupportedDefault = invalidValue(
+    "/sandboxNetworkPolicyDefaults/0",
+    "github-public-git requires managed stock Strands Box with its Credential Proxy and no conflicting rule name or github.com:443 destination.",
+  );
+  const conflict = createStrandsCredentialProxyInstallationConfiguration();
+  const policy = conflict.drivers.sandbox.configuration.policy;
+  Object.assign(policy, {
+    networkPolicies: [
+      { name: "source-control", endpoints: [{ host: "github.com", ports: [443] }] },
+    ],
+  });
+  assert.deepEqual(Object.keys((await loadBox(conflict)).admitNetworkPolicy!([], 1).defaults), [
+    "source-control",
+  ]);
+  await assertStartupRefusal(
+    t,
+    { ...conflict, sandboxNetworkPolicyDefaults: ["github-public-git"] },
+    unsupportedDefault,
+  );
 
-    const pinned = await loadBox({
-      ...withGitHub,
-      sandboxNetworkPolicyDefaults: ["github-public-git"],
-    });
-    assert.equal(pinned.publicGitReadsEnabled, true);
-    assert.deepEqual(pinned.admitNetworkPolicy!([], 1), admitted);
-
-    const disabled = await loadBox({ ...withGitHub, sandboxNetworkPolicyDefaults: [] });
-    assert.equal(disabled.publicGitReadsEnabled, false);
-    assert.deepEqual(disabled.admitNetworkPolicy!([], 1).defaults, {});
-    // Preserves frozen public Git reads on an earlier revision after admin opt-out.
-    assert.deepEqual(
-      disabled.admitNetworkPolicy!([], 2, admitted.defaults).defaults,
-      admitted.defaults,
-    );
-    // Rejects arbitrary or altered defaults.
-    assert.throws(
-      () => disabled.admitNetworkPolicy!([], 2, { custom: { allow: true } }),
-      /configured whole-Agent profile/,
-    );
-  }
-
-  // Container-agent receiver (no stockLauncher) and dedicated-key stock launcher (no proxy)
-  // reject explicit ["github-public-git"] while tolerating omission and [].
-  const receiverBase = createStrandsCredentialProxyInstallationConfiguration();
-  const { credential_proxy: _receiverProxy, ...receiverDrivers } = receiverBase.drivers;
-  const { stockLauncher: _launcher, ...receiverKubernetes } =
-    receiverDrivers.sandbox.configuration.kubernetes;
-  const receiver = {
-    ...receiverBase,
-    drivers: {
-      ...receiverDrivers,
-      sandbox: {
-        ...receiverDrivers.sandbox,
-        configuration: {
-          ...receiverDrivers.sandbox.configuration,
-          kubernetes: {
-            ...receiverKubernetes,
-            nodeSelector: { ...receiverKubernetes.nodeSelector, "kubernetes.io/arch": "arm64" },
-          },
-          policy: {
-            ...receiverDrivers.sandbox.configuration.policy,
-            network: {
-              endpoints: [
-                { host: "api.openai.com", ports: [443] },
-                { host: "github.com", ports: [443] },
-              ],
-            },
-          },
-        },
-      },
-    },
-  };
-  const dedicatedBase = createStrandsCredentialProxyInstallationConfiguration();
-  const { credential_proxy: _dedicatedProxy, ...dedicatedDrivers } = dedicatedBase.drivers;
-  const dedicatedKey = { ...dedicatedBase, drivers: dedicatedDrivers };
-  for (const unsupported of [receiver, dedicatedKey]) {
+  // The receiver and the dedicated-key launcher have no managed Git proxy.
+  const { credential_proxy: _proxy, ...drivers } = base.drivers;
+  const dedicated = { ...base, drivers };
+  const receiver = structuredClone(dedicated);
+  const kubernetes = receiver.drivers.sandbox.configuration.kubernetes;
+  Reflect.deleteProperty(kubernetes, "stockLauncher");
+  Object.assign(kubernetes.nodeSelector, { "kubernetes.io/arch": "arm64" });
+  for (const unsupported of [receiver, dedicated]) {
     const omitted = await loadBox(unsupported);
     assert.equal(omitted.publicGitReadsEnabled, false);
     await loadBox({ ...unsupported, sandboxNetworkPolicyDefaults: [] });
     await assertStartupRefusal(
       t,
       { ...unsupported, sandboxNetworkPolicyDefaults: ["github-public-git"] },
-      invalidValue(
-        path,
-        "github-public-git on Strands Box requires the managed stock launcher with the Strands Box Credential Proxy and github.com:443 in policy.network.endpoints.",
-      ),
+      unsupportedDefault,
     );
+  }
+});
+
+test("Strands Box admits only enforceable shared network defaults", async (t) => {
+  const endpoint = { host: "docs.example.com", ports: [80, 443, 8080, 8443] };
+  const rule = { name: "documentation", endpoints: [endpoint] };
+  const load = async (policy: unknown) => {
+    const input = createStrandsCredentialProxyInstallationConfiguration();
+    Reflect.set(input.drivers.sandbox.configuration, "policy", policy);
+    const loaded = await loadInstallationFile(t, { ...input, sandboxNetworkPolicyDefaults: [] });
+    assert.ok(loaded?.sandboxDriver instanceof StrandsBoxSandboxDriver);
+    return loaded.sandboxDriver.admitNetworkPolicy!([], 1);
+  };
+  const wholeAgent = { ...rule, binaries: [{ path: "/**" }] };
+  const snapshot = await load({ networkPolicies: [rule] });
+  assert.deepEqual(snapshot, await load({ networkPolicies: [wholeAgent] }));
+  assert.deepEqual(snapshot.defaults, { documentation: wholeAgent });
+  const unprotected = createStrandsCredentialProxyInstallationConfiguration();
+  Reflect.deleteProperty(unprotected.drivers.compute.configuration.network, "excludedCidrs");
+  await assertStartupRefusal(t, unprotected, /Pod, Service and node CIDRs/);
+  // Unsupported restrictions and old endpoint lists must never become whole-Agent grants.
+  await assert.rejects(
+    load({ networkPolicies: [], network: { endpoints: [endpoint] } }),
+    /Box no longer accepts endpoint lists or egress modes/,
+  );
+  for (const policy of [
+    ...[null, [], [{ path: "/usr/bin/curl" }], [{ path: "/**" }, { path: "/usr/bin/node" }]].map(
+      (binaries) => ({ networkPolicies: [{ ...rule, binaries }] }),
+    ),
+    ...[{ tls: "skip" }, { protocol: "tcp" }].map((setting) => ({
+      networkPolicies: [{ ...rule, endpoints: [{ ...endpoint, ...setting }] }],
+    })),
+  ]) {
+    await assert.rejects(load(policy), ConfigurationValidationError);
   }
 });
 

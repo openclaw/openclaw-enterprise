@@ -5,8 +5,12 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { brotliCompress, constants as zlib, gzip } from "node:zlib";
 
-import { SandboxNetworkGrantsSchema } from "@openclaw-enterprise/contracts";
+import {
+  modelProviderBrowserModules,
+  SandboxNetworkGrantsSchema,
+} from "@openclaw-enterprise/contracts";
 
+import type { SetupLink } from "./console/connection-template-examples.mjs";
 import { templateDraftProblem, type TemplateDraft } from "./console/connection-template-draft.mts";
 import { renderConsoleThemeShell, type ConsoleTheme } from "./console-theme.ts";
 
@@ -50,6 +54,8 @@ const CONSOLE_ASSETS = new Map([
       "sign-in-presentation.mts",
       "configuration-fields.mts",
       "connection-templates.mts",
+      "model-providers.mts",
+      "model-provider-options.mts",
       "mcp-template-editor.mts",
       "connection-template-import.mts",
       "connection-template-draft.mts",
@@ -61,6 +67,7 @@ const CONSOLE_ASSETS = new Map([
       "driver-configurations.mts",
       "network-policy-ceiling.mts",
       "scim-settings.mts",
+      "service-key-settings.mts",
       "view-lifetime.mts",
       "request-turns.mts",
       "navigation.mts",
@@ -86,10 +93,12 @@ const CONSOLE_ASSETS = new Map([
       "agents/logs-view.mts",
       "agents/presets.mts",
       "agents/create.mts",
+      "agents/named-provider-choices.mts",
       "agents/provisioning-job.mts",
       "agents/plugin-connection.mts",
       "agents/plugin-discovery.mts",
-      "agents/slack-directory.mts",
+      "agents/channel-directory.mts",
+      "agents/slack-directory-provider.mts",
       "agents/slack-approvers.mts",
       "agents/plugin-fields.mts",
       "plugin-directory.mts",
@@ -105,6 +114,7 @@ const CONSOLE_ASSETS = new Map([
       "agents/starter-model.mts",
       "agents/workspace.mts",
       "agents/access.mts",
+      "agents/configuration-settings.mts",
       "agents/detail.mts",
       "agents/automation-editor.mts",
       "agents/automations.mts",
@@ -122,6 +132,7 @@ const CONSOLE_ASSETS = new Map([
       "agents/credentials.mts",
       "agents/direct-credential-sources.mts",
       "channels/slack.mts",
+      "channels/teams.mts",
       "channels/shared-ui.mts",
       "channels.mts",
       "agents.mts",
@@ -182,6 +193,28 @@ const CONSOLE_ASSETS = new Map([
       contentType: "text/javascript; charset=utf-8",
     },
   ],
+  // Preview the same inference request and template matching rules used at admission.
+  [
+    "/console/model-provider-contract.mjs",
+    {
+      path: modelProviderBrowserModules.modelProviders,
+      contentType: "text/javascript; charset=utf-8",
+    },
+  ],
+  [
+    "/console/connection-template-contract.mjs",
+    {
+      path: modelProviderBrowserModules.connectionTemplates,
+      contentType: "text/javascript; charset=utf-8",
+    },
+  ],
+  [
+    "/console/request-path.mjs",
+    {
+      path: modelProviderBrowserModules.requestPath,
+      contentType: "text/javascript; charset=utf-8",
+    },
+  ],
   // Source eligibility and Compute admission use the same model endpoint normalization.
   [
     "/console/openai-endpoint-url.mjs",
@@ -231,6 +264,7 @@ const CONSOLE_SHELL_ROUTES = new Set([
   "/console/login",
   "/console/agents",
   "/console/plugins",
+  "/console/model-providers",
   "/console/backends",
   "/console/namespaces",
   "/console/credentials",
@@ -270,29 +304,36 @@ function bundledExamples() {
         if (problem) {
           throw new Error(file + ": " + problem);
         }
-        const link = pkg.extensions["ai.openclaw.oce"].setupLink;
-        if (!link) {
+        const links: SetupLink[] | undefined = pkg.extensions["ai.openclaw.oce"].setupLinks;
+        if (!links) {
           return { pluginId, draft };
         }
-        // Only the bundled package can supply a setup link, never an imported template.
+        // Only the bundled package can supply setup links, never an imported template.
         const { mcpServers } = read(name + "/mcp.json") as {
           mcpServers: Record<string, { url: string }>;
         };
-        const url = new URL(link.url);
-        const valuesByServer = Object.fromEntries(
-          Object.entries(mcpServers).map(([id, { url }]) => [url, link.valuesByServer[id]]),
-        );
-        if (
-          url.protocol !== "https:" ||
-          url.username ||
-          url.password ||
-          !("mcpServers" in draft) ||
-          draft.mcpServers.length !== Object.keys(mcpServers).length ||
-          draft.mcpServers.some(({ serverUrl }) => !valuesByServer[serverUrl]?.length)
-        ) {
-          throw new Error(file + ": Provide an HTTPS setup link and values for each MCP server.");
-        }
-        return { pluginId, draft, setupLink: { ...link, valuesByServer } };
+        const setupLinks = links.map((link) => {
+          const url = new URL(link.url);
+          if (url.protocol !== "https:" || url.username || url.password) {
+            throw new Error(file + ": Provide an HTTPS setup link without credentials.");
+          }
+          const parameter = link.serverParameter;
+          if (!parameter) {
+            return link;
+          }
+          const valuesByServer = Object.fromEntries(
+            Object.entries(mcpServers).map(([id, { url }]) => [url, parameter.valuesByServer[id]]),
+          );
+          if (
+            !("mcpServers" in draft) ||
+            draft.mcpServers.length !== Object.keys(mcpServers).length ||
+            draft.mcpServers.some(({ serverUrl }) => !valuesByServer[serverUrl]?.length)
+          ) {
+            throw new Error(file + ": Provide setup link values for each MCP server.");
+          }
+          return { ...link, serverParameter: { ...parameter, valuesByServer } };
+        });
+        return { pluginId, draft, setupLinks };
       });
   });
 }

@@ -544,7 +544,7 @@ export class OAuthAccountTokens {
         view.credentialSources.findCredentialSource(ref.namespaceId, ref.sourceId),
       ));
     if (
-      source?.ownerCapability !== "token_service" ||
+      source === undefined ||
       source.type !== "oauth2-refresh-token" ||
       source.id !== ref.sourceId ||
       source.namespaceId !== ref.namespaceId ||
@@ -584,10 +584,7 @@ export class OAuthAccountTokens {
           throw new ResourceStateConflictError("The credential source Namespace is not ready.");
         }
         const created = await unit.credentialSources.createCredentialSource(source);
-        if (
-          created.ownerCapability !== "token_service" ||
-          created.type !== "oauth2-refresh-token"
-        ) {
+        if (created.type !== "oauth2-refresh-token") {
           throw new ResourceStateConflictError("The persisted OAuth Source is invalid.");
         }
         await unit.oauthCredentials.createTokenCustody({
@@ -696,7 +693,7 @@ export class OAuthAccountTokens {
         ref.namespaceId,
         ref.sourceId,
       );
-      if (source?.ownerCapability !== "token_service" || source.state !== "ready") {
+      if (source === undefined || source.state !== "ready") {
         return undefined;
       }
       if (

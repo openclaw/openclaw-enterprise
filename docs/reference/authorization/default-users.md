@@ -237,7 +237,9 @@ transaction makes every create return `503` and write nothing.
 
 The Agent's ServicePrincipal needs `operate` on each Credential Source it uses. With transactional Native IAM, OCC can grant missing access
 when you save a Plugin selection or deploy the Agent. Otherwise the selected IAM
-policy must already allow access. Deployment checks the following inputs.
+policy must already allow access. The Agent permissions response reports
+`deployGrantsSources` when deployment can add those grants. Check `deploy`
+separately for the caller's permission. Deployment checks the following inputs.
 
 - The Sources in the Configuration's `secretBindings`.
 - The Source in the Agent's `harnessAuth`.

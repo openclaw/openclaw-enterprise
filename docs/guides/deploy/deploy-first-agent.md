@@ -17,6 +17,9 @@ OpenShell Sandbox that provides native Credential Proxy delivery.
 [Driver setup](../integrations/drivers.md#configure-managed-credential-delivery)
 
 Before selecting a model credential, confirm that its account policy allows the [OpenShell permission profile](../../reference/drivers/openshell-sandbox.md#codex-permission-profile).
+Check the [Credential Proxy limits](../../reference/drivers/credential-proxy.md#limits).
+OpenShell can deliver a credential over plaintext HTTP on a matching route,
+even on port 443.
 
 ## Prepare an existing OpenShell Gateway
 

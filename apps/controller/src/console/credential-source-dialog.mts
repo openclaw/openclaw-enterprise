@@ -1,3 +1,12 @@
+import type { OAuthClient } from "@openclaw-enterprise/contracts";
+import {
+  authorizeInNewTab,
+  consentFailureMessage,
+  consentSetupProblem,
+  scopeChoices,
+  type OAuthTemplate,
+  type ConsentStart,
+} from "./credential-consent.mjs";
 import { namedDenial, requestFailure, responseFields } from "./api-client.mjs";
 import {
   readCredentialSourceMetadata,
@@ -22,6 +31,7 @@ type Context = Pick<NamespacePageContext, "request" | "isCurrent" | "onExpired">
 type StaticSourceOptions = {
   anchor: HTMLSelectElement;
   preset?: "openai" | "codex-pat" | undefined;
+  connectionTemplateId?: string | undefined;
   initialName?: string | undefined;
   deliveryHint?: string | HTMLElement;
   isCurrent?(): boolean;
@@ -160,7 +170,11 @@ export function createSourceForm(
     "data-trim": "",
   });
   if (picker) {
-    choice.value = picker.preset ? `model:${picker.preset}` : "plain";
+    if (picker.connectionTemplateId) {
+      choice.value = `template:${picker.connectionTemplateId}`;
+    } else {
+      choice.value = picker.preset ? `model:${picker.preset}` : "plain";
+    }
     choice.disabled = true;
     name.value = picker.initialName ?? "";
   }
@@ -367,7 +381,7 @@ export function createSourceForm(
   };
 }
 
-/** The caller already knows which static preset the binding accepts. No Template read is required. */
+/** The caller already knows which static preset or Template the binding accepts. No Template read is required. */
 export function openStaticCredentialSourceDialog(context: Context, options: StaticSourceOptions) {
   const { anchor } = options;
   let busy = false;
@@ -393,6 +407,13 @@ export function openStaticCredentialSourceDialog(context: Context, options: Stat
   const { name, submit, form, showStatic, createStaticSource, updateSubmit, reset } =
     createSourceForm(context, dialog, {
       picker: options,
+      ...(options.connectionTemplateId
+        ? {
+            templates: [
+              { id: options.connectionTemplateId, displayName: options.connectionTemplateId },
+            ],
+          }
+        : {}),
       onCreated: options.onCreated,
       onBusy(pending) {
         busy = pending;
@@ -423,10 +444,184 @@ export function openStaticCredentialSourceDialog(context: Context, options: Stat
   });
   observer.observe(anchor, { attributes: true, attributeFilter: ["disabled", "aria-disabled"] });
   submit.hidden = false;
-  showStatic();
+  showStatic(options.connectionTemplateId);
   form.addEventListener("submit", (event) => {
     event.preventDefault();
-    void createStaticSource();
+    void createStaticSource(options.connectionTemplateId);
   });
   name.focus();
+}
+
+/** Credentials and the Agent picker share one consent flow. Replacing a Template removes its client list. */
+export function prepareOAuthSource(
+  context: Context,
+  template: OAuthTemplate,
+  options: {
+    details: HTMLElement;
+    result: HTMLElement;
+    submit: HTMLButtonElement;
+    onPending(attempt: AbortController | null): void;
+    onConnected(sourceId: string): Promise<void>;
+  },
+) {
+  const { details, result, submit } = options;
+  let client: HTMLSelectElement | null = null;
+  let selectedScopes: string[] | null | undefined;
+  const clientArea = element("div");
+  const isCurrent = () => clientArea.isConnected && context.isCurrent();
+  function updateSubmit() {
+    submit.disabled = !client?.value || selectedScopes === null;
+  }
+  async function renderOAuthTemplate() {
+    submit.textContent = "Continue to sign in";
+    submit.disabled = true;
+    const problem = consentSetupProblem(template);
+    if (problem) {
+      details.append(element("p", { role: "status" }, problem));
+      return;
+    }
+
+    const scopes = scopeChoices(template, (selection) => {
+      selectedScopes = selection;
+      updateSubmit();
+    });
+    details.append(clientArea, scopes);
+    clientArea.append(element("p", { role: "status" }, "Loading compatible Credential Clients…"));
+    try {
+      const answer = await context.request(
+        `/namespaces/${encodeURIComponent(context.namespaceId)}/connections/oauth-clients?connectionTemplateId=${encodeURIComponent(template.id)}`,
+      );
+      if (!isCurrent()) {
+        return;
+      }
+      if (
+        !Array.isArray(answer) ||
+        !answer.every(
+          (entry) =>
+            typeof responseFields(entry).id === "string" &&
+            typeof responseFields(entry).displayName === "string",
+        )
+      ) {
+        throw new Error("Invalid Credential Client list");
+      }
+      const clients = answer as OAuthClient[];
+      if (!clients.length) {
+        clientArea.replaceChildren(
+          element(
+            "p",
+            { role: "status" },
+            "No compatible Credential Client is available. Ask an administrator to register one for this template’s issuer and token URL.",
+          ),
+        );
+        return;
+      }
+      client = element(
+        "select",
+        { id: "credential-source-client", required: true },
+        element("option", { value: "" }, "Choose a Credential Client"),
+        ...clients.map((item) => element("option", { value: item.id }, item.displayName)),
+      );
+      client.addEventListener("change", updateSubmit);
+      clientArea.replaceChildren(field({ label: "Credential Client", control: client }));
+      updateSubmit();
+    } catch (cause) {
+      if (!isCurrent()) {
+        return;
+      }
+      if (requestFailure(cause).status === 401) {
+        context.onExpired();
+      } else {
+        clientArea.replaceChildren(
+          statusBlock(
+            "danger",
+            null,
+            requestFailure(cause).status === 403
+              ? createFailure(cause)
+              : "Could not load compatible Credential Clients. Choose the Template again to retry.",
+          ),
+        );
+      }
+    }
+  }
+
+  void renderOAuthTemplate();
+  return async function startOAuthConsent() {
+    if (
+      !isCurrent() ||
+      submit.disabled ||
+      !client ||
+      !client.value ||
+      selectedScopes === null ||
+      !validateFields([client])
+    ) {
+      return;
+    }
+    const active = new AbortController();
+    options.onPending(active);
+    details.inert = true;
+    submit.disabled = true;
+    result.replaceChildren(element("p", {}, "Opening sign-in…"));
+    try {
+      const response = await authorizeInNewTab(
+        () =>
+          context.request(`/namespaces/${encodeURIComponent(context.namespaceId)}/connections`, {
+            method: "POST",
+            signal: active.signal,
+            body: {
+              connectionTemplateId: template.id,
+              expectedTemplateVersion: template.current.version,
+              oauthClientId: client!.value,
+              ...(selectedScopes === undefined ? {} : { selectedScopes }),
+            },
+          }) as Promise<ConsentStart>,
+        active.signal,
+        () =>
+          result.replaceChildren(
+            element(
+              "p",
+              {},
+              "Finish sign-in in the new tab. A Source is created only after the callback succeeds.",
+            ),
+          ),
+      );
+      if (active.signal.aborted || !isCurrent()) {
+        return;
+      }
+      if (response.outcome === "failed") {
+        result.replaceChildren(
+          statusBlock(
+            "danger",
+            "Sign-in did not finish",
+            consentFailureMessage(response.reason) ?? "Try signing in again.",
+          ),
+        );
+      } else {
+        await options.onConnected(response.sourceId);
+      }
+    } catch (cause) {
+      if (!active.signal.aborted && isCurrent()) {
+        const failure = requestFailure(cause);
+        if (failure.status === 401) {
+          context.onExpired();
+        } else {
+          result.replaceChildren(
+            statusBlock(
+              "danger",
+              "Sign-in did not finish",
+              failure.status === 403
+                ? createFailure(cause)
+                : (failure.serverMessage ??
+                    (cause instanceof Error
+                      ? cause.message
+                      : "Could not start or finish sign-in.")),
+            ),
+          );
+        }
+      }
+    } finally {
+      details.inert = false;
+      options.onPending(null);
+      updateSubmit();
+    }
+  };
 }

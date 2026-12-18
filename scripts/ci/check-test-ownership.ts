@@ -4,12 +4,14 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { qaSelectors, selectQaMatrix } from "../../tests/helpers/qa-selection.mjs";
+import { runtimeImageSmokeTests } from "./container-release/native-smoke.ts";
+import smokeScenarios from "./first-agent-smoke/scenarios.json" with { type: "json" };
 import { planAdvisory } from "./qa-advisory.mjs";
 import { matrixStages } from "./qa-matrix-stages.ts";
 import catalog from "./qa-scenarios.json" with { type: "json" };
 import { isRecord, record } from "./records.ts";
 import { isTestSource, reachable, testModule } from "./test-declarations.ts";
-import { loadTestSuites } from "./test-suites.ts";
+import { baselineLanes, installedLanes, loadTestSuites } from "./test-suites.ts";
 
 const manifest = "scripts/ci/test-suites.json";
 const qa = new Set(catalog.qa);
@@ -84,14 +86,32 @@ function checkOwner(value: unknown, target: unknown, label: string) {
   }
 }
 
-function checkSelectors(selectors: Record<string, Record<string, unknown>>, files: Index) {
+function checkSelectors(
+  selectors: Record<string, Record<string, unknown>>,
+  files: Index,
+  prior: Entry["ownership"],
+  changedSource: boolean,
+) {
   const { features } = matrixStages(false);
   assert.deepEqual(
     Object.keys(selectors).sort(),
     [...qaSelectors].sort(),
     "QA selectors must match qa-selection.mjs",
   );
+  // Full Integration uses the default profiles. A shared selector can
+  // have different configurations on an Advisory request.
+  const { cells } = selectQaMatrix({
+    OCC_TEST_QA_INSTALLATION: "all",
+    OCC_TEST_QA_CUSTOM_PERMISSION_PROFILES: "0",
+  });
   for (const [name, selector] of Object.entries(selectors)) {
+    const full = cells.filter((cell) => cell.scenarios.includes(name)).map((cell) => cell.cell);
+    assert.deepEqual(
+      selector.fullIntegration,
+      full,
+      `${name}: wrong Full Integration configurations`,
+    );
+    assert.ok(!selector.targetWorkflow || !full.length, `Unexpected End2End matrix case: ${name}`);
     const {
       scenario,
       outcomes,
@@ -111,6 +131,28 @@ function checkSelectors(selectors: Record<string, Record<string, unknown>>, file
       1,
       `Specify one scenario, outcomes map or alias for ${name}`,
     );
+    const before = prior?.selectors?.[name];
+    if (before && !changedSource) {
+      assert.deepEqual(selector.calls, before.calls, `${name}: keep the existing calls`);
+      assert.equal(aliasOf, before.aliasOf, `${name}: keep the existing alias`);
+    }
+    if (selector.calls !== undefined) {
+      const { calls } = selector;
+      assert.ok(
+        Array.isArray(calls) &&
+          calls.length &&
+          new Set(calls).size === calls.length &&
+          typeof scenario === "string",
+        `${name}: invalid QA calls`,
+      );
+      for (const path of calls) {
+        const called = files.get(path)?.file.ownership;
+        assert.ok(
+          called?.scenario === scenario && called.targetWorkflow === targetWorkflow,
+          `${name}: owner differs from ${path}`,
+        );
+      }
+    }
     if (aliasOf !== undefined) {
       assert.ok(
         typeof aliasOf === "string" &&
@@ -183,6 +225,119 @@ function git(...args: string[]) {
   return execFileSync("git", args, { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
 }
 
+// An ordinary CI caller either owns the whole file or assigns each distinct
+// registration to one feature. Neither form changes the runner's file list.
+function checkFileOwners(
+  path: string,
+  owner: unknown,
+  names: (string | null)[],
+  prior: unknown,
+  installed = false,
+) {
+  assert.ok(isRecord(owner), `${path}: missing scenario ownership`);
+  assert.ok(
+    Object.keys(owner).every((key) => ["scenario", "cases", "isolationReason"].includes(key)),
+    `${path}: invalid file ownership`,
+  );
+  // A file can return to one owner after the other flows move or retire.
+  // Neither form of ownership may combine distinct flows that still run.
+  if (isRecord(prior) && isRecord(prior.cases)) {
+    const previousByOwner = new Map<string, unknown>();
+    for (const name of names) {
+      if (!name || !Object.hasOwn(prior.cases, name)) {
+        continue;
+      }
+      const scenario: unknown = isRecord(owner.cases) ? owner.cases[name] : owner.scenario;
+      if (typeof scenario === "string") {
+        assert.ok(
+          !previousByOwner.has(scenario) || previousByOwner.get(scenario) === prior.cases[name],
+          `${path}: keep case owners for distinct scenarios`,
+        );
+        previousByOwner.set(scenario, prior.cases[name]);
+      }
+    }
+  }
+  if (owner.scenario !== undefined) {
+    assert.ok(
+      typeof owner.scenario === "string" && owner.cases === undefined,
+      `${path}: choose file or case ownership`,
+    );
+    checkOwner(owner.scenario, undefined, path);
+    return;
+  }
+  const cases = owner.cases;
+  assert.ok(isRecord(cases) && Object.keys(cases).length, `${path}: missing case owners`);
+  const expected = new Set(names);
+  for (const name of expected) {
+    assert.ok(name && Object.hasOwn(cases, name), `${path}: missing owner for ${name}`);
+  }
+  for (const [name, scenario] of Object.entries(cases)) {
+    assert.ok(name && typeof scenario === "string", `${path}: missing owner for ${name}`);
+    if (installed) {
+      assert.ok(!name.startsWith("generated: "), `${path}: assign the emitted test title`);
+    } else {
+      assert.ok(expected.has(name), `${path}: no registration for ${name}`);
+    }
+    checkOwner(scenario, undefined, `${path} / ${name}`);
+  }
+}
+
+// Go and interface sketches run outside the Node suite manifests. Read the
+// sources without building packages, starting fixtures or changing build tags.
+function checkDirectTests(base: string) {
+  const pathToOwners = "scripts/ci/baseline-direct.json";
+  const owners = record(JSON.parse(readFileSync(pathToOwners, "utf8")));
+  const previous = git("ls-tree", "--name-only", base, "--", pathToOwners)
+    ? record(JSON.parse(git("show", `${base}:${pathToOwners}`)))
+    : {};
+  const sketches = "scripts/interface-sketches/";
+  const cache = new Map<string, ReturnType<typeof testModule>>();
+  function readSketch(path: string) {
+    let item = cache.get(path);
+    if (!item) {
+      item = testModule(path, existsSync(path) ? readFileSync(path, "utf8") : "", sketches);
+      cache.set(path, item);
+    }
+    return item;
+  }
+  const paths = git(
+    "ls-files",
+    "-z",
+    "--cached",
+    "--others",
+    "--exclude-standard",
+    "--",
+    "*_test.go",
+    `:(glob)${sketches}*.test.ts`,
+  ).split("\0");
+  const remaining = new Set(Object.keys(owners));
+  for (const path of paths) {
+    if (!path || !existsSync(path)) {
+      continue;
+    }
+    let names;
+    if (path.endsWith(".go")) {
+      const source = readFileSync(path, "utf8");
+      // Exclude setup hooks, helpers, comments and sample Go code in raw strings.
+      const code = source.replace(
+        /\/\/[^\n]*|\/\*[\s\S]*?\*\/|`[^`]*`|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g,
+        " ",
+      );
+      names = [...code.matchAll(/^\s*func\s+((?:Test|Fuzz|Example)(?![a-z])[\w]*)\s*\(/gm)]
+        .map((match) => match[1]!)
+        .filter((name) => name !== "TestMain");
+      if (!names.length) {
+        continue;
+      }
+    } else {
+      names = [...reachable(path, readSketch).values()].flatMap((item) => item.read().names);
+    }
+    checkFileOwners(path, owners[path], names, previous[path]);
+    remaining.delete(path);
+  }
+  assert.equal(remaining.size, 0, `No test source for ${[...remaining].join(", ")}`);
+}
+
 function previousFiles(base: string, changed: Set<string>, current: Record<string, Lane>) {
   const before = (path: string) => record(JSON.parse(git("show", `${base}:${path}`)));
   const lanes = record(before(manifest).lanes);
@@ -200,16 +355,12 @@ function previousFiles(base: string, changed: Set<string>, current: Record<strin
   return index(previous);
 }
 
-// Legacy cases move in their own PRs. Compare the tested tree with its base so
-// a new title in an existing file cannot silently inherit a missing registration.
+// Compare registrations with the base, including changes to imported tests.
 type Change = { added: (string | null)[]; removed: Set<string | null>; setup: boolean };
 
 function changes(base: string, changed: Set<string>, files: Index, previous: Index) {
   const changes = new Map<string, Change>();
-  const sources = [...changed].filter(isTestSource);
-  if (!sources.length) {
-    return changes;
-  }
+  const sources = [...changed].filter((path) => isTestSource(path));
   const prior = new Set(git("ls-tree", "-r", "--name-only", "-z", base, "--", "tests").split("\0"));
   const cache = new Map<string, ReturnType<typeof testModule>>();
   function read(path: string, before = false) {
@@ -227,8 +378,39 @@ function changes(base: string, changed: Set<string>, files: Index, previous: Ind
     return item;
   }
   const reached = new Set<string>();
-  for (const path of files.keys()) {
+  for (const [path, { file, lane }] of files) {
     const after = reachable(path, read);
+    const installed = installedLanes.has(lane);
+    if (baselineLanes.has(lane) || installed) {
+      const prior = previous.get(path)?.file.ownership;
+      const names: (string | null)[] = [...(file.expectedTests ?? [])];
+      if (file.ownership?.scenario === undefined || prior?.cases) {
+        if (installed) {
+          // Installed suites import helpers with unused registrations. Require
+          // literal entry titles here. The reporter checks the actual imported
+          // and generated titles, including rows outside expectedTests.
+          for (const name of read(path).read().names) {
+            if (name && !name.startsWith("generated: ")) {
+              names.push(name);
+            }
+          }
+          // An edit alone cannot prove an imported or generated flow retired.
+          // Remove retired titles from the case map before switching to a file owner.
+          if (
+            file.ownership?.scenario !== undefined ||
+            !sources.some((source) => after.has(source))
+          ) {
+            names.push(...Object.keys(prior?.cases ?? {}));
+          }
+        } else {
+          names.push(...[...after.values()].flatMap((item) => item.read().names));
+        }
+      }
+      checkFileOwners(path, file.ownership, names, prior, installed);
+    }
+    if (!sources.length) {
+      continue;
+    }
     for (const key of after.keys()) {
       reached.add(key);
     }
@@ -278,7 +460,140 @@ function changes(base: string, changed: Set<string>, files: Index, previous: Ind
   return changes;
 }
 
+// Groups still control execution. Tags describe the existing lane
+// invocation, never all uses of the same file.
+function checkRunTags(suites: Record<string, unknown>, lanes: Record<string, Lane>) {
+  const tags = record(suites.runTags);
+  const { ci, full } = record(suites.groups);
+  assert.ok(Array.isArray(ci) && Array.isArray(full), "Missing CI or Full Integration group");
+  assert.deepEqual(
+    Object.keys(tags).sort(),
+    Object.keys(lanes).sort(),
+    "Label every lane exactly once",
+  );
+  for (const group of [ci, full]) {
+    assert.equal(new Set(group).size, group.length, "Repeated lane in selection");
+    for (const lane of group) {
+      assert.ok(Object.hasOwn(lanes, lane), `Unknown lane ${lane}`);
+    }
+  }
+  for (const [lane, { files }] of Object.entries(lanes)) {
+    const expected = [];
+    if (ci.includes(lane)) {
+      assert.ok(
+        files.every((file) => !file.ownership?.targetWorkflow),
+        `End2End on merge: ${lane}`,
+      );
+      expected.push("require-on-every-merge");
+    }
+    // The OpenShell caller also runs the private model files on their own runners.
+    if (full.includes(lane) || (lane === "openshell-private-model" && full.includes("openshell"))) {
+      expected.push("full-integ");
+    }
+    assert.deepEqual(tags[lane], expected, `${lane}: run tags must match the existing groups`);
+  }
+}
+
+// A native image or staging caller can reuse a file's owners while
+// selecting different tests, credentials and build targets.
+function checkDirectCallers(base: string, files: Index, runTags: Record<string, unknown>) {
+  const path = "scripts/ci/direct-test-callers.json";
+  const callers = record(JSON.parse(readFileSync(path, "utf8")));
+  const previous = git("ls-tree", "--name-only", base, "--", path)
+    ? record(JSON.parse(git("show", `${base}:${path}`)))
+    : {};
+  const retained = new Set<string>();
+  const sources = new Set(
+    git("ls-files", "-z", "--cached", "--others", "--exclude-standard").split("\0"),
+  );
+  const owners = new Set([
+    "scripts/ci/baseline-direct.json",
+    "scripts/ci/first-agent-smoke/scenarios.json",
+  ]);
+  const seen = new Set<string>();
+  for (const [name, caller] of Object.entries(callers)) {
+    const {
+      source,
+      entry,
+      selection,
+      tags,
+      scenario,
+      owners: reference,
+      files: selected,
+    } = record(caller);
+    assert.ok(
+      typeof source === "string" && sources.has(source) && existsSync(source),
+      `${name}: missing caller source`,
+    );
+    assert.ok(
+      typeof entry === "string" && entry.trim() && readFileSync(source, "utf8").includes(entry),
+      `${name}: missing caller entry`,
+    );
+    assert.ok(typeof selection === "string" && selection.trim(), `${name}: missing configuration`);
+    const key = JSON.stringify([source, selection]);
+    assert.ok(!seen.has(key), `${name}: repeated direct configuration`);
+    seen.add(key);
+    if (Object.hasOwn(previous, name)) {
+      const prior = record(previous[name]);
+      if (prior.source === source && prior.entry === entry && prior.selection === selection) {
+        retained.add(JSON.stringify([source, entry]));
+      }
+    }
+    assert.equal(
+      [selected, reference, scenario].filter((x) => x !== undefined).length,
+      1,
+      `${name}: choose one owner source`,
+    );
+    if (selected !== undefined) {
+      // One native runtime invocation spans several lane manifests. Resolve
+      // its actual ordered list against the unique file index.
+      const paths = selected === "runtimeImageSmokeTests" ? runtimeImageSmokeTests : selected;
+      assert.ok(
+        Array.isArray(paths) && paths.length && new Set(paths).size === paths.length,
+        `${name}: invalid file selection`,
+      );
+      for (const file of paths) {
+        assert.ok(files.has(file), `${name}: unregistered direct test ${file}`);
+      }
+    } else if (reference !== undefined) {
+      assert.ok(
+        typeof reference === "string" && owners.has(reference) && existsSync(reference),
+        `${name}: invalid owner reference`,
+      );
+    } else {
+      assert.ok(
+        typeof scenario === "string" && (qa.has(scenario) || end2end.has(scenario)),
+        `${name}: unknown scenario`,
+      );
+    }
+    // The Go command runs inside the first baseline lane. A standalone
+    // invocation of those Go tests has its own build constraints.
+    const expected = name === "go-baseline-linux" ? runTags["checks-baseline-1"] : [];
+    assert.deepEqual(tags, expected, `${name}: invalid direct run tags`);
+  }
+  for (const [name, caller] of Object.entries(previous)) {
+    if (Object.hasOwn(callers, name)) {
+      continue;
+    }
+    const { source, entry } = record(caller);
+    assert.ok(typeof source === "string" && typeof entry === "string");
+    // Both native architectures use one command. An unchanged sibling
+    // explains why the command remains after one configuration retires.
+    if (retained.has(JSON.stringify([source, entry]))) {
+      console.warn(
+        `${name}: shared caller in ${source}. Verify that ${entry} no longer runs this configuration.`,
+      );
+      continue;
+    }
+    assert.ok(
+      !sources.has(source) || !existsSync(source) || !readFileSync(source, "utf8").includes(entry),
+      `${name}: caller still exists`,
+    );
+  }
+}
+
 function checkRegistrations(base: string) {
+  checkDirectTests(base);
   const changed = new Set([
     ...git(
       "diff",
@@ -293,8 +608,15 @@ function checkRegistrations(base: string) {
     ).split("\0"),
     ...git("ls-files", "-z", "--others", "--exclude-standard", "--", "tests").split("\0"),
   ]);
-  const lanes = record(loadTestSuites(manifest)).lanes as Record<string, Lane>;
+  const suites = record(loadTestSuites(manifest));
+  const lanes = suites.lanes as Record<string, Lane>;
+  checkRunTags(suites, lanes);
+  if (lanes.openshell) {
+    const full = record(loadTestSuites(manifest, "full-integration"));
+    checkRunTags(full, full.lanes as Record<string, Lane>);
+  }
   const files = index(lanes);
+  checkDirectCallers(base, files, record(suites.runTags));
   const previous = previousFiles(base, changed, lanes);
   const knownLanes = new Set([...previous.values()].map(({ lane }) => lane));
   const edits = changes(base, changed, files, previous);
@@ -303,23 +625,11 @@ function checkRegistrations(base: string) {
     const { file, lane, selfProvisioned } = registration;
     const owner = file.ownership;
     const old = previous.get(path);
-    const extra = (file.expectedTests ?? []).filter(
-      (name) => !old?.file.expectedTests?.includes(name),
+    // The matrix registers one wrapper title. Its selectors own the outcomes.
+    const required = (file.expectedTests ?? []).filter(
+      (name) => lane !== "qa-matrix" || !old?.file.expectedTests?.includes(name),
     );
     const change = edits.get(path);
-    const names = new Set([...(change?.added ?? []), ...extra]);
-    // Compare effective cases, including inherited and conditional evidence.
-    // A retired owner can disappear from today's catalog.
-    const cases = ownedCases(registration, files);
-    for (const [title, required] of old ? ownedCases(old, previous, false) : []) {
-      if (!change?.removed.has(title)) {
-        names.add(title);
-        assert.ok(
-          !required || cases.get(title) !== false,
-          `${path}: required check became optional: ${title}`,
-        );
-      }
-    }
     const moved = old?.lane !== lane;
     // New installations require a reviewable incompatibility. Ordinary files
     // reuse the owning lane's preparation and teardown without an extra job.
@@ -333,14 +643,21 @@ function checkRegistrations(base: string) {
         `${path}: reuse an existing fixture or explain isolation in ownership.isolationReason`,
       );
     }
-    if (
-      !owner &&
-      !old?.file.ownership?.scenario &&
-      !old?.file.ownership?.selectors &&
-      !moved &&
-      !names.size
-    ) {
+    if (baselineLanes.has(lane) || installedLanes.has(lane)) {
       continue;
+    }
+    const names = new Set([...(change?.added ?? []), ...required]);
+    // Compare effective cases, including inherited and conditional evidence.
+    // A retired owner can disappear from today's catalog.
+    const cases = ownedCases(registration, files);
+    for (const [title, required] of old ? ownedCases(old, previous, false) : []) {
+      if (!change?.removed.has(title)) {
+        names.add(title);
+        assert.ok(
+          !required || cases.get(title) !== false,
+          `${path}: required check became optional: ${title}`,
+        );
+      }
     }
     assert.ok(owner, `${path}: missing scenario ownership in ${lane}`);
     if (lane === "qa-matrix") {
@@ -348,7 +665,7 @@ function checkRegistrations(base: string) {
         owner.selectors && !owner.scenario && !owner.cases,
         `${path}: expected QA selectors`,
       );
-      checkSelectors(owner.selectors, files);
+      checkSelectors(owner.selectors, files, old?.file.ownership, changed.has(path));
       assert.equal(
         names.size,
         0,
@@ -362,6 +679,10 @@ function checkRegistrations(base: string) {
         `${path}: choose file or case ownership`,
       );
       checkOwner(owner.scenario, owner.targetWorkflow, path);
+      const remaining = Object.entries(old?.file.ownership?.cases ?? {})
+        .filter(([title]) => !change?.removed.has(title))
+        .map(([, scenario]) => scenario);
+      assert.ok(new Set(remaining).size <= 1, `${path}: keep case owners for distinct scenarios`);
       continue;
     }
     assert.ok(cases.size, `${path}: missing case owners`);
@@ -377,6 +698,7 @@ function checkRegistrations(base: string) {
 const [base, ...extra] = process.argv.slice(2);
 assert.ok(base && !extra.length, "Usage: node scripts/ci/check-test-ownership.ts <base>");
 checkCatalog();
+checkOwner(smokeScenarios, undefined, "First Agent Smoke");
 checkRegistrations(git("rev-parse", "--verify", "--end-of-options", `${base}^{commit}`).trim());
 const plan = planAdvisory({ paths: "all" });
 for (const job of plan.invocations) {

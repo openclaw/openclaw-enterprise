@@ -1,4 +1,5 @@
 import { fixtureError as error, fixtureResponse as response } from "./preview-rules.mts";
+import { previewResearchAccount } from "./scenario-groups/credential-sources.mts";
 
 function entraEndpoints(audience: string) {
   const base = "https://login.microsoftonline.com/" + audience;
@@ -449,12 +450,130 @@ export function createConnectionTemplateFixture(
       },
     );
   }
+  const providers = new Map<string, Record<string, unknown>>();
+  if (mode === "model-providers") {
+    const port = 8443;
+    const { consent } = previewResearchAccount;
+    const researchHost = "inference.research.example";
+    const researchOAuth = {
+      mode: "manual",
+      ...callbackSettings(false, consent.issuer),
+      issuer: consent.issuer,
+      authorizationUrl: consent.issuer + "/authorize",
+      tokenUrl: consent.tokenUrl,
+      scopes: consent.requestedScopes,
+      authorizationParameters: {},
+      destinations: consent.destinations,
+    };
+    oauthClients.push({
+      kind: "oauth2",
+      id: consent.oauthClientId,
+      displayName: "Research client",
+      namespaceId,
+      issuer: consent.issuer,
+      allowedTokenUrls: [consent.tokenUrl],
+      clientId: consent.clientId,
+      tokenEndpointAuthMethod: "none",
+      createdAt,
+    });
+    for (const [suffix, displayName, host, method, models, oauth] of [
+      ["24", "Research inference", researchHost, "responses", []],
+      [
+        "25",
+        "Team gateway",
+        "10.42.0.12",
+        "chat/completions",
+        [{ id: "llama-3.3-70b", name: "Llama 3.3 70B" }, { id: "mistral-small" }],
+      ],
+      ["27", "Research shared", researchHost, "responses", [], researchOAuth],
+    ] as const) {
+      const uuid = "00000000-0000-4000-8000-0000000000" + suffix;
+      const connectionTemplateId = "ctp_" + uuid;
+      const id = "mpr_" + uuid;
+      templates.push({
+        id: connectionTemplateId,
+        displayName: oauth ? "Research sign-in" : displayName + " API",
+        createdAt,
+        current: {
+          templateId: connectionTemplateId,
+          version: 1,
+          createdAt,
+          ...(oauth ?? {
+            mode: "static",
+            destinations: [{ method: "POST", host, port, path: "/v1/" + method }],
+          }),
+        },
+      });
+      providers.set(id, {
+        id,
+        displayName,
+        connectionTemplateIds: oauth
+          ? ["ctp_00000000-0000-4000-8000-000000000024", connectionTemplateId]
+          : [connectionTemplateId],
+        baseUrl: `https://${host}:${port}/v1`,
+        protocol: method === "responses" ? "openai-responses" : "openai-completions",
+        discovery: method === "responses" ? "all" : "specific",
+        defaultModelId: models[0]?.id ?? "qwen3-8b",
+        models: models.map((model) => ({
+          ...model,
+          contextWindow: 32768,
+          maxTokens: 8192,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        })),
+        settingsFingerprint: suffix.repeat(32),
+      });
+    }
+  }
   return (
     path: string,
     method: string,
     body: unknown,
     query?: URLSearchParams,
   ): Response | undefined => {
+    if (
+      method === "GET" &&
+      (path === "/model-providers" || path === `/namespaces/${namespaceId}/model-providers`)
+    ) {
+      return response([...providers.values()]);
+    }
+    if (
+      path === `/namespaces/${namespaceId}/agents/models` &&
+      method === "POST" &&
+      isRecord(body)
+    ) {
+      if (body.modelProviderId === "mpr_00000000-0000-4000-8000-000000000025") {
+        return response([{ id: "mistral-small", name: "Mistral Small" }]);
+      }
+      const models = [
+        { id: "qwen3-8b", name: "Qwen3 8B" },
+        { id: "qwen3-32b", name: "Qwen3 32B" },
+        { id: "qwen3-coder", name: "Qwen3 Coder" },
+      ];
+      return response(
+        body.sourceId === "cs_00000000-0000-4000-8000-000000000026" ? models.slice(1, 2) : models,
+      );
+    }
+    if (
+      isRecord(body) &&
+      ((path === "/model-providers" && method === "POST") ||
+        (path.startsWith("/model-providers/") && method === "PUT"))
+    ) {
+      const id = method === "POST" ? nextId("mpr") : path.split("/")[2]!;
+      const { expectedSettingsFingerprint, ...settings } = body;
+      if (
+        method === "PUT" &&
+        expectedSettingsFingerprint !== providers.get(id)?.settingsFingerprint
+      ) {
+        return error(409);
+      }
+      const saved = {
+        id,
+        ...settings,
+        settingsFingerprint: crypto.randomUUID().replaceAll("-", "").repeat(2),
+      };
+      providers.set(id, saved);
+      return response(saved, method === "POST" ? 201 : 200);
+    }
     if (path === "/connection-templates" && method === "GET") {
       return response(templates);
     }

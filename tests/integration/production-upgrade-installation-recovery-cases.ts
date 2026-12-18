@@ -394,6 +394,100 @@ export function registerInstallationRecoveryCases({
     }
   });
 
+  test("immutable Installation completion leaves initializer identity to admission when selected", async (t) => {
+    const f = await immutableInstallationSwitch(fixture, t, {
+      agent: true,
+      controlPlanePodIdentity: "admission",
+    });
+    const state = await f.state();
+    // Let Helm accept the successor but pause before dispatch so the fixture can
+    // supply the retained Pod as it appears after SCC admission.
+    state.installationDeploymentMountPath = "/not-the-config-directory";
+    await writeFile(join(f.directory, "state.json"), JSON.stringify(state));
+    await assert.rejects(f.run(), /Installation consumer mount differs/);
+    const accepted = await f.state();
+    delete accepted.installationDeploymentMountPath;
+    const podOf = (value: RecoveryState) => mapping(mapping(value.installationInitializer).pod);
+    const pod = podOf(accepted);
+    mappingAt(pod, "metadata", "annotations")["openshift.io/scc"] = "restricted-v2";
+    const spec = mapping(pod.spec);
+    // Admission can assign different UID and filesystem group values. The
+    // operator need not expose the policy or the Namespace allocations.
+    Object.assign(mapping(spec.securityContext), {
+      seLinuxOptions: { level: "s0:c29,c9" },
+      fsGroup: 1000840000,
+    });
+    for (const placement of ["containers", "initContainers"]) {
+      for (const container of list(spec[placement], "initializer containers")) {
+        mappingAt(container, "securityContext").runAsUser = 1000830000;
+      }
+    }
+    // Delegation covers only fields SCC admission sets on a Pod it admitted.
+    // It excludes the Job template, declared settings, and other additions.
+    for (const [name, mutate, refusal] of [
+      [
+        "delegated field on the Job template",
+        (value: RecoveryState) => {
+          const job = mapping(value.installationInitializer).job;
+          mappingAt(job, "spec", "template", "spec", "securityContext").fsGroup = 1000840000;
+        },
+        /initializer Job execution differs/,
+      ],
+      [
+        "changed declared filesystem group policy",
+        (value: RecoveryState) => {
+          mappingAt(podOf(value), "spec", "securityContext").fsGroupChangePolicy = "Always";
+        },
+        /initializer Pod identity/,
+      ],
+      [
+        "retained Pod without SCC admission",
+        (value: RecoveryState) => {
+          delete mappingAt(podOf(value), "metadata", "annotations")["openshift.io/scc"];
+        },
+        /initializer Pod identity/,
+      ],
+      [
+        // SCC assigns container UIDs, never a Pod-level UID or any primary group.
+        "added Pod user",
+        (value: RecoveryState) => {
+          mappingAt(podOf(value), "spec", "securityContext").runAsUser = 1000830000;
+        },
+        /initializer Pod identity/,
+      ],
+      [
+        "added container group",
+        (value: RecoveryState) => {
+          const init = firstMapping(mapping(podOf(value).spec).initContainers);
+          mappingAt(init, "securityContext").runAsGroup = 0;
+        },
+        /initializer Pod identity/,
+      ],
+      [
+        "added nondelegated container security setting",
+        (value: RecoveryState) => {
+          const init = firstMapping(mapping(podOf(value).spec).initContainers);
+          mappingAt(init, "securityContext").seccompProfile = { type: "Unconfined" };
+        },
+        /initializer Pod identity/,
+      ],
+    ] as const) {
+      await t.test(name, async () => {
+        const changed = structuredClone(accepted);
+        mutate(changed);
+        await writeFile(join(f.directory, "state.json"), JSON.stringify(changed));
+        await assert.rejects(f.run("--resume"), refusal);
+        assert.equal((await f.state()).dispatches, 0);
+      });
+    }
+    await writeFile(join(f.directory, "state.json"), JSON.stringify(accepted));
+    await f.run("--resume");
+    const completed = await f.state();
+    assert.equal(completed.helmSubmissions, 1);
+    assert.equal(completed.dispatches, 1);
+    await assertImmutableInstallationRetained(f);
+  });
+
   test("immutable Installation completion verifies mounted consumers and the owned initializer", async (t) => {
     const f = await immutableInstallationSwitch(fixture, t, { agent: true });
     const state = await f.state();

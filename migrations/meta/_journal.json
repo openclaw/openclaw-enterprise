@@ -1037,6 +1037,69 @@
       "when": 1787000000150,
       "tag": "0150_oidc_group_mapping_iat",
       "breakpoints": true
+    },
+    {
+      "idx": 151,
+      "version": "7",
+      "when": 1787000000151,
+      "tag": "0151_model_providers",
+      "breakpoints": true
+    },
+    {
+      "idx": 152,
+      "version": "7",
+      "when": 1787000000152,
+      "tag": "0152_model_provider_base_paths",
+      "breakpoints": true
+    },
+    {
+      "idx": 153,
+      "version": "7",
+      "when": 1787000000153,
+      "tag": "0153_credential_deployment_bindings",
+      "breakpoints": true
+    },
+    {
+      "idx": 154,
+      "version": "7",
+      "when": 1787000000154,
+      "tag": "0154_shared_sandbox_network_policy",
+      "breakpoints": true
+    },
+    {
+      "idx": 155,
+      "version": "7",
+      "when": 1787000000155,
+      "tag": "0155_model_provider_discovery",
+      "breakpoints": true
+    },
+    {
+      "idx": 156,
+      "version": "7",
+      "when": 1787000000156,
+      "tag": "0156_platform_drivers",
+      "breakpoints": true
+    },
+    {
+      "idx": 157,
+      "version": "7",
+      "when": 1787000000157,
+      "tag": "0157_oauth_model_providers",
+      "breakpoints": true
+    },
+    {
+      "idx": 158,
+      "version": "7",
+      "when": 1787000000158,
+      "tag": "0158_retire_saved_repository_policy",
+      "breakpoints": true
+    },
+    {
+      "idx": 159,
+      "version": "7",
+      "when": 1787000000159,
+      "tag": "0159_model_provider_templates",
+      "breakpoints": true
     }
   ]
 }

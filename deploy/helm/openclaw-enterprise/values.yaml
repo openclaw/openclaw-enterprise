@@ -47,6 +47,7 @@ installation:
   upgradeAttemptId: ""
   name: openclaw-enterprise
   secretName: occ-installation-startup
+  platformManifestConfigMap: ""
   key: installation.yaml
   # Set to false when OpenShell owns the credentials and installation.yaml omits drivers.secret.
   # This setting controls only the private storage Namespace and its access grants.
@@ -371,6 +372,7 @@ cluster:
   port: 443
 
 controlPlane:
+  # Set podIdentity: admission to let OpenShift assign UID and filesystem group.
   nodeSelector: {}
   installationChecksum: ""
 

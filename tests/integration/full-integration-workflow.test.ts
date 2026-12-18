@@ -1,26 +1,34 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFile, stat } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 
+import { verifyPrRequest } from "../../scripts/ci/end2end/pr-request.ts";
 import { validateFullIntegrationPreflight } from "../../scripts/ci/full-integration-preflight.ts";
 import { selectQaMatrix } from "../helpers/qa-selection.mjs";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
-import { mainRun } from "./full-integration-approval-fixture.ts";
+import {
+  approvalApi,
+  approvalEnvironment,
+  approvalReview,
+  mainRun,
+} from "./full-integration-approval-fixture.ts";
 import { array, jsonRecord, present, record, text } from "./full-integration-json-fixture.ts";
 import {
   jobStateProgram,
+  openShellOutputs,
   optionalField,
   parseWorkflow,
   readLaneAction,
   readWorkflow,
   workflowCondition,
 } from "./full-integration-workflow-fixture.ts";
-import { fullIntegrationReuseCase } from "./full-integration-workflow-reuse-cases.ts";
+import { fullIntegrationMatrixCase } from "./full-integration-workflow-matrix-cases.ts";
 
 const repositoryRoot = fileURLToPath(new URL("../../", import.meta.url));
 
@@ -40,7 +48,9 @@ test("full integration workflow carries QA and installation outcomes into select
   ]) {
     for (const lane of [target, "all"]) {
       for (const result of ["success", "failure", "cancelled", "skipped", "missing"]) {
-        const needs: Record<string, { result: string }> = { preflight: { result: "success" } };
+        const needs: Record<string, { result: string; outputs?: Record<string, string> }> = {
+          preflight: { result: "success", outputs: openShellOutputs },
+        };
         if (result !== "missing") {
           needs[target] = { result };
         }
@@ -122,8 +132,8 @@ test("full integration workflow carries QA and installation outcomes into select
 });
 
 test(
-  "full integration plans fresh fallback and attributes only published reuse to successful needs",
-  fullIntegrationReuseCase,
+  "Full Integration runs every selected matrix lane and requires its fresh result",
+  fullIntegrationMatrixCase,
 );
 
 test("split dispatcher leaves skipped ticks outside the execution queue", async () => {
@@ -579,6 +589,510 @@ test("workflow gates scheduled and approved manual attempts before starting lane
   assertManualAdmission(workflow);
 });
 
+test("End2End accepts only approved bootstrap pairs and requires matching proof and teardown", async (t) => {
+  const { on, jobs } = await readWorkflow("end2end");
+  assert.deepEqual(Object.keys(record(on)).sort(), ["pull_request", "workflow_dispatch"]);
+  assert.deepEqual(record(on).pull_request, { types: ["labeled"] });
+  const selection = text(present(present(jobs.select).steps)[0]?.run);
+  const steps = present(present(jobs.bootstrap).steps);
+  const result = text(steps.at(-1)?.run);
+  const directory = await temporaryDirectory(t, "bootstrap-request-");
+  const run = (program: string, env: NodeJS.ProcessEnv) => {
+    const child = spawnSync("bash", ["-c", program], {
+      cwd: repositoryRoot,
+      env: { PATH: process.env.PATH, ...env },
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.ifError(child.error);
+    return child.status;
+  };
+  const request = {
+    ...mainRun,
+    GITHUB_EVENT_NAME: "workflow_dispatch",
+    GITHUB_REF_PROTECTED: "true",
+    GITHUB_SHA: "a".repeat(40),
+    GITHUB_WORKFLOW_SHA: "a".repeat(40),
+    RUNNER_TEMP: directory,
+    GITHUB_STEP_SUMMARY: join(directory, "summary"),
+  };
+  const artifact = {
+    ...request,
+    ARTIFACT_ID: "1",
+    OCC_CI_RUNTIME_ARTIFACT_SOURCE_SHA: request.GITHUB_SHA,
+    OCC_CI_RUNTIME_ARTIFACT_SHA256: "b".repeat(64),
+    OCC_CI_RUNTIME_ARTIFACT_RUN_ID: request.GITHUB_RUN_ID,
+    OCC_CI_RUNTIME_ARTIFACT_ATTEMPT: "1",
+  };
+  // Both jobs must reject a stale producer before checkout and local actions.
+  for (const selected of [steps, present(present(jobs["first-agent"]).steps)]) {
+    const gate = text(selected[0]?.run);
+    assert.equal(run(gate, artifact), 0);
+    for (const change of [
+      { ARTIFACT_ID: "" },
+      { GITHUB_RUN_ATTEMPT: "2" },
+      { OCC_CI_RUNTIME_ARTIFACT_SOURCE_SHA: "c".repeat(40) },
+      { OCC_CI_RUNTIME_ARTIFACT_RUN_ID: "456" },
+      { OCC_CI_RUNTIME_ARTIFACT_ATTEMPT: "2" },
+    ]) {
+      assert.equal(run(gate, { ...artifact, ...change }), 1);
+    }
+  }
+  for (const local of [true, false]) {
+    const env = {
+      ...request,
+      SCENARIO: local ? "bootstrap/k3d" : "bootstrap/k8s",
+      TARGET: local ? "local-k3d" : "standalone-k3s",
+      K3D: local ? "success" : "skipped",
+      K8S: local ? "skipped" : "success",
+      LOCAL_CLEANUP: local ? "success" : "skipped",
+      CLUSTER_CLEANUP: local ? "skipped" : "success",
+      REGISTRY: "success",
+    };
+    assert.equal(run(selection, env), 0);
+    for (const change of [
+      { TARGET: local ? "standalone-k3s" : "local-k3d" },
+      { SCENARIO: "bootstrap" },
+      { GITHUB_REF_PROTECTED: "false" },
+      { GITHUB_EVENT_NAME: "push" },
+      { GITHUB_RUN_ATTEMPT: "2" },
+      { GITHUB_REPOSITORY: "a/fork" },
+    ]) {
+      assert.equal(run(selection, { ...env, ...change }), 1);
+    }
+    // A green step without a cluster receipt cannot qualify a bootstrap.
+    assert.notEqual(run(result, env), 0);
+    const receipt = local ? "oce-quickstart-cluster-uid" : "oce-k8s-uids";
+    const ids = Array.from({ length: local ? 1 : 3 }, () => randomUUID());
+    await writeFile(join(directory, receipt), ids.join("\n") + "\n");
+    assert.equal(run(result, env), 0);
+    for (const outcome of ["cancelled", "failure", "skipped"]) {
+      const key = local ? "k3d" : "k8s";
+      const cleanup = steps.find(
+        (step) => step.id === (local ? "local_cleanup" : "cluster_cleanup"),
+      );
+      const context = { always: () => true, steps: { [key]: { outcome } } };
+      assert.equal(workflowCondition(present(cleanup).if, context), outcome !== "skipped");
+      for (const field of [
+        local ? "K3D" : "K8S",
+        local ? "LOCAL_CLEANUP" : "CLUSTER_CLEANUP",
+        "REGISTRY",
+      ]) {
+        assert.equal(run(result, { ...env, [field]: outcome }), 1);
+      }
+    }
+  }
+});
+
+test("End2End limits the live First Agent journey to its approved target and fresh evidence", async (t) => {
+  const { jobs, on } = await readWorkflow("end2end");
+  const job = present(jobs["first-agent"]);
+  const bootstrap = present(jobs.bootstrap);
+  const select = present(jobs.select);
+  const selection = text(present(select.steps)[0]?.run);
+  const reviewStep = present(present(select.steps).find((step) => step.id === "review"));
+  const selectedScenario = record(select.outputs).scenario;
+  const journeyScenario = record(job.env).OCC_TEST_FIRST_AGENT_SCENARIO;
+  const api = { scenario: "first-agent/api", label: { name: "e2e-first-agent-api" } };
+  const browser = { scenario: "first-agent/console", label: { name: "e2e-first-agent-console" } };
+  const scenarios = [api, browser];
+  const steps = present(job.steps);
+  const directory = await temporaryDirectory(t, "first-agent-evidence-");
+  const request = {
+    ...mainRun,
+    GITHUB_EVENT_NAME: "workflow_dispatch",
+    GITHUB_REF_PROTECTED: "true",
+    GITHUB_SHA: "a".repeat(40),
+    GITHUB_WORKFLOW_SHA: "a".repeat(40),
+    SCENARIO: api.scenario,
+    OCC_TEST_FIRST_AGENT_SCENARIO: api.scenario,
+    TARGET: "local-k3d",
+    RUNNER_TEMP: directory,
+    GITHUB_STEP_SUMMARY: join(directory, "summary"),
+    JOURNEY: "success",
+    CLEANUP: "success",
+    REGISTRY: "success",
+  };
+  function run(program: string, change: NodeJS.ProcessEnv = {}) {
+    const child = spawnSync("bash", ["-c", program], {
+      cwd: repositoryRoot,
+      env: { PATH: process.env.PATH, ...request, ...change },
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.ifError(child.error);
+    return child.status;
+  }
+  const selected = (scenario: string) => ({
+    select: { result: "success", outputs: { scenario } },
+    "runtime-artifact": { result: "success" },
+  });
+  const context = {
+    inputs: { scenario: request.SCENARIO, target: request.TARGET },
+    github: { run_attempt: "1", event_name: "workflow_dispatch" },
+    needs: selected(request.SCENARIO),
+  };
+  const inputs = record(record(record(on).workflow_dispatch).inputs);
+  for (const { scenario } of scenarios) {
+    assert.ok(array(record(inputs.scenario).options).includes(scenario));
+    assert.equal(run(selection, { SCENARIO: scenario }), 0);
+    assert.notEqual(run(selection, { SCENARIO: scenario, TARGET: "standalone-k3s" }), 0);
+    const dispatch = {
+      ...context,
+      inputs: { scenario, target: request.TARGET },
+      needs: selected(scenario),
+    };
+    assert.equal(workflowCondition(selectedScenario, dispatch), scenario);
+    assert.equal(workflowCondition(job.if, dispatch), true);
+    assert.equal(workflowCondition(job.environment, dispatch), "integration-main");
+    assert.equal(workflowCondition(journeyScenario, dispatch), scenario);
+    assert.equal(workflowCondition(bootstrap.if, dispatch), false);
+    assert.equal(
+      workflowCondition(job.if, { ...dispatch, github: { ...context.github, run_attempt: "2" } }),
+      false,
+    );
+  }
+  for (const [scenario, target] of [
+    ["bootstrap/k3d", "local-k3d"],
+    ["bootstrap/k8s", "standalone-k3s"],
+  ] as const) {
+    const other = { ...context, inputs: { scenario, target }, needs: selected(scenario) };
+    assert.equal(workflowCondition(job.if, other), false);
+    assert.equal(workflowCondition(bootstrap.if, other), true);
+  }
+  for (const change of [
+    { SCENARIO: "first-agent/other" },
+    { GITHUB_EVENT_NAME: "push" },
+    { GITHUB_RUN_ATTEMPT: "2" },
+    { GITHUB_REF_PROTECTED: "false" },
+  ]) {
+    assert.notEqual(run(selection, change), 0);
+  }
+  // A concurrent Socket Mode client could consume a mention for another installation.
+  const full = await readWorkflow("full-integration-execution");
+  assert.deepEqual(job.needs, ["select", "runtime-artifact"]);
+  assert.deepEqual(job.concurrency, present(full.jobs.slack).concurrency);
+  assert.deepEqual(job.concurrency, {
+    group: "full-integration-slack-live",
+    "cancel-in-progress": false,
+    queue: "max",
+  });
+  const accounts = present(steps.find((step) => step.id === "accounts"));
+  const cleanup = present(steps.find((step) => step.id === "cleanup"));
+  const journey = present(steps.find((step) => step.id === "journey"));
+  // A label requests only this journey. A push, fork or unrelated label cannot request a build.
+  const repo = { full_name: mainRun.GITHUB_REPOSITORY };
+  const pr = {
+    number: 42,
+    state: "open",
+    draft: false,
+    user: { type: "User" },
+    head: { repo, sha: "b".repeat(40) },
+    base: { repo, sha: "c".repeat(40) },
+  };
+  const event = {
+    action: "labeled",
+    label: api.label,
+    pull_request: pr,
+    sender: approvalReview.user,
+  };
+  const github = {
+    event_name: "pull_request",
+    run_attempt: "1",
+    repository: repo.full_name,
+    event,
+  };
+  const labeled = { github, needs: context.needs };
+  assert.equal(
+    workflowCondition(select.if, {
+      github: { ...github, event: { ...event, label: { name: "full-qa" } } },
+    }),
+    false,
+  );
+  const build = present(jobs["runtime-artifact"]);
+  for (const result of ["success", "failure", "cancelled", "skipped"]) {
+    const needs = { select: { result: "success" }, approval: { result } };
+    assert.equal(workflowCondition(build.if, { ...context, needs }), result === "success");
+    assert.equal(workflowCondition(build.if, { ...labeled, needs }), result === "skipped");
+    assert.equal(
+      workflowCondition(job.if, {
+        ...labeled,
+        needs: { ...labeled.needs, "runtime-artifact": { result } },
+      }),
+      result === "success",
+    );
+  }
+  assert.equal(
+    workflowCondition(build.if, {
+      ...labeled,
+      needs: { select: { result: "skipped" }, approval: { result: "skipped" } },
+    }),
+    false,
+  );
+
+  // Never fall back to a repository or main credential when a PR input is missing.
+  for (const step of [accounts, journey, cleanup]) {
+    const scope = step === accounts ? "secrets" : "vars";
+    const main = new Proxy({}, { get: (_, key) => String(key) });
+    for (const expression of Object.values(record(step.env))) {
+      const original = text(workflowCondition(expression, { ...context, [scope]: main }));
+      const key = "OCE_PR_" + original.replace(/^(OCE_|OCC_TEST_)/, "");
+      const prScope = [
+        "OCC_TEST_QA_CODEX_MODEL",
+        "OCC_TEST_QA_CUSTOM_PERMISSION_PROFILES",
+        "OCC_TEST_FIRST_AGENT_LINEAR_CONNECTED",
+      ].includes(original)
+        ? "vars"
+        : "secrets";
+      const mainOnly = { vars: {}, secrets: {}, [scope]: { [original]: "main" } };
+      const prOnly = { vars: {}, secrets: {}, [prScope]: { [key]: "pr" } };
+      assert.equal(workflowCondition(expression, { ...labeled, ...prOnly }), "pr");
+      assert.ok(!workflowCondition(expression, { ...labeled, ...mainOnly }));
+      assert.ok(!workflowCondition(expression, { ...context, ...prOnly }));
+      const both = {
+        vars: { ...mainOnly.vars, ...prOnly.vars },
+        secrets: { ...mainOnly.secrets, ...prOnly.secrets },
+      };
+      assert.equal(workflowCondition(expression, { ...labeled, ...both }), "pr");
+      assert.equal(workflowCondition(expression, { ...context, ...both }), "main");
+    }
+  }
+  const runEnv = {
+    ...request,
+    GITHUB_EVENT_NAME: "pull_request",
+    GITHUB_REF: "refs/pull/42/merge",
+  };
+  const identity = { id: 31046782019, name: "integration-end2end-pr" };
+  const envPath = "/environments/" + identity.name;
+  const environment = { ...approvalEnvironment, ...identity };
+  const current = { ...pr, merge_commit_sha: request.GITHUB_SHA, labels: [api.label] };
+  const review = { ...approvalReview, environments: [identity] };
+  const approvals = "/actions/runs/123/approvals";
+  const policies = envPath + "/deployment-branch-policies";
+  const merge = "/git/commits/" + request.GITHUB_SHA;
+  const verify = (
+    override: Record<string, unknown>,
+    scenario = request.SCENARIO,
+    trigger = event,
+  ) =>
+    verifyPrRequest(
+      { ...runEnv, OCC_TEST_FIRST_AGENT_SCENARIO: scenario },
+      trigger,
+      approvalApi({
+        [envPath]: environment,
+        [policies]: {
+          total_count: 1,
+          branch_policies: [{ type: "branch", name: "refs/pull/*/merge" }],
+        },
+        [approvals]: [review],
+        [merge]: { parents: [{ sha: pr.base.sha }, { sha: pr.head.sha }] },
+        "/pulls/42": current,
+        ...override,
+      }),
+    );
+  // Only the label added in this event selects the journey, even if both are present.
+  const both = { "/pulls/42": { ...current, labels: [api.label, browser.label] } };
+  for (const { scenario, label } of scenarios) {
+    const trigger = { ...event, label };
+    const prContext = { github: { ...github, event: trigger }, needs: selected(scenario) };
+    assert.equal(workflowCondition(select.if, prContext), true);
+    for (const change of [
+      { event_name: "push" },
+      { run_attempt: "2" },
+      { event: { ...trigger, pull_request: { ...pr, draft: true } } },
+      { event: { ...trigger, pull_request: { ...pr, head: { repo: { full_name: "fork/oce" } } } } },
+    ]) {
+      assert.equal(
+        workflowCondition(select.if, { github: { ...prContext.github, ...change } }),
+        false,
+      );
+    }
+    assert.equal(workflowCondition(present(jobs.approve).if, prContext), false);
+    assert.equal(workflowCondition(job.environment, prContext), "integration-end2end-pr");
+    assert.equal(workflowCondition(reviewStep.if, prContext), true);
+    const output = join(directory, label.name);
+    assert.equal(
+      run(text(reviewStep.run), {
+        ...runEnv,
+        LABEL: text(workflowCondition(record(reviewStep.env).LABEL, prContext)),
+        PR_NUMBER: String(pr.number),
+        HEAD_SHA: pr.head.sha,
+        GITHUB_OUTPUT: output,
+      }),
+      0,
+    );
+    assert.equal(await readFile(output, "utf8"), `scenario=${scenario}\n`);
+    assert.equal(
+      workflowCondition(selectedScenario, {
+        ...prContext,
+        steps: { review: { outputs: { scenario } } },
+      }),
+      scenario,
+    );
+    assert.equal(workflowCondition(job.if, prContext), true);
+    assert.equal(workflowCondition(journeyScenario, prContext), scenario);
+    assert.equal(workflowCondition(bootstrap.if, prContext), false);
+    await verify({ "/pulls/42": { ...current, labels: [label] } }, scenario, trigger);
+    await verify(both, scenario, trigger);
+    const other = scenario === api.scenario ? browser : api;
+    await assert.rejects(verify(both, other.scenario, trigger), /Apply the First Agent label/);
+    await assert.rejects(
+      verify({ "/pulls/42": { ...current, labels: [other.label] } }, scenario, trigger),
+      /labeled PR changed/,
+    );
+  }
+  // A different reviewer, policy, label or revision invalidates approval while the job waits.
+  for (const override of [
+    { [merge]: { parents: [{ sha: pr.head.sha }, { sha: pr.base.sha }] } },
+    { [envPath]: { ...environment, can_admins_bypass: true } },
+    {
+      [envPath]: {
+        ...environment,
+        protection_rules: [
+          {
+            ...environment.protection_rules[0],
+            reviewers: [{ type: "Team", reviewer: { id: 1 } }],
+          },
+        ],
+      },
+    },
+    { [policies]: { total_count: 1, branch_policies: [{ type: "branch", name: "*" }] } },
+    { [approvals]: [approvalReview] },
+    { [approvals]: [{ ...review, user: { ...review.user, id: 1 } }] },
+    ...[
+      { state: "closed" },
+      { draft: true },
+      { labels: [] },
+      { merge_commit_sha: pr.head.sha },
+      { head: pr.base },
+      { base: pr.head },
+    ].map((change) => ({ "/pulls/42": { ...current, ...change } })),
+  ]) {
+    await assert.rejects(
+      verify(override),
+      /merge parents|administrator bypass|Manual integration|must allow only|labeled PR changed/,
+    );
+  }
+  assert.equal(run(text(accounts.run)), 1, "missing credentials must stop setup");
+  for (const outcome of ["success", "failure", "cancelled", "skipped"]) {
+    assert.equal(
+      workflowCondition(cleanup.if, { always: () => true, steps: { accounts: { outcome } } }),
+      outcome !== "skipped",
+    );
+  }
+  const env = join(directory, "env");
+  const staged = {
+    GITHUB_ENV: env,
+    CODEX_PAT: "codex",
+    SLACK_APP_TOKEN: "app",
+    SLACK_BOT_TOKEN: "bot",
+    SLACK_SENDER_TOKEN: "sender",
+    REPOSITORY_APP_KEY: "key",
+  };
+  assert.equal(run(text(accounts.run), staged), 0);
+  const root = join(directory, "first-agent-api-" + request.GITHUB_RUN_ID);
+  const owned = { OCC_TEST_FIRST_AGENT_DIRECTORY: root };
+  for (const file of ["codex", "slack-app", "slack-bot", "slack-sender", "github"]) {
+    assert.equal((await stat(join(root, "private", file))).mode & 0o777, 0o600);
+  }
+  // Both real entry points must stop before dev up without a confirmed permission profile.
+  for (const { scenario, label } of scenarios) {
+    const summary = join(directory, label.name + "-summary");
+    assert.notEqual(
+      run(text(journey.run), {
+        ...owned,
+        GITHUB_STEP_SUMMARY: summary,
+        OCC_TEST_FIRST_AGENT_SCENARIO: scenario,
+        OCC_TEST_QA_CODEX_MODEL: "test-model",
+        OCC_KUBERNETES_RUNTIME_IMAGE: "runtime@sha256:" + "c".repeat(64),
+        OCC_DEVELOPMENT_CONTROLLER_IMAGE: "controller@sha256:" + "d".repeat(64),
+        OCC_TEST_QA_CUSTOM_PERMISSION_PROFILES: "0",
+      }),
+      0,
+    );
+    assert.match(await readFile(summary, "utf8"), /check accounts and read-only fixtures/);
+  }
+  await assert.rejects(stat(join(root, "kubernetes-ownership.json")), { code: "ENOENT" });
+  assert.equal(run(text(cleanup.run), owned), 0);
+  await assert.rejects(stat(root), { code: "ENOENT" });
+  // A pending send after interruption requires recovery. Unverified ownership
+  // must fail cleanup without disclosing or retaining the account files.
+  assert.equal(run(text(accounts.run), staged), 0);
+  await writeFile(join(root, "private", "OCC-SLACK-" + randomUUID()), "{}");
+  assert.notEqual(run(text(cleanup.run), owned), 0);
+  await assert.rejects(stat(root), { code: "ENOENT" });
+  // These are inputs for the workflow's result verifier, never live provider proof.
+  const result = text(steps.at(-1)?.run);
+  assert.notEqual(run(result), 0);
+  const id = () => randomUUID().replaceAll("-", "").slice(0, 24);
+  const valid = {
+    scenario: request.SCENARIO,
+    target: request.TARGET,
+    sha: request.GITHUB_SHA,
+    run: request.GITHUB_RUN_ID,
+    attempt: "1",
+    installation: id(),
+    namespace: id(),
+    agent: id(),
+    revisions: [id(), id(), id(), id()],
+    slack: [id(), id()],
+    github: [id(), id()],
+    linear: [id(), id()],
+    onboarding: id(),
+  };
+  const receipt = join(directory, "first-agent-api-result.json");
+  const write = (patch: Record<string, unknown>) =>
+    writeFile(receipt, JSON.stringify({ ...valid, recall: valid.onboarding, ...patch }));
+  for (const bad of [
+    { sha: "e".repeat(40) },
+    { run: "456" },
+    { attempt: "2" },
+    { scenario: "bootstrap/k3d" },
+    { target: "standalone-k3s" },
+    { agent: "raw private data" },
+    { recall: id() },
+    { revisions: valid.revisions.slice(1) },
+    { github: [valid.github[0], valid.github[0]] },
+    { linear: [] },
+    { slack: [id()] },
+  ]) {
+    await write(bad);
+    assert.notEqual(run(result), 0);
+  }
+  const checkResult = (scenario: string) => {
+    const selectedRun = { OCC_TEST_FIRST_AGENT_SCENARIO: scenario };
+    assert.equal(run(result, selectedRun), 0);
+    for (const step of ["JOURNEY", "CLEANUP", "REGISTRY"]) {
+      assert.notEqual(run(result, { ...selectedRun, [step]: "failure" }), 0);
+    }
+  };
+  await write({});
+  checkResult(api.scenario);
+  assert.notEqual(run(result, { OCC_TEST_FIRST_AGENT_SCENARIO: "" }), 0);
+  const consoleRun = { OCC_TEST_FIRST_AGENT_SCENARIO: browser.scenario };
+  assert.notEqual(run(result, consoleRun), 0);
+  const consoleProof = ["agent", "slack", "github", "linear"];
+  await write({ consoleProof });
+  assert.notEqual(run(result), 0);
+  // A Console journey must save each UI change in order before the provider checks count.
+  for (const proof of [
+    undefined,
+    consoleProof.slice(1),
+    [...consoleProof].reverse(),
+    ["raw private data"],
+  ]) {
+    await write({ scenario: browser.scenario, consoleProof: proof });
+    assert.notEqual(run(result, consoleRun), 0);
+  }
+  await write({ scenario: browser.scenario, consoleProof });
+  checkResult(browser.scenario);
+  assert.notEqual(run(result), 0);
+  // Only the complete Console receipt above may report the saved views.
+  const summary = await readFile(request.GITHUB_STEP_SUMMARY, "utf8");
+  assert.equal(summary.match(/Reopened in Console/g)?.length, 1);
+  assert.doesNotMatch(summary, /raw private data/);
+});
+
 test("manual dev-up workflow prepares the complete lane and aggregates its exact source", async (t) => {
   const read = (path: string) => readFile(new URL(`../../${path}`, import.meta.url), "utf8");
   const dispatcher = await readWorkflow("full-integration");
@@ -663,9 +1177,10 @@ test("manual dev-up workflow prepares the complete lane and aggregates its exact
       { cell: "compose/OpenClaw", scenarios: ["http-chat", "model-ui", "console-secrets"] },
       { cell: "compose/Codex", scenarios: ["http-chat", "console-secrets", "agent-audit"] },
       { cell: "kubernetes/OpenClaw", scenarios: ["http-chat", "model-ui", "console-secrets"] },
+      // Teams credential refusal needs no Microsoft secret and runs only on Kubernetes.
       {
         cell: "kubernetes/Codex",
-        scenarios: ["http-chat", "console-secrets", "gateway-startup-credentials"],
+        scenarios: ["http-chat", "console-secrets", "teams", "gateway-startup-credentials"],
       },
     ],
   );
@@ -777,7 +1292,13 @@ test("manual dev-up workflow prepares the complete lane and aggregates its exact
         RUNNER_TEMP: jobStateDir,
         SELECTED_LANE: lane,
         NEEDS_JSON: JSON.stringify({
-          preflight: { result: "success", outputs: { has_keycloak_oidc_k3d: "false" } },
+          preflight: {
+            result: "success",
+            outputs: {
+              openshell_lanes: JSON.stringify(["openshell-policy", "openshell-installers"]),
+              has_keycloak_oidc_k3d: "false",
+            },
+          },
           "keycloak-oidc-k3d": { result: "skipped" },
         }),
       },

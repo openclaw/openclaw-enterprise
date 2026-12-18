@@ -273,7 +273,6 @@ test(
         ),
         harness: { id: "openclaw", version: "2026.9.1", mode: "embedded" as const },
         compute: { id: driver.id, implementation: driver.implementation },
-        executionAdmission: { version: 2 as const, mode: "unprotected" as const },
         servicePrincipalId: `sp-setup-lock-${randomUUID()}`,
         createdAt,
       }) as Omit<AgentRevision, "harnessAuth"> as AgentRevision;
