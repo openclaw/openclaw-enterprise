@@ -296,7 +296,7 @@ const modelProviderSettings = {
   protocol: "openai-responses",
   models: [{ id: "research-model" }],
   defaultModelId: "research-model",
-  connectionTemplateId: inferenceConnectionTemplateId,
+  connectionTemplateIds: [inferenceConnectionTemplateId],
 };
 const modelProvider = {
   ...modelProviderSettings,
@@ -455,6 +455,7 @@ export const parameterExamples = {
   key: "review-1",
   expectedConfigurationId: configurationId,
   expectedActiveRevisionId: revisionId,
+  expectedPlatformDrivers: '["reports"]',
   expectedGeneration: "1",
   development: "true",
   harnessOverrides: "{}",

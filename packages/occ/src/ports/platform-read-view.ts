@@ -107,6 +107,7 @@ export const platformReadMethods = deepFreeze({
   ],
   workspaceSetups: ["find"],
   agents: [
+    "platformState",
     "findPredecessorReplacement",
     "findAgent",
     "listAgents",

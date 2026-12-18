@@ -63,7 +63,8 @@ to direct startup credentials. Network access and token injection remain separat
 
 ## Acceptance Criteria
 
-Proposed, not yet verified. Use synthetic credentials until the deployment
+See [verification and limits](../../plans/0034-reusable-model-providers.md#verification).
+Use synthetic credentials until the deployment
 [blocks plaintext injection](../../../docs/reference/drivers/credential-proxy.md#limits).
 
 - Deploy with new and existing accounts through the Console and OCC API backed by PostgreSQL.

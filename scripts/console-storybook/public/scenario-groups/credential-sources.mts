@@ -56,6 +56,25 @@ const previewOAuthSource = {
   ref: { kind: "credential_source", namespaceId, id: oauthSourceId },
   createdAt: "2026-09-01T12:00:00.000Z",
 } satisfies OAuthSource;
+const researchAccountId = "cs_00000000-0000-4000-8000-000000000027";
+export const previewResearchAccount = {
+  ...previewOAuthSource,
+  id: researchAccountId,
+  ref: { ...previewOAuthSource.ref, id: researchAccountId },
+  name: "Research account",
+  connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000027",
+  directCapable: false,
+  consent: {
+    ...previewOAuthSource.consent,
+    oauthClientId: "ccr_00000000-0000-4000-8000-000000000027",
+    clientId: "research-demo",
+    requestedScopes: ["models.read"],
+    grantedScopes: ["models.read"],
+    destinations: [
+      { methods: ["POST"], host: "inference.research.example", port: 8443, path: "/v1/responses" },
+    ],
+  },
+} satisfies OAuthSource;
 const registeringId = "cs_00000000-0000-4000-8000-000000000029";
 const registeringOAuthSource: OAuthSource = {
   ...previewOAuthSource,

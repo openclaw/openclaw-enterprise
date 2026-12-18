@@ -740,16 +740,6 @@ export class InstallationRepositoryAccessRetiredError extends ResourceStateConfl
   }
 }
 
-/** The Channel preview can relay these fixed deployment recovery instructions. */
-export class RepositoryPolicyDeploymentConflict extends ResourceStateConflictError {
-  constructor() {
-    super(
-      "The selected Compute Driver cannot enforce this Agent's repository network policy with the selected Sandbox Driver and Harness.",
-      [{ path: "/repositoryNetworkPolicy", code: "INVALID_VALUE" }],
-    );
-  }
-}
-
 /**
  * A Sandbox Driver refuses a network policy rule it names, such as a grant beside its
  * repository route. OCC returns the message; the policy worker fails the application at once.
