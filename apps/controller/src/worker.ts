@@ -1,3 +1,4 @@
+import { runtimeAuditReference } from "@openclaw-enterprise/audit";
 import {
   admitGitHubRepositoryCredentials,
   publicRepositoryMetadataRequests,
@@ -849,6 +850,12 @@ function mergeSourceIds(
   return merged;
 }
 
+class PlatformAuthorityPending extends DependencyUnavailableError {
+  constructor() {
+    super("Platform execution authority is temporarily unavailable.");
+  }
+}
+
 class CredentialDeploymentAuthorizationError extends BaseCredentialDeploymentAuthorizationError {
   readonly denial: RevisionDispatchResult;
 
@@ -1133,6 +1140,7 @@ function revisionStartupSourceIds(
 }
 
 interface AgentDeletionDispatchResult extends DispatchResult {
+  readonly retiredRevisions?: readonly Readonly<AgentRevision>[];
   readonly delayMs?: number;
   readonly abandonedProvisioningEffect?: {
     readonly workId: string;
@@ -1541,6 +1549,7 @@ export class ControllerWorker {
   private readonly configurations = new DriverConfigurationRegistry();
   private readonly queue: PostgresWorkQueue;
   private readonly compute: ComputeDriver;
+  private readonly platformDrivers: readonly import("@openclaw-enterprise/contracts").PlatformBinding[];
   private readonly namespaceLifecycleBindings: InstallationRuntimeDrivers["namespaceLifecycleBindings"];
   private readonly configuration: ConfigurationDriver | undefined;
   private readonly queueOptions: PostgresWorkQueueOptions;
@@ -1711,6 +1720,7 @@ export class ControllerWorker {
       throw new Error("A before-commit Compute Driver must implement activateRevision.");
     }
     this.compute = computeDriver;
+    this.platformDrivers = drivers?.platformDrivers ?? [];
     this.namespaceLifecycleBindings = drivers?.namespaceLifecycleBindings;
     const selectedSecretDriver = drivers?.secretDriver;
     this.secretDriver = selectedSecretDriver;
@@ -1935,6 +1945,7 @@ export class ControllerWorker {
         provisioning.selectDriver(driver.capability, driver.id);
       }
     }
+    provisioning.installPlatformDrivers(this.platformDrivers);
     provisioning.installPluginDrivers(this.pluginDrivers);
     const installedExportOwner = await installTokenServiceDriver(
       provisioning,
@@ -2440,7 +2451,7 @@ export class ControllerWorker {
     this.requireDeploymentAuthorization(
       claim,
       revision,
-      await this.authorizeDeploymentActor(claim, agent, revision, "reconcile"),
+      await this.authorizeDeploymentActor(claim, agent, revision, "reconcile", unit),
     );
     return agent;
   }
@@ -2594,6 +2605,10 @@ export class ControllerWorker {
       throw new Error(`The selected production Compute Driver requires ${operation}.`);
     }
     if (operation === "activateRevision") {
+      if (revision.platform?.length && !context?.authorizePlatform) {
+        throw new DependencyUnavailableError("Platform execution unavailable.");
+      }
+      await context?.authorizePlatform?.();
       if (!this.revisionPluginDriverAvailable(revision)) {
         throw new Error("PLUGIN_DRIVER_MISMATCH");
       }
@@ -2682,6 +2697,14 @@ export class ControllerWorker {
       ? Math.max(100, Math.min(10_000, (this.repositoryCredentials.validate(revision) ?? 1) * 100))
       : undefined;
     const intervals = [
+      // Kubernetes has no general maintenance interval. Recheck independently
+      // revocable credential grants, never the deployer's continued ability to deploy.
+      revision.platform?.length &&
+      (revisionCredentialSourceIds(revision).length ||
+        revisionStartupSourceIds(revision).size ||
+        isServiceAccountHarnessAuth(revision.harnessAuth))
+        ? 60_000
+        : undefined,
       this.maintenanceIntervalMs,
       repositoryInterval,
       standingInterval,
@@ -2833,6 +2856,207 @@ export class ControllerWorker {
     }
   }
 
+  private platformContext(
+    namespace: Namespace,
+    revision: AgentRevision,
+    frozen: NonNullable<AgentRevision["platform"]>[number],
+  ) {
+    const driver = this.platformDrivers.find(
+      (d) => d.id === frozen.id && d.implementation === frozen.implementation,
+    );
+    if (!driver) {
+      throw new DependencyUnavailableError("Platform registration unavailable.");
+    }
+    return {
+      driver,
+      context: {
+        installationId: this.installation!.id,
+        namespace,
+        agentId: revision.agentId,
+        revisionId: revision.id,
+        registration: frozen.registration,
+        settings: frozen.manifest,
+        frozen,
+        signal: this.abort.signal,
+      },
+    };
+  }
+
+  private async withdrawPlatform(claim: ClaimedWork, revision: AgentRevision) {
+    await this.state.transactWithQueue(async (unit, queue) => {
+      await this.lockClaimScope(unit, claim);
+      requireClaimRenewal(await queue.heartbeat(claim));
+      await this.recordPlatformWithdrawal(unit, claim, revision);
+    });
+  }
+
+  private async recordPlatformWithdrawal(
+    unit: PlatformUnitOfWork,
+    claim: ClaimedWork,
+    revision: AgentRevision,
+  ) {
+    const saved = await unit.agents.platformState(revision.namespaceId, revision.agentId);
+    if (saved.withdrawn.includes(revision.id)) {
+      return;
+    }
+    await unit.agents.savePlatformState(revision.namespaceId, revision.agentId, {
+      ...saved,
+      withdrawn: [...saved.withdrawn, revision.id],
+    });
+    await unit.operations.append({
+      action: "reconcile",
+      kind: "agent_revision",
+      namespaceId: revision.namespaceId,
+      resourceId: revision.id,
+      actorId: claim.actorId,
+      target: CREDENTIAL_WITHDRAWAL_TARGET,
+      operationId: "platform-" + randomUUID(),
+    });
+  }
+
+  private async checkPlatformAuthorization(
+    claim: ClaimedWork,
+    agent: Agent,
+    revision: AgentRevision,
+    unit?: PlatformUnitOfWork,
+  ): Promise<RevisionDispatchResult | undefined> {
+    try {
+      // Disabling a human account invalidates pending work even when its IAM
+      // bindings remain. Completed work uses the revision's resource checks.
+      const enabled = (state: PlatformUnitOfWork) =>
+        state.installations.holdPrincipalAccount(claim.actorId);
+      if (
+        isCandidateDeployment(claim) &&
+        !(await (unit ? enabled(unit) : this.state.transact(enabled)))
+      ) {
+        return {
+          outcome: "permanent",
+          code: "ACTOR_REVOKED",
+          authorization: {
+            principalId: claim.actorId,
+            action: "deploy",
+            resource: { kind: "agent", id: agent.id, namespaceId: agent.namespaceId },
+          },
+        };
+      }
+      return await this.authorizeRevision(claim, agent, revision, "reconcile", unit);
+    } catch (error) {
+      if (error instanceof WorkClaimLostError) {
+        throw error;
+      }
+      throw new PlatformAuthorityPending();
+    }
+  }
+
+  private async authorizePlatform(claim: ClaimedWork, revision: AgentRevision) {
+    const { namespaceId, agentId } = revision;
+    this.abort.signal.throwIfAborted();
+    const { agent, saved, namespace, latest } = await this.state.read(async (view) => ({
+      agent: await view.agents.findAgent(namespaceId, agentId),
+      saved: await view.agents.platformState(namespaceId, agentId),
+      namespace: await view.namespaces.findNamespace(namespaceId),
+      latest: (await view.revisions.pageRevisionSummaries(namespaceId, agentId, { limit: 1 }))
+        .revisions[0],
+    }));
+    if (
+      !agent ||
+      agent.status !== "active" ||
+      agent.desiredRuntimeState !== "running" ||
+      namespace?.status !== "ready" ||
+      saved.withdrawn.includes(revision.id) ||
+      (latest?.id !== revision.id && agent.activeRevisionId !== revision.id)
+    ) {
+      throw new DependencyUnavailableError("Platform execution unavailable.");
+    }
+    const denied = await this.checkPlatformAuthorization(claim, agent, revision);
+    if (denied) {
+      if (
+        (revision.platform?.length || saved.publishedDetach === revision.id) &&
+        denied.outcome === "permanent"
+      ) {
+        await this.withdrawPlatform(claim, revision);
+      }
+      this.requireDeploymentAuthorization(claim, revision, denied);
+    }
+    requireClaimRenewal(await this.queue.heartbeat(claim));
+    return namespace;
+  }
+
+  private async preparePlatformContext(
+    claim: ClaimedWork,
+    revision: AgentRevision,
+  ): Promise<Pick<ComputeRevisionContext, "authorizePlatform" | "platform">> {
+    const authorizePlatform = async () => {
+      await this.authorizePlatform(claim, revision);
+    };
+    const namespace = await this.authorizePlatform(claim, revision);
+    const platform = revision.platform!.map((frozen) => {
+      const { driver, context } = this.platformContext(namespace, revision, frozen);
+      const contribution = driver.prepareRevision(context);
+      if (
+        contribution.registrationId !== frozen.id ||
+        !isDeepStrictEqual(contribution.manifest, frozen.manifest)
+      ) {
+        throw new DependencyUnavailableError("Platform contribution changed.");
+      }
+      return contribution;
+    });
+    return { platform, authorizePlatform };
+  }
+
+  private async releasePlatform(claim: ClaimedWork) {
+    const ns = claim.namespaceId;
+    const id = claim.agentId!;
+    try {
+      const revision = await this.state.read(async (view) => {
+        if (!(await view.agents.findAgentForBrowsing(ns, id))) {
+          return null;
+        }
+        const saved = await view.agents.platformState(ns, id);
+        if (!saved.withdrawn.includes(claim.revisionId!)) {
+          throw new Error("Missing withdrawal.");
+        }
+        return view.revisions.findRevision(ns, id, claim.revisionId!);
+      });
+      if (revision === null) {
+        requireClaimRenewal(await this.queue.heartbeat(claim));
+        await this.queue.complete(claim, { code: "AGENT_DELETED" });
+        this.passOutcome = "success";
+        return;
+      }
+      // A published detach has no registrations. The recorded withdrawal
+      // above still authorizes cleanup of that exact candidate.
+      if (!revision) {
+        throw new Error("Invalid withdrawal.");
+      }
+      await this.closeRevisionCredentials(claim, revision);
+      await this.withClaimHeartbeat(claim, () => this.compute.stopRevision(revision));
+      await this.retireRevisionCredentials(claim, revision);
+      await this.state.transactWithQueue(async (unit, queue) => {
+        await this.lockClaimScope(unit, claim);
+        requireClaimRenewal(await queue.heartbeat(claim));
+        await unit.agents.compareAndClearActiveRevision(ns, id, revision.id);
+        const latest = (await unit.revisions.pageRevisionSummaries(ns, id, { limit: 1 }))
+          .revisions[0];
+        if (
+          latest?.id === revision.id &&
+          !(await unit.agents.findAgent(ns, id))?.activeRevisionId
+        ) {
+          await unit.agents.transitionAgentDesiredRuntimeState(ns, id, "running", "stopped");
+        }
+        await this.appendPlatformCleanup(unit, claim, revision);
+        await queue.complete(claim, { code: "PLATFORM_WITHDRAWN" });
+      });
+      this.passOutcome = "success";
+    } catch (error) {
+      if (error instanceof WorkClaimLostError) {
+        throw error;
+      }
+      await this.queue.defer(claim, { code: "PLATFORM_RELEASE_PENDING" }, { delayMs: 5000 });
+      this.passOutcome = "pending";
+    }
+  }
+
   private async prepareRevisionPass(
     claim: ClaimedWork,
     revision: Readonly<AgentRevision>,
@@ -2842,6 +3066,17 @@ export class ControllerWorker {
     readonly context: ComputeRevisionContext;
     readonly preparedSourceIds?: ReadonlySet<string>;
   }> {
+    if (revision.platform?.length) {
+      context = { ...context, ...(await this.preparePlatformContext(claim, revision)) };
+      const pins = await this.compute.admitPlatform?.(
+        revision.namespaceId,
+        revision.platform,
+        revision,
+      );
+      if (!isDeepStrictEqual(pins, revision.platform)) {
+        throw new DependencyUnavailableError("Platform inputs changed.");
+      }
+    }
     // Preparing a revision can recreate its runtime, so it is no longer known stopped.
     this.stoppedPredecessors.delete(revision.id);
     let earlier: readonly Readonly<AgentRevisionMetadata>[] = [];
@@ -2891,9 +3126,6 @@ export class ControllerWorker {
       candidate && (isScopedDeployment(claim, candidate) || needsNetworkAuthority(candidate))
         ? candidate
         : undefined;
-    const queueOptions = scopedCandidate
-      ? { ...this.queueOptions, readCommitted: true }
-      : this.queueOptions;
     for (const listed of earlier) {
       const record = this.stoppedPredecessors.get(listed.id);
       if (this.stoppedRecently(listed.id)) {
@@ -2906,7 +3138,21 @@ export class ControllerWorker {
       if (previous === undefined) {
         continue;
       }
+      const replacement =
+        candidate && (candidate.platform?.length || previous.platform?.length)
+          ? candidate
+          : undefined;
+      if (replacement) {
+        await this.authorizePlatform(claim, replacement);
+      }
+      const queueOptions =
+        scopedCandidate || replacement
+          ? { ...this.queueOptions, readCommitted: true }
+          : this.queueOptions;
       const stopResult = await this.state.transactWithQueue(async (unit, queue) => {
+        if (replacement && !scopedCandidate) {
+          await unit.installations.holdIAMConfiguration("shared");
+        }
         const agent = scopedCandidate
           ? await this.fenceScopedDeployment(unit, claim, scopedCandidate)
           : await this.lockClaimAgent(unit, claim);
@@ -2916,6 +3162,12 @@ export class ControllerWorker {
         this.untouchedCandidate = undefined;
         if (agent?.activeRevisionId !== previous.id || claim.revisionId === undefined) {
           return;
+        }
+        // Waiting for the Agent lock can outlive the earlier grant. Include
+        // detach, where only the serving predecessor has Platform inputs.
+        if (replacement) {
+          const denied = await this.checkPlatformAuthorization(claim, agent, replacement, unit);
+          this.requireDeploymentAuthorization(claim, replacement, denied);
         }
         const operation = await unit.agents.findPredecessorReplacement(
           previous.namespaceId,
@@ -2965,6 +3217,17 @@ export class ControllerWorker {
             ? new PredecessorStopYieldedError(error)
             : error;
         }
+      }
+      // A failed candidate may never publish. Record the serving predecessor's
+      // confirmed stop now, before any attempt to start its replacement.
+      if (previous.platform?.length && stopResult?.phase === "stopping") {
+        await this.state.transactWithQueue(async (unit, queue) => {
+          const current = await this.lockClaimAgent(unit, claim);
+          requireClaimRenewal(await queue.heartbeat(claim));
+          if (current?.activeRevisionId === previous.id) {
+            await this.appendPlatformCleanup(unit, claim, previous, "active-stop");
+          }
+        }, this.queueOptions);
       }
       this.recordStopped(
         previous.id,
@@ -3222,6 +3485,9 @@ export class ControllerWorker {
         // Record a confirmed runtime stop even when session disposal is still pending.
         // A newer active revision and the Agent's desired run state are left intact.
         if (agent?.servicePrincipalId === stoppedRevision.servicePrincipalId) {
+          if (agent.activeRevisionId === stoppedRevision.id) {
+            await this.appendPlatformCleanup(unit, claim, stoppedRevision);
+          }
           await this.settleWithdrawalsAndClearActiveRevision(
             unit,
             claim,
@@ -3554,7 +3820,11 @@ export class ControllerWorker {
     const authorize = async (
       view: PlatformReadView,
     ): Promise<RevisionDispatchResult | undefined> => {
-      if (unit !== undefined && !(await unit.installations.holdPrincipalAccount(claim.actorId))) {
+      if (
+        unit !== undefined &&
+        !(await this.servingPlatformRevision(claim, agent, revision, unit)) &&
+        !(await unit.installations.holdPrincipalAccount(claim.actorId))
+      ) {
         return { outcome: "permanent", code: "ACTOR_REVOKED" };
       }
       return this.authorizeRevision(claim, agent, revision, "withdraw", view);
@@ -3715,6 +3985,7 @@ export class ControllerWorker {
           queueOptions: this.queueOptions,
           driver: this.sandbox,
           compute: this.compute,
+          credentialDeliveryRef: this.credentialDeliveryRegistration?.ref,
           iam: this.iam,
           installationId: this.installation!.id,
           configurations: this.configurations,
@@ -3747,6 +4018,10 @@ export class ControllerWorker {
     // A withdrawal names the active revision, an admitted successor, or a predecessor not yet
     // retired, but never deploys it.
     if (isCredentialWithdrawalWork(claim)) {
+      if (claim.idempotencyKey.includes(":credentials_withdrawn:platform-")) {
+        await this.releasePlatform(claim);
+        return;
+      }
       await this.processCredentialWithdrawal(claim);
       return;
     }
@@ -4518,6 +4793,78 @@ export class ControllerWorker {
     );
   }
 
+  // Use the already drained revisions. A later, unstarted admission can
+  // hide a pending Gateway. Deletion must collect evidence before removing Work.
+  private async auditPlatformTeardown(
+    unit: PlatformUnitOfWork,
+    claim: ClaimedWork,
+    agent: Readonly<Agent>,
+    revisions: readonly Readonly<AgentRevision>[],
+  ) {
+    if (!revisions.some((r) => r.platform?.length)) {
+      return;
+    }
+    const saved = await unit.agents.platformState(agent.namespaceId, agent.id);
+    const auditedThrough = revisions.find((r) => r.id === saved.auditedStop)?.revision ?? 0;
+    const active = revisions.find((r) => r.id === agent.activeRevisionId);
+    if (active && active.revision > auditedThrough) {
+      await this.appendPlatformCleanup(unit, claim, active, "active-stop");
+    }
+    // Skip prior stops and terminal history. Check progress only for pending
+    // claims. An admission that has never run cannot have placed a workload.
+    const boundary = Math.max(auditedThrough, active?.revision ?? 0);
+    const candidates = revisions.filter((r) => r.platform?.length && r.revision > boundary);
+    const key = (r: AgentRevision) => `agent_revision:${r.id}:reconcile`;
+    const deployments = await unit.operations.findWorkByKeys(candidates.map(key));
+    for (const candidate of candidates) {
+      const work = deployments.get(key(candidate));
+      if (!matchesRevisionDeployment(work, candidate)) {
+        continue;
+      }
+      if (
+        (work.reasonCode === "REVISION_STOPPED" &&
+          work.completedAt &&
+          work.completedAt >= claim.createdAt) ||
+        (work.state === "queued" && (await unit.operations.findWorkAttempt(work.idempotencyKey)))
+      ) {
+        await this.appendPlatformCleanup(unit, claim, candidate, "active-stop");
+      }
+    }
+  }
+
+  // Record the owning transition, never the sweep over historical revisions.
+  private async appendPlatformCleanup(
+    unit: PlatformUnitOfWork,
+    claim: ClaimedWork,
+    revision: Readonly<AgentRevision> | undefined,
+    transition: "active-stop" | "retired" = "retired",
+  ) {
+    if (!revision?.platform?.length) {
+      return;
+    }
+    const { namespaceId, agentId } = revision;
+    const saved = await unit.agents.platformState(namespaceId, agentId);
+    if (saved.auditedStop === revision.id) {
+      return;
+    }
+    // A pending or published deployment can be stopped again by a later
+    // owner. Keep one ID, independent of registration count and Agent history.
+    if (transition === "active-stop") {
+      await unit.agents.savePlatformState(namespaceId, agentId, {
+        ...saved,
+        auditedStop: revision.id,
+      });
+    }
+    await unit.audit.append({
+      ...this.auditIdentity(this.installation!, claim),
+      kind: "mutation",
+      outcome: "success",
+      action: "openclaw.agents.platform.cleanup",
+      resource: { kind: "agent_revision", namespaceId: revision.namespaceId, id: revision.id },
+      details: { platformDrivers: revision.platform.map(({ id }) => runtimeAuditReference(id)) },
+    });
+  }
+
   private async retireRevisionCredentials(
     claim: ClaimedWork,
     revision: Readonly<AgentRevision>,
@@ -4683,6 +5030,7 @@ export class ControllerWorker {
       result = {
         outcome: "success",
         code: "AGENT_DELETED",
+        retiredRevisions: revisions,
         ...(abandonedProvisioningEffect === undefined ? {} : { abandonedProvisioningEffect }),
       };
     } catch (error) {
@@ -4731,6 +5079,12 @@ export class ControllerWorker {
         if (abandoned !== undefined) {
           // Committed only with the finalizer's claim check in this transaction.
           await unit.provisioning.settleEffect(abandoned.workId, abandoned.receipt);
+        }
+        if (result.retiredRevisions?.some((r) => r.platform?.length)) {
+          const agent = await this.lockClaimAgent(unit, claim);
+          if (agent) {
+            await this.auditPlatformTeardown(unit, claim, agent, result.retiredRevisions);
+          }
         }
         const completed = await queue.completeAgentDeletion(
           claim,
@@ -4803,6 +5157,7 @@ export class ControllerWorker {
           // Namespace lock. Settle every stopped revision under the Namespace and Agent locks
           // (with a Read Committed snapshot) before clearing the active revision pointer.
           await settleWithdrawals?.(unit, claim);
+          await this.auditPlatformTeardown(unit, claim, agent, stoppedRevisions);
           if (observed.revisionId !== undefined && agent.activeRevisionId === observed.revisionId) {
             await unit.agents.compareAndClearActiveRevision(
               claim.namespaceId,
@@ -5738,7 +6093,15 @@ export class ControllerWorker {
                 claim.agentId!,
                 agent.activeRevisionId,
               );
-        return { namespace, agent, revision, previous };
+        const platform =
+          revision &&
+          (revision.platform?.length ||
+            (isCandidateDeployment(claim) &&
+              agent?.activeRevisionId === revision.id &&
+              revision.revision > 1))
+            ? await view.agents.platformState(revision.namespaceId, revision.agentId)
+            : undefined;
+        return { namespace, agent, revision, previous, platform };
       });
       if (resources === "retired") {
         // Retired snapshots have no runnable configuration or runtime to clean up.
@@ -5748,7 +6111,7 @@ export class ControllerWorker {
         });
         return;
       }
-      const { namespace, agent, revision, previous } = resources;
+      const { namespace, agent, revision, previous, platform } = resources;
       claimAgent = agent;
       if (namespace === undefined || agent === undefined || revision === undefined) {
         await this.finalizeRevision(claim, {
@@ -5759,14 +6122,20 @@ export class ControllerWorker {
       }
       await this.readRefusalWait(claim, agent, revision.id);
       refusalWaitRead = true;
+      const detaching =
+        !revision.platform?.length &&
+        (Boolean(previous?.platform?.length) || platform?.publishedDetach === revision.id);
+      const platformChange = Boolean(revision.platform?.length) || detaching;
       // Only explicit admission decisions before runtime handoff may certify an untouched candidate.
       const refuseAdmission = async (result: RevisionDispatchResult) => {
-        // A shared candidate refused on its first claim also leaves no runtime to stop.
+        const untouched =
+          this.untouchedCandidate === claim &&
+          (platformChange ||
+            isScopedDeployment(claim, revision) ||
+            this.compute.requiresStoppedPredecessors?.(revision) !== true);
         if (
           result.outcome === "permanent" &&
-          this.untouchedCandidate === claim &&
-          (isScopedDeployment(claim, revision) ||
-            this.compute.requiresStoppedPredecessors?.(revision) !== true)
+          (untouched || (platformChange && (await this.beforePlatformStop(claim, agent, revision))))
         ) {
           await this.finalizeRevision(claim, { ...result, candidateNotStarted: true });
         } else {
@@ -5824,7 +6193,20 @@ export class ControllerWorker {
           : undefined;
       if (maintenance) {
         const original = await this.queue.findWork(`agent_revision:${revision.id}:reconcile`);
-        if (original === undefined) {
+        if (
+          original === undefined ||
+          (revision.platform?.length &&
+            (!matchesRevisionDeployment(original, revision) || original.actorId !== claim.actorId))
+        ) {
+          await this.finalizeRevision(claim, { outcome: "retry", code: "DEPENDENCY_UNAVAILABLE" });
+          return;
+        }
+        if (
+          revision.platform?.length &&
+          (original.state === "queued" || original.state === "claimed")
+        ) {
+          // Publishing the active pointer can precede activation. Only the original
+          // deployment may finish those effects, with its deploy permission intact.
           await this.finalizeRevision(claim, { outcome: "retry", code: "DEPENDENCY_UNAVAILABLE" });
           return;
         }
@@ -5858,8 +6240,38 @@ export class ControllerWorker {
       // Like maintenance, unfinished activation withdraws instead of readmitting Git; cleanup
       // cannot complete setup, publish activation success or retire its predecessors.
       if (!withdrawnExecutionWork) {
-        const denied = await this.authorizeRevision(claim, agent, revision, "reconcile");
+        // A maintenance tick queued before Stop or cutover has no deployment
+        // to authorize. Keep the existing repository supervision path intact.
+        if (
+          maintenance &&
+          revision.platform?.length &&
+          !revision.repositoryCredentials &&
+          (agent.activeRevisionId !== revision.id || agent.desiredRuntimeState === "stopped")
+        ) {
+          await this.completeStoppedRevisionWork(
+            claim,
+            revision,
+            "REVISION_MAINTENANCE_SUPERSEDED",
+          );
+          return;
+        }
+        if (platform?.withdrawn.includes(revision.id)) {
+          await this.finalizeRevision(claim, { outcome: "permanent", code: "PLATFORM_WITHDRAWN" });
+          return;
+        }
+        const denied = platformChange
+          ? await this.checkPlatformAuthorization(claim, agent, revision)
+          : await this.authorizeRevision(claim, agent, revision, "reconcile");
         if (denied !== undefined) {
+          if (
+            (revision.platform?.length || platform?.publishedDetach === revision.id) &&
+            (!maintenance ||
+              (agent.activeRevisionId === revision.id &&
+                agent.desiredRuntimeState === "running")) &&
+            denied.outcome === "permanent"
+          ) {
+            await this.withdrawPlatform(claim, revision);
+          }
           await refuseAdmission(denied);
           return;
         }
@@ -5988,7 +6400,15 @@ export class ControllerWorker {
       const context = this.withStartupCredentials(
         claim,
         revision,
-        this.withGatewayStartupCredentials(claim, revision, secretContext.context),
+        this.withGatewayStartupCredentials(claim, revision, {
+          ...secretContext.context,
+          // Detaching the last registration still replaces a protected Gateway.
+          ...(detaching && {
+            authorizePlatform: async () => {
+              await this.authorizePlatform(claim, revision);
+            },
+          }),
+        }),
       );
       if (activeMaintenance && revision.repositoryCredentials?.standingApprovalId) {
         // Verify Git before any preparation or binding can repair the running execution.
@@ -6073,6 +6493,13 @@ export class ControllerWorker {
     } catch (error) {
       if (error instanceof WorkClaimLostError) {
         throw error;
+      }
+      if (error instanceof PlatformAuthorityPending) {
+        // Uncertainty cannot revoke a serving revision or authorize a new one.
+        // Retain the durable claim without exhausting its retry budget.
+        await this.queue.defer(claim, { code: "PLATFORM_AUTHORITY_PENDING" }, { delayMs: 5000 });
+        this.passOutcome = "pending";
+        return;
       }
       if (error instanceof RepositorySessionWithdrawnError) {
         // Removal won the admission race. The next pass observes its durable cleanup
@@ -6268,11 +6695,9 @@ export class ControllerWorker {
       claim,
       this.refusalWait === undefined ? "yield" : "wait",
     );
-    if (
-      !active &&
-      this.compute.requiresStoppedPredecessors?.(revision) === true &&
-      !this.stoppedRecently(revision.id)
-    ) {
+    const exclusiveCandidate =
+      !active && this.compute.requiresStoppedPredecessors?.(revision) === true;
+    if (exclusiveCandidate && !this.stoppedRecently(revision.id)) {
       // Stop an unpublished exclusive candidate while this claim still owns its cleanup.
       // The successor might never pass admission. A yielded drain retries before superseding.
       await this.closeRevisionCredentials(claim, revision);
@@ -6287,7 +6712,13 @@ export class ControllerWorker {
     }
     await this.finalizeRevision(
       claim,
-      { outcome: "success", code: "REVISION_SUPERSEDED", supersededBy: successor },
+      {
+        outcome: "success",
+        code: "REVISION_SUPERSEDED",
+        supersededBy: successor,
+        // Only the original claim owns this candidate's terminal cleanup.
+        ...(exclusiveCandidate && isCandidateDeployment(claim) && { candidateStopped: true }),
+      },
       predecessorStop,
     );
   }
@@ -6366,6 +6797,7 @@ export class ControllerWorker {
       // A yielded predecessor stop ends the pass pending below, like a candidate's.
       if (
         error instanceof WorkClaimLostError ||
+        error instanceof PlatformAuthorityPending ||
         error instanceof RepositoryCredentialAuthorityError ||
         error instanceof CredentialDeploymentAuthorizationError ||
         error instanceof RepositorySessionWithdrawnError ||
@@ -6699,11 +7131,72 @@ export class ControllerWorker {
     );
   }
 
+  private async platformCandidate(view: PlatformReadView, agent: Agent, revision: AgentRevision) {
+    return (
+      Boolean(revision.platform?.length) ||
+      (agent.activeRevisionId === revision.id &&
+        revision.revision > 1 &&
+        (await view.agents.platformState(agent.namespaceId, agent.id)).publishedDetach ===
+          revision.id)
+    );
+  }
+
+  private async beforePlatformStop(claim: ClaimedWork, agent: Agent, revision: AgentRevision) {
+    if (
+      !isCandidateDeployment(claim) ||
+      !agent.activeRevisionId ||
+      agent.activeRevisionId === revision.id ||
+      !this.compute.requiresStoppedPredecessors?.(revision)
+    ) {
+      return false;
+    }
+    // Only the exact target may skip its own refusal stop. Repair separately
+    // checks the entire range covered by a retargeted handoff.
+    const replacement = await this.state.read((view) =>
+      view.agents.findPredecessorReplacement(agent.namespaceId, agent.id),
+    );
+    return (
+      replacement?.phase === "pre-stop" &&
+      replacement.predecessorRevisionId === agent.activeRevisionId &&
+      replacement.candidateRevisionId === revision.id
+    );
+  }
+
+  private async servingPlatformRevision(
+    claim: ClaimedWork,
+    agent: Readonly<Agent>,
+    revision: Readonly<AgentRevision>,
+    view?: PlatformReadView,
+  ): Promise<boolean> {
+    if (
+      !revision.platform?.length ||
+      isCandidateDeployment(claim) ||
+      claim.namespaceId !== revision.namespaceId ||
+      claim.revisionId !== revision.id ||
+      claim.agentId !== revision.agentId ||
+      agent.activeRevisionId !== revision.id ||
+      agent.id !== revision.agentId ||
+      agent.namespaceId !== revision.namespaceId ||
+      agent.servicePrincipalId !== revision.servicePrincipalId
+    ) {
+      return false;
+    }
+    // A published pointer alone is insufficient. In particular, staged activation
+    // and crash recovery can still be executing the original deployment.
+    const key = `agent_revision:${revision.id}:reconcile`;
+    const original = view ? await view.operations.findWork(key) : await this.queue.findWork(key);
+    return (
+      matchesRevisionDeployment(original, revision) &&
+      controllerWorkDeploymentStatus(original) === "succeeded"
+    );
+  }
+
   private async authorizeDeploymentActor(
     claim: ClaimedWork,
     agent: Readonly<Agent>,
     revision: Readonly<AgentRevision>,
     operation: "reconcile" | "withdraw",
+    view?: PlatformReadView,
   ): Promise<RevisionDispatchResult | undefined> {
     const state = await this.loadIAMState();
     const driver = this.iam;
@@ -6712,8 +7205,9 @@ export class ControllerWorker {
       action: "deploy",
       resource: { kind: "agent", id: agent.id, namespaceId: agent.namespaceId },
     };
+    const serving = await this.servingPlatformRevision(claim, agent, revision, view);
     const actor = state.identities.find((identity) => identity.id === claim.actorId);
-    if (actor === undefined) {
+    if (!serving && actor === undefined) {
       // A successful authoritative read already proved revocation. Preserve IAM evidence
       // when available, but an unavailable decision cannot turn that fact into uncertainty.
       let decision: AuthorizationDecision | undefined;
@@ -6738,6 +7232,9 @@ export class ControllerWorker {
     );
     if (identity === undefined) {
       return { outcome: "permanent", code: "INVALID_AGENT_PRINCIPAL" };
+    }
+    if (serving) {
+      return undefined;
     }
     const refusal = await this.checkGrant(driver, authorization);
     if (refusal !== undefined) {
@@ -6795,7 +7292,7 @@ export class ControllerWorker {
     operation: "reconcile" | "withdraw",
     view?: PlatformReadView,
   ): Promise<RevisionDispatchResult | undefined> {
-    const denied = await this.authorizeDeploymentActor(claim, agent, revision, operation);
+    const denied = await this.authorizeDeploymentActor(claim, agent, revision, operation, view);
     if (denied !== undefined) {
       return denied;
     }
@@ -8417,6 +8914,9 @@ export class ControllerWorker {
             "terminal-runtime",
           );
         }
+        if (resolved.candidateStopped) {
+          await this.appendPlatformCleanup(unit, claim, revision);
+        }
         await this.appendRevisionSuperseded(unit, claim, resolved.supersededBy);
       } else if (resolved.revision !== undefined && resolved.outcome === "success") {
         if (!(await holdNetworkAuthority(unit, resolved.revision))) {
@@ -8449,6 +8949,16 @@ export class ControllerWorker {
             resolved.revision.id,
           );
           if (activeAgent !== undefined) {
+            if (resolved.previous?.platform?.length && !resolved.revision.platform?.length) {
+              // After commit, previous is the candidate itself. Persist its
+              // identity in the same transaction as the pointer so a crash
+              // cannot turn an unfinished detach into an ordinary repair.
+              const saved = await unit.agents.platformState(claim.namespaceId, current.id);
+              await unit.agents.savePlatformState(claim.namespaceId, current.id, {
+                ...saved,
+                publishedDetach: resolved.revision.id,
+              });
+            }
             return { kind: "published", revision: resolved.revision };
           }
         }
@@ -8465,6 +8975,7 @@ export class ControllerWorker {
       if (resolved.outcome === "success") {
         await queue.complete(claim, {
           code: resolved.code,
+          ...(resolved.candidateStopped && { candidateStopped: true }),
           ...(resolved.resultData === undefined ? {} : { resultData: resolved.resultData }),
         });
       } else if (resolved.refusedCandidate !== undefined) {
@@ -8498,7 +9009,8 @@ export class ControllerWorker {
           // The withdrawal API takes the same locks: a withdrawal either commits before this
           // read and is named and retired here, or waits until the failure is recorded.
           const candidate = await this.lockCandidateWithdrawalRevision(unit, queue, claim);
-          const withdrawn = candidate && (await this.withdrawnActivationFailure(unit, candidate));
+          const withdrawn =
+            candidate && (await this.withdrawnActivationFailure(unit, candidate.revision));
           if (withdrawn) {
             resolved =
               stagedWithdrawalCheck === "override"
@@ -8513,6 +9025,16 @@ export class ControllerWorker {
         }
         if (resolved.retirement !== undefined) {
           await this.enqueueFailedRevisionRetirement(queue, claim);
+        } else if (isCandidateDeployment(claim)) {
+          // Commit a durable release obligation with every terminal Platform
+          // failure, including held startups, timeouts and exhausted retries.
+          const candidate = await this.lockCandidateWithdrawalRevision(unit, queue, claim);
+          if (
+            candidate &&
+            (await this.platformCandidate(unit, candidate.agent, candidate.revision))
+          ) {
+            await this.recordPlatformWithdrawal(unit, claim, candidate.revision);
+          }
         }
         await queue.fail(
           claim,
@@ -8964,6 +9486,12 @@ export class ControllerWorker {
           await unit.workspaceSetups.complete(revision.namespaceId, revision.agentId, setup.id);
         }
         await this.appendRevisionObservation(unit, claim, result);
+        if (
+          result.previous?.platform?.length &&
+          !this.compute.requiresStoppedPredecessors?.(revision)
+        ) {
+          await this.appendPlatformCleanup(unit, claim, result.previous);
+        }
         // Admission may have recorded a late withdrawal on a retired predecessor while this
         // transaction waited for the Namespace lock. Settle under the Namespace and Agent locks
         // (with a Read Committed snapshot) before completing activation.
@@ -9150,6 +9678,10 @@ export class ControllerWorker {
       const continuing = await this.lockContinuingRevision(unit, queue, claim);
       if (
         continuing === undefined ||
+        // A published Platform deployment still needs successful activation.
+        // Exhaustion of its original claim must transfer cleanup with failure.
+        (!maintenance &&
+          (await this.platformCandidate(unit, continuing.agent, continuing.revision))) ||
         (maintenance && this.revisionMaintenanceInterval(continuing.revision) === undefined) ||
         // Owner decision 2026-10-28: a new Agent with no Git access fails; only an existing
         // Agent keeps a version that has none.
@@ -9217,7 +9749,7 @@ export class ControllerWorker {
     unit: PlatformUnitOfWork,
     queue: Pick<PostgresWorkQueue, keyof PostgresWorkQueue>,
     claim: ClaimedWork,
-  ): Promise<Readonly<AgentRevision> | undefined> {
+  ): Promise<{ agent: Readonly<Agent>; revision: Readonly<AgentRevision> } | undefined> {
     requireClaimRenewal(await queue.heartbeat(claim));
     const agent = await this.lockClaimAgent(unit, claim);
     if (agent === undefined) {
@@ -9252,7 +9784,7 @@ export class ControllerWorker {
         return undefined;
       }
     }
-    return revision;
+    return { agent, revision };
   }
 
   /**
@@ -9396,6 +9928,33 @@ export class ControllerWorker {
         : undefined;
       const predecessorStopping =
         replacement?.predecessorRevisionId === revision.id && replacement.phase === "stopping";
+      // Admission can move A's target from B to C while the Worker is down.
+      // It cannot reset stopping to pre-stop for the same predecessor. Check
+      // the live pointer and the current target before trusting that boundary.
+      const preStop =
+        replacement?.phase === "pre-stop" &&
+        replacement.predecessorRevisionId === revision.id &&
+        replacement.candidateRevisionId === newest.id &&
+        (revision.platform?.length || newest.platformDrivers?.length);
+      const target = preStop
+        ? await view.revisions.findRevision(namespaceId, agentId, newest.id)
+        : undefined;
+      if (preStop) {
+        const owner = await view.agents.findAgent(namespaceId, agentId);
+        if (
+          owner?.activeRevisionId !== revision.id ||
+          owner.desiredRuntimeState !== "running" ||
+          owner.status !== "active" ||
+          owner.servicePrincipalId !== revision.servicePrincipalId ||
+          !target ||
+          target.servicePrincipalId !== owner.servicePrincipalId ||
+          target.compute.id !== this.compute.id ||
+          target.compute.implementation !== this.compute.implementation ||
+          !this.compute.requiresStoppedPredecessors?.(target)
+        ) {
+          return { kind: "blocked" };
+        }
+      }
       let legacyExclusive: Readonly<AgentRevision> | undefined;
       let legacyHeld: Readonly<AgentRevision> | undefined;
       for (const entry of later) {
@@ -9412,13 +9971,16 @@ export class ControllerWorker {
         ) {
           continue;
         }
-        const candidate = await view.revisions.findRevision(namespaceId, agentId, entry.id);
+        const candidate =
+          target?.id === entry.id
+            ? target
+            : await view.revisions.findRevision(namespaceId, agentId, entry.id);
         if (
           candidate === undefined ||
           candidate.compute.id !== this.compute.id ||
           candidate.compute.implementation !== this.compute.implementation
         ) {
-          if (requireRetired) {
+          if (requireRetired || preStop) {
             return { kind: "blocked" };
           }
           continue;
@@ -9428,7 +9990,12 @@ export class ControllerWorker {
           deployment?.state === "failed_permanent" &&
           deployment.reasonCode !== undefined &&
           HELD_RUNTIME_DEPLOYMENT_CODES.has(deployment.reasonCode);
-        if (candidate.sandboxPolicy?.repositoryNetworkPolicy === undefined) {
+        // A queued Platform replacement (including detach) cannot end the serving
+        // revision's maintenance. A refusal before launch permits its repair again.
+        if (
+          candidate.sandboxPolicy?.repositoryNetworkPolicy === undefined &&
+          !(active && (revision.platform?.length || candidate.platform?.length))
+        ) {
           // Keep legacy exclusive replacement and the newest shared failure's
           // existing behavior for an older, unpublished deployment.
           if (
@@ -9443,6 +10010,30 @@ export class ControllerWorker {
           }
           if (!requireRetired) {
             continue;
+          }
+        }
+        if (
+          target &&
+          exclusive &&
+          (revision.platform?.length || candidate.platform?.length) &&
+          candidate.servicePrincipalId === revision.servicePrincipalId &&
+          candidate.revision > revision.revision &&
+          candidate.revision <= target.revision
+        ) {
+          // A failed exclusive deployment could not have started before this
+          // handoff. Supersession also needs the candidate's own stop evidence.
+          if (deployment?.state === "failed_permanent" && !held) {
+            continue;
+          }
+          if (
+            candidate.id !== target.id &&
+            deployment?.state === "succeeded" &&
+            deployment.reasonCode === "REVISION_SUPERSEDED"
+          ) {
+            const attempt = await view.operations.findWorkAttempt(deployment.idempotencyKey);
+            if (attempt?.code === deployment.reasonCode && attempt.candidateStopped) {
+              continue;
+            }
           }
         }
         if (!predecessorStopping && deployment?.state === "failed_permanent") {

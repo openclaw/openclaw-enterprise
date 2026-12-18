@@ -19,7 +19,7 @@ import {
   modelProviderRequestApproved,
   normalizeInferenceBaseUrl,
 } from "./model-provider-contract.mjs";
-import { hasOpenClawMetadata, providerSupportsCodex } from "./model-provider-options.mjs";
+import { providerSupportsCodex } from "./model-provider-options.mjs";
 import { oauthCatalog } from "./oauth-catalog.mjs";
 import { oauthFailure } from "./oauth-client-registration.mjs";
 import type { ConsolePageContext } from "./page-context.mjs";
@@ -124,6 +124,7 @@ function confirmsProvider(saved: ModelProviderView, expected: ModelProviderSetti
     saved.displayName === expected.displayName &&
     saved.baseUrl === expected.baseUrl &&
     saved.protocol === expected.protocol &&
+    saved.discovery === expected.discovery &&
     saved.connectionTemplateId === expected.connectionTemplateId &&
     saved.defaultModelId === expected.defaultModelId &&
     saved.models.length === expected.models.length &&
@@ -164,10 +165,28 @@ function providerCatalog(add: HTMLButtonElement | null) {
 }
 
 function providerRow(provider: ModelProviderSettings, actions: HTMLButtonElement[] = []) {
-  const models = provider.models.map((model) => {
-    const name = model.name && model.name !== model.id ? model.name + " · " + model.id : model.id;
-    return element("div", {}, name + (model.id === provider.defaultModelId ? " (default)" : ""));
-  });
+  const models =
+    provider.discovery === "all"
+      ? [
+          element(
+            "div",
+            {},
+            "All discovered models",
+            provider.defaultModelId ? " · " + provider.defaultModelId + " (preferred)" : "",
+          ),
+        ]
+      : provider.models.map((model) => {
+          const name =
+            model.name && model.name !== model.id ? model.name + " · " + model.id : model.id;
+          return element(
+            "div",
+            {},
+            name + (model.id === provider.defaultModelId ? " (default)" : ""),
+          );
+        });
+  if (provider.discovery === "specific") {
+    models.push(element("div", { className: "hint" }, "Filtered by credential"));
+  }
   return {
     name: provider.displayName,
     details: [element("div", {}, ...models), formats[provider.protocol], provider.baseUrl],
@@ -325,7 +344,46 @@ export function openModelProviderEditor(
   });
   const models = element("div");
   const rows: ReturnType<typeof modelRow>[] = [];
+  const all = element("input", {
+    type: "radio",
+    name: "model-scope",
+    checked: !provider || provider.discovery === "all",
+  });
+  const specific = element("input", {
+    type: "radio",
+    name: "model-scope",
+    checked: !all.checked,
+  });
+  const filter = element("input", {
+    type: "checkbox",
+    checked: !provider || !!provider.discovery,
+  });
+  const filterField = element(
+    "label",
+    {},
+    filter,
+    " Show only models listed for the selected credential",
+  );
+  function discovery(): ModelProviderSettings["discovery"] {
+    if (all.checked) {
+      return "all";
+    }
+    return filter.checked ? "specific" : undefined;
+  }
   const defaultModel = element("select");
+  const preferred = element("input", {
+    maxLength: 256,
+    value: provider?.defaultModelId ?? "",
+    placeholder: "No default",
+  });
+  const specificDefault = field({ label: "Default model", control: defaultModel });
+  const discoveredDefault = field({
+    label: "Default model ID (optional)",
+    control: preferred,
+    help: "Preselected only when the credential lists this model.",
+  });
+  const lookup = element("p", { className: "hint" });
+  const addRow = button("Add model", () => addModel().focus(), { size: "sm" });
   const template = element("select", { required: true });
   const preview = element("span");
   const approvals = element("div");
@@ -333,26 +391,50 @@ export function openModelProviderEditor(
   const status = element("p", { className: "hint", role: "status" });
   let templateId = provider?.connectionTemplateId ?? "";
 
-  function showCompatibility() {
-    if (!baseUrl.value || !baseUrl.validity.valid) {
-      setText(compatibility, "");
-      return;
-    }
-    const codex = providerSupportsCodex(route());
-    const allModelsReady = rows.length > 0 && rows.every((row) => hasOpenClawMetadata(row.read()));
-    if (allModelsReady) {
-      setText(
-        compatibility,
-        codex
-          ? "This format and model catalog support Dedicated Codex and Dedicated OpenClaw."
-          : "This format supports Dedicated OpenClaw. Dedicated Codex requires Responses.",
-      );
-      return;
-    }
-    const limits =
-      "Dedicated OpenClaw needs token limits and all four costs for each model it uses.";
-    setText(compatibility, codex ? limits : `Dedicated Codex requires Responses. ${limits}`);
+  function showDiscovery() {
+    lookup.hidden = !discovery();
+    const url = baseUrl.value && baseUrl.validity.valid ? route().baseUrl : null;
+    lookup.replaceChildren(
+      "When an Agent creator chooses a credential, the control plane uses it to list models: ",
+      element("code", {}, url ? "GET " + url + "/models" : "GET <base URL>/models"),
+      ". This does not grant the Agent access to that request.",
+    );
+    setText(
+      compatibility,
+      providerSupportsCodex({ protocol: protocol.value as InferenceProtocol })
+        ? "Responses supports Dedicated Codex and Dedicated OpenClaw."
+        : "Chat Completions supports Dedicated OpenClaw. Dedicated Codex requires Responses.",
+    );
   }
+
+  function showScope() {
+    const isAll = all.checked;
+    filterField.hidden = specificDefault.hidden = defaultModel.disabled = isAll;
+    discoveredDefault.hidden = preferred.disabled = !isAll;
+    addRow.textContent = isAll ? "Add model override" : "Add model";
+    if (!isAll && !rows.length) {
+      addModel();
+    }
+    showDiscovery();
+  }
+  filter.addEventListener("change", showDiscovery);
+  defaultModel.addEventListener("change", () => {
+    preferred.value = defaultModel.value;
+  });
+  all.addEventListener("change", () => {
+    // Switching back must not require a model override for an untouched starter row.
+    if (
+      rows.length === 1 &&
+      Array.from(rows[0]!.node.querySelectorAll("input")).every((input) => !input.value)
+    ) {
+      rows.pop()!.node.remove();
+    }
+    showScope();
+  });
+  specific.addEventListener("change", () => {
+    defaultModel.value = preferred.value.trim();
+    showScope();
+  });
 
   function syncModels() {
     const seen = new Set<string>();
@@ -378,7 +460,6 @@ export function openModelProviderEditor(
       rows.splice(rows.indexOf(row), 1);
       row.node.remove();
       syncModels();
-      showCompatibility();
     });
     row.modelId.addEventListener("input", syncModels);
     rows.push(row);
@@ -388,10 +469,7 @@ export function openModelProviderEditor(
   for (const model of provider?.models ?? []) {
     addModel(model);
   }
-  if (!rows.length) {
-    addModel();
-  }
-  models.addEventListener("input", showCompatibility);
+  showScope();
   syncModels();
   defaultModel.value = provider?.defaultModelId ?? "";
 
@@ -444,7 +522,7 @@ export function openModelProviderEditor(
       template.value = templateId;
     }
     showApprovals();
-    showCompatibility();
+    showDiscovery();
   }
   baseUrl.addEventListener("input", syncTemplates);
   protocol.addEventListener("change", syncTemplates);
@@ -543,18 +621,24 @@ export function openModelProviderEditor(
       "Saved providers are available across the Installation. Choose a static template that approves this request. Each Namespace supplies its own key.",
     ),
     approvals,
-    element("h3", {}, "Models offered by this provider"),
     compatibility,
-    models,
-    button(
-      "Add model",
-      () => {
-        addModel().focus();
-        showCompatibility();
-      },
-      { size: "sm" },
+    element(
+      "fieldset",
+      { className: "connection-template-fields" },
+      element("legend", {}, "Models offered by this provider"),
+      element(
+        "div",
+        { className: "provider-fields" },
+        element("label", {}, all, " All discovered models"),
+        element("label", {}, specific, " Specific models"),
+      ),
+      filterField,
+      lookup,
+      models,
+      addRow,
+      discoveredDefault,
+      specificDefault,
     ),
-    field({ label: "Default model", control: defaultModel }),
   );
   const form = element("form", { id: "provider-editor", className: "dialog-body" }, fields, status);
   validateOnSubmit(form);
@@ -563,15 +647,18 @@ export function openModelProviderEditor(
     if (save.disabled) {
       return;
     }
-    if (!rows.length) {
+    if (!all.checked && !rows.length) {
       status.textContent = "Add at least one model.";
       return;
     }
+    const defaultModelId = all.checked ? preferred.value.trim() : defaultModel.value;
+    const mode = discovery();
     const body = {
       displayName: name.value.trim(),
+      ...(mode ? { discovery: mode } : {}),
       ...route(),
       models: rows.map((row) => row.read()),
-      ...(defaultModel.value ? { defaultModelId: defaultModel.value } : {}),
+      ...(defaultModelId ? { defaultModelId } : {}),
       connectionTemplateId: template.value,
     };
     fields.disabled = save.disabled = cancel.disabled = true;

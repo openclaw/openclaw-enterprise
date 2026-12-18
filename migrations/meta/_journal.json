@@ -1065,6 +1065,20 @@
       "when": 1787000000154,
       "tag": "0154_shared_sandbox_network_policy",
       "breakpoints": true
+    },
+    {
+      "idx": 155,
+      "version": "7",
+      "when": 1787000000155,
+      "tag": "0155_model_provider_discovery",
+      "breakpoints": true
+    },
+    {
+      "idx": 156,
+      "version": "7",
+      "when": 1787000000156,
+      "tag": "0156_platform_drivers",
+      "breakpoints": true
     }
   ]
 }

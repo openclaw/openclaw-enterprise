@@ -1,18 +1,15 @@
 ---
 created: 2026-10-20
-updated: 2026-12-16
-last_updated_session: authoring-run/2d546e68-2ce6-4639-91fc-91997c9781c5
+updated: 2026-12-17
+last_updated_session: authoring-run/75931e4d-87bc-4be2-a0f7-f0fe3d50ea07
 ---
 
 # Console Agent creation
 
 ## Overview
 
-Trace how the Console saves an Agent draft or queues guided provisioning after
-checking the selected model, Plugins, and repositories. The
-[parent flow](../platform-console.md) authorizes the page. The
-[creation reference](../../reference/console/create-and-deploy.md) owns the
-operator procedure.
+The [Console](../platform-console.md) checks model, Plugins and repositories
+before [saving or provisioning](../../reference/console/create-and-deploy.md) an Agent.
 
 ## Entry Points
 
@@ -81,20 +78,24 @@ provider editor for Installation administrators. After a confirmed save,
 `agents/named-provider-choices.mts:namedProviderChoices` reloads the Namespace
 catalog and selects the provider if it supports an available Harness.
 
-`create.mts:updateModelConfiguration` preserves authored `plugins.allow` and
-`plugins.deny` while changing Codex runtime wiring. Missing or empty allowlists
-remain unrestricted. An explicit `plugins.entries.codex.enabled` set to `false`
-survives a round trip. Dedicated Codex enables the plugin at startup after admission.
-Returning to OpenClaw through the Harness selector or model JSON restores the
-disabled entry if its Dedicated projection is unchanged. Operator edits and
-deletions persist. Server preflight and provisioning
-admission still apply. A refusal leaves the editable Configuration unchanged.
-See [runtime admission](../../reference/harness-execution.md#native-runtime-selection).
+`create.mts:updateModelConfiguration` preserves `plugins.allow` and
+`plugins.deny`. Missing or empty allowlists remain unrestricted. Dedicated
+Codex enables its plugin at startup after admission. Switching back through
+Harness or JSON restores explicit `plugins.entries.codex.enabled: false`
+unless edited or deleted. Server preflight and provisioning refusals leave
+Configuration unchanged. See [runtime admission](../../reference/harness-execution.md#native-runtime-selection).
 
-Saved providers show a checklist. Built-ins offer **Choose multiple models**.
-`applyModelChoices` updates the catalog and model policies. The radio button
-sets `agents.defaults.model` without changing fallbacks. Saved Configurations
-and pending requests lock the picker.
+[Changing keys](../../../apps/controller/src/console/agents/named-provider-choices.mts) cancels pending lookups.
+[`SetupDiscovery.discoverAgentModels`](../../../packages/occ/src/setup-discovery.ts)
+checks access and destination before and after TokenService resolves the key.
+OCC [lists models](../../../apps/controller/src/connections/model-discovery.ts)
+and filters them by [provider mode](../../reference/drivers/kubernetes-compute/model-provider.md#saved-model-providers).
+If `applyDiscoveredModels` cannot update the draft, the form keeps the JSON
+and its Undo history. Correct the draft and select **Retry model discovery**.
+
+Saved providers show checklists; built-ins offer **Choose multiple models**.
+`applyModelChoices` updates catalog and policies. Default selection sets
+`agents.defaults.model`, preserving fallbacks. Saved Configurations and pending requests lock choices.
 
 When `setModelFieldValue` replaces edited Model ID or Configuration JSON, it
 clears that field’s Undo and Redo history, including unrelated edits. This
@@ -259,7 +260,9 @@ Switching methods hides that feedback without changing the lookup or saved choic
 
 ## Changelog
 
+- 2026-12-17 19:31: Trace model lookup in OCC. (authoring-run/75931e4d-87bc-4be2-a0f7-f0fe3d50ea07 - 211ac0b8321dea31c0534ef95c3d87302aad26fb)
 - 2026-12-16 11:23: Trace adding a provider before choosing its models and default. (authoring-run/2d546e68-2ce6-4639-91fc-91997c9781c5 - 296f1f205e)
+- 2026-12-16 00:59: Trace model discovery after Source selection. (authoring-run/46423dec-5bd5-493a-afd7-0d630b9364d5 - 623c10cd610c076886fc5076b44753ed5d72a080)
 - 2026-12-15 21:12: Trace the model checklist and the default for new sessions. (authoring-run/f1c0b9e3-4b04-4f71-8a2e-4640aa8f010f - 45711434f13cbd676c99b4026f9410bd8fc03915)
 - 2026-12-15 03:39: Preserve shared Git access on refresh. (authoring-run/b7028b67-e384-43d0-adc7-a716ecfe3588 - 340b293db24f370cce5732247fb51db954f1971c)
 - 2026-12-14 19:00: Trace saved provider selection and Source matching. (authoring-run/998545ab-3c6e-40d5-99e7-2a7fac0b2de5 - 882dc0f3c3739aa85b0fe4a8c5d93caa84bc5c13)

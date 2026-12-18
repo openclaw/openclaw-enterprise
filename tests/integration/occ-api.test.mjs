@@ -56,6 +56,7 @@ import { fetchLoopback } from "../helpers/console-fixture-transport.ts";
 import { importedPluginPackage, pluginArchive } from "../helpers/imported-plugin-package.ts";
 import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
 import { assertApiError } from "../helpers/api-error.ts";
+import { createChannelProviders } from "../../apps/controller/src/drivers/channel/index.ts";
 import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
 import { validateModelCredentialReferences } from "../../apps/controller/src/drivers/configuration/model-auth.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
@@ -3015,6 +3016,7 @@ test("two Namespaces become independently ready and deletion tombstones only its
     "harnessAuth",
     "id",
     "namespaceId",
+    "platformDrivers",
     "revision",
   ]);
   assert.equal(readyDeployment.data.configurationId, firstConfiguration.id);
@@ -3339,13 +3341,16 @@ test("Slack activation without managed egress fails before provider transport", 
   // Managed routing is a precondition even if another API egress grant could
   // reach Slack. Admission must not probe a direct-internet fallback.
   let calls = 0;
-  const channel = new SlackChannelDriver(
-    async () => {
-      calls++;
-      throw new Error("Unexpected provider transport without managed routing");
+  // Production composition expects the managed listener; the direct seam must stay unused.
+  const [{ driver: channel }] = createChannelProviders(
+    [{ id: "slack-channel", configuration: {} }],
+    {
+      expectProxy: true,
+      request: async () => {
+        calls++;
+        throw new Error("Unexpected provider transport without managed routing");
+      },
     },
-    undefined,
-    { expectProxy: true },
   );
   fixture.controller.installChannelDrivers([{ provider: "slack", driver: channel }]);
   const configuration = slackValidationConfiguration({

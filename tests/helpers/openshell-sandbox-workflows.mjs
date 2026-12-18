@@ -69,6 +69,7 @@ import { containsModelCredential, observeFailedGatewayTurn } from "./openshell-m
 import { boundedTeardown } from "../helpers/bounded-teardown.ts";
 import {
   deleteNamespaceExplained,
+  discoverPodProxySourceCidrs,
   diagnosticDeadlineMs,
   diagnosticDeadlinePassed,
   diagnosticRequestTimeout,
@@ -238,25 +239,7 @@ export async function apiServerPodProxySourceCidrs() {
   if (configured.length > 0) {
     return configured;
   }
-  const nodes = JSON.parse(await kubectl("get", "nodes", "-o", "json")).items;
-  assert.equal(nodes.length, 1, "the OpenShell lane must run on one k3s server");
-  const [network] = String(nodes[0].spec?.podCIDR ?? "").split("/");
-  assert.ok(isIPv4(network), "the k3s server must have an IPv4 Pod CIDR");
-  // Any Pod address on the node routes through the bridge; skip the network and bridge
-  // addresses, which the kernel reports as local.
-  const octets = network.split(".").map(Number);
-  octets[3] += 2;
-  const { stdout } = await executeFile(process.env.OCC_DOCKER_BIN ?? "docker", [
-    "exec",
-    nodes[0].metadata.name,
-    "ip",
-    "route",
-    "get",
-    octets.join("."),
-  ]);
-  const source = /\bdev\s+cni0\b.*\bsrc\s+(\S+)/u.exec(stdout)?.[1];
-  assert.ok(isIPv4(source ?? ""), "the API server must reach local Pods over the cni0 bridge");
-  return [`${source}/32`];
+  return discoverPodProxySourceCidrs(kubectl);
 }
 
 export async function createScopedController(context, identifier, platformNamespace, kubeconfig) {
@@ -942,6 +925,7 @@ async function prepareProductionInstallation(
     withUpstream = false,
     withPrivateModel = false,
     withScratch = false,
+    platform,
   } = {},
 ) {
   if (process.env.OCC_TEST_OPENSHELL_K3D_REAL === "1") {
@@ -1056,6 +1040,10 @@ async function prepareProductionInstallation(
     codexImage,
     cluster: "k3d-openshell-sandboxdriver",
   });
+  if (platform) {
+    configuration.drivers.platform = platform.registrations;
+    configuration.platformPolicy = platform.policy;
+  }
   const vaultConfigurationFile = withTokenService
     ? process.env.OCC_TEST_VAULT_CONFIGURATION_FILE
     : undefined;
@@ -1680,12 +1668,51 @@ async function prepareProductionInstallation(
     await configureScratch(undefined);
     await resumeWorker();
   }
-  const deployed = await request(
-    "POST",
-    `/namespaces/${namespaceId}/agents/${agent.data.id}/deploy`,
-    privateModel ? privateModelDeployment(privateModel.ipUrl) : undefined,
-  );
-  assert.equal(deployed.status, 202, JSON.stringify(deployed.error));
+  const agentPath = `/namespaces/${namespaceId}/agents/${agent.data.id}`;
+  let deployed;
+  if (platform) {
+    await platform.prepare(gatewayPlacement, agent.data);
+    const draft = [...platform.ids].reverse();
+    const selected = await request("PATCH", agentPath, { platformDrivers: draft });
+    assert.equal(selected.status, 200, JSON.stringify(selected.error));
+    // Guard the reviewed draft order. Installation order applies only after admission.
+    const intent = {
+      key: randomUUID(),
+      expectedConfigurationId: agentConfiguration.data.id,
+      expectedGeneration: agentConfiguration.data.generation,
+    };
+    const first = agentPath + "/deploy-first";
+    for (const stale of [intent, { ...intent, expectedPlatformDrivers: platform.ids }]) {
+      const refused = await request("POST", first, stale);
+      assert.equal(refused.status, 409, JSON.stringify(refused.error));
+    }
+    const receipt = await request("POST", first, { ...intent, expectedPlatformDrivers: draft });
+    assert.equal(receipt.status, 202, JSON.stringify(receipt.error));
+    const lookup = `${first}/${intent.key}/${intent.expectedConfigurationId}/${intent.expectedGeneration}`;
+    const missed = await request("GET", lookup);
+    assert.equal(missed.status, 200);
+    assert.equal(missed.data, null);
+    const recovered = await request(
+      "GET",
+      lookup + "?expectedPlatformDrivers=" + encodeURIComponent(JSON.stringify(draft)),
+    );
+    assert.equal(recovered.status, 200, JSON.stringify(recovered.error));
+    assert.deepEqual(recovered.data, receipt.data);
+    // A guarded replay returns the existing receipt. Neither recovery nor
+    // replay can record a second successful authorization for the mutation.
+    const replay = await request("POST", first, { ...intent, expectedPlatformDrivers: draft });
+    assert.equal(replay.status, 202, JSON.stringify(replay.error));
+    assert.deepEqual(replay.data, receipt.data);
+    deployed = await request("GET", agentPath + "/revisions/" + receipt.data.revisionId);
+    assert.equal(deployed.status, 200, JSON.stringify(deployed.error));
+  } else {
+    deployed = await request(
+      "POST",
+      agentPath + "/deploy",
+      privateModel ? privateModelDeployment(privateModel.ipUrl) : undefined,
+    );
+    assert.equal(deployed.status, 202, JSON.stringify(deployed.error));
+  }
   if (upstreamGit) {
     // These projections are selected by the two integrations, never by a Source caller.
     const projections = await new PostgresPlatformState(observerPool).read(async (view) => {
@@ -1814,6 +1841,28 @@ async function prepareProductionInstallation(
     revisionId: deployed.data.id,
   });
 
+  if (platform) {
+    // Activation follows the mutation on the audit delivery queue.
+    const session = await request("GET", "/api/auth/session");
+    assert.equal(session.status, 200);
+    const audit = await waitFor("guarded deployment audit", async () => {
+      const { rows } = await observerPool.query(
+        `SELECT e.actor_id,e.namespace_id,e.resource_kind,e.details,i.subject
+         FROM occ.audit_events e JOIN occ.iam_identities i ON i.id=e.actor_id
+         WHERE e.action='openclaw.agents.deploy' AND e.kind='mutation'
+           AND e.outcome='success' AND e.resource_id=$1`,
+        [deployed.data.id],
+      );
+      return rows.length ? rows : undefined;
+    });
+    assert.equal(audit.length, 1);
+    assert.equal(audit[0].namespace_id, namespaceId);
+    assert.equal(audit[0].resource_kind, "agent_revision");
+    assert.equal(audit[0].subject, session.data.user.id);
+    assert.equal(audit[0].details.iamEvidence.identityId, audit[0].actor_id);
+    assert.deepEqual(audit[0].details.platformDrivers, platform.ids);
+    assert.ok(!/manifestPath|BROKER_IP|test-issued-/.test(JSON.stringify(audit)));
+  }
   const harnessNamespace = managedHarnessNamespace(placement);
   const sandbox = await waitForManagedSandbox(placement, deployed.data.agentId);
   if (harnessId === "codex") {
@@ -5697,6 +5746,16 @@ export function registerGatewayToolPolicyTest() {
       proof.scenarioComplete = true;
     },
   );
+}
+
+export async function deployPlatformOpenShell(context, platform) {
+  const topology = await prepareProductionInstallation(context, {
+    harnessId: "codex",
+    withTokenService: true,
+    platform,
+  });
+  await requestGatewayTurns(context, topology, "codex");
+  return topology;
 }
 
 export function registerProviderLifecycleTest(workflow) {

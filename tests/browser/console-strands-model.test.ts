@@ -87,7 +87,6 @@ async function boxFixture(t: TestContext, guidedProvisioning: boolean) {
   if (!guidedProvisioning) {
     Object.assign(computeDriver, { agentProvisioning: undefined });
   }
-  computeDriver.discoverHarnessModels = async () => [];
   // Even an unexpected Kubernetes read cannot initialize an in-cluster client.
   assert.ok(Reflect.set(computeDriver, "apiClients", Promise.resolve({})));
   const configurationDriver = createTestConfigurationDriver({ exact: true });
