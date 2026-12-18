@@ -6560,11 +6560,9 @@ export class KubernetesComputeDriver implements ComputeDriver {
       }
       if (!externallyManaged && !this.preprovisionedNamespace) {
         const current = await this.getNamespace(name);
-        if (current !== undefined) {
+        if (current !== undefined && !this.namespaceAcceptsWork(current)) {
           this.verifyNamespaceOwnership(current, ownership, false);
-          if (!this.namespaceAcceptsWork(current)) {
-            return result;
-          }
+          return result;
         }
         const desired = this.manifest("v1", "Namespace", name.name, ownership);
         desired.metadata.labels = {
@@ -6763,10 +6761,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     return namespace;
   }
 
-  private namespaceAcceptsWork(observed: {
-    readonly status?: { readonly phase?: string };
-    readonly metadata: { readonly deletionTimestamp?: string };
-  }): boolean {
+  private namespaceAcceptsWork(observed: ManagedKubernetesObject<"Namespace">): boolean {
     return observed.status?.phase === "Active" && observed.metadata.deletionTimestamp === undefined;
   }
 
