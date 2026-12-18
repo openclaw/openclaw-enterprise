@@ -42,6 +42,10 @@ shared project, grant only the permissions needed for your models.
 
 Enable [Workload Identity Federation for GKE](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/workload-identity).
 On Standard clusters, use a node pool with the GKE metadata server enabled.
+Set `iam.gke.io/gke-metadata-server-enabled: "true"` under
+`controlPlane.nodeSelector` in the Helm values. Omit this selector on Autopilot.
+This controls scheduling. OCC does not yet verify which identity the metadata
+server supplies. Use an isolated test project without node impersonation grants.
 The following principal assumes that the cluster belongs to `PROJECT`.
 
 ```bash
@@ -110,8 +114,8 @@ Token Service. The Worker needs no Google impersonation grant.
    Use the [Vertex AI base URL](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/migrate/openai/overview)
    for your project and region. For example, replace `PROJECT_ID` in
    `https://us-central1-aiplatform.googleapis.com/v1/projects/PROJECT_ID/locations/us-central1/endpoints/openapi`.
-2. Create an Installation **Google workload identity** Connection Template
-   from the editor. Check the preview: it must approve only the inference
+2. Create a **Google workload identity** Connection Template in the editor.
+   Select it alongside any other accepted Templates. Check the preview for the inference
    `POST` to that host on port 443 at the base path plus `/chat/completions`.
    Choose **Specific models**, clear **Show only models listed for the selected
    credential** and enter an enabled model ID. This tests inference without
@@ -121,7 +125,8 @@ Token Service. The Worker needs no Google impersonation grant.
    Select **Create Source**. OCC requests the first token now. On failure,
    check the issuer, audience, API ServiceAccount subject and impersonation grant.
 4. Grant the creator `read` and `operate` on the Source. In **Create Agent**,
-   choose the provider, Dedicated OpenClaw, the Source and model. Deploy. Ask
+   choose the provider and Dedicated OpenClaw. Under **Model credential**,
+   select the Source. Choose a model and deploy. Ask
    the Agent to call a tool and check the target identity in Cloud Audit Logs
    with Data Access logging enabled. If inference fails after enrollment, check
    the model, region, account permissions and the Template's exact path.

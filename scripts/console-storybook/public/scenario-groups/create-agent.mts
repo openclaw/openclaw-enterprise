@@ -41,8 +41,9 @@ import {
   previewChannelProxyCredential,
   previewModelSources,
   previewResearchAccount,
-  previewWorkloadIdentity,
   previewTemplateSource,
+  previewVertexAccount,
+  previewWorkloadIdentity,
 } from "./credential-sources.mts";
 
 type RepositoryOption = RepositoryOptionListResponse["data"][number];
@@ -479,27 +480,32 @@ export const createAgentFormScenarios = {
   createWorkloadIdentityProvider: {
     ...providerForm,
     name: "Vertex AI with Google workload identity",
-    initialCredentialSources: [previewWorkloadIdentity, ...providerForm.initialCredentialSources],
+    observabilityDenied: true,
+    initialCredentialSources: [
+      previewWorkloadIdentity,
+      previewVertexAccount,
+      ...providerForm.initialCredentialSources,
+    ],
     actions: [
       ...providerForm.actions,
       { selector: "#model-provider", value: "mpr_00000000-0000-4000-8000-000000000031" },
     ],
     description:
-      "Select the team's registered service account for a saved Vertex AI provider. No key or consent is needed.",
+      "A Namespace member can use a registered service account or an OAuth account for Vertex AI.",
     steps: [
-      "Choose Research Vertex. Verify that Gemini Flash is available and that unrelated keys are absent. Switch to Research inference to clear the service account.",
+      "Switch from Vertex account to Research Vertex in Model credential. Choose Gemini Flash.",
+      "Add new credential offers OAuth, not service account registration. Cancel and check that Research Vertex stays selected.",
     ],
   },
   createOAuthModelProvider: {
     ...oauthProviderForm,
-    name: "Saved provider with an OAuth account",
+    name: "Saved provider with a key and an account",
     initialCredentialSources: [previewResearchAccount, ...providerForm.initialCredentialSources],
-    description:
-      "Use an existing account or connect another account with the provider’s OAuth template.",
+    description: "Select a key or an OAuth account for the same provider.",
     steps: [
-      "Choose Connect account… and select Research client. Check that the form requests no API key. Cancel.",
-      "Choose Research account. Check the discovered models and set the default.",
-      "Switch to Research inference. Check that the account clears and the picker offers API keys instead.",
+      "Choose Research key · 32B only. Switch to Research account in the same picker. Three models replace one.",
+      "Choose Add new credential… and Research sign-in. Select Research client. Cancel before sign-in.",
+      "Switch to Research inference. Check that the picker now offers only keys.",
     ],
   },
   createOAuthModelProviderDenied: {
@@ -517,7 +523,7 @@ export const createAgentFormScenarios = {
     nativeWorkerSupport: false,
     openclawExecutionModes: [],
     description:
-      "The catalog includes Research OAuth, but this proxy supports only the built-in OpenAI preset.",
+      "The catalog includes Research shared, but this proxy supports only the built-in OpenAI preset.",
     steps: [
       "Check that Provider offers no saved providers and Add model provider is hidden.",
       "Choose Research model under Model credential. Check that Codex uses an OpenAI API key.",

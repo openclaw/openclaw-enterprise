@@ -495,11 +495,16 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
   });
   let delayHistoryLookup = scenario.navigationAgentHistory === true;
   let misrouteLookup = scenario.navigationAgentLookupMismatch === true;
+  const administer =
+    !scenario.readOnlyPermissionSummary &&
+    !scenario.observabilityDenied &&
+    !scenario.namespaceDeleteDenied;
   const templates = createConnectionTemplateFixture(
     scenario.oauthCatalog,
     createdAt,
     namespaceId,
     nextId,
+    administer,
   );
   const presets = createPresetFixtures(scenario, namespaceId);
   const networkPolicy = createNetworkPolicyFixture(scenario, {
@@ -1319,14 +1324,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
           agents: {
             create: !scenario.readOnlyPermissionSummary && !scenario.agentCreateRestricted,
           },
-          // A read-only member is no Installation administrator either, nor is a member refused
-          // Namespace delete.
-          installation: {
-            administer:
-              !scenario.readOnlyPermissionSummary &&
-              !scenario.observabilityDenied &&
-              !scenario.namespaceDeleteDenied,
-          },
+          installation: { administer },
         });
       }
       if (resource === "agent-capabilities" && method === "GET") {

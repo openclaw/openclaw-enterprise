@@ -2994,8 +2994,7 @@ export const sandboxPolicies = occSchema.table(
       .onUpdate("restrict"),
     check(
       "sandbox_policies_document_valid",
-      sql`occ.sandbox_policy_is_valid(${table.document} - 'repositoryNetworkPolicy', ${table.id}, ${table.namespaceId}, ${table.agentId}, ${table.version})
-        AND (NOT (${table.document} ? 'repositoryNetworkPolicy') OR occ.sandbox_repository_grants_are_valid(${table.document}->'repositoryNetworkPolicy'))`,
+      sql`occ.sandbox_policy_is_valid(${table.document}, ${table.id}, ${table.namespaceId}, ${table.agentId}, ${table.version})`,
     ),
   ],
 );
@@ -3240,9 +3239,6 @@ export const modelProviders = occSchema.table(
     discovery: text("discovery").$type<NonNullable<ModelProvider["discovery"]>>(),
     models: jsonb("models").$type<ModelProvider["models"]>().notNull(),
     defaultModelId: text("default_model_id"),
-    connectionTemplateId: text("connection_template_id")
-      .notNull()
-      .references(() => connectionTemplates.installationTemplateId, { onDelete: "restrict" }),
   },
   (table): PgTableExtraConfigValue[] => [
     check("model_providers_id_check", sql`${table.id} ~ ${identifierPatterns.modelProvider}`),
@@ -3271,6 +3267,19 @@ export const modelProviders = occSchema.table(
       )`,
     ),
   ],
+);
+
+export const modelProviderTemplates = occSchema.table(
+  "model_provider_templates",
+  {
+    modelProviderId: text("model_provider_id")
+      .notNull()
+      .references(() => modelProviders.id, { onDelete: "cascade" }),
+    connectionTemplateId: text("connection_template_id")
+      .notNull()
+      .references(() => connectionTemplates.installationTemplateId, { onDelete: "restrict" }),
+  },
+  (table) => [primaryKey({ columns: [table.modelProviderId, table.connectionTemplateId] })],
 );
 
 export const staticKeyTemplateVersions = occSchema.table(

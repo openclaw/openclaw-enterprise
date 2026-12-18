@@ -6,7 +6,7 @@ import {
 } from "./credential-source-metadata.mjs";
 import { button, element, setUnavailable, statusBlock, validateFields } from "./dom.mjs";
 import { createDeviceLogin, type DeviceLogin } from "./agents/device-login.mjs";
-import { isOAuthTemplate } from "./credential-consent.mjs";
+import { isOAuthTemplate, templateChoiceLabel } from "./credential-consent.mjs";
 import type { NamespacePageContext } from "./namespaces.mjs";
 import type { ConsolePageContext } from "./page-context.mjs";
 import {
@@ -484,7 +484,10 @@ export function renderCredentialSources(context: Context) {
     const { current, cancel } = modal;
     const { choice, form, submit, details, result, reset, showStatic, createStaticSource } =
       createSourceForm(context, modal, {
-        templates,
+        templates: templates.map((template) => ({
+          id: template.id,
+          displayName: templateChoiceLabel(template, templates, true),
+        })),
         templateDiscoveryFailed,
         onBusy(busy) {
           pending = busy;

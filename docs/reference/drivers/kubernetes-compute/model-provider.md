@@ -4,9 +4,9 @@
 
 Open **Model providers** in the Console sidebar. If you can create Agents in
 the selected Namespace, you can browse saved providers, model names, IDs and
-defaults without a credential. The list includes providers whose Connection
-Template still approves the inference request. Your credential determines
-which models the endpoint lets you use.
+defaults without a credential. A provider appears while at least one of its
+Connection Templates approves the inference request. Your credential determines
+which models you can use.
 
 Installation administrators see the full catalog, including providers that
 need a Template update. To publish a provider, choose **Add model provider**,
@@ -24,25 +24,27 @@ On supported Installations, administrators can also select
 **Create Agent → Basics → Add model provider**.
 The same editor publishes to the Installation catalog.
 The form selects the provider if it is available to the Namespace and supports
-a Harness. You can then select a Namespace Credential Source that uses its Template.
+a Harness.
 
 | Request at the host root                 | API format                                                                            | Dedicated Harness on OpenShell |
 | ---------------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------ |
 | `POST /responses` with `input`           | [OpenAI Responses](https://platform.openai.com/docs/api-reference/responses/create)   | Codex or OpenClaw              |
 | `POST /chat/completions` with `messages` | [OpenAI Chat Completions](https://platform.openai.com/docs/api-reference/chat/create) | OpenClaw                       |
 
-Check the preview. Select an Installation-wide Connection Template that
-approves the inference POST, including the host, port and path.
+Check the preview. Select one or more Installation-wide Connection Templates.
+Each must approve the inference POST, including the host, port and path.
+Choose the methods your endpoint accepts:
 
 - **API key**: Select or create a Static Template. Use a DNS name or a
   [private IPv4 address](../../credential-sources/managed-static.md#custom-openai-compatible-endpoints).
 - **[Google workload identity](../../../guides/console/google-workload-identity.md)**:
-  Select a matching Template and a ready Namespace Source. OCC TokenService
-  impersonates the Google service account on the Source. No sign-in is required.
+  An Installation administrator creates the Namespace Source in **Credentials**.
+  OCC TokenService impersonates the Google service account on that Source.
 - **OAuth account**: [Set up a manual OAuth Template and Client](../../connection-templates.md)
   first. Use a DNS name and explicitly select `POST` for the inference path.
-  In **Create Agent**, select a connected Namespace account or choose
-  **Connect account…**. Do not enter an API key.
+
+In **Create Agent**, select one **Model credential**. To add a key or sign in,
+select **Add new credential…**. Choose a Template if several support enrollment here.
 
 For OAuth, both the Template at sign-in and its current version must approve
 the request. Reconnect if the issuer or token URL changes, or if the original
@@ -69,17 +71,19 @@ OCC lists models from the API Pod, independently of Compute. The provider must
 be reachable from that Pod for discovery to work. OCC rejects redirects and
 limits the lookup to 10 seconds, 4 MiB per response, 10 pages and 10,000 IDs.
 
-Provider responses include `credentialType` from the Template. For Agent creation
-or provisioning, send `modelProviderId` and select the matching Namespace Source
-with `harnessAuth.sourceId`. The Source must use that Template even if another
-Template approves the same request. On update, omit `modelProviderId` to keep
-the selection or send `null` to clear it. If you clear an OAuth provider,
-replace or remove its account binding in the same update.
+The provider API reads and writes `connectionTemplateIds`. The Namespace
+catalog omits IDs of Templates that no longer approve the request.
+
+To create or provision an Agent, send `modelProviderId` and one Namespace Source
+in `harnessAuth.sourceId`. OCC checks that Source's own Template. Another
+Template cannot authorize the Source, even for the same URL. On update, omit
+`modelProviderId` to keep the selection or send `null` to clear it. If you clear
+a provider that uses OAuth, replace or remove its account binding in the same update.
 
 On each deployment, OCC resolves the selected IDs and current settings
 without listing models again.
-Removing a specific model or withdrawing Template approval can block the next
-deployment. Running revisions keep their saved route and models.
+Removing a selected model or the Source's Template can block the next deployment.
+OCC does not switch credentials. Running revisions keep their saved route and models.
 A named provider rejects inline Harness overrides.
 
 ## Defaults without a saved provider

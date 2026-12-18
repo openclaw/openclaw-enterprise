@@ -1930,7 +1930,9 @@ test(
       [152, "preModelProviderDiscovery"],
       [153, "prePlatformDrivers"],
       [154, "preOAuthModelProviders"],
-      [155, "preGcpWorkloadIdentity"],
+      [155, "preRetireSavedRepositoryPolicy"],
+      [156, "preModelProviderTemplates"],
+      [157, "preGcpWorkloadIdentity"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -2762,25 +2764,11 @@ test(
     assert.deepEqual(await readEgress(upgraded), egress);
     assert.deepEqual(await readPolicy(upgraded), policy);
 
-    const saved = {
-      ...policy,
-      version: policy.version + 1,
-      repositoryNetworkPolicy: [{ repository: "example/project", access: "read" }],
-    };
-    assert.equal(
-      (
-        await db.app.query(
-          "UPDATE occ.sandbox_policies SET version=$1,document=$2 WHERE agent_id=$3",
-          [saved.version, saved, agent],
-        )
-      ).rowCount,
-      1,
-    );
     const after = await historySnapshot(db);
     assert.deepEqual(await runHistoryCommand(db, "production"), { ok: true, history: "completed" });
     assert.deepEqual(await historySnapshot(db), after);
     assert.deepEqual(await readEgress(), egress);
-    assert.deepEqual(await readPolicy(), saved);
+    assert.deepEqual(await readPolicy(), policy);
     assert.deepEqual(await readStatic(), staticMetadata);
 
     const restored = await restoreHistoryArchive(
@@ -2795,7 +2783,7 @@ test(
     assert.deepEqual(await historyReceipts(restored.migrator), after.receipts);
     assert.deepEqual(await readStatic(restored), staticMetadata);
     assert.deepEqual(await readEgress(restored), egress);
-    assert.deepEqual(await readPolicy(restored), saved);
+    assert.deepEqual(await readPolicy(restored), policy);
   },
 );
 
@@ -4003,7 +3991,9 @@ test(
       [152, "preModelProviderDiscovery"],
       [153, "prePlatformDrivers"],
       [154, "preOAuthModelProviders"],
-      [155, "preGcpWorkloadIdentity"],
+      [155, "preRetireSavedRepositoryPolicy"],
+      [156, "preModelProviderTemplates"],
+      [157, "preGcpWorkloadIdentity"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -4433,8 +4423,11 @@ test(
         };
         if (history === "preOAuthSourcePublication") {
           await assertOAuthSourcePublicationUpgrade(db, namespaceId, upgrade);
-        } else if (history === "preOAuthModelProviders") {
-          // Replacing the Template foreign key must preserve an existing static catalog.
+        } else if (
+          history === "preOAuthModelProviders" ||
+          history === "preModelProviderTemplates"
+        ) {
+          // The provider must keep the same Template, and existing keys must stay static.
           const providerId = `mpr_${randomUUID()}`;
           const before = await db.app.query(
             `WITH template AS (
@@ -4452,10 +4445,14 @@ test(
             [`ctp_${randomUUID()}`, providerId],
           );
           await upgrade();
-          const after = await db.app.query("SELECT * FROM occ.model_providers WHERE id=$1", [
-            providerId,
-          ]);
-          assert.deepEqual(after.rows, before.rows);
+          const after = await db.app.query(
+            `SELECT p.*, t.connection_template_id, v.mode FROM occ.model_providers p
+             JOIN occ.model_provider_templates t ON t.model_provider_id = p.id
+             JOIN occ.static_key_template_versions v ON v.template_id = t.connection_template_id
+             WHERE p.id = $1 AND v.version = 1`,
+            [providerId],
+          );
+          assert.deepEqual(after.rows, [{ ...before.rows[0], mode: "static" }]);
         } else if (!beforeTemplates && !beforeNetwork) {
           await upgrade();
         }
@@ -4740,49 +4737,6 @@ test(
             code: "23514",
             constraint: "agent_revisions_credential_deployment",
           });
-          // A valid saved repository policy cannot be combined with
-          // a model-only deployment, even when an application-role writer bypasses OCC.
-          const currentPolicy = (
-            await db.app.query("SELECT document FROM occ.sandbox_policies WHERE agent_id=$1", [
-              original.agent_id,
-            ])
-          ).rows[0].document;
-          const savedPolicy = {
-            ...currentPolicy,
-            version: currentPolicy.version + 1,
-            repositoryNetworkPolicy: [],
-          };
-          // Keep this refused write probe from changing the later upgrade's policy fixture.
-          await db.app.query("BEGIN");
-          try {
-            await db.app.query(
-              "UPDATE occ.sandbox_policies SET version=$1,document=$2 WHERE agent_id=$3",
-              [savedPolicy.version, savedPolicy, original.agent_id],
-            );
-            await assert.rejects(
-              insert(
-                {
-                  ...spec,
-                  sandbox_policy: {
-                    version: savedPolicy.version,
-                    driverId: "sandbox",
-                    implementation: "openshell",
-                    defaults: {},
-                    additions: [],
-                    repositoryNetworkPolicy: {
-                      version: 1,
-                      grants: [],
-                      identity: '{"version":1,"grants":[]}',
-                    },
-                  },
-                },
-                4,
-              ),
-              { code: "23514", constraint: "agent_revisions_credential_deployment" },
-            );
-          } finally {
-            await db.app.query("ROLLBACK");
-          }
           await assertDeploymentBinaries(spec, insert);
         }
       });
@@ -6880,7 +6834,9 @@ test(
       [152, "preModelProviderDiscovery"],
       [153, "prePlatformDrivers"],
       [154, "preOAuthModelProviders"],
-      [155, "preGcpWorkloadIdentity"],
+      [155, "preRetireSavedRepositoryPolicy"],
+      [156, "preModelProviderTemplates"],
+      [157, "preGcpWorkloadIdentity"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7130,7 +7086,9 @@ test(
       [152, "preModelProviderDiscovery"],
       [153, "prePlatformDrivers"],
       [154, "preOAuthModelProviders"],
-      [155, "preGcpWorkloadIdentity"],
+      [155, "preRetireSavedRepositoryPolicy"],
+      [156, "preModelProviderTemplates"],
+      [157, "preGcpWorkloadIdentity"],
     ]) {
       assert.ok(Object.hasOwn(catalogs, history), `Missing catalog for ${history}`);
       histories.set(prefix, history);
@@ -7983,7 +7941,9 @@ test(
       [152, "preModelProviderDiscovery"],
       [153, "prePlatformDrivers"],
       [154, "preOAuthModelProviders"],
-      [155, "preGcpWorkloadIdentity"],
+      [155, "preRetireSavedRepositoryPolicy"],
+      [156, "preModelProviderTemplates"],
+      [157, "preGcpWorkloadIdentity"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -8184,7 +8144,9 @@ test(
           history === "preAgentRevisionDevelopment" ||
           history === "preAdminSelectedMcpRecipients" ||
           history === "preModelProviderBasePaths" ||
-          history === "preModelProviderDiscovery"
+          history === "preModelProviderDiscovery" ||
+          history === "preRetireSavedRepositoryPolicy" ||
+          history === "preModelProviderTemplates"
         ) {
           // Fail after the only ALTER to verify rollback of the new column or replaced constraint.
           rollbackEvent = "ddl_command_end";
@@ -8235,6 +8197,8 @@ test(
           failAt =
             "IF to_regclass('occ.model_providers') IS NULL OR NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'occ.agents'::regclass AND attname = 'model_provider_id') THEN RETURN; END IF;";
         } else if (history === "preGcpWorkloadIdentity") {
+          // The second ALTER installs the Source constraint. Fail after it to roll back both tables.
+          rollbackEvent = "ddl_command_end";
           failAt =
             "IF NOT EXISTS (SELECT FROM pg_constraint WHERE conname='credential_sources_workload_identity_valid') THEN RETURN; END IF;";
         } else if (history === "preOAuthModelProviders") {
@@ -9916,20 +9880,6 @@ test(
       );
     assert.ok((await read()).length > 0);
     await write(32);
-    // Keep scoped repository grants while increasing ordinary network-rule capacity.
-    await db.app.query(
-      "UPDATE occ.sandbox_policies SET version=version+1, document=jsonb_set(jsonb_set(document,'{version}',to_jsonb(version+1)),'{repositoryNetworkPolicy}',$2::jsonb) WHERE namespace_id=$1",
-      [
-        namespaceId,
-        JSON.stringify([
-          {
-            repository: "example/project",
-            access: "read",
-            apiLimits: { issues: "none", pull_requests: "read" },
-          },
-        ]),
-      ],
-    );
     const retained = await read();
     await assert.rejects(write(33), {
       code: "23514",

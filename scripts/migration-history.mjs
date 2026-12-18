@@ -408,6 +408,12 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preOAuthModelProviders";
   }
   if (count === 155 && completedCount > 155) {
+    return "preRetireSavedRepositoryPolicy";
+  }
+  if (count === 156 && completedCount > 156) {
+    return "preModelProviderTemplates";
+  }
+  if (count === 157 && completedCount > 157) {
     return "preGcpWorkloadIdentity";
   }
   if (count === completedCount) {

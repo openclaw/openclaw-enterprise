@@ -3,8 +3,9 @@
 Installation administrators manage Templates under **Credentials → Connection templates**.
 
 [Saved Model Providers](drivers/kubernetes-compute/model-provider.md#saved-model-providers)
-require Installation-wide Static, [Google workload identity](../guides/console/google-workload-identity.md)
-or manual OAuth Templates. Approve the inference `POST`, not discovery’s `GET`.
+can offer multiple Installation-wide Templates: Static, manual OAuth or
+[Google workload identity](../guides/console/google-workload-identity.md).
+Each must approve the inference `POST`, not discovery’s `GET`.
 
 For OAuth, [save the Template](#create-a-template), [register the callback](#register-the-callback)
 and register a compatible Client. At sign-in, select an Installation or Namespace Client.
@@ -246,7 +247,7 @@ Connect through the API in three steps.
    with Namespace `credential_source:create` permission. For manual OAuth plugin slots,
    supply `pluginId` and `slotId` to list manual Templates permitting at least one slot request.
    Unknown or ambiguous slots return no matches. A single parameter returns `400`.
-   Results can include Static and Google workload identity Templates. For OAuth, choose a configured
+   Only Installation administrators see Google workload identity Templates here. For OAuth, choose a configured
    `manual` or `mcp_discovery` Template with `current.redirectUri`.
 2. List compatible clients with `GET /namespaces/{namespaceId}/connections/oauth-clients`
    and the `connectionTemplateId` query parameter. Send the chosen template and

@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-18"
-last_updated_session: "authoring-run/0b0de614-2088-433a-8731-0a7050f7d94d"
+last_updated_session: "authoring-run/7e913446-3610-477f-aff5-98deffc6bc52"
 ---
 
 # Credential source lifecycle flow
@@ -98,7 +98,7 @@ Failed registrations remain unusable but removable.
 
 OCC binds login to actor, Namespace, optional Agent and TokenService, then claims the PostgreSQL session before polling. After exchange, OCC checks Agent and Source permissions, session version, expiry and TokenService ownership before storage. Expired logins cannot publish; closing a completed session keeps the Source available.
 
-GitHub App Sources follow the [issuance and renewal flow](#issue-and-renew-a-github-installation-token).
+See [GitHub App token renewal](#issue-and-renew-a-github-installation-token).
 
 <a id="3-bind-and-admit-an-agent-revision"></a>
 
@@ -106,15 +106,16 @@ GitHub App Sources follow the [issuance and renewal flow](#issue-and-renew-a-git
 
 `packages/occ/src/harness-auth.ts:authorizeModelSource`, `packages/occ/src/agent-credential-access.ts:authorizeAgentCredentialSources`, `packages/occ/src/agent-deployment-admission.ts:createAgentDeploymentAdmission`, `apps/controller/src/composition/model-credential-presets.ts:resolveModelCredentialPreset`
 
-OCC locks `harnessAuth.sourceId` regardless of binding order. It checks readiness, owner, Namespace and caller and Agent permissions.
+OCC locks `harnessAuth.sourceId` and checks readiness, owner, Namespace and permissions for the caller and Agent.
 
 For [saved providers](../reference/drivers/kubernetes-compute/model-provider.md#saved-model-providers),
-`selectedModelProvider` checks Template identity and inference POST approval.
-OAuth consent must also approve that request and match the current issuer and token URL.
+`selectedModelProvider` checks that the provider lists the Source's own Template
+and that it approves the inference POST. OAuth consent must cover that request
+and match the current issuer and token URL.
 [`compileOpenShellCredentialPolicy`](../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts)
 uses the approved host and port subject to cluster exclusions. Matching plaintext requests can receive credentials.
 
-[Direct bindings](../reference/credential-sources.md#bind-a-source-to-an-agent) require a distinct Source, Sandbox, and Static or configured manual OAuth Template with explicit methods and DNS hosts on port 443. Each names its Source and environment variable. OCC rejects reserved or duplicate `credentialSources[].environment` names, collisions with Secret bindings or normalized Configuration variables, and direct requests matching public Plugin or repository requests; OAuth also requires active matching consent.
+[Direct bindings](../reference/credential-sources.md#bind-a-source-to-an-agent) require a distinct Source, Sandbox, and Static or configured manual OAuth Template with explicit methods and DNS hosts on port 443. OCC rejects reserved or duplicate `credentialSources[].environment` names, collisions with Secret bindings or normalized Configuration variables, and requests matching public Plugin or repository requests. OAuth requires active matching consent.
 
 OCC separates [credential headers](../reference/drivers/credential-proxy.md#properties)
 from [network grants](agent-sandbox-policy.md#1-admit-and-persist-desired-additions).
@@ -130,7 +131,7 @@ Both Drivers restrict protected ports. Model and direct API routes use
   [`supportsStockPolicy`](../../apps/controller/src/drivers/sandbox/strands-box/model.ts)
   checks requests and rejects overlapping bindings.
 
-OCC rechecks all Template versions, then selected Drivers. [PostgreSQL State](../../packages/occ/src/state/postgres-state.ts) locks versions through commit (`409` on mismatch). Changing a revision’s approved requests or versions requires redeployment.
+OCC rechecks Template versions, then Drivers. [PostgreSQL State](../../packages/occ/src/state/postgres-state.ts) locks versions through commit (`409` on mismatch). Redeploy to change approved requests or versions.
 
 <a id="4-resolve-the-source-at-dispatch"></a>
 <a id="pending-native-integration"></a>
@@ -215,13 +216,13 @@ With OpenShell custody, TokenService updates the Workspace Provider, the Proxy c
 
 Failed delivery preserves custody. PATCH audits both outcomes (`503 DEPENDENCY_UNAVAILABLE`). OAuth retries until renewal.
 
-<a id="6-issue-and-renew-a-github-installation-token"></a>
-
 #### Issue and renew a Google access token
 
-[Google workload identity](../guides/console/google-workload-identity.md):
-`OAuthAccountTokens` calls `issueGoogleAccessToken` in the API to impersonate
-the Source’s account at registration and renewal. No refresh token is stored.
+For [Google workload identity](../guides/console/google-workload-identity.md),
+`issueGoogleAccessToken` impersonates the Source’s service account at registration
+and renewal without a refresh token.
+
+<a id="6-issue-and-renew-a-github-installation-token"></a>
 
 #### Issue and renew a GitHub installation token
 
@@ -285,6 +286,7 @@ Retry audit and `credential.resolution_failed` or `credential.delivery_failed` l
 
 ## Changelog
 
+- 2026-12-18 07:21: Check the selected Source's own Template. (authoring-run/7e913446-3610-477f-aff5-98deffc6bc52 - 6a093985fca32cfebd22da37421e32d89dfde66d)
 - 2026-12-18 02:19: Trace API workload impersonation and renewal. (authoring-run/0b0de614-2088-433a-8731-0a7050f7d94d - 51700596c318f4ecd76ff0578a4e30d0a95a909a)
 - 2026-12-18 02:12: Consolidate Template checks at admission. (authoring-run/a802a331-c31b-4b98-9497-096865ff9f2e - 667ecd6141a776f297e9cd083e2a487f124cb0ce)
 - 2026-12-17 22:28: Trace inference approval against original consent and current settings. (authoring-run/25cfba32-f5c4-4473-90c2-6b331e3bdb26 - 0086c25c9a736f3f147373cc498689c2171b68d3)

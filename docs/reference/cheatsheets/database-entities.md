@@ -172,10 +172,16 @@ Stores the scope, authentication method, and current version of each Connection 
 
 ### `model_providers`
 
-Stores the Installation catalog and the Template that approves each inference request.
+Stores each Model Provider's inference endpoint, API format and model catalog.
 
 - `id`, `display_name`, `base_url`, `protocol`
-- `discovery`, `models`, `default_model_id`, `connection_template_id`
+- `discovery`, `models`, `default_model_id`
+
+### `model_provider_templates`
+
+Lists the Installation Connection Templates that each Model Provider accepts.
+
+- `model_provider_id`, `connection_template_id`
 
 ### `static_key_template_versions`
 

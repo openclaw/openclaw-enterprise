@@ -1,7 +1,7 @@
 ---
 created: 2026-10-20
 updated: 2026-12-18
-last_updated_session: authoring-run/a802a331-c31b-4b98-9497-096865ff9f2e
+last_updated_session: authoring-run/7e913446-3610-477f-aff5-98deffc6bc52
 ---
 
 # Console Agent creation
@@ -153,8 +153,8 @@ Native Git uses its GitHub App Client and repository grants independently of
 [Per-repository access](../../guides/topics/agent-sandbox-policy.md#set-github-access-before-the-first-deployment)
 defaults to delegated limits. Add a repository to **Save Agent draft**.
 **Create Agent** warns when you skip available repositories. Select them
-in the draft before deployment to request access. Agent creation accepts
-`repositoryAccess` and rejects a separate `repositoryNetworkPolicy`.
+in the draft before deployment to request access. The Console saves these choices in
+`repositoryAccess`.
 
 Guided provisioning requires Dedicated support and a ready Namespace. It accepts
 a selected or fixed Preset model Source and Configuration bindings. Binding a Plugin
@@ -166,8 +166,9 @@ Retrying after a failed job returns `409` uses a new ID.
 
 Preflight and save send `modelProviderId`. [OCC resolves the models and endpoint at admission](../harness-execution-topology.md#1-freeze-gateway-and-harness-settings).
 
-**Model credential** lists readable, ready Namespace Sources. Saved providers
-match Template ID and Source type. For manual OAuth,
+For a saved provider, **Model credential** lists readable, ready Namespace
+Sources from any of its approved Templates. Only **Add new credential…**
+loads the Templates and asks which to use if several match. For manual OAuth,
 [`harness-auth.mts`](../../../apps/controller/src/console/agents/harness-auth.mts)
 offers browser consent and selects the returned Source. Other Sources follow
 [delivery profile rules](../../reference/credential-sources/managed-static.md#console).
@@ -236,10 +237,7 @@ the response includes `nativeAdmin` and the form offers **Enable browser chat**.
 access checks. A failed permission read adds **Retry permission check**, which
 rereads only that answer. A retry that refuses create shows the refusal a fresh load shows,
 without the form. Failed Agent writes retain Configuration ID
-and lock JSON/Harness for explicit reuse. First legacy GitHub drafts with saved grants
-require **Review saved GitHub access**; failed or unconfirmed review blocks deployment
-until review succeeds or the draft is reloaded and checked. Deployment rejects
-a stale policy version with `409`. Automatic GitHub App access skips this review. Writes never retry automatically; drafts save no version and start no runtime.
+and lock JSON/Harness for explicit reuse. Writes never retry automatically; drafts save no version and start no runtime.
 
 `agents/harness-auth.mjs` edits bindings and shows
 [Credential Source identities](credential-sources.md),
@@ -267,7 +265,9 @@ Switching methods hides that feedback without changing the lookup or saved choic
 
 ## Changelog
 
+- 2026-12-18 07:21: Choose a Template only for enrollment. (authoring-run/7e913446-3610-477f-aff5-98deffc6bc52 - 6a093985fca32cfebd22da37421e32d89dfde66d)
 - 2026-12-18 02:10: Check saved provider support before account enrollment. (authoring-run/a802a331-c31b-4b98-9497-096865ff9f2e - 667ecd6141a776f297e9cd083e2a487f124cb0ce)
+- 2026-12-17 23:40: Remove the separate repository policy review before deployment. (authoring-run/4211d8eb-45c9-4ae9-b086-2aba8668a6c3 - f20897d66e18902b7a3c40992f2158f769be7ea7)
 - 2026-12-17 22:28: Trace account selection for a saved Model Provider. (authoring-run/25cfba32-f5c4-4473-90c2-6b331e3bdb26 - 0086c25c9a736f3f147373cc498689c2171b68d3)
 - 2026-12-17 19:31: Trace model lookup in OCC. (authoring-run/75931e4d-87bc-4be2-a0f7-f0fe3d50ea07 - 211ac0b8321dea31c0534ef95c3d87302aad26fb)
 - 2026-12-16 11:23: Trace adding a provider before choosing its models and default. (authoring-run/2d546e68-2ce6-4639-91fc-91997c9781c5 - 296f1f205e)

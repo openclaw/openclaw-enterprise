@@ -2525,7 +2525,7 @@ export {
   prepareLane,
 };
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.main) {
   runPreparationCli(process.argv.slice(2), { prepareFile, prepareLane }).catch((error) => {
     console.error((error as Error).message);
     process.exitCode = 1;

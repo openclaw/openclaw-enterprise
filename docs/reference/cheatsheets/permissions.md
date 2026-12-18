@@ -46,11 +46,11 @@ SandboxPolicy reads and discovery require Agent and SandboxPolicy `read`.
 Preview, save and live application require Agent `manage_policy`, SandboxPolicy
 `update` and enabled editing. Viewing [restricted requests](../sandbox-policies.md#discovery-and-preview)
 also needs read access to the Agent, its Configuration and each draft Source.
-Live application also requires SandboxPolicy `read`. Ordinary deployment and fresh first deployment
-require SandboxPolicy `read` for saved network policy additions or an explicit
-[repository network policy list](../sandbox-policies.md#repository-network-policy), even an empty list. Deploying an explicit list
-also requires Agent `manage_policy` and SandboxPolicy `update` on the exact
-resources. An Agent update that leaves
+Live application also requires SandboxPolicy `read`. Deployment, including the
+first deployment, requires SandboxPolicy `read` for saved network additions or
+[GitHub App repository access](../sandbox-policies.md#repository-network-policy).
+GitHub App access also requires Agent `manage_policy` and SandboxPolicy `update`
+on the exact resources. An Agent update that leaves
 repository bindings requires SandboxPolicy `read` when saved additions exist.
 
 Namespace, Preset, Agent, ServiceAccount, AgentRevision, and credential

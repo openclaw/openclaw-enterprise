@@ -1,7 +1,10 @@
 import { fixtureError as error, fixtureResponse as response } from "./preview-rules.mts";
 import {
   previewResearchAccount,
+  previewVertexAccount,
   previewWorkloadIdentity,
+  vertexBaseUrl,
+  vertexDestination,
 } from "./scenario-groups/credential-sources.mts";
 
 function entraEndpoints(audience: string) {
@@ -22,6 +25,7 @@ export function createConnectionTemplateFixture(
   createdAt: string,
   namespaceId: string,
   nextId: (prefix: string) => string,
+  administer: boolean,
 ) {
   const githubAppRegistration = {
     appId: "12345",
@@ -455,8 +459,7 @@ export function createConnectionTemplateFixture(
   }
   const providers = new Map<string, Record<string, unknown>>();
   if (mode === "model-providers") {
-    const host = "us-central1-aiplatform.googleapis.com";
-    const path = "/v1/projects/example/locations/us-central1/endpoints/openapi";
+    const vertex = previewVertexAccount.consent;
     const { connectionTemplateId, type } = previewWorkloadIdentity;
     templates.push({
       id: connectionTemplateId,
@@ -467,16 +470,38 @@ export function createConnectionTemplateFixture(
         version: 1,
         createdAt,
         mode: type,
-        destinations: [{ method: "POST", host, port: 443, path: path + "/chat/completions" }],
+        destinations: [{ ...vertexDestination, method: "POST" }],
       },
+    });
+    templates.push({
+      id: previewVertexAccount.connectionTemplateId,
+      displayName: "Vertex sign-in",
+      createdAt,
+      current: {
+        ...existingGoogle.current,
+        ...callbackSettings(false, vertex.issuer),
+        templateId: previewVertexAccount.connectionTemplateId,
+        scopes: vertex.requestedScopes,
+        destinations: vertex.destinations,
+      },
+    });
+    oauthClients.push({
+      kind: "oauth2",
+      id: vertex.oauthClientId,
+      displayName: "Vertex client",
+      namespaceId,
+      issuer: vertex.issuer,
+      allowedTokenUrls: [vertex.tokenUrl],
+      clientId: vertex.clientId,
+      tokenEndpointAuthMethod: "client_secret_post",
+      createdAt,
     });
     const vertexId = "mpr_00000000-0000-4000-8000-000000000031";
     providers.set(vertexId, {
       id: vertexId,
       displayName: "Vertex AI",
-      connectionTemplateId,
-      credentialType: type,
-      baseUrl: "https://" + host + path,
+      connectionTemplateIds: [connectionTemplateId, previewVertexAccount.connectionTemplateId],
+      baseUrl: vertexBaseUrl.href,
       protocol: "openai-completions",
       models: [{ id: "google/gemini-2.5-flash", name: "Gemini Flash" }],
       settingsFingerprint: "31".repeat(32),
@@ -514,7 +539,7 @@ export function createConnectionTemplateFixture(
         "chat/completions",
         [{ id: "llama-3.3-70b", name: "Llama 3.3 70B" }, { id: "mistral-small" }],
       ],
-      ["27", "Research OAuth", researchHost, "responses", [], researchOAuth],
+      ["27", "Research shared", researchHost, "responses", [], researchOAuth],
     ] as const) {
       const uuid = "00000000-0000-4000-8000-0000000000" + suffix;
       const connectionTemplateId = "ctp_" + uuid;
@@ -536,8 +561,9 @@ export function createConnectionTemplateFixture(
       providers.set(id, {
         id,
         displayName,
-        connectionTemplateId,
-        credentialType: oauth ? previewResearchAccount.type : "static",
+        connectionTemplateIds: oauth
+          ? ["ctp_00000000-0000-4000-8000-000000000024", connectionTemplateId]
+          : [connectionTemplateId],
         baseUrl: `https://${host}:${port}/v1`,
         protocol: method === "responses" ? "openai-responses" : "openai-completions",
         discovery: method === "responses" ? "all" : "specific",
@@ -594,12 +620,9 @@ export function createConnectionTemplateFixture(
       ) {
         return error(409);
       }
-      const current = templates.find((t) => t.id === settings.connectionTemplateId)?.current;
       const saved = {
         id,
         ...settings,
-        credentialType:
-          isRecord(current) && current.mode !== "manual" ? current.mode : "oauth2-refresh-token",
         settingsFingerprint: crypto.randomUUID().replaceAll("-", "").repeat(2),
       };
       providers.set(id, saved);
@@ -615,6 +638,7 @@ export function createConnectionTemplateFixture(
           (template) =>
             (!template.namespaceId || template.namespaceId === namespaceId) &&
             isRecord(template.current) &&
+            (administer || template.current.mode !== "gcp-workload-identity") &&
             (!pluginId ||
               (query?.get("slotId") === "account" &&
                 accountPlugins.get(String(template.id)) === pluginId)),

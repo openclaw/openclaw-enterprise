@@ -182,6 +182,34 @@ export const previewWorkloadIdentity = {
   serviceAccountEmail: "vertex@example.iam.gserviceaccount.com",
   connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000031",
 } satisfies CredentialSourceResponse["data"];
+export const vertexBaseUrl = new URL(
+  "https://us-central1-aiplatform.googleapis.com/v1/projects/example/locations/us-central1/endpoints/openapi",
+);
+export const vertexDestination = {
+  host: vertexBaseUrl.hostname,
+  port: 443,
+  path: vertexBaseUrl.pathname + "/chat/completions",
+};
+const vertexAccountId = "cs_00000000-0000-4000-8000-000000000032";
+const cloudScope = ["https://www.googleapis.com/auth/cloud-platform"];
+export const previewVertexAccount = {
+  ...previewResearchAccount,
+  id: vertexAccountId,
+  ref: { ...previewResearchAccount.ref, id: vertexAccountId },
+  name: "Vertex account",
+  connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000032",
+  consent: {
+    ...previewResearchAccount.consent,
+    issuer: "https://accounts.google.com",
+    tokenUrl: "https://oauth2.googleapis.com/token",
+    oauthClientId: "ccr_00000000-0000-4000-8000-000000000032",
+    clientId: "vertex-demo",
+    requestedScopes: cloudScope,
+    grantedScopes: cloudScope,
+    destinations: [{ ...vertexDestination, methods: ["POST"] }],
+  },
+} satisfies OAuthSource;
+
 export const credentialSourceScenarios = {
   credentialsWorkloadIdentity: {
     group: "Pages/Credentials",

@@ -6,18 +6,21 @@ rfc: ../rfcs/20261218-gcp-workload-identity.md
 
 - **Owner:** stevenlee-oai
 - **Scope:** [RFC](../rfcs/20261218-gcp-workload-identity.md) · [Review](https://github.com/openclaw/openclaw-enterprise/pull/8912)
-- **Status:** Implemented. Live Google verification pending.
+- **Status:** Partially implemented. Federation source validation and live Google verification are pending.
 
 ## Delivery
 
 1. **Installation:** Configure the API Pod for Application Default Credentials.
    The [chart](../../deploy/helm/openclaw-enterprise/templates/deployments.yaml)
    adds a token projection and external account file only outside GKE.
+   **Pending (AC-2):** Verify the configured federation source before issuance
+   and renewal. Checking the SDK client type alone cannot exclude node credentials.
 2. **Enrollment:** Register a [Namespace Source](../../docs/reference/credential-sources.md#register-a-source)
    with an immutable target account and Template. Require Installation
    administration before minting. Keep the token out of metadata.
-3. **Deployment:** Use the saved provider's Template and the selected Source
-   to authorize the inference request. The API renews through [TokenService](../../docs/flows/credential-source-lifecycle.md#issue-and-renew-a-google-access-token).
+3. **Deployment:** Check that the provider lists the selected Source's Template
+   and that the Template approves the inference request. The API renews
+   through [TokenService](../../docs/flows/credential-source-lifecycle.md#issue-and-renew-a-google-access-token).
    The Worker and Credential Proxy consume only the target credential.
 
 ## Verification

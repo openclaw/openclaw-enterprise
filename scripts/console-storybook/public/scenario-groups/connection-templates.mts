@@ -371,6 +371,10 @@ export const connectionTemplateScenarios = {
     name: "Namespace member",
     path: "/console/credentials",
     readOnlyPermissionSummary: true,
+    oauthCatalog: "model-providers",
+    steps: [
+      "Select Create Credential Source. Vertex sign-in is available, but the Google workload identity template is not.",
+    ],
     description:
       "A Namespace member can open Credentials. Only Installation administrators see Connection templates and Credential clients.",
   },
@@ -513,6 +517,7 @@ export const connectionTemplateScenarios = {
     oauthCatalog?:
       | "empty"
       | "ready"
+      | "model-providers"
       | "missing-origin"
       | "manual-shared"
       | "mcp-without-iss"
