@@ -1078,6 +1078,7 @@ test(
               )[]
             | undefined,
           roleBindings: (typeof authorsGrant | typeof editorsGrant)[] = [editorsGrant],
+          ownerRole?: "reader",
         ) {
           await app?.close();
           app = await fixture.composeApp(
@@ -1090,6 +1091,7 @@ test(
             {
               iamConfiguration: {
                 ...iamConfiguration,
+                ...(ownerRole === undefined ? {} : { ownerRole }),
                 roles: [{ id: "reader", permissions: ["namespace:read"] }],
                 roleBindings,
               },
@@ -1536,13 +1538,48 @@ test(
           },
         );
 
+        // Pause Namespace creation at its first Reader Role grant.
+        // Resume before awaiting its response, including on assertion failure.
+        async function createDuringGroupChange(
+          name: string,
+          changeGroups: (creating: number, resume: () => Promise<unknown>) => Promise<void>,
+        ) {
+          assert.ok(app);
+          const hold = await fixture.pool.connect();
+          try {
+            await hold.query("BEGIN");
+            const { rows } = await hold.query<{ pid: number }>(
+              "SELECT pg_backend_pid() AS pid FROM occ.iam_roles WHERE namespace_id IS NULL AND name='reader' FOR UPDATE",
+            );
+            assert.equal(rows.length, 1);
+            let resumed: Promise<unknown> | undefined;
+            const resume = () => (resumed ??= hold.query("ROLLBACK"));
+            const duringCreation = waitForLockWaiter(fixture.pool, rows[0]!.pid, name, {
+              queryLike: "%INSERT INTO occ.iam_access_bindings%",
+            }).then((creating) => changeGroups(creating, resume));
+            const [response] = await settled([
+              app.inject({
+                method: "POST",
+                url: "/namespaces",
+                headers: administrator,
+                payload: { name },
+              }),
+              duringCreation.finally(resume),
+            ]);
+            assert.equal(response.statusCode, 201);
+            return response.json<{ data: { id: string } }>().data.id;
+          } finally {
+            hold.release(true);
+          }
+        }
+
         await scenario.test(
           "a pending Namespace grant delays deletion of its recipient Group only",
           async () => {
             const operators = "Operators";
             const analysts = "Analysts";
             const reports = "Reports";
-            const api = await restart(
+            await restart(
               [operators, analysts],
               [
                 { ...authorsGrant, group: { scim: operators } },
@@ -1553,62 +1590,53 @@ test(
             const analystGroup = group(await create(analysts), 201);
             assert.equal(await readNamespace(), 200);
 
-            const hold = await fixture.pool.connect();
-            try {
-              await hold.query("BEGIN");
+            const id = await createDuringGroupChange(reports, async (creating, resume) => {
+              assert.equal((await request("/Groups/" + operatorGroup.id, "DELETE")).status, 204);
+              assert.equal(await readNamespace(), 403);
 
-              // The grant's foreign key check waits for its Role before committing.
-              const { rows } = await hold.query<{ pid: number }>(
-                "SELECT pg_backend_pid() AS pid FROM occ.iam_roles WHERE namespace_id IS NULL AND name='reader' FOR UPDATE",
-              );
-              assert.equal(rows.length, 1);
-              // Also release if a waiter fails, so settled can drain the requests.
-              let released: Promise<unknown> | undefined;
-              const release = () => (released ??= hold.query("ROLLBACK"));
-
-              async function removeGroups() {
-                const creating = await waitForLockWaiter(
-                  fixture.pool,
-                  rows[0]!.pid,
-                  "Reports grant to Analysts",
-                  { queryLike: "%INSERT INTO occ.iam_access_bindings%" },
-                );
-                assert.equal((await request("/Groups/" + operatorGroup.id, "DELETE")).status, 204);
-                assert.equal(await readNamespace(), 403);
-
-                const [removed] = await settled([
-                  request("/Groups/" + analystGroup.id, "DELETE"),
-                  waitForLockWaiter(fixture.pool, creating, "Analysts retirement").finally(release),
-                ]);
-                assert.equal(removed.status, 204);
-              }
-
-              const [response] = await settled([
-                api.inject({
-                  method: "POST",
-                  url: "/namespaces",
-                  headers: administrator,
-                  payload: { name: reports },
-                }),
-                removeGroups().finally(release),
+              const [removed] = await settled([
+                request("/Groups/" + analystGroup.id, "DELETE"),
+                waitForLockWaiter(fixture.pool, creating, "Analysts retirement").finally(resume),
               ]);
-              assert.equal(response.statusCode, 201);
-              const { data } = response.json<{ data: { id: string } }>();
-              assert.equal(await readNamespace(firstSession, data.id), 403);
-              // The grant committed before Analysts lost its members.
-              const { groups, bindings } = await nativeIAM();
-              const subject = groups.find((row) => row.name === analysts);
-              assert.ok(subject);
-              assert.ok(
-                bindings.some(
-                  (row) => row.namespace_id === data.id && row.group_subject_id === subject.id,
-                ),
-              );
-            } finally {
-              hold.release(true);
-            }
+              assert.equal(removed.status, 204);
+            });
+            assert.equal(await readNamespace(firstSession, id), 403);
+            const { groups, bindings } = await nativeIAM();
+            const subject = groups.find((row) => row.name === analysts);
+            assert.ok(subject);
+            assert.ok(
+              bindings.some(
+                (row) => row.namespace_id === id && row.group_subject_id === subject.id,
+              ),
+            );
           },
         );
+
+        await scenario.test("a Namespace grant and an approved rename both commit", async () => {
+          const librarians = { displayName: "Librarians", externalId: "directory-library" };
+          const staff = { ...librarians, displayName: "Library staff" };
+          const scope = { namespace: "Library" };
+          await restart(
+            [librarians, staff],
+            [{ ...authorsGrant, group: { scim: librarians.displayName }, scope }],
+            "reader",
+          );
+          const recipient = group(await create(librarians.displayName, librarians.externalId), 201);
+          const path = "/Groups/" + recipient.id;
+          // The creator's Owner grant pauses before OCE resolves Librarians.
+          const id = await createDuringGroupChange(scope.namespace, async (creating, resume) => {
+            const [response] = await settled([
+              request(path, "PATCH", patch([{ op: "replace", value: staff }])),
+              waitForLockWaiter(fixture.pool, creating, "Librarians rename").finally(resume),
+            ]);
+            const renamedGroup = group(response);
+            assert.equal(renamedGroup.id, recipient.id);
+            assert.equal(renamedGroup.displayName, staff.displayName);
+          });
+          assert.equal(await readNamespace(firstSession, id), 200);
+          assert.equal((await request(path, "DELETE", undefined, staff.externalId)).status, 204);
+          assert.equal(await readNamespace(firstSession, id), 403);
+        });
       },
     );
   },
