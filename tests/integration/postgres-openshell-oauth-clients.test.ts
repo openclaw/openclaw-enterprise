@@ -274,6 +274,7 @@ test(
       const signer = jwtBearerClientInstance(saved);
       let publicKey = sharedRsaKeyPair("reporting").publicKey;
       const tokens = new Set<string>();
+      let loseInitialReply = subject === undefined;
       issuer.setTokenHandler(({ parameters }) => {
         const [header, payload, signature] = (parameters.get("assertion") ?? "").split(".");
         if (
@@ -301,6 +302,9 @@ test(
         }
         const token = randomUUID();
         tokens.add(token);
+        if (loseInitialReply) {
+          return "disconnect";
+        }
         return Response.json({ access_token: token, token_type: "Bearer", expires_in: 3600 });
       });
       try {
@@ -308,12 +312,24 @@ test(
           owner.updateClientSecret({ ...signer, issuer: "another-account" }, key, signal),
           /no longer matches/,
         );
-        const source = await inject("POST", sourcePath, {
-          type: "oauth2-jwt-bearer",
-          name: "Report token",
-          clientId,
-          connectionTemplateId,
-        });
+        const enroll = () =>
+          inject("POST", sourcePath, {
+            type: "oauth2-jwt-bearer",
+            name: "Report token",
+            clientId,
+            connectionTemplateId,
+          });
+        if (loseInitialReply) {
+          // The issuer accepted the assertion, but its reply never reached the Gateway.
+          // A registering Source must block delivery yet remain removable before reenrollment.
+          const interrupted = await enroll();
+          assert.ok([409, 503].includes(interrupted.statusCode), interrupted.body);
+          assert.ok(tokens.size > 0);
+          await checkPendingSource(fixture, true);
+          tokens.clear();
+          loseInitialReply = false;
+        }
+        const source = await enroll();
         assert.equal(source.statusCode, 201, source.body);
         const sourceId: string = source.json().data.id;
         const name = openShellProviderName(sourceId);
@@ -487,8 +503,12 @@ async function deleteSource(
 }
 
 async function checkUnpublishedSource(fixture: Fixture, location: URL, refreshConfigured: boolean) {
-  const { state, namespaceId, inject, sourcePath, owner, client, workspace, signal } = fixture;
   assert.equal(location.searchParams.get("connection"), "failed", location.search);
+  return checkPendingSource(fixture, refreshConfigured);
+}
+
+async function checkPendingSource(fixture: Fixture, refreshConfigured: boolean) {
+  const { state, namespaceId, inject, sourcePath, owner, client, workspace, signal } = fixture;
   const sources = await state.read((view) =>
     view.credentialSources.listCredentialSources(namespaceId),
   );
@@ -506,7 +526,7 @@ async function checkUnpublishedSource(fixture: Fixture, location: URL, refreshCo
   assert.equal(listed.body.includes("backendRef"), false);
   assert.equal(await countSourceBindings(fixture, pending.id), 0);
 
-  // A configured Gateway grant is insufficient for delivery until OCC commits consent.
+  // A configured Gateway grant is insufficient for delivery until OCC publishes the Source.
   const name = openShellProviderName(pending.id);
   const key = openShellSourceCredentialEnvironment(pending.id);
   const refresh = await client.getProviderRefreshStatus(workspace, name, key, signal);
