@@ -149,9 +149,9 @@ Agent access, and configured and live `repositoryAccess` (`repositoryAccessAutho
 It rejects pending withdrawals and unavailable Sources, recording authorized IDs in `preparedSourceIds`.
 
 Under IAM, Namespace, Agent and claim locks, the [Worker](controller-worker.md#5-invoke-compute-while-renewing-the-live-claim)
-rechecks authority and withdrawals. It calls `proxy.configureDeployment` with active binding IDs
-and resolvers, then unlocks before awaiting projections. The Proxy reads injection rules from
-the revision. The Worker verifies projections and adds account metadata. Resolvers recheck before
+rechecks authority and withdrawals, then calls `proxy.configureDeployment` with active binding IDs
+and resolvers. It unlocks before awaiting projections. The Proxy reads the revision’s injection rules.
+The Worker verifies projections and adds trusted OAuth account metadata. Resolvers recheck before
 cached delivery or reads and after fresh reads. `finalizeRevision` audits IAM refusals as `authorization_denial`.
 
 With OCC custody, Worker resolves each Source once per preparation. OpenShell delays attachment
@@ -161,11 +161,11 @@ For [OpenShell custody](../reference/credential-sources/openshell.md), `apps/con
 
 Worker authenticates the Box launcher and verifies access and projections before release. Box reads direct tokens from `credsd://api_<N>`, keeping them out of the launcher environment. Static tokens stay fixed in `-material` without `expires_at`; Box reloads OAuth from `-refresh`. Each mounted file (`material.json` or `tokens.json`) must fit within 64 KiB.
 
-On OpenShell, admission grants every Sandbox process [three OAuth](../reference/credential-sources.md#codex-account-model-requests) or [seven PAT](../reference/credential-sources/managed-static.md#codex-pat) base requests. [Enabled hosted plugins](agent-plugins.md#2-admit-an-immutable-plugin-deployment) add requests to either binding. Both use placeholders. Worker projects trusted OAuth account metadata.
+On OpenShell, admission grants every Sandbox process [three OAuth](../reference/credential-sources.md#codex-account-model-requests) or [seven PAT](../reference/credential-sources/managed-static.md#codex-pat) base requests. [Enabled hosted plugins](agent-plugins.md#2-admit-an-immutable-plugin-deployment) add requests to either binding. Both use placeholders.
 
-Sandbox rejects overlapping public routes and unsupported broad Plugin grants. [Managed MCP](../reference/drivers/credential-proxy.md) limits RPCs and tools to the approved endpoint. For Git, Proxy checks full policy, allowing name-only rules for approved attached Providers. OpenShell derives each policy request ID from Agent revision and Sandbox resource version. Compute waits for policy and credential readiness.
+Sandbox rejects overlapping public routes and unsupported broad Plugin grants. [Managed MCP](../reference/drivers/credential-proxy.md) limits RPCs and tools to the approved endpoint. Proxy checks the full Git policy, allowing name-only rules for approved attached Providers. Policy request IDs combine Agent revision and Sandbox resource version.
 
-[OpenShell Proxy](../../apps/controller/src/drivers/credential-proxy/openshell/driver.ts) reports pending until the supervisor accepts the current configuration. The Worker rechecks readiness until success, rejection or the [deployment deadline](../reference/agents/deployment.md#pending-deployment-progress).
+[OpenShell Proxy](../../apps/controller/src/drivers/credential-proxy/openshell/driver.ts) checks loaded policy and supervisor acceptance. If a ready Provider identifies another process, `getDeploymentStatus` rereads the Sandbox. A confirmed restart defers activation until recheck or [timeout](../reference/agents/deployment.md#pending-deployment-progress). Persistent mismatches fail deployment.
 
 ### 4. Activate and stop the Agent
 
@@ -284,10 +284,11 @@ Retry audit and `credential.resolution_failed` or `credential.delivery_failed` l
 ## Changelog
 
 - 2026-12-17 22:28: Trace inference approval against original consent and current settings. (authoring-run/25cfba32-f5c4-4473-90c2-6b331e3bdb26 - 0086c25c9a736f3f147373cc498689c2171b68d3)
+- 2026-12-16 19:34: Reconcile network and readiness checks. (authoring-run/4dbd5140-d5a7-4f61-abcf-f5ce2bd15be8 - 7a2f6cf2699b63cceb6c66d8faae8c2b0db2ab01)
+- 2026-12-16 17:21: Connect binding and readiness checks. (authoring-run/40fc1ff0-4b4b-434e-9aca-4d446c7b3df2 - dc1e4d2e2793db2afbc7f7fe48f6239a307d0a98)
 - 2026-12-16 00:21: Trace active binding IDs and revision-owned rules. (authoring-run/90742a0c-83ff-45c0-bf50-0488906ae75c - 3115e35ba8476b7b49a147e0fe13b4b6a1fe61d9)
-
 - 2026-12-15 22:55: Trace native binding checks and Provider renewal on OpenShell and Box. (authoring-run/a075746a-72dd-488f-a764-4deb0b43e237 - 8e06d5ad9120e99ed47ac5a87894e5182d0ea842)
-
+- 2026-12-15 20:25: Check process identity after restart. (authoring-run/6d14ded9-6ef3-45a0-ba32-f0b035244914 - 25e92e48ef01515aec3c25b14bf340588dcead00)
 - 2026-12-15 02:36: Wait for supervisor acceptance. (authoring-run/7ed96e52-fc46-47da-b48a-326592a58dc8 - 176ab04b73d1adf50e61a2fdf5706e535adbc27f)
 - 2026-12-15 01:42: Trace OpenShell readiness checks. (authoring-run/ca6cf29d-ed26-4fd3-85a8-c46dfe9bcb43 - debd12fd4fc7cbf69093ad190f25891a519332b5)
 - 2026-12-15 01:03: Trace refusal on both bundled Proxies. (authoring-run/01007061-1c6e-4780-b7ed-4c78d4a24601 - 1f91cb88bb9121a7616874b1a003a5dbb52f5d95)
