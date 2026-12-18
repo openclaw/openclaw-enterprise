@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import test from "node:test";
 import { randomUUID } from "node:crypto";
+import test from "node:test";
 
+import { modelListLookup } from "../../apps/controller/src/connections/model-discovery.ts";
 import { assertApiError } from "../helpers/api-error.ts";
 import type { ModelDiscoveryFixture } from "./secret-api.test.ts";
 
@@ -395,7 +396,9 @@ export function registerModelDiscoveryCases({
     const apiKey = `compatible-discovery-key-${randomUUID()}`;
     const baseUrl = "https://models.example.test/v1";
     let requested = "";
-    t.mock.method(globalThis, "fetch", async (url: string | URL) => {
+    const addresses = ["1.1.1.1"];
+    t.mock.method(modelListLookup, "resolve", async () => [...addresses]);
+    const transport = t.mock.method(globalThis, "fetch", async (url: string | URL) => {
       requested = String(url);
       return Response.json({ data: [{ id: "team/model", display_name: "Team model" }] });
     });
@@ -428,8 +431,32 @@ export function registerModelDiscoveryCases({
     });
     assert.equal(insecure.status, 400);
     assert.equal(responseError(insecure).code, "MODEL_DISCOVERY_INVALID_REQUEST");
+    addresses[0] = "10.1.2.3";
+    const privateFetchCount = transport.mock.callCount();
+    const privateDestination = await request(fixture.app, "POST", path, {
+      body: { provider: "openai", authMethod: "api_key", apiKey, baseUrl },
+    });
+    assert.equal(privateDestination.status, 400);
+    assert.equal(responseError(privateDestination).code, "MODEL_DISCOVERY_INVALID_REQUEST");
+    const loopback = await request(fixture.app, "POST", path, {
+      body: {
+        provider: "openai",
+        authMethod: "api_key",
+        apiKey,
+        baseUrl: "https://127.0.0.1:8443/internal",
+      },
+    });
+    assert.equal(loopback.status, 400);
+    assert.equal(responseError(loopback).code, "MODEL_DISCOVERY_INVALID_REQUEST");
+    assert.equal(transport.mock.callCount(), privateFetchCount);
     assert.equal(
-      JSON.stringify([refused.body, insecure.body, fixture.auditSink.events]).includes(apiKey),
+      JSON.stringify([
+        refused.body,
+        insecure.body,
+        privateDestination.body,
+        loopback.body,
+        fixture.auditSink.events,
+      ]).includes(apiKey),
       false,
     );
   });

@@ -209,11 +209,9 @@ export function pluginCredentialRequests(
       (destination) =>
         destination.host === host &&
         destination.port === port &&
-        ("method" in destination
-          ? template.mode === "static" &&
-            destination.method === "POST" &&
-            pathCovered(path, destination.path)
-          : template.mode === "mcp_discovery" && destination.path === path),
+        (template.mode === "static"
+          ? destination.methods?.includes("POST") && pathCovered(path, destination.path)
+          : template.oauthMetadata.setup === "mcp_discovery" && destination.path === path),
     );
     if (!approved) {
       throw new ResourceStateConflictError(

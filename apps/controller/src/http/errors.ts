@@ -690,7 +690,7 @@ const MODEL_DISCOVERY_MESSAGES: Record<ModelDiscoveryError["reason"], string> = 
   credentials_rejected:
     "The provider rejected model discovery. Check the selected credential and its permission to list models, then retry or enter a model ID manually.",
   invalid_request:
-    "The model list URL must be an HTTPS base URL without a username, password, query, or fragment. Only an OpenAI API key can set it.",
+    "The model list URL must be a public HTTPS base URL without a username, password, query, or fragment. Its name must resolve only to public addresses. Only an OpenAI API key can set it.",
   rate_limited:
     "The provider rate-limited model discovery. Wait and retry, or enter a model ID manually.",
   invalid_response:

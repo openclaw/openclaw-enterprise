@@ -184,7 +184,7 @@ RUN echo 'ef0f4c95a58df3ad3c028ca803b067a017f61f993f79a0e00837a471fdc26fe2  /tmp
 # Keep the reviewed Codex 0.164.0 (seccomp profile and artifact rules) until OCE moves to the
 # Codex the pinned OpenClaw bundles. Remove this pin with that upgrade.
 COPY deploy/runtime/stock-codex-0.164.0-dependency-pin.patch /tmp/stock-codex-0.164.0-dependency-pin.patch
-RUN echo 'ff9db6abfacba1b9b8547495bdba6b6fb7c8d3f8cf598ba548c5e97b88bbe041  /tmp/stock-codex-0.164.0-dependency-pin.patch' | sha256sum --check --strict \
+RUN echo 'd841a2acb2501b17eaeb3241dc05f89c7dd74c518bb6370f9fa0ea14df0baa9a  /tmp/stock-codex-0.164.0-dependency-pin.patch' | sha256sum --check --strict \
     && git apply /tmp/stock-codex-0.164.0-dependency-pin.patch
 COPY scripts/build-runtime-assets.ts /tmp/build-runtime-assets.ts
 RUN node /tmp/build-runtime-assets.ts inputs /source /inputs \
@@ -245,17 +245,17 @@ COPY --from=openclaw-source /source/ ./
 
 # TODO: Remove this bridge after selecting native setup renewal with bounded saved-device fallback.
 COPY deploy/runtime/openclaw-node-setup-renewal.patch /tmp/openclaw-node-setup-renewal.patch
-RUN echo '20c24d89c7e4db86a5403d128fe2ee629653ce0d750c9c59169b9747c564d85d  /tmp/openclaw-node-setup-renewal.patch' | sha256sum --check --strict \
+RUN echo 'd333da824bf07ff32653d09f10c8ce41e3d66b5239740b16b359076040ac017f  /tmp/openclaw-node-setup-renewal.patch' | sha256sum --check --strict \
     && git apply /tmp/openclaw-node-setup-renewal.patch
 
 # Remove after the pinned core includes upstream #196972 and its final-write handoff prerequisite.
 COPY deploy/runtime/openclaw-planned-completion.patch /tmp/openclaw-planned-completion.patch
-RUN echo '03b782b17e25b741cec081dfe9aaa9f5271589d967b0935c5d1c217b0692971c  /tmp/openclaw-planned-completion.patch' | sha256sum --check --strict \
+RUN echo 'ca51b94d2c259cb78492c6f379675a564a6efd7f9dd6a19b52c1d482a95247d2  /tmp/openclaw-planned-completion.patch' | sha256sum --check --strict \
     && git apply /tmp/openclaw-planned-completion.patch
 
 # Link a single chat-completions input to its server-assigned completion ID.
 COPY deploy/runtime/openclaw-http-chat-input.patch /tmp/openclaw-http-chat-input.patch
-RUN echo '4df7f017911f9761237e5af4b1a32a46200644b1fd2440e4f8624b821d2a496b  /tmp/openclaw-http-chat-input.patch' | sha256sum --check --strict \
+RUN echo 'd281f5796e06e19393b8f5b81ded203a23b2db7c504760f09c480b2ce02add29  /tmp/openclaw-http-chat-input.patch' | sha256sum --check --strict \
     && git apply /tmp/openclaw-http-chat-input.patch
 
 # Broad source verification is an explicit target, separate from image assembly.

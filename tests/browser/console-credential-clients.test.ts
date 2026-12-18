@@ -128,11 +128,14 @@ async function clientConsoleFixture(
 // A manually imported Template can contain several paths on a single host.
 const googleExample = {
   displayName: "Google OAuth",
-  mode: "manual",
-  issuer: "https://accounts.google.com",
-  authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
-  tokenUrl: "https://oauth2.googleapis.com/token",
-  scopes: [],
+  mode: "oauth",
+  oauthMetadata: {
+    setup: "manual",
+    issuer: "https://accounts.google.com",
+    authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
+    tokenUrl: "https://oauth2.googleapis.com/token",
+    scopes: [],
+  },
   destinations: [
     { host: "gmail.googleapis.com", path: "/gmail/**" },
     { host: "www.googleapis.com", path: "/calendar/**" },
@@ -235,9 +238,9 @@ test("Credentials opens the unified inventory and lets an Installation administr
     ),
   );
   assert.equal(template.current.oauthClientId, undefined);
-  assert.equal(template.current.configured, true);
-  assert.equal(template.current.useSharedCallback, false);
-  const callback = template.current.redirectUri;
+  assert.equal(template.current.oauthMetadata.configured, true);
+  assert.equal(template.current.oauthMetadata.useSharedCallback, false);
+  const callback = template.current.oauthMetadata.redirectUri;
   assert.equal(callback, registeredCallback);
   assert.equal(new URL(callback).origin, fixture.origin);
   assert.match(new URL(callback).pathname, /^\/oauth\/callback\/[A-Za-z0-9_-]{22}$/);
@@ -375,14 +378,19 @@ test("an administrator manages Static Templates without OAuth client registratio
   await page.getByRole("button", { name: "Create connection template" }).click();
   const editor = dialog(page, "Create connection template");
   const authentication = editor.getByLabel("Authentication method");
-  // This is the missing production control on the previous OAuth-only editor.
-  assert.equal(await authentication.count(), 1);
   await authentication.selectOption({ label: "Static Template" });
   await editor.getByLabel("Template name").fill("Reports API");
   const destinations = editor.getByRole("table", { name: "HTTP destinations" });
-  await destinations.getByLabel("Method", { exact: true }).fill("REPORT-1");
   await destinations.getByLabel("Host", { exact: true }).fill("reports.example.test");
   await destinations.getByLabel("Path", { exact: true }).fill("/reports/**");
+  const get = destinations.getByRole("checkbox", { name: "GET", exact: true });
+  await get.uncheck();
+  await editor.getByRole("button", { name: "Create template", exact: true }).click();
+  const missing = editor.getByText("Select at least one HTTP method for each destination.");
+  await missing.waitFor();
+  await get.check();
+  await missing.waitFor({ state: "hidden" });
+  await destinations.getByLabel("Other HTTP methods").fill("REPORT-1");
   assert.equal(await editor.getByLabel("OAuth client", { exact: true }).isVisible(), false);
   const posted = responseTo(page, "POST", fixture.origin + "/connection-templates");
   await editor.getByRole("button", { name: "Create template", exact: true }).click();
@@ -391,7 +399,7 @@ test("an administrator manages Static Templates without OAuth client registratio
   const template = (await created.json()).data;
   assert.equal(template.current.mode, "static");
   assert.deepEqual(template.current.destinations, [
-    { method: "REPORT-1", host: "reports.example.test", port: 443, path: "/reports/**" },
+    { methods: ["GET", "REPORT-1"], host: "reports.example.test", port: 443, path: "/reports/**" },
   ]);
   await page.getByText("Saved Reports API, version 1.", { exact: true }).waitFor();
   const row = () =>
@@ -488,7 +496,7 @@ test("a template needs an explicit availability when the administrator has no Na
   const response = await created;
   assert.equal(response.status(), 201, await response.text());
   const template = (await response.json()).data;
-  assert.deepEqual(template.current.scopes, []);
+  assert.deepEqual(template.current.oauthMetadata.scopes, []);
   assert.deepEqual(template.current.destinations, [
     { host: "archive.example.test", port: 8443, path: "/reports/**" },
     { host: "tools.example.test", port: 443, path: "/**" },
@@ -498,16 +506,19 @@ test("a template needs an explicit availability when the administrator has no Na
   await register.click();
   const registration = dialog(page, "Register credential client");
   assert.equal(await registration.getByLabel("Availability").inputValue(), "installation");
-  assert.equal(await registration.getByLabel("Issuer URL").inputValue(), template.current.issuer);
+  assert.equal(
+    await registration.getByLabel("Issuer URL").inputValue(),
+    template.current.oauthMetadata.issuer,
+  );
   assert.equal(await registration.getByLabel("Issuer URL").isEditable(), false);
   const fixedUrl = registration.getByLabel("Template token URL");
-  assert.equal(await fixedUrl.inputValue(), template.current.tokenUrl);
+  assert.equal(await fixedUrl.inputValue(), template.current.oauthMetadata.tokenUrl);
   assert.equal(await fixedUrl.isEditable(), false);
   const additionalUrl = "https://identity.example.test/other/token";
   await registration.getByLabel("Additional allowed token URLs").fill(additionalUrl);
   assert.equal(
     await registration.getByLabel("Callback URL", { exact: true }).inputValue(),
-    template.current.redirectUri,
+    template.current.oauthMetadata.redirectUri,
   );
   assert.equal(await registration.getByLabel("Revocation URL").count(), 0);
   await registration.getByLabel("Client name").fill("Tools client");
@@ -525,8 +536,8 @@ test("a template needs an explicit availability when the administrator has no Na
   assert.deepEqual(pathRequests(requests, "POST", "/credential-clients")[0]?.body, {
     kind: "oauth2",
     displayName: "Tools client",
-    issuer: template.current.issuer,
-    allowedTokenUrls: [template.current.tokenUrl, additionalUrl],
+    issuer: template.current.oauthMetadata.issuer,
+    allowedTokenUrls: [template.current.oauthMetadata.tokenUrl, additionalUrl],
     clientId: "tools-client",
     tokenEndpointAuthMethod: "none",
   });
@@ -554,7 +565,7 @@ test("a template needs an explicit availability when the administrator has no Na
   await editing.getByRole("button", { name: "Save new version" }).click();
   const patch = await updated;
   assert.equal(patch.status(), 200, await patch.text());
-  assert.deepEqual((await patch.json()).data.current.scopes, ["tools.read"]);
+  assert.deepEqual((await patch.json()).data.current.oauthMetadata.scopes, ["tools.read"]);
   await page.getByRole("button", { name: "Edit Company tools" }).click();
   const reopened = dialog(page, "Edit connection template");
   assert.equal(await reopened.getByLabel("Scope selection").inputValue(), "restricted");
@@ -568,11 +579,14 @@ test("editing a manual OAuth template in Console preserves saved destination HTT
     body: {
       displayName: "Read-only API",
       namespaceId: namespace.id,
-      mode: "manual",
-      issuer: "https://identity.example.test",
-      authorizationUrl: "https://identity.example.test/authorize",
-      tokenUrl: "https://identity.example.test/token",
-      scopes: [],
+      mode: "oauth",
+      oauthMetadata: {
+        setup: "manual",
+        issuer: "https://identity.example.test",
+        authorizationUrl: "https://identity.example.test/authorize",
+        tokenUrl: "https://identity.example.test/token",
+        scopes: [],
+      },
       destinations: [{ host: "api.example.org", port: 443, path: "/v1/**", methods: ["GET"] }],
     },
   });
@@ -631,7 +645,7 @@ test("editing a manual OAuth template in Console preserves saved destination HTT
   assert.equal(scopedResponse.status(), 200, await scopedResponse.text());
   const scopedSaved = (await scopedResponse.json()).data;
   assert.equal(scopedSaved.current.version, 2);
-  assert.deepEqual(scopedSaved.current.scopes, ["items.read"]);
+  assert.deepEqual(scopedSaved.current.oauthMetadata.scopes, ["items.read"]);
   assert.deepEqual(scopedSaved.current.destinations, [
     { host: "api.example.org", port: 443, path: "/v1/**", methods: ["GET"] },
   ]);
@@ -666,7 +680,7 @@ test("an administrator publishes a model provider with a matching static templat
   const approved = (await created.json()).data;
   assert.equal(approved.namespaceId, undefined);
   assert.deepEqual(approved.current.destinations, [
-    { method: "POST", host: "10.42.0.12", port: 8443, path: "/team/ai/responses" },
+    { methods: ["POST"], host: "10.42.0.12", port: 8443, path: "/team/ai/responses" },
   ]);
   await template.waitFor({ state: "hidden" });
 
@@ -878,12 +892,15 @@ test("a manual OAuth template with methods on only some destinations reads as no
   await form.getByRole("button", { name: "Import JSON" }).click();
   const draft = {
     displayName: "Partial API",
-    mode: "manual",
-    authorizationParameters: { custom_hint: "report " },
-    issuer: "https://identity.example.test",
-    authorizationUrl: "https://identity.example.test/authorize",
-    tokenUrl: "https://identity.example.test/token",
-    scopes: [],
+    mode: "oauth",
+    oauthMetadata: {
+      setup: "manual",
+      authorizationParameters: { custom_hint: "report " },
+      issuer: "https://identity.example.test",
+      authorizationUrl: "https://identity.example.test/authorize",
+      tokenUrl: "https://identity.example.test/token",
+      scopes: [],
+    },
     destinations: [
       { host: "api.example.org", port: 443, path: "/v1/**", methods: ["GET"] },
       { host: "files.example.org", port: 443, path: "/**" },
@@ -1008,8 +1025,8 @@ test("a Template neither assigns nor fences an independent credential client", a
       kind: "oauth2",
       displayName: "Google app",
       clientId: "google-app",
-      issuer: google.current.issuer,
-      allowedTokenUrls: [google.current.tokenUrl],
+      issuer: google.current.oauthMetadata.issuer,
+      allowedTokenUrls: [google.current.oauthMetadata.tokenUrl],
       tokenEndpointAuthMethod: "none",
     },
   });
@@ -1228,14 +1245,20 @@ for (const outcome of [
         return route.abort("failed");
       }
       const payload: {
-        data: { current: { version?: number; tokenUrl: string; useSharedCallback: boolean } };
+        data: {
+          current: {
+            version?: number;
+            mode: "oauth";
+            oauthMetadata: { tokenUrl: string; useSharedCallback: boolean };
+          };
+        };
       } = await response.json();
       if (outcome === "omits the version") {
         delete payload.data.current.version;
       } else if (outcome === "changes the callback policy") {
-        payload.data.current.useSharedCallback = true;
+        payload.data.current.oauthMetadata.useSharedCallback = true;
       } else {
-        payload.data.current.tokenUrl = "https://identity.example.test/other-token";
+        payload.data.current.oauthMetadata.tokenUrl = "https://identity.example.test/other-token";
       }
       await route.fulfill({ response, json: payload });
     });

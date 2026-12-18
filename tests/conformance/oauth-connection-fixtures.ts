@@ -33,7 +33,7 @@ export async function oauthCustody(
   const client: OAuthConnectionClient = {
     registration,
     fetchToken: (request) =>
-      issuer.operations.fetchToken({ mode: "manual", tokenUrl: registration.tokenUrl }, request),
+      issuer.operations.fetchToken({ setup: "manual", tokenUrl: registration.tokenUrl }, request),
   };
   return { driver, custody, schedule, service, worker, client };
 }

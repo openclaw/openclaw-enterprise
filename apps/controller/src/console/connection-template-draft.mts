@@ -1,11 +1,13 @@
 import type {
-  CreateConnectionTemplateBody,
+  CreateConnectionTemplateInput,
   StandardHttpMethod,
 } from "@openclaw-enterprise/contracts";
-import type { Static } from "typebox";
 
-export type TemplateDraft = Static<typeof CreateConnectionTemplateBody>;
-export type SharedMcpDraft = Extract<TemplateDraft, { mcpServers: unknown }>;
+export type TemplateDraft = CreateConnectionTemplateInput;
+export type SharedMcpDraft = Extract<TemplateDraft, { oauthMetadata: { mcpServers: unknown } }>;
+export function isSharedMcpDraft(draft: TemplateDraft): draft is SharedMcpDraft {
+  return draft.mode === "oauth" && "mcpServers" in draft.oauthMetadata;
+}
 export const STANDARD_HTTP_METHODS: readonly StandardHttpMethod[] = [
   "GET",
   "POST",
@@ -39,7 +41,7 @@ function destination(value: unknown, isStatic: boolean) {
   if (!record(value)) {
     return false;
   }
-  const { host, port, path, method, methods, ...extra } = value;
+  const { host, port, path, methods, ...extra } = value;
   const validPort =
     typeof port === "number" && Number.isInteger(port) && port >= 1 && port <= 65535;
   const validPath = typeof path === "string" && /^\/\S*$/.test(path);
@@ -50,15 +52,16 @@ function destination(value: unknown, isStatic: boolean) {
     return (
       validPort &&
       validPath &&
-      methods === undefined &&
-      typeof method === "string" &&
-      /^[!#$%&'*+.^_\x60|~0-9A-Z-]{1,16}$/.test(method)
+      Array.isArray(methods) &&
+      methods.length > 0 &&
+      methods.every(
+        (method) => typeof method === "string" && /^[!#$%&'*+.^_\x60|~0-9A-Z-]{1,16}$/.test(method),
+      )
     );
   }
   return (
     (port === undefined || validPort) &&
     (path === undefined || validPath) &&
-    method === undefined &&
     (methods === undefined ||
       (Array.isArray(methods) &&
         methods.length > 0 &&
@@ -70,17 +73,41 @@ export function templateDraftProblem(value: unknown): string | undefined {
   if (!record(value)) {
     return "Provide a JSON object.";
   }
-  const { displayName, mode, destinations, scopes, authorizationParameters } = value;
-  if (mode !== "manual" && mode !== "mcp_discovery" && mode !== "static") {
-    return "Set mode to manual, mcp_discovery or static.";
+  const { displayName, mode, oauthMetadata, destinations, ...extra } = value;
+  if ((mode !== "static" && mode !== "oauth") || Object.keys(extra).length) {
+    return "Choose static or oauth. Remove credentials, namespaceId and other extra fields.";
   }
-  if (mode === "mcp_discovery" && "mcpServers" in value) {
-    const { mcpServers, ...common } = value;
+  if (typeof displayName !== "string" || !displayName.trim() || /[\r\n]/.test(displayName)) {
+    return "Provide a template name in displayName.";
+  }
+  if (
+    !(mode === "oauth" && record(oauthMetadata) && oauthMetadata.setup === "mcp_discovery") &&
+    (!Array.isArray(destinations) ||
+      !destinations.length ||
+      !destinations.every((d) => destination(d, mode === "static")))
+  ) {
+    return "Check the API destinations. Use a nonempty methods array for each static destination.";
+  }
+  if (mode === "static") {
+    return "oauthMetadata" in value ? "Remove oauthMetadata from a static template." : undefined;
+  }
+  if (!record(oauthMetadata)) {
+    return "Provide oauthMetadata for an OAuth template.";
+  }
+  const { setup, scopes, authorizationParameters } = oauthMetadata;
+  if (setup !== "manual" && setup !== "mcp_discovery") {
+    return "Set OAuth setup to manual or mcp_discovery.";
+  }
+  if (setup === "mcp_discovery" && "destinations" in value) {
+    return "MCP destinations come from the selected servers.";
+  }
+  if (setup === "mcp_discovery" && "mcpServers" in oauthMetadata) {
+    const { mcpServers, ...common } = oauthMetadata;
     if (
       !Array.isArray(mcpServers) ||
       mcpServers.length < 2 ||
       Object.keys(common).some(
-        (key) => !["displayName", "mode", "issuer", "authorizationParameters"].includes(key),
+        (key) => !["setup", "issuer", "authorizationParameters"].includes(key),
       )
     ) {
       return "Use an MCP template with at least two servers and no extra fields.";
@@ -99,38 +126,28 @@ export function templateDraftProblem(value: unknown): string | undefined {
         return "Use a different serverUrl for each row. List each scope once per row.";
       }
       seen.add(row.serverUrl);
-      const problem = templateDraftProblem({ ...common, ...row });
+      const problem = templateDraftProblem({
+        displayName,
+        mode,
+        oauthMetadata: { ...common, ...row },
+      });
       if (problem) {
         return problem;
       }
     }
     return;
   }
-  const fields = ["displayName", "mode"];
-  if (mode !== "static") {
-    fields.push("scopes", "issuer", "authorizationParameters");
-  }
-  if (mode === "manual") {
+  const fields = ["setup", "scopes", "issuer", "authorizationParameters"];
+  if (setup === "manual") {
     fields.push("authorizationUrl", "tokenUrl", "revocationUrl", "useSharedCallback");
   }
-  fields.push(mode === "mcp_discovery" ? "serverUrl" : "destinations");
-  if (Object.keys(value).some((key) => !fields.includes(key))) {
+  if (setup === "mcp_discovery") {
+    fields.push("serverUrl");
+  }
+  if (Object.keys(oauthMetadata).some((key) => !fields.includes(key))) {
     return "Use only template settings. Remove credentials, namespaceId and other extra fields.";
   }
-  if (typeof displayName !== "string" || !displayName.trim() || /[\r\n]/.test(displayName)) {
-    return "Provide a template name in displayName.";
-  }
-  if (
-    mode !== "mcp_discovery" &&
-    (!Array.isArray(destinations) ||
-      !destinations.length ||
-      !destinations.every((d) => destination(d, mode === "static")))
-  ) {
-    return "Check the API destinations. Use method for static templates and methods for manual OAuth templates.";
-  }
-  if (mode === "static") {
-    return;
-  }
+
   if (
     !Array.isArray(scopes) ||
     !scopes.every((s) => typeof s === "string" && /^[\x21\x23-\x5b\x5d-\x7e]+$/.test(s))
@@ -151,14 +168,20 @@ export function templateDraftProblem(value: unknown): string | undefined {
   ) {
     return "Use only public authorization parameters with single-line names and string values.";
   }
-  const urls = mode === "manual" ? [value.authorizationUrl, value.tokenUrl] : [value.serverUrl];
-  if (value.revocationUrl !== undefined) {
-    urls.push(value.revocationUrl);
+  const urls =
+    setup === "manual"
+      ? [oauthMetadata.authorizationUrl, oauthMetadata.tokenUrl]
+      : [oauthMetadata.serverUrl];
+  if (oauthMetadata.revocationUrl !== undefined) {
+    urls.push(oauthMetadata.revocationUrl);
   }
-  if (!endpoint(value.issuer) || !urls.every(endpoint)) {
+  if (!endpoint(oauthMetadata.issuer) || !urls.every(endpoint)) {
     return "Check the issuer and provider URLs. Use HTTPS URLs without credentials.";
   }
-  if (value.useSharedCallback !== undefined && typeof value.useSharedCallback !== "boolean") {
+  if (
+    oauthMetadata.useSharedCallback !== undefined &&
+    typeof oauthMetadata.useSharedCallback !== "boolean"
+  ) {
     return "Set useSharedCallback to true or false.";
   }
 }

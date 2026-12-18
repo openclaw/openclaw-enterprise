@@ -174,12 +174,13 @@ export type {
   McpAuthorizationMetadata,
   StandardHttpMethod,
   ConnectionEndpoint,
-  StaticKeyDestination,
+  HttpRequestDestination,
   ConnectionTemplate,
-  ConnectionTemplateValues,
+  OAuthTemplateSettings,
+  OAuthTemplateMetadata,
   ConnectionTemplateSettings,
   ConnectionTemplateVersion,
-  StaticKeyTemplateValues,
+  StaticTemplateSettings,
   OAuthConnectionTemplateVersion,
 } from "./connection-templates.ts";
 export {
@@ -192,7 +193,6 @@ export {
   isFlowOwnedOAuthParameter,
   isStandardHttpMethod,
   normalizeConnectionDestinations,
-  normalizeStaticKeyDestinations,
   validateConnectionTemplateAuthorization,
   validateOAuthUrl,
   validateConnectionTemplateDestinations,
@@ -471,6 +471,7 @@ export type {
 } from "./model-providers.ts";
 export {
   inferenceKeyDestination,
+  inferenceTemplateDestination,
   isModelProviderModelId,
   isSourceProviderPresetId,
   modelProviderRequestApproved,
@@ -1871,6 +1872,8 @@ export {
 export {
   ConnectionTemplateSchema,
   CreateConnectionTemplateBody,
+  type CreateConnectionTemplateInput,
+  type UpdateConnectionTemplateInput,
   OAuthConnectionTemplateVersionSchema,
   StaticKeyConnectionTemplateVersionSchema,
 } from "./api/connection-templates.ts";

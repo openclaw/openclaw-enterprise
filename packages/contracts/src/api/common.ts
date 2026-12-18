@@ -501,7 +501,7 @@ export const DiscoverAgentModelsBody = Type.Union([
           minLength: 1,
           maxLength: 2048,
           description:
-            "HTTPS base URL for an OpenAI-compatible model list. Omit it to use https://api.openai.com/v1. Only an OpenAI API key may set it.",
+            "Public HTTPS base URL for an OpenAI-compatible model list. The controller resolves the name and refuses a loopback, private, or link-local address. Omit it to use https://api.openai.com/v1. Only an OpenAI API key may set it.",
         }),
       ),
     },

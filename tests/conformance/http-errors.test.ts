@@ -679,7 +679,7 @@ const cases = [
       status: 400,
       code: "MODEL_DISCOVERY_INVALID_REQUEST",
       message:
-        "The model list URL must be an HTTPS base URL without a username, password, query, or fragment. Only an OpenAI API key can set it.",
+        "The model list URL must be a public HTTPS base URL without a username, password, query, or fragment. Its name must resolve only to public addresses. Only an OpenAI API key can set it.",
     },
   ],
   [

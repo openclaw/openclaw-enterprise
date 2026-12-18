@@ -1119,17 +1119,17 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     const { account } = target;
     const template = account?.template;
     const allowedMethods =
-      template?.mode === "static"
-        ? mcpMethods.filter((method) =>
+      !template || (template.mode === "oauth" && template.oauthMetadata.setup === "mcp_discovery")
+        ? mcpMethods
+        : mcpMethods.filter((method) =>
             template.destinations.some(
               (destination) =>
-                destination.method === method &&
+                destination.methods?.includes(method) &&
                 destination.host === endpoint.hostname &&
                 destination.port === Number(endpoint.port || 443) &&
                 pathCovered(endpoint.pathname, destination.path),
             ),
-          )
-        : mcpMethods;
+          );
     const catalogInput = {
       pluginId,
       slotId: connection.slot,

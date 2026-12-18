@@ -712,10 +712,10 @@ export class OAuthAccountTokens {
               source.consent.version,
             )
           : undefined;
-        if (!version?.configured) {
+        if (!version?.oauthMetadata.configured) {
           return "reauthorize" as const;
         }
-        if (version.mode === "mcp_discovery") {
+        if (version.oauthMetadata.setup === "mcp_discovery") {
           mcpScopes = source.consent.grantedScopes;
         }
       }

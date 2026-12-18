@@ -209,6 +209,24 @@ function configuredModelSelection(values: Record<string, unknown> | undefined): 
   return isObject(entry) ? entry.model : defaults;
 }
 
+function configuredCatalog(values: Record<string, unknown> | undefined, provider: string) {
+  const providers = objectFields(objectFields(values?.models).providers);
+  return objectFields(providers[provider]).models;
+}
+
+function primaryAndFallbackRefs(defaultModel: unknown, entries: unknown) {
+  const selections = [
+    defaultModel,
+    ...Object.values(objectFields(entries)).map((entry) => objectFields(entry).model),
+  ];
+  return new Set(
+    selections.flatMap((selection) => [
+      modelPrimary(selection),
+      ...(isObject(selection) && isArray(selection.fallbacks) ? selection.fallbacks : []),
+    ]),
+  );
+}
+
 // A selectable catalog row has an explicit runtime policy. A routing hint or wildcard
 // alone does not select another model. The native allow list is optional.
 function configuredChoices(values: Record<string, unknown> | undefined) {
@@ -222,9 +240,7 @@ function configuredChoices(values: Record<string, unknown> | undefined) {
   selected.add(ref.slice(provider.length + 1));
   const policies = objectFields(defaults.models);
   const allow = objectFields(defaults.modelPolicy).allow;
-  const catalog = objectFields(
-    objectFields(objectFields(values?.models).providers)[provider],
-  ).models;
+  const catalog = configuredCatalog(values, provider);
   for (const row of isArray(catalog) ? catalog : []) {
     const id = objectFields(row).id;
     if (typeof id !== "string") {
@@ -247,6 +263,7 @@ export interface CreateAgentDraft {
   edited: boolean;
   manualModel: boolean;
   multipleModels?: boolean;
+  compatibleModelIds?: readonly string[];
   networkProxy?: NetworkProxyDraft;
   // The original native disable while the editor supplies Dedicated transport.
   nativeCodexEntry?: Record<string, unknown> | undefined;
@@ -1240,7 +1257,8 @@ function renderAgentForm(
   let modelCredentialSource = draft.modelCredentialSource;
   const authMethodField = field("Authentication method", authMethod);
   let manualModel = !useModelChoices;
-  let compatibleModelIds: string[] = [];
+  let compatibleModelIds = [...(draft.compatibleModelIds ?? [])];
+  let modelListGeneration = 0;
   let nativeCodexEntry = draft.nativeCodexEntry;
   let pendingModelSettings = draft.pendingModelSettings;
   let pendingPrimaryModel = draft.pendingPrimaryModel;
@@ -1525,19 +1543,36 @@ function renderAgentForm(
     const baseUrl = modelBaseUrl.value.trim();
     const apiKey = modelListKey.value;
     modelListStatus.textContent = "";
+    if (
+      harness.value !== "openclaw" ||
+      nativeProvider.value !== "openai" ||
+      providers.named() ||
+      usesCodexLogin()
+    ) {
+      return;
+    }
     if (!baseUrl || !apiKey.trim()) {
       modelListStatus.textContent = "Enter the base URL and an API key, then load models.";
       return;
     }
+    const generation = ++modelListGeneration;
+    const requestedProvider = nativeProvider.value;
+    const requestedHarness = harness.value;
     loadModels.disabled = true;
     modelListStatus.textContent = "Loading models…";
+    const currentRequest = () =>
+      generation === modelListGeneration &&
+      context.isCurrent() &&
+      nativeProvider.value === requestedProvider &&
+      harness.value === requestedHarness &&
+      modelBaseUrl.value.trim() === baseUrl;
     try {
       const models = (await context.request(namespacePath(context.namespaceId) + "/agents/models", {
         method: "POST",
         readOnly: true,
         body: { provider: "openai", authMethod: "api_key", apiKey, baseUrl },
       })) as { id: string; name?: string }[];
-      if (!context.isCurrent()) {
+      if (!currentRequest()) {
         return;
       }
       compatibleModelIds = models.map((item) => item.id).filter((id) => id.length > 0);
@@ -1553,7 +1588,7 @@ function renderAgentForm(
         updateModelConfiguration();
       }
     } catch (cause) {
-      if (!context.isCurrent()) {
+      if (!currentRequest()) {
         return;
       }
       const failure = requestFailure(cause);
@@ -1564,14 +1599,21 @@ function renderAgentForm(
       modelListStatus.textContent =
         failure.serverMessage || "Could not load models. Check the base URL and key.";
     } finally {
-      modelListKey.value = "";
-      if (context.isCurrent()) {
-        updateControls();
+      if (generation === modelListGeneration) {
+        modelListKey.value = "";
+        if (context.isCurrent()) {
+          updateControls();
+        }
       }
     }
   }
   const openAiListBaseUrl = () => {
-    if (nativeProvider.value !== "openai" || providers.named() || usesCodexLogin()) {
+    if (
+      harness.value !== "openclaw" ||
+      nativeProvider.value !== "openai" ||
+      providers.named() ||
+      usesCodexLogin()
+    ) {
       return undefined;
     }
     const value = modelBaseUrl.value.trim();
@@ -1665,9 +1707,7 @@ function renderAgentForm(
       return true;
     }
     const providerId = modelProviderKey(values);
-    const catalog = objectFields(
-      objectFields(objectFields(values.models).providers)[providerId],
-    ).models;
+    const catalog = configuredCatalog(values, providerId);
     if (
       catalog === undefined ||
       (isArray(catalog) &&
@@ -1866,22 +1906,7 @@ function renderAgentForm(
             }),
           )
         : entries;
-    const selections = [
-      nextModel,
-      ...(isObject(nextEntries)
-        ? Object.values(nextEntries).map((entry) => objectFields(entry).model)
-        : []),
-    ];
-    const referencedModels = new Set(
-      selections.flatMap((selection) =>
-        typeof selection === "string"
-          ? [selection]
-          : [
-              modelPrimary(selection),
-              ...(isObject(selection) && isArray(selection.fallbacks) ? selection.fallbacks : []),
-            ],
-      ),
-    );
+    const referencedModels = primaryAndFallbackRefs(nextModel, nextEntries);
     // Keep selected alternatives independently of automatic fallback settings. A
     // provider change drops the old selections along with the old transport.
     const removed = new Set<string>();
@@ -1954,6 +1979,11 @@ function renderAgentForm(
       },
     };
     const providers = spreadFields(models.providers);
+    const templateProvider = next.models?.providers[providerId];
+    const templateTransport =
+      templateProvider?.baseUrl === undefined
+        ? {}
+        : { baseUrl: templateProvider.baseUrl, api: templateProvider.api };
     const previousId =
       typeof previousModel === "string"
         ? previousModel.slice(previousModel.indexOf("/") + 1)
@@ -1980,9 +2010,8 @@ function renderAgentForm(
           retained.push(row);
         }
       }
-      providers[providerId] = { ...block, models: retained };
+      providers[providerId] = { ...block, ...templateTransport, models: retained };
     } else if (selectedModel) {
-      const templateProvider = next.models?.providers[providerId];
       const provider = providers[providerId] ?? templateProvider;
       const existingProvider = objectFields(provider);
       const existingModels = isArray(existingProvider.models) ? existingProvider.models : [];
@@ -2004,6 +2033,7 @@ function renderAgentForm(
         };
         providers[providerId] = {
           ...(provider ?? {}),
+          ...templateTransport,
           models:
             previousEntry && !retainPrevious
               ? existingModels.map((entry) => (entry === previousEntry ? selectedEntry : entry))
@@ -2012,6 +2042,7 @@ function renderAgentForm(
       } else {
         providers[providerId] = {
           ...(provider ?? {}),
+          ...templateTransport,
           models: existingModels.filter(
             (entry) =>
               !namesModel(entry, previousId) || namesModel(entry, selectedId) || retainPrevious,
@@ -2075,6 +2106,30 @@ function renderAgentForm(
     updateControls();
   }
 
+  function applyDiscoveredContextWindows(values: Record<string, unknown>) {
+    const provider = modelProviderKey(values);
+    const catalog = configuredCatalog(values, provider);
+    if (!isArray(catalog)) {
+      return;
+    }
+    const agents = objectFields(values.agents);
+    const refs = primaryAndFallbackRefs(objectFields(agents.defaults).model, agents.entries);
+    const windows = new Map(
+      providers.offered().map(({ id, contextWindow }) => [id, contextWindow]),
+    );
+    for (const row of catalog) {
+      if (!isObject(row) || typeof row.id !== "string" || row.contextWindow !== undefined) {
+        continue;
+      }
+      // Only a primary or fallback can use its full reference. Other prefixes belong to the ID.
+      const id = refs.has(row.id) ? row.id.slice(provider.length + 1) : row.id;
+      const limit = windows.get(id);
+      if (limit !== undefined) {
+        row.contextWindow = limit;
+      }
+    }
+  }
+
   function applyDiscoveredModels() {
     const values = readModelConfiguration();
     if (typeof values === "string") {
@@ -2103,6 +2158,7 @@ function renderAgentForm(
     modelSourcePicker.reset();
   }
   modelBaseUrl.addEventListener("change", () => {
+    modelListGeneration += 1;
     compatibleModelIds = [];
     modelListStatus.textContent = "";
     modelChoice.replaceChildren(...modelOptions());
@@ -2126,6 +2182,7 @@ function renderAgentForm(
       return;
     }
     appliedProvider = nativeProvider.value;
+    modelListGeneration += 1;
     multipleModels = false;
     harness.value = targetHarness;
     mode.value = harness.value === "codex" || provider ? "dedicated" : "embedded";
@@ -2159,6 +2216,7 @@ function renderAgentForm(
     // Embedded is OpenClaw's default because dedicated OpenClaw needs a provisioning
     // Sandbox Driver; operators opt into it through Execution mode. An Installation that
     // refuses Embedded preselects Dedicated when it accepts that (#2670).
+    modelListGeneration += 1;
     mode.value =
       harness.value === "codex" || providers.named() ? "dedicated" : defaultOpenClawMode();
     modeDefaulted = true;
@@ -3205,6 +3263,7 @@ function renderAgentForm(
     modelCredentialChoice: modelSourcePicker.control,
     model,
     modelChoice,
+    modelBaseUrl,
     configuration,
     plugins,
     pluginCatalog,
@@ -3255,6 +3314,7 @@ function renderAgentForm(
     ),
     manualModel,
     multipleModels,
+    compatibleModelIds,
     networkProxy: networkProxyFields.draft(),
     pluginApprovers,
     edited,
@@ -4142,7 +4202,10 @@ function renderAgentForm(
     if (!binding) {
       const showList = named || multipleModels;
       compatibleModelDiscovery.hidden =
-        nativeProvider.value !== "openai" || providers.named() || usesCodexLogin();
+        harness.value !== "openclaw" ||
+        nativeProvider.value !== "openai" ||
+        providers.named() ||
+        usesCodexLogin();
       loadModels.disabled = planLocked || Boolean(savedConfiguration);
       modelBaseUrl.disabled = loadModels.disabled;
       modelListKey.disabled = loadModels.disabled;
@@ -4162,7 +4225,11 @@ function renderAgentForm(
         checklist.fields.inert = !values;
         const selected = configuredChoices(values);
         const ids =
-          nativeProvider.value === "anthropic" ? MODEL_CHOICES.anthropic : MODEL_CHOICES.openai;
+          nativeProvider.value === "anthropic"
+            ? MODEL_CHOICES.anthropic
+            : nativeProvider.value === "openai" && compatibleModelIds.length > 0
+              ? [...new Set([...compatibleModelIds, ...selected])]
+              : MODEL_CHOICES.openai;
         const offered = named
           ? offeredModels()
           : [...new Set([...ids, ...selected])].map((id) => ({ id }));
@@ -4949,6 +5016,10 @@ function renderAgentForm(
       revealField(providers.notice);
       modelSourcePicker.control.focus();
       return;
+    }
+    // Use the current credential's results at submit, not the first lookup in an editable draft.
+    if (harness.value === "openclaw" && providers.selected()?.discovery && !savedConfiguration) {
+      applyDiscoveredContextWindows(values);
     }
     if (!model.value.trim()) {
       feedback.textContent =

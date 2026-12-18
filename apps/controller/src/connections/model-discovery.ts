@@ -1,9 +1,91 @@
-import { ModelDiscoveryError, type ModelCatalogReader } from "@openclaw-enterprise/occ";
-import { asRecord, isNonEmptyString, readCappedBody } from "@openclaw-enterprise/utils";
+import * as dnsPromises from "node:dns/promises";
+import { BlockList, isIP } from "node:net";
+import {
+  ModelDiscoveryError,
+  type DiscoveredModel,
+  type ModelCatalogReader,
+} from "@openclaw-enterprise/occ";
+import {
+  asRecord,
+  isNonEmptyString,
+  isPositiveSafeInteger,
+  readCappedBody,
+} from "@openclaw-enterprise/utils";
 
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 const MAX_MODELS = 10_000;
 const MAX_PAGES = 10;
+
+const blockedDiscoveryV4 = new BlockList();
+const blockedDiscoveryV6 = new BlockList();
+for (const cidr of [
+  "0.0.0.0/8",
+  "10.0.0.0/8",
+  "100.64.0.0/10",
+  "127.0.0.0/8",
+  "169.254.0.0/16",
+  "172.16.0.0/12",
+  "192.0.0.0/24",
+  "192.0.2.0/24",
+  "192.88.99.0/24",
+  "192.168.0.0/16",
+  "198.18.0.0/15",
+  "198.51.100.0/24",
+  "203.0.113.0/24",
+  "224.0.0.0/4",
+  "240.0.0.0/4",
+]) {
+  const [address, prefix] = cidr.split("/");
+  blockedDiscoveryV4.addSubnet(address!, Number(prefix), "ipv4");
+}
+blockedDiscoveryV6.addAddress("::1", "ipv6");
+blockedDiscoveryV6.addAddress("::", "ipv6");
+blockedDiscoveryV6.addSubnet("fe80::", 10, "ipv6");
+blockedDiscoveryV6.addSubnet("fc00::", 7, "ipv6");
+blockedDiscoveryV6.addSubnet("ff00::", 8, "ipv6");
+blockedDiscoveryV6.addSubnet("2001:db8::", 32, "ipv6");
+
+/** Resolves a caller-supplied model-list host. Tests replace `resolve` with fixture addresses. */
+export const modelListLookup = {
+  async resolve(hostname: string): Promise<readonly string[]> {
+    const rows = await dnsPromises.lookup(hostname, { all: true, verbatim: true });
+    return rows.map((row) => row.address);
+  },
+};
+
+function blockedDiscoveryAddress(address: string): boolean {
+  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/iu.exec(address);
+  if (mapped?.[1] !== undefined) {
+    return blockedDiscoveryAddress(mapped[1]);
+  }
+  const family = isIP(address);
+  if (family === 4) {
+    return blockedDiscoveryV4.check(address, "ipv4");
+  }
+  if (family === 6) {
+    return blockedDiscoveryV6.check(address, "ipv6");
+  }
+  return true;
+}
+
+/** A caller-chosen model list URL must resolve only to public addresses before the controller fetches it. */
+async function requirePublicModelListDestination(baseUrl: string): Promise<void> {
+  const endpoint = new URL(baseUrl);
+  const host = endpoint.hostname.replace(/^\[|\]$/gu, "");
+  let addresses: string[];
+  if (isIP(host) !== 0) {
+    addresses = [host];
+  } else {
+    try {
+      addresses = [...(await modelListLookup.resolve(host))];
+    } catch {
+      throw new ModelDiscoveryError("invalid_request");
+    }
+  }
+  if (addresses.length === 0 || addresses.some((address) => blockedDiscoveryAddress(address))) {
+    throw new ModelDiscoveryError("invalid_request");
+  }
+}
 
 async function readDiscoveryResponse(response: Response): Promise<Record<string, unknown>> {
   if (!response.ok) {
@@ -42,6 +124,9 @@ export const listProviderModels: ModelCatalogReader = async (input) => {
     throw new ModelDiscoveryError("credentials_rejected");
   }
   try {
+    if ("baseUrl" in input && "provider" in input && input.baseUrl !== undefined) {
+      await requirePublicModelListDestination(input.baseUrl);
+    }
     const signal = AbortSignal.timeout(10_000);
     const anthropic = "provider" in input && input.provider === "anthropic";
     const nativeBase = anthropic ? "https://api.anthropic.com/v1" : "https://api.openai.com/v1";
@@ -75,7 +160,7 @@ export const listProviderModels: ModelCatalogReader = async (input) => {
       url.href = "https://chatgpt.com/backend-api/codex/models?client_version=0.156.0";
     }
     const currentDate = new Date().toISOString().slice(0, 10);
-    const models = new Map<string, { readonly id: string; readonly name: string }>();
+    const models = new Map<string, DiscoveredModel>();
     const cursors = new Set<string>();
     for (let pageIndex = 0; pageIndex < MAX_PAGES; pageIndex++) {
       const page = await readDiscoveryResponse(
@@ -127,9 +212,21 @@ export const listProviderModels: ModelCatalogReader = async (input) => {
           }
         }
         if (!models.has(model.id)) {
+          // Use the serving limit, not the training window or the maximum output length.
+          const contextWindow =
+            "baseUrl" in input
+              ? [
+                  model.max_model_len,
+                  asRecord(model.meta)?.n_ctx,
+                  model.context_window,
+                  model.context_length,
+                  model.max_context_length,
+                ].find(isPositiveSafeInteger)
+              : undefined;
           models.set(model.id, {
             id: model.id,
             name: isNonEmptyString(model.display_name) ? model.display_name : model.id,
+            ...(contextWindow === undefined ? {} : { contextWindow }),
           });
         }
         if (models.size > MAX_MODELS) {

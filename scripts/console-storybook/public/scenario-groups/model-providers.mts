@@ -44,6 +44,7 @@ export const modelProviderScenarios = {
       "Cancel and choose Add model provider. Enter a name and use https://models.example.com/team/ai/ as the base URL. Check that the preview and Create connection template both show POST /team/ai/responses.",
       "Check the separate GET /team/ai/models preview. Save the template and choose Specific models. Add two model IDs and select a default.",
       "Turn credential filtering off to remove the GET preview, then turn it on, save and reopen the provider.",
+      "Cancel the edit. Open Add model provider → Presets. Choose Google Vertex AI and apply the preset for demo-project in global. Check the Chat Completions POST and the starter model without discovery. Reopen Presets, change the location to us-central1 and reapply. Check the regional host and path. Cancel.",
     ],
   },
   modelProvidersCreator: {
