@@ -181,6 +181,14 @@ after recovery. Stopping the traced revision deleted its owning ConfigMap and
 Kubernetes removed the dependent NetworkPolicy. A turn on the next revision
 appeared under its new revision ID. Native AMD64 qualification remains pending.
 
+The harness-agnostic controller built from `3b47b9dbccdb` passed 602 focused
+cases with three skips. On ARM64 k3d, its Helm-installed OCC deployed a fresh
+Dedicated Codex Agent using the previously qualified runtime image. A real
+turn reached Grafana under the new revision ID with a completed Harness span,
+a model span with the `turn` observation unit, and no prompt sentinel.
+The ARM64 runtime built from `3b47b9dbccdb` produced the same configuration
+schema as the regenerated snapshot from the CI Image Runtime Startup lane.
+
 ## Manual Notes
 
 ## Changelog
