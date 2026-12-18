@@ -51,6 +51,8 @@ import {
   STARTUP_MODEL_DESTINATION_HINT,
   EMBEDDED_SOURCE_HINT,
   configuredHarnessId,
+  connectModelAccount,
+  providerAuthLabel,
   credentialSourceOperateDenial,
   modelCredentialSourceSelection,
   modelCredentialPolicy,
@@ -3434,6 +3436,7 @@ function renderAgentForm(
   }
   const usesModelSourcePicker = () => !binding;
   const dedicatedModelDelivery = () => installationCapabilities?.dedicatedModelDelivery;
+  const supportsSavedProviders = () => installationCapabilities?.savedModelProviders === true;
   function modelDeliveryRefusal() {
     if (!capabilityDiscoveryDone) {
       return "The Console must check model credential delivery before you can add a credential.";
@@ -3715,7 +3718,7 @@ function renderAgentForm(
     providerActions.hidden =
       context.installationAdmin !== true ||
       Boolean(binding) ||
-      dedicatedModelDelivery() !== "proxy" ||
+      !supportsSavedProviders() ||
       namespacePermissions?.agents?.create === false;
     addProvider.disabled = nativeProvider.disabled;
     addProvider.setAttribute("aria-busy", String(loadingProviderTemplates));
@@ -3780,7 +3783,7 @@ function renderAgentForm(
           : " Choose OpenAI with the Codex harness, or ask an operator to change that setting.";
     }
     const modeRefusal =
-      named && (!provider || dedicatedModelDelivery() !== "proxy")
+      named && (!provider || !supportsSavedProviders())
         ? "The saved provider is unavailable. Choose another provider or refresh the page."
         : named && harness.selectedOptions[0]?.disabled
           ? "This Harness cannot use the saved provider. Choose a compatible Harness or another provider."
@@ -3951,8 +3954,8 @@ function renderAgentForm(
     }
     nativeProvider.disabled ||= hasBoundModelCredential;
     authMethod.disabled ||= named;
-    apiKeyOption.textContent = named
-      ? "API key (Bearer)"
+    apiKeyOption.textContent = provider
+      ? providerAuthLabel(provider)
       : nativeProvider.value === "anthropic"
         ? "Anthropic API key"
         : "OpenAI API key";
@@ -3965,7 +3968,11 @@ function renderAgentForm(
     const refusal = modelDeliveryRefusal();
     const unconfirmed =
       usesModelSourcePicker() && !usesOAuth && context.drafts.get(enrollmentKey) === true;
-    modelSourcePicker.setAddNewLabel(usesOAuth ? "Sign in with OAuth" : "Add new credential…");
+    const newCredential =
+      provider?.credentialType === "oauth2-refresh-token"
+        ? "Connect account…"
+        : "Add new credential…";
+    modelSourcePicker.setAddNewLabel(usesOAuth ? "Sign in with OAuth" : newCredential);
     modelSourcePicker.setAddNewDisabled(
       Boolean(savedConfiguration || notReady || refusal) ||
         !policy.available ||
@@ -4175,7 +4182,7 @@ function renderAgentForm(
       return {
         purpose: provider,
         preset: undefined,
-        available: dedicatedModelDelivery() === "proxy",
+        available: supportsSavedProviders(),
       };
     }
     return modelCredentialPolicy(
@@ -4224,6 +4231,11 @@ function renderAgentForm(
   }
 
   function openModelCredentialDialog() {
+    const provider = providers.selected();
+    if (provider?.credentialType === "oauth2-refresh-token") {
+      void connectModelAccount(context, provider, modelSourcePicker);
+      return;
+    }
     const policy = selectedModelPolicy();
     const agentName = name.value.trim();
     const method = authMethod.value;
@@ -4442,11 +4454,7 @@ function renderAgentForm(
     }
   }
   function afterCapabilities() {
-    if (
-      !binding &&
-      dedicatedModelDelivery() === "proxy" &&
-      namespacePermissions?.agents?.create !== false
-    ) {
+    if (!binding && supportsSavedProviders() && namespacePermissions?.agents?.create !== false) {
       void loadProviders();
     }
     // A mode the form chose but the Installation refuses becomes the usable one, if any.

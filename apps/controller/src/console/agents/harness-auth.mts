@@ -2,14 +2,26 @@ import type {
   CredentialSourceReference,
   HarnessAuthBinding,
   InstallationCapabilities,
-  ModelProvider,
+  ModelProviderView,
 } from "@openclaw-enterprise/contracts";
-import { namedDenial, responseFields } from "../api-client.mjs";
-import { element, setUnavailable } from "../dom.mjs";
+import { namedDenial, requestFailure, responseFields } from "../api-client.mjs";
+import { button, element, setUnavailable, statusBlock } from "../dom.mjs";
 import { normalizeOpenAiBaseUrl } from "../openai-endpoint-url.mjs";
+import { providerAccountTemplate } from "../model-providers.mjs";
 import { describeFailure } from "./list.mjs";
-import type { CredentialSourceSummary } from "../credential-source-metadata.mjs";
-import { createStaticCredentialSourcePicker } from "../credential-source-picker.mjs";
+import {
+  createFailure,
+  createSourceDialog,
+  prepareOAuthSource,
+} from "../credential-source-dialog.mjs";
+import {
+  readCredentialSourceMetadata,
+  type CredentialSourceSummary,
+} from "../credential-source-metadata.mjs";
+import {
+  createCredentialSourcePicker,
+  createStaticCredentialSourcePicker,
+} from "../credential-source-picker.mjs";
 import type { AgentAccessContext } from "./credential-access.mjs";
 import { createDeviceLogin, deviceLoginOffered, type DeviceLogin } from "./device-login.mjs";
 
@@ -70,7 +82,7 @@ export function configuredHarnessId(values: unknown): "codex" | "openclaw" | und
 type AuthBinding = HarnessAuthBinding | null | undefined;
 export type ModelDeliveryCapabilities = InstallationCapabilities;
 export type ModelSourcePurpose =
-  | ModelProvider
+  | ModelProviderView
   | "openai"
   | "codex-pat"
   | "builtin_codex"
@@ -177,7 +189,10 @@ export const modelCredentialSourceSelection = {
     }
     if (typeof purpose === "object") {
       return (
-        source.type === "static" && source.connectionTemplateId === purpose.connectionTemplateId
+        source.type === purpose.credentialType &&
+        source.connectionTemplateId === purpose.connectionTemplateId &&
+        (source.type === "static" ||
+          (source.oauthConsentKind === "connection_template" && !source.reconnectRequired))
       );
     }
     if (purpose === "embedded") {
@@ -227,6 +242,9 @@ export const modelCredentialSourceSelection = {
       return "Listing confirms read access. Saving the Agent checks Credential Source operate permission.";
     }
     if (typeof purpose === "object") {
+      if (purpose.credentialType === "oauth2-refresh-token") {
+        return `No connected accounts for ${purpose.displayName} are available. Choose Connect account… to sign in.`;
+      }
       return `No ready credentials for ${purpose.displayName} are readable in this Namespace.`;
     }
     if (purpose === "builtin_codex") {
@@ -245,6 +263,128 @@ export const modelCredentialSourceSelection = {
     });
   },
 };
+
+export function providerAuthLabel(provider: ModelProviderView) {
+  return provider.credentialType === "oauth2-refresh-token" ? "OAuth account" : "API key (Bearer)";
+}
+
+/** Ask for creation access only when connecting. Reusing an account does not require it. */
+export async function connectModelAccount(
+  context: AgentAccessContext,
+  provider: ModelProviderView,
+  picker: { control: HTMLSelectElement; selectCreated(source: CredentialSourceSummary): void },
+) {
+  const anchor = picker.control;
+  let attempt: AbortController | null = null;
+  const dialog = createSourceDialog(
+    anchor.closest("main") ?? document.body,
+    provider.displayName,
+    () => {
+      attempt?.abort();
+      dialog.close();
+    },
+    () => {
+      if (context.isCurrent() && anchor.isConnected) {
+        anchor.focus();
+      }
+    },
+  );
+  dialog.heading.textContent = "Connect account";
+  const current = () => context.isCurrent() && anchor.isConnected && dialog.current.open;
+  const base = `/namespaces/${encodeURIComponent(context.namespaceId)}`;
+  dialog.body.append(
+    element("p", { role: "status" }, "Loading the provider’s connection template…"),
+  );
+  try {
+    const selected = await providerAccountTemplate(context, base, provider);
+    if (!current()) {
+      return;
+    }
+    if (!selected) {
+      dialog.body.replaceChildren(
+        statusBlock(
+          "warning",
+          null,
+          "The provider’s OAuth template is unavailable. Ask an administrator to check the provider.",
+        ),
+      );
+      return;
+    }
+    const details = element(
+      "div",
+      { className: "stack" },
+      element("p", {}, `${selected.displayName} · ${selected.current.issuer}`),
+      element(
+        "p",
+        { className: "hint" },
+        "This account stays in Credentials even if you discard the Agent draft.",
+      ),
+    );
+    const result = element("div", { role: "status" });
+    const submit = button("Continue to sign in", () => void start(), { tone: "primary" });
+    dialog.body.replaceChildren(details, result);
+    dialog.actions.append(submit);
+    const start = prepareOAuthSource(context, selected, {
+      details,
+      result,
+      submit,
+      onPending(active) {
+        attempt = active;
+      },
+      async onConnected(id) {
+        try {
+          const response = await context.request(
+            base + "/credential-sources/" + encodeURIComponent(id),
+          );
+          if (!current()) {
+            return;
+          }
+          const source = readCredentialSourceMetadata(response, context.namespaceId);
+          if (source?.id === id && modelCredentialSourceSelection.eligible(source, provider)) {
+            picker.selectCreated(source);
+            dialog.close();
+            return;
+          }
+        } catch (error) {
+          if (requestFailure(error).status === 401) {
+            context.onExpired();
+            return;
+          }
+        }
+        if (current()) {
+          details.replaceChildren();
+          submit.hidden = true;
+          dialog.cancel.textContent = "Close";
+          result.replaceChildren(
+            statusBlock(
+              "warning",
+              "Account connected",
+              "The new credential could not be confirmed. Refresh the Source list or ask an administrator to check your access.",
+            ),
+          );
+        }
+      },
+    });
+  } catch (cause) {
+    if (!current()) {
+      return;
+    }
+    const status = requestFailure(cause).status;
+    if (status === 401) {
+      context.onExpired();
+      return;
+    }
+    dialog.body.replaceChildren(
+      statusBlock(
+        "danger",
+        null,
+        status === 403
+          ? createFailure(cause)
+          : "Could not load the connection template. Close this dialog and try again.",
+      ),
+    );
+  }
+}
 
 type HarnessAuthContext = AgentAccessContext & {
   agentId?: string | undefined;
@@ -283,7 +423,7 @@ export function createHarnessAuthFields(
     configuration?: unknown;
     capabilities?: ModelDeliveryCapabilities;
     // null means this Agent has a provider, but its catalog is unavailable to the editor.
-    modelProvider?: ModelProvider | null;
+    modelProvider?: ModelProviderView | null;
     onChange?(): void;
     onStartSettled?(): void;
     onEnrollmentPending?(pending: boolean): void;
@@ -389,32 +529,54 @@ export function createHarnessAuthFields(
       modelCredentialPolicy(options.executionMode, delivery, selectedMethod).available
     );
   };
-  const sourcePicker = createStaticCredentialSourcePicker<ModelSourcePurpose>(context, section, {
-    selection: modelCredentialSourceSelection,
+  const pickerOptions = {
     id: "harness-auth-existing-source",
     label: "Model credential",
-    deliveryHint: "Save authentication and deploy a new version to apply it.",
     initial: selectedCredentialSource,
-    currentId: binding?.method === "credential_source" ? binding.sourceId : null,
+    ...(binding?.method === "credential_source" && { currentId: binding.sourceId }),
     ...(initialPurpose === undefined ? {} : { criteria: initialPurpose }),
-    enrollmentAllowed: canEnroll,
-    ...(options.modelProvider
-      ? { connectionTemplateId: options.modelProvider.connectionTemplateId }
-      : {}),
-    enrollmentPreset: () =>
-      named
-        ? undefined
-        : modelCredentialPolicy(
-            options.executionMode,
-            delivery,
-            method.value === "codex_pat" ? "codex_pat" : "api_key",
-          ).preset,
-    onChange(source) {
+    onChange(source: CredentialSourceReference | null) {
       selectedCredentialSource = source;
       options.onChange?.();
     },
-    onPending: (pending) => options.onEnrollmentPending?.(pending),
-  });
+  };
+  function accountPicker(provider: ModelProviderView) {
+    const picker = createCredentialSourcePicker<ModelSourcePurpose>(context, {
+      ...pickerOptions,
+      ...modelCredentialSourceSelection,
+      addNew: {
+        label: "Connect account…",
+        onCreate() {
+          void connectModelAccount(context, provider, picker);
+        },
+      },
+    });
+    return Object.assign(picker, {
+      refreshEnrollment: () => picker.setAddNewDisabled(!canEnroll()),
+    });
+  }
+  const sourcePicker =
+    options.modelProvider?.credentialType === "oauth2-refresh-token"
+      ? accountPicker(options.modelProvider)
+      : createStaticCredentialSourcePicker<ModelSourcePurpose>(context, section, {
+          ...pickerOptions,
+          selection: modelCredentialSourceSelection,
+          currentId: pickerOptions.currentId ?? null,
+          deliveryHint: "Save authentication and deploy a new version to apply it.",
+          enrollmentAllowed: canEnroll,
+          ...(options.modelProvider
+            ? { connectionTemplateId: options.modelProvider.connectionTemplateId }
+            : {}),
+          enrollmentPreset: () =>
+            named
+              ? undefined
+              : modelCredentialPolicy(
+                  options.executionMode,
+                  delivery,
+                  method.value === "codex_pat" ? "codex_pat" : "api_key",
+                ).preset,
+          onPending: (pending) => options.onEnrollmentPending?.(pending),
+        });
   const oauthLogin = createDeviceLogin({
     context,
     agentId: context.agentId,
@@ -474,8 +636,8 @@ export function createHarnessAuthFields(
           "p",
           {},
           options.modelProvider
-            ? `${options.modelProvider.displayName} · API key (Bearer)`
-            : "Saved model provider · API key (Bearer)",
+            ? `${options.modelProvider.displayName} · ${providerAuthLabel(options.modelProvider)}`
+            : "Saved model provider",
         )
       : element(
           "div",

@@ -1672,6 +1672,8 @@ function upgradedCanonicalData(data, { backfillExecution = false } = {}) {
     agents: data.agents.map(({ value }) => {
       const current = {
         ...upgradedProxy(value),
+        platform_drivers: value.platform_drivers ?? [],
+        platform_state: value.platform_state ?? { withdrawn: [] },
         predecessor_replacement: value.predecessor_replacement ?? null,
       };
       delete current.restart_generation;
@@ -1685,6 +1687,7 @@ function upgradedCanonicalData(data, { backfillExecution = false } = {}) {
         network_proxy_token_service_instance_id:
           value.network_proxy_token_service_instance_id ?? null,
         first_deployment_digest: null,
+        platform: value.platform ?? [],
         development: value.development ?? false,
         admitted_spec: {
           ...(backfillExecution
@@ -1925,7 +1928,9 @@ test(
       [150, "preCredentialDeploymentBindings"],
       [151, "preSharedSandboxNetworkPolicy"],
       [152, "preModelProviderDiscovery"],
-      [153, "preRetireSavedRepositoryPolicy"],
+      [153, "prePlatformDrivers"],
+      [154, "preOAuthModelProviders"],
+      [155, "preRetireSavedRepositoryPolicy"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3982,7 +3987,9 @@ test(
       [150, "preCredentialDeploymentBindings"],
       [151, "preSharedSandboxNetworkPolicy"],
       [152, "preModelProviderDiscovery"],
-      [153, "preRetireSavedRepositoryPolicy"],
+      [153, "prePlatformDrivers"],
+      [154, "preOAuthModelProviders"],
+      [155, "preRetireSavedRepositoryPolicy"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -4383,17 +4390,15 @@ test(
             ]);
           }
           await assertCompletedHistory(db, receipts, prefix === 94 ? 1 : 0, policyVersion);
-          if (beforeNetwork) {
-            // 0154 leaves every inactive revision unchanged. Probe the new
-            // runtime filter separately after restoring this multi-revision fixture.
-            assert.deepEqual(await canonicalData(db), before);
-          } else {
+          // The network policy fixture contains several historical revisions.
+          // It probes the runtime filter separately after the upgrade.
+          if (!beforeNetwork) {
             await assertUpgradedRevisionReadable(db);
-            assert.deepEqual(
-              await canonicalData(db),
-              upgradedCanonicalData(before, { backfillExecution: prefix < 60 }),
-            );
           }
+          assert.deepEqual(
+            await canonicalData(db),
+            upgradedCanonicalData(before, { backfillExecution: prefix < 60 }),
+          );
           if (history === "preRuntimeAudit") {
             // Verify that the application can also deny access to the saved message.
             const result = await db.app.query(
@@ -4414,6 +4419,29 @@ test(
         };
         if (history === "preOAuthSourcePublication") {
           await assertOAuthSourcePublicationUpgrade(db, namespaceId, upgrade);
+        } else if (history === "preOAuthModelProviders") {
+          // Replacing the Template foreign key must preserve an existing static catalog.
+          const providerId = `mpr_${randomUUID()}`;
+          const before = await db.app.query(
+            `WITH template AS (
+               INSERT INTO occ.connection_templates
+                 (id,display_name,current_version,created_at,static_key)
+               VALUES ($1,'Inference',1,now(),true) RETURNING id
+             ), version AS (
+               INSERT INTO occ.static_key_template_versions (template_id,version,destinations,created_at)
+               SELECT id,1,'[{"method":"POST","host":"models.example.test","port":443,"path":"/responses"}]',now()
+               FROM template RETURNING template_id
+             )
+             INSERT INTO occ.model_providers (id,display_name,base_url,protocol,models,connection_template_id,discovery)
+             SELECT $2,'Team','https://models.example.test','openai-responses','[]',template_id,'all'
+             FROM version RETURNING *`,
+            [`ctp_${randomUUID()}`, providerId],
+          );
+          await upgrade();
+          const after = await db.app.query("SELECT * FROM occ.model_providers WHERE id=$1", [
+            providerId,
+          ]);
+          assert.deepEqual(after.rows, before.rows);
         } else if (!beforeTemplates && !beforeNetwork) {
           await upgrade();
         }
@@ -6793,7 +6821,9 @@ test(
       [150, "preCredentialDeploymentBindings"],
       [151, "preSharedSandboxNetworkPolicy"],
       [152, "preModelProviderDiscovery"],
-      [153, "preRetireSavedRepositoryPolicy"],
+      [153, "prePlatformDrivers"],
+      [154, "preOAuthModelProviders"],
+      [155, "preRetireSavedRepositoryPolicy"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7041,7 +7071,9 @@ test(
       [150, "preCredentialDeploymentBindings"],
       [151, "preSharedSandboxNetworkPolicy"],
       [152, "preModelProviderDiscovery"],
-      [153, "preRetireSavedRepositoryPolicy"],
+      [153, "prePlatformDrivers"],
+      [154, "preOAuthModelProviders"],
+      [155, "preRetireSavedRepositoryPolicy"],
     ]) {
       assert.ok(Object.hasOwn(catalogs, history), `Missing catalog for ${history}`);
       histories.set(prefix, history);
@@ -7745,7 +7777,8 @@ async function prepareProtectedCleanup(db) {
     const {
       rows: [current, retired],
     } = await db.app.query("SELECT * FROM occ.agent_revisions ORDER BY revision_number");
-    assert.deepEqual(current, original);
+    assert.deepEqual(current, { ...original, platform: [] });
+    assert.deepEqual(retired.platform, []);
     assert.equal(retired.id, id);
     assert.equal(retired.network_proxy_url, null);
     assert.equal(retired.network_proxy_admission, null);
@@ -7891,17 +7924,19 @@ test(
       [150, "preCredentialDeploymentBindings"],
       [151, "preSharedSandboxNetworkPolicy"],
       [152, "preModelProviderDiscovery"],
-      [153, "preRetireSavedRepositoryPolicy"],
+      [153, "prePlatformDrivers"],
+      [154, "preOAuthModelProviders"],
+      [155, "preRetireSavedRepositoryPolicy"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
         if (history === "preOptionalGoogleTemplate") {
           // The first pending migration changes data only. Exhaust the ledger sequence to fail its receipt insert.
-          // Compare all original columns across the addition of the generated static template ID.
+          // Compare the original columns, excluding the generated Installation Template ID.
           const templates = async () =>
             (
               await db.app.query(
-                "SELECT to_jsonb(t) - 'installation_static_template_id' AS value FROM occ.connection_templates t",
+                "SELECT to_jsonb(t) - 'installation_template_id' AS value FROM occ.connection_templates t",
               )
             ).rows;
           const existing = await templates();
@@ -8062,6 +8097,9 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (history === "prePlatformDrivers") {
+          failAt =
+            "IF to_regprocedure('occ.platform_ids_valid(text[])') IS NULL THEN RETURN; END IF;";
         } else if (history === "preAuditOtlpOutbox") {
           // Abort the ledger trigger after creating the queue, grants and approval guards.
           failAt = "IF to_regprocedure('occ.enqueue_audit_otlp()') IS NULL THEN RETURN; END IF;";
@@ -8140,6 +8178,10 @@ test(
           // Interrupt the revision constraint replacement after the catalog and Agent link exist.
           failAt =
             "IF to_regclass('occ.model_providers') IS NULL OR NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'occ.agents'::regclass AND attname = 'model_provider_id') THEN RETURN; END IF;";
+        } else if (history === "preOAuthModelProviders") {
+          // Fail before the new FK is installed. Rollback must restore the static-only reference.
+          failAt =
+            "IF NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid = 'occ.connection_templates'::regclass AND attname = 'installation_template_id') THEN RETURN; END IF;";
         } else if (history === "preNamespaceNoKeyUpdateLocks") {
           // Abort after the final function replacement so all five function updates roll back together.
           rollbackEvent = "ddl_command_end";

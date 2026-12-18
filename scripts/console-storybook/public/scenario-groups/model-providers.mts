@@ -35,8 +35,9 @@ export const modelProviderScenarios = {
     ...catalog,
     name: "Administrator",
     description:
-      "An administrator manages two Installation providers that use different API formats and static templates.",
+      "An administrator manages Installation providers that use API keys or OAuth accounts.",
     steps: [
+      "Edit Research OAuth. Check that its template uses an OAuth account. The API key template also matches the endpoint. Cancel.",
       "Edit Team gateway. Check the private IPv4 address and port 8443 in the POST request. Chat Completions supports OpenClaw. Cancel.",
       "Edit Research inference. Change the API format to Chat Completions. Check the request path and the warning for Codex. The previous template no longer matches.",
       "Cancel and choose Add model provider. Enter a name and use https://models.example.com/team/ai/ as the base URL. Check that the preview and Create connection template both show POST /team/ai/responses.",
@@ -69,7 +70,7 @@ export const modelProviderScenarios = {
     ...catalog,
     name: "Administrator load failed",
     rules: [{ path: "/model-providers", status: 503, code: "DEPENDENCY_UNAVAILABLE", once: true }],
-    description: "The first catalog read fails. Reload the provider list to see both providers.",
+    description: "The first catalog read fails. Reload the provider list to see the providers.",
   },
   modelProvidersCreatorEmpty: {
     ...creator,
@@ -91,7 +92,7 @@ export const modelProviderScenarios = {
       { path: availableProviders, status: 503, code: "DEPENDENCY_UNAVAILABLE", once: true },
     ],
     description:
-      "Retry the failed Namespace request. Check that both providers appear without editing controls.",
+      "Retry the failed Namespace request. Check that the providers appear without editing controls.",
   },
   modelProvidersDenied: {
     ...creator,

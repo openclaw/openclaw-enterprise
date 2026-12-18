@@ -164,6 +164,12 @@ export function driverHasCapabilityContract(driver: Driver): boolean {
       typeof candidate.listCatalog === "function"
     );
   }
+  if (driver.capability === "platform") {
+    return (
+      typeof candidate.enableRouting === "function" &&
+      typeof candidate.prepareRevision === "function"
+    );
+  }
   if (driver.capability === "channel") {
     return (
       typeof candidate.enableRouting === "function" &&
