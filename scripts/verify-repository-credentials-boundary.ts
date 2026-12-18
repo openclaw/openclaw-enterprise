@@ -144,8 +144,8 @@ const reviewedImports: ReviewedModules = {
     // Compare the complete resolved binding before proposing standing scope; no I/O.
     "node:util": ["isDeepStrictEqual"],
   },
-  // Only this adapter can use the Google SDK. ADC comes from the Installation,
-  // never from repository requests. The Source pins the impersonation target.
+  // Only this adapter can use the Google SDK. The API Pod supplies its identity;
+  // the Credential Source pins the impersonation target.
   "backends/token-service/google-workload-identity.ts": {
     "google-auth-library": ["Compute", "gcpMetadata", "IdentityPoolClient", "Impersonated"],
     "@openclaw-enterprise/occ": ["DependencyUnavailableError", "ResourceStateConflictError"],

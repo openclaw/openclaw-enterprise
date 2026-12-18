@@ -145,7 +145,9 @@ identity access, verify issuance, then retire the API identity's grants.
 
 [The provider API](https://github.com/openclaw/openclaw-enterprise/pull/8917)
 now uses `connectionTemplateIds` instead of a provider-wide `credentialType`.
-The selected Source determines the authentication method.
+The selected Source determines the authentication method. The
+[Template amendment](20261124-credential-design-1-0/template-destinations.md#next-mode-google-workload-identity-federation)
+groups explicit `methods` on each destination for both WIF and static keys.
 
 [#8913](https://github.com/openclaw/openclaw-enterprise/pull/8913) implements
 [Source registration](../../docs/reference/credential-sources.md#register-a-source)

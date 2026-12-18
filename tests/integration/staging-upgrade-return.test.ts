@@ -228,7 +228,8 @@ const templateRow = {
   current: {
     templateId,
     version: 1,
-    mode: "manual",
+    mode: "oauth",
+    oauthMetadata: { setup: "manual" },
     destinations: [templateDestination],
   },
 };
@@ -261,7 +262,9 @@ test("only the older closed manual destination contract permits omitting the tem
   const branches =
     contract.paths["/connection-templates"].post.requestBody.content["application/json"].schema
       .anyOf;
-  const manual = branches.find((branch) => branch.properties.mode.const === "manual");
+  const manual = branches.find(
+    (branch) => branch.properties.oauthMetadata?.properties.setup.const === "manual",
+  );
   assert.ok(manual?.properties.destinations);
   const item = manual.properties.destinations.items;
   const methods = item.properties.methods;
@@ -301,7 +304,10 @@ test("template readback rejects changed scope, identity, destination or methods 
   for (const changed of [
     { ...templateRow, namespaceId: undefined },
     { ...templateRow, id: "ctp_00000000-0000-4000-8000-000000000003" },
-    { ...templateRow, current: { ...current, mode: "mcp_discovery" } },
+    {
+      ...templateRow,
+      current: { ...current, mode: "oauth", oauthMetadata: { setup: "mcp_discovery" } },
+    },
     ...[
       { ...templateDestination, host: "private-response.test" },
       { host: templateDestination.host, port: 443, path: "/profile" },

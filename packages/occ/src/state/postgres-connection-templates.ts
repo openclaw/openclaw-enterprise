@@ -3,6 +3,8 @@ import { immutableCopy } from "@openclaw-enterprise/utils";
 import type {
   ConnectionTemplate,
   ConnectionTemplateVersion,
+  HttpRequestDestination,
+  OAuthTemplateMetadata,
   OAuthConnectionTemplateVersion,
 } from "@openclaw-enterprise/contracts";
 import { DependencyUnavailableError, ResourceStateConflictError } from "../errors.ts";
@@ -39,10 +41,8 @@ function discoveredServers(metadata: unknown) {
   if (metadata === null) {
     return {};
   }
-  const { mcpServers, ...observed } = metadata as NonNullable<
-    OAuthConnectionTemplateVersion["observed"]
-  > &
-    Pick<OAuthConnectionTemplateVersion, "mcpServers">;
+  const { mcpServers, ...observed } = metadata as NonNullable<OAuthTemplateMetadata["observed"]> &
+    Pick<OAuthTemplateMetadata, "mcpServers">;
   return {
     observed,
     mcp: { serverUrl: observed.serverUrl, resource: observed.resource },
@@ -66,20 +66,26 @@ function versionFromRow(row: Row): OAuthConnectionTemplateVersion {
   const version: OAuthConnectionTemplateVersion = {
     templateId: text(row, "template_id"),
     version: integer(row, "version"),
-    mode: row.mode === "manual" || row.mode === "mcp_discovery" ? row.mode : invalid(),
-    configured: row.callback_path !== null,
-    useSharedCallback: row.callback_path === CONNECTION_CALLBACK_PATH,
-    ...(row.revocation_url === null ? {} : { revocationUrl: text(row, "revocation_url") }),
-    ...discoveredServers(row.observed_metadata),
-    issuer: text(row, "issuer"),
-    authorizationUrl: text(row, "authorization_url"),
-    tokenUrl: text(row, "token_url"),
-    scopes,
-    authorizationParameters: parameters as Record<string, string>,
+    mode: "oauth",
+    oauthMetadata: {
+      setup: row.mode === "manual" || row.mode === "mcp_discovery" ? row.mode : invalid(),
+      configured: row.callback_path !== null,
+      useSharedCallback: row.callback_path === CONNECTION_CALLBACK_PATH,
+      ...(row.revocation_url === null ? {} : { revocationUrl: text(row, "revocation_url") }),
+      ...discoveredServers(row.observed_metadata),
+      issuer: text(row, "issuer"),
+      authorizationUrl: text(row, "authorization_url"),
+      tokenUrl: text(row, "token_url"),
+      scopes,
+      authorizationParameters: parameters as Record<string, string>,
+    },
     destinations: row.destinations as OAuthConnectionTemplateVersion["destinations"],
     createdAt: timestamp(row, "version_created_at"),
   };
-  if (version.configured && row.callback_path !== connectionCallbackPath(version)) {
+  if (
+    version.oauthMetadata.configured &&
+    row.callback_path !== connectionCallbackPath(version.oauthMetadata)
+  ) {
     invalid();
   }
   return version;
@@ -90,22 +96,30 @@ function templateFromRow(row: Row): Readonly<ConnectionTemplate> {
     id: text(row, "id"),
     ...(row.namespace_id === null ? {} : { namespaceId: text(row, "namespace_id") }),
     displayName: text(row, "display_name"),
-    current: row.static_key === true ? staticVersionFromRow(row) : versionFromRow(row),
+    current: row.static_key === true ? explicitVersionFromRow(row) : versionFromRow(row),
     createdAt: timestamp(row, "created_at"),
   });
 }
 
-function staticVersionFromRow(
-  row: Row,
-): Extract<ConnectionTemplateVersion, { mode: "static" | "gcp-workload-identity" }> {
+function explicitVersionFromRow(row: Row): ConnectionTemplateVersion {
+  // PostgreSQL stores one ordered row per request, sorted by host, port, path and method.
+  const destinations: { host: string; port: number; path: string; methods: string[] }[] = [];
+  for (const { host, port, path, method } of row.static_destinations as HttpRequestDestination[]) {
+    const last = destinations.at(-1);
+    if (last && last.host === host && last.port === port && last.path === path) {
+      last.methods.push(method);
+    } else {
+      destinations.push({ host, port, path, methods: [method] });
+    }
+  }
   return {
-    mode: row.destination_mode === "gcp-workload-identity" ? row.destination_mode : "static",
+    mode:
+      row.destination_mode === "static" || row.destination_mode === "gcp-workload-identity"
+        ? row.destination_mode
+        : invalid(),
     templateId: text(row, "id"),
     version: integer(row, "current_version"),
-    destinations: row.static_destinations as Extract<
-      ConnectionTemplateVersion,
-      { mode: "static" }
-    >["destinations"],
+    destinations,
     createdAt: timestamp(row, "static_created_at"),
   };
 }
@@ -114,20 +128,25 @@ async function insertVersion(
   client: PostgresQueryClient,
   version: ConnectionTemplateVersion,
 ): Promise<void> {
-  if (!("issuer" in version)) {
+  if (version.mode === "static" || version.mode === "gcp-workload-identity") {
     await client.query(
       "INSERT INTO occ.static_key_template_versions (template_id, version, destinations, created_at, mode) VALUES ($1, $2, $3, $4, $5)",
       [
         version.templateId,
         version.version,
-        JSON.stringify(version.destinations),
+        JSON.stringify(
+          version.destinations.flatMap(({ methods, ...endpoint }) =>
+            (methods ?? invalid()).map((method) => ({ ...endpoint, method })),
+          ),
+        ),
         version.createdAt,
         version.mode,
       ],
     );
     return;
   }
-  if (!version.configured && version.useSharedCallback) {
+  const { oauthMetadata } = version;
+  if (!oauthMetadata.configured && oauthMetadata.useSharedCallback) {
     invalid();
   }
   await client.query(
@@ -138,18 +157,18 @@ async function insertVersion(
     [
       version.templateId,
       version.version,
-      version.issuer,
-      version.mode,
-      version.authorizationUrl,
-      version.tokenUrl,
-      version.revocationUrl ?? null,
-      version.scopes,
-      JSON.stringify(version.authorizationParameters),
+      oauthMetadata.issuer,
+      oauthMetadata.setup,
+      oauthMetadata.authorizationUrl,
+      oauthMetadata.tokenUrl,
+      oauthMetadata.revocationUrl ?? null,
+      oauthMetadata.scopes,
+      JSON.stringify(oauthMetadata.authorizationParameters),
       JSON.stringify(version.destinations),
-      version.mcpServers
-        ? { ...version.observed, mcpServers: version.mcpServers }
-        : (version.observed ?? null),
-      version.configured ? connectionCallbackPath(version) : null,
+      oauthMetadata.mcpServers
+        ? { ...oauthMetadata.observed, mcpServers: oauthMetadata.mcpServers }
+        : (oauthMetadata.observed ?? null),
+      oauthMetadata.configured ? connectionCallbackPath(oauthMetadata) : null,
       version.createdAt,
     ],
   );
@@ -222,7 +241,7 @@ export function postgresConnectionTemplates(
           template.displayName,
           template.current.version,
           template.createdAt,
-          !("issuer" in template.current),
+          template.current.mode === "static" || template.current.mode === "gcp-workload-identity",
         ],
       );
       await insertVersion(client, template.current);

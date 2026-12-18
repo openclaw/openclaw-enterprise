@@ -361,7 +361,7 @@ export function renderNamedModelProvider(
   compute: ComputeDriver,
   provider: Readonly<ModelProvider> | undefined,
   harness: RevisionHarnessDescriptor,
-  { modelIds, values }: ConfiguredHarness,
+  configured: ConfiguredHarness,
 ) {
   if (!provider) {
     return undefined;
@@ -376,7 +376,11 @@ export function renderNamedModelProvider(
       "The selected Compute Driver does not support named Model Providers.",
     );
   }
-  return compute.renderModelProvider(resolveModelProvider(provider, modelIds), harness, values);
+  return compute.renderModelProvider(
+    resolveModelProvider(provider, configured),
+    harness,
+    configured.values,
+  );
 }
 
 export function createSavedAgentTopologyValidator(dependencies: AgentHarnessTopologyDependencies) {

@@ -3291,7 +3291,7 @@ export const staticKeyTemplateVersions = occSchema.table(
     version: integer("version").notNull(),
     mode: text("mode").notNull().default("static"),
     destinations: jsonb("destinations")
-      .$type<readonly import("@openclaw-enterprise/contracts").StaticKeyDestination[]>()
+      .$type<readonly import("@openclaw-enterprise/contracts").HttpRequestDestination[]>()
       .notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
   },

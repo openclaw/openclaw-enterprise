@@ -1,7 +1,7 @@
 ---
 created: 2026-11-25
 updated: 2026-12-18
-last_updated_session: authoring-run/2768f8c9-f725-4023-b5e5-9bd69e05655b
+last_updated_session: authoring-run/caa935ab-d702-49a4-b00e-0fbe8b0dc7b4
 ---
 
 # Console Credential Source discovery and creation
@@ -59,7 +59,7 @@ The dialog lists built-in OpenAI API key, Codex PAT, Codex OAuth, and plain stat
 
 ### 3. Register a static or Google workload identity Source
 
-`apps/controller/src/console/credential-source-dialog.mts:createSourceForm`, `createStaticSource`
+`apps/controller/src/console/credential-source-dialog.mts:createSourceForm`, `createSource`
 
 **Add new credential…** opens the same dialog from an Agent form.
 `openStaticCredentialSourceDialog` fixes the preset to the model delivery profile
@@ -117,6 +117,8 @@ The next owner is [Agent creation](agent-creation.md), which lists compatible sa
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-18 22:48: Trace Google workload identity registration through the shared Source form. (authoring-run/caa935ab-d702-49a4-b00e-0fbe8b0dc7b4 - e8697cb92a6973e535dd6bb9cf9f3caad671cd3e)
 
 - 2026-12-18 21:31: Check TokenService before offering Google enrollment. (authoring-run/2768f8c9-f725-4023-b5e5-9bd69e05655b - 900bf34bbff5d8f6fd5f5a8dd29dd2b87d53baa5)
 - 2026-12-18 02:19: Document Google account enrollment. (authoring-run/0b0de614-2088-433a-8731-0a7050f7d94d - 51700596c318f4ecd76ff0578a4e30d0a95a909a)

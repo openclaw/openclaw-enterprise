@@ -2176,12 +2176,17 @@ async function enrollTemplateModel(
   namespaceId: string,
   secret: string,
 ) {
-  const route = { method: "POST", host: "api.openai.com", port: 443, path: "/v1/responses" };
+  const route = { methods: ["POST"], host: "api.openai.com", port: 443, path: "/v1/responses" };
   const template = await app.inject({
     method: "POST",
     url: "/connection-templates",
     headers,
-    payload: { displayName: "Model", namespaceId, mode: "static", destinations: [route] },
+    payload: {
+      displayName: "Model",
+      namespaceId,
+      mode: "static",
+      destinations: [route],
+    },
   });
   assert.equal(template.statusCode, 201, template.body);
   const connectionTemplateId = template.json<{ data: { id: string } }>().data.id;
@@ -2541,7 +2546,10 @@ cases.revisionTest(
       method: "PATCH",
       url: `/connection-templates/${connectionTemplateId}`,
       headers,
-      payload: { mode: "static", destinations: [{ ...route, path: "/v1/other" }] },
+      payload: {
+        mode: "static",
+        destinations: [{ ...route, path: "/v1/other" }],
+      },
     });
     assert.equal(changed.statusCode, 200, changed.body);
     await fixture.start(compute, {
@@ -3616,7 +3624,7 @@ cases.revisionTest(
       controller.deployAgent(actorId, { namespaceId, agentId: owner.id }, resolveApprovedHarness),
       (error: unknown) =>
         error instanceof ResourceStateConflictError &&
-        /active staged managed-credential revision/.test(error.message),
+        /select Stop Agent in Danger zone/.test(error.message),
     );
     assert.equal((await currentAgent())?.activeRevisionId, revision.id);
     assert.equal(preparations, 1);

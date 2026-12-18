@@ -1767,7 +1767,8 @@ export const occApiRoutes = [
     iamAction: "update",
     resourceKind: "credential_source",
     authorizationTarget: "credential_source",
-    summary: "Renew an OAuth or GitHub App installation credential source",
+    summary:
+      "Renew an OAuth, Google workload identity or GitHub App installation credential source",
     tags: ["Credential sources"],
     schema: {
       querystring: EmptyQuery,

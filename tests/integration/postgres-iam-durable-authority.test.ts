@@ -460,16 +460,22 @@ test(
     );
 
     async function connection(namespaceId: string) {
-      const template = data<{ id: string; current: { redirectUri: string } }>(
+      const template = data<{
+        id: string;
+        current: { mode: "oauth"; oauthMetadata: { redirectUri: string } };
+      }>(
         await f.inject("POST", "/connection-templates", {
           namespaceId,
           displayName: "Durable authority fixture",
-          mode: "manual",
-          issuer,
-          authorizationUrl: issuer + "/authorize",
-          tokenUrl,
+          mode: "oauth",
+          oauthMetadata: {
+            setup: "manual",
+            issuer,
+            authorizationUrl: issuer + "/authorize",
+            tokenUrl,
+            scopes: ["read"],
+          },
           destinations: [{ host: "api.durable-authority.test", port: 443, path: "/data" }],
-          scopes: ["read"],
         }),
         201,
       );
@@ -501,7 +507,7 @@ test(
         complete: () =>
           f.request(
             "GET",
-            new URL(template.current.redirectUri).pathname +
+            new URL(template.current.oauthMetadata.redirectUri).pathname +
               "?" +
               new URLSearchParams({ state, iss: issuer, code: "fixture-" + randomUUID() }),
           ),

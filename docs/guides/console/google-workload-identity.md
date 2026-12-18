@@ -122,7 +122,7 @@ Sources in the Agent’s Namespace. If the provider already lists a matching
 2. Select a **Google workload identity** Connection Template that approves
    this endpoint. To create one, select **Create connection template** and
    set **Authentication method** to **Google workload identity**. Check the
-   project and location in the request before you select **Create template**.
+   project, location and **POST** method before you select **Create template**.
    For `global`, the request is:
 
    ```text

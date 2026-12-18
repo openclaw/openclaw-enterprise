@@ -199,7 +199,6 @@ export function createSourceForm(
     control: account,
     help: "Only Installation administrators can create this Source. Grant the API workload identity access to impersonate this account.",
   });
-  let workloadIdentity = false;
   const valueHint = element(
     "p",
     { className: "hint" },
@@ -207,7 +206,7 @@ export function createSourceForm(
       ? "This Source stays in Credentials even if you cancel setup. You cannot read the value back."
       : "The value is write-only and cannot be read back.",
   );
-  const staticFields = element(
+  const sourceFields = element(
     "div",
     { className: "stack" },
     field({ label: "Source name", control: name }),
@@ -253,25 +252,27 @@ export function createSourceForm(
   function updateSubmit(disabled = false) {
     submit.disabled = pending || submissionBlocked || disabled;
   }
-  function showStatic(templateId?: string, useWorkloadIdentity = false) {
-    workloadIdentity = useWorkloadIdentity;
+  function showSourceFields(type: "static" | "gcp-workload-identity", templateId?: string) {
+    const workloadIdentity = type === "gcp-workload-identity";
     valueField.hidden = workloadIdentity;
     accountField.hidden = !workloadIdentity;
     account.value = "";
     valueHint.hidden = workloadIdentity;
-    details.append(staticFields);
+    details.append(sourceFields);
     if (templateId) {
       details.append(
         element("p", { className: "hint" }, "This Source uses the selected Connection Template."),
       );
     }
     updateSubmit();
+    return () => createSource(type, templateId);
   }
   const active = () =>
     current.open &&
     context.isCurrent() &&
     (!picker || (picker.anchor.isConnected && picker.isCurrent?.() !== false));
-  async function createStaticSource(templateId?: string) {
+  async function createSource(type: "static" | "gcp-workload-identity", templateId?: string) {
+    const workloadIdentity = type === "gcp-workload-identity";
     if (
       pending ||
       submissionBlocked ||
@@ -344,7 +345,7 @@ export function createSourceForm(
       if (
         !source ||
         source.name !== sourceName ||
-        source.type !== (workloadIdentity ? "gcp-workload-identity" : "static") ||
+        source.type !== type ||
         (workloadIdentity && source.serviceAccountEmail !== account.value.trim()) ||
         source.state !== "ready" ||
         source.modelPreset !== preset ||
@@ -407,9 +408,8 @@ export function createSourceForm(
     details,
     result,
     reset,
-    showStatic,
+    showSourceFields,
     updateSubmit,
-    createStaticSource,
     name,
   };
 }
@@ -437,8 +437,10 @@ export function openStaticCredentialSourceDialog(context: Context, options: Stat
     },
   );
   dialog.current.dataset.sourcePicker = "";
-  const { name, submit, form, showStatic, createStaticSource, updateSubmit, reset } =
-    createSourceForm(context, dialog, {
+  const { name, submit, form, showSourceFields, updateSubmit, reset } = createSourceForm(
+    context,
+    dialog,
+    {
       picker: options,
       ...(options.connectionTemplateId
         ? {
@@ -458,7 +460,8 @@ export function openStaticCredentialSourceDialog(context: Context, options: Stat
           options.onUnconfirmed(sourceName);
         }
       },
-    });
+    },
+  );
   // A permission recheck or navigation can invalidate the parent while the modal is open.
   const observer = new MutationObserver(() => {
     if (!anchor.isConnected || options.isCurrent?.() === false) {
@@ -477,10 +480,10 @@ export function openStaticCredentialSourceDialog(context: Context, options: Stat
   });
   observer.observe(anchor, { attributes: true, attributeFilter: ["disabled", "aria-disabled"] });
   submit.hidden = false;
-  showStatic(options.connectionTemplateId);
+  const submitSelection = showSourceFields("static", options.connectionTemplateId);
   form.addEventListener("submit", (event) => {
     event.preventDefault();
-    void createStaticSource(options.connectionTemplateId);
+    void submitSelection();
   });
   name.focus();
 }

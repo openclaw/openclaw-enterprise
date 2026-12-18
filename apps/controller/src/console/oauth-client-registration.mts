@@ -59,7 +59,9 @@ function fixedValue(value: string) {
 }
 
 /** Only the server can determine which callback belongs to a saved Template version. */
-export function oauthCallback({ configured, redirectUri }: OAuthTemplate["current"]) {
+export function oauthCallback({
+  oauthMetadata: { configured, redirectUri },
+}: OAuthTemplate["current"]) {
   if (!configured) {
     return element(
       "p",
@@ -181,7 +183,7 @@ export function openCredentialClientRegistration(
   });
   const scope = element("select", { id: "credential-client-scope", required: true });
   const issuer = version
-    ? fixedValue(version.issuer)
+    ? fixedValue(version.oauthMetadata.issuer)
     : element("input", { type: "url", required: true });
   issuer.id = "credential-client-issuer";
   const tokenUrls = element("textarea", {
@@ -193,8 +195,8 @@ export function openCredentialClientRegistration(
   });
   const clientId = element("input", { required: true, autocomplete: "off", maxLength: 256 });
   const allowedMethods =
-    version?.mode === "mcp_discovery"
-      ? (version.observed?.tokenEndpointAuthMethods ?? ["client_secret_basic"])
+    version?.oauthMetadata.setup === "mcp_discovery"
+      ? (version.oauthMetadata.observed?.tokenEndpointAuthMethods ?? ["client_secret_basic"])
       : undefined;
   const availableMethods = methods.filter(
     (value) => !allowedMethods || allowedMethods.includes(value),
@@ -205,7 +207,7 @@ export function openCredentialClientRegistration(
     ...availableMethods.map((item) => option(item, item)),
   );
   if (
-    version?.issuer === "https://accounts.google.com" &&
+    version?.oauthMetadata.issuer === "https://accounts.google.com" &&
     availableMethods.includes("client_secret_post")
   ) {
     method.value = "client_secret_post";
@@ -230,7 +232,7 @@ export function openCredentialClientRegistration(
     version &&
       field({
         label: "Template token URL",
-        control: fixedValue(version.tokenUrl),
+        control: fixedValue(version.oauthMetadata.tokenUrl),
         help: "This client will allow the template’s exact token URL.",
       }),
     field({
@@ -461,9 +463,9 @@ export function openCredentialClientRegistration(
       .map((line) => line.trim())
       .filter(Boolean);
     if (version) {
-      allowedTokenUrls.unshift(version.tokenUrl);
+      allowedTokenUrls.unshift(version.oauthMetadata.tokenUrl);
     }
-    const issuerUrl = version?.issuer ?? issuer.value.trim();
+    const issuerUrl = version?.oauthMetadata.issuer ?? issuer.value.trim();
     pending = true;
     cancel.disabled = register.disabled = true;
     try {

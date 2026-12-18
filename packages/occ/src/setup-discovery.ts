@@ -36,12 +36,18 @@ import type { AgentCredentialAccess } from "./agent-credential-access.ts";
 import { credentialSourceRef } from "./credential-source-metadata.ts";
 import { CHANNEL_SOURCE_RESOLUTION_TIMEOUT_MS } from "./channel-secret-bindings.ts";
 
+export interface DiscoveredModel {
+  readonly id: string;
+  readonly name: string;
+  readonly contextWindow?: number;
+}
+
 /** The controller's HTTP client receives the key only after OCC authorizes the request. */
 export type ModelCatalogReader = (
   input:
     | Extract<DiscoverAgentModelsBody, { apiKey: string }>
     | { readonly baseUrl: string; readonly apiKey: string },
-) => Promise<readonly { readonly id: string; readonly name: string }[]>;
+) => Promise<readonly DiscoveredModel[]>;
 
 export interface LookupChannelDirectoryInput {
   readonly sourceId: string;
@@ -282,13 +288,14 @@ export class SetupDiscovery {
     const rows = await readModels({ baseUrl: provider.baseUrl, apiKey: credential });
     const catalog = new Map(provider.models.map((model) => [model.id, model]));
     const choices = [];
-    for (const { id, name } of rows) {
+    for (const model of rows) {
+      const { id, name } = model;
       if (!isModelProviderModelId(id) || id.includes(credential) || name.includes(credential)) {
         throw new ModelDiscoveryError("invalid_response");
       }
       const configured = catalog.get(id);
       if (provider.discovery === "all" || configured) {
-        choices.push({ id, name: configured?.name ?? name });
+        choices.push({ ...model, name: configured?.name ?? name });
       }
     }
     return choices;

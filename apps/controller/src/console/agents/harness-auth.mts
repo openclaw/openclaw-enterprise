@@ -8,8 +8,9 @@ import type {
 import { namedDenial, requestFailure, responseFields } from "../api-client.mjs";
 import { button, element, setUnavailable, statusBlock } from "../dom.mjs";
 import { normalizeOpenAiBaseUrl } from "../openai-endpoint-url.mjs";
+import { templateChoiceLabel } from "../connection-templates.mjs";
 import { providerEnrollmentTemplates } from "../model-providers.mjs";
-import { isOAuthTemplate, templateChoiceLabel } from "../credential-consent.mjs";
+import { isOAuthTemplate, type OAuthTemplate } from "../credential-consent.mjs";
 import { describeFailure } from "./list.mjs";
 import {
   createFailure,
@@ -183,13 +184,18 @@ export function credentialSourceOperateDenial(cause: unknown, id: string, curren
 /** Model-specific admission candidates; saving still checks exact Source operate. */
 export const modelCredentialSourceSelection = {
   sourceLabel(source: CredentialSourceSummary, purpose: ModelSourcePurpose | undefined) {
-    if (typeof purpose !== "object") {
-      return source.name;
+    if (typeof purpose === "object") {
+      if (source.type === "static") {
+        return source.name + " · API key";
+      }
+      if (source.type === "gcp-workload-identity") {
+        return source.name + " · Google workload identity";
+      }
+      if (source.type === "oauth2-refresh-token") {
+        return source.name + " · OAuth";
+      }
     }
-    if (source.type === "gcp-workload-identity") {
-      return source.name + " · Google workload identity";
-    }
-    return source.name + (source.type === "static" ? " · API key" : " · OAuth");
+    return source.name;
   },
   eligible(source: CredentialSourceSummary, purpose: ModelSourcePurpose | undefined) {
     if (source.state !== "ready") {
@@ -201,7 +207,9 @@ export const modelCredentialSourceSelection = {
         purpose.connectionTemplateIds.includes(source.connectionTemplateId) &&
         (source.type === "static" ||
           source.type === "gcp-workload-identity" ||
-          (source.oauthConsentKind === "connection_template" && !source.reconnectRequired))
+          (source.type === "oauth2-refresh-token" &&
+            source.oauthConsentKind === "connection_template" &&
+            !source.reconnectRequired))
       );
     }
     if (purpose === "embedded") {
@@ -345,16 +353,20 @@ export async function addProviderCredential(
   }
 
   function enroll(selected: ConnectionTemplate) {
-    if (!isOAuthTemplate(selected)) {
+    if (selected.current.mode === "static") {
       dialog.close();
       createKey(selected.id);
-      return;
+    } else if (isOAuthTemplate(selected)) {
+      connectAccount(selected);
     }
+  }
+
+  function connectAccount(selected: OAuthTemplate) {
     dialog.heading.textContent = "Connect account";
     const details = element(
       "div",
       { className: "stack" },
-      element("p", {}, `${selected.displayName} · ${selected.current.issuer}`),
+      element("p", {}, `${selected.displayName} · ${selected.current.oauthMetadata.issuer}`),
       element(
         "p",
         { className: "hint" },

@@ -2331,7 +2331,7 @@ test("Create Agent connects a saved provider account and discovers models with i
     body: {
       displayName: "Research key",
       mode: "static",
-      destinations: [{ method: "POST", host, port: 443, path: "/team/responses" }],
+      destinations: [{ methods: ["POST"], host, port: 443, path: "/team/responses" }],
     },
   });
   assert.equal(keyTemplate.status, 201, JSON.stringify(keyTemplate.body));
@@ -2351,7 +2351,10 @@ test("Create Agent connects a saved provider account and discovers models with i
   assert.equal(client.status, 201, JSON.stringify(client.body));
   const { page } = await newPage(t, fixture);
   await page.context().route(`${issuer.authorizationUrl}?*`, async (route) => {
-    const callback = account.authorize(route.request().url(), template.data.current.redirectUri);
+    const callback = account.authorize(
+      route.request().url(),
+      template.data.current.oauthMetadata.redirectUri,
+    );
     await route.fulfill({ status: 302, headers: { location: callback.href } });
   });
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
@@ -2361,7 +2364,13 @@ test("Create Agent connects a saved provider account and discovers models with i
       return Response.json({ data: [{ id: "key-only" }] });
     }
     assert.equal(auth, "Bearer " + account.access);
-    return Response.json({ data: [{ id: "research-chat" }] });
+    return Response.json({
+      data: [
+        { id: "research-chat", max_model_len: 65536 },
+        { id: "openai/research-chat", max_model_len: 8192 },
+        { id: "openai/backup", max_model_len: 32768 },
+      ],
+    });
   });
   await routeInstallationWithoutProvisioning(page, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
@@ -2409,9 +2418,25 @@ test("Create Agent connects a saved provider account and discovers models with i
   assert.equal(await discovered.isVisible(), false);
   await credential.selectOption(sourceId);
   await discovered.check();
+  await page.getByLabel("Harness", { exact: true }).selectOption("openclaw");
+  await page.getByRole("checkbox", { name: "Use openai/backup" }).check();
+  // The primary row uses its full reference. The alternative's prefix belongs to its wire ID.
+  await openAdvancedSettings(page);
+  const json = page.getByLabel("Configuration JSON");
+  const draft = JSON.parse(await json.inputValue());
+  draft.models.providers.openai.models[0].id = draft.agents.defaults.model;
+  await json.fill(JSON.stringify(draft));
   const agent = await createAgentThroughForm(page, fixture, namespace.id);
   restoreCreate();
   assert.equal(agent.modelProviderId, id);
+  const saved = await fixture.request(
+    "GET",
+    `/namespaces/${namespace.id}/configurations/${agent.configurationId}`,
+  );
+  assert.deepEqual(saved.data.values.models.providers.openai.models, [
+    { id: "openai/research-chat", name: "research-chat", contextWindow: 65536 },
+    { id: "openai/backup", name: "openai/backup", contextWindow: 32768 },
+  ]);
   assert.deepEqual(agent.harnessAuth, { method: "credential_source", sourceId });
   assert.equal(issuer.requests.length, 1);
   await page.waitForURL((url) => url.pathname === `/console/agents/${agent.id}`);
@@ -2442,7 +2467,7 @@ test("Create Agent binds a saved provider to a matching Namespace credential", a
     body: {
       displayName: "Research inference",
       mode: "static",
-      destinations: [{ method: "POST", host, port: 443, path: "/v1/responses" }],
+      destinations: [{ methods: ["POST"], host, port: 443, path: "/v1/responses" }],
     },
   });
   assert.equal(template.status, 201, JSON.stringify(template.body));
@@ -2623,6 +2648,68 @@ test("Create Agent binds a saved provider to a matching Namespace credential", a
   assert.equal(await page.getByText("Harness destination", { exact: true }).isVisible(), false);
 });
 
+test("Create Agent applies the Vertex AI preset and preserves the endpoint model ID", async (t) => {
+  const { fixture, namespace } = await createProxyModelFixture(t, "Vertex", {
+    defaultPresets: [defaultCodexPreset],
+  });
+  const { page } = await newPage(t, fixture);
+  await routeInstallationWithoutProvisioning(page, fixture);
+  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
+  await useDefaultPreset(page);
+  await page.getByLabel("Agent name").fill("Team assistant");
+  await page.getByRole("button", { name: "Add model provider", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "Add model provider" });
+  await editor.getByRole("radio", { name: "Specific models" }).check();
+  const save = editor.getByRole("button", { name: "Save provider" });
+  await save.click();
+  const required = editor.getByText(/^(Provider name|Inference base URL) is required\.$/);
+  assert.equal(await required.count(), 2);
+  const presets = editor.getByText("Presets", { exact: true });
+  await presets.click();
+  const project = editor.getByLabel("Google Cloud project ID");
+  assert.equal(await project.isVisible(), false);
+  await editor.getByLabel("Provider preset").selectOption({ label: "Google Vertex AI" });
+  await project.fill("test-project");
+  const apply = editor.getByRole("button", { name: "Apply preset" });
+  await apply.click();
+  assert.equal(await required.count(), 0);
+  await editor
+    .getByText(
+      "POST https://aiplatform.googleapis.com/v1/projects/test-project/locations/global/endpoints/openapi/chat/completions",
+    )
+    .waitFor();
+  await presets.click();
+  await editor.getByLabel("Location").fill("us-central1");
+  await apply.click();
+  await editor.getByRole("button", { name: "Create connection template" }).click();
+  await page.getByRole("button", { name: "Create template", exact: true }).click();
+  await editor.getByRole("checkbox", { name: "Google Vertex AI · API key" }).waitFor();
+  await save.click();
+  await page.getByText("Model provider saved. Choose a matching Model credential.").waitFor();
+  await enterModelCredential(page, "test-key");
+  const agent = await createAgentThroughForm(page, fixture, namespace.id);
+  const { data: provider } = await fixture.request(
+    "GET",
+    `/model-providers/${agent.modelProviderId}`,
+  );
+  assert.equal(
+    provider.baseUrl,
+    "https://us-central1-aiplatform.googleapis.com/v1/projects/test-project/locations/us-central1/endpoints/openapi",
+  );
+  assert.equal(provider.protocol, "openai-completions");
+  assert.equal(provider.discovery, undefined);
+  const { data } = await fixture.request(
+    "GET",
+    `/namespaces/${namespace.id}/configurations/${agent.configurationId}`,
+  );
+  const wireId = "google/gemini-3.1-flash-lite";
+  assert.equal(data.values.agents.defaults.model, `openai/${wireId}`);
+  assert.deepEqual(data.values.agents.defaults.models[`openai/${wireId}`], {
+    agentRuntime: { id: "openclaw" },
+  });
+  assert.equal(data.values.models.providers.openai.models[0].id, wireId);
+});
+
 test("Create Agent registers a Chat Completions provider with a custom base path and saves selected models", async (t) => {
   let inventory: string[] | undefined;
   const { fixture, namespace } = await createProxyModelFixture(t, "Private inference", {
@@ -2639,7 +2726,7 @@ test("Create Agent registers a Chat Completions provider with a custom base path
       displayName: "Private inference",
       mode: "static",
       destinations: [
-        { method: "POST", host, port: 8443, path: "/team/inference/chat/completions" },
+        { methods: ["POST"], host, port: 8443, path: "/team/inference/chat/completions" },
       ],
     },
   });

@@ -123,11 +123,14 @@ test(
     const importedMethods: string[] = [];
     const google = managedMcpInstalls.find(({ server }) => server === "gmail");
     assert.ok(google);
-    const { issuer } = googleExample;
+    const { issuer } = googleExample.oauthMetadata;
     const tokenUrl = "https://oauth2.googleapis.com/token";
     const mailUrl = "https://gmailmcp.googleapis.com/mcp/v1";
     const driveUrl = "https://drivemcp.googleapis.com/mcp/v1";
-    const peers = [...googleExample.mcpServers, { serverUrl: importedUrl, scopes: [] }];
+    const peers = [
+      ...googleExample.oauthMetadata.mcpServers,
+      { serverUrl: importedUrl, scopes: [] },
+    ];
     const oauthResponses = new Map<
       string,
       { scope: string; refresh_token: string; access_token: string }
@@ -342,10 +345,13 @@ test(
     const template = await inject("POST", "/connection-templates", {
       namespaceId,
       displayName: "Slack for this Namespace",
-      mode: "mcp_discovery",
-      serverUrl: slack.url,
-      issuer: slot.issuer,
-      scopes: [scope],
+      mode: "oauth",
+      oauthMetadata: {
+        setup: "mcp_discovery",
+        serverUrl: slack.url,
+        issuer: slot.issuer,
+        scopes: [scope],
+      },
     });
     assert.equal(template.statusCode, 201, template.body);
     const connectionTemplateId = template.json().data.id;
@@ -355,7 +361,7 @@ test(
       issuer: slot.issuer,
       displayName: "Slack public client",
       clientId: `slack-probe-${randomUUID()}`,
-      allowedTokenUrls: [template.json().data.current.tokenUrl],
+      allowedTokenUrls: [template.json().data.current.oauthMetadata.tokenUrl],
       tokenEndpointAuthMethod: "none",
     });
     assert.equal(client.statusCode, 201, client.body);
@@ -363,8 +369,11 @@ test(
     const selected = await inject("GET", `/connection-templates/${connectionTemplateId}`);
     assert.equal(selected.statusCode, 200, selected.body);
     const pinned = selected.json().data.current;
-    assert.equal(pinned.mode, "mcp_discovery");
-    assert.deepEqual(pinned.mcp, { serverUrl: slack.url, resource: slot.mcp.resource });
+    assert.equal(pinned.oauthMetadata.setup, "mcp_discovery");
+    assert.deepEqual(pinned.oauthMetadata.mcp, {
+      serverUrl: slack.url,
+      resource: slot.mcp.resource,
+    });
     assert.deepEqual(pinned.destinations, [slack.endpoint]);
 
     // Enter at the TokenService's post-exchange boundary with controlled token material.
@@ -426,7 +435,9 @@ test(
       renewalScopes = scopes,
     ) => {
       assert.ok(
-        savedTemplate.current.mode === "mcp_discovery" && savedTemplate.current.redirectUri,
+        savedTemplate.current.mode === "oauth" &&
+          savedTemplate.current.oauthMetadata.setup === "mcp_discovery" &&
+          savedTemplate.current.oauthMetadata.redirectUri,
       );
       const accessToken = randomUUID();
       const code = randomUUID();
@@ -454,7 +465,7 @@ test(
       assert.deepEqual(params.getAll("resource"), resources);
       assert.equal(params.get("access_type"), "offline");
       assert.equal(params.get("prompt"), "consent");
-      const callback = new URL(savedTemplate.current.redirectUri);
+      const callback = new URL(savedTemplate.current.oauthMetadata.redirectUri);
       callback.searchParams.set("state", params.get("state")!);
       callback.searchParams.set("iss", issuer);
       callback.searchParams.set("code", code);
@@ -511,11 +522,14 @@ test(
     ];
     const graphSettings = {
       displayName: "Calendar",
-      mode: "manual",
-      issuer: graphIssuer,
-      authorizationUrl: authority + "/oauth2/v2.0/authorize",
-      tokenUrl: graphTokenUrl,
-      scopes: graphScopes,
+      mode: "oauth",
+      oauthMetadata: {
+        setup: "manual",
+        issuer: graphIssuer,
+        authorizationUrl: authority + "/oauth2/v2.0/authorize",
+        tokenUrl: graphTokenUrl,
+        scopes: graphScopes,
+      },
       destinations: [calendar, { ...inbox, methods: ["GET"] }],
     };
     const graphTemplate = await inject("POST", "/connection-templates", {
@@ -1010,7 +1024,7 @@ test(
       namespaceId,
       displayName: "Slack static bearer",
       mode: "static",
-      destinations: [{ ...slack.endpoint, method: "POST" }],
+      destinations: [{ ...slack.endpoint, methods: ["POST"] }],
     });
     assert.equal(slackBearerTemplate.statusCode, 201, slackBearerTemplate.body);
     const slackBearer = await inject(
@@ -1063,10 +1077,13 @@ test(
     const slackGrant = await grant("credential_source", sourceId);
     const updateSlackTemplate = () =>
       inject("PATCH", `/connection-templates/${connectionTemplateId}`, {
-        mode: "mcp_discovery",
-        serverUrl: slack.url,
-        issuer: slot.issuer,
-        scopes: [scope],
+        mode: "oauth",
+        oauthMetadata: {
+          setup: "mcp_discovery",
+          serverUrl: slack.url,
+          issuer: slot.issuer,
+          scopes: [scope],
+        },
       });
     discoveredTokenUrl = slot.issuer + "/different-token";
     const changedTokenUrl = await updateSlackTemplate();
@@ -1560,10 +1577,10 @@ test(
       "POST",
       "/connection-templates",
       {
-        mode: "static",
         namespaceId,
         displayName: "Custom hosted server",
-        destinations: [{ method: "POST", host: importedHost, port: 443, path: "/mcp" }],
+        mode: "static",
+        destinations: [{ methods: ["POST"], host: importedHost, port: 443, path: "/mcp" }],
       },
       app,
     );
@@ -2083,32 +2100,41 @@ test(
     const settings = {
       namespaceId,
       displayName: "Shared account",
-      issuer,
-      mode: "mcp_discovery",
-      authorizationParameters: googleExample.authorizationParameters,
+      mode: "oauth",
+      oauthMetadata: {
+        issuer,
+        setup: "mcp_discovery",
+        authorizationParameters: googleExample.oauthMetadata.authorizationParameters,
+      },
     };
     // Each server must advertise the chosen issuer and its requested scopes.
     for (const [incompatible, path] of [
-      [{ serverUrl: slack.url, scopes: [scope] }, "/issuer"],
-      [{ serverUrl: importedUrl, scopes: ["unadvertised"] }, "/scopes"],
+      [{ serverUrl: slack.url, scopes: [scope] }, "/oauthMetadata/issuer"],
+      [{ serverUrl: importedUrl, scopes: ["unadvertised"] }, "/oauthMetadata/mcpServers/1/scopes"],
     ] as const) {
       const invalid = await inject("POST", "/connection-templates", {
         ...settings,
-        mcpServers: [mailRow, incompatible],
+        oauthMetadata: { ...settings.oauthMetadata, mcpServers: [mailRow, incompatible] },
       });
       assert.equal(invalid.statusCode, 400, invalid.body);
       assert.deepEqual(invalid.json().error.details, [{ path, code: "INVALID_VALUE" }]);
     }
     const sharedTemplate = await inject("POST", "/connection-templates", {
       ...settings,
-      mcpServers: [mailRow, driveRow],
+      oauthMetadata: { ...settings.oauthMetadata, mcpServers: [mailRow, driveRow] },
     });
     assert.equal(sharedTemplate.statusCode, 201, sharedTemplate.body);
     const sharedPath = "/connection-templates/" + sharedTemplate.json().data.id;
     const savedTemplate = (await inject("GET", sharedPath)).json().data;
-    assert.deepEqual(savedTemplate.current.scopes, ["read", "read_mail", "read_drive"]);
+    assert.deepEqual(savedTemplate.current.oauthMetadata.scopes, [
+      "read",
+      "read_mail",
+      "read_drive",
+    ]);
     assert.deepEqual(
-      savedTemplate.current.mcpServers.map(({ scopes }: { scopes: string[] }) => scopes),
+      savedTemplate.current.oauthMetadata.mcpServers.map(
+        ({ scopes }: { scopes: string[] }) => scopes,
+      ),
       [mailRow.scopes, driveRow.scopes],
     );
 
@@ -2177,15 +2203,16 @@ test(
     // scope must not extend either existing grant.
     const expand = () =>
       inject("PATCH", sharedPath, {
-        mode: settings.mode,
-        issuer,
         expectedVersion: savedTemplate.current.version,
-        authorizationParameters: settings.authorizationParameters,
-        mcpServers: [
-          { ...mailRow, scopes: [...mailRow.scopes, "read_drive"] },
-          driveRow,
-          { serverUrl: importedUrl, scopes: ["read"] },
-        ],
+        mode: "oauth",
+        oauthMetadata: {
+          ...settings.oauthMetadata,
+          mcpServers: [
+            { ...mailRow, scopes: [...mailRow.scopes, "read_drive"] },
+            driveRow,
+            { serverUrl: importedUrl, scopes: ["read"] },
+          ],
+        },
       });
     const expanded = await expand();
     assert.equal(expanded.statusCode, 200, expanded.body);
@@ -2345,7 +2372,7 @@ test(
         namespaceId,
         displayName: "Direct Google API",
         mode: "static",
-        destinations: [{ ...discovery, method: "GET" }],
+        destinations: [{ ...discovery, methods: ["GET"] }],
       },
       app,
     );
@@ -2420,7 +2447,7 @@ test(
       `/connection-templates/${directTemplateId}`,
       {
         mode: "static",
-        destinations: [{ ...discovery, method: "GET", path: directPath }],
+        destinations: [{ ...discovery, methods: ["GET"], path: directPath }],
       },
       app,
     );
