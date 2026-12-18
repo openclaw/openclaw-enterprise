@@ -6,7 +6,7 @@ import {
   AgentProvisioningStatusResponse,
   InstallationResponse,
 } from "../../packages/contracts/src/api/resources.ts";
-import { provisioningError } from "./postgres-agent-provisioning-setup.ts";
+import { handedOff, provisioningError } from "./postgres-agent-provisioning-setup.ts";
 
 import {
   CodexPluginDriver,
@@ -16,6 +16,7 @@ import {
   type ConfigurationDriver,
   type OpenClawConfigurationDocument,
   type ProvisionAgentBody,
+  type SandboxDriver,
 } from "../../packages/contracts/src/index.ts";
 import {
   type AgentProvisioningProgress,
@@ -24,6 +25,7 @@ import {
   type ProvisioningPendingEffect,
   type WorkClaim,
 } from "../../packages/occ/src/index.ts";
+import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
 import { assertApiError } from "../helpers/api-error.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
 import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
@@ -41,6 +43,7 @@ import {
   PROVISIONING_NOT_COMPLETED,
   runtimeIdRequired,
   runtimePoliciesConflict,
+  SANDBOX_HARNESS_CONFLICT,
 } from "../helpers/refusal-text.mjs";
 import {
   CODEX_MODEL_ONLY,
@@ -331,6 +334,99 @@ export function registerProvisioningDependencyCases({
       assert.deepEqual(work.rows, [
         { state: "failed_permanent", reason_code: "PROVISIONING_REJECTED", attempt_count: 1 },
       ]);
+    },
+  );
+
+  test(
+    "provisioning refuses a Sandbox that switches the Harness after Compute resolves its settings",
+    { ...requiresPostgres, timeout: 60_000 },
+    async (context) => {
+      let switchHarness = true;
+      const sandboxDriver: SandboxDriver = {
+        id: "provisioning-sandbox",
+        implementation: "fixture",
+        capability: "sandbox",
+        facets: ["filesystem"],
+        supportsHarnessExecutionMode: DEDICATED_OPENCLAW_SUPPORT,
+        configureAgent(values, harness) {
+          // The stored plan still selects Codex. Only the configuration for the actual
+          // model binding switches to OpenClaw.
+          return switchHarness && harness.configuration !== undefined
+            ? createHarnessConfiguration("openclaw", "gpt-5")
+            : values;
+        },
+        async cleanup() {},
+      };
+      const fixture = await createFixture(context, {
+        computeDriver: createRuntimeComputeDriver({ sandboxDriver }),
+        sandboxDriver,
+      });
+      const namespace = await fixture.bootstrapNamespace();
+      const body = provisioningBody(await createModelSource(fixture, namespace.id));
+      const path = `/namespaces/${namespace.id}/agents/provision`;
+      const refused = await fixture.request("POST", path, { body });
+      assertApiError(refused, 409, "SANDBOX_HARNESS_CONFLICT");
+      assert.equal(provisioningError(refused).message, SANDBOX_HARNESS_CONFLICT);
+      assert.deepEqual(await storedProvisioningCounts(fixture.pool, namespace.id), {
+        jobs: 0,
+        agents: 0,
+      });
+
+      // Refusal must leave the same request ID available once the Sandbox keeps Codex.
+      switchHarness = false;
+      const accepted = await fixture.requestChecked(AgentProvisioningResponse, "POST", path, {
+        body,
+      });
+      assert.equal(accepted.status, 202);
+      assert.equal(accepted.data.provisioning.requestId, body.requestId);
+
+      // A switch after queueing must give the operator the same recovery instructions.
+      switchHarness = true;
+      const { url, workId } = accepted.data.provisioning;
+      await fixture.startWorker();
+      const failure = await waitFor("the worker to reject the changed Harness", async () => {
+        const status = await fixture.requestChecked(AgentProvisioningStatusResponse, "GET", url);
+        assert.equal(status.status, 200, JSON.stringify(status.body));
+        return status.data.status === "failed" ? status.data : undefined;
+      });
+      await fixture.stopWorker();
+      assert.equal(failure.agentId, undefined);
+      assert.deepEqual(failure.error, {
+        code: "SANDBOX_HARNESS_CONFLICT",
+        message: SANDBOX_HARNESS_CONFLICT,
+      });
+
+      // An early retry must leave the original job available after the Sandbox is corrected.
+      const retry = `${url}/retry`;
+      const earlyRetry = await fixture.request("POST", retry);
+      assertApiError(earlyRetry, 409, "SANDBOX_HARNESS_CONFLICT");
+      assert.equal(provisioningError(earlyRetry).message, SANDBOX_HARNESS_CONFLICT);
+      assert.deepEqual(await storedProvisioningCounts(fixture.pool, namespace.id), {
+        jobs: 1,
+        agents: 0,
+      });
+      switchHarness = false;
+      const resumed = await fixture.requestChecked(AgentProvisioningStatusResponse, "POST", retry);
+      assert.equal(resumed.status, 202);
+      assert.equal(resumed.data.workId, workId);
+      assert.equal(resumed.data.requestId, body.requestId);
+      await fixture.startWorker({ stopAtHandoff: workId });
+      const handoff = await waitFor("original job to hand off its revision", async () => {
+        const status = await fixture.requestChecked(AgentProvisioningStatusResponse, "GET", url);
+        return status.data.revisionId ? handedOff(status.data) : undefined;
+      });
+      fixture.cancelProvisioningAtTeardown(namespace.id, handoff.agentId);
+      const revisions = await fixture.state.read((state) =>
+        state.revisions.listRevisions(namespace.id, handoff.agentId),
+      );
+      assert.deepEqual(
+        revisions.map(({ id, harness }) => [id, harness.id]),
+        [[handoff.revisionId, "codex"]],
+      );
+      assert.deepEqual(await storedProvisioningCounts(fixture.pool, namespace.id), {
+        jobs: 1,
+        agents: 1,
+      });
     },
   );
 

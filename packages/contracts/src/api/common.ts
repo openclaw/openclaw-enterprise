@@ -1113,6 +1113,7 @@ export const ERROR_CODES = Object.freeze([
   "AUDIT_CAPACITY_EXCEEDED",
   "CREDENTIAL_WITHDRAWAL_IN_PROGRESS",
   "CREDENTIAL_TOKEN_UNSETTLED",
+  "SANDBOX_HARNESS_CONFLICT",
   "REPOSITORY_GIT_SENDER_UNQUALIFIED",
   "REPOSITORY_GIT_PROFILE_UNSUPPORTED",
   "SERVICE_ACCOUNT_DRIVER_NOT_CONFIGURED",
@@ -1199,6 +1200,10 @@ export const ErrorResponse = Type.Object(
           Type.Literal("CREDENTIAL_TOKEN_UNSETTLED", {
             description:
               "A provider token issued for the source may still be valid after a lost issue or revocation outcome; retry the deletion after the time in the message.",
+          }),
+          Type.Literal("SANDBOX_HARNESS_CONFLICT", {
+            description:
+              "The Sandbox changed the selected Harness. After correction, retry the accepted provisioning job if one exists.",
           }),
           Type.Literal("REPOSITORY_GIT_SENDER_UNQUALIFIED", {
             description:

@@ -4628,6 +4628,11 @@ function renderAgentForm(
       // the same request ID cannot duplicate the job, but leads with the reason instead of
       // "Outcome unknown" (finding 1609).
       const reason = namedRefusal(error);
+      // The Sandbox can still be misconfigured when Retry rechecks the accepted plan.
+      // Keep its job URL even if the last status read left the outcome unknown.
+      const canRetry =
+        terminal?.canRetry ||
+        (viaRetry && error.status === 409 && error.code === "SANDBOX_HARNESS_CONFLICT");
       // The API refuses to retry a job whose Namespace or Agent lifecycle changed, that was
       // cancelled or handed off, or whose credential was deleted; that job can never finish. A
       // refusal that names its reason is shown as sent; a race in the store can still
@@ -4643,8 +4648,8 @@ function renderAgentForm(
           "Outcome unknown after provisioning admission. Retry resumes the accepted provisioning job, or retries it if it failed. If the API refuses because the job finished, select Create Agent to resend the same request ID.";
       } else if (outcomeUnknown) {
         detail = `${reason ?? "Outcome unknown."} Retry resubmits the same request ID and saved references.`;
-      } else if (terminal?.canRetry) {
-        detail = `${error.message} Retry uses the accepted provisioning job.`;
+      } else if (canRetry) {
+        detail = `${reason ?? error.message} Retry uses the accepted provisioning job.`;
       } else if (terminal?.neutralOutcome === "superseded") {
         detail = "A newer deployment took over before this one was ready.";
       } else if (terminal?.neutralOutcome === "stopped") {
@@ -4728,7 +4733,7 @@ function renderAgentForm(
         attempt.acknowledged ||
         outcomeUnknown ||
         (requestAdmitted && error.status !== 400 && !admissionNameTaken);
-      if (!outcomeUnknown && !terminal?.canRetry) {
+      if (!outcomeUnknown && !canRetry) {
         provisioningAttempt = null;
         if (terminal?.failed || retryRefused) {
           // The failed job keeps this request ID; an edited form needs a new one.

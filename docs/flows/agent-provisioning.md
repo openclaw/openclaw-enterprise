@@ -1,14 +1,16 @@
 ---
 created: "2026-09-23"
-updated: "2026-12-14"
-last_updated_session: "authoring-run/737fd42c-3785-4f6d-8921-3e4e752452ed"
+updated: "2026-12-16"
+last_updated_session: "authoring-run/cc6a06e1-f037-4185-8e63-387c481b25ff"
 ---
 
 # Agent provisioning flow
 
 ## Overview
 
-Console selects Slack Credential Sources and model authentication, then submits Configuration, credential references, and retained Preset bindings. OCC queues setup without placeholders. The worker creates Configuration and Agent and submits deployment for admission. Its handle tracks activation or failure; later deployments use separate handles.
+Console submits the Configuration, credential references and retained Preset bindings.
+OCC queues setup without placeholders. The worker creates the Configuration and Agent, then requests deployment.
+Each handle tracks one deployment through activation or failure.
 See [worker reconciliation](controller-worker.md) and [Harness topology](harness-execution-topology.md).
 
 ## Entry Points
@@ -24,6 +26,7 @@ graph TD
   Console["<b>Console</b><br/>Select or create credentials"] --> API["<b>Provision API</b><br/>Inline config and references"]
   API -->|Supported request| Queue["<b>Existing work queue</b><br/>Return job handle"]
   API -->|Unsupported model Source| ModelRefused["<b>Refuse provisioning</b><br/>Return 409 before queueing"]
+  API -->|Sandbox changes Harness| ModelRefused
   Queue --> Claim["<b>Worker</b><br/>Claim and authorize"]
   Claim --> Config["<b>Configuration Driver</b><br/>Write or recover Configuration"]
   Config -->|Repository selections still valid| Agent["<b>Create Agent</b><br/>Grant exact credential access"]
@@ -74,12 +77,12 @@ Draft creation saves the Configuration and Agent. At deployment, admission check
 
 `packages/occ/src/agent-provisioning-requests.ts:provisionAgent`
 
-[OCC checks](../../packages/occ/src/agent-credential-delivery.ts)
-[the deployment choice](../reference/agents/deployment.md#development-mode). Guided creation saves it in the plan.
-A retry must match. Each new deployment defaults to off. The Worker checks each launch or repair
-before fetching credentials or stopping a predecessor. Stop and cleanup remain available.
+[OCC](../../packages/occ/src/agent-credential-delivery.ts) checks the
+[deployment choice](../reference/agents/deployment.md#development-mode). Retries must match the saved plan.
+New deployments default to off. On launch and repair, the Worker checks before fetching
+credentials or stopping a predecessor. Stop and cleanup remain available.
 
-`apps/controller/src/http/agents.ts:createAgentHandlers` takes the Namespace from the route and stages the audit event in the controller transaction.
+`apps/controller/src/http/agents.ts:createAgentHandlers` reads the route Namespace and stages the audit event transactionally.
 
 `packages/occ/src/agent-provisioning-requests.ts:authorizeProvisioningRequest` checks Agent and Configuration `create` in the Namespace. Setting `gatewayManagedMode` to `false` also requires Installation `administer`. Status, retry and worker checks apply this condition to the saved plan. OCC validates the Configuration,
 workspace, execution mode and Harness authentication. It rejects cross-Namespace
@@ -87,13 +90,15 @@ references and missing or `runtime` authentication. A taken Agent name returns
 `409`.
 
 Before Channel calls and writes, `validateProvisioningModel` checks current routes.
-The API and [Worker](../../apps/controller/src/worker.ts) use the same
-`agentModelGrant` callback for Box's whole-Agent model route.
+If the Sandbox changes the Harness before or after Compute resolves settings,
+`requireConfiguredHarness` raises `SANDBOX_HARNESS_CONFLICT` (HTTP `409`).
+Create keeps the accepted job across retries until the administrator corrects the Sandbox.
+The API and [Worker](../../apps/controller/src/worker.ts) share `agentModelGrant` for Box's whole-Agent route.
 Template edits can block queued work. Status remains readable. Replay rechecks grants.
 [Deployment admission](credential-source-lifecycle.md#3-bind-and-admit-an-agent-revision)
 rechecks the saved Agent before delivery.
 
-OCC applies Configuration rules before Channel credential validation. Each Slack app or bot token binds a ready static [Gateway Source](../reference/drivers/kubernetes-compute/gateway-credentials.md). OCC checks the caller's exact `operate` permission. After TokenService resolves the token, OCC rechecks provisioning authority, Source ownership, and delivery support. The Slack Driver checks token roles and authenticates bot tokens. This does not pin credential versions or revalidate Slack credentials in queued work.
+After Configuration checks, OCC validates Channel credentials. Each Slack app or bot token binds a ready static [Gateway Source](../reference/drivers/kubernetes-compute/gateway-credentials.md). OCC checks exact `operate` permission. After TokenService resolves the token, OCC rechecks provisioning authority, Source ownership and delivery support. The Slack Driver checks roles and authenticates bot tokens. Queued work neither pins versions nor revalidates Slack credentials.
 
 OCC validates Namespace repository selections before queueing. Undeliverable bindings, including Sandbox repositories, retain Agent create's `409` on admission and retry ([Compute admission](../reference/drivers/compute-admission.md)). Initial workspace files require the selected Sandbox's `validateWorkspaceSetup`; Compute delegates validation or refuses unsupported placement before staging. Deployment checks the Harness topology.
 
@@ -172,7 +177,7 @@ recovery. A malformed present `agentId` or `revisionId` makes even a terminal
 `failed` reply unknown. The form keeps the accepted job URL and original request,
 disables Create, and offers Retry without a recovery link. Retry posts to the same
 job's `/retry`. `packages/occ/src/agent-provisioning-requests.ts:retryAgentProvisioning` refuses a changed
-Agent lifecycle or an existing deployment handoff with `409`. After refusal during
+Agent lifecycle or an existing deployment handoff with `409`. After either refusal during
 unknown-outcome recovery, the form enables a resend of the original request ID.
 
 With valid IDs, a failure whose message is absent or not a nonempty string stays
@@ -222,7 +227,7 @@ remain; for migration `0049` blockers, see [legacy bindings](../reference/settin
 
 - Only the initiator can poll `data.provisioning.url` (`GET /namespaces/:namespaceId/agents/provision/:workId`). For a pre-handoff retry, POST an empty body to that URL plus `/retry`. Retry revalidates the plan. Match request IDs in `agent_provisioning.compute_refused` and `worker.completed`.
 - Status skips write-admission checks for repository selections, Plugin policy, runtime-image support, Compute planning and Harness compatibility. For a stored Source-backed job, it checks the caller's exact Source grant, a ready Source in the same Namespace, its TokenService owner and the selected Sandbox. If the Agent exists, status also checks its exact Source grant. Retry rechecks that Agent's repository selections before lifecycle checks and can refuse a readable job.
-- If a failed job's Credential Source or ServiceAccount was deleted, status and retry return `409`. Changed Driver IDs or Sandbox containment can give `503`. Caller-owned Configuration refusals name the setting without its value. Other Compute refusals use fixed public text. A worker refusal fails that attempt with `PROVISIONING_REJECTED` after inspecting earlier unsettled writes. An unobservable write still retries. Kubernetes provisioning requires explicit `dedicated`, because omission defaults to `embedded`.
+- If a failed job's Credential Source or ServiceAccount was deleted, status and retry return `409`. Changed Driver IDs or Sandbox containment can give `503`. Caller-owned Configuration refusals name the setting without its value. Other Compute refusals use fixed public text. The worker checks unsettled writes first. Unobservable writes retry. Other refusals use `PROVISIONING_REJECTED` except for Harness conflicts. Kubernetes provisioning requires explicit `dedicated`, because omission defaults to `embedded`.
 - Inspect `worker.completed`, `worker.error` and the `agent_provisioning` work metric. PostgreSQL job state lives in `occ.controller_work` and `occ.agent_provisioning_work`.
 - Use `tests/integration/postgres-agent-provisioning.test.ts` for persisted admission, deduplication, safe retry, retained outputs and authorization behavior.
 - Use Console browser coverage for channel Source selection before provisioning, reference reuse after failure and job-to-deployment navigation. The disposable Kubernetes fixture proves actual Driver handoff, not native enrollment, model execution or Slack replies.
@@ -242,6 +247,7 @@ remain; for migration `0049` blockers, see [legacy bindings](../reference/settin
 
 ## Changelog
 
+- 2026-12-16 09:04: Trace Harness conflicts and same-job retry. (authoring-run/cc6a06e1-f037-4185-8e63-387c481b25ff - 766560bfcad29753b17f867093def0742bba150d)
 - 2026-12-14 16:56: Trace member admission and account checks (authoring-run/737fd42c-3785-4f6d-8921-3e4e752452ed - 1e6edef875094278f2e2ad7dc068fefe2d8d31f9)
 - 2026-12-11 11:24: Trace the Worker model grant. (authoring-run/3b0b597a-5e5d-472f-acf6-3f9cf1e5c2a8 - 075de117df3b85c8091acf4089e3f297dfc7e7d7)
 - 2026-12-11 01:38: Trace Source grants during Agent creation. (authoring-run/ec034774-297a-408d-afc7-f574ad81d74a - 3db1e6e04ed8b4e1f3d4792da295e3f191b3504e)

@@ -2133,6 +2133,11 @@
                     "type": "string"
                   },
                   {
+                    "const": "SANDBOX_HARNESS_CONFLICT",
+                    "description": "The Sandbox changed the selected Harness. After correction, retry the accepted provisioning job if one exists.",
+                    "type": "string"
+                  },
+                  {
                     "const": "REPOSITORY_GIT_SENDER_UNQUALIFIED",
                     "description": "Deploy is refused because the selected Credential Proxy has no qualified enforcement for the Agent's git-write repository binding; the version could never start.",
                     "type": "string"

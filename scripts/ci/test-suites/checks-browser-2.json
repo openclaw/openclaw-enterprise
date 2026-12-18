@@ -86,6 +86,7 @@
       "ownership": {
         "cases": {
           "Create keeps provisioning reads and retries on the admitted job": "agent/first-start",
+          "Create keeps the accepted job through a Sandbox conflict and an early retry": "agent/first-start",
           "generated: tests/browser/console-agents-2.test.ts :: `Create handles a terminal provisioning reply with malformed ${malformed}`": "agent/first-start",
           "Dedicated Agent creation offers Retry only for a transient provisioning failure": "agent/first-start",
           "Dedicated Agent creation shows the API's named reason when a provisioning retry is refused": "agent/first-start",

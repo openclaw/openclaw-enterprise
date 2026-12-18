@@ -16,6 +16,7 @@ import {
   keyedSettingPath,
   modelProviderMessage,
   quotedSettingKey,
+  SandboxHarnessConflictError,
 } from "./errors.ts";
 import { providerModelsListError } from "./model-provider-settings.ts";
 
@@ -1023,6 +1024,15 @@ export function resolveConfiguredHarnessId(
   agent?: ModelPolicyAgent,
 ): string {
   return resolveConfiguredHarness(values, agent).harnessId;
+}
+
+export function requireConfiguredHarness(
+  values: Readonly<OpenClawConfigurationDocument>,
+  harnessId: string,
+): void {
+  if (resolveConfiguredHarnessId(values) !== harnessId) {
+    throw new SandboxHarnessConflictError();
+  }
 }
 
 /**

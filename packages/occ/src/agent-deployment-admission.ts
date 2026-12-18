@@ -105,8 +105,8 @@ import {
 } from "./agent-plugin-validation.ts";
 import { refuseUndeployableConfigurationValues } from "./configuration-settings.ts";
 import {
+  requireConfiguredHarness,
   resolveConfiguredHarness,
-  resolveConfiguredHarnessId,
   type ConfiguredHarness,
   type ModelPolicyAgent,
 } from "./configured-harness.ts";
@@ -842,19 +842,19 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       source,
       agent,
     );
-    validateAgentHarnessAuth(
-      compute,
+    const prepared = agentRuntimeConfiguration(
+      resolvedValues,
       revisionHarness,
-      auth,
-      agentRuntimeConfiguration(
-        resolvedValues,
-        revisionHarness,
-        compute,
-        sandbox,
-        dependencies.loggingLevel,
-      ).values,
-      secretBindings,
+      compute,
+      sandbox,
+      dependencies.loggingLevel,
     );
+    // Provisioning also checks the plan without Compute settings. A Sandbox can
+    // return different values once the Harness has its resolved configuration.
+    if (sandbox?.configureAgent !== undefined) {
+      requireConfiguredHarness(prepared.values, harness.id);
+    }
+    validateAgentHarnessAuth(compute, revisionHarness, auth, prepared.values, secretBindings);
     if (stagedModel) {
       const { deployment } = buildCredentialPolicy(
         stagedModel,
@@ -1997,11 +1997,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       refuseUndeployableConfigurationValues(configuration.values);
       dependencies.validateComputeConfiguration(configuration.values);
       await configurationDriver.validate({ ...configuration, values: admittedConfiguration });
-      if (resolveConfiguredHarnessId(admittedConfiguration) !== configuredHarnessId) {
-        throw new ScopeViolationError(
-          "A Sandbox Driver cannot change the selected Harness runtime.",
-        );
-      }
+      requireConfiguredHarness(admittedConfiguration, configuredHarnessId);
       validateAgentHarnessAuth(
         compute,
         revisionHarness,

@@ -62,6 +62,7 @@ import {
 import type { AgentProvisioningRecord } from "./ports/agent-provisioning.ts";
 import type { createAgentDeploymentAdmission } from "./agent-deployment-admission.ts";
 import {
+  requireConfiguredHarness,
   resolveConfiguredHarness,
   resolveConfiguredHarnessId,
   type ModelPolicyAgent,
@@ -897,9 +898,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       ? plan.configuration.values
       : (sandbox?.configureAgent?.(plan.configuration.values, harness) ??
         plan.configuration.values);
-    if (resolveConfiguredHarnessId(effectiveConfiguration) !== harness.id) {
-      throw new ScopeViolationError("A Sandbox Driver cannot change the selected Harness runtime.");
-    }
+    requireConfiguredHarness(effectiveConfiguration, harness.id);
     if (compute.validateHarnessAuth === undefined) {
       throw new DependencyUnavailableError(
         "The Compute Driver cannot validate Harness authentication.",

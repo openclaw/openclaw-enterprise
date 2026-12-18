@@ -48,6 +48,7 @@ import {
   HiddenResourceAuthorizationDeniedError,
   ResourceConflictError,
   ResourceStateConflictError,
+  SandboxHarnessConflictError,
   RetryLaterError,
   RepositoryBindingSelectionError,
   RepositoryGitProfileUnsupportedError,
@@ -982,6 +983,9 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
     // Finding 2199: raised only after the deploy grant, with a fixed message naming the
     // Installation capability and the supported alternatives.
     return failure(409, RepositoryGitSenderUnqualifiedError.code, error.message);
+  }
+  if (error instanceof SandboxHarnessConflictError) {
+    return failure(409, SandboxHarnessConflictError.code, error.message);
   }
   if (error instanceof ResourceStateConflictError) {
     return failure(409, "RESOURCE_CONFLICT", error.message, error.details);

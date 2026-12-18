@@ -61,6 +61,7 @@ import {
   RepositoryDriverNotConfiguredError,
   ResourceConflictError,
   ResourceStateConflictError,
+  SandboxHarnessConflictError,
   SavedRepositorySelectionError,
   ScopeViolationError,
   ServiceAccountBackendBindingError,
@@ -128,13 +129,16 @@ class ProvisioningConfigurationSettlingError extends DependencyUnavailableError 
 
 /**
  * The provisioning status message for a worker failure. Only the shared duplicate-name,
- * Compute refusal, missing ChatGPT Backend, repository,
+ * Compute and Sandbox refusals, missing ChatGPT Backend, repository,
  * plugin-policy, native-support and Configuration Harness refusals pass through. Other error
  * messages stay internal. Those refusals name only Installation configuration, the work's own
  * plugin selection and settings in its own Configuration, and HTTP returns them verbatim. The
  * status contract caps `error.message` at 256 characters.
  */
 function provisioningFailureMessage(code: string, error: unknown): string {
+  if (code === SandboxHarnessConflictError.code && error instanceof SandboxHarnessConflictError) {
+    return error.message;
+  }
   if (code === "PROVISIONING_REJECTED") {
     if (
       (error instanceof ResourceStateConflictError && error.message === AGENT_NAME_CONFLICT) ||
@@ -378,6 +382,9 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
       readProvisioningEffectReceipt(observed) === undefined
     ) {
       code = "PROVISIONING_OUTCOME_UNKNOWN";
+    } else if (error instanceof SandboxHarnessConflictError) {
+      // Stop this attempt, but let the operator retry the same job after Sandbox correction.
+      code = SandboxHarnessConflictError.code;
     } else if (
       !(error instanceof DependencyUnavailableError) &&
       (error instanceof ScopeViolationError ||
