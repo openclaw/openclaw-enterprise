@@ -11,6 +11,7 @@ import { promisify } from "node:util";
 import {
   assertAdministratorGrantUpgrade,
   assertDrizzleJournalPreserved,
+  assertDraftRepositoryPolicyUpgrade,
   assertEmptyInstallationHistory,
   assertGuardedInstallationUpgrade,
   assertLegacyAgentMigrationRefusal,
@@ -1078,6 +1079,7 @@ async function runHistoryCommand(
       "MIGRATION_LEGACY_HARNESS_BINDINGS",
       "MIGRATION_NAMESPACE_SECRETS_REMAIN",
       "MIGRATION_SANDBOX_NETWORK_POLICY_PENDING",
+      "MIGRATION_SAVED_REPOSITORY_POLICY",
       "MIGRATION_CREDENTIAL_BINDING_UPGRADE",
     ]) {
       if (code === 1 && output.includes(`"code":"${reason}"`)) {
@@ -1812,6 +1814,23 @@ test(
       canonicalData,
       assertCompletedHistory,
     });
+
+    const { entries } = JSON.parse(
+      await readFile(join(migrationsDirectory, "meta/_journal.json"), "utf8"),
+    );
+    const retirement = entries.findIndex(({ tag }) =>
+      tag.endsWith("_retire_saved_repository_policy"),
+    );
+    assert.ok(retirement > 144);
+    for (const grants of [undefined, [], [{ repository: "example/repo-a", access: "read" }]]) {
+      const draft = await historyDatabase(context, fixture, "draft_policy", { prefix: 144 });
+      await assertDraftRepositoryPolicyUpgrade(draft, expected, grants, {
+        advanceToPredecessor: () => installCanonicalPrefix(draft, retirement, { from: 144 }),
+        applyRetirement: () => installCanonicalPrefix(draft, retirement + 1, { from: retirement }),
+        runHistoryCommand,
+        historySnapshot,
+      });
+    }
 
     const managed = await historyDatabase(context, fixture, "guarded_registration", { prefix: 85 });
     await assertPendingRegistrationGuard(managed, expected, {

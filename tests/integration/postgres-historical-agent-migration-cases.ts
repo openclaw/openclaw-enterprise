@@ -125,7 +125,7 @@ async function inHistoricalTransaction(app: Pool, seed: (client: PoolClient) => 
 type LegacyNamespace = { namespaceId: string; configurationId: string; createdAt: string | null };
 
 async function seedNamespace(
-  client: PoolClient,
+  client: Client,
   { namespaceId, configurationId, createdAt }: LegacyNamespace,
   name: string,
 ) {
@@ -142,7 +142,7 @@ async function seedNamespace(
 }
 
 async function seedAgent(
-  client: PoolClient,
+  client: Client,
   { namespaceId, configurationId, createdAt }: LegacyNamespace,
   agentId: string,
   name: string,
@@ -958,6 +958,98 @@ export async function assertEmptyInstallationHistory(
     );
     assert.deepEqual(await historySnapshot(empty), emptyBefore);
   }
+}
+
+export async function assertDraftRepositoryPolicyUpgrade(
+  db: HistoricalDatabase,
+  installation: string,
+  grants: readonly { repository: string; access: string }[] | undefined,
+  {
+    advanceToPredecessor,
+    applyRetirement,
+    runHistoryCommand,
+    historySnapshot,
+  }: GuardOperations & {
+    advanceToPredecessor(): Promise<void>;
+    applyRetirement(): Promise<void>;
+  },
+) {
+  // No revision was ever deployed, so 0147 must leave this policy intact.
+  const ns = {
+    namespaceId: `ns_${randomUUID()}`,
+    configurationId: `cfg_${randomUUID()}`,
+    createdAt: null,
+  };
+  const agent = `agt_${randomUUID()}`;
+  await db.app.query(
+    "INSERT INTO occ.installation(id,name,created_at) VALUES($1,'Draft policies',now())",
+    [installation],
+  );
+  await seedNamespace(db.app, ns, "Draft policies");
+  await db.app.query("BEGIN");
+  try {
+    await seedAgent(db.app, ns, agent, "Never deployed");
+    await db.app.query("COMMIT");
+  } catch (error) {
+    await db.app.query("ROLLBACK");
+    throw error;
+  }
+  const ids = [ns.namespaceId, agent];
+  const selection = { defaultProfile: "git-read", repositories: [{ repositoryRef: "project" }] };
+  await db.app.query("UPDATE occ.agents SET repository_access=$2 WHERE id=$1", [agent, selection]);
+  const retained = grants !== undefined;
+  if (retained) {
+    await db.app.query(
+      `UPDATE occ.sandbox_policies SET version=2, document=document || $3::jsonb
+       WHERE namespace_id=$1 AND agent_id=$2`,
+      [...ids, { version: 2, repositoryNetworkPolicy: grants }],
+    );
+  }
+  const read = async () => {
+    const {
+      rows: [policy],
+    } = await db.app.query<{ document: Record<string, unknown>; repository_access: unknown }>(
+      `SELECT p.document,p.version,a.repository_access FROM occ.sandbox_policies p
+       JOIN occ.agents a ON (a.namespace_id,a.id)=(p.namespace_id,p.agent_id)
+       WHERE p.namespace_id=$1 AND p.agent_id=$2
+       AND NOT EXISTS (SELECT FROM occ.agent_revisions WHERE namespace_id=$1 AND agent_id=$2)`,
+      ids,
+    );
+    assert.ok(policy);
+    return policy;
+  };
+  const saved = await read();
+  assert.deepEqual(saved.repository_access, selection);
+  assert.deepEqual(saved.document.repositoryNetworkPolicy, grants);
+  const detail = retained
+    ? new RegExp(`Saved repository policy blocker: ${ids.join(" ")}`, "u")
+    : undefined;
+  const check = async (history: string) => {
+    const before = await historySnapshot(db);
+    assert.deepEqual(
+      await runHistoryCommand(db, "production", "--check-for-installation", detail, installation),
+      retained ? { ok: false, code: "MIGRATION_SAVED_REPOSITORY_POLICY" } : { ok: true, history },
+    );
+    assert.deepEqual(await historySnapshot(db), before);
+    assert.deepEqual(await read(), saved);
+  };
+  await check("preRetireProtectedRevisionSettings");
+  await advanceToPredecessor();
+  await check("preRetireSavedRepositoryPolicy");
+  // The SQL constraint is still the backstop if data changes after preflight.
+  if (retained) {
+    const before = await historySnapshot(db);
+    await assert.rejects(applyRetirement, (error: unknown) => {
+      assert.ok(error instanceof Error && isRecord(error.cause));
+      assert.equal(error.cause.code, "23514");
+      assert.equal(error.cause.constraint, "sandbox_policies_document_valid");
+      return true;
+    });
+    assert.deepEqual(await historySnapshot(db), before);
+  } else {
+    await applyRetirement();
+  }
+  assert.deepEqual(await read(), saved);
 }
 
 export async function assertPendingRegistrationGuard(
