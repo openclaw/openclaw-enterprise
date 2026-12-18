@@ -149,7 +149,7 @@ does not issue a human session.
 ### 6. Synchronize native Groups
 
 `apps/controller/src/auth/configuration.ts:scimOperatorSettings` reads the
-[optional allowlist](../guides/deploy/scim-users.md#limit-group-provisioning)
+[optional allowlist](../guides/deploy/scim-group-allowlist.md)
 at API startup. Invalid entries or duplicate names prevent startup.
 With a list, `apps/controller/src/auth/scim-groups.ts:scimGroupDiscovery`
 advertises case-sensitive Group names. `PostgresScimGroups.list` matches

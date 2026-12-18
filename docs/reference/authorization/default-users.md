@@ -105,7 +105,7 @@ its bindings and the Role, and update `ownerRole` if it named that Role.
 Grant only the [Source access](#grant-an-agent-its-credentials-at-deployment)
 each caller needs. Save the configuration before retrying startup.
 
-For a [Group created under the SCIM allowlist](../../guides/deploy/scim-users.md#grant-a-role-to-an-approved-group),
+For a [Group created under the SCIM allowlist](../../guides/deploy/scim-group-allowlist.md#grant-a-role-to-an-approved-group),
 set `group` to `{ scim: <original displayName> }`. The selector accepts up to
 200 characters and matches the first name exactly after trimming. Only
 `roleBindings` accepts this selector. The binding waits for first sync and

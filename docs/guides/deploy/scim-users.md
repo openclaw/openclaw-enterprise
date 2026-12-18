@@ -155,83 +155,9 @@ again and confirm `active: false` before relying on the withdrawal.
 
 ## Limit group provisioning
 
-In Helm, set `auth.scim.groupAllowlist`. Without Helm, set
-`OCC_SCIM_GROUP_ALLOWLIST` to the same array in JSON.
-Omit it to allow all Groups. `[]` blocks Group writes only. Names and
-`displayName` filters match exactly after trimming.
-
-```yaml
-auth:
-  scim:
-    groupAllowlist:
-      - Reviewers
-      - displayName: Editors
-        externalId: directory-editors
-        allowRemovalsWithoutExternalId: false
-```
-
-First push creates an Installation Group. Reserved names and collisions,
-including case or whitespace variants, return `409`. Review existing links,
-members and grants before approval. PUT must preserve any stored source ID.
-
-`Reviewers` needs only a name match. `Editors` is pinned to `directory-editors`.
-**A pin requires the source ID on every write by default.**
-
-- POST and PUT include `externalId`. PATCH can include
-  `{"op":"replace","path":"externalId","value":"directory-editors"}`.
-- DELETE uses `X-OCC-SCIM-External-Id` with one ID encoded by
-  `encodeURIComponent`. Forward this header. OCE checks it even without a pin.
-
-Reads hide the pin unless filtered by that ID. Never copy the target's ID
-as proof or share a fixed header across Groups.
-
-If the connector omits the ID on withdrawal, `allowRemovalsWithoutExternalId: true`
-permits a removal-only PATCH, a PUT with an explicit subset of current members,
-or a bodyless DELETE. OCE checks the current directory link and stored pin, rejects a conflicting
-ID and logs `details.externalIdOmitted` for each change. Updates must leave
-the profile unchanged. A PATCH that just repeats the name and target ID
-succeeds without changing membership or revealing the pin. Creates and
-additions still need the source ID.
-
-**A mistaken mapping can then remove members or delete the wrong Group.**
-Use this option or name-only approval only when every channel sharing the
-credential restricts each name to one verified immutable directory ID.
-
-Test grants, removals and deletion. **A refused withdrawal leaves access intact.**
-On `403`, check the audited target ID, remove the affected binding and verify denial.
-
-### Grant a Role to an approved Group
-
-Use the original name in [Installation IAM](../../reference/authorization/default-users.md#installation-iam-configuration)
-before or after first sync.
-
-```yaml
-iam:
-  roles:
-    - id: reader
-      permissions: ["namespace:read"]
-  roleBindings:
-    - group: { scim: Editors }
-      role: reader
-      scope: { namespace: default }
-```
-
-This binding applies only to a Group that SCIM creates under the allowlist.
-New grants require a current name and pin match. String bindings such as
-`group: editors` reserve local Groups. Verify access as a member.
-
-### Rename or remove an approved Group
-
-List both names. Pin the destination to the original source ID and supply
-it on rename. Verify the target ID and members before unlisting the old name.
-For example, to rename Editors, add
-`{ displayName: Senior Editors, externalId: directory-editors }`.
-Keep `Editors` in the binding. The original name stays reserved.
-Without an original ID, create a new Group and review access separately.
-
-**Removing a name preserves existing access.** Withdraw members or bindings and verify denial
-first. For configuration changes, pause the connector and select **Disable group
-provisioning**. Resume once all API replicas agree.
+To restrict which Groups the directory can create, change or delete,
+[configure the SCIM Group allowlist](scim-group-allowlist.md).
+You can bind Roles to approved Groups before or after their first sync.
 
 ## Groups and memberships
 
@@ -268,14 +194,30 @@ from that group on their next request, including in existing sessions.
 Direct grants and access through other groups still apply. Disabling group
 provisioning preserves existing memberships.
 
-For groups deleted under the previous behavior, review the native memberships
-and remove any grants that no longer apply.
+### Recover when a former member still has access
 
-After resuming Groups, compare OCE's membership with the directory, including
-anyone removed during the pause. A provider can lose its link to a Group on
-`404` and reconnect to the same ID without removing stale members. Request
-another full sync if needed and verify the removals before relying on access
-changes.
+Inspect the provider's last Group request and check the roster with
+`GET /Groups/{id}`.
+
+| Observation                                                                | What to check                                                                                                                                         |
+| -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| No request arrived, or a PATCH returned `200` but only updated the profile | Does the OCE roster still include the former member? A profile-only update leaves membership unchanged.                                               |
+| A write returned `403`                                                     | Compare the audited target ID and the [allowlist entry](scim-group-allowlist.md) with the source Group.                                               |
+| A roster replacement was rejected                                          | Check the 5,000-member limit. It still applies when the replacement omits a departing member.                                                         |
+| The provider relinked a Group after `404`                                  | Check the original target ID. Relinking can leave stale memberships in place.                                                                         |
+| OCE confirms the member was removed                                        | Check direct grants and other Groups that authorize the same operation. For older deletions, inspect the Installation Group for leftover memberships. |
+
+If you need to withdraw an unexpected grant while you repair sync, use this procedure.
+
+1. [Remove the affected Role bindings](../../reference/authorization/default-users.md#group-membership).
+   This affects every member. Verify denial of the unwanted access.
+2. Keep those bindings removed while you fully sync each current or former
+   granting Group. If [Okta requires reactivation to repush](https://help.okta.com/oie/en-us/content/Topics/users-groups-profiles/usgp-group-push-troubleshoot.htm),
+   wait until you intend to reactivate the user.
+3. Compare each OCE roster with the directory, including anyone removed
+   during a pause. Restore only intended bindings.
+4. For active users, [verify which requests OCE allows](scim-group-allowlist.md#verify-access-after-removal).
+   Check both existing sessions and a fresh sign-in.
 
 ## Test a disposable staging Installation
 
