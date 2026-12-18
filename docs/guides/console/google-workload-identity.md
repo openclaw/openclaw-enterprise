@@ -1,181 +1,153 @@
-# Use Vertex AI without a service account key
+# Use Vertex AI with Workload Identity Federation
 
-Configure federation once per Installation. The OpenClaw Control Plane
-(OCC) API Pod uses its Kubernetes ServiceAccount to obtain short-lived
-tokens. Teams can share a Model Provider and Connection Template while
-each Namespace Credential Source selects a different **target Google service
-account**. These resources do not change with the cluster type.
+Connect a [Model Provider](../../reference/drivers/kubernetes-compute/model-provider.md#saved-model-providers)
+to your existing Vertex AI project. The OpenClaw Control Plane (OCC) API Pod
+uses its Kubernetes ServiceAccount to impersonate a Google service account.
+OCC renews the short-lived access token for the Agent.
 
-Use OCC TokenService, OpenShell with Credential Proxy and a runtime with
-[Dedicated OpenClaw support](../../reference/harness-execution.md). The operator
-configures the cluster. An Installation administrator creates the Source.
-The Agent creator needs access to that Source, not permission to impersonate
-the service account in Google Cloud.
+The cluster operator configures federation once per Installation. If the API
+Pod can already impersonate the intended service account, [start in the Console](#set-up-the-model-provider-and-credential).
 
-## Prepare a test project
+## Before you begin
 
-These commands assume one disposable project for federation and inference.
-Set the project ID and the **Kubernetes namespace of the Helm release**.
-This is not the Agent's Namespace in OCE. Check the active Kubernetes context
-before you read the cluster's issuer.
+Use an Installation with OCC TokenService, OpenShell Credential Proxy and
+[Dedicated OpenClaw](../../reference/harness-execution.md). Gather these values:
 
-```bash
-PROJECT=your-test-project
-NS=oce
-KSA=openclaw-enterprise-api
-NUMBER=$(gcloud projects describe "$PROJECT" --format='value(projectNumber)')
-ACCOUNT="oce-vertex@$PROJECT.iam.gserviceaccount.com"
+| What you need                                              | Where you use it                                                                                                                                    |
+| ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Kubernetes namespace and ServiceAccount of the OCC API Pod | Identify the workload that can impersonate the Google service account.                                                                              |
+| Google service account email                               | Enter this email on the Credential Source in the Agent’s Namespace.                                                                                 |
+| Vertex AI project ID, location and model IDs               | Configure the Model Provider. Use models that support [OpenAI Chat Completions](https://docs.cloud.google.com/gemini/platform/models/start/openai). |
 
-gcloud services enable --project="$PROJECT" iam.googleapis.com \
-  iamcredentials.googleapis.com sts.googleapis.com aiplatform.googleapis.com
-gcloud iam service-accounts create oce-vertex --project="$PROJECT"
-gcloud projects add-iam-policy-binding "$PROJECT" \
-  --member="serviceAccount:$ACCOUNT" --role=roles/aiplatform.user
-```
-
-The Vertex AI User role grants project-wide access for this test. For a
-shared project, grant only the permissions needed for your models.
+The project that owns the workload identity pool can differ from the Vertex AI
+project. Use the **pool project’s number** for federation and the **Vertex AI
+project ID** in the Console.
 
 ## Configure the API Pod’s identity
 
-OCC selects the source of the API Pod’s identity when it issues or renews a
-Google token. It does not detect the cluster type at startup.
+Use the Kubernetes namespace of your Helm release, not the Agent’s Namespace
+in OpenClaw Enterprise. To find the ServiceAccount, substitute your
+cluster context and release namespace:
 
-| Installation     | `googleWorkloadIdentity.provider`    | What OCC checks before issuance and renewal                                            |
-| ---------------- | ------------------------------------ | -------------------------------------------------------------------------------------- |
-| GKE              | Leave empty.                         | The metadata server reports the project’s workload pool, not a node or linked account. |
-| Other Kubernetes | Set the OIDC provider resource name. | The API reads its projected token and exchanges it with the configured provider.       |
+```bash
+kubectl --context '<context>' --namespace '<release-namespace>' \
+  get deployment openclaw-enterprise-api \
+  -o jsonpath='{.spec.template.spec.serviceAccountName}{"\n"}'
+```
 
-If the projected token is missing or Google rejects it, OCC does not try GKE.
-If metadata is unavailable or does not identify the expected pool, OCC
-rejects the exchange. OCC never searches for other credentials. A failed check
-blocks Source creation or leaves renewal due for retry.
-
-The Credential Source’s `serviceAccountEmail` names the target to impersonate.
-Google IAM decides whether the API ServiceAccount can impersonate that target
-and what the target can do in Vertex AI.
+The chart uses `openclaw-enterprise-api`. Follow the section for your cluster.
 
 ### GKE
 
-Enable [Workload Identity Federation for GKE](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/workload-identity).
-GKE needs no additional federation settings in Helm. On Standard clusters,
-run the API Pod on a node with the GKE metadata server enabled. If only some
-node pools enable it, use the existing `controlPlane.nodeSelector` with
-`iam.gke.io/gke-metadata-server-enabled: "true"`. Omit this selector on
-Autopilot. The following example assumes the cluster belongs to `PROJECT`.
+Use [Workload Identity Federation for Google Kubernetes Engine (GKE)](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/workload-identity).
+Leave `googleWorkloadIdentity.provider` empty. Do not link the Kubernetes
+ServiceAccount to a fixed Google service account. OCC selects the target
+from the Credential Source.
 
-```bash
-POOL="$PROJECT.svc.id.goog"
-SUBJECT="ns/$NS/sa/$KSA"
+On Standard clusters, run the API Pod on a node pool with the GKE metadata
+server enabled. If only some pools qualify, set
+`iam.gke.io/gke-metadata-server-enabled: "true"` under `controlPlane.nodeSelector`.
+This selector also applies to other control plane Pods. Omit it on Autopilot.
+
+Use the cluster project’s number and ID to identify the API workload in
+Google Cloud Identity and Access Management (IAM):
+
+```text
+principal://iam.googleapis.com/projects/CLUSTER_PROJECT_NUMBER/locations/global/workloadIdentityPools/CLUSTER_PROJECT_ID.svc.id.goog/subject/ns/RELEASE_NAMESPACE/sa/openclaw-enterprise-api
 ```
 
-Do not link the API ServiceAccount to a fixed Google account. Use a
-dedicated project for this test. If clusters share a pool, [the same
-namespace and ServiceAccount name can identify the same principal](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/workload-identity#identity_sameness).
-Restrict each grant to the Installation’s cluster with an IAM condition or use
-separate pools. OCC cannot distinguish these clusters by principal alone.
+Clusters in the same pool can [share this identity](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/workload-identity#identity_sameness).
+Restrict the impersonation grant to the intended cluster with an IAM condition
+or use separate pools.
 
 ### Other Kubernetes clusters
 
-Use a [workload identity pool and OIDC provider](https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-kubernetes)
-that trust your cluster. If you have one, use its IDs and verify that it maps
-`google.subject` to `assertion.sub` and accepts the provider URL as the audience.
-Otherwise, create a dedicated pool for this test:
+Use the [OpenID Connect provider](https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-kubernetes)
+that trusts your cluster’s issuer. Set its resource name in your existing Helm
+values. Replace the placeholders with the pool project number, pool ID and
+provider ID:
 
-```bash
-POOL=oce-test
-PROVIDER=kubernetes
-SUBJECT="system:serviceaccount:$NS:$KSA"
-ISSUER=$(kubectl get --raw /.well-known/openid-configuration | jq -er .issuer)
-kubectl get --raw /openid/v1/jwks > cluster-jwks.json
-
-gcloud iam workload-identity-pools create "$POOL" --project="$PROJECT" \
-  --location=global --display-name="OCE test"
-gcloud iam workload-identity-pools providers create-oidc "$PROVIDER" \
-  --project="$PROJECT" --location=global --workload-identity-pool="$POOL" \
-  --issuer-uri="$ISSUER" --jwk-json-path=cluster-jwks.json \
-  --attribute-mapping="google.subject=assertion.sub" \
-  --attribute-condition="assertion.sub=='$SUBJECT'"
+```yaml
+googleWorkloadIdentity:
+  provider: projects/POOL_PROJECT_NUMBER/locations/global/workloadIdentityPools/POOL_ID/providers/PROVIDER_ID
 ```
 
-The uploaded keys are public verification keys. Update them when the cluster
-rotates its signing keys. Pool members share a subject namespace. Do not let
-an unrelated issuer in the pool assert the same subject.
+The provider must accept `https://iam.googleapis.com/` followed by that resource
+name as the token audience. Use the provider’s mapping for `google.subject` to
+identify the API workload. For example, if it maps to `assertion.sub`, the
+subject is `system:serviceaccount:RELEASE_NAMESPACE:openclaw-enterprise-api`.
+Check that no other issuer in the pool can assert the same subject. Use the
+mapped subject in the IAM principal:
 
-## Grant impersonation and install OCE
-
-For either cluster type, grant the API workload permission on the **target
-account**, not the project:
-
-```bash
-PRINCIPAL="principal://iam.googleapis.com/projects/$NUMBER/locations/global/workloadIdentityPools/$POOL/subject/$SUBJECT"
-gcloud iam service-accounts add-iam-policy-binding "$ACCOUNT" \
-  --project="$PROJECT" --role=roles/iam.workloadIdentityUser --member="$PRINCIPAL"
+```text
+principal://iam.googleapis.com/projects/POOL_PROJECT_NUMBER/locations/global/workloadIdentityPools/POOL_ID/subject/MAPPED_SUBJECT
 ```
 
-Use your normal Installation values. **Outside GKE only**, add this argument
-to the Helm installation command:
+If you changed the provider, apply your complete values file through your
+normal release process. For Helm, use only the [`helm upgrade` step](../deploy/production-installation-changes.md)
+with the installed chart. Plan for a brief API interruption while Kubernetes
+replaces the Pod. Only the API container receives the projected token.
 
-```bash
---set-string "googleWorkloadIdentity.provider=projects/$NUMBER/locations/global/workloadIdentityPools/$POOL/providers/$PROVIDER"
-```
+## Check Google Cloud access
 
-Outside GKE, Helm gives only the API container the provider name and a
-projected ServiceAccount token. Kubernetes rotates the token. OCC builds the
-Google client from these inputs. Do not supply a Google credentials file.
+Ask your Google Cloud administrator to confirm both grants:
 
-Allow the API to reach Google IAM Credentials and either the GKE metadata
-server or Google Security Token Service. The Worker needs no impersonation grant.
+1. The API workload principal has [Workload Identity User](https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-kubernetes)
+   (`roles/iam.workloadIdentityUser`) on the **target Google service account**,
+   not across the project.
+2. The target service account can [invoke the selected models](https://docs.cloud.google.com/gemini/platform/models/access-control)
+   in the Vertex AI project.
+
+The API Pod needs access to the IAM Service Account Credentials API and either
+the GKE metadata server or Google Security Token Service. OCC checks the
+configured identity at issuance and renewal. If federation fails, OCC does not
+try another credential.
 
 ## Set up the Model Provider and credential
 
-As an Installation administrator:
+You need Installation administrator access and permission to create Credential
+Sources in the Agent’s Namespace. If the provider already lists a matching
+**Google workload identity** Template, go to step 4.
 
 1. Open **Model providers → Add model provider → Presets → Google Vertex AI**.
-   Enter the project ID and location, then select **Apply preset**.
-   The preset sets the URL and **OpenAI Chat Completions**. It does not
-   choose how the Agent authenticates.
-2. Select an existing **Google workload identity** Connection Template or
-   select **Create connection template**. For a new Template, change
-   **Authentication method** from **Static Template** to **Google workload
-   identity**. Check the inference POST before you select **Create template**.
+   Enter the Vertex AI project ID and location, then select **Apply preset**.
+   The preset fills in the endpoint and selects **OpenAI Chat Completions**.
+   It does not select a credential.
+2. Select a **Google workload identity** Connection Template that approves
+   this endpoint. To create one, select **Create connection template** and
+   set **Authentication method** to **Google workload identity**. Check the
+   project and location in the request before you select **Create template**.
    For `global`, the request is:
 
    ```text
-   POST https://aiplatform.googleapis.com/v1/projects/PROJECT_ID/locations/global/endpoints/openapi/chat/completions
+   POST https://aiplatform.googleapis.com/v1/projects/VERTEX_PROJECT_ID/locations/global/endpoints/openapi/chat/completions
    ```
 
 3. Keep **Specific models** and leave discovery off. Vertex lists publisher
-   models separately. Check the full ID and token limits for each model your
-   project can use, for example `google/gemini-3.1-flash-lite`. Select **Save provider**.
-4. Open **Credentials** in the Agent's Namespace. Select **Create Credential
-   Source** and choose the same Template. Enter a name and the target Google
-   service account email in `ACCOUNT`. Select **Create Source**. The Source
+   models separately. Enter the full IDs your endpoint accepts, such as
+   `google/gemini-3.1-flash-lite`. Check the token limits and default model,
+   then select **Save provider**.
+4. Open **Credentials** in the Agent’s Namespace. Select **Create Credential
+   Source** and choose the same Template. Enter a name and the target
+   **Google service account email**. Select **Create Source**. The Source
    becomes ready when Google issues the first token.
-5. Grant the Agent creator `read` and `operate` on the Source. To use another
-   account, create a separate Source. You can reuse the provider and Template.
-
-If issuance fails (`503`), check the impersonation grant. On GKE, compare the
-[metadata server’s account identifier](https://docs.cloud.google.com/kubernetes-engine/docs/troubleshooting/workload-identity#workloads_fall_back_to_the_node_service_account)
-with `POOL`. Elsewhere, check the provider name, projected token audience,
-issuer and API ServiceAccount subject. Do not print the token.
+5. Give the Agent creator `read` and `operate` on the Source. To use a different
+   service account, create another Source with the same Template. You can reuse
+   the Model Provider.
 
 ## Verify a model turn
 
-1. In **Create Agent**, choose the saved provider and Dedicated OpenClaw.
-   Select the Source under **Model credential**, choose a model and deploy.
-2. Ask the Agent to run a tool and return its output. Verify that the final
-   reply includes the result. A successful tool invocation alone does not
-   prove that Vertex accepted the next request. Check the target account in
-   Cloud Audit Logs with Data Access logging enabled.
-3. Repeat after [renewal](../../reference/credential-sources.md#request-renewal)
-   on the same revision. If renewal fails, the previous token works only until
-   expiry. Correct the configuration or grant so OCC can retry.
-4. [Withdraw the Source](../../reference/credential-sources.md#withdraw-a-source-from-an-agent)
-   from the test Agent and verify that further requests fail. Remove test grants
-   when finished.
+In **Create Agent**, select the saved provider and Dedicated OpenClaw.
+Choose the Source under **Model credential**, select a model and deploy.
+Send the Agent a request and confirm that it replies. If the Agent uses a
+tool, check that the final reply includes the result.
 
-If the Source is ready but inference fails, check the model, location,
-target account permissions and the Template’s exact request path. For
-renewal or delivery errors, check the API logs for
-`access-token.maintenance-failed` and the Source ID.
+- **Source creation fails (`503`):** Check the impersonation grant. On GKE,
+  the [metadata server](https://docs.cloud.google.com/kubernetes-engine/docs/troubleshooting/workload-identity#workloads_fall_back_to_the_node_service_account)
+  must report `CLUSTER_PROJECT_ID.svc.id.goog`, not a service account email. Elsewhere,
+  check the provider name, issuer, audience and mapped subject. Do not print the token.
+- **Source ready but inference fails:** Check the model ID, location, target
+  account permissions and the Template’s exact request path.
+- **Renewal fails:** Check the API logs for `access-token.maintenance-failed`
+  and the Source ID. Correct the grant or configuration so OCC can retry
+  before the current token expires.
