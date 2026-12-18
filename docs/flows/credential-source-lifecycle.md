@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: "2026-12-16"
-last_updated_session: "authoring-run/4dbd5140-d5a7-4f61-abcf-f5ce2bd15be8"
+updated: "2026-12-18"
+last_updated_session: "authoring-run/a802a331-c31b-4b98-9497-096865ff9f2e"
 ---
 
 # Credential source lifecycle flow
@@ -14,11 +14,11 @@ before Harness startup.
 
 ## Entry Points
 
-- Trigger: register, bind, deploy, withdraw, update, retry delivery for, or retire a managed credential Source.
+- Trigger: Source registration, binding, deployment, withdrawal, update, retry or retirement.
 - Source: `packages/occ/src/managed-credential-sources.ts:createManagedCredentialSource`
 - Source: `packages/occ/src/agent-deployment-admission.ts:createAgentDeploymentAdmission`
 - Source: `packages/occ/src/agent-credential-retry.ts:pushAgentCredentials`
-- Context: a ready Namespace, selected TokenService, Sandbox and Credential Proxy, and the caller's and Agent's required Source permissions.
+- Context: ready Namespace, TokenService, Sandbox, Credential Proxy and Source permissions.
 
 ## Flow
 
@@ -108,13 +108,13 @@ GitHub App Sources follow the [issuance and renewal flow](#issue-and-renew-a-git
 
 `packages/occ/src/harness-auth.ts:authorizeModelSource`, `packages/occ/src/agent-credential-access.ts:authorizeAgentCredentialSources`, `packages/occ/src/agent-deployment-admission.ts:createAgentDeploymentAdmission`, `apps/controller/src/composition/model-credential-presets.ts:resolveModelCredentialPreset`
 
-OCC checks Source readiness, ownership, Namespace and caller and Agent permissions. It locks the model Source selected by `harnessAuth.sourceId` for authentication and routing, regardless of binding order.
+OCC locks `harnessAuth.sourceId` regardless of binding order. It checks readiness, owner, Namespace and caller and Agent permissions.
 
-For [custom endpoints](../reference/credential-sources/managed-static.md#custom-openai-compatible-endpoints),
-OCC checks the protocol’s POST URL against the Static Template.
+For [saved providers](../reference/drivers/kubernetes-compute/model-provider.md#saved-model-providers),
+`selectedModelProvider` checks Template identity and inference POST approval.
+OAuth consent must also approve that request and match the current issuer and token URL.
 [`compileOpenShellCredentialPolicy`](../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts)
-uses the approved DNS name or private IPv4 address and port. Cluster exclusions
-apply. OpenShell can inject keys on matching plaintext requests.
+uses the approved host and port subject to cluster exclusions. Matching plaintext requests can receive credentials.
 
 [Direct bindings](../reference/credential-sources.md#bind-a-source-to-an-agent) require a distinct Source, Sandbox, and Static or configured manual OAuth Template with explicit methods and DNS hosts on port 443. Each names its Source and environment variable. OCC rejects reserved or duplicate `credentialSources[].environment` names, collisions with Secret bindings or normalized Configuration variables, and direct requests matching public Plugin or repository requests; OAuth also requires active matching consent.
 
@@ -132,7 +132,7 @@ Both Drivers restrict protected ports. Model and direct API routes use
   [`supportsStockPolicy`](../../apps/controller/src/drivers/sandbox/strands-box/model.ts)
   checks requests and rejects overlapping bindings.
 
-OCC rechecks model, Plugin and direct Template versions together, then selected Drivers. [PostgreSQL State](../../packages/occ/src/state/postgres-state.ts) locks each Template version through commit (`409` on mismatch). The revision stores versions and approved requests; changing them requires a new deployment.
+OCC rechecks all Template versions, then selected Drivers. [PostgreSQL State](../../packages/occ/src/state/postgres-state.ts) locks versions through commit (`409` on mismatch). Changing a revision’s approved requests or versions requires redeployment.
 
 <a id="4-resolve-the-source-at-dispatch"></a>
 <a id="pending-native-integration"></a>
@@ -281,6 +281,8 @@ Retry audit and `credential.resolution_failed` or `credential.delivery_failed` l
 
 ## Changelog
 
+- 2026-12-18 02:12: Consolidate Template checks at admission. (authoring-run/a802a331-c31b-4b98-9497-096865ff9f2e - 667ecd6141a776f297e9cd083e2a487f124cb0ce)
+- 2026-12-17 22:28: Trace inference approval against original consent and current settings. (authoring-run/25cfba32-f5c4-4473-90c2-6b331e3bdb26 - 0086c25c9a736f3f147373cc498689c2171b68d3)
 - 2026-12-16 19:34: Reconcile network and readiness checks. (authoring-run/4dbd5140-d5a7-4f61-abcf-f5ce2bd15be8 - 7a2f6cf2699b63cceb6c66d8faae8c2b0db2ab01)
 - 2026-12-16 17:21: Connect binding and readiness checks. (authoring-run/40fc1ff0-4b4b-434e-9aca-4d446c7b3df2 - dc1e4d2e2793db2afbc7f7fe48f6239a307d0a98)
 - 2026-12-16 00:21: Trace active binding IDs and revision-owned rules. (authoring-run/90742a0c-83ff-45c0-bf50-0488906ae75c - 3115e35ba8476b7b49a147e0fe13b4b6a1fe61d9)

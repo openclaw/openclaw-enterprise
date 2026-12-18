@@ -2136,8 +2136,10 @@ function repositories(
   };
   const storeProvider = (provider: ModelProvider) => {
     const template = snapshot.connectionTemplates.get(provider.connectionTemplateId);
-    if (template?.current.mode !== "static" || template.namespaceId !== undefined) {
-      throw new ScopeViolationError("The model provider needs an Installation static template.");
+    if (!template || template.namespaceId !== undefined) {
+      throw new ScopeViolationError(
+        "The model provider needs an Installation Connection Template.",
+      );
     }
     snapshot.modelProviders.set(provider.id, immutableCopy(provider));
   };

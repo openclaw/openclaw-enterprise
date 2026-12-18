@@ -71,6 +71,7 @@ import {
   buildSandboxInstallation,
   loadSelectedOpenShellAgentInstallation,
 } from "./sandbox-driver-installation-fixture.ts";
+import { modelAccount } from "../helpers/model-account.ts";
 import { oauthIssuerWithTransport } from "../helpers/oauth-issuer.ts";
 
 import {
@@ -541,6 +542,8 @@ test(
     skip: databaseUrl ? false : "Set OCC_TEST_DATABASE_URL to a migrated PostgreSQL fixture.",
   },
   async (t) => {
+    // The selected controller handles consent; the original controller owns token renewal.
+    const modelLogin = await modelAccount(t);
     const logs: unknown[] = [];
     const { app, controller, createApp, inject, pool, principal, state, adminAccount } =
       await createPostgresAgentApp(t, {
@@ -549,10 +552,12 @@ test(
         requestAudit: true,
         controllerOptions: {
           ...installationControllerOptions(undefined),
+          oauthIssuer: modelLogin.issuer.operations,
           iamConfiguration: controllerIAMConfiguration(defaultUsersIAM()),
           recordOperations: true,
         },
         appOptions: {
+          publicOrigin: "https://console.oce.localhost",
           logger: createOccLogger({
             component: "managed-source-enrollment-test",
             destination: jsonLineDestination(logs),
@@ -1730,6 +1735,7 @@ test(
       const selected = new OpenClawController(controller.installation, {
         state,
         ...installationControllerOptions(drivers),
+        oauthIssuer: modelLogin.issuer.operations,
         credentialSourceDelivery: credentialSourceDeliveryBinding(drivers),
         gatewayStartupSourceDelivery: gatewayStartupSourceDelivery(withCustody(drivers)),
         namespaceLifecycleBindings: drivers.namespaceLifecycleBindings,
@@ -1771,8 +1777,10 @@ test(
     const sandboxOnlyApp = createApp(await selectedController(sandboxOnly));
     const unpaired = await request("GET", "/installation", undefined, 200, sandboxOnlyApp);
     assert.equal(unpaired.capabilities.dedicatedModelDelivery, undefined);
+    assert.equal(unpaired.capabilities.savedModelProviders, undefined);
     const paired = await request("GET", "/installation", undefined, 200);
     assert.equal(paired.capabilities.dedicatedModelDelivery, "proxy");
+    assert.equal(paired.capabilities.savedModelProviders, true);
 
     const setNetworkingAdditions = async (
       agentId: string,
@@ -6971,7 +6979,7 @@ test(
       },
     );
 
-    await t.test("static model Connection Templates", async (t) => {
+    await t.test("model Connection Templates", async (t) => {
       const retirementClients = Reflect.get(compute, "apiClients");
       assert.ok(Reflect.set(compute, "apiClients", admissionClients));
       t.after(() => {
@@ -7345,6 +7353,146 @@ test(
           );
           const cleared = await request("PATCH", path, { modelProviderId: null }, 200);
           assert.equal(cleared.modelProviderId, undefined);
+        },
+      );
+
+      await t.test(
+        "connected model providers preserve consent and route only inference across token renewal",
+        async (scenario) => {
+          const clientSecret = randomUUID();
+          material.push(modelLogin.access, modelLogin.renewed, modelLogin.refresh, clientSecret);
+          const host = "inference.example.test";
+          const port = 8443;
+          const create = (path: string, body: object) => request("POST", path, body, 201);
+          const client = await create("/credential-clients", {
+            ...modelLogin.client,
+            namespaceId,
+            tokenEndpointAuthMethod: "client_secret_basic",
+            clientSecret,
+          });
+          const destination = (path: string) => ({ host, port, path, methods: ["POST"] });
+          const template = await create("/connection-templates", {
+            ...modelLogin.template,
+            destinations: [destination("/team/**")],
+          });
+          const start = await create(base + "/connections", {
+            connectionTemplateId: template.id,
+            oauthClientId: client.id,
+          });
+          const callback = modelLogin.authorize(
+            start.authorizationUrl,
+            template.current.redirectUri,
+          );
+          const result = await inject(
+            "GET",
+            callback.pathname + callback.search,
+            undefined,
+            nativeApp,
+          );
+          assert.equal(result.statusCode, 303, result.body);
+          const redirect = new URL(String(result.headers.location), callback);
+          const sourceId = redirect.searchParams.get("sourceId");
+          assert.ok(sourceId, redirect.searchParams.get("connection") ?? "missing OAuth result");
+
+          const settings = {
+            displayName: "Team Codex",
+            protocol: "openai-responses",
+            baseUrl: `https://${host}:${port}/team`,
+            connectionTemplateId: template.id,
+            discovery: "all",
+            models: [],
+          };
+          const provider = await create("/model-providers", settings);
+          const lookup = { modelProviderId: provider.id, sourceId };
+          const selection = {
+            modelProviderId: provider.id,
+            executionMode: "dedicated",
+            harnessAuth: { method: "credential_source", sourceId },
+          };
+          const configuration = {
+            kind: "agent",
+            values: createHarnessConfiguration("codex", "gpt-5.4"),
+          };
+          const expectInvalidDraft = (overrides: object = {}) =>
+            request(
+              "POST",
+              base + "/agents/validate",
+              { ...selection, configuration, ...overrides },
+              409,
+            );
+          await expectInvalidDraft({ harnessAuth: { method: "api_key" } });
+          await expectInvalidDraft({ modelProviderId: undefined });
+
+          let expected = modelLogin.access;
+          const calls: string[] = [];
+          scenario.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+            calls.push(url);
+            assert.ok(new Headers(init.headers).get("authorization") === "Bearer " + expected);
+            return Response.json({ data: [{ id: "gpt-5.4" }] });
+          });
+          const discover = (status: number) =>
+            request("POST", base + "/agents/models", lookup, status);
+          await discover(200);
+          const saved = await create(base + "/configurations", configuration);
+          const agent = await create(base + "/agents", {
+            ...selection,
+            configurationId: saved.id,
+            credentialSources: [{ sourceId }],
+            name: "Connected Codex",
+          });
+          await request("PATCH", base + "/agents/" + agent.id, { modelProviderId: null }, 409);
+
+          // The original grant permits the subtree. Narrow the current Template to
+          // the exact POST, then prove no sibling or model-list GET enters the binding.
+          const updateTemplate = (paths: string[]) =>
+            request(
+              "PATCH",
+              "/connection-templates/" + template.id,
+              { ...modelLogin.template, destinations: paths.map(destination) },
+              200,
+            );
+          const route = "/team/responses";
+          await updateTemplate([route]);
+          const revision = await deploy(agent.id);
+          assert.deepEqual(revision.credentialSources, [
+            {
+              ...sourceSnapshot(sourceId, template.id, 2),
+              sourceType: "oauth2-refresh-token",
+            },
+          ]);
+          const approved = modelRequest(ANY_EXECUTABLE, host, port, route);
+          assert.deepEqual(revision.credentialDeployment?.bindings, [
+            modelBinding(sourceId, "codex", approved),
+          ]);
+          assert.deepEqual(revision.credentialDeployment?.networkAccessPolicy.allowed, [approved]);
+
+          await request("POST", `${base}/credential-sources/${sourceId}/rotate`, undefined, 200);
+          expected = modelLogin.renewed;
+          await discover(200);
+          assert.deepEqual(calls, [settings.baseUrl + "/models", settings.baseUrl + "/models"]);
+
+          // New destination approval cannot expand consent obtained before the edit.
+          await updateTemplate(["/other/responses"]);
+          await discover(409);
+          await assertRefused(agent.id, {});
+          await request(
+            "PUT",
+            "/model-providers/" + provider.id,
+            {
+              ...settings,
+              baseUrl: `https://${host}:${port}/other`,
+              expectedSettingsFingerprint: provider.settingsFingerprint,
+            },
+            200,
+          );
+          await discover(409);
+          await expectInvalidDraft();
+          await assertRefused(
+            agent.id,
+            {},
+            "Reconnect the model account to approve this inference request.",
+          );
+          assert.equal(calls.length, 2);
         },
       );
 

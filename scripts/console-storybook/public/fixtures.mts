@@ -1535,6 +1535,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
                     ? { dedicatedModelDelivery: capabilities.dedicatedModelDelivery }
                     : {}),
                   ...(capabilities.deviceAuthorization ? { deviceAuthorization: true } : {}),
+                  ...(capabilities.savedModelProviders ? { savedModelProviders: true } : {}),
                   openclaw: {
                     executionModes: capabilities.openclaw?.executionModes ?? [],
                     ...(capabilities.openclaw?.embeddedModelSources

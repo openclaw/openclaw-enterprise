@@ -4,6 +4,10 @@ import { createReplacementNodeObservation } from "./openshell-workspace-node-obs
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
 import { runOpenShellStage } from "./openshell-stage.ts";
 import { startPrivateModel } from "./openshell-private-model.ts";
+import { caAndLeaf } from "./certificates.ts";
+import { modelAccount } from "./model-account.ts";
+import { waitForAppliedProvider } from "./openshell-applied-provider.ts";
+import { temporaryDirectory } from "./temporary-directory.ts";
 import { hasOrderedDurableCommands } from "./openshell-durable-command-proof.ts";
 import {
   assertOpenShellModelId,
@@ -923,7 +927,7 @@ async function prepareProductionInstallation(
     withTokenService = false,
     withPolicyIssuer = false,
     withUpstream = false,
-    withPrivateModel = false,
+    privateModelAccount,
     withScratch = false,
     databaseUrl = fileDatabaseUrl,
     platform,
@@ -943,7 +947,7 @@ async function prepareProductionInstallation(
       "The model host must not bypass the fixture's Git relay.",
     );
   }
-  const credential = withPrivateModel ? randomUUID() : modelCredential;
+  const credential = privateModelAccount ? randomUUID() : modelCredential;
   const kubeconfig = await validateOpenShellPrerequisites(credential);
   const excludedCidrs = await realClusterExclusions(kubectl);
   const identifier = randomUUID();
@@ -978,7 +982,7 @@ async function prepareProductionInstallation(
   );
   // The controlled server uses a synthetic key and a certificate from the same
   // disposable issuer as the workspace Gateway. Never send a live key to it.
-  const privateModel = withPrivateModel
+  const privateModel = privateModelAccount
     ? await startPrivateModel({
         ...gatewayHelpers,
         context,
@@ -986,6 +990,7 @@ async function prepareProductionInstallation(
         issuerName: workspaceGateway.caIssuerName,
         network: kubernetesContext,
         image: process.env.OCC_DOCKER_RUNTIME_IMAGE,
+        account: privateModelAccount,
         harnessId,
         credential,
       })
@@ -1454,12 +1459,7 @@ async function prepareProductionInstallation(
   let modelSecretId;
   const templateUrls = [];
   if (privateModel) {
-    templateUrls.push(
-      privateModel.ipUrl,
-      privateModel.serviceUrl,
-      privateModel.untrustedUrl,
-      privateModel.unreachableUrl,
-    );
+    templateUrls.push(privateModel.ipUrl, privateModel.untrustedUrl, privateModel.unreachableUrl);
   } else if (withUpstream && modelBaseUrl !== "https://api.openai.com/v1") {
     templateUrls.push(modelBaseUrl);
   }
@@ -2699,6 +2699,57 @@ async function assertAgentVisibleMaterialExcludesCredentials(topology, additiona
   );
 }
 
+async function observeModelDelivery(topology, revision, sourceId) {
+  const { openShellProviderName } =
+    await import("../../apps/controller/src/backends/openshell/backend.ts");
+  const modelName = openShellProviderName(sourceId);
+  const gateway = topology.gatewayClient();
+  const readSandbox = () =>
+    gateway.getSandbox(
+      { workspace: topology.placement, name: topology.providerSandboxName },
+      AbortSignal.timeout(10_000),
+    );
+  const readProvider = (name) =>
+    gateway.getProvider(topology.placement, name, AbortSignal.timeout(10_000));
+  const attached = await readSandbox();
+  assert.ok(attached?.id && attached.mainProcessInstanceId);
+
+  async function withdraw() {
+    const { request, agentPath } = topology;
+    // The API records the withdrawal; only the worker's confirmed detach makes it revoked.
+    const withdrawalPath = `${agentPath}/credential-sources/${sourceId}`;
+    const requested = await request("POST", `${withdrawalPath}/withdraw`);
+    assert.equal(requested.status, 202, JSON.stringify(requested.error));
+    assert.equal(requested.data.revisionId, revision.id);
+    assert.equal(typeof requested.data.requestedBy, "string");
+    const revoked = await waitFor(
+      "the worker to confirm credential revocation",
+      async () => {
+        const observed = await request("GET", `${withdrawalPath}/withdrawal`);
+        assert.equal(observed.status, 200, JSON.stringify(observed.error));
+        return observed.data.state === "revoked" && !observed.data.withdrawalInProgress
+          ? observed.data
+          : undefined;
+      },
+      180_000,
+    );
+    assert.ok(revoked.completedAt);
+    assert.equal(revoked.requestedBy, requested.data.requestedBy);
+    assert.equal(revoked.reason, "CREDENTIALS_WITHDRAWN");
+    const unchanged = await request("GET", agentPath);
+    assert.equal(unchanged.data.activeRevisionId, revision.id, "withdrawal must not redeploy");
+
+    // A Harness can lose transport independently of credential delivery. Confirm that the
+    // same native process lost its model Provider before accepting the negative model turn.
+    const detached = await readSandbox();
+    assert.equal(detached?.id, attached.id);
+    assert.equal(detached?.mainProcessInstanceId, attached.mainProcessInstanceId);
+    assert.ok(!detached.spec.providers.includes(modelName));
+    return detached;
+  }
+  return { gateway, attached, modelName, readProvider, withdraw };
+}
+
 /**
  * Updates the source through the API, then withdraws it from the running Agent. After the
  * worker records `revoked`, a completed turn from the same running Codex app server must
@@ -2737,22 +2788,14 @@ async function assertCredentialSourceUpdateAndLiveWithdrawal(topology) {
     };
   };
   const servingBefore = await harnessProcess();
-  const gateway = topology.gatewayClient();
-  const readSandbox = () =>
-    gateway.getSandbox(
-      { workspace: topology.placement, name: topology.providerSandboxName },
-      AbortSignal.timeout(10_000),
-    );
-  const readProvider = (name) =>
-    gateway.getProvider(topology.placement, name, AbortSignal.timeout(10_000));
-  const attached = await readSandbox();
-  assert.ok(attached?.id && attached.mainProcessInstanceId);
+  const { gateway, attached, modelName, readProvider, withdraw } = await observeModelDelivery(
+    topology,
+    revision,
+    sourceId,
+  );
   // The Harness installs its runtime files through an Agent-owned Provider. The model
   // binding attaches a separate Source-owned delivery copy. Enumeration order is immaterial.
-  const { openShellProviderName } =
-    await import("../../apps/controller/src/backends/openshell/backend.ts");
   const runtimeName = `oce-runtime-${hash(agentId, 24)}`;
-  const modelName = openShellProviderName(sourceId);
   assert.deepEqual(attached.spec?.providers?.toSorted(), [runtimeName, modelName].toSorted());
   const runtime = await readProvider(runtimeName);
   assert.ok(runtime?.id);
@@ -2889,34 +2932,7 @@ async function assertCredentialSourceUpdateAndLiveWithdrawal(topology) {
     new RegExp(updated),
   );
 
-  // The API records the withdrawal; only the worker's confirmed detach makes it revoked.
-  const withdrawalPath = `/namespaces/${namespaceId}/agents/${agentId}/credential-sources/${sourceId}`;
-  const requested = await request("POST", `${withdrawalPath}/withdraw`);
-  assert.equal(requested.status, 202, JSON.stringify(requested.error));
-  assert.equal(requested.data.revisionId, revision.id);
-  assert.equal(typeof requested.data.requestedBy, "string");
-  const revoked = await waitFor(
-    "the worker to confirm credential revocation",
-    async () => {
-      const observed = await request("GET", `${withdrawalPath}/withdrawal`);
-      assert.equal(observed.status, 200, JSON.stringify(observed.error));
-      return observed.data.state === "revoked" && !observed.data.withdrawalInProgress
-        ? observed.data
-        : undefined;
-    },
-    180_000,
-  );
-  assert.ok(revoked.completedAt);
-  assert.equal(revoked.requestedBy, requested.data.requestedBy);
-  assert.equal(revoked.reason, "CREDENTIALS_WITHDRAWN");
-  const unchanged = await request("GET", `/namespaces/${namespaceId}/agents/${agentId}`);
-  assert.equal(unchanged.data.activeRevisionId, revision.id, "withdrawal must not redeploy");
-
-  // A Harness can lose transport independently of credential delivery. Confirm that the
-  // same native process lost its model Provider before accepting the negative model turn.
-  const detached = await readSandbox();
-  assert.equal(detached?.id, attached.id);
-  assert.equal(detached?.mainProcessInstanceId, attached.mainProcessInstanceId);
+  const detached = await withdraw();
   assert.deepEqual(detached.spec?.providers, [runtimeName]);
   assert.equal((await readProvider(runtimeName))?.id, runtime.id);
   if (sibling !== undefined) {
@@ -4785,6 +4801,47 @@ function privateModelDeployment(baseUrl) {
   return { harnessOverrides: { modelProvider: { baseUrl, protocol: "openai-responses" } } };
 }
 
+async function connectPrivateModel(account, { request, privateModel, namespaceId, agentPath }) {
+  const base = `/namespaces/${namespaceId}`;
+  const post = async (path, body) => {
+    const result = await request("POST", path, body);
+    assert.equal(result.status, 201, JSON.stringify(result.error));
+    return result.data;
+  };
+  const client = await post("/credential-clients", { ...account.client, namespaceId });
+  const protocol = selectedHarness === "codex" ? "openai-responses" : "openai-completions";
+  const baseUrl = privateModel.serviceUrl;
+  const { method, ...destination } = inferenceKeyDestination(baseUrl, protocol);
+  const template = await post("/connection-templates", {
+    ...account.template,
+    destinations: [{ ...destination, methods: [method] }],
+  });
+  const provider = await post("/model-providers", {
+    displayName: "Private model",
+    baseUrl,
+    protocol,
+    connectionTemplateId: template.id,
+    models: [{ id: providerModel }],
+  });
+  const start = await post(`${base}/connections`, {
+    connectionTemplateId: template.id,
+    oauthClientId: client.id,
+  });
+  const callback = account.authorize(start.authorizationUrl, template.current.redirectUri);
+  const result = await request("GET", callback.pathname + callback.search);
+  assert.equal(result.status, 303);
+  const sources = await request("GET", `${base}/credential-sources`);
+  const source = sources.data.find((entry) => entry.connectionTemplateId === template.id);
+  assert.equal(source?.type, "oauth2-refresh-token");
+  const updated = await request("PATCH", agentPath, {
+    modelProviderId: provider.id,
+    harnessAuth: { method: "credential_source", sourceId: source.id },
+    credentialSources: [{ sourceId: source.id }],
+  });
+  assert.equal(updated.status, 200, JSON.stringify(updated.error));
+  return source.id;
+}
+
 export const privateModelTestOptions = {
   skip: process.env.OCC_TEST_OPENSHELL_K3D_REAL !== "1" && "requires the OpenShell k3d fixture",
   timeout: 2_400_000,
@@ -4794,34 +4851,56 @@ export async function runPrivateModelTest(testContext) {
   const teardown = boundedTeardown(testContext, { label: "Private inference teardown" });
   teardownStarted = () => teardown.started;
   const controlUiOrigin = "http://127.0.0.1";
+  const tls = await caAndLeaf(await temporaryDirectory(testContext, "model-issuer-"), {
+    caName: "Disposable model issuer",
+    commonName: "127.0.0.1",
+    subjectAltName: "IP:127.0.0.1",
+  });
+  const account = await modelAccount(testContext, tls);
   const topology = await prepareProductionInstallation(teardown.context, {
     harnessId: selectedHarness,
     controlUiOrigin,
     withTokenService: true,
-    withPrivateModel: true,
+    privateModelAccount: account,
   });
   const { request, agent, agentPath, privateModel } = topology;
   assert.ok(privateModel);
   const connect = await createGatewayConnector(teardown.context, topology, controlUiOrigin);
   const stop = () => stopOpenShellTestAgent(topology, { agent, path: agentPath });
-  async function verifyTurn(baseUrl) {
+  async function sendTurn(sessionKey = `agent:main:private-model-${randomUUID()}`, waitForDenial) {
     // Use an authenticated Gateway session so the Harness advertises its tools.
     const client = await connect();
     try {
       const sent = await client.request("chat.send", {
-        sessionKey: `agent:main:private-model-${randomUUID()}`,
+        sessionKey,
         idempotencyKey: randomUUID(),
         message: privateModel.prompt,
       });
-      await waitForRunCompletion(sent.runId, Date.now() + 120_000, client);
+      if (waitForDenial) {
+        try {
+          await waitForDenial();
+        } finally {
+          // Codex can keep retrying a rejected connection long after the denial.
+          await client.request("chat.abort", {
+            sessionKey,
+            runId: sent.runId,
+            userInitiated: true,
+          });
+        }
+      } else {
+        await waitForRunCompletion(sent.runId, Date.now() + 120_000, client);
+      }
     } finally {
       await client.stopAndWait();
     }
-    await privateModel.assertToolRoundTrip(baseUrl);
   }
 
   async function deploy(baseUrl) {
-    const pending = await request("POST", `${agentPath}/deploy`, privateModelDeployment(baseUrl));
+    const pending = await request(
+      "POST",
+      `${agentPath}/deploy`,
+      baseUrl ? privateModelDeployment(baseUrl) : {},
+    );
     assert.equal(pending.status, 202, JSON.stringify(pending.error));
     await waitForOpenShellRevisionActivation(waitFor, {
       request,
@@ -4829,9 +4908,11 @@ export async function runPrivateModelTest(testContext) {
       revisionId: pending.data.id,
       requireDeploymentSuccess: true,
     });
+    return pending.data;
   }
 
-  await verifyTurn(privateModel.ipUrl);
+  await sendTurn();
+  await privateModel.assertToolRoundTrip(privateModel.ipUrl, "static");
   await stop();
 
   // Both Harnesses use the same OpenShell proxy. Split the failure cases so each
@@ -4849,8 +4930,68 @@ export async function runPrivateModelTest(testContext) {
 
   // Stop the retained revision before replacing its managed credential route.
   await stop();
-  await deploy(privateModel.serviceUrl);
-  await verifyTurn(privateModel.serviceUrl);
+  const sourceId = await connectPrivateModel(account, topology);
+  const revision = await deploy();
+  const pod = await waitForManagedHarnessPod(topology.harnessNamespace, revision);
+  const assertPlaceholder = (token) =>
+    assertModelKeyIsPlaceholderOnly(topology.harnessNamespace, pod, token, "OPENAI_API_KEY");
+  await assertPlaceholder(account.access);
+  await sendTurn();
+  await privateModel.assertToolRoundTrip(privateModel.serviceUrl, "access");
+
+  // Wait for the proxy to install the renewed token in this exact running Sandbox.
+  const {
+    gateway,
+    attached: sandbox,
+    modelName,
+    readProvider,
+    withdraw,
+  } = await observeModelDelivery(topology, revision, sourceId);
+  const before = await readProvider(modelName);
+  assert.ok(before);
+  const sourcePath = `/namespaces/${topology.namespaceId}/credential-sources/${sourceId}`;
+  const rotated = await request("POST", `${sourcePath}/rotate`);
+  assert.equal(rotated.status, 200, JSON.stringify(rotated.error));
+  const renewed = await waitFor("renewed model account delivery", async () => {
+    const current = await readProvider(modelName);
+    return current && current.resourceVersion !== before.resourceVersion ? current : undefined;
+  });
+  await waitForAppliedProvider(gateway, topology.placement, sandbox, renewed);
+  await assertPlaceholder(account.renewed);
+  const session = `agent:main:private-model-${randomUUID()}`;
+  await sendTurn(session);
+  await privateModel.assertToolRoundTrip(privateModel.serviceUrl, "renewed");
+
+  // Revoking access removes the Provider from the same live Harness.
+  await withdraw();
+  const endpoint = new URL(privateModel.serviceUrl);
+  const latestDenial = async () => {
+    const { lines } = await gateway.getSandboxLogs(
+      { workspace: topology.placement, sandbox: sandbox.name, lines: 2000 },
+      AbortSignal.timeout(10_000),
+    );
+    return lines.findLast(
+      (line) =>
+        line.sandboxId === sandbox.id &&
+        line.source === "sandbox" &&
+        line.target === "ocsf" &&
+        (line.message ===
+          `NET:REFUSE [MED] DENIED ${endpoint.hostname} [reason:policy_dns_ineligible]` ||
+          (line.message.startsWith("NET:OPEN [MED] DENIED ") &&
+            line.message.endsWith(` -> ${endpoint.host} [reason:transparent_tcp_policy_denied]`))),
+    )?.time;
+  };
+  const previous = await latestDenial();
+  const authenticated = await privateModel.authenticatedRequests();
+  // Reuse the successful session so worker capacity cannot explain a failed turn.
+  await sendTurn(session, async () => {
+    await waitFor("the Supervisor to deny the withdrawn model route", async () => {
+      const current = await latestDenial();
+      return current && current !== previous ? current : undefined;
+    });
+  });
+  assert.equal(await privateModel.authenticatedRequests(), authenticated);
+  assert.equal((await request("GET", agentPath)).data.activeRevisionId, revision.id);
 }
 
 export function registerGatewayToolPolicyTest() {

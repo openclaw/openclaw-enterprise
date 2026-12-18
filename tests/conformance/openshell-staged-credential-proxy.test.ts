@@ -3517,7 +3517,12 @@ test("Kubernetes Stop detaches native Git and model Providers from a retained ma
       sourceId: binding.sourceRef.id,
     },
     credentialSources: [
-      { sourceId: binding.sourceRef.id, sourceType: "static" as const, tokenServiceInstanceId },
+      {
+        sourceId: binding.sourceRef.id,
+        sourceType: "static" as const,
+        tokenServiceInstanceId,
+        connectionTemplate: { id: "ct_model", version: 1 },
+      },
       {
         sourceId: git.sourceRef.id,
         sourceType: "github-app-installation" as const,

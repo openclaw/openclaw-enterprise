@@ -8,7 +8,7 @@ import type {
   AgentRevisionRead,
   Configuration,
   HarnessAuthBinding,
-  ModelProvider,
+  ModelProviderView,
   OpenClawConfigurationDocument,
   SecretBindings,
   RepositoryNetworkGrant,
@@ -225,8 +225,15 @@ function isEditorModelDelivery(value: unknown): value is NonNullable<Permissions
   const fields = responseFields(value);
   if (
     Object.keys(fields).some(
-      (key) => !["dedicatedModelDelivery", "deviceAuthorization", "openclaw"].includes(key),
+      (key) =>
+        ![
+          "dedicatedModelDelivery",
+          "savedModelProviders",
+          "deviceAuthorization",
+          "openclaw",
+        ].includes(key),
     ) ||
+    (fields.savedModelProviders !== undefined && fields.savedModelProviders !== true) ||
     (fields.deviceAuthorization !== undefined && fields.deviceAuthorization !== true) ||
     (fields.dedicatedModelDelivery !== undefined &&
       (typeof fields.dedicatedModelDelivery !== "string" ||
@@ -6527,11 +6534,15 @@ export async function renderAgentDetail(
           }
         }
       }
-      let provider: ModelProvider | null | undefined;
+      let provider: ModelProviderView | null | undefined;
       if (agent.modelProviderId && tab === "credentials" && data.draft) {
         provider = null;
         try {
-          if (permissions?.update && (await tabContext.agentsCreateAllowed?.())) {
+          if (
+            modelCapability?.savedModelProviders &&
+            permissions?.update &&
+            (await tabContext.agentsCreateAllowed?.())
+          ) {
             const catalog = await usableProviders(tabContext);
             provider = catalog.find((item) => item.id === agent.modelProviderId) ?? null;
           }
@@ -6556,7 +6567,7 @@ export async function renderAgentDetail(
     data: Details,
     modelCapability?: ModelDeliveryCapabilities,
     grantDelivery?: ModelDeliveryCapabilities["dedicatedModelDelivery"],
-    modelProvider?: ModelProvider | null,
+    modelProvider?: ModelProviderView | null,
   ) {
     const { snapshot, values, draft, executionMode } = data;
     content.append(

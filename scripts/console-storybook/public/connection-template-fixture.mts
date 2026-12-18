@@ -1,4 +1,5 @@
 import { fixtureError as error, fixtureResponse as response } from "./preview-rules.mts";
+import { previewResearchAccount } from "./scenario-groups/credential-sources.mts";
 
 function entraEndpoints(audience: string) {
   const base = "https://login.microsoftonline.com/" + audience;
@@ -452,8 +453,31 @@ export function createConnectionTemplateFixture(
   const providers = new Map<string, Record<string, unknown>>();
   if (mode === "model-providers") {
     const port = 8443;
-    for (const [suffix, displayName, host, method, models] of [
-      ["24", "Research inference", "inference.research.example", "responses", []],
+    const { consent } = previewResearchAccount;
+    const researchHost = "inference.research.example";
+    const researchOAuth = {
+      mode: "manual",
+      ...callbackSettings(false, consent.issuer),
+      issuer: consent.issuer,
+      authorizationUrl: consent.issuer + "/authorize",
+      tokenUrl: consent.tokenUrl,
+      scopes: consent.requestedScopes,
+      authorizationParameters: {},
+      destinations: consent.destinations,
+    };
+    oauthClients.push({
+      kind: "oauth2",
+      id: consent.oauthClientId,
+      displayName: "Research client",
+      namespaceId,
+      issuer: consent.issuer,
+      allowedTokenUrls: [consent.tokenUrl],
+      clientId: consent.clientId,
+      tokenEndpointAuthMethod: "none",
+      createdAt,
+    });
+    for (const [suffix, displayName, host, method, models, oauth] of [
+      ["24", "Research inference", researchHost, "responses", []],
       [
         "25",
         "Team gateway",
@@ -461,26 +485,30 @@ export function createConnectionTemplateFixture(
         "chat/completions",
         [{ id: "llama-3.3-70b", name: "Llama 3.3 70B" }, { id: "mistral-small" }],
       ],
+      ["27", "Research OAuth", researchHost, "responses", [], researchOAuth],
     ] as const) {
       const uuid = "00000000-0000-4000-8000-0000000000" + suffix;
       const connectionTemplateId = "ctp_" + uuid;
       const id = "mpr_" + uuid;
       templates.push({
         id: connectionTemplateId,
-        displayName: displayName + " API",
+        displayName: oauth ? "Research sign-in" : displayName + " API",
         createdAt,
         current: {
-          mode: "static",
           templateId: connectionTemplateId,
           version: 1,
           createdAt,
-          destinations: [{ method: "POST", host, port, path: "/v1/" + method }],
+          ...(oauth ?? {
+            mode: "static",
+            destinations: [{ method: "POST", host, port, path: "/v1/" + method }],
+          }),
         },
       });
       providers.set(id, {
         id,
         displayName,
         connectionTemplateId,
+        credentialType: oauth ? previewResearchAccount.type : "static",
         baseUrl: `https://${host}:${port}/v1`,
         protocol: method === "responses" ? "openai-responses" : "openai-completions",
         discovery: method === "responses" ? "all" : "specific",
@@ -537,9 +565,12 @@ export function createConnectionTemplateFixture(
       ) {
         return error(409);
       }
+      const current = templates.find((t) => t.id === settings.connectionTemplateId)?.current;
       const saved = {
         id,
         ...settings,
+        credentialType:
+          isRecord(current) && current.mode === "manual" ? "oauth2-refresh-token" : "static",
         settingsFingerprint: crypto.randomUUID().replaceAll("-", "").repeat(2),
       };
       providers.set(id, saved);

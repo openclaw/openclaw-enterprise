@@ -1101,14 +1101,7 @@
                                 "methods": {
                                   "description": "Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates.",
                                   "items": {
-                                    "anyOf": [
-                                      { "const": "GET", "type": "string" },
-                                      { "const": "POST", "type": "string" },
-                                      { "const": "PUT", "type": "string" },
-                                      { "const": "PATCH", "type": "string" },
-                                      { "const": "DELETE", "type": "string" },
-                                      { "const": "HEAD", "type": "string" }
-                                    ]
+                                    "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]
                                   },
                                   "maxItems": 6,
                                   "minItems": 1,
@@ -1623,16 +1616,7 @@
                 "host": { "type": "string" },
                 "methods": {
                   "description": "Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates.",
-                  "items": {
-                    "anyOf": [
-                      { "const": "GET", "type": "string" },
-                      { "const": "POST", "type": "string" },
-                      { "const": "PUT", "type": "string" },
-                      { "const": "PATCH", "type": "string" },
-                      { "const": "DELETE", "type": "string" },
-                      { "const": "HEAD", "type": "string" }
-                    ]
-                  },
+                  "items": { "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"] },
                   "maxItems": 6,
                   "minItems": 1,
                   "type": "array",
@@ -1899,9 +1883,16 @@
             "type": "string"
           },
           "connectionTemplateId": {
-            "description": "Installation-wide static-key Connection Template that approves the inference request.",
+            "description": "Installation-wide static or manual OAuth Connection Template that approves the inference POST.",
             "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
             "type": "string"
+          },
+          "credentialType": {
+            "anyOf": [
+              { "const": "static", "type": "string" },
+              { "const": "oauth2-refresh-token", "type": "string" }
+            ],
+            "description": "Type of Credential Source required by the provider’s Connection Template."
           },
           "defaultModelId": {
             "description": "Preferred model if available. List this ID unless discovery is set to 'all'.",
@@ -1947,6 +1938,7 @@
           "protocol",
           "models",
           "connectionTemplateId",
+          "credentialType",
           "settingsFingerprint"
         ],
         "title": "Model Provider",
@@ -15989,14 +15981,7 @@
                             "methods": {
                               "description": "Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates.",
                               "items": {
-                                "anyOf": [
-                                  { "const": "GET", "type": "string" },
-                                  { "const": "POST", "type": "string" },
-                                  { "const": "PUT", "type": "string" },
-                                  { "const": "PATCH", "type": "string" },
-                                  { "const": "DELETE", "type": "string" },
-                                  { "const": "HEAD", "type": "string" }
-                                ]
+                                "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]
                               },
                               "maxItems": 6,
                               "minItems": 1,
@@ -16895,14 +16880,7 @@
                             "methods": {
                               "description": "Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates.",
                               "items": {
-                                "anyOf": [
-                                  { "const": "GET", "type": "string" },
-                                  { "const": "POST", "type": "string" },
-                                  { "const": "PUT", "type": "string" },
-                                  { "const": "PATCH", "type": "string" },
-                                  { "const": "DELETE", "type": "string" },
-                                  { "const": "HEAD", "type": "string" }
-                                ]
+                                "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]
                               },
                               "maxItems": 6,
                               "minItems": 1,
@@ -20148,7 +20126,8 @@
                                 "type": "object"
                               },
                               "type": "array"
-                            }
+                            },
+                            "savedModelProviders": { "const": true, "type": "boolean" }
                           },
                           "type": "object"
                         },
@@ -21876,7 +21855,8 @@
                                 "type": "object"
                               },
                               "type": "array"
-                            }
+                            },
+                            "savedModelProviders": { "const": true, "type": "boolean" }
                           },
                           "type": "object"
                         },
@@ -23187,6 +23167,7 @@
                         {
                           "baseUrl": "https://inference.example.com/v1",
                           "connectionTemplateId": "ctp_223e4567-e89b-42d3-a456-426614174000",
+                          "credentialType": "static",
                           "defaultModelId": "research-model",
                           "displayName": "Research inference",
                           "id": "mpr_123e4567-e89b-42d3-a456-426614174000",
@@ -23314,7 +23295,7 @@
                     "type": "string"
                   },
                   "connectionTemplateId": {
-                    "description": "Installation-wide static-key Connection Template that approves the inference request.",
+                    "description": "Installation-wide static or manual OAuth Connection Template that approves the inference POST.",
                     "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                     "type": "string"
                   },
@@ -23370,6 +23351,7 @@
                       "data": {
                         "baseUrl": "https://inference.example.com/v1",
                         "connectionTemplateId": "ctp_223e4567-e89b-42d3-a456-426614174000",
+                        "credentialType": "static",
                         "defaultModelId": "research-model",
                         "displayName": "Research inference",
                         "id": "mpr_123e4567-e89b-42d3-a456-426614174000",
@@ -23529,6 +23511,7 @@
                       "data": {
                         "baseUrl": "https://inference.example.com/v1",
                         "connectionTemplateId": "ctp_223e4567-e89b-42d3-a456-426614174000",
+                        "credentialType": "static",
                         "defaultModelId": "research-model",
                         "displayName": "Research inference",
                         "id": "mpr_123e4567-e89b-42d3-a456-426614174000",
@@ -23673,7 +23656,7 @@
                     "type": "string"
                   },
                   "connectionTemplateId": {
-                    "description": "Installation-wide static-key Connection Template that approves the inference request.",
+                    "description": "Installation-wide static or manual OAuth Connection Template that approves the inference POST.",
                     "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                     "type": "string"
                   },
@@ -23735,6 +23718,7 @@
                       "data": {
                         "baseUrl": "https://inference.example.com/v1",
                         "connectionTemplateId": "ctp_223e4567-e89b-42d3-a456-426614174000",
+                        "credentialType": "static",
                         "defaultModelId": "research-model",
                         "displayName": "Research inference",
                         "id": "mpr_123e4567-e89b-42d3-a456-426614174000",
@@ -24832,7 +24816,8 @@
                                 "type": "object"
                               },
                               "type": "array"
-                            }
+                            },
+                            "savedModelProviders": { "const": true, "type": "boolean" }
                           },
                           "type": "object"
                         }
@@ -43000,7 +42985,8 @@
                               },
                               "required": ["executionModes"],
                               "type": "object"
-                            }
+                            },
+                            "savedModelProviders": { "const": true, "type": "boolean" }
                           },
                           "type": "object"
                         },
@@ -53016,13 +53002,13 @@
                                             "methods": {
                                               "description": "Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates.",
                                               "items": {
-                                                "anyOf": [
-                                                  { "const": "GET", "type": "string" },
-                                                  { "const": "POST", "type": "string" },
-                                                  { "const": "PUT", "type": "string" },
-                                                  { "const": "PATCH", "type": "string" },
-                                                  { "const": "DELETE", "type": "string" },
-                                                  { "const": "HEAD", "type": "string" }
+                                                "enum": [
+                                                  "GET",
+                                                  "POST",
+                                                  "PUT",
+                                                  "PATCH",
+                                                  "DELETE",
+                                                  "HEAD"
                                                 ]
                                               },
                                               "maxItems": 6,
@@ -57006,6 +56992,7 @@
                         {
                           "baseUrl": "https://inference.example.com/v1",
                           "connectionTemplateId": "ctp_223e4567-e89b-42d3-a456-426614174000",
+                          "credentialType": "static",
                           "defaultModelId": "research-model",
                           "displayName": "Research inference",
                           "id": "mpr_123e4567-e89b-42d3-a456-426614174000",

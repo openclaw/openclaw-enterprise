@@ -19,12 +19,25 @@ import {
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import { exactNamespace } from "./resource-scope.ts";
 
-function providerView(provider: Readonly<ModelProvider>): ModelProviderView {
+function settingsFingerprint(provider: Readonly<ModelProvider>) {
   // JSONB can reorder object keys between a write and the next read.
-  const settingsFingerprint = createHash("sha256")
-    .update(canonicalProvisioningJson(provider))
-    .digest("hex");
-  return { ...provider, settingsFingerprint };
+  return createHash("sha256").update(canonicalProvisioningJson(provider)).digest("hex");
+}
+
+function providerView(
+  provider: Readonly<ModelProvider>,
+  template: Readonly<ConnectionTemplate> | undefined,
+): ModelProviderView {
+  if (!template) {
+    throw new ResourceStateConflictError(
+      "The model provider's Connection Template is unavailable.",
+    );
+  }
+  return {
+    ...provider,
+    credentialType: template.current.mode === "static" ? "static" : "oauth2-refresh-token",
+    settingsFingerprint: settingsFingerprint(provider),
+  };
 }
 
 export function providerTemplateApproved(
@@ -65,10 +78,9 @@ export function createModelProviderOperations({
       });
     }
     return transactions.read(async (state) => {
-      if (namespaceId === undefined) {
-        return (await state.modelProviders.listModelProviders()).map(providerView);
+      if (namespaceId !== undefined) {
+        await exactNamespace(state, namespaceId);
       }
-      await exactNamespace(state, namespaceId);
       const providers = await state.modelProviders.listModelProviders();
       if (!providers.length) {
         return [];
@@ -78,21 +90,29 @@ export function createModelProviderOperations({
       const templates = new Map(
         (await state.connectionTemplates.listConnectionTemplates(ids)).map((t) => [t.id, t]),
       );
-      return providers
-        .filter((provider) =>
-          providerTemplateApproved(provider, templates.get(provider.connectionTemplateId)),
-        )
-        .map(providerView);
+      const views = [];
+      for (const provider of providers) {
+        const template = templates.get(provider.connectionTemplateId);
+        if (namespaceId === undefined || providerTemplateApproved(provider, template)) {
+          views.push(providerView(provider, template));
+        }
+      }
+      return views;
     });
   }
 
   async function getModelProvider(principalId: string, id: string) {
     await authorizeAdministration(principalId);
-    const provider = await transactions.read((state) => state.modelProviders.findModelProvider(id));
-    if (!provider) {
-      throw new ScopeViolationError("The model provider does not exist.");
-    }
-    return providerView(provider);
+    return transactions.read(async (state) => {
+      const provider = await state.modelProviders.findModelProvider(id);
+      if (!provider) {
+        throw new ScopeViolationError("The model provider does not exist.");
+      }
+      return providerView(
+        provider,
+        await state.connectionTemplates.findConnectionTemplate(provider.connectionTemplateId),
+      );
+    });
   }
 
   async function saveModelProvider(
@@ -109,7 +129,7 @@ export function createModelProviderOperations({
         if (!current) {
           throw new ScopeViolationError("The model provider does not exist.");
         }
-        if (providerView(current).settingsFingerprint !== previous.expectedSettingsFingerprint) {
+        if (settingsFingerprint(current) !== previous.expectedSettingsFingerprint) {
           throw new ResourceStateConflictError(
             "Another administrator changed this model provider. Reload the settings before saving.",
             [{ path: "/expectedSettingsFingerprint", code: "INVALID_VALUE" }],
@@ -146,7 +166,7 @@ export function createModelProviderOperations({
       );
       if (!providerTemplateApproved(provider, template)) {
         throw new ResourceStateConflictError(
-          "Choose an Installation static Connection Template that approves this inference request.",
+          "Choose an Installation static or manual OAuth Connection Template that approves this inference POST.",
           [{ path: "/connectionTemplateId", code: "INVALID_VALUE" }],
         );
       }
@@ -157,7 +177,7 @@ export function createModelProviderOperations({
       }
       await holdSession?.(state);
       await state.audit.append(audit(provider.id));
-      return providerView(provider);
+      return providerView(provider, template);
     });
   }
   return { listModelProviders, getModelProvider, saveModelProvider };
