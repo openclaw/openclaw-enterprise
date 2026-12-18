@@ -202,7 +202,7 @@ Set `logging.level` in Installation YAML. See [Observability](../../guides/obser
 - `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` — Collector export endpoint; required by the logging Compose override.
 - `OCC_TRACE_CA_CONFIG_MAP` — Set by Helm to identify the mounted Gateway trace receiver CA. See [Agent tracing](../../guides/observability/agent-tracing.md).
 - `OCE_TRACE_TLS_CERT` and `OCE_TRACE_TLS_KEY` — Mounted certificate and key paths for the trace Collector's OTLP receiver.
-- `OCE_TRACE_GATEWAY_NAMESPACE` — Kubernetes namespace for the trace Collector's Gateway Pod metadata watch.
+- `OCE_TRACE_GATEWAY_NAMESPACE` — Scope for the trace Collector's Gateway Pod watch. Use a Kubernetes namespace name or an empty string for a cluster-wide watch. See [receiver setup](../../guides/observability/agent-tracing.md#prepare-the-receiver).
 - `OCE_TRACE_BACKEND_ENDPOINT` — OTLP HTTP base URL for the trace Collector's backend. See [Agent tracing](../../guides/observability/agent-tracing.md#prepare-the-receiver).
 - `OTEL_COLLECTOR_PORT` — Local Collector Fluent Forward port; default: `24224`.
 - `OTEL_COLLECTOR_METRICS_PORT` — Local Collector metrics port; default: `8888`.

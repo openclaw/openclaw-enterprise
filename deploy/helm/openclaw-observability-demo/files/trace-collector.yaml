@@ -27,6 +27,7 @@ processors:
     wait_for_metadata: true
     wait_for_metadata_timeout: 30s
     filter:
+      # An empty namespace selects a cluster-wide Pod watch.
       namespace: ${env:OCE_TRACE_GATEWAY_NAMESPACE}
       labels:
         - {key: openclaw.dev/workload-role, value: gateway, op: equals}

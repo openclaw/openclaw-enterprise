@@ -15,15 +15,26 @@ sending Gateway Pod. Embedded OpenClaw shares that Pod and its network access.
 ## Prepare the receiver
 
 Use [the shared Collector profile](../../../deploy/helm/openclaw-observability-demo/files/trace-collector.yaml)
-as the starting configuration. Give the Collector a Kubernetes service account
-with Pod read access in the sending namespaces. Allow direct ingress from the
-Gateway Pods to its OTLP HTTP port. Pod association depends on the collector
-seeing the sending Pod's connection address. Set the serving certificate and
-key paths with `OCE_TRACE_TLS_CERT` and `OCE_TRACE_TLS_KEY`. Set
-`OCE_TRACE_GATEWAY_NAMESPACE` for a namespace-scoped metadata watch and
-`OCE_TRACE_BACKEND_ENDPOINT` to the backend's OTLP HTTP base URL. Keep backend
-authentication in the Collector. For a disposable backend, use the
-[observability demo](demo.md#try-agent-traces).
+as the Collector configuration. Give the Collector its own Kubernetes service
+account. Choose the Pod watch and bind the corresponding read permissions.
+
+| Sending Gateway namespaces | `OCE_TRACE_GATEWAY_NAMESPACE`                                                                          | Pod permissions                                                                               |
+| -------------------------- | ------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------- |
+| Two or more namespaces     | Set the environment value to the empty string. The Collector watches matching Pods across the cluster. | Bind a ClusterRole with `get`, `list`, and `watch` on core `pods` using a ClusterRoleBinding. |
+| One namespace              | Set the environment value to the Kubernetes namespace name.                                            | Bind a Role with the same permissions using a RoleBinding in that namespace.                  |
+
+With a cluster-wide watch, namespace RoleBindings alone cannot authorize the
+Collector's cluster-wide Pod list request. The Collector watches Pods with
+`openclaw.dev/workload-role: gateway` and `openclaw.dev/trace-export: enabled`.
+Allow direct ingress to the OTLP HTTP port only from those Pods in the approved
+sending namespaces. Pod association depends on the Collector seeing the sending
+Pod's connection address. The Collector drops spans when it cannot identify the
+sending Gateway.
+
+Set the serving certificate and key paths with `OCE_TRACE_TLS_CERT` and
+`OCE_TRACE_TLS_KEY`. Set `OCE_TRACE_BACKEND_ENDPOINT` to the backend's OTLP HTTP
+base URL. Keep backend authentication in the Collector. The
+[observability demo](demo.md#try-agent-traces) uses the one-namespace setup.
 
 ## Enable tracing
 

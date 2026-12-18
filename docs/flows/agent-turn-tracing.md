@@ -1,7 +1,7 @@
 ---
 created: 2026-12-16
 updated: 2026-12-18
-last_updated_session: authoring-run/679a65db-469b-4dc7-8ca2-5b0dcf70cde6
+last_updated_session: authoring-run/745116fc-8fa8-4222-9c1e-a88b6a597db4
 ---
 
 # Agent turn tracing flow
@@ -67,8 +67,10 @@ The pinned Gateway extension sends OTLP/HTTP to the Service DNS name. The
 [Collector profile](../../deploy/helm/openclaw-observability-demo/files/trace-collector.yaml)
 clears caller-supplied resource attributes, associates the direct connection
 with a Gateway Pod, and copies the platform's Namespace, Agent, and revision
-labels. It drops unidentified spans and restricts forwarded span names and
-attributes. Embedded OpenClaw shares the Gateway Pod identity. Separate
+labels. A single namespace watch uses a Role. A receiver that serves multiple
+Kubernetes namespaces watches matching Pods across the cluster with a ClusterRole.
+It drops unidentified spans and restricts forwarded span names and attributes.
+Embedded OpenClaw shares the Gateway Pod identity. Separate
 Harness processes have distinct identities and the policy grants egress to the
 Gateway Pod. The Collector queues eligible spans and retries within its delivery
 limits. The backend owns storage, retention, and reader access.
@@ -91,5 +93,6 @@ and Grafana's Tempo data source.
 
 ## Changelog
 
+- 2026-12-18 12:00: Cover trace attribution across Gateway namespaces and compose the channel proxy bypass. (authoring-run/745116fc-8fa8-4222-9c1e-a88b6a597db4 - 0338ab9dec)
 - 2026-12-18 11:26: Use the shared Gateway tracing path for OpenClaw and Codex. (authoring-run/679a65db-469b-4dc7-8ca2-5b0dcf70cde6 - 942f8b54af)
 - 2026-12-16 18:07: Documented revision-scoped Gateway tracing and Collector export. (authoring-run/bd54e1cb-ea68-45f9-9aaf-ebd51030f3ce - f95e8a9fb519)

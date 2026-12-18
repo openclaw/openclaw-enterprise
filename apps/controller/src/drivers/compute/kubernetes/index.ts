@@ -20164,13 +20164,6 @@ export class KubernetesComputeDriver implements ComputeDriver {
             );
           }
           variables.push({ name: "HTTPS_PROXY", value: enabledChannels.proxyUrl });
-          if (gatewayTracing !== undefined) {
-            // OTLP needs the direct connection so the Collector can identify its Gateway Pod.
-            variables.push(
-              { name: "NO_PROXY", value: gatewayTracing.authority },
-              { name: "no_proxy", value: gatewayTracing.authority },
-            );
-          }
         }
       }
     }
@@ -20288,14 +20281,19 @@ export class KubernetesComputeDriver implements ComputeDriver {
           ? [new URL(value).hostname]
           : [],
       );
+      if (gatewayTracing !== undefined) {
+        // The Collector identifies the Gateway Pod from the direct OTLP connection.
+        peers.push(gatewayTracing.authority);
+      }
+      const bypass = [...new Set(["localhost", "127.0.0.1", "::1", ...peers])].join(",");
       variables.push(
         { name: "NODE_USE_ENV_PROXY", value: "1" },
-        {
-          name: "NO_PROXY",
-          value: [...new Set(["localhost", "127.0.0.1", "::1", ...peers])].join(","),
-        },
+        { name: "NO_PROXY", value: bypass },
         { name: "OPENCLAW_PROXY_ACTIVE", value: "1" },
       );
+      if (gatewayTracing !== undefined) {
+        variables.push({ name: "no_proxy", value: bypass });
+      }
     }
     if (harness !== undefined) {
       variables.push(...harness.environment);

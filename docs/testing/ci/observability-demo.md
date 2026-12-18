@@ -61,6 +61,10 @@ or the [Codex with OpenShell variant](../../../tests/integration/local-first-age
 After the reply, the test queries Tempo for the Agent revision's completed turn
 and checks the model span's observation unit.
 
+The demo integration first uses the chart's namespace-scoped receiver. It then
+applies the production Pod watch and RBAC and verifies that Tempo returns the
+correct Agent identity for fixture traces from two Kubernetes namespaces.
+
 For `observability/dashboard`, check **Demo Observability Smoke** and
 `demo-results-k3d-observability-demo`. Full Integration uses
 `full-results-k3d-observability-demo`. Both jobs run the chart and installed

@@ -91,11 +91,14 @@ export async function installObservabilityDemo(t: TestContext) {
   };
   const suffix = randomBytes(6).toString("hex");
   const sources = `demo-sources-${suffix}`;
+  const secondarySources = `demo-other-${suffix}`;
   const monitoring = `demo-monitor-${suffix}`;
   const release = `demo-${suffix}`;
   const sourceRelease = `fixture-${suffix}`;
   const traceHost = `${release}-trace-collector.${monitoring}.svc`;
   const agentId = `fixture-agent-${suffix}`;
+  const secondaryAgentId = `${agentId}-other`;
+  const collectorName = `${release}-trace-collector`;
   const directory = await mkdtemp(join(tmpdir(), "oce-demo-smoke-"));
   const artifacts = join(process.env.RUNNER_TEMP ?? directory, "observability-demo");
   let browser: Browser | undefined;
@@ -158,8 +161,19 @@ export async function installObservabilityDemo(t: TestContext) {
     try {
       await kubectl(
         "delete",
+        "clusterrolebinding,clusterrole",
+        collectorName,
+        "--ignore-not-found",
+      );
+    } catch (error) {
+      errors.push(error);
+    }
+    try {
+      await kubectl(
+        "delete",
         "namespace",
         sources,
+        secondarySources,
         monitoring,
         "--ignore-not-found",
         "--wait=true",
@@ -173,20 +187,25 @@ export async function installObservabilityDemo(t: TestContext) {
       throw new AggregateError(errors, "Demo smoke cleanup failed");
     }
   });
-  for (const name of [sources, monitoring]) {
+  for (const name of [sources, secondarySources, monitoring]) {
     await apply({ apiVersion: "v1", kind: "Namespace", metadata: { name } });
   }
   // These are protocol fixtures, not OCC processes. They publish a dedicated
   // test metric under the chart's discovery labels, exercising its real RBAC,
   // Kubernetes discovery, NetworkPolicies, scraping, and Grafana data sources.
-  for (const component of ["api", "worker", "collector"]) {
+  for (const [component, namespace] of [
+    ["api", sources],
+    ["worker", sources],
+    ["collector", sources],
+    ["collector", secondarySources],
+  ] as const) {
     const port = component === "collector" ? 8888 : 9464;
     await apply({
       apiVersion: "v1",
       kind: "Pod",
       metadata: {
         name: component,
-        namespace: sources,
+        namespace,
         labels: {
           "app.kubernetes.io/name": "openclaw-enterprise",
           "app.kubernetes.io/instance": sourceRelease,
@@ -195,9 +214,9 @@ export async function installObservabilityDemo(t: TestContext) {
             ? {
                 "openclaw.dev/workload-role": "gateway",
                 "openclaw.dev/trace-export": "enabled",
-                "openclaw.dev/namespace": sources,
-                "openclaw.dev/agent": agentId,
-                "openclaw.dev/revision": `fixture-revision-${suffix}`,
+                "openclaw.dev/namespace": namespace,
+                "openclaw.dev/agent": namespace === sources ? agentId : secondaryAgentId,
+                "openclaw.dev/revision": `fixture-revision-${namespace}`,
               }
             : {}),
         },
@@ -236,7 +255,17 @@ export async function installObservabilityDemo(t: TestContext) {
       },
     });
   }
-  await kubectl("-n", sources, "wait", "--for=condition=Ready", "pods", "--all", "--timeout=180s");
+  for (const namespace of [sources, secondarySources]) {
+    await kubectl(
+      "-n",
+      namespace,
+      "wait",
+      "--for=condition=Ready",
+      "pods",
+      "--all",
+      "--timeout=180s",
+    );
+  }
   await apply({
     apiVersion: "v1",
     kind: "Secret",
@@ -296,16 +325,16 @@ export async function installObservabilityDemo(t: TestContext) {
     url: string,
     options: RequestInit = {},
     ca?: string,
-    pod = "collector",
+    sender = { name: "collector", namespace: sources },
   ): Promise<HttpResult> => {
     const stdout = await run(
       "kubectl",
       kubectlArguments(selection, [
         "-n",
-        sources,
+        sender.namespace,
         "exec",
         "-i",
-        pod,
+        sender.name,
         "--",
         "node",
         "--input-type=module",
@@ -332,7 +361,7 @@ export async function installObservabilityDemo(t: TestContext) {
     request(`http://${release}-grafana.${monitoring}.svc:3000${path}`, {
       headers: { authorization },
     });
-  async function exportFixtureTrace(): Promise<string> {
+  async function exportFixtureTrace(namespace = sources): Promise<string> {
     const traceId = randomBytes(16).toString("hex");
     const timestamp = BigInt(Date.now()) * 1_000_000n;
     const url = `https://${traceHost}:4318/v1/traces`;
@@ -366,11 +395,13 @@ export async function installObservabilityDemo(t: TestContext) {
         ],
       }),
     };
-    const response = await request(url, options, traceRoot);
+    if (namespace === sources) {
+      // Verify the denial before using the trace ID for the approved sender.
+      const unrelated = await request(url, options, traceRoot, { name: "worker", namespace });
+      assert.equal(unrelated.status, 0, "the receiver must deny a Pod without the Gateway labels");
+    }
+    const response = await request(url, options, traceRoot, { name: "collector", namespace });
     assert.equal(response.status, 200, "the fixture Gateway can deliver over verified TLS");
-    // A Pod in the same Namespace with the same receiver trust still needs the Gateway labels.
-    const unrelated = await request(url, options, traceRoot, "worker");
-    assert.equal(unrelated.status, 0, "the receiver must deny a Pod without the Gateway labels");
     return traceId;
   }
   async function query(source: "prometheus", path: string): Promise<PrometheusSample[]>;
@@ -392,8 +423,80 @@ export async function installObservabilityDemo(t: TestContext) {
     waitFor,
     grafana,
     exportFixtureTrace,
+    sources,
+    secondarySources,
     agentId,
+    secondaryAgentId,
     artifacts,
+    async enableProductionTraceWatch() {
+      // The chart stays namespace-scoped. Apply the production watch, Pod
+      // permissions, and an exact second ingress peer to its real receiver.
+      await apply({
+        apiVersion: "rbac.authorization.k8s.io/v1",
+        kind: "ClusterRole",
+        metadata: { name: collectorName },
+        rules: [{ apiGroups: [""], resources: ["pods"], verbs: ["get", "list", "watch"] }],
+      });
+      await apply({
+        apiVersion: "rbac.authorization.k8s.io/v1",
+        kind: "ClusterRoleBinding",
+        metadata: { name: collectorName },
+        roleRef: {
+          apiGroup: "rbac.authorization.k8s.io",
+          kind: "ClusterRole",
+          name: collectorName,
+        },
+        subjects: [{ kind: "ServiceAccount", name: collectorName, namespace: monitoring }],
+      });
+      await apply({
+        apiVersion: "networking.k8s.io/v1",
+        kind: "NetworkPolicy",
+        metadata: { name: "second-trace-source", namespace: monitoring },
+        spec: {
+          podSelector: {
+            matchLabels: {
+              "app.kubernetes.io/instance": release,
+              "app.kubernetes.io/component": "trace-collector",
+            },
+          },
+          policyTypes: ["Ingress"],
+          ingress: [
+            {
+              from: [
+                {
+                  namespaceSelector: {
+                    matchLabels: { "kubernetes.io/metadata.name": secondarySources },
+                  },
+                  podSelector: {
+                    matchLabels: {
+                      "openclaw.dev/workload-role": "gateway",
+                      "openclaw.dev/trace-export": "enabled",
+                    },
+                  },
+                },
+              ],
+              ports: [{ protocol: "TCP", port: 4318 }],
+            },
+          ],
+        },
+      });
+      await kubectl(
+        "-n",
+        monitoring,
+        "set",
+        "env",
+        `deployment/${collectorName}`,
+        "OCE_TRACE_GATEWAY_NAMESPACE=",
+      );
+      await kubectl(
+        "-n",
+        monitoring,
+        "rollout",
+        "status",
+        `deployment/${collectorName}`,
+        "--timeout=120s",
+      );
+    },
     async openBrowser() {
       // Reuse the native loopback-only forward and its bounded process cleanup.
       forwarding = await createRealKubernetesFixture({

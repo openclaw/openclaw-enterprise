@@ -5879,7 +5879,7 @@ test("channel Gateways route only provider traffic through the process-wide chan
       state: "reserved",
     },
   });
-  const render = (driver, providers) =>
+  const render = (driver, providers, gatewayTracing) =>
     Object.fromEntries(
       driver
         .deployment({
@@ -5893,6 +5893,7 @@ test("channel Gateways route only provider traffic through the process-wide chan
           loggingLevel: "info",
           configuration: driver.gatewayConfiguration(routedRevision(driver), undefined, namespace),
           enabledChannels: routing(providers),
+          gatewayTracing,
         })
         .spec.template.spec.containers[0].env.map(({ name, value }) => [name, value]),
     );
@@ -5923,6 +5924,13 @@ test("channel Gateways route only provider traffic through the process-wide chan
     // Every channel Gateway gets the same proxy environment, whatever its providers.
     assert.deepEqual(render(driver, ["slack"]), env);
     assert.equal(env.HTTP_PROXY, undefined);
+    if (executionCluster === undefined) {
+      const authority = "trace-collector.telemetry.svc:4318";
+      const traced = render(driver, ["msteams", "slack"], { authority, hasPrivateCa: true });
+      assert.equal(traced.HTTPS_PROXY, env.HTTPS_PROXY);
+      assert.deepEqual(traced.NO_PROXY.split(","), [...bypass, authority]);
+      assert.equal(traced.no_proxy, traced.NO_PROXY);
+    }
   }
 });
 
