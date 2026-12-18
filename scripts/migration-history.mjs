@@ -398,6 +398,21 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 151 && completedCount > 151) {
     return "preSharedSandboxNetworkPolicy";
   }
+  if (count === 152 && completedCount > 152) {
+    return "preModelProviderDiscovery";
+  }
+  if (count === 153 && completedCount > 153) {
+    return "prePlatformDrivers";
+  }
+  if (count === 154 && completedCount > 154) {
+    return "preOAuthModelProviders";
+  }
+  if (count === 155 && completedCount > 155) {
+    return "preRetireSavedRepositoryPolicy";
+  }
+  if (count === 156 && completedCount > 156) {
+    return "preModelProviderTemplates";
+  }
   if (count === completedCount) {
     return "completed";
   }

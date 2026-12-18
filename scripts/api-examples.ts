@@ -296,7 +296,7 @@ const modelProviderSettings = {
   protocol: "openai-responses",
   models: [{ id: "research-model" }],
   defaultModelId: "research-model",
-  connectionTemplateId: inferenceConnectionTemplateId,
+  connectionTemplateIds: [inferenceConnectionTemplateId],
 };
 const modelProvider = {
   ...modelProviderSettings,
@@ -455,6 +455,7 @@ export const parameterExamples = {
   key: "review-1",
   expectedConfigurationId: configurationId,
   expectedActiveRevisionId: revisionId,
+  expectedPlatformDrivers: '["reports"]',
   expectedGeneration: "1",
   development: "true",
   harnessOverrides: "{}",
@@ -700,6 +701,14 @@ export const requestExamples = {
   confirmGoogleSignIn: { attemptId: "example".padEnd(43, "0") },
   confirmOidcSignIn: { attemptId: "example".padEnd(43, "0") },
   confirmNamedOidcSignIn: { attemptId: "example".padEnd(43, "0") },
+};
+
+const serviceKey = {
+  id: "key-docs-automation",
+  name: "Documentation automation",
+  namespaceId,
+  servicePrincipalId: principal.id,
+  expiresAt: "2026-10-02T12:00:00.000Z",
 };
 
 const idleCleanup = {
@@ -1333,14 +1342,8 @@ export const responseExamples = {
     methodId: "method-recovery-password",
     principalId: "principal-recovery-administrator",
   },
-  createServiceKey: {
-    id: "key-docs-automation",
-    name: "Documentation automation",
-    key: "example-key-not-valid-for-authentication",
-    namespaceId,
-    servicePrincipalId: principal.id,
-    expiresAt: "2026-10-02T12:00:00.000Z",
-  },
+  listServiceKeys: { available: true, keys: [serviceKey] },
+  createServiceKey: { ...serviceKey, key: "example-key-not-valid-for-authentication" },
   revokeServiceKey: { id: "key-docs-automation", revoked: true },
   startGoogleSignIn: {
     attemptId: "example".padEnd(43, "0"),

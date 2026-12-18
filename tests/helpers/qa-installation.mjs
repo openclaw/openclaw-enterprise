@@ -233,7 +233,7 @@ export async function createQaInstallation(
       const path = await f.write(`apply-${randomUUID()}.json`, object);
       await f.kubectl("apply", "-f", path);
     },
-    async api(method, path, body, { onMeta, onNamespaceNotReady } = {}) {
+    async api(method, path, body, { onMeta, onNamespaceNotReady, expectedErrorPath } = {}) {
       const response = await fetch(f.apiUrl + path, {
         method,
         headers: {
@@ -247,14 +247,20 @@ export async function createQaInstallation(
       let code = "unknown";
       if (!response.ok) {
         let namespaceNotReady = false;
+        let errorPath;
         try {
-          const candidate = JSON.parse(text).error?.code;
+          const error = JSON.parse(text).error;
+          const candidate = error?.code;
+          errorPath = error?.details?.[0]?.path;
           namespaceNotReady = candidate === "NAMESPACE_NOT_READY";
           if (typeof candidate === "string" && /^[A-Z][A-Z0-9_]{0,79}$/.test(candidate)) {
             code = redactedQaTail(candidate, f.env, { lines: 1, lineChars: 80 });
           }
         } catch {
           // Do not print an unstructured error body or provider response.
+        }
+        if (expectedErrorPath !== undefined) {
+          assert.ok(errorPath === expectedErrorPath, `Expected OCC to reject ${expectedErrorPath}`);
         }
         if (!response.redirected && response.status === 409 && namespaceNotReady) {
           onNamespaceNotReady?.();

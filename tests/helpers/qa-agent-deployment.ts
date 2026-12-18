@@ -266,12 +266,7 @@ async function modelProbeDetail(
 export async function deployQaAgentAndWait(
   f: DeploymentFixture,
   agent: DeploymentAgent,
-  {
-    timeout = 600_000,
-    interval = 1000,
-    now = () => Date.now(),
-    harnessOverrides,
-  }: DeploymentOptions = {},
+  { harnessOverrides, ...observation }: DeploymentOptions = {},
 ) {
   const base = `/namespaces/${agent.namespaceId}/agents/${agent.id}`;
   assert.ok(!agent.qaOwner?.closed, "QA worker already closed");
@@ -312,6 +307,22 @@ export async function deployQaAgentAndWait(
     assert.ok(revision.id.trim(), "expected a deployment revision");
     delete agent.qaPending;
   }
+  return observeQaDeployment(f, agent, revision, observation);
+}
+
+// A Console submit already created the revision. Observe that same deployment
+// without issuing another POST or losing the shared failure diagnostics.
+export async function observeQaDeployment(
+  f: DeploymentFixture,
+  agent: DeploymentAgent,
+  revision: Revision,
+  {
+    timeout = 600_000,
+    interval = 1000,
+    now = () => Date.now(),
+  }: Omit<DeploymentOptions, "harnessOverrides"> = {},
+) {
+  const base = `/namespaces/${agent.namespaceId}/agents/${agent.id}`;
   agent.revision = revision;
   // A timeout names the deployment's last status and attempt, and how long it had that status
   // (finding 2106: six cells timed out at 600 s with no status).

@@ -20,7 +20,12 @@ import type { installFixture } from "../fixtures.mts";
 import type { servePluginDiscovery } from "../plugin-discovery-fixture.mts";
 import { retiredDeploymentRules } from "../deployment-fixture.mts";
 import { click } from "../create-agent-form-data.mts";
-import { previewChannelProxyCredential, previewTemplateSource } from "./credential-sources.mts";
+import {
+  previewChannelProxyCredential,
+  previewModelSources,
+  previewResearchAccount,
+  previewTemplateSource,
+} from "./credential-sources.mts";
 import {
   calendarPlugin,
   googleWorkspaceEntry,
@@ -69,6 +74,7 @@ type AgentDetailScenario = {
   pluginCapabilities?: PluginFieldsOptions["capabilities"];
   pluginDiscovery?: Parameters<typeof servePluginDiscovery>[0];
   oauthCatalog?: string;
+  modelProviderId?: string;
   firstDeploymentFailed?: true;
   scrollToTabs?: false;
   readOnlyPermissionSummary?: true;
@@ -1386,6 +1392,28 @@ export function createAgentDetailScenarios({
           'Close Configure plugins. Paste {"sample":{“enabled":false}} into Plugin selections JSON. Tab to Save plugin selections and press Enter. Replace the curly quote at the cursor with a straight double quote. The error clears without saving the draft.',
         ],
       },
+      agentProviderMethod: {
+        group: "Pages/Agent detail",
+        name: "Change provider authentication",
+        path: `${draft}&tab=credentials`,
+        modelProviderId: "mpr_00000000-0000-4000-8000-000000000027",
+        dedicatedModelDelivery: "proxy",
+        oauthCatalog: "model-providers",
+        initialCredentialSources: [
+          {
+            ...previewModelSources[0],
+            name: "Research inference key",
+            config: {},
+            connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000024",
+          },
+          previewResearchAccount,
+        ],
+        description: "Replace the draft’s API key with an account for the same provider.",
+        steps: [
+          "Check that Research shared shows the current API key.",
+          "Select Research account in Model credential. Check the replacement before saving.",
+        ],
+      },
       agentAuthenticationRequiredFields: {
         group: "Pages/Agent detail",
         name: "Authentication source required fields",
@@ -2360,7 +2388,7 @@ export function createAgentDetailScenarios({
           { selector: 'select[aria-label="Default plugin approvers mode"]', value: "chosen" },
           { selector: '[aria-label="Default plugin approvers people"]', focus: true },
           { selector: '[aria-label="Default plugin approvers people"]', value: "UDEMO123" },
-          { selector: ".slack-directory-panel:not([hidden]) .status:not(:empty)" },
+          { selector: ".channel-directory-panel:not([hidden]) .status:not(:empty)" },
           click("Add UDEMO123"),
           click("Save plugin selections"),
           { selector: '.content [aria-live="polite"][aria-busy="false"]' },

@@ -35,9 +35,17 @@
     "tests/browser/console-disabled-reasons.test.ts",
     "tests/browser/console-page-header.test.ts",
     "tests/browser/console-namespace-delete.test.ts",
-    "tests/browser/console-network-policy-ceiling.test.ts"
+    "tests/browser/console-network-policy-ceiling.test.ts",
+    "tests/browser/console-service-keys.test.ts"
   ],
   "files": [
+    {
+      "path": "tests/browser/console-service-keys.test.ts",
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
+      "ownership": {
+        "scenario": "identity/manage-service-key"
+      }
+    },
     {
       "path": "tests/browser/console-agents.test.ts",
       "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"],
@@ -66,6 +74,7 @@
           "Agent creation blocks an incompatible fallback after changing provider until the configuration is corrected": "agent/switch-model",
           "Agent creation saves native models for dedicated and embedded harnesses": "agent/switch-model",
           "Create Agent offers browser chat only on an enabled installation and submits an explicit opt-in": "agent/open-native-admin",
+          "Create Agent connects a saved provider account and discovers models with its OAuth Source": "agent/switch-model",
           "Create Agent binds a saved provider to a matching Namespace credential": "agent/switch-model",
           "Create Agent registers a Chat Completions provider with a custom base path and saves selected models": "agent/switch-model"
         }

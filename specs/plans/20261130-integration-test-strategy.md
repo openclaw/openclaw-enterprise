@@ -5,7 +5,7 @@ rfc: ../rfcs/20261130-integration-test-strategy/index.md
 # Move OCE tests to QA Matrix and End2End
 
 - **ID** RFC-20261130-integration-test-strategy
-- **Delivery status** PRs 1–10 and three follow-ups merged. PRs 11 and 12 add manual End2End checks. PRs 13 and 14 are planned. See the [delivery record](#delivery-record).
+- **Delivery status** PRs 1–12 and three follow-ups merged. PR 13 adds First Agent by Console. PR 14 is planned. See the [delivery record](#delivery-record).
 - **Owners** CI maintainers own selection. Feature and release maintainers verify results.
 - **Authority** [Proposed test strategy](../rfcs/20261130-integration-test-strategy/index.md)
 - **Original inventory** [main at d5575b5efeec7568d6e58985eb1410d4711bd882](https://github.com/openclaw/openclaw-enterprise/commit/d5575b5efeec7568d6e58985eb1410d4711bd882)
@@ -137,16 +137,21 @@ No request means no extra tests. Keep this action disabled during migration.
 
 ### 5. Deliver End2End and switch release qualification
 
-- [ ] **[PR 11](https://github.com/openclaw/openclaw-enterprise/pull/8833) — Merged. Live verification pending.** [Manual bootstrap checks](../../docs/testing/ci.md#run-a-bootstrap-check).
+- [ ] **[PR 11](https://github.com/openclaw/openclaw-enterprise/pull/8833) — Merged. Cleanup after failure pending.** [Manual bootstrap checks](../../docs/testing/ci.md#run-a-bootstrap-check).
   - [x] Add a protected caller for [both paths](../rfcs/20261130-integration-test-strategy/end2end.md#bootstrap).
     Reject unsupported targets before setup. Keep both untagged.
   - [x] Reuse local setup through operator sign-in and the production Helm
     installer on a separate Kubernetes host. Preserve existing callers,
     selections, shared setup and teardown.
-  - [ ] Run each path on protected `main`. Check API and Console access on k3d,
-    tenant permissions and traffic denial on Kubernetes. Verify cleanup on
-    success and after partial installation. Confirm the host cluster survives.
-- [ ] **[PR 12](https://github.com/openclaw/openclaw-enterprise/pull/8858) — In progress.** [First Agent by API](../../docs/testing/ci.md#run-first-agent-by-api).
+  - [x] [Local k3d](https://github.com/openclaw/openclaw-enterprise/actions/runs/50123042095/job/154551348278)
+    on protected `main` at `109e4b4be` verified API access and Console sign-in.
+    Cleanup removed the cluster and left the default kubeconfig unchanged.
+  - [x] [Standalone K3s](https://github.com/openclaw/openclaw-enterprise/actions/runs/50122974830/job/154551396391)
+    on protected `main` at `109e4b4be` verified operator access, tenant
+    permissions and allowed and denied API traffic. The same host responded
+    after the test removed the installation.
+  - [ ] Verify cleanup after a partial installation on each path.
+- [ ] **[PR 12](https://github.com/openclaw/openclaw-enterprise/pull/8858) — Merged. Main verification pending.** [First Agent by API](../../docs/testing/ci.md#run-first-agent).
   - [x] Add an approved manual request for one dedicated Codex Agent on
     k3d with OpenShell. Reuse installation, deployment, Slack and cleanup
     helpers. Keep existing selections and both run tags unchanged.
@@ -156,14 +161,24 @@ No request means no extra tests. Keep this action disabled during migration.
     test environment. Use the existing test App for PRs. Verify the read-only
     Agent grant and observer token separately from the App's write permissions.
     Keep release credentials and bootstrap on protected `main`.
-  - [ ] Verify the PR journey and its cleanup in CI. Keep this result separate from release evidence.
+  - [x] The [protected PR run](https://github.com/openclaw/openclaw-enterprise/actions/runs/49944985209/job/153942748131) verified both services in Slack, recall and cleanup with the [catalog fix](https://github.com/openclaw/openclaw-enterprise/pull/8879). This run cannot qualify a release.
+  - [ ] Before a protected run on `main`, confirm the catalog fix, the
+    [read-only GitHub App and account settings](../../docs/testing/ci.md#run-first-agent).
   - [ ] On protected `main`, verify [Slack, GitHub and Linear](../rfcs/20261130-integration-test-strategy/end2end.md#first-agent)
     on the same Agent. Check denial, the combined reply, recall and cleanup
     after success and partial failure.
-- [ ] **PR 13 — Planned. First Agent by Console.** Repeat through the UI.
-  Preserve onboarding and recall. Verify a supported
-  [environment swap](../rfcs/20261130-integration-test-strategy/end2end.md#swap-an-environment).
-  Preserve existing quickstart callers when replacing their test steps.
+- [ ] **[PR 13](https://github.com/openclaw/openclaw-enterprise/pull/8882) — In review.** [First Agent by Console](../../docs/testing/ci.md#run-first-agent).
+  - [x] Reuse the installation, Slack queue, service checks and cleanup.
+    Keep quickstart callers and existing selections. Require the same OCE team
+    approval for `e2e-first-agent-console` as for the API label.
+  - [x] The [protected PR run](https://github.com/openclaw/openclaw-enterprise/actions/runs/50116944844/job/154529087444)
+    at `c4abc9ea7` verified creation, saved views, onboarding, four versions,
+    both Slack replies, GitHub access and denial, Linear, recall and cleanup
+    on k3d. When the Console timed out after 15 seconds, the test verified
+    one new version without repeating the deployment request.
+  - [ ] Verify the [environment swap](../rfcs/20261130-integration-test-strategy/end2end.md#swap-an-environment)
+    on a prepared Kubernetes target. Standalone bootstrap lacks OpenShell,
+    browser routing and channel egress. Reject it for First Agent.
 - [ ] **PR 14 — Planned. Switch Full Integration and release callers.**
   Combine `full-integ` selections from both workflows in the approved run.
   Match today's scheduled, focused, manual and release selections. Keep
@@ -280,6 +295,7 @@ Stages 4 and 5 remain open until the applicable verification passes.
 
 ## Changelog
 
+- 2026-12-17 10:21 PST — Recorded the bootstrap and Console results. (authoring-run/178777a6-6e09-4acf-83f5-95c43ac39797 - c4abc9ea7d6493fb229cf73bb25fad9bcf806e12)
 - 2026-12-15 16:13 PST — Added the API journey and its live verification requirements. (authoring-run/4f9edb6a-5591-41d5-98b7-b335da157637 - cb136a806b07efea0ac5fb5120b84a1497a4863d)
 - 2026-12-15 13:42 PST — Recorded the merges through `56577e2d5` and the PR 10 exception.
 - 2026-12-15 11:37 PST — Recorded the provider comparison and the explicit OpenShift selection.

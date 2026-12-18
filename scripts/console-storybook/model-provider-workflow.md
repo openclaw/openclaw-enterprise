@@ -39,11 +39,12 @@ startup configuration; Source creation does not change that configuration.
 
 Open **Pages/Model providers → Agent Creator**. Select **Agents** and return
 through **Model providers** in the sidebar. In Engineering, check that
-**Research inference** lists `qwen3-8b` as the default and `qwen3-32b` by ID.
+**Research inference** offers all discovered models and prefers `qwen3-8b`.
+**Team gateway** lists specific models with **Filtered by credential**.
 The page has no **Add model provider** or **Edit** buttons. Switch to Research,
 where the member cannot create Agents. The provider list should disappear.
 Switch back to Engineering to restore it. In **Creator Unavailable**,
-retry the request and check that both providers appear.
+retry the request and check that the providers appear.
 
 Open **Pages/Model providers → Administrator**. Edit **Team gateway**. Check
 that the POST request uses `10.42.0.12:8443` and that the form lists Dedicated
@@ -51,15 +52,32 @@ OpenClaw for Chat Completions. Cancel. Select **Add model provider** and
 enter a name and `https://models.example.com/team/ai/`. For **OpenAI Responses**,
 check that the preview shows `POST https://models.example.com/team/ai/responses`.
 Select **Create connection template** and verify the host, port 443 and the same
-POST path. Save the Template. Add a model, choose the default and save the provider.
+POST path. Save the Template. Select **Specific models**, enter a model ID,
+choose the default and save the provider.
 Reopen the provider and change **API format** to **OpenAI Chat Completions**.
 Check that the path changes to `/team/ai/chat/completions` and that the previous
 Template no longer matches.
 
+Edit **Research inference**. Select both templates, save and reopen. Both
+should stay checked. Clear both and verify that you cannot save.
+
+In **Pages/Create Agent → Saved provider with a key and an account**, switch
+from **Research key · 32B only** to **Research account** in **Model credential**.
+Three models replace one. Choose **Add new credential…**, **Research sign-in**
+and **Research client**. Cancel before sign-in.
+In **Connect model account denied**, check that the permission error prevents
+sign-in.
+In **Pages/Agent detail → Change provider authentication**, replace the draft key
+with **Research account**.
+
+In **Proxy without saved model providers**, check that **Research shared** and
+**Add model provider** are unavailable. For the built-in **OpenAI** provider,
+check that you can still select **Research model** as the API key credential.
+
 Open **Pages/Create Agent → Add a model provider in Create Agent**. Register a
-Chat Completions endpoint with its matching template and model. Save the
+Chat Completions endpoint with its matching template and **All discovered models**. Save the
 provider and check that it is selected in the Agent draft. The Agent name
-stays in place. Choose a matching key, then check the model you added.
+stays in place. Choose **Team inference key**, then check a discovered model.
 In **Retry loading model provider templates**, retry the first
 failed template read and check that the provider editor opens.
 

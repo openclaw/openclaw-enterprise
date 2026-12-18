@@ -5,12 +5,13 @@ import type {
   ComputeDriver,
   ConfigurationContext,
   CredentialSourceReference,
+  DiscoverAgentModelsBody,
   DriverConfigurationDescriptor,
   SandboxFacet,
   StaticCredentialSource,
   TokenServiceDriver,
 } from "@openclaw-enterprise/contracts";
-import { validateConfiguration } from "@openclaw-enterprise/contracts";
+import { isModelProviderModelId, validateConfiguration } from "@openclaw-enterprise/contracts";
 import {
   asRecord,
   hasControlCharacter,
@@ -31,7 +32,16 @@ import {
 } from "./errors.ts";
 import { exactNamespace } from "./resource-scope.ts";
 import { driverOperation } from "./driver-operation.ts";
+import type { AgentCredentialAccess } from "./agent-credential-access.ts";
+import { credentialSourceRef } from "./credential-source-metadata.ts";
 import { CHANNEL_SOURCE_RESOLUTION_TIMEOUT_MS } from "./channel-secret-bindings.ts";
+
+/** The controller's HTTP client receives the key only after OCC authorizes the request. */
+export type ModelCatalogReader = (
+  input:
+    | Extract<DiscoverAgentModelsBody, { apiKey: string }>
+    | { readonly baseUrl: string; readonly apiKey: string },
+) => Promise<readonly { readonly id: string; readonly name: string }[]>;
 
 export interface LookupChannelDirectoryInput {
   readonly sourceId: string;
@@ -58,7 +68,8 @@ interface SetupDiscoveryDependencies {
     agentId: string,
     facet: SandboxFacet,
   ) => Promise<{ readonly configuration: DriverConfigurationDescriptor | undefined }>;
-  readonly selectCompute: () => ComputeDriver;
+  readonly selectedModelProvider: AgentCredentialAccess["selectedModelProvider"];
+  readonly ownedTokenServiceDriver: (instanceId: string) => TokenServiceDriver;
   readonly channelDriver: (provider: string) => ChannelDriver | undefined;
   readonly requireGatewaySourceDelivery: (instanceId: string) => {
     owner: TokenServiceDriver;
@@ -192,33 +203,95 @@ export class SetupDiscovery {
   async discoverAgentModels(
     principalId: string,
     namespaceId: string,
-    input: {
-      readonly provider: string;
-      readonly authMethod: "api_key" | "codex_pat";
-      readonly apiKey: string;
-    },
+    input: DiscoverAgentModelsBody,
+    readModels: ModelCatalogReader,
   ) {
-    await this.dependencies.authority.authorize(principalId, "create", {
-      kind: "agent",
-      id: namespaceId,
-      namespaceId,
-    });
-    await this.dependencies.transactions.read((state) => exactNamespace(state, namespaceId));
-    const driver = this.dependencies.selectCompute();
-    if (!driver.discoverHarnessModels) {
-      throw new NotImplementedError(
-        "agent_models.discovery",
-        "Model discovery is unavailable. Enter a model ID manually.",
-      );
+    const { authority, transactions, ownedTokenServiceDriver } = this.dependencies;
+    const authorize = async () => {
+      await authority.authorize(principalId, "create", {
+        kind: "agent",
+        id: namespaceId,
+        namespaceId,
+      });
+      if ("sourceId" in input) {
+        await authority.authorize(principalId, "operate", {
+          kind: "credential_source",
+          id: input.sourceId,
+          namespaceId,
+        });
+      }
+    };
+    await authorize();
+    if ("apiKey" in input) {
+      await transactions.read((state) => exactNamespace(state, namespaceId));
+      // Built-in requests cannot supply a destination. Only the saved provider sets one.
+      const { provider, authMethod, apiKey } = input;
+      return readModels({ provider, authMethod, apiKey });
     }
-    // Discovery performs no platform writes and must not hold a transaction over provider I/O.
-    try {
-      return await driver.discoverHarnessModels(input);
-    } catch (error) {
-      throw new ModelDiscoveryError(
-        error instanceof ModelDiscoveryError ? error.reason : "unavailable",
-      );
+
+    // The admin opts this provider into discovery. Its inference route must still be
+    // approved, but the control plane GET is not an Agent injection permission.
+    const target = () =>
+      transactions.read(async (state) => {
+        await exactNamespace(state, namespaceId);
+        const source = await state.credentialSources.findCredentialSource(
+          namespaceId,
+          input.sourceId,
+        );
+        if (source?.state !== "ready") {
+          throw new ResourceStateConflictError("Select a ready Credential Source.");
+        }
+        const selection = await this.dependencies.selectedModelProvider(
+          state,
+          input.modelProviderId,
+          source,
+        );
+        const provider = selection?.provider;
+        if (!provider?.discovery) {
+          throw new ResourceStateConflictError("Discovery is unavailable for this Model Provider.");
+        }
+        return { provider, source, owner: ownedTokenServiceDriver(source.tokenServiceInstanceId) };
+      });
+    const first = await target();
+    const { credential } = await driverOperation(
+      () =>
+        first.owner.resolveCredential(
+          {
+            sourceRef: credentialSourceRef(first.source),
+            tokenServiceInstanceId: first.source.tokenServiceInstanceId,
+          },
+          AbortSignal.timeout(10_000),
+        ),
+      "TokenService",
+    );
+    // HTTP strips surrounding whitespace. Never send a different bearer than the
+    // one we check for echoes in the returned model IDs and names.
+    if (!isNonEmptyString(credential) || credential.trim() !== credential) {
+      throw new ModelDiscoveryError("credentials_rejected");
     }
+    // TokenService I/O can outlive a permission grant or a change to the saved route.
+    await authorize();
+    const { provider, source, owner } = await target();
+    if (
+      owner !== first.owner ||
+      source.tokenServiceInstanceId !== first.source.tokenServiceInstanceId ||
+      provider.baseUrl !== first.provider.baseUrl
+    ) {
+      throw new ResourceStateConflictError("The discovery target changed. Refresh and retry.");
+    }
+    const rows = await readModels({ baseUrl: provider.baseUrl, apiKey: credential });
+    const catalog = new Map(provider.models.map((model) => [model.id, model]));
+    const choices = [];
+    for (const { id, name } of rows) {
+      if (!isModelProviderModelId(id) || id.includes(credential) || name.includes(credential)) {
+        throw new ModelDiscoveryError("invalid_response");
+      }
+      const configured = catalog.get(id);
+      if (provider.discovery === "all" || configured) {
+        choices.push({ id, name: configured?.name ?? name });
+      }
+    }
+    return choices;
   }
 
   async lookupChannelDirectory(

@@ -63,6 +63,7 @@
     "tests/integration/password-sign-in-admission.test.ts",
     "tests/integration/google-login-transport.test.ts",
     "tests/conformance/slack-channel-directory.test.ts",
+    "tests/integration/teams-directory.test.ts",
     "tests/integration/channel-driver-startup.test.ts",
     "tests/conformance/bounded-response-reads.test.ts",
     "tests/conformance/repository-credentials-github.test.ts",
@@ -169,11 +170,22 @@
   },
   "files": [
     {
+      "path": "tests/integration/teams-directory.test.ts",
+      "ownership": {
+        "cases": {
+          "Teams rejects an invalid bot password before the Agent deploys": "drivers/channel/change-proxy",
+          "Teams deploy check without managed egress refuses before Microsoft": "drivers/channel/change-proxy",
+          "Agent-scoped Teams lookup uses the authorized password and Team roster": "drivers/channel/lookup-directory",
+          "Teams lookup bounds pagination, rejects foreign continuations, and reports missing consent without changing access": "drivers/channel/lookup-directory"
+        }
+      }
+    },
+    {
       "path": "tests/integration/channel-driver-startup.test.ts",
       "ownership": {
         "cases": {
           "Installation startup installs every bundled Channel Driver when drivers.channel is omitted": "drivers/channel/deliver",
-          "drivers.channel selects the installed providers": "drivers/channel/deliver",
+          "drivers.channel selects the installed providers and owns Teams storage hosts": "drivers/channel/deliver",
           "drivers.channel rejects unknown, duplicate and malformed selections at startup": "drivers/channel/deliver",
           "Agent configuration save refuses Slack when drivers.channel installs no Slack Driver": "drivers/channel/deliver",
           "SSH Compute deployment refuses an enabled channel without an installed Channel Driver": "drivers/channel/deliver",
@@ -1913,7 +1925,7 @@
           "Agent repository access preserves request order when the Driver returns bindings in another order": "drivers/repo/git-access",
           "Provisioning refuses repository bindings on a topology Agent create refuses before queueing": "drivers/repo/git-access",
           "the SandboxPolicy read shows only current Namespace repository approvals": "drivers/sandbox/openshell/enforce-policy",
-          "the SandboxPolicy read preserves saved grants when the built-in repository owner fails": "drivers/sandbox/openshell/enforce-policy",
+          "the SandboxPolicy read hides the ceiling when the built-in repository owner fails": "drivers/sandbox/openshell/enforce-policy",
           "the policy worker fails a Driver's named policy refusal at once": "drivers/sandbox/openshell/enforce-policy",
           "the policy worker fails a gateway policy rejection permanently without retrying and preserves closed diagnostics": "drivers/sandbox/openshell/enforce-policy",
           "the policy worker does not dispatch a write at a known stale provider version": "drivers/sandbox/openshell/enforce-policy",

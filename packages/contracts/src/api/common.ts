@@ -85,12 +85,6 @@ export const AgentDeploymentBody = Type.Object(
       }),
     ),
     harnessOverrides: Type.Optional(HarnessSettings),
-    expectedRepositoryPolicyVersion: Type.Optional(
-      Type.Union([SandboxPolicyVersion, Type.Null()], {
-        description:
-          "Send the reviewed networking policy version to require a saved repository policy at that version. Send null to require no saved repository policy. Omit to skip this check. A version or a saved repository policy requires SandboxPolicy read. An authorized mismatch returns HTTP 409.",
-      }),
-    ),
   },
   { additionalProperties: false },
 );
@@ -98,11 +92,14 @@ export const AgentStopQuery = Type.Object(
   { expectedActiveRevisionId: Type.Optional(RevisionId) },
   { additionalProperties: false },
 );
+export const PlatformId = Type.String({ pattern: "^[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?$" });
+export const PlatformIds = Type.Array(PlatformId, { uniqueItems: true, maxItems: 32 });
 export const FirstDeploymentIntent = Type.Object(
   {
     development: AgentDeploymentBody.properties.development,
     key: Type.String({ minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._~-]*$" }),
     expectedConfigurationId: ConfigurationId,
+    expectedPlatformDrivers: Type.Optional(PlatformIds),
     expectedGeneration: ConfigurationGeneration,
     harnessOverrides: AgentDeploymentBody.properties.harnessOverrides,
   },
@@ -489,14 +486,21 @@ export const SecretValue = Type.String({
 
 export const AgentRuntimeCredentialsBody = Type.Object({}, { additionalProperties: false });
 
-export const DiscoverAgentModelsBody = Type.Object(
-  {
-    provider: Type.Union([Type.Literal("openai"), Type.Literal("anthropic")]),
-    authMethod: Type.Union([Type.Literal("api_key"), Type.Literal("codex_pat")]),
-    apiKey: Type.String({ minLength: 1, maxLength: 8192, pattern: "\\S", writeOnly: true }),
-  },
-  { additionalProperties: false },
-);
+export const DiscoverAgentModelsBody = Type.Union([
+  Type.Object(
+    { modelProviderId: ModelProviderId, sourceId: CredentialSourceId },
+    { additionalProperties: false, title: "Saved Model Provider and Namespace Credential Source" },
+  ),
+  Type.Object(
+    {
+      provider: Type.Union([Type.Literal("openai"), Type.Literal("anthropic")]),
+      authMethod: Type.Union([Type.Literal("api_key"), Type.Literal("codex_pat")]),
+      apiKey: Type.String({ minLength: 1, maxLength: 8192, pattern: "\\S", writeOnly: true }),
+    },
+    { additionalProperties: false, title: "Built-in provider and supplied credential" },
+  ),
+]);
+export type DiscoverAgentModelsBody = Type.Static<typeof DiscoverAgentModelsBody>;
 
 export const PLUGIN_CATALOG_HARNESSES = ["openclaw", "codex"] as const;
 export const PluginCatalogHarnessId = Type.Union(
@@ -828,6 +832,7 @@ export const CreateAgentBody = Type.Object(
     credentialSources: Type.Optional(AgentCredentialSourcesSchema),
     executionMode: Type.Optional(HarnessExecutionModeSchema),
     gatewayManagedMode: Type.Optional(GatewayManagedModeSchema),
+    platformDrivers: Type.Optional(PlatformIds),
     networkProxy: Type.Optional(AgentNetworkProxySchema),
     plugins: Type.Optional(Type.Ref("PluginDesiredState")),
     pluginApprovers: Type.Optional(Type.Ref("PluginApprovers")),
@@ -970,6 +975,7 @@ export const UpdateAgentBody = Type.Object(
     credentialSources: Type.Optional(AgentCredentialSourcesSchema),
     executionMode: Type.Optional(HarnessExecutionModeSchema),
     gatewayManagedMode: Type.Optional(GatewayManagedModeSchema),
+    platformDrivers: Type.Optional(PlatformIds),
     networkProxy: Type.Optional(Type.Union([AgentNetworkProxySchema, Type.Null()])),
     plugins: Type.Optional(Type.Ref("PluginDesiredState")),
     pluginApprovers: Type.Optional(Type.Union([Type.Ref("PluginApprovers"), Type.Null()])),
@@ -980,6 +986,7 @@ export const UpdateAgentBody = Type.Object(
     anyOf: [
       { required: ["configurationId"] },
       { required: ["gatewayManagedMode"] },
+      { required: ["platformDrivers"] },
       { required: ["networkProxy"] },
       { required: ["modelProviderId"] },
     ],

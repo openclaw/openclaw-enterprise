@@ -13,6 +13,7 @@ import { renderNetworkPolicyCeiling } from "./network-policy-ceiling.mjs";
 import { finishConsentTab } from "./credential-consent.mjs";
 import { renderInstallationConfigurations } from "./driver-configurations.mjs";
 import { renderScimSettings } from "./scim-settings.mjs";
+import { renderServiceKeySettings } from "./service-key-settings.mjs";
 import {
   element,
   button,
@@ -3239,9 +3240,17 @@ async function loadPage({
           isCurrent: viewIsCurrent,
           onAdministrationEnded: (handler) => viewState.administrationEnded.add(handler),
         });
-        shell.view.querySelector(".settings-page")!.append(ceiling.section);
+        const serviceKeys = renderServiceKeySettings(
+          {
+            request: viewRequest,
+            isCurrent: viewIsCurrent,
+            onAdministrationEnded: (handler) => viewState.administrationEnded.add(handler),
+          },
+          namespaces,
+        );
+        shell.view.querySelector(".settings-page")!.append(serviceKeys.section, ceiling.section);
         const guard: LeaveGuard = (options) => {
-          if (ceiling.writing()) {
+          if (ceiling.writing() || serviceKeys.writing()) {
             return true;
           }
           if (options && ("pendingOnly" in options || "refresh" in options)) {
@@ -3253,9 +3262,9 @@ async function loadPage({
         };
         viewState.leaveGuard = guard;
         leaveGuard = guard;
-        const unsavedCeiling = () => ceiling.writing() || ceiling.dirty();
-        viewState.writeInFlight = unsavedCeiling;
-        writeInFlight = unsavedCeiling;
+        const pendingSettings = () => ceiling.writing() || ceiling.dirty() || serviceKeys.writing();
+        viewState.writeInFlight = pendingSettings;
+        writeInFlight = pendingSettings;
         shell.view.append(
           renderScimSettings({
             request: viewRequest,

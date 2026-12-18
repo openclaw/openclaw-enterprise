@@ -30,13 +30,15 @@ as the reason Dedicated OpenClaw is disabled.
    Apply or discard pending Preset changes before adding a model credential.
 3. Name the Agent uniquely in its Namespace. Choose **Provider** and **Harness**. OpenAI offers Dedicated **Codex** (default) or **OpenClaw** (initially Embedded). Anthropic uses Embedded **OpenClaw**.
    Codex accepts an [OpenAI API key](https://platform.openai.com/api-keys), a PAT from [OpenAI admin](https://admin.openai.com/) → workspace → **Service accounts**, or [experimental ChatGPT OAuth](../../guides/deploy/credential-lifecycle.md#use-a-personal-codex-login). OpenClaw accepts provider API keys.
-   Under **Model credential**, choose a ready Namespace Source, **Add new credential…** (API key or PAT), or **Sign in with OAuth** (Codex). To add one, review the preset, enter a name and value, then select **Create Source** to use it. **Cancel** keeps your selection. Listing requires Source `read`.
+   Under **Model credential**, choose a ready Namespace Source (listing requires `read`), **Add new credential…** (API key or PAT), or **Sign in with OAuth** (Codex). For a new Source, review the preset, enter name and value, then select **Create Source**. **Cancel** keeps your selection.
 
    For [managed Strands Box](../drivers/strands-box.md#use-a-managed-openai-source), use Dedicated Codex with a ready static OpenAI preset Source and no Connection Template. Leave **Gateway channel proxy** unset. In **Configure plugins**, use **More actions → Remove** for each Agent plugin, even if disabled. You can reuse the saved Source after correcting the form.
 
    Other managed Credential Proxies accept matching model presets or supported Codex sign-in. The older interceptor accepts a plain API key Source. Direct Codex supports static API keys and imported `codex-pat` Sources. Where direct delivery is enabled, Embedded accepts only static Sources, including static Template Sources.
 
-   Installation administrators can **Add model provider** on **Basics**. For a [saved provider](../drivers/kubernetes-compute/model-provider.md#saved-model-providers) on OpenShell, choose a compatible Dedicated Harness and a key from the provider’s Connection Template. Under **Models offered by this provider**, check the models and choose a **Default** for new sessions. Choose another default before removing it.
+   On OpenShell, Installation administrators can **Add model provider** on **Basics**. For a [saved provider](../drivers/kubernetes-compute/model-provider.md#saved-model-providers), choose a Dedicated Harness and a matching Namespace key or OAuth account. Switching credentials refreshes discovery. Select a new **Default** before removing the previous one.
+
+   No matches? Check the credential and provider list. On outage, **Retry model discovery**, enter IDs for **All discovered models**, or use the configured **Specific models**. On denial, check access or switch credentials.
 
    Built-in providers have no default. Choose a starter model, **Enter model ID manually** or **Choose multiple models**. Returning to the starter list clears unlisted IDs.
 
@@ -120,23 +122,18 @@ does not supply them (Kubernetes Compute), the form refuses the Preset when it o
 what an administrator changes. Start with
 `default-codex` to change these choices, or edit authentication later in **Credentials**.
 
-Provider changes reset Harness, credential, and model; authentication changes
-reset credential/model. Selecting OpenClaw clears the PAT selection and model and
-selects API-key auth; JSON edits preserve their explicit model. API-key Harness
-changes preserve both. Credential edits preserve the selected model.
-The starter list proves neither runtime compatibility nor provider acceptance.
+Changing providers resets Harness, credential and model. Authentication changes
+reset credential and model. Switching to OpenClaw replaces PAT authentication
+with API-key authentication and clears the model unless JSON specifies it.
+API-key Harness switches preserve both. Starter models do not guarantee compatibility.
 
-Optional model discovery requires Namespace Agent `create`, sends credentials
-upstream without saving them, and lists Codex models for `codex_pat`.
+Discovery requires Namespace Agent `create` and, for saved keys, Source `operate`.
+For built-ins, the [API](../api.md#post-namespacesnamespaceidagentsmodels)
+uses the supplied credential without saving it and lists Codex models for
+`codex_pat`. Check DNS and HTTPS access from the API Pod, not the Harness Sandbox.
 
-Model discovery uses the API's unrestricted control-plane egress. Verify API Pod
-DNS and HTTPS connectivity to the selected provider. Harness networking remains
-subject to its separate Sandbox policy.
-
-Failures distinguish credential/model-list rejection, rate limits, connectivity,
-and invalid responses. Errors include request IDs, never upstream response bodies.
-Listing rejection does not prove model execution is denied; manual entry remains
-available.
+Errors distinguish rejection, throttling, connectivity and invalid responses.
+They include request IDs, never upstream bodies.
 
 Model Sources require a selected TokenService and a compatible delivery profile. Saving a Source does not prove provider acceptance or runtime readiness. See
 [harness authentication](../agents.md#harness-authentication).
@@ -258,8 +255,8 @@ retain their snapshots; see the
 The console rereads Agent and Configuration before admission. Refresh if
 generation, association, authentication, plugins, or managed mode changed since loading.
 These reads are not atomic with admission.
-Teams-enabled drafts cannot deploy through this console path because Teams credential
-readiness is not exposed; use the operator deployment workflow for those Agents.
+Teams drafts require the app-password Credential Source binding and operator-configured
+public callback routing and proxy egress. See [Teams setup](../../guides/integrations/teams.md).
 
 A refused deployment creates no Agent revision. The console shows any reason
 the API names, such as a Configuration setting Compute cannot serve or a grant the
