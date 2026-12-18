@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 
 import { listProviderModels } from "../../apps/controller/src/connections/model-discovery.ts";
+import { acceptedDiscoveryBaseUrl } from "../../packages/occ/src/setup-discovery.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 
 // The operator catalog command for this same Codex URL keeps every visibility "list"
@@ -19,6 +20,35 @@ async function discoverCodex(t: TestContext, models: readonly unknown[]) {
     apiKey: "at-fixture-token",
   });
 }
+
+test("an OpenAI-compatible base URL is the model list destination", async (t) => {
+  let requested = "";
+  t.mock.method(globalThis, "fetch", async (url: string | URL) => {
+    requested = String(url);
+    return Response.json({ data: [{ id: "nemotron-cascade-2-30b", display_name: "Nemotron" }] });
+  });
+  const models = await listProviderModels({
+    provider: "openai",
+    authMethod: "api_key",
+    apiKey: "test-key",
+    baseUrl: "https://models.example.test/v1",
+  });
+  assert.equal(requested, "https://models.example.test/v1/models");
+  assert.deepEqual(models, [{ id: "nemotron-cascade-2-30b", name: "Nemotron" }]);
+});
+
+test("OpenAI-compatible discovery accepts an HTTPS base URL and a path", () => {
+  assert.equal(
+    acceptedDiscoveryBaseUrl("https://models.example.test"),
+    "https://models.example.test",
+  );
+  assert.equal(
+    acceptedDiscoveryBaseUrl("https://models.example.test/v2/"),
+    "https://models.example.test/v2",
+  );
+  assert.equal(acceptedDiscoveryBaseUrl("http://models.example.test/v1"), undefined);
+  assert.equal(acceptedDiscoveryBaseUrl("https://user:secret@models.example.test/v1"), undefined);
+});
 
 test("Codex model discovery lists the operator catalog when priority is omitted", async (t) => {
   // Listed rows follow the catalog command: visibility list, slug, and an optional name.

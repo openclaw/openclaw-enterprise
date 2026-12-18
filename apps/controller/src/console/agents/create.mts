@@ -400,19 +400,27 @@ function configurationTemplate(
   nativeProvider: string,
   providerModel: string,
   choices: readonly string[] = [],
-  providerId = harnessId === "codex"
-    ? "codex"
-    : nativeProvider.startsWith("mpr_")
-      ? "openai"
-      : nativeProvider,
+  providerId?: string,
+  openAiBaseUrl?: string,
 ) {
+  providerId =
+    providerId ??
+    (harnessId === "codex"
+      ? "codex"
+      : nativeProvider.startsWith("mpr_")
+        ? "openai"
+        : nativeProvider);
   const named = nativeProvider.startsWith("mpr_");
   const ids = [...new Set([providerModel, ...choices])];
   const references = ids.map((id) => `${providerId}/${id}`);
   let baseUrl =
     nativeProvider === "anthropic" ? "https://api.anthropic.com" : "https://api.openai.com/v1";
+  let api = nativeProvider === "anthropic" ? "anthropic-messages" : "openai-responses";
   if (harnessId === "codex") {
     baseUrl = "http://127.0.0.1:9";
+  } else if (nativeProvider === "openai" && openAiBaseUrl && openAiBaseUrl !== baseUrl) {
+    baseUrl = openAiBaseUrl;
+    api = "openai-completions";
   }
   const provider = {
     [providerId]: {
@@ -421,7 +429,7 @@ function configurationTemplate(
         ? {}
         : {
             baseUrl,
-            api: nativeProvider === "anthropic" ? "anthropic-messages" : "openai-responses",
+            api,
           }),
       models: ids.map((id) => ({
         id,
@@ -1197,7 +1205,12 @@ function renderAgentForm(
         ),
       ];
     }
-    const choices = provider === "anthropic" ? MODEL_CHOICES.anthropic : MODEL_CHOICES.openai;
+    const choices =
+      provider === "openai" && compatibleModelIds.length > 0
+        ? compatibleModelIds
+        : provider === "anthropic"
+          ? MODEL_CHOICES.anthropic
+          : MODEL_CHOICES.openai;
     return [prompt, ...choices.map((id) => element("option", { value: id }, id))];
   }
   const providerReference = () =>
@@ -1227,6 +1240,7 @@ function renderAgentForm(
   let modelCredentialSource = draft.modelCredentialSource;
   const authMethodField = field("Authentication method", authMethod);
   let manualModel = !useModelChoices;
+  let compatibleModelIds: string[] = [];
   let nativeCodexEntry = draft.nativeCodexEntry;
   let pendingModelSettings = draft.pendingModelSettings;
   let pendingPrimaryModel = draft.pendingPrimaryModel;
@@ -1278,6 +1292,40 @@ function renderAgentForm(
       (manualModel ? model : modelChoice).focus();
     }
   });
+  const modelBaseUrl = element("input", {
+    id: "agent-model-base-url",
+    type: "url",
+    value: "https://api.openai.com/v1",
+    autocomplete: "off",
+    spellcheck: "false",
+  });
+  const modelListKey = element("input", {
+    id: "agent-model-list-key",
+    type: "password",
+    autocomplete: "off",
+  });
+  const modelListStatus = element("p", {
+    id: "agent-model-list-status",
+    className: "hint",
+    role: "status",
+  });
+  const loadModels = button("Load models", () => void loadCompatibleModels(), { size: "sm" });
+  const compatibleModelDiscovery = element(
+    "div",
+    { id: "compatible-model-discovery" },
+    field(
+      "Model base URL",
+      modelBaseUrl,
+      "HTTPS URL for the OpenAI provider. Use the endpoint's base URL, usually ending in /v1, to list its models.",
+    ),
+    field(
+      "API key to list models",
+      modelListKey,
+      "Sent only to list models. It is cleared after the request and is not the saved Credential Source.",
+    ),
+    loadModels,
+    modelListStatus,
+  );
   const modelField = field("Model ID", model, "Enter a model ID available to this credential.");
   const choiceField = field(
     "Model",
@@ -1312,6 +1360,7 @@ function renderAgentForm(
   const modelSection = element(
     "section",
     { className: "model-selection" },
+    compatibleModelDiscovery,
     ...(!binding ? [choiceField, toggleModel] : []),
     modelField,
     providers.notice,
@@ -1472,13 +1521,76 @@ function renderAgentForm(
   if (harness.value === "codex") {
     mode.value = "dedicated";
   }
+  async function loadCompatibleModels() {
+    const baseUrl = modelBaseUrl.value.trim();
+    const apiKey = modelListKey.value;
+    modelListStatus.textContent = "";
+    if (!baseUrl || !apiKey.trim()) {
+      modelListStatus.textContent = "Enter the base URL and an API key, then load models.";
+      return;
+    }
+    loadModels.disabled = true;
+    modelListStatus.textContent = "Loading models…";
+    try {
+      const models = (await context.request(namespacePath(context.namespaceId) + "/agents/models", {
+        method: "POST",
+        readOnly: true,
+        body: { provider: "openai", authMethod: "api_key", apiKey, baseUrl },
+      })) as { id: string; name?: string }[];
+      if (!context.isCurrent()) {
+        return;
+      }
+      compatibleModelIds = models.map((item) => item.id).filter((id) => id.length > 0);
+      modelListStatus.textContent =
+        compatibleModelIds.length > 0
+          ? `Loaded ${compatibleModelIds.length} models.`
+          : "That endpoint returned no models. Check the base URL and key.";
+      manualModel = false;
+      modelChoice.replaceChildren(...modelOptions());
+      if (compatibleModelIds.length === 1) {
+        modelChoice.value = compatibleModelIds[0]!;
+        model.value = compatibleModelIds[0]!;
+        updateModelConfiguration();
+      }
+    } catch (cause) {
+      if (!context.isCurrent()) {
+        return;
+      }
+      const failure = requestFailure(cause);
+      if (failure.status === 401) {
+        context.onExpired();
+        return;
+      }
+      modelListStatus.textContent =
+        failure.serverMessage || "Could not load models. Check the base URL and key.";
+    } finally {
+      modelListKey.value = "";
+      if (context.isCurrent()) {
+        updateControls();
+      }
+    }
+  }
+  const openAiListBaseUrl = () => {
+    if (nativeProvider.value !== "openai" || providers.named() || usesCodexLogin()) {
+      return undefined;
+    }
+    const value = modelBaseUrl.value.trim();
+    return value && value !== "https://api.openai.com/v1" ? value : undefined;
+  };
   const currentTemplate = () =>
     JSON.stringify(
-      configurationTemplate(harness.value, nativeProvider.value, model.value.trim(), [
-        ...(multipleModels || providers.named()
-          ? configuredChoices(parseObject(configuration))
-          : []),
-      ]),
+      configurationTemplate(
+        harness.value,
+        nativeProvider.value,
+        model.value.trim(),
+        [
+          ...(multipleModels || providers.named()
+            ? configuredChoices(parseObject(configuration))
+            : []),
+        ],
+        undefined,
+        openAiListBaseUrl(),
+      ),
       null,
       2,
     );
@@ -1668,6 +1780,7 @@ function renderAgentForm(
       model.value.trim(),
       choices,
       providerId,
+      openAiListBaseUrl(),
     );
     const agents = objectFields(values.agents);
     const defaults = objectFields(agents.defaults);
@@ -1989,6 +2102,13 @@ function renderAgentForm(
     modelCredentialSource = null;
     modelSourcePicker.reset();
   }
+  modelBaseUrl.addEventListener("change", () => {
+    compatibleModelIds = [];
+    modelListStatus.textContent = "";
+    modelChoice.replaceChildren(...modelOptions());
+    updateModelConfiguration();
+    updateControls();
+  });
   nativeProvider.addEventListener("change", () => {
     providerActionStatus.textContent = "";
     // Operator-managed Presets retain the embedded harness required by their fixed binding.
@@ -2011,6 +2131,9 @@ function renderAgentForm(
     mode.value = harness.value === "codex" || provider ? "dedicated" : "embedded";
     // A provider change must not send the previous provider's key to a different service.
     clearModelCredential();
+    compatibleModelIds = [];
+    modelListKey.value = "";
+    modelListStatus.textContent = "";
     if (!binding) {
       authMethod.value = "api_key";
       resetModelChoices(true, provider?.defaultModelId, values);
@@ -4018,6 +4141,11 @@ function renderAgentForm(
     presets.setLocked(startOver.disabled);
     if (!binding) {
       const showList = named || multipleModels;
+      compatibleModelDiscovery.hidden =
+        nativeProvider.value !== "openai" || providers.named() || usesCodexLogin();
+      loadModels.disabled = planLocked || Boolean(savedConfiguration);
+      modelBaseUrl.disabled = loadModels.disabled;
+      modelListKey.disabled = loadModels.disabled;
       toggleModel.hidden = showList || !useModelChoices;
       choiceField.hidden = showList || manualModel;
       modelField.hidden = showList || !manualModel;

@@ -105,6 +105,9 @@ modelProvider:
 
 Compute translates the selected provider into each Harness's native configuration.
 Without a saved provider, model IDs and metadata remain in the Agent’s Configuration.
+For an OpenAI API key, the Console can list models from an HTTPS base URL you
+enter. The key is sent only for that list. Omit the URL to use `https://api.openai.com/v1`.
+A custom URL uses `openai-completions` in the Agent Configuration.
 Other providers and ChatGPT account authentication keep their existing paths.
 
 | Field                         | Requirement                         | Behavior                                                               |

@@ -3381,6 +3381,23 @@ export const createAgentOutcomeScenarios = {
       "Change the provider to Anthropic and inspect its model list. The previous provider's model and credential are cleared.",
     ],
   },
+  createCompatibleModels: {
+    group: "Pages/Create Agent",
+    name: "OpenAI-compatible model list",
+    path: create,
+    actions: [
+      ...form,
+      { selector: "#agent-model-base-url", value: "https://models.example.test/v1" },
+    ],
+    description:
+      "The OpenAI provider lists models from an HTTPS base URL. The API key is used for that list and is not saved as the Credential Source.",
+    steps: [
+      "Select OpenAI. Confirm Model base URL is visible and starts at https://api.openai.com/v1. The fixed model list is still available.",
+      "Replace the base URL with an OpenAI-compatible HTTPS URL. Enter an API key and select Load models. The key field clears and the model menu lists the endpoint's models.",
+      "Choose a model. Confirm Configuration JSON uses openai/<model id>, api openai-completions, and that base URL.",
+      "Set the base URL back to https://api.openai.com/v1. Confirm the fixed list returns and the API stays openai-responses.",
+    ],
+  },
   createModelManual: {
     group: "Pages/Create Agent",
     name: "Enter another model ID",

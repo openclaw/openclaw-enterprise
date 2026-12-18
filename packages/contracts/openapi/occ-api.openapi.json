@@ -2155,6 +2155,11 @@
                   { "const": "MODEL_DISCOVERY_CREDENTIALS_REJECTED", "type": "string" },
                   { "const": "MODEL_DISCOVERY_RATE_LIMITED", "type": "string" },
                   { "const": "MODEL_DISCOVERY_UNAVAILABLE", "type": "string" },
+                  {
+                    "const": "MODEL_DISCOVERY_INVALID_REQUEST",
+                    "description": "The model list URL is not an HTTPS base URL, or it was sent with a provider that cannot use one.",
+                    "type": "string"
+                  },
                   { "const": "MODEL_DISCOVERY_INVALID_RESPONSE", "type": "string" },
                   { "const": "PLUGIN_DISCOVERY_CREDENTIALS_REJECTED", "type": "string" },
                   { "const": "PLUGIN_DISCOVERY_RATE_LIMITED", "type": "string" },
@@ -27037,6 +27042,12 @@
                           { "const": "api_key", "type": "string" },
                           { "const": "codex_pat", "type": "string" }
                         ]
+                      },
+                      "baseUrl": {
+                        "description": "HTTPS base URL for an OpenAI-compatible model list. Omit it to use https://api.openai.com/v1. Only an OpenAI API key may set it.",
+                        "maxLength": 2048,
+                        "minLength": 1,
+                        "type": "string"
                       },
                       "provider": {
                         "anyOf": [

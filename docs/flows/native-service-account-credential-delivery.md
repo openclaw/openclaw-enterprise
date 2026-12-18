@@ -71,7 +71,9 @@ leaves the Source available for subsequent discovery.
 For built-in providers, `packages/occ/src/setup-discovery.ts:discoverAgentModels`
 passes the supplied credential to
 `apps/controller/src/connections/model-discovery.ts:listProviderModels`
-without storing it. OpenAI API-key discovery excludes models with a valid
+without storing it. An OpenAI API key may also supply an HTTPS `baseUrl`. OCC
+lists `GET {baseUrl}/models` with that key and does not send a stored Source
+secret to the URL. Anthropic and service-account discovery reject `baseUrl`. OpenAI API-key discovery excludes models with a valid
 `shutdown_date` today or earlier in UTC. This date filter does not apply to
 Anthropic or service accounts. [Saved providers](platform-console/agent-creation.md#2-choose-a-model-and-starter-configuration)
 use a Namespace Source. Discovery does not prove a model call.
@@ -283,6 +285,7 @@ admitted requests. Recovery requires an authorized model binding. See
 
 ## Changelog
 
+- 2026-12-18 17:40: Accept an HTTPS base URL for OpenAI API-key model discovery.
 - 2026-12-17 19:31: Trace built-in model discovery without Compute. (authoring-run/75931e4d-87bc-4be2-a0f7-f0fe3d50ea07 - 211ac0b8321dea31c0534ef95c3d87302aad26fb)
 - 2026-12-07 22:34: Link the direct delivery requirements for each deployment. (authoring-run/b524071a-ca00-4be7-932b-b5ee0eea679c - cf05ac70fe37e165ddec22b873720724e2b373c3)
 

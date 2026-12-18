@@ -665,6 +665,7 @@ type DiscoveryFailureReason =
 
 const DISCOVERY_FAILURE_STATUS: Record<DiscoveryFailureReason, number> = {
   credentials_rejected: 400,
+  invalid_request: 400,
   missing_scope: 400,
   rate_limited: 429,
   invalid_response: 503,
@@ -688,6 +689,8 @@ const CHANNEL_DIRECTORY_MESSAGES: Record<
 const MODEL_DISCOVERY_MESSAGES: Record<ModelDiscoveryError["reason"], string> = {
   credentials_rejected:
     "The provider rejected model discovery. Check the selected credential and its permission to list models, then retry or enter a model ID manually.",
+  invalid_request:
+    "The model list URL must be an HTTPS base URL without a username, password, query, or fragment. Only an OpenAI API key can set it.",
   rate_limited:
     "The provider rate-limited model discovery. Wait and retry, or enter a model ID manually.",
   invalid_response:

@@ -98,6 +98,13 @@ and filters them by [provider mode](../../reference/drivers/kubernetes-compute/m
 If `applyDiscoveredModels` fails, JSON and Undo history survive.
 Correct the draft and select **Retry model discovery**.
 
+For built-in OpenAI, **Model base URL** and **Load models** list models from an
+HTTPS base URL. The caller supplies the API key for that request. OCC does not
+save the key. A URL other than `https://api.openai.com/v1` writes
+`openai-completions` and that base URL into the Agent Configuration. The fixed
+list remains available when the operator does not load models. Anthropic and
+service-account discovery reject a base URL.
+
 Saved providers show checklists; built-ins offer **Choose multiple models**.
 `applyModelChoices` updates catalog and policies. Default selection sets
 `agents.defaults.model`, preserving fallbacks. Saved Configurations and pending requests lock choices.
@@ -265,6 +272,7 @@ Switching methods hides that feedback without changing the lookup or saved choic
 
 ## Changelog
 
+- 2026-12-18 17:40: List built-in OpenAI models from a caller-supplied HTTPS base URL.
 - 2026-12-18 07:21: Choose a Template only for enrollment. (authoring-run/7e913446-3610-477f-aff5-98deffc6bc52 - 6a093985fca32cfebd22da37421e32d89dfde66d)
 - 2026-12-18 02:10: Check saved provider support before account enrollment. (authoring-run/a802a331-c31b-4b98-9497-096865ff9f2e - 667ecd6141a776f297e9cd083e2a487f124cb0ce)
 - 2026-12-17 23:40: Remove the separate repository policy review before deployment. (authoring-run/4211d8eb-45c9-4ae9-b086-2aba8668a6c3 - f20897d66e18902b7a3c40992f2158f769be7ea7)

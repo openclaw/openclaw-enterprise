@@ -673,6 +673,16 @@ const cases = [
     },
   ]),
   [
+    "a model list URL the provider cannot use",
+    new ModelDiscoveryError("invalid_request"),
+    {
+      status: 400,
+      code: "MODEL_DISCOVERY_INVALID_REQUEST",
+      message:
+        "The model list URL must be an HTTPS base URL without a username, password, query, or fragment. Only an OpenAI API key can set it.",
+    },
+  ],
+  [
     "a model provider that rejects discovery",
     new ModelDiscoveryError("credentials_rejected"),
     {
