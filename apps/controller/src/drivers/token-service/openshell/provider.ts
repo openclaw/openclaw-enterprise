@@ -64,19 +64,14 @@ export interface OpenShellNativeProvider {
 }
 
 /** An existing Source may predate storage of the Workspace name. Both IDs are mandatory. */
-export interface StoredProvider<Source = CredentialSource> {
+export interface StoredProvider {
   readonly namespace: Readonly<Namespace>;
-  readonly source: Source;
+  readonly source: CredentialSource;
   readonly workspaceId: string;
   readonly providerId: string;
 }
 
-type SigningSource = Pick<CredentialSource, "id" | "namespaceId" | "backendRef"> & {
-  readonly type: "jwt_bearer";
-};
-type NativeProvider = StoredProvider<CredentialSource | SigningSource>;
-type SourceIdentity =
-  Pick<CredentialSource, "id" | "namespaceId" | "type" | "backendRef"> | SigningSource;
+type SourceIdentity = Pick<CredentialSource, "id" | "namespaceId" | "type">;
 
 export type ProviderIdentity = {
   readonly workspace: string;
@@ -364,10 +359,10 @@ export class OpenShellProviderStore {
   }
 
   /** Keep the save inside the cleanup scope in case OCC rejects the new Source. */
-  async create<T>(
+  async create(
     namespace: Readonly<Namespace>,
-    input: ProviderEnrollment | { source: SigningSource; refreshFor: ProviderRefresh },
-    saveIdentity: (backendRef: ProviderIdentity) => Promise<T>,
+    input: ProviderEnrollment,
+    saveIdentity: (backendRef: ProviderIdentity) => Promise<CredentialSource>,
     signal: AbortSignal,
   ) {
     const { source } = input;
@@ -428,7 +423,7 @@ export class OpenShellProviderStore {
 
   /** Renewal management and withdrawal must work even when the credential is unusable. */
   private async verifiedProvider(
-    saved: NativeProvider,
+    saved: StoredProvider,
     signal: AbortSignal,
     purpose: "use" | "withdrawal" = "use",
   ) {
@@ -527,7 +522,7 @@ export class OpenShellProviderStore {
     return version;
   }
 
-  private async renewableProvider(saved: NativeProvider, signal: AbortSignal) {
+  private async renewableProvider(saved: StoredProvider, signal: AbortSignal) {
     const { source } = saved;
     const { client, provider, profile, strategy } = await this.verifiedProvider(saved, signal);
     if (!strategy) {
@@ -545,7 +540,7 @@ export class OpenShellProviderStore {
   }
 
   async configureRenewal(
-    saved: NativeProvider,
+    saved: StoredProvider,
     expiresAt: string | undefined,
     refreshFor: ProviderRefresh,
     signal: AbortSignal,
@@ -585,12 +580,12 @@ export class OpenShellProviderStore {
     }
   }
 
-  async forceRefresh(saved: NativeProvider, signal: AbortSignal) {
+  async forceRefresh(saved: StoredProvider, signal: AbortSignal) {
     const { client, provider, key, strategy } = await this.renewableProvider(saved, signal);
     return rotateProvider(client, provider, key, strategy, signal);
   }
 
-  private async readRefreshStatus(saved: NativeProvider, signal: AbortSignal) {
+  private async readRefreshStatus(saved: StoredProvider, signal: AbortSignal) {
     const { client, provider, key, strategy } = await this.renewableProvider(saved, signal);
     const result = await client.getProviderRefreshStatus(
       provider.workspace,
@@ -601,7 +596,7 @@ export class OpenShellProviderStore {
     return { provider, status: nativeRefreshStatus(result, provider, key, strategy) };
   }
 
-  async getRefreshStatus(saved: NativeProvider, signal: AbortSignal) {
+  async getRefreshStatus(saved: StoredProvider, signal: AbortSignal) {
     return (await this.readRefreshStatus(saved, signal)).status;
   }
 
@@ -662,7 +657,7 @@ export class OpenShellProviderStore {
   /** Run only before the database commit. Never guess the identity of an unconfirmed create. */
   private async discardEnrollment(
     namespace: Readonly<Namespace>,
-    source: SourceIdentity,
+    source: CredentialSource,
     workspaceId: string,
     profileVersion: string,
     providerId: string | undefined,
@@ -683,7 +678,7 @@ export class OpenShellProviderStore {
     }
   }
 
-  async remove(saved: NativeProvider, signal: AbortSignal) {
+  async remove(saved: StoredProvider, signal: AbortSignal) {
     await this.removeNativeSource(
       saved.namespace,
       saved.source,
@@ -696,7 +691,7 @@ export class OpenShellProviderStore {
 
   private async removeNativeSource(
     namespace: Readonly<Namespace>,
-    saved: SourceIdentity,
+    saved: CredentialSource,
     workspaceId: string,
     providerId: string | undefined,
     signal: AbortSignal,

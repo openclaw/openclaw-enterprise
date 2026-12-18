@@ -174,11 +174,12 @@ async function createFixture(t: TestContext, { operatorTls = true } = {}) {
 type Fixture = Awaited<ReturnType<typeof createFixture>>;
 
 test(
-  "OpenShell renews a non-Google JWT Bearer grant with a Workspace signing key",
+  "OpenShell checks JWT Bearer claims before rotating the Workspace signing key",
   options,
   async (t) => {
-    const { owner, state, namespaceId, controller, issuer, workspace, verifier, client, signal } =
-      await createFixture(t, { operatorTls: false });
+    const { owner, state, namespaceId, controller, issuer, signal } = await createFixture(t, {
+      operatorTls: false,
+    });
     const namespace = await state.read((view) => view.namespaces.findNamespace(namespaceId));
     assert.ok(namespace);
     // Exercise the Google preset's claim shape and an opaque issuer with a subject.
@@ -234,12 +235,8 @@ test(
         signal,
       );
       const signer = { ...registration, registrationRef, backendRef };
-      const ref = { kind: "credential_source" as const, namespaceId, id: "cs_" + randomUUID() };
-      const grant = owner.jwtBearerProvider(namespace, ref, signer);
-      const name = openShellProviderName(ref.id);
-      const output = openShellSourceCredentialEnvironment(ref.id);
       let publicKey = sharedRsaKeyPair("reporting").publicKey;
-      const tokens = new Set<string>();
+      let issued = 0;
       issuer.setTokenHandler(({ parameters }) => {
         const [header, payload, signature] = (parameters.get("assertion") ?? "").split(".");
         if (
@@ -265,43 +262,26 @@ test(
         ) {
           return Response.json({ error: "invalid_grant" }, { status: 400 });
         }
-        const token = randomUUID();
-        tokens.add(token);
-        return Response.json({ access_token: token, token_type: "Bearer", expires_in: 3600 });
+        issued++;
+        return Response.json({
+          access_token: randomUUID(),
+          token_type: "Bearer",
+          expires_in: 3600,
+        });
       });
       try {
-        const changed = owner.jwtBearerProvider(namespace, ref, {
-          ...signer,
-          issuer: "another-account",
-        });
+        const replacement = sharedRsaPrivateKeyPem("replacement").toString();
+        // A replacement cannot change the identity approved for this Secret.
         await assert.rejects(
-          changed.create(async (receipt) => receipt, signal),
+          owner.updateClientSecret({ ...signer, issuer: "another-account" }, replacement, signal),
           /no longer matches/,
         );
-        const receipt = await grant.create(async (receipt) => receipt, signal);
-        try {
-          await grant.configureRenewal(receipt, signal);
-          const read = async () =>
-            (await verifier.getProviderCredential(workspace, name, output, signal)).value;
-          const initial = await read();
-          assert.ok(tokens.has(initial));
-          const replacement = sharedRsaPrivateKeyPem("replacement").toString();
-          await assert.rejects(owner.updateClientSecret(signer, replacement, signal), {
-            code: "grant_refused",
-          });
-          await grant.forceRefresh(receipt, signal);
-          const renewed = await read();
-          assert.ok(renewed !== initial && tokens.has(renewed));
-          publicKey = sharedRsaKeyPair("replacement").publicKey;
-          await owner.updateClientSecret(signer, replacement, signal);
-          // Force the Gateway, not the OCC verifier, to use the rotated key.
-          tokens.clear();
-          await grant.forceRefresh(receipt, signal);
-          assert.ok(tokens.has(await read()));
-        } finally {
-          await grant.remove(receipt, signal);
-        }
-        assert.equal(await client.getProvider(workspace, name, signal), undefined);
+        await assert.rejects(owner.updateClientSecret(signer, replacement, signal), {
+          code: "grant_refused",
+        });
+        publicKey = sharedRsaKeyPair("replacement").publicKey;
+        await owner.updateClientSecret(signer, replacement, signal);
+        assert.equal(issued, 1);
       } finally {
         await owner.removeClientSecret(signer, signal);
       }
