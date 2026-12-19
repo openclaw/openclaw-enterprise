@@ -798,7 +798,7 @@ export const agentRevisions = occSchema.table(
             AND ((${table.admittedSpec} #>> '{harness,id}' = 'openclaw'
                 AND ${table.admittedSpec} #>> '{harness,mode}' = 'embedded'
                 AND NOT ((${table.admittedSpec}->'harness_auth') ? 'startup'))
-              OR (${table.admittedSpec} #>> '{harness,id}' = 'codex'
+              OR (${table.admittedSpec} #>> '{harness,id}' IN ('codex', 'pi')
                 AND ${table.admittedSpec} #>> '{harness,mode}' = 'dedicated'
                 AND (${table.admittedSpec}->'harness_auth') ? 'startup'))
           ELSE NOT (${table.admittedSpec} ? 'credential_sources')

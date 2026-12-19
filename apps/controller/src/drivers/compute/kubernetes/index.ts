@@ -373,6 +373,9 @@ import {
   MANAGED_PLUGIN_ENVIRONMENT,
   MANAGED_CONFIGURATION_DIRECTORY,
   NATIVE_HOOK_CREDENTIAL_DIRECTORY,
+  PI_ACPX_PLUGIN_PATH,
+  PI_MODEL_PROVIDER,
+  PI_RELAY_PATH,
   RUNTIME_READINESS_PATH,
   RUNTIME_WRAPPER_COMMAND,
   SETUP_WRAPPER_COMMAND,
@@ -1385,10 +1388,10 @@ function prepareHarnessAuth(
       loginMode === "codex_pat"
         ? CODEX_ACCESS_TOKEN
         : harnessModelAuthentication(configuration).environmentName;
-    environment.push(secret(key, { name: stagedName, key }), {
-      name: "CODEX_LOGIN_MODE",
-      value: loginMode,
-    });
+    environment.push(secret(key, { name: stagedName, key }));
+    if (harness.id === "codex") {
+      environment.push({ name: "CODEX_LOGIN_MODE", value: loginMode });
+    }
     return { loginMode, environment, startupEnvironment: key };
   }
   if (embeddedModelSourceAuth(harness, resolvedAuth)) {
@@ -1574,7 +1577,7 @@ const DEFAULT_GATEWAY_STORAGE_SIZE_GIB = 10;
 const MAX_GATEWAY_STORAGE_SIZE_GIB = 65536;
 // Harness kinds that can own a workspace node. Naming refuses any other kind,
 // so Agent deletion removes every node Secret preparation can create.
-const WORKSPACE_NODE_HARNESS_IDS: readonly string[] = ["codex", "openclaw"];
+const WORKSPACE_NODE_HARNESS_IDS: readonly string[] = ["codex", "openclaw", "pi"];
 // HOME of the Compute-owned Harness container; a SandboxDriver declares its own.
 const HARNESS_HOME = "/home/node";
 const NODE_STATE_PATH = "/home/node/.openclaw-node";
@@ -1689,6 +1692,14 @@ const HARNESS_RETAINED_DIRECTORIES: readonly HarnessRetainedDirectory[] = Object
   },
   // Only thread rollouts persist; credentials and configuration remain revision-local.
   { purpose: "sessions", name: "codex-sessions", path: "/home/node/.codex/sessions" },
+]);
+// Dedicated Pi keeps its configuration Pod-local (the listener rewrites it at each start)
+// and retains only the workspace and Pi's session transcripts, as Codex retains its rollouts.
+const PI_AGENT_DIRECTORY = "/home/node/.pi/agent";
+const PI_SESSION_DIRECTORY = "/home/node/pi-sessions";
+const PI_RETAINED_DIRECTORIES: readonly HarnessRetainedDirectory[] = Object.freeze([
+  HARNESS_RETAINED_DIRECTORIES[0]!,
+  { purpose: "sessions", name: "pi-sessions", path: PI_SESSION_DIRECTORY },
 ]);
 const GATEWAY_SESSION_DIRECTORY = "/home/node/.openclaw/agents/main/sessions";
 
@@ -3727,7 +3738,7 @@ function nativeRuntimeConfiguration(
 // entry.
 function requireDedicatedMainAgentDefault(
   configuration: OpenClawConfigurationDocument,
-  topology: "Dedicated OpenClaw" | "Dedicated Codex",
+  topology: Exclude<KubernetesHarnessTopology, "embedded OpenClaw">,
 ): void {
   const agents = asRecord(configuration.agents);
   const defaults = asRecord(agents?.defaults);
@@ -3853,7 +3864,103 @@ function gatewayConfigurationDocument(
     .with("gateway", gateway)
     .with("native-worker", () => nativeWorkerGatewayConfiguration(revision.configuration))
     .with("codex-app-server", () => codexGatewayWorkspace(gateway()))
+    .with("pi-acp", () => piGatewayConfiguration(revision.configuration))
     .exhaustive();
+}
+
+// acpx names a Pi model acp-pi/<Pi provider>/<model id>; the Pi listener writes that
+// provider into Pi's models.json (PI_MODEL_PROVIDER).
+function piRuntimeModel(reference: string): string {
+  return `acp-pi/${PI_MODEL_PROVIDER}/${reference.slice("openai/".length)}`;
+}
+
+// Rewrites the admitted openai/<model> selections and the pi runtime pins in an agents
+// subtree to the acpx harness names. Admission already limited them to openai/ models.
+function piAgentsDocument(value: unknown): unknown {
+  if (typeof value === "string") {
+    return value.startsWith("openai/") ? piRuntimeModel(value) : value;
+  }
+  if (Array.isArray(value)) {
+    return value.map(piAgentsDocument);
+  }
+  const record = asRecord(value);
+  if (record === undefined) {
+    return value;
+  }
+  return Object.fromEntries(
+    Object.entries(record).map(([key, item]) => {
+      if (key === "agentRuntime" && asRecord(item)?.id === "pi") {
+        return [key, { ...asRecord(item), id: "acp-pi" }];
+      }
+      return [key.startsWith("openai/") ? piRuntimeModel(key) : key, piAgentsDocument(item)];
+    }),
+  );
+}
+
+// The Installation provider OCC resolved into the Harness settings, and the admitted
+// openai/<model> selections with the primary first. Pi reads both from its models.json.
+function piModelProvider(revision: Readonly<AgentRevision>): {
+  readonly baseUrl: string;
+  readonly api: ModelProviderConfiguration["protocol"];
+  readonly modelIds: readonly string[];
+} {
+  const provider = savedModelProvider(revision.harness.configuration);
+  const modelIds = [
+    ...new Set(
+      (nativeOpenAiModelSelections(revision.configuration) ?? []).flatMap(({ provider, id }) =>
+        provider === "openai" && id !== undefined && id !== "" ? [id] : [],
+      ),
+    ),
+  ];
+  if (provider === undefined || modelIds.length === 0) {
+    throw new ConfigurationFailure(
+      "Dedicated Pi requires the resolved Installation model provider and an openai/<model> selection.",
+    );
+  }
+  return { baseUrl: modelProviderBaseUrl(provider), api: provider.protocol, modelIds };
+}
+
+// Dedicated Pi's Gateway keeps the session and drives Pi through the acpx plugin, which
+// only this topology loads (from the pinned Pi package in the runtime image). Compute owns
+// the acpx entry: its agent command runs in the Gateway Pod, so a Configuration cannot set
+// it. The Gateway holds no model credential; the Harness Pod calls the provider.
+function piGatewayConfiguration(
+  configuration: OpenClawConfigurationDocument,
+): OpenClawConfigurationDocument {
+  const workspace = codexGatewayWorkspace(configuration);
+  const plugins = asRecord(workspace.plugins) ?? {};
+  const load = asRecord(plugins.load) ?? {};
+  const paths = Array.isArray(load.paths) ? load.paths : [];
+  const models = structuredClone(asRecord(workspace.models) ?? {});
+  const openai = asRecord(asRecord(models.providers)?.openai);
+  if (openai !== undefined) {
+    delete openai.apiKey;
+    delete openai.agentRuntime;
+  }
+  return {
+    ...workspace,
+    agents: piAgentsDocument(workspace.agents ?? {}) as OpenClawConfigurationValue,
+    models: models as OpenClawConfigurationValue,
+    plugins: {
+      ...plugins,
+      ...(Array.isArray(plugins.allow) ? { allow: [...new Set([...plugins.allow, "acpx"])] } : {}),
+      load: { ...load, paths: [...new Set([...paths, PI_ACPX_PLUGIN_PATH])] },
+      entries: {
+        ...asRecord(plugins.entries),
+        acpx: {
+          enabled: true,
+          config: {
+            nativeAgents: { pi: true },
+            agents: { pi: { command: "/usr/local/bin/node", args: [PI_RELAY_PATH] } },
+            // The relay needs only the Harness address and its capability token.
+            agentProcessEnvAllow: ["APP_SERVER_URL", "APP_SERVER_TOKEN"],
+            // Pi's sessions live in the Harness Pod; the Gateway-local catalog would be empty.
+            piSessionCatalog: { enabled: false },
+          },
+        },
+      },
+    } as OpenClawConfigurationValue,
+  };
 }
 
 function nativeWorkerGatewayConfiguration(
@@ -5443,8 +5550,16 @@ export class KubernetesComputeDriver implements ComputeDriver {
     const embedded = program === "gateway";
     const codex = program === "codex-app-server";
     const native = program === "native-worker";
-    const dedicated = native || codex;
+    const pi = program === "pi-acp";
+    const dedicated = native || codex || pi;
     const openclaw = embedded || native;
+    if (pi && this.options.executionCluster !== undefined) {
+      // TODO(dedicated-pi-two-cluster): Route the Pi relay through the Harness HTTPRoute
+      // and verify it, as Dedicated Codex does, before admitting an execution cluster.
+      throw new ConfigurationHarnessError(
+        "Dedicated Pi runs only when the Gateway and Harness share one cluster. Remove executionCluster from the Kubernetes Compute configuration, or select another Harness.",
+      );
+    }
     if (native && asRecord(configuration.cloudWorkers)?.requiredProfile !== undefined) {
       throw callerSettingError(
         "cloudWorkers.requiredProfile",
@@ -5459,7 +5574,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     if (dedicated) {
       requireDedicatedMainAgentDefault(
         configuration,
-        native ? "Dedicated OpenClaw" : "Dedicated Codex",
+        native ? "Dedicated OpenClaw" : pi ? "Dedicated Pi" : "Dedicated Codex",
       );
     }
     if (program === undefined || !auth) {
@@ -5473,7 +5588,9 @@ export class KubernetesComputeDriver implements ComputeDriver {
       ? "embedded OpenClaw"
       : native
         ? "Dedicated OpenClaw"
-        : "Dedicated Codex";
+        : pi
+          ? "Dedicated Pi"
+          : "Dedicated Codex";
     const method =
       auth.method !== "planned"
         ? auth.method
@@ -5568,7 +5685,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     );
     const prefixes = embedded
       ? [`${authentication.providerId}/`]
-      : native
+      : native || pi
         ? ["openai/"]
         : ["openai/", "codex/"];
     if (
@@ -5595,6 +5712,13 @@ export class KubernetesComputeDriver implements ComputeDriver {
     }
     if (codex) {
       requireCodexGatewayConfigurationShape(configuration);
+    }
+    if (pi && asRecord(asRecord(configuration.plugins)?.entries)?.acpx !== undefined) {
+      // The acpx agent command runs in the Gateway Pod; only Compute renders it.
+      throw callerSettingError(
+        "plugins.entries.acpx",
+        "must be unset on Dedicated Pi: Kubernetes Compute owns the acpx plugin entry",
+      );
     }
     if (dedicated) {
       managedGatewayConfiguration(configuration, configuration, codex, callerSettingError);
@@ -7712,6 +7836,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     const embedded = kind === "gateway";
     const native = kind === "native-worker";
     const codex = kind === "codex-app-server";
+    const pi = kind === "pi-acp";
     const sandboxDriver = this.sandboxDriverForRevision(revision);
     const providerOwnsHarnessEndpoint = sandboxDriver?.harnessEndpoint !== undefined;
     const stagedPluginIds = new Set(
@@ -8212,9 +8337,9 @@ export class KubernetesComputeDriver implements ComputeDriver {
       // through the agent Service, which selects this revision from the first
       // pass; its endpoints list only ready pods, so the Gateway waits (without
       // a deadline) until the Harness reports. A redeploy keeps the Service on
-      // the serving revision until activation.
+      // the serving revision until activation. A Dedicated Pi Harness follows the same order.
       const initialDedicatedCodexGateway =
-        codex &&
+        (codex || pi) &&
         this.options.runtime !== undefined &&
         existingGateway === undefined &&
         sandboxDriver?.provisionHarness === undefined;
@@ -13317,6 +13442,8 @@ export class KubernetesComputeDriver implements ComputeDriver {
     const { ownership, auth, program, node, workspaceSetup, repositoryMaterial } = input;
     const providerOwned = input.owner === "sandbox";
     const codex = program.kind === "codex-app-server";
+    // Dedicated Codex and Dedicated Pi serve the Gateway on the per-Agent transport.
+    const remoteHarness = codex || program.kind === "pi-acp";
     const agentId = required(ownership.agentId, "Harness Agent ID");
     const environment: SandboxEnvironmentVariable[] = [];
     let inlineMcp = false;
@@ -13364,7 +13491,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       ...(codex ? [{ name: "RUST_LOG", value: `${input.loggingLevel},codex_otel=off` }] : []),
     );
     if (this.options.runtime !== undefined) {
-      if (codex && !auth.environment.some(({ name }) => name === APP_TOKEN_SHA)) {
+      if (remoteHarness && !auth.environment.some(({ name }) => name === APP_TOKEN_SHA)) {
         environment.push({
           name: "APP_SERVER_TOKEN",
           valueFrom: {
@@ -13386,10 +13513,19 @@ export class KubernetesComputeDriver implements ComputeDriver {
           value: `${repositoryMaterial === undefined ? "" : `${REPOSITORY_CLIENT_BIN}:`}/app/node_modules/.bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`,
         },
       );
-      if (codex) {
+      if (program.kind === "codex-app-server") {
         environment.push(
           { name: "APP_SERVER_PORT", value: String(AGENT_TRANSPORT_PORT) },
           { name: "CODEX_HOME", value: "/home/node/.codex" },
+        );
+      } else if (program.kind === "pi-acp") {
+        environment.push(
+          { name: "APP_SERVER_PORT", value: String(AGENT_TRANSPORT_PORT) },
+          { name: "PI_CODING_AGENT_DIR", value: PI_AGENT_DIRECTORY },
+          { name: "PI_SESSION_DIR", value: PI_SESSION_DIRECTORY },
+          { name: "PI_MODEL_BASE_URL", value: program.baseUrl },
+          { name: "PI_MODEL_API", value: program.api },
+          { name: "PI_MODEL_IDS", value: JSON.stringify(program.modelIds) },
         );
       } else {
         environment.push({
@@ -13416,9 +13552,11 @@ export class KubernetesComputeDriver implements ComputeDriver {
       loginMode: auth.loginMode,
       command: this.options.runtime === undefined ? [] : harnessCommand(input, inlineMcp),
       retainedDirectories:
-        providerOwned && node !== undefined
-          ? [...HARNESS_RETAINED_DIRECTORIES, node.directory]
-          : HARNESS_RETAINED_DIRECTORIES,
+        program.kind === "pi-acp"
+          ? PI_RETAINED_DIRECTORIES
+          : providerOwned && node !== undefined
+            ? [...HARNESS_RETAINED_DIRECTORIES, node.directory]
+            : HARNESS_RETAINED_DIRECTORIES,
       ...(projected.mode !== "projectedServiceAccountToken"
         ? {}
         : {
@@ -16871,6 +17009,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       auth.method === "credential_source" &&
       auth.startup?.loginMode !== "codex_pat" &&
       (harness.id === "codex" ||
+        harness.id === "pi" ||
         (harness.id === "openclaw" &&
           nativeOpenAiModelSelections(configuration)?.[0]?.provider === "openai"))
     );
@@ -17171,6 +17310,9 @@ export class KubernetesComputeDriver implements ComputeDriver {
         revision.harnessAuth.method,
       );
       return { kind, configuration: JSON.stringify(configuration) };
+    }
+    if (kind === "pi-acp") {
+      return { kind, ...piModelProvider(revision) };
     }
     const login = stagedCodexLogin(revision);
     let openShellProgram: CodexSettings["openShellProgram"] = "ordinary";

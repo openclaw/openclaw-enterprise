@@ -6013,6 +6013,67 @@ test("dedicated OpenClaw gateway receives Agent plugin approvers without plugin 
   assert.equal(env.includes("OPENCLAW_PLUGIN_STATUS_PORT"), false);
 });
 
+test("Dedicated Pi admission keeps the acpx command under Compute and the Harness in one cluster", () => {
+  const driverOptions = routedOptions({
+    runtime: { transportSecretPrefix: "transport", gatewayStorageClassName: "local-path" },
+  });
+  const harness = { id: "pi", version: "1.0.0", mode: "dedicated" };
+  // Direct startup delivery of one static key, the only Pi binding OCC admits.
+  const auth = {
+    method: "credential_source",
+    sourceId: "cs_00000000-0000-4000-8000-000000000001",
+    startup: { delivery: "direct", loginMode: "api_key" },
+  };
+  const configuration = createHarnessConfiguration("pi", "gpt-4.1");
+  const driver = new KubernetesComputeDriver(driverOptions, { nodeEnrollment: {} });
+  assert.doesNotThrow(() => driver.validateHarnessAuth(harness, auth, configuration));
+  // The acpx agent command runs in the Gateway Pod, so a Configuration must not set it.
+  assert.throws(
+    () =>
+      driver.validateHarnessAuth(harness, auth, {
+        ...configuration,
+        plugins: { entries: { acpx: { config: { agents: { pi: { command: "/bin/sh" } } } } } },
+      }),
+    /plugins\.entries\.acpx must be unset on Dedicated Pi/,
+  );
+  // Pi accepts no Codex PAT: only a static model Source reaches its models.json.
+  assert.throws(
+    () =>
+      driver.validateHarnessAuth(
+        harness,
+        { method: "codex_pat", credential: { kind: "access_token" } },
+        configuration,
+      ),
+    /Dedicated Pi/,
+  );
+  // The relay reaches the Pi listener only on the in-cluster Harness Service.
+  const dualCluster = new KubernetesComputeDriver(
+    {
+      ...driverOptions,
+      executionCluster: {
+        authentication: { mode: "kubeconfig", kubeconfigPath: "/fixture/execution", context: "x" },
+        harnessRouting: {
+          hostname: "harness.example.test",
+          gatewayName: "harness",
+          gatewayNamespace: "system",
+          envoyNamespace: "envoy",
+        },
+        network: {
+          dns: driverOptions.network.dns,
+          harnessEndpointCidrs: ["192.0.2.2/32"],
+          gatewayEndpointCidrs: ["192.0.2.1/32"],
+          pluginStatusProxySourceCidrs: ["192.0.2.2/32"],
+        },
+      },
+    },
+    { nodeEnrollment: {} },
+  );
+  assert.throws(
+    () => dualCluster.validateHarnessAuth(harness, auth, configuration),
+    /Dedicated Pi runs only when the Gateway and Harness share one cluster/,
+  );
+});
+
 test("dedicated OpenClaw renders an enrolled Harness without exposing model credentials to its gateway", async () => {
   const provisions = [];
   const sandboxDriver = recordingNativeSandbox(provisions);

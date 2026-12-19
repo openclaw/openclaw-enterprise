@@ -94,9 +94,9 @@ export function renderKubernetesModelProvider(
   harness: RevisionHarnessDescriptor,
   configuration: OpenClawConfigurationDocument,
 ) {
-  if (harness.mode !== "dedicated" || !["openclaw", "codex"].includes(harness.id)) {
+  if (harness.mode !== "dedicated" || !["openclaw", "codex", "pi"].includes(harness.id)) {
     throw new ConfigurationHarnessError(
-      "Named Model Providers require a dedicated Codex or OpenClaw Harness with credential delivery.",
+      "Named Model Providers require a dedicated Codex, OpenClaw or Pi Harness with credential delivery.",
     );
   }
   if (harness.id === "codex" && provider.protocol !== "openai-responses") {
@@ -125,7 +125,8 @@ export function renderKubernetesModelProvider(
         [primary.provider]: {
           // The draft may have selected its Harness on the provider or one of the replaced rows.
           agentRuntime: { id: harness.id },
-          ...(harness.id === "openclaw"
+          // Codex reaches the provider from its Harness settings; OpenClaw and Pi read this row.
+          ...(harness.id === "openclaw" || harness.id === "pi"
             ? { baseUrl: provider.baseUrl, api: provider.protocol }
             : {}),
           models: provider.models.map((row) => ({ ...row, name: row.name ?? row.id })),

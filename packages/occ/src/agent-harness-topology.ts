@@ -79,6 +79,7 @@ export type HarnessResolver = (
 const HARNESS_DISPLAY_NAMES: Readonly<Record<string, string>> = Object.freeze({
   codex: "Codex",
   openclaw: "OpenClaw",
+  pi: "Pi",
 });
 
 // Agent save and deploy admission apply these rules to the same pair, with the same message.
@@ -220,6 +221,21 @@ export function validateComputeAgentProvisioning(
       throw error;
     }
     throw new ComputeProvisioningRefusedError(error);
+  }
+}
+
+/**
+ * Dedicated Pi runs as a Kubernetes Deployment in the Harness namespace. No Sandbox Driver
+ * provisions Pi yet, so a selected Sandbox Driver would be silently bypassed: refuse it.
+ */
+export function requirePiWithoutSandbox(
+  harness: Readonly<Pick<RevisionHarnessDescriptor, "id">>,
+  sandbox: SandboxDriver | undefined,
+): void {
+  if (harness.id === "pi" && sandbox !== undefined) {
+    throw new ConfigurationHarnessError(
+      "Dedicated Pi does not run in a Sandbox. Deploy it on an Installation without a Sandbox Driver, or select another Harness.",
+    );
   }
 }
 

@@ -171,6 +171,10 @@
                     "label": "Harness"
                   },
                   {
+                    "page": "reference/dedicated-pi-harness",
+                    "label": "Dedicated Pi"
+                  },
+                  {
                     "page": "guides/topics/remote-harness",
                     "label": "Remote Harness"
                   },
@@ -1432,6 +1436,7 @@
               "flows/service-account-driver-credential-delivery",
               "flows/service-api-keys",
               "flows/harness-execution-topology",
+              "flows/dedicated-pi-harness",
               "flows/strands-box-companion",
               "flows/harness-restart-recovery",
               "flows/compute-driver-lifecycle-hooks",

@@ -2379,10 +2379,13 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
     modelReference,
     "the admitted revision must retain its original model reference",
   );
-  const expectedGatewayModel =
-    mode === "dedicated" && harnessId === "codex" && modelAuthentication.method === "api_key"
-      ? `codex/openai-compatible/${providerModel}`
-      : modelReference;
+  let expectedGatewayModel = modelReference;
+  if (mode === "dedicated" && harnessId === "codex" && modelAuthentication.method === "api_key") {
+    expectedGatewayModel = `codex/openai-compatible/${providerModel}`;
+  } else if (harnessId === "pi") {
+    // The Gateway drives Pi through acpx, which names the model by Pi's custom provider.
+    expectedGatewayModel = `acp-pi/compatible/${providerModel}`;
+  }
   await assertGatewayEffectiveDefaultModel(
     context,
     { mode, placement, gatewayPlacement, gatewayPod },
@@ -2652,7 +2655,11 @@ async function assertActualModelTurn(topology) {
       nonce,
       secrets: [topology.protectedModelCredential()],
     });
-    if (topology.mode === "dedicated" && process.env.OCC_TEST_CODEX_OPENAI_BASE_URL !== undefined) {
+    if (
+      topology.harnessId === "codex" &&
+      topology.mode === "dedicated" &&
+      process.env.OCC_TEST_CODEX_OPENAI_BASE_URL !== undefined
+    ) {
       // A Gateway turn, unlike a direct app-server call, exercises OpenClaw's
       // model resolver. Native records must retain the endpoint provider and full ID.
       /** @type {unknown} */

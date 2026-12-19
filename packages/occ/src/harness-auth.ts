@@ -155,6 +155,19 @@ export function createHarnessAuthOperations(dependencies: HarnessAuthDependencie
       method: "credential_source" as const,
       sourceId: source.id,
     };
+    if (harness.id === "pi" && harness.mode === "dedicated") {
+      // Pi reads its key from its own models.json on the Harness Pod. No interceptor
+      // or Credential Proxy delivers to Pi yet, so only a plain static key is admitted.
+      if (
+        dependencies.dedicatedModelDelivery() !== "direct" ||
+        startupCodexLogin(source, "direct") !== "api_key"
+      ) {
+        throw new ResourceStateConflictError(
+          "Dedicated Pi requires direct model delivery and a static API key Source without a preset or Connection Template.",
+        );
+      }
+      return immutableCopy({ ...identity, startup: { delivery: "direct", loginMode: "api_key" } });
+    }
     if (delivery === "direct" || delivery === "interceptor") {
       const loginMode = startupCodexLogin(source, delivery);
       if (loginMode === undefined) {

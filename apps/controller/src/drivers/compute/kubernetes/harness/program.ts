@@ -11,6 +11,7 @@ import {
   codexLaunchEntrypoint,
   type CodexSettings,
   nativeWorkerEntrypoint,
+  piLaunchEntrypoint,
   RUNTIME_WRAPPER_COMMAND,
 } from "../runtime-entrypoints.ts";
 import type { HarnessRuntime } from "./runtime.ts";
@@ -24,7 +25,16 @@ interface CodexAppServer extends CodexSettings {
   readonly kind: "codex-app-server";
 }
 
-export type HarnessProgram = NativeWorker | CodexAppServer;
+/** Dedicated Pi: the Installation provider OCC resolved, rendered into Pi's own models.json. */
+interface PiAcp {
+  readonly kind: "pi-acp";
+  readonly baseUrl: string;
+  readonly api: string;
+  /** The primary model first, then the other selected models. */
+  readonly modelIds: readonly string[];
+}
+
+export type HarnessProgram = NativeWorker | CodexAppServer | PiAcp;
 export type HarnessOwner = HarnessRuntime<unknown>["kind"];
 
 export interface HarnessNode {
@@ -33,12 +43,12 @@ export interface HarnessNode {
   readonly setupFile: boolean;
 }
 
-// Only a Deployment-backed Codex Harness can read its setup code from a file.
+// Only a Deployment-backed Codex or Pi Harness can read its setup code from a file.
 export function workspaceNodeSetupFile(
   program: OpenClawProgram | undefined,
   owner: HarnessOwner,
 ): boolean {
-  return program === "codex-app-server" && owner === "kubernetes";
+  return (program === "codex-app-server" || program === "pi-acp") && owner === "kubernetes";
 }
 
 export function harnessCommand(
@@ -69,6 +79,7 @@ export function harnessCommand(
         workspaceSetup: node !== undefined && workspaceSetup !== undefined,
       }),
     )
+    .with({ kind: "pi-acp" }, () => piLaunchEntrypoint(node !== undefined))
     .exhaustive();
   return [...RUNTIME_WRAPPER_COMMAND, ...nodeProgramArguments(verify + entrypoint)];
 }

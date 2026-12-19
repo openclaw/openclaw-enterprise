@@ -309,6 +309,82 @@ test(
 );
 
 test(
+  "production dedicated Pi answers Gateway turns from its own Pod and keeps the model key there",
+  { ...requiresProductionCluster, timeout: 1_200_000 },
+  async (testContext) => {
+    const { context } = topologyTeardown(testContext);
+    const topology = await arrangeProductionTopology(context, "dedicated", undefined, {
+      gatewayPassword: true,
+      harnessId: "pi",
+    });
+    // Pi runs in a separate Harness Pod with its own identity, like Dedicated Codex.
+    assert.ok(topology.harnessPod, "dedicated Pi must start a real separate Harness Pod");
+    assert.notEqual(topology.gatewayPod.metadata.uid, topology.harnessPod.metadata.uid);
+    assert.equal(topology.harnessPod.spec.serviceAccountName, topology.agentServiceName);
+    assertPrivateStateInitContainer(topology.harnessPod);
+    await assertDedicatedWorkspaceResources(topology);
+
+    // The model key reaches only the Pi Pod. The Gateway holds the Harness address and the
+    // per-Agent transport token, and the Pi listener holds the same token to verify it.
+    const [gatewayEnvironment, harnessEnvironment] = await Promise.all([
+      inspectWorkloadEnvironment(topology.gatewayPlacement, topology.gatewayPod.metadata.name),
+      inspectWorkloadEnvironment(topology.placement, topology.harnessPod.metadata.name),
+    ]);
+    assert.deepEqual(gatewayEnvironment, {
+      OPENAI_API_KEY: false,
+      [secretRotationProbe]: false,
+      APP_SERVER_TOKEN: true,
+      APP_SERVER_URL: true,
+      OPENCLAW_GATEWAY_PASSWORD: true,
+    });
+    assert.deepEqual(harnessEnvironment, {
+      OPENAI_API_KEY: true,
+      [secretRotationProbe]: false,
+      APP_SERVER_TOKEN: true,
+      APP_SERVER_URL: false,
+      OPENCLAW_GATEWAY_PASSWORD: false,
+    });
+
+    // The pinned Pi packages come from the runtime image, and tini reaps pi-acp children.
+    const piVersion = (
+      await kubectl(
+        "exec",
+        topology.harnessPod.metadata.name,
+        "--namespace",
+        topology.placement,
+        "--",
+        "/opt/oce/pi-harness/node_modules/.bin/pi",
+        "--version",
+      )
+    ).trim();
+    assert.equal(piVersion, "1.10.0");
+    const pidOne = await kubectl(
+      "exec",
+      topology.harnessPod.metadata.name,
+      "--namespace",
+      topology.placement,
+      "--",
+      "cat",
+      "/proc/1/comm",
+    );
+    assert.equal(pidOne.trim(), "tini");
+
+    // A caller without the Agent's transport token is refused before pi-acp starts.
+    await assertUnauthorizedCodexSocket(topology);
+    const target = await resource("pod", topology.approvedClient, topology.platformNamespace);
+    await assertDeniedConnection(
+      topology.placement,
+      topology.harnessPod.metadata.name,
+      target.status.podIP,
+    );
+
+    process.stderr.write("k3d dedicated Pi: topology ready; running a real model turn.\n");
+    await assertActualModelTurn(topology);
+    process.stderr.write("k3d dedicated Pi: model turn passed.\n");
+  },
+);
+
+test(
   "production static Source powers embedded OpenClaw and preserves conversations across Pod replacement",
   { ...requiresProductionCluster, timeout: 900_000 },
   async (testContext) => {
