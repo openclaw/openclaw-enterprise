@@ -232,7 +232,7 @@ Client and GitHub installation.
 
 ### `connection_token_custody`
 
-Tracks the Token Service secret reference, the published access token version and the next refresh time.
+Stores the TokenService Secret reference, published access token version and next refresh.
 
 - `namespace_id`
 - `credential_source_id`
@@ -248,7 +248,7 @@ Binds an Installation to its selected TokenService Driver and private-store iden
 
 ### `credential_sources`
 
-Stores static, OAuth, Google workload identity and GitHub App installation Sources. For Google workload identity, `config` pins the service account email. Each Source identifies its registered TokenService instance. OAuth fields preserve the original consent and revocation state.
+Stores static, OAuth, Google workload identity and GitHub App installation Sources with their TokenService instance. Google workload identity `config` pins the service account email. OAuth fields record consent and revocation.
 
 - `id`
 - `namespace_id`
@@ -286,8 +286,7 @@ Retains the authenticated sender, Sandbox and enforcement fingerprint for a
 
 ### `credential_deliveries`
 
-Tracks delivery custody for the exact Namespace, Agent and revision. See the
-[repository flow](../../flows/agent-repository-credentials.md).
+Tracks [credential delivery](../../flows/agent-repository-credentials.md) by Namespace, Agent and revision.
 
 - `revision_id`, `live_revision_id`, `binding_id`, `namespace_id`, `agent_id`, `target`
 - `fence`, `operation_fence`, `settlement`, `worker_instance`, `adopted_at`, `updated_at`
