@@ -134,6 +134,7 @@ export function pluginConnectionControl(
       parent: pickerDialog ?? root,
       namespaces: [context.namespace ?? { id: context.namespaceId, name: context.namespaceId }],
       currentNamespace: context.namespaceId,
+      modes: ["oauth"],
       examples: pluginExamples,
       example,
       ...(server && !example && { prefill: { mcpServerUrl: server } }),

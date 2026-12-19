@@ -22,7 +22,7 @@ export interface HttpRequestDestination extends Omit<ConnectionEndpoint, "method
 }
 
 /** Uppercase HTTP token syntax, bounded for credential request policy. */
-export const staticKeyHttpMethodPattern = /^[!#$%&'*+.^_`|~0-9A-Z-]{1,16}$/;
+export const explicitHttpMethodPattern = /^[!#$%&'*+.^_`|~0-9A-Z-]{1,16}$/;
 
 /** Public metadata observed during MCP discovery. The administrator selects a subset. */
 export interface McpAuthorizationMetadata {
@@ -76,12 +76,17 @@ export interface StaticTemplateSettings extends TemplateBase {
   readonly mode: "static";
 }
 
+export interface GcpWorkloadIdentityTemplateSettings extends TemplateBase {
+  readonly mode: "gcp-workload-identity";
+}
+
 export interface OAuthTemplateSettings extends TemplateBase {
   readonly mode: "oauth";
   readonly oauthMetadata: OAuthTemplateMetadata;
 }
 
-export type ConnectionTemplateSettings = StaticTemplateSettings | OAuthTemplateSettings;
+export type ConnectionTemplateSettings =
+  StaticTemplateSettings | GcpWorkloadIdentityTemplateSettings | OAuthTemplateSettings;
 
 interface VersionFields {
   readonly templateId: string;
@@ -258,25 +263,29 @@ function validEndpoint(port: number, path: string): boolean {
   );
 }
 
-type DestinationProfile = "static" | OAuthTemplateMetadata["setup"];
+type DestinationProfile = "static" | "gcp-workload-identity" | OAuthTemplateMetadata["setup"];
+
+function requiresExplicitMethods(profile: DestinationProfile): boolean {
+  return profile === "static" || profile === "gcp-workload-identity";
+}
 
 function normalizeEndpointMethods(
   methods: readonly string[] | undefined,
   profile: DestinationProfile,
 ): readonly string[] | undefined {
-  if (methods === undefined && profile !== "static") {
+  if (methods === undefined && !requiresExplicitMethods(profile)) {
     return;
   }
   if (!Array.isArray(methods) || !methods.length || profile === "mcp_discovery") {
     throw new ConnectionTemplateValidationError(
       "destinations",
-      "Choose HTTP methods for static or manual OAuth destinations only.",
+      "Specify HTTP methods unless OAuth uses MCP discovery.",
     );
   }
-  if (profile === "static") {
+  if (requiresExplicitMethods(profile)) {
     if (
       !Array.from(methods).every(
-        (method) => typeof method === "string" && staticKeyHttpMethodPattern.test(method),
+        (method) => typeof method === "string" && explicitHttpMethodPattern.test(method),
       )
     ) {
       throw new ConnectionTemplateValidationError("destinations", "Use uppercase HTTP methods.");
@@ -308,16 +317,16 @@ export function normalizeConnectionDestinations(
       "Choose at least one HTTPS destination.",
     );
   }
+  const explicit = requiresExplicitMethods(profile);
   const destinations: ConnectionEndpoint[] = rows
     .map((row) => {
       const host = row.host.toLowerCase();
       const { port = 443, path = "/**" } = row;
-      const validHost =
-        profile === "static" ? isApprovedDestinationHost(host) : isDirectTemplateDnsHost(host);
+      const validHost = explicit ? isApprovedDestinationHost(host) : isDirectTemplateDnsHost(host);
       if (
         !validHost ||
         !validEndpoint(port, path) ||
-        (profile === "static" && (row.port === undefined || row.path === undefined))
+        (explicit && (row.port === undefined || row.path === undefined))
       ) {
         throw new ConnectionTemplateValidationError(
           "destinations",
@@ -348,10 +357,7 @@ export function normalizeConnectionDestinations(
     }
     unique.push(row);
   }
-  if (
-    profile === "static" &&
-    unique.reduce((count, row) => count + (row.methods?.length ?? 0), 0) > 128
-  ) {
+  if (explicit && unique.reduce((count, row) => count + (row.methods?.length ?? 0), 0) > 128) {
     throw new ConnectionTemplateValidationError(
       "destinations",
       "Choose at most 128 HTTP requests.",
@@ -412,7 +418,8 @@ export function connectionValuesChanged(
   }
   switch (saved.mode) {
     case "static":
-      return proposed.mode !== "static";
+    case "gcp-workload-identity":
+      return proposed.mode !== saved.mode;
     case "oauth":
       return (
         proposed.mode !== "oauth" ||

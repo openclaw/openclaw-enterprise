@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import {
   ANY_EXECUTABLE,
   STANDARD_HTTP_METHODS,
+  intersectCredentialRequests,
   requestCovered,
   type DeploymentCredentialBinding,
   type DeploymentRequestMatch,
@@ -749,15 +750,16 @@ export function managedMcpSlotAcceptsSource(
   const endpoint = install.endpoint;
   const destinationMatches = ({ host, port, path }: ConnectionEndpoint) =>
     host === endpoint.host && port === endpoint.port && pathCovered(endpoint.path, path);
-  if (source.type === "static") {
+  if (source.type === "static" || source.type === "gcp-workload-identity") {
     return (
-      template.mode === "static" &&
+      template.mode === source.type &&
       template.destinations.some(
         (destination) => destination.methods?.includes("POST") && destinationMatches(destination),
       )
     );
   }
   if (
+    source.type !== "oauth2-refresh-token" ||
     template.mode !== "oauth" ||
     template.oauthMetadata.setup !== "mcp_discovery" ||
     source.consent.kind !== "connection_template"
@@ -797,17 +799,28 @@ function acceptsManagedSource(
   }
   if (
     source.state !== "ready" ||
-    source.type !== "oauth2-refresh-token" ||
-    source.consent.kind !== "connection_template" ||
-    source.consent.revocationRequestedBy !== undefined ||
-    source.consent.revokedAt !== undefined ||
     !template ||
     template.templateId !== source.connectionTemplateId
   ) {
     return false;
   }
   const requests = manualSlotRequests(install, requirement);
-  return !!requests && matchesPluginTemplate(requests, template);
+  if (!requests) {
+    return false;
+  }
+  if (source.type === "gcp-workload-identity") {
+    return (
+      template.mode === source.type &&
+      intersectCredentialRequests(requests, template.destinations).length > 0
+    );
+  }
+  return (
+    source.type === "oauth2-refresh-token" &&
+    source.consent.kind === "connection_template" &&
+    source.consent.revocationRequestedBy === undefined &&
+    source.consent.revokedAt === undefined &&
+    matchesPluginTemplate(requests, template)
+  );
 }
 
 function manualSlotRequests(install: ManagedSkillInstall, slotId: string) {

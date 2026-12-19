@@ -1,5 +1,11 @@
 import { fixtureError as error, fixtureResponse as response } from "./preview-rules.mts";
-import { previewResearchAccount } from "./scenario-groups/credential-sources.mts";
+import {
+  previewResearchAccount,
+  previewVertexAccount,
+  previewWorkloadIdentity,
+  vertexBaseUrl,
+  vertexDestination,
+} from "./scenario-groups/credential-sources.mts";
 
 function entraEndpoints(audience: string) {
   const base = "https://login.microsoftonline.com/" + audience;
@@ -19,6 +25,7 @@ export function createConnectionTemplateFixture(
   createdAt: string,
   namespaceId: string,
   nextId: (prefix: string) => string,
+  administer: boolean,
 ) {
   const githubAppRegistration = {
     appId: "12345",
@@ -128,13 +135,17 @@ export function createConnectionTemplateFixture(
       },
     };
   }
-  function savedSettings(
-    oauthMetadata: Record<string, unknown> | undefined,
-    destinations?: unknown,
-  ) {
-    if (!oauthMetadata) {
-      return { mode: "static", destinations };
+  function savedSettings(body: Record<string, unknown>) {
+    const { mode, destinations, oauthMetadata } = body;
+    if (mode === "static" || mode === "gcp-workload-identity") {
+      return { mode, destinations };
     }
+    if (mode !== "oauth" || !isRecord(oauthMetadata)) {
+      throw new Error("Missing Template settings");
+    }
+    return savedOAuthSettings(oauthMetadata, destinations);
+  }
+  function savedOAuthSettings(oauthMetadata: Record<string, unknown>, destinations?: unknown) {
     if (oauthMetadata.setup !== "mcp_discovery") {
       return {
         mode: "oauth",
@@ -175,7 +186,7 @@ export function createConnectionTemplateFixture(
             templateId,
             version: 1,
             createdAt,
-            ...savedSettings({
+            ...savedOAuthSettings({
               setup: "mcp_discovery",
               serverUrl: observed.serverUrl,
               scopes: pluginConsent ? [] : ["messages.read"],
@@ -341,7 +352,7 @@ export function createConnectionTemplateFixture(
         templateId: googleTemplateId,
         version: 1,
         createdAt,
-        ...savedSettings({
+        ...savedOAuthSettings({
           setup: "mcp_discovery",
           authorizationParameters: { access_type: "offline", prompt: "consent", hd: "example.com" },
           mcpServers: Object.entries(scopes).map(([id, offered]) => ({
@@ -475,7 +486,57 @@ export function createConnectionTemplateFixture(
     );
   }
   const providers = new Map<string, Record<string, unknown>>();
-  if (mode === "model-providers") {
+  if (mode === "model-providers" || mode === "configured-openshell") {
+    const vertex = previewVertexAccount.consent;
+    const { connectionTemplateId, type } = previewWorkloadIdentity;
+    templates.push({
+      id: connectionTemplateId,
+      displayName: "Vertex AI",
+      createdAt,
+      current: {
+        templateId: connectionTemplateId,
+        version: 1,
+        createdAt,
+        mode: type,
+        destinations: [{ ...vertexDestination, methods: ["POST"] }],
+      },
+    });
+    templates.push({
+      id: previewVertexAccount.connectionTemplateId,
+      displayName: "Vertex sign-in",
+      createdAt,
+      current: {
+        ...existingGoogle.current,
+        templateId: previewVertexAccount.connectionTemplateId,
+        oauthMetadata: {
+          ...existingGoogle.current.oauthMetadata,
+          ...callbackSettings(false, vertex.issuer),
+          scopes: vertex.requestedScopes,
+        },
+        destinations: vertex.destinations,
+      },
+    });
+    oauthClients.push({
+      kind: "oauth2",
+      id: vertex.oauthClientId,
+      displayName: "Vertex client",
+      namespaceId,
+      issuer: vertex.issuer,
+      allowedTokenUrls: [vertex.tokenUrl],
+      clientId: vertex.clientId,
+      tokenEndpointAuthMethod: "client_secret_post",
+      createdAt,
+    });
+    const vertexId = "mpr_00000000-0000-4000-8000-000000000031";
+    providers.set(vertexId, {
+      id: vertexId,
+      displayName: "Vertex AI",
+      connectionTemplateIds: [connectionTemplateId, previewVertexAccount.connectionTemplateId],
+      baseUrl: vertexBaseUrl.href,
+      protocol: "openai-completions",
+      models: [{ id: "google/gemini-2.5-flash", name: "Gemini Flash" }],
+      settingsFingerprint: "31".repeat(32),
+    });
     const port = 8443;
     const { consent } = previewResearchAccount;
     const researchHost = "inference.research.example";
@@ -611,6 +672,7 @@ export function createConnectionTemplateFixture(
           (template) =>
             (!template.namespaceId || template.namespaceId === namespaceId) &&
             isRecord(template.current) &&
+            ((administer && !openShell) || template.current.mode !== "gcp-workload-identity") &&
             (!pluginId ||
               (query?.get("slotId") === "account" &&
                 accountPlugins.get(String(template.id)) === pluginId)),
@@ -831,17 +893,17 @@ export function createConnectionTemplateFixture(
         ) {
           return error(404, "RESOURCE_NOT_FOUND", "Connection template unavailable.");
         }
-        const { displayName, oauthMetadata, destinations } = body;
+        const { displayName, destinations } = body;
         if (typeof displayName === "string") {
           template.displayName = displayName;
         }
-        const sameStaticSettings =
-          body.mode === "static" &&
-          template.current.mode === "static" &&
+        const sameDestinations =
+          (body.mode === "static" || body.mode === "gcp-workload-identity") &&
+          template.current.mode === body.mode &&
           JSON.stringify(destinations) === JSON.stringify(template.current.destinations);
-        if (body.mode && !sameStaticSettings) {
+        if (body.mode && !sameDestinations) {
           template.current = {
-            ...savedSettings(isRecord(oauthMetadata) ? oauthMetadata : undefined, destinations),
+            ...savedSettings(body),
             templateId: template.id,
             version: template.current.version + 1,
             createdAt,
@@ -855,13 +917,13 @@ export function createConnectionTemplateFixture(
         return response(template);
       }
       if (path === "/connection-templates" && method === "POST") {
-        const { displayName, namespaceId, oauthMetadata, destinations } = body;
-        if (body.mode !== "static" && !isRecord(oauthMetadata)) {
+        const { displayName, namespaceId, oauthMetadata } = body;
+        if (body.mode === "oauth" && !isRecord(oauthMetadata)) {
           return error(400, "INVALID_ARGUMENT", "Missing oauthMetadata.");
         }
         const id = nextId("ctp");
         const current = {
-          ...savedSettings(isRecord(oauthMetadata) ? oauthMetadata : undefined, destinations),
+          ...savedSettings(body),
           templateId: id,
           version: 1,
           createdAt,

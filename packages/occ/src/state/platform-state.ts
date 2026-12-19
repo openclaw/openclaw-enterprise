@@ -1297,6 +1297,7 @@ function assertCredentialSource(source: CredentialSource): void {
       Object.values(backendRef).every((value) => typeof value === "string" && value.length > 0));
   const validOwner =
     (source.type === "static" ||
+      source.type === "gcp-workload-identity" ||
       source.type === "oauth2-refresh-token" ||
       (source.type === "github-app-installation" &&
         typeof source.credentialClientId === "string" &&
@@ -2339,18 +2340,15 @@ function repositories(
                 nextRefreshAt: schedule.nextRefreshAt,
               };
       snapshot.connectionTokenCustody.set(key, storedCopy(next));
-      if (typeof schedule === "object") {
-        await recordGrantedScopes(namespaceId, sourceId, schedule.grantedScopes);
-      }
     },
-    listDueOAuthSources: async (tokenServiceInstanceId, limit, afterSourceId) =>
+    listDueAccessTokenSources: async (tokenServiceInstanceId, limit, afterSourceId) =>
       [...snapshot.credentialSources.values()]
         .filter(
           (s) =>
-            s.type === "oauth2-refresh-token" &&
+            (s.type === "gcp-workload-identity" ||
+              (s.type === "oauth2-refresh-token" && !s.consent.revocationRequestedBy)) &&
             s.tokenServiceInstanceId === tokenServiceInstanceId &&
             s.state === "ready" &&
-            !s.consent.revocationRequestedBy &&
             s.id > (afterSourceId ?? "") &&
             (snapshot.connectionTokenCustody.get(agentKey(s.namespaceId, s.id))?.nextRefreshAt ??
               "~") <= new Date().toISOString(),

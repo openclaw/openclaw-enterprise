@@ -133,6 +133,7 @@ export function modelProviderRequestApproved(
   }
   return (
     (template.mode === "static" ||
+      template.mode === "gcp-workload-identity" ||
       (template.mode === "oauth" &&
         template.oauthMetadata.setup === "manual" &&
         template.oauthMetadata.configured)) &&

@@ -61,6 +61,8 @@ export const ConnectionTemplatesMobile = story("credentialsTemplateCatalog", {
   frameHeight: "844px",
 });
 export const CreateStaticTemplate = story("credentialsStaticTemplateCreate");
+export const WorkloadIdentityTemplate = story("credentialsWorkloadIdentityTemplate");
+export const OpenShellWorkloadIdentity = story("credentialsOpenShellWorkloadIdentity");
 export const EditStaticTemplate = story("credentialsStaticTemplateEdit");
 export const GoogleOAuthTemplate = story("credentialsGoogleTemplate");
 export const UnconfirmedTemplateSave = story("credentialsUnconfirmedTemplate");
@@ -96,3 +98,5 @@ export const GitHubAppVerificationFailed = story("credentialsGitHubAppVerificati
 export const RotateGitHubAppKey = story("credentialsRotateGitHubApp");
 export const RotateAfterApprovalChange = story("credentialsRotateAfterApprovalChange");
 export const MemberAccess = story("credentialsMemberAccess");
+
+export const CredentialsWorkloadIdentity = story("credentialsWorkloadIdentity");

@@ -154,7 +154,7 @@ export function createModelProviderOperations({
         const template = await state.connectionTemplates.lockConnectionTemplate(id);
         if (!providerTemplateApproved(provider, template)) {
           throw new ResourceStateConflictError(
-            "Choose Installation static or manual OAuth Connection Templates that each approve this inference POST.",
+            "Choose Installation Connection Templates that each approve this inference POST.",
             [
               {
                 path: `/connectionTemplateIds/${input.connectionTemplateIds.indexOf(id)}`,

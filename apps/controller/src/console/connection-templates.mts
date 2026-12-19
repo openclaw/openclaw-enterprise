@@ -35,10 +35,29 @@ type Context = Pick<ConsolePageContext, "request" | "isCurrent">;
 type TemplateNamespace = Pick<Namespace, "id" | "name">;
 type TemplatePrefill = { issuer?: string; tokenUrl?: string; mcpServerUrl?: string };
 type TemplateMode = ConnectionTemplate["current"]["mode"];
-export const templateAuthentication = {
+const templateAuthentication = {
   oauth: { label: "OAuth", credential: "OAuth account" },
   static: { label: "Static Template", credential: "API key" },
+  "gcp-workload-identity": {
+    label: "Google workload identity",
+    credential: "Google workload identity",
+  },
 } satisfies Record<TemplateMode, { label: string; credential: string }>;
+
+export function templateChoiceLabel(
+  template: ConnectionTemplate,
+  choices: readonly ConnectionTemplate[],
+  compact = false,
+) {
+  const { id, displayName, current } = template;
+  const others = choices.filter((t) => t.id !== id && t.displayName === displayName);
+  if (compact && !others.length) {
+    return displayName;
+  }
+  const { credential } = templateAuthentication[current.mode];
+  const duplicate = others.some((t) => t.current.mode === current.mode);
+  return `${displayName} · ${credential}` + (duplicate ? " · " + id : "");
+}
 
 const GITHUB_DESTINATION_HOSTS = new Set(["github.com", "api.github.com"]);
 const GITHUB_DESTINATION_HINT =
@@ -523,7 +542,7 @@ export function openConnectionTemplateEditor(
     examples?: readonly TemplateDraft[];
     initialAvailability?: string | null;
     lockAvailability?: boolean;
-    lockAuthentication?: boolean;
+    modes?: readonly TemplateMode[];
     example?: TemplateDraft | undefined;
     currentNamespace: string | null;
     template?: ConnectionTemplate | undefined;
@@ -553,12 +572,15 @@ export function openConnectionTemplateEditor(
     scope.value = options.initialAvailability ?? installationWide;
     scope.disabled = !!options.lockAvailability;
   }
+  const modes = options.modes ?? (Object.keys(templateAuthentication) as TemplateMode[]);
   const mode = element(
     "select",
-    { id: "connection-template-authentication", disabled: !!template },
-    ...Object.entries(templateAuthentication).map(([value, { label }]) => option(value, label)),
+    { id: "connection-template-authentication", disabled: !!template || modes.length === 1 },
+    ...modes.map((value) => option(value, templateAuthentication[value].label)),
   );
-  mode.value = version?.mode ?? "oauth";
+  if (version) {
+    mode.value = version.mode;
+  }
   const oauthSetup = element(
     "select",
     { id: "connection-template-oauth-setup" },
@@ -594,12 +616,12 @@ export function openConnectionTemplateEditor(
       oauthVersion.oauthMetadata.useSharedCallback,
   });
   const destinations = destinationEditor(oauthVersion?.destinations ?? [], markEdited);
-  const staticDestinations = destinationEditor(
-    version?.mode === "static" ? version.destinations : [],
+  const explicitDestinations = destinationEditor(
+    version && version.mode !== "oauth" ? version.destinations : [],
     markEdited,
     true,
   );
-  staticDestinations.element.open = true;
+  explicitDestinations.element.open = true;
   const manual = element(
     "fieldset",
     { className: "connection-template-fields" },
@@ -688,7 +710,7 @@ export function openConnectionTemplateEditor(
   callback.append(oauthVersion ? oauthCallback(oauthVersion) : saveHint);
   const save = button(
     template
-      ? version?.mode === "static"
+      ? version?.mode !== "oauth"
         ? "Save changes"
         : "Save new version"
       : "Create template",
@@ -711,16 +733,16 @@ export function openConnectionTemplateEditor(
       help: "Enter one name=value per line for additional provider consent parameters.",
     }),
   );
-  const staticFields = element(
+  const destinationFields = element(
     "fieldset",
     { className: "connection-template-fields" },
-    element("legend", {}, "Static Template destinations"),
+    element("legend", {}, "Allowed requests"),
     element(
       "p",
       { className: "hint" },
       "Select at least one method per destination. Separate other methods with commas, e.g. OPTIONS, REPORT. End a path with /** to include its subtree.",
     ),
-    staticDestinations.element,
+    explicitDestinations.element,
   );
   const nameField = field({ label: "Template name", control: name });
   const availabilityField = field({ label: "Template availability", control: scope });
@@ -738,7 +760,7 @@ export function openConnectionTemplateEditor(
           "Sign in again to grant access to new servers or scopes. Then select the new account on the Agent.",
         )
       : null,
-    mcpFields ? null : staticFields,
+    mcpFields ? null : destinationFields,
     mcpFields ? callback : oauthFields,
   );
   if (mcpFields) {
@@ -763,7 +785,7 @@ export function openConnectionTemplateEditor(
   inputs.addEventListener("input", markEdited);
   inputs.addEventListener("change", markEdited);
   function markEdited() {
-    if (mode.value === "static") {
+    if (mode.value !== "oauth") {
       status.textContent = "";
     }
     // The provider settings may change the callback. Only show it for saved settings.
@@ -822,8 +844,7 @@ export function openConnectionTemplateEditor(
     }
   }
   function showMode() {
-    const isStatic = mode.value === "static";
-    staticFields.hidden = staticFields.disabled = !isStatic;
+    destinationFields.hidden = destinationFields.disabled = mode.value === "oauth";
     oauthFields.hidden = oauthFields.disabled = mode.value !== "oauth";
     const isManual = oauthSetup.value === "manual";
     manual.hidden = manual.disabled = !isManual;
@@ -884,7 +905,7 @@ export function openConnectionTemplateEditor(
     }
   });
   async function submit() {
-    const isStatic = mode.value === "static";
+    const requiresMethods = mode.value !== "oauth";
     if (
       busy ||
       uncertain ||
@@ -893,8 +914,8 @@ export function openConnectionTemplateEditor(
         name,
         ...(mcpFields
           ? []
-          : isStatic
-            ? staticDestinations.controls()
+          : requiresMethods
+            ? explicitDestinations.controls()
             : [
                 scopes,
                 ...(oauthSetup.value === "manual"
@@ -936,8 +957,8 @@ export function openConnectionTemplateEditor(
     }
     const configuredScopes =
       scopeSelection.value === "restricted" ? [...new Set(scopes.value.trim().split(/\s+/))] : [];
-    const staticValues = staticDestinations.values();
-    if (isStatic && staticValues.some((row) => !row.methods?.length)) {
+    const explicitValues = explicitDestinations.values();
+    if (requiresMethods && explicitValues.some((row) => !row.methods?.length)) {
       status.textContent = "Select at least one HTTP method for each destination.";
       return;
     }
@@ -952,7 +973,11 @@ export function openConnectionTemplateEditor(
         ? sharedCallback.checked
         : observed?.authorizationResponseIssParameterSupported === true;
     const settings = {
-      static: () => ({ mode: "static" as const, destinations: staticValues }),
+      static: () => ({ mode: "static" as const, destinations: explicitValues }),
+      "gcp-workload-identity": () => ({
+        mode: "gcp-workload-identity" as const,
+        destinations: explicitValues,
+      }),
       oauth: oauthSettings,
     } satisfies { [M in TemplateMode]: () => { mode: M } };
     const body = {
@@ -1005,20 +1030,20 @@ export function openConnectionTemplateEditor(
         return;
       }
       // Never offer a callback or prefill a Client for different provider settings.
-      const settingsMatch = isStatic
-        ? saved.current.mode === "static" &&
-          destinationKeys(saved.current.destinations) === destinationKeys(staticValues)
-        : isOAuthTemplate(saved) &&
-          saved.current.oauthMetadata.configured &&
-          body.mode === "oauth" &&
-          saved.current.oauthMetadata.setup === body.oauthMetadata.setup &&
-          (selectedServers
-            ? saved.current.oauthMetadata.issuer === mcpIssuer &&
-              confirmedMcpServers(saved.current, selectedServers)
-            : saved.current.oauthMetadata.useSharedCallback === useSharedCallback &&
-              saved.current.oauthMetadata.issuer === provider?.issuer &&
-              saved.current.oauthMetadata.authorizationUrl === provider?.authorizationUrl &&
-              saved.current.oauthMetadata.tokenUrl === provider?.tokenUrl);
+      const settingsMatch =
+        body.mode !== "oauth"
+          ? saved.current.mode === body.mode &&
+            destinationKeys(saved.current.destinations) === destinationKeys(explicitValues)
+          : isOAuthTemplate(saved) &&
+            saved.current.oauthMetadata.configured &&
+            saved.current.oauthMetadata.setup === body.oauthMetadata.setup &&
+            (selectedServers
+              ? saved.current.oauthMetadata.issuer === mcpIssuer &&
+                confirmedMcpServers(saved.current, selectedServers)
+              : saved.current.oauthMetadata.useSharedCallback === useSharedCallback &&
+                saved.current.oauthMetadata.issuer === provider?.issuer &&
+                saved.current.oauthMetadata.authorizationUrl === provider?.authorizationUrl &&
+                saved.current.oauthMetadata.tokenUrl === provider?.tokenUrl);
       if (
         !saved.id ||
         !Number.isSafeInteger(saved.current.version) ||
@@ -1105,7 +1130,7 @@ export function openConnectionTemplateEditor(
       sharedCallback.checked = provider?.useSharedCallback ?? false;
       destinations.reset(provider ? routes : []);
       destinations.element.open = true;
-      staticDestinations.reset(draft?.mode === "static" ? routes : []);
+      explicitDestinations.reset(draft?.mode !== "oauth" ? routes : []);
       importedIssuer = oauth?.setup === "mcp_discovery" ? oauth.issuer : undefined;
       server.value = oauth?.setup === "mcp_discovery" ? oauth.serverUrl : "";
       observed = undefined;
@@ -1122,6 +1147,9 @@ export function openConnectionTemplateEditor(
         trigger.focus();
       }
       const importer = templateImport((draft) => {
+        if (!modes.includes(draft.mode)) {
+          return "To connect an account, import an OAuth template.";
+        }
         finish();
         apply(draft);
         if (dialog.open) {
@@ -1171,9 +1199,7 @@ export function openConnectionTemplateEditor(
         start.value = previous;
         importJson(start, showImported);
       });
-    } else if (options.lockAuthentication) {
-      mode.disabled = true;
-    } else {
+    } else if (modes.includes("oauth")) {
       const load = button("Import JSON", () => importJson(load), {
         tone: "link",
         size: "sm",

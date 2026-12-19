@@ -476,3 +476,6 @@ export const RosterModelPrimary = {
 };
 
 export const CreateOAuthStartNavigation = story("createOAuthStartNavigation");
+
+export const CreateWorkloadIdentityEnrollment = story("createWorkloadIdentityEnrollment");
+export const CreateWorkloadIdentityProvider = story("createWorkloadIdentityProvider");

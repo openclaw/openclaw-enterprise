@@ -440,10 +440,10 @@ export function createAgentCredentialAccess({
       );
     }
     const current = template.current;
-    if (source.type === "static") {
-      if (current.mode !== "static") {
+    if (source.type === "static" || source.type === "gcp-workload-identity") {
+      if (current.mode !== source.type) {
         throw new ResourceStateConflictError(
-          `The static ${label} Source requires a Static Template.`,
+          `The ${label} Source and its Connection Template must use the same authentication method.`,
         );
       }
       return { template };
@@ -524,6 +524,11 @@ export function createAgentCredentialAccess({
     plannedApiKey = false,
   ) {
     if (id === undefined) {
+      if (source?.type === "gcp-workload-identity") {
+        throw new ResourceStateConflictError(
+          "Select a Model Provider for this Google workload identity.",
+        );
+      }
       if (
         source?.type === "oauth2-refresh-token" &&
         source.consent.kind === "connection_template"

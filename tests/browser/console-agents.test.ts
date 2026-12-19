@@ -53,7 +53,9 @@ import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
 import { InMemoryPlatformState } from "../../packages/occ/src/index.ts";
 import { apiErrorResponse, proxyErrorResponse } from "../helpers/api-error-response.ts";
+import { googleWorkloadIdentity } from "../helpers/google-workload-identity.ts";
 import { modelAccount } from "../helpers/model-account.ts";
+import { responseTo } from "./console-action-helpers.ts";
 import { createProxyModelFixture } from "./console-proxy-model-fixture.ts";
 import {
   accessBindingPostRequests,
@@ -2682,12 +2684,47 @@ test("Create Agent applies the Vertex AI preset and preserves the endpoint model
   await editor.getByLabel("Location").fill("us-central1");
   await apply.click();
   await editor.getByRole("button", { name: "Create connection template" }).click();
+  await page
+    .getByRole("dialog", { name: "Create connection template" })
+    .getByLabel("Authentication method")
+    .selectOption("gcp-workload-identity");
   await page.getByRole("button", { name: "Create template", exact: true }).click();
-  await editor.getByRole("checkbox", { name: "Google Vertex AI · API key" }).waitFor();
+  await editor
+    .getByRole("checkbox", { name: "Google Vertex AI · Google workload identity" })
+    .waitFor();
   await save.click();
   await page.getByText("Model provider saved. Choose a matching Model credential.").waitFor();
-  await enterModelCredential(page, "test-key");
+
+  // The provider has no Static Template. The Google SDK uses simulated GKE metadata and IAM.
+  const account = "research@project.iam.gserviceaccount.com";
+  const issuer = await googleWorkloadIdentity(t, account, "/unused");
+  issuer.useGke();
+  issuer.gke.email = issuer.gke.pool;
+  const picker = page.getByLabel("Model credential", { exact: true });
+  await picker.selectOption("new");
+  const dialog = page.getByRole("dialog", { name: "Create Credential Source" });
+  const email = dialog.getByLabel("Google service account email");
+  const submit = dialog.getByRole("button", { name: "Create Source", exact: true });
+  // Google rejected the target before the Source was saved. Correct it in the same draft.
+  await email.fill("denied@project.iam.gserviceaccount.com");
+  await submit.click();
+  await dialog.getByRole("alert").waitFor();
+  assert.match(await dialog.innerText(), /Could not obtain a Google access token/);
+  assert.ok(await submit.isEnabled());
+  await email.fill(account);
+  const registering = responseTo(
+    page,
+    "POST",
+    `${fixture.origin}/namespaces/${namespace.id}/credential-sources`,
+  );
+  await submit.click();
+  const registered = await registering;
+  assert.equal(registered.status(), 201, await registered.text());
+  const sourceId = (await registered.json()).data.id;
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal(await picker.inputValue(), sourceId);
   const agent = await createAgentThroughForm(page, fixture, namespace.id);
+  assert.deepEqual(agent.harnessAuth, { method: "credential_source", sourceId });
   const { data: provider } = await fixture.request(
     "GET",
     `/model-providers/${agent.modelProviderId}`,

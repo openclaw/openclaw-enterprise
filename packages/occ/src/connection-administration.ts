@@ -48,10 +48,10 @@ async function effectiveConnectionTemplate(
   template: TemplateInput,
   discover: DiscoverMcp,
 ): Promise<ConnectionTemplateSettings> {
-  if (template.mode === "static") {
+  if (template.mode !== "oauth") {
     return {
-      mode: "static",
-      destinations: normalizeConnectionDestinations(template.destinations, "static"),
+      mode: template.mode,
+      destinations: normalizeConnectionDestinations(template.destinations, template.mode),
     };
   }
   try {

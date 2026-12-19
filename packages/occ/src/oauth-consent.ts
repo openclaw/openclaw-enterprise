@@ -161,13 +161,15 @@ export interface PluginTemplateFilter {
 
 interface OAuthConsentDependencies
   extends
-    Pick<ControllerAuthority, "authorize">,
+    Pick<ControllerAuthority, "authorize" | "authorizationDecision">,
     Pick<ControllerTransactions, "read" | "transact"> {
+  readonly installationId: string;
   readonly pluginDrivers: () => readonly PluginDriver[];
   readonly holdNamespaceAuthority: IAMPolicyOperations["holdNamespaceAuthority"];
   readonly iamPolicyDriver: (
     method: "createNamespaceAccessBinding" | "createNamespaceRole",
   ) => IAMDriver;
+  readonly hasTokenService: () => boolean;
   readonly selectedTokenServiceDriver: () => TokenServiceDriver;
   readonly currentTokenServiceInstanceId: () => string;
   readonly oauthIssuer: OAuthIssuerOperations | undefined;
@@ -192,11 +194,29 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
     await authorizeCreate(principalId, namespaceId);
     return deps.read(async (state) => {
       await exactNamespace(state, namespaceId);
+      if (!deps.hasTokenService()) {
+        return [];
+      }
+      const { sourceRegistrationTypes } = deps.selectedTokenServiceDriver();
       const templates = await state.connectionTemplates.listConnectionTemplates();
       const visible = templates.filter(
-        (template) => template.namespaceId === undefined || template.namespaceId === namespaceId,
+        ({ namespaceId: scope, current }) =>
+          (scope === undefined || scope === namespaceId) &&
+          sourceRegistrationTypes.includes(
+            current.mode === "oauth" ? "oauth2-refresh-token" : current.mode,
+          ),
       );
       if (!slot) {
+        // This is the Source creation picker, not the catalog of usable providers.
+        if (visible.some((t) => t.current.mode === "gcp-workload-identity")) {
+          const { decision } = await deps.authorizationDecision(principalId, "administer", {
+            kind: "installation",
+            id: deps.installationId,
+          });
+          if (!decision.allowed) {
+            return visible.filter((t) => t.current.mode !== "gcp-workload-identity");
+          }
+        }
         return visible;
       }
       const requirements = deps
@@ -246,7 +266,7 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
     audit?: () => AuditEvent,
   ) {
     await authorizeCreate(principalId, input.namespaceId);
-    deps.selectedTokenServiceDriver();
+    const owner = deps.selectedTokenServiceDriver();
     return deps.transact(async (state) => {
       const namespace = await lockNamespace(state, input.namespaceId);
       if (namespace.status !== "ready") {
@@ -278,7 +298,7 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
       // Native renewal has one string per OAuth parameter. It cannot repeat resource.
       if (
         (selectedMcpServers(version, selectedScopes)?.length ?? 0) > 1 &&
-        deps.selectedTokenServiceDriver().implementation === "openshell/token-service"
+        owner.implementation === "openshell/token-service"
       ) {
         throw new ConnectionTemplateValidationError(
           "selectedScopes",
@@ -555,6 +575,7 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
     const expectedOwner = client.tokenEndpointAuthMethod === "none" ? undefined : instanceId;
     return (
       (client.namespaceId === undefined || client.namespaceId === namespaceId) &&
+      owner.sourceRegistrationTypes.includes("oauth2-refresh-token") &&
       supportsClientRegistration(owner, client) &&
       client.tokenServiceInstanceId === expectedOwner &&
       matchesOAuthTemplate(client, version)
