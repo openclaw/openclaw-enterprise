@@ -91,7 +91,6 @@ import {
   agentRuntimeConfiguration,
   GATEWAY_MANAGED_MODE_UNSUPPORTED,
   requireDedicatedNativeSupport,
-  requirePiWithoutSandbox,
   requireSandboxExecutionMode,
   resolveAgentHarness,
   renderNamedModelProvider,
@@ -1881,7 +1880,6 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       // topology deployable, so the refusal the operator can act on must surface first. A
       // missing Sandbox Driver is a permanent 409 here; provisioning handoff reaches this only
       // after fenceAgentProvisioning applied the stored-work check, which stays a retryable 503.
-      requirePiWithoutSandbox(requestedHarness, sandbox);
       requireDedicatedNativeSupport(requestedHarness, sandbox, dependencies.nativeWorkers, {
         configuration: configuration.values,
       });

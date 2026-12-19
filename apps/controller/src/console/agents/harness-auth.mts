@@ -39,7 +39,7 @@ export function configuredModel(values: unknown) {
 }
 
 // Display native model policy; deployment admission owns full Configuration validation.
-export function configuredHarnessId(values: unknown): "codex" | "openclaw" | "pi" | undefined {
+export function configuredHarnessId(values: unknown): "codex" | "openclaw" | undefined {
   const { agents, models } = responseFields(values);
   const agentPolicy = responseFields(agents);
   const defaults = responseFields(agentPolicy.defaults);
@@ -71,7 +71,7 @@ export function configuredHarnessId(values: unknown): "codex" | "openclaw" | "pi
   );
   if (runtimes.size === 1) {
     const [runtime] = runtimes;
-    return runtime === "codex" || runtime === "openclaw" || runtime === "pi" ? runtime : undefined;
+    return runtime === "codex" || runtime === "openclaw" ? runtime : undefined;
   }
   return runtimes.size === 0 && !provider && !["openai", "codex"].includes(providerId)
     ? "openclaw"

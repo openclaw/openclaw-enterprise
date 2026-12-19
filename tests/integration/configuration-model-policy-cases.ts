@@ -318,17 +318,14 @@ export function registerConfigurationModelPolicyCases(fixtures: ModelPolicyFixtu
         "a runtime id that no Harness implements",
         {
           agents: {
-            defaults: { model: "openai/gpt-4.1", models: runtime("openai/gpt-4.1", "other") },
+            defaults: { model: "openai/gpt-4.1", models: runtime("openai/gpt-4.1", "pi") },
           },
         },
         runtimeIdUnsupported(defaultPolicy),
       ],
       [
         "a provider runtime id that no Harness implements",
-        {
-          ...runtimeSelected,
-          models: { providers: { openai: { agentRuntime: { id: "other" } } } },
-        },
+        { ...runtimeSelected, models: { providers: { openai: { agentRuntime: { id: "pi" } } } } },
         runtimeIdUnsupported("models.providers.openai"),
       ],
       // Each policy names one runtime, so no single model conflicts: the primary and its fallback

@@ -24,15 +24,7 @@ interface CodexAppServer extends CodexSettings {
   readonly kind: "codex-app-server";
 }
 
-interface PiAcp {
-  readonly kind: "pi-acp";
-  readonly baseUrl: string;
-  readonly api: "openai-completions" | "openai-responses";
-  readonly modelId: string;
-  readonly modelIds: readonly string[];
-}
-
-export type HarnessProgram = NativeWorker | CodexAppServer | PiAcp;
+export type HarnessProgram = NativeWorker | CodexAppServer;
 export type HarnessOwner = HarnessRuntime<unknown>["kind"];
 
 export interface HarnessNode {
@@ -67,9 +59,6 @@ export function harnessCommand(
           workspaceSetup,
           providerOwned ? { environment: "OPENCLAW_WORKSPACE_DIR" } : "/home/node/workspace",
         );
-  if (program.kind === "pi-acp") {
-    return ["/usr/local/bin/node", "/etc/pi-bridge/listener.mjs"];
-  }
   const entrypoint = match(program)
     .with({ kind: "native-worker" }, () => nativeWorkerEntrypoint(inlineMcp))
     .with({ kind: "codex-app-server" }, (codex) =>

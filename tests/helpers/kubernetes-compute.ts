@@ -21,7 +21,6 @@ interface TestKubernetesComputeDriverOptions {
   modelProvider?: ModelProviderConfiguration | undefined;
   servicePrincipalCredentials?:
     KubernetesComputeDriverOptions["servicePrincipalCredentials"] | undefined;
-  readonly executionCluster?: boolean | undefined;
   readonly sandboxDriver?: DriverSelection["sandboxDriver"];
   readonly credentialDeliveryRegistration?: DriverSelection["credentialDeliveryRegistration"];
   scratchVolumes?: NonNullable<KubernetesComputeDriverOptions["runtime"]>["scratchVolumes"];
@@ -60,7 +59,6 @@ export function createTestKubernetesComputeDriver(
     gatewayTrustedProxyCidrs = ["127.0.0.1/32"],
     modelProvider,
     servicePrincipalCredentials = { mode: "disabled" },
-    executionCluster = false,
     sandboxDriver,
     credentialDeliveryRegistration,
     scratchVolumes,
@@ -86,29 +84,6 @@ export function createTestKubernetesComputeDriver(
               gatewayNamespace: "controller",
               envoyNamespace: "envoy",
             },
-            ...(executionCluster
-              ? {
-                  executionCluster: {
-                    authentication: {
-                      mode: "kubeconfig",
-                      ...conformanceKubeconfig,
-                      context: "execution",
-                    },
-                    harnessRouting: {
-                      hostname: "harness.example.test",
-                      gatewayName: "gateways",
-                      gatewayNamespace: "controller",
-                      envoyNamespace: "envoy",
-                    },
-                    network: {
-                      dns: { namespace: "kube-system", podLabels: { app: "dns" } },
-                      harnessEndpointCidrs: ["192.0.2.2/32"],
-                      gatewayEndpointCidrs: ["192.0.2.1/32"],
-                      pluginStatusProxySourceCidrs: ["192.0.2.2/32"],
-                    },
-                  },
-                }
-              : {}),
           }
         : {}),
       authentication,

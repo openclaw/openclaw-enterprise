@@ -14,12 +14,6 @@ export const PRODUCTION_HARNESS_DESCRIPTOR: HarnessDescriptor = Object.freeze({
   version: "1.0.0",
 });
 
-/** Dedicated Pi execution. The listener that reaches Pi is not started by Compute yet. */
-export const PI_HARNESS_DESCRIPTOR: HarnessDescriptor = Object.freeze({
-  id: "pi",
-  version: "1.0.0",
-});
-
 export function resolveApprovedHarness(
   harnessId: string,
   executionMode: HarnessExecutionMode,
@@ -27,7 +21,6 @@ export function resolveApprovedHarness(
   return match(openClawProgram({ id: harnessId, mode: executionMode }))
     .with("gateway", "native-worker", () => DEVELOPMENT_HARNESS_DESCRIPTOR)
     .with("codex-app-server", () => PRODUCTION_HARNESS_DESCRIPTOR)
-    .with("pi-acp", () => PI_HARNESS_DESCRIPTOR)
     .with(undefined, () => undefined)
     .exhaustive();
 }

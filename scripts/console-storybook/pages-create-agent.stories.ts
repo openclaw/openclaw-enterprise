@@ -386,7 +386,6 @@ export const CreateModels = {
   ...story("createModels"),
   name: "Model choices before credential entry",
 };
-export const CreateDedicatedPi = { ...story("createDedicatedPi"), name: "Dedicated Pi" };
 export const CreateModelManual = { ...story("createModelManual"), name: "Enter another model ID" };
 export const CreateGrantDenied = { ...story("createGrantDenied"), name: "Credential access retry" };
 export const CreateInvalid = { ...story("createInvalid"), name: "Invalid JSON" };

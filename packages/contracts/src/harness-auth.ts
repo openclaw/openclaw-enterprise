@@ -29,7 +29,7 @@ export function startupModelSourceAuth(
   auth: HarnessAuthSnapshot | undefined,
 ) {
   if (
-    (harness?.id === "codex" || harness?.id === "pi") &&
+    harness?.id === "codex" &&
     harness.mode === "dedicated" &&
     auth?.method === "credential_source" &&
     auth.startup

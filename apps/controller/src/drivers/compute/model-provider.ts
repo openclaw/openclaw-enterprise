@@ -174,7 +174,7 @@ export function modelProviderConfiguration(
       "Codex requires runtime.modelProvider.protocol to be openai-responses.",
     );
   }
-  if (harness.id === "codex" || harness.id === "pi") {
+  if (harness.id === "codex") {
     return configuration;
   }
   const models = asRecord(configuration.models);

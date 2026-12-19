@@ -79,7 +79,6 @@ export type HarnessResolver = (
 const HARNESS_DISPLAY_NAMES: Readonly<Record<string, string>> = Object.freeze({
   codex: "Codex",
   openclaw: "OpenClaw",
-  pi: "Pi",
 });
 
 // Agent save and deploy admission apply these rules to the same pair, with the same message.
@@ -222,18 +221,6 @@ export function validateComputeAgentProvisioning(
     }
     throw new ComputeProvisioningRefusedError(error);
   }
-}
-
-export function requirePiWithoutSandbox(
-  harness: Readonly<Pick<RevisionHarnessDescriptor, "id">>,
-  sandbox: SandboxDriver | undefined,
-): void {
-  if (harness.id !== "pi" || sandbox === undefined) {
-    return;
-  }
-  throw new ConfigurationHarnessError(
-    "Dedicated Pi does not use a Sandbox Driver. Remove the Sandbox Driver and deploy again.",
-  );
 }
 
 export function requireDedicatedNativeSupport(

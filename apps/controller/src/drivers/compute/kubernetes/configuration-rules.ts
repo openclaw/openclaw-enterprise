@@ -861,7 +861,7 @@ export function requireHarnessCredentialBinding(
 
 /** The Harness topologies Kubernetes Compute runs. */
 export type KubernetesHarnessTopology =
-  "embedded OpenClaw" | "Dedicated OpenClaw" | "Dedicated Codex" | "Dedicated Pi";
+  "embedded OpenClaw" | "Dedicated OpenClaw" | "Dedicated Codex";
 
 // The Harness authentication methods Kubernetes Compute delivers to each topology.
 // Admission checks the selected delivery dependencies separately.
@@ -869,7 +869,6 @@ const HARNESS_AUTH_METHODS: Readonly<Record<KubernetesHarnessTopology, readonly 
   "embedded OpenClaw": ["credential_source"],
   "Dedicated OpenClaw": ["credential_source"],
   "Dedicated Codex": ["codex_pat", "credential_source"],
-  "Dedicated Pi": ["credential_source"],
 };
 
 /** The `requireHarnessAuthMethod` rule for an Agent's topology on Kubernetes Compute. */
@@ -881,9 +880,6 @@ export function kubernetesHarnessAuthMethods(
     topology,
     accepted: HARNESS_AUTH_METHODS[topology],
     // Codex runs only dedicated, so its execution mode is not a fix.
-    fix:
-      topology === "Dedicated Codex" || topology === "Dedicated Pi"
-        ? "harnessAuth"
-        : "harnessAuth or executionMode",
+    fix: topology === "Dedicated Codex" ? "harnessAuth" : "harnessAuth or executionMode",
   };
 }

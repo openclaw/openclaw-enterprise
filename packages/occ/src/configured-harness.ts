@@ -33,12 +33,9 @@ function configuredRuntime(value: unknown, policy: () => string): string | undef
     return undefined;
   }
   const runtime = asRecord(runtimeValue);
-  if (
-    runtime === undefined ||
-    (runtime.id !== "openclaw" && runtime.id !== "codex" && runtime.id !== "pi")
-  ) {
+  if (runtime === undefined || (runtime.id !== "openclaw" && runtime.id !== "codex")) {
     throw new ConfigurationHarnessError(
-      configurationSettingMessage(`${policy()}.agentRuntime.id`, "must be openclaw, codex, or pi"),
+      configurationSettingMessage(`${policy()}.agentRuntime.id`, "must be openclaw or codex"),
     );
   }
   return runtime.id;
@@ -46,16 +43,9 @@ function configuredRuntime(value: unknown, policy: () => string): string | undef
 
 // The runtime a policy sets, or undefined when it sets none or one configuredRuntime refuses: it
 // reads a policy for an offer, so it never refuses one itself.
-function policyRuntime(value: unknown): "openclaw" | "codex" | "pi" | undefined {
+function policyRuntime(value: unknown): "openclaw" | "codex" | undefined {
   const id = asRecord(asRecord(value)?.agentRuntime)?.id;
-  return id === "openclaw" || id === "codex" || id === "pi" ? id : undefined;
-}
-
-function offeredRuntime(
-  runtime: "openclaw" | "codex" | "pi" | undefined,
-  choices: ReadonlyArray<"openclaw" | "codex">,
-): runtime is "openclaw" | "codex" {
-  return (runtime === "openclaw" || runtime === "codex") && choices.includes(runtime);
+  return id === "openclaw" || id === "codex" ? id : undefined;
 }
 
 // Whether Codex runs a model of a provider under this Configuration: a model of its own provider,
@@ -698,14 +688,14 @@ function resolveModelPolicy(
       const selected = [...elsewhere.map(policyRuntime), providerRuntime(model)].find(
         (runtime) => runtime !== undefined,
       );
-      if (offeredRuntime(selected, choices)) {
+      if (selected !== undefined && choices.includes(selected)) {
         return `set it to ${selected}, the runtime other settings select for the primary model`;
       }
       const listedRuntime = Object.entries(listed)
         .filter(([other]) => other !== model && splitModelRef(other).provider === providerId)
         .map(([, policy]) => policyRuntime(policy))
         .find((runtime) => runtime !== undefined);
-      if (offeredRuntime(listedRuntime, choices)) {
+      if (listedRuntime !== undefined && choices.includes(listedRuntime)) {
         return `set it to ${listedRuntime}, the runtime the listed models use`;
       }
       return setRuntime(choices, providerId);
@@ -904,7 +894,9 @@ function resolveModelPolicy(
         missing = providerPath();
       }
       const choices = runtimeChoices(providerId);
-      const entryRuntime = entryRuntimes().find((runtime) => offeredRuntime(runtime, choices));
+      const entryRuntime = entryRuntimes().find(
+        (runtime) => runtime !== undefined && choices.includes(runtime),
+      );
       throw new ConfigurationHarnessError(
         configurationSettingMessage(
           `${missing}.agentRuntime.id`,
