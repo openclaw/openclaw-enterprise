@@ -1,3 +1,9 @@
+{{- define "openclaw.networkPolicy.signInEgressNotice" -}}
+{{- if or (hasKey (default dict .Values.auth.oidc) "egressCidrs") (hasKey (default dict .Values.auth.google) "egressCidrs") -}}
+WARNING: The chart ignores auth.oidc.egressCidrs and auth.google.egressCidrs. It permits unrestricted egress from API and worker Pods. Before applying, verify that your network enforces any required limits independently of this chart.
+{{- end -}}
+{{- end -}}
+
 {{/* A Kubernetes label key (qualified name) in a selector caller emits. */}}
 {{- define "openclaw.networkPolicy.labelKey" -}}
 {{- $key := .key -}}

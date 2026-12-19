@@ -70,8 +70,11 @@ For a private CA, set `auth.oidc.caSecretName` and `auth.oidc.caSecretKey`; see
 the Keycloak root with any selected Gateway CA for the API only. Do not set
 `NODE_EXTRA_CA_CERTS` separately.
 
-The API has unrestricted control-plane egress. Verify the Keycloak endpoint's
-DNS, route, TLS trust, and destination-side ingress in the selected topology.
+The chart grants API and worker Pods [unrestricted egress](../../reference/settings/production.md#required-production-controller-environment).
+Kubernetes combines grants. Another NetworkPolicy cannot narrow access.
+From the API Pod's network, check DNS, routing, TLS and destination ingress for
+the token and JWKS hosts. Fixed IP allowlists can [break sign-in after an address
+change](oidc-operations.md#read-an-outage).
 
 ## Create the OCE client
 
@@ -123,11 +126,9 @@ the test-only import and generated credentials, see the
 
 ## Render the production profile
 
-From the reviewed OCE checkout, run the public example through the primary
-renderer and the production chart. The example uses synthetic domains, addresses,
-image digests, and a recovery user ID; it cannot be installed as supplied.
-First use the release-supported Node.js version and run `pnpm install --frozen-lockfile`
-in the trusted checkout. See the [renderer prerequisites](installation-profiles.md#render-files).
+Do not install the synthetic example. In the reviewed checkout, use the
+[supported Node.js version](installation-profiles.md#render-files) and run
+`pnpm install --frozen-lockfile` before rendering.
 
 ```bash
 set -euo pipefail
@@ -137,16 +138,18 @@ node scripts/render-installation-profile.ts --profile openclaw \
   --out-dir "$render_dir"
 jq -e '.ok and (.errors | length == 0)' "$render_dir/preflight.json"
 helm template oce deploy/helm/openclaw-enterprise --namespace openclaw-system \
-  --values "$render_dir/values.yaml" >/dev/null
+  --values "$render_dir/values.yaml" > "$render_dir/manifests.yaml"
 ```
 
-Copy the JSON to a protected operator input file and replace every site value.
-Copy the issuer and endpoints from Keycloak's discovery document. If you use
-private token or JWKS endpoints, enter those URLs instead. OCE does not fetch the
-discovery document. The JSON stores Secret names and keys, never credentials. Keep the rendered
-`values.yaml`, `installation.yaml`, and checksum together. Review the
-preflight prerequisites, including the
-actual ingress proxy CIDRs, database CA, storage class, DNS, and routing.
+Review the rendered NetworkPolicies. Copy the JSON to a protected file.
+Replace every site value. Use Secret names and keys, never credentials.
+Copy the issuer and URLs from Keycloak's discovery document. Substitute private
+token or JWKS URLs if needed. OCE does not fetch the document.
+
+If an ingress controller connects to the API, include its namespace and Pod labels
+in `controlPlane.apiClients`. Trusted proxy CIDRs alone do not admit traffic.
+Verify the proxy CIDRs, database CA, storage class, DNS and routing. Keep
+`values.yaml`, `installation.yaml` and the checksum together.
 
 ### Fresh installation
 
@@ -207,14 +210,18 @@ actual ingress proxy CIDRs, database CA, storage class, DNS, and routing.
 
 ### Upgrade an existing installation
 
-Start from the installed profile and values, not a copy of the example.
-Preserve the existing password policy (`controlPlane.passwordSignIn`), issuer,
-client ID, accounts, Principals, and grants. An omitted password policy defaults
-to `all`; do not silently replace `recovery-only`. Apply intentional
-authentication changes through stopped maintenance before an image-only upgrade.
-A password-only installation uses the activation sequence above. For a direct
-GitHub cutover, use the [OIDC upgrade guide](oidc-upgrade.md); qualify membership
-freshness before removing the previous provider.
+Keep the installed profile and values. The renderer rejects
+`controlPlane.oidc.egressCidrs`. Omit it from new profile inputs.
+Before maintenance, review `helm template --is-upgrade` output with the installed
+values. The rendered policy and release notes warn that `auth.oidc.egressCidrs`
+has no effect. Verify site egress controls. Preserve authentication values
+during image-only upgrades, including any ignored fields.
+
+Keep the issuer, client ID, accounts, Principals, grants and
+`controlPlane.passwordSignIn`. Omitting `recovery-only` restores `all`.
+Change authentication only while writers are stopped. For password-only sites,
+follow the activation steps above. For [direct GitHub cutover](oidc-upgrade.md),
+qualify membership freshness before removing the previous provider.
 
 Before stopping writers, extract the reviewed chart's selected-image migration
 program and inject the dedicated migrator connection as described in
