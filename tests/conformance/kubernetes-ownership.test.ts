@@ -554,7 +554,9 @@ test("a managed Namespace that Kubernetes is deleting is not ready and is not re
   const fixture = await ownershipLifecycleFixture(t, "deleting-namespace");
   const stored = fixture.objects.get(namespacePath);
   assert.ok(stored);
+  // Pinned k3s sets both fields in the first delete update.
   stored.metadata.deletionTimestamp = "2026-12-18T00:00:00.000Z";
+  stored.status = { phase: "Terminating" };
   const mark = fixture.requests.length;
   assert.deepEqual(await fixture.driver.ensureNamespace(tenant), {
     namespaceId: tenant.id,
