@@ -1,5 +1,14 @@
-import { ModelDiscoveryError, type ModelCatalogReader } from "@openclaw-enterprise/occ";
-import { asRecord, isNonEmptyString, readCappedBody } from "@openclaw-enterprise/utils";
+import {
+  ModelDiscoveryError,
+  type DiscoveredModel,
+  type ModelCatalogReader,
+} from "@openclaw-enterprise/occ";
+import {
+  asRecord,
+  isNonEmptyString,
+  isPositiveSafeInteger,
+  readCappedBody,
+} from "@openclaw-enterprise/utils";
 
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 const MAX_MODELS = 10_000;
@@ -75,7 +84,7 @@ export const listProviderModels: ModelCatalogReader = async (input) => {
       url.href = "https://chatgpt.com/backend-api/codex/models?client_version=0.156.0";
     }
     const currentDate = new Date().toISOString().slice(0, 10);
-    const models = new Map<string, { readonly id: string; readonly name: string }>();
+    const models = new Map<string, DiscoveredModel>();
     const cursors = new Set<string>();
     for (let pageIndex = 0; pageIndex < MAX_PAGES; pageIndex++) {
       const page = await readDiscoveryResponse(
@@ -127,9 +136,21 @@ export const listProviderModels: ModelCatalogReader = async (input) => {
           }
         }
         if (!models.has(model.id)) {
+          // Use the serving limit, not the training window or the maximum output length.
+          const contextWindow =
+            "baseUrl" in input
+              ? [
+                  model.max_model_len,
+                  asRecord(model.meta)?.n_ctx,
+                  model.context_window,
+                  model.context_length,
+                  model.max_context_length,
+                ].find(isPositiveSafeInteger)
+              : undefined;
           models.set(model.id, {
             id: model.id,
             name: isNonEmptyString(model.display_name) ? model.display_name : model.id,
+            ...(contextWindow === undefined ? {} : { contextWindow }),
           });
         }
         if (models.size > MAX_MODELS) {

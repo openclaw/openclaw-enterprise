@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash, randomUUID, verify } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
 
 import {
@@ -12,7 +12,11 @@ import {
   CredentialDeploymentFailedError,
   DependencyUnavailableError,
 } from "../../packages/occ/src/index.ts";
-import { controlledOAuthIssuer, type ControlledTokenRequest } from "../helpers/oauth-issuer.ts";
+import {
+  controlledOAuthIssuer,
+  verifiedJwtClaims,
+  type ControlledTokenRequest,
+} from "../helpers/oauth-issuer.ts";
 import {
   sharedRsaKeyPair,
   sharedRsaPrivateKeyPem,
@@ -184,20 +188,26 @@ test(
     assert.ok(namespace);
     // Exercise the Google preset's claim shape and an opaque issuer with a subject.
     for (const subject of [undefined, "daily-summary"]) {
-      const template: JwtBearerClientSecretInstance["template"] = {
-        templateId: randomUUID(),
-        version: 1,
-        type: "oauth2",
-        mode: "manual",
-        grantType: "jwt_bearer",
-        tokenUrl: issuer.tokenUrl,
-        audience: issuer.tokenUrl,
-        scopePlacement: "jwt",
-        subjectMode: subject ? "client" : "omit",
-        scopes: ["reports.read", "reports.write"],
+      const settings = {
+        mode: "oauth",
+        oauthMetadata: {
+          setup: "manual",
+          grantType: "jwt_bearer",
+          tokenUrl: issuer.tokenUrl,
+          audience: issuer.tokenUrl,
+          scopePlacement: "jwt",
+          subjectMode: subject ? "client" : "omit",
+          scopes: ["reports.read", "reports.write"],
+        },
         destinations: [
           { host: "reports.example.test", port: 443, path: "/reports", methods: ["POST"] },
         ],
+      } as const;
+      const template: JwtBearerClientSecretInstance["template"] = {
+        ...settings,
+        templateId: randomUUID(),
+        version: 1,
+        createdAt: new Date().toISOString(),
       };
       const registration = {
         kind: "oauth2-signing" as const,
@@ -215,14 +225,13 @@ test(
       const prepare = (settings: typeof registration) =>
         owner.prepareClientSecret(settings, key, signal, namespace);
       // Don't silently change the approved claims to fit the Gateway.
-      await assert.rejects(
-        prepare({ ...registration, template: { ...template, audience: "urn:reports" } }),
-        /audience/,
-      );
-      await assert.rejects(
-        prepare({ ...registration, template: { ...template, scopePlacement: "form" } }),
-        /audience/,
-      );
+      for (const change of [{ audience: "urn:reports" }, { scopePlacement: "form" as const }]) {
+        const oauthMetadata = { ...settings.oauthMetadata, ...change };
+        await assert.rejects(
+          prepare({ ...registration, template: { ...template, oauthMetadata } }),
+          /audience/,
+        );
+      }
       // A malformed PEM must fail before OCC commits a reservation for a possible write.
       await assert.rejects(
         owner.prepareClientSecret(registration, "bad-pem", signal, namespace),
@@ -238,23 +247,10 @@ test(
       let publicKey = sharedRsaKeyPair("reporting").publicKey;
       let issued = 0;
       issuer.setTokenHandler(({ parameters }) => {
-        const [header, payload, signature] = (parameters.get("assertion") ?? "").split(".");
+        const claims = verifiedJwtClaims(parameters, publicKey);
         if (
-          parameters.get("grant_type") !== "urn:ietf:params:oauth:grant-type:jwt-bearer" ||
+          !claims ||
           parameters.has("scope") ||
-          !payload ||
-          !signature ||
-          !verify(
-            "sha256",
-            Buffer.from(header + "." + payload),
-            publicKey,
-            Buffer.from(signature, "base64url"),
-          )
-        ) {
-          return Response.json({ error: "invalid_grant" }, { status: 400 });
-        }
-        const claims = JSON.parse(Buffer.from(payload, "base64url").toString());
-        if (
           claims.iss !== signer.issuer ||
           claims.sub !== subject ||
           claims.aud !== issuer.tokenUrl ||
@@ -291,14 +287,17 @@ test(
 
 async function createTemplate({ inject, issuer }: Fixture, namespaceId?: string) {
   const template = await inject("POST", "/connection-templates", {
-    grantType: "authorization_code",
-    mode: "manual",
     namespaceId,
     displayName: "Controlled OAuth issuer",
-    issuer: issuer.issuer,
-    authorizationUrl: issuer.authorizationUrl,
-    tokenUrl: issuer.tokenUrl,
-    scopes: ["read"],
+    mode: "oauth",
+    oauthMetadata: {
+      grantType: "authorization_code",
+      setup: "manual",
+      issuer: issuer.issuer,
+      authorizationUrl: issuer.authorizationUrl,
+      tokenUrl: issuer.tokenUrl,
+      scopes: ["read"],
+    },
     destinations: [{ host: "api.example.test", port: 443, path: "/resource" }],
   });
   assert.equal(template.statusCode, 201, template.body);

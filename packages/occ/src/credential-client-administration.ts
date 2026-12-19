@@ -1,3 +1,4 @@
+import { createPrivateKey } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
   ConnectionTemplateValidationError,
@@ -58,6 +59,17 @@ type ScopedClient =
   | Pick<OAuthClient, "kind" | "namespaceId" | "tokenEndpointAuthMethod">
   | { readonly kind: "github-app"; readonly namespaceId?: string | undefined }
   | Pick<JwtBearerClient, "kind" | "namespaceId">;
+
+export function parseJwtBearerSigningKey(pem: string) {
+  try {
+    const key = createPrivateKey(pem);
+    return key.asymmetricKeyType === "rsa" && (key.asymmetricKeyDetails?.modulusLength ?? 0) >= 2048
+      ? key
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 function clientScope(namespaceId?: string) {
   return namespaceId === undefined ? "installation" : "namespace";

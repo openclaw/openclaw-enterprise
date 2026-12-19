@@ -11,7 +11,7 @@ import {
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
 import { installTokenServiceDriver } from "../../apps/controller/src/composition/token-service.ts";
 import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
-import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
+import { RenewableAccessTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { ANY_EXECUTABLE } from "../../packages/contracts/src/index.ts";
 import { refreshCodexOAuthGrant } from "../../apps/controller/src/drivers/token-service/codex-device-authorization.ts";
@@ -151,7 +151,7 @@ test(
         current,
         state,
         undefined,
-        new OAuthAccountTokens(
+        new RenewableAccessTokens(
           state,
           secretDriver,
           controller.resolveConnectionClient.bind(controller),
@@ -172,7 +172,7 @@ test(
       namespaceId,
       displayName: "Static Template",
       mode: "static",
-      destinations: [{ method: "POST", host: "api.example.test", port: 443, path: "/v1/**" }],
+      destinations: [{ methods: ["POST"], host: "api.example.test", port: 443, path: "/v1/**" }],
     });
     assert.equal(staticTemplate.statusCode, 201, staticTemplate.body);
     // The OAuth caller must reject a static template without reserving a source or consent state.
@@ -195,12 +195,15 @@ test(
     const template = await first.inject("POST", "/connection-templates", {
       namespaceId,
       displayName: "Shared state OAuth",
-      grantType: "authorization_code",
-      mode: "manual",
-      issuer: consentIssuer,
-      authorizationUrl: `${consentIssuer}/authorize`,
-      tokenUrl: `${consentIssuer}/token`,
-      scopes: [],
+      mode: "oauth",
+      oauthMetadata: {
+        grantType: "authorization_code",
+        setup: "manual",
+        issuer: consentIssuer,
+        authorizationUrl: `${consentIssuer}/authorize`,
+        tokenUrl: `${consentIssuer}/token`,
+        scopes: [],
+      },
       destinations: [{ host: "api.example.test", path: "/v1/**" }],
     });
     assert.equal(template.statusCode, 201, template.body);
@@ -227,7 +230,7 @@ test(
       return {
         id: createHash("sha256").update(state).digest("hex"),
         callback:
-          new URL(template.json().data.current.redirectUri).pathname +
+          new URL(template.json().data.current.oauthMetadata.redirectUri).pathname +
           `?${new URLSearchParams({ state, error: "access_denied" })}`,
       };
     }

@@ -97,6 +97,17 @@ export const RegisterGitHubAppTokenServiceSourceBody = Type.Object(
   },
 );
 
+export const CredentialSourceRegistrationSchemas = {
+  RegisterTokenServiceSourceBody,
+  RegisterGcpWorkloadIdentitySourceBody,
+  RegisterJwtBearerSourceBody,
+  RegisterGitHubAppTokenServiceSourceBody,
+};
+
+export type CreateCredentialSourceBody = Type.Static<
+  (typeof CredentialSourceRegistrationSchemas)[keyof typeof CredentialSourceRegistrationSchemas]
+>;
+
 export const UpdateTokenServiceSourceBody = Type.Object(
   { config: Type.Optional(managedConfig), secret: Type.Optional(material) },
   {

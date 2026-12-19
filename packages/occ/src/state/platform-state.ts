@@ -6,6 +6,8 @@ import { connectionCallbackPath, matchesOAuthTemplate } from "../oauth-template.
 import type { SelectedPluginBinding } from "../plugin-credential-bindings.ts";
 import {
   isCanonicalRepositoryNetworkPolicy,
+  isAuthorizationCodeTemplate,
+  isJwtBearerTemplate,
   type PluginCatalogRelease,
   isNativeStagedRepositoryRevision,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
@@ -1778,19 +1780,19 @@ function repositories(
   ) => {
     validateConnectionTemplateDestinations(version);
     if (
-      version.grantType === "authorization_code" &&
-      version.configured &&
-      !version.useSharedCallback
+      isAuthorizationCodeTemplate(version) &&
+      version.oauthMetadata.configured &&
+      !version.oauthMetadata.useSharedCallback
     ) {
-      const path = connectionCallbackPath(version);
+      const path = connectionCallbackPath(version.oauthMetadata);
       for (const existing of snapshot.connectionTemplateVersions.values()) {
         if (
-          existing.grantType === "authorization_code" &&
-          existing.configured &&
-          connectionCallbackPath(existing) === path &&
-          (existing.issuer !== version.issuer ||
-            existing.authorizationUrl !== version.authorizationUrl ||
-            existing.tokenUrl !== version.tokenUrl)
+          isAuthorizationCodeTemplate(existing) &&
+          existing.oauthMetadata.configured &&
+          connectionCallbackPath(existing.oauthMetadata) === path &&
+          (existing.oauthMetadata.issuer !== version.oauthMetadata.issuer ||
+            existing.oauthMetadata.authorizationUrl !== version.oauthMetadata.authorizationUrl ||
+            existing.oauthMetadata.tokenUrl !== version.oauthMetadata.tokenUrl)
         ) {
           throw new ResourceStateConflictError(
             "This callback belongs to different OAuth endpoints.",
@@ -1800,7 +1802,8 @@ function repositories(
     }
     if (
       version.templateId !== template.id ||
-      (version.grantType ?? version.mode) !== (template.current.grantType ?? template.current.mode)
+      version.mode !== template.current.mode ||
+      isJwtBearerTemplate(version) !== isJwtBearerTemplate(template.current)
     ) {
       throw new ResourceStateConflictError(
         "The version must match the template identity and authentication method.",
@@ -2184,7 +2187,7 @@ function repositories(
     },
     findOAuthConnectionTemplateVersion: async (templateId, version) => {
       const found = snapshot.connectionTemplateVersions.get(versionKey(templateId, version));
-      return found?.grantType === "authorization_code" ? immutableCopy(found) : undefined;
+      return found && isAuthorizationCodeTemplate(found) ? immutableCopy(found) : undefined;
     },
     lockConnectionTemplate: findConnectionTemplate,
     createConnectionTemplate: async (template) => {
@@ -2264,7 +2267,8 @@ function repositories(
     if (
       !template ||
       (template.namespaceId !== undefined && template.namespaceId !== record.namespaceId) ||
-      version?.grantType !== "authorization_code" ||
+      !version ||
+      !isAuthorizationCodeTemplate(version) ||
       !client ||
       client.cleanupAfter !== undefined ||
       client.kind !== "oauth2" ||
@@ -2342,11 +2346,8 @@ function repositories(
                 nextRefreshAt: schedule.nextRefreshAt,
               };
       snapshot.connectionTokenCustody.set(key, storedCopy(next));
-      if (typeof schedule === "object") {
-        await recordGrantedScopes(namespaceId, sourceId, schedule.grantedScopes);
-      }
     },
-    listDueOAuthSources: async (tokenServiceInstanceId, limit, afterSourceId) =>
+    listDueAccessTokenSources: async (tokenServiceInstanceId, limit, afterSourceId) =>
       [...snapshot.credentialSources.values()]
         .filter(
           (s) =>
@@ -2948,10 +2949,7 @@ function repositories(
           (template.namespaceId !== undefined && template.namespaceId !== source.namespaceId) ||
           (source.type === "static" &&
             Object.hasOwn(source.config, SOURCE_PROVIDER_PRESET_CONFIG_KEY)) ||
-          source.type !==
-            (template.current.grantType === "authorization_code"
-              ? "oauth2-refresh-token"
-              : template.current.mode)
+          template.current.mode !== (source.type === "oauth2-refresh-token" ? "oauth" : source.type)
         ) {
           throw new ResourceStateConflictError(
             "The Source Template is unavailable or incompatible.",
@@ -2968,7 +2966,8 @@ function repositories(
           );
           const client = snapshot.clientRegistrations.get(source.credentialClientId);
           if (
-            version?.grantType !== "authorization_code" ||
+            !version ||
+            !isAuthorizationCodeTemplate(version) ||
             !client ||
             client.kind !== "oauth2" ||
             client.cleanupAfter !== undefined ||

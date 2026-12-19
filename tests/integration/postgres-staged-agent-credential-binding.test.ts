@@ -10,7 +10,7 @@ import { KubernetesObjectApi } from "../../apps/controller/node_modules/@kuberne
 
 import { createPostgresAuthAccountProvisioner } from "../../apps/controller/src/auth/index.ts";
 import { googleWorkloadIdentity } from "../helpers/google-workload-identity.ts";
-import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
+import { RenewableAccessTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { openShellProviderName } from "../../apps/controller/src/backends/openshell/backend.ts";
 import {
   credentialSourceDeliveryBinding,
@@ -616,6 +616,7 @@ test(
         throw error;
       }
     };
+    const googleToken = join(await temporaryDirectory(t, "google-workload-"), "token");
     const owner = new OCCTokenServiceDriver(
       "selected-owner",
       controller.installation.id,
@@ -623,13 +624,19 @@ test(
       instanceId,
       state,
       { notifyCredentialUpdated: notify },
-      new OAuthAccountTokens(
+      new RenewableAccessTokens(
         state,
         driver,
         controller.resolveConnectionClient.bind(controller),
         refreshCodexOAuthGrant,
         undefined,
-        { readGoogleIdentity },
+        {
+          readGoogleIdentity() {
+            // Use OCC's source selection, with the Pod projection in a temporary directory.
+            const identity = readGoogleIdentity();
+            return identity === "gke" ? identity : { ...identity, file: googleToken };
+          },
+        },
       ),
     );
     controller.registerDriver(owner);
@@ -709,7 +716,7 @@ test(
       namespaceId,
       displayName: "Plugin API access",
       mode: "static",
-      destinations: [{ method: "GET", host: "api.example.test", port: 443, path: "/v1/**" }],
+      destinations: [{ methods: ["GET"], host: "api.example.test", port: 443, path: "/v1/**" }],
     });
     assert.equal(template.statusCode, 201, template.body);
     const templateId: string = template.json().data.id;
@@ -740,7 +747,7 @@ test(
     const installedTemplate = await inject("POST", "/connection-templates", {
       displayName: "Installed API access",
       mode: "static",
-      destinations: [{ method: "GET", host: "api.example.test", port: 443, path: "/shared/**" }],
+      destinations: [{ methods: ["GET"], host: "api.example.test", port: 443, path: "/shared/**" }],
     });
     assert.equal(installedTemplate.statusCode, 201, installedTemplate.body);
     const installedTemplateId: string = installedTemplate.json().data.id;
@@ -775,12 +782,15 @@ test(
     assert.equal(versionSelection.statusCode, 400, versionSelection.body);
     const oauthTemplate = await inject("POST", "/connection-templates", {
       displayName: "Installed OAuth access",
-      grantType: "authorization_code",
-      mode: "manual",
-      issuer: "https://identity.example.test",
-      authorizationUrl: "https://identity.example.test/authorize",
-      tokenUrl: "https://identity.example.test/token",
-      scopes: ["api.read"],
+      mode: "oauth",
+      oauthMetadata: {
+        grantType: "authorization_code",
+        setup: "manual",
+        issuer: "https://identity.example.test",
+        authorizationUrl: "https://identity.example.test/authorize",
+        tokenUrl: "https://identity.example.test/token",
+        scopes: ["api.read"],
+      },
       destinations: [{ host: "api.example.test", path: "/v1/**" }],
     });
     assert.equal(oauthTemplate.statusCode, 201, oauthTemplate.body);
@@ -823,7 +833,7 @@ test(
     );
     const advanced = await inject("PATCH", `/connection-templates/${templateId}`, {
       mode: "static",
-      destinations: [{ method: "GET", host: "api.example.test", port: 443, path: "/v2/**" }],
+      destinations: [{ methods: ["GET"], host: "api.example.test", port: 443, path: "/v2/**" }],
     });
     assert.equal(advanced.statusCode, 200, advanced.body);
     assert.equal(advanced.json().data.current.version, 2);
@@ -1662,6 +1672,7 @@ test(
         codexGrant,
         wildcardGrant,
         slackGrant,
+        { ...grant, id: "graph", binary: ANY_EXECUTABLE, host: "graph.microsoft.com" },
         customCodexGrant,
         customCodexV2Grant,
         customOpenClawGrant,
@@ -1932,7 +1943,7 @@ test(
     }
     await request("PATCH", `${base}/agents/${dedicatedId}`, { configurationId }, 200);
 
-    // A manual OAuth slot cannot accept a static Source, even for an approved destination.
+    // This Bearer slot cannot accept a static Source, even for an approved destination.
     const graph = bundledReleases.find(({ id }) => id === "occ-plugin:microsoft-graph@1.0.1");
     assert.ok(graph);
     const graphTemplate = await request(
@@ -1943,7 +1954,7 @@ test(
         displayName: "Graph Plugin access",
         mode: "static",
         destinations: [
-          { method: "GET", host: "graph.microsoft.com", port: 443, path: "/v1.0/me/events" },
+          { methods: ["GET"], host: "graph.microsoft.com", port: 443, path: "/v1.0/me/events" },
         ],
       },
       201,
@@ -2031,7 +2042,7 @@ test(
     assert.equal(refusedAssociation.statusCode, 409, refusedAssociation.body);
     assert.match(refusedAssociation.json().error.message, /Connection Template/);
 
-    // A valid static Template cannot make its Source eligible for Graph's OAuth slot.
+    // A valid static Template cannot make its Source eligible for Graph's account slot.
     const refusedSlot = await inject(
       "PATCH",
       updateUrl,
@@ -2667,7 +2678,7 @@ test(
         namespaceId,
         displayName: "Slack MCP",
         mode: "static",
-        destinations: [{ method: "POST", ...slack.endpoint }],
+        destinations: [{ methods: ["POST"], ...slack.endpoint }],
       },
       201,
     );
@@ -3406,7 +3417,7 @@ test(
                 displayName: "Direct Files Recheck API",
                 mode: "static",
                 destinations: [
-                  { host: "api.openai.com", port: 443, path: "/v1/files/**", method: "GET" },
+                  { host: "api.openai.com", port: 443, path: "/v1/files/**", methods: ["GET"] },
                 ],
               },
               201,
@@ -3672,7 +3683,7 @@ test(
                 displayName: `OpenShell IAM Direct API ${timing}`,
                 mode: "static",
                 destinations: [
-                  { host: "api.openai.com", port: 443, path: "/v1/files/**", method: "GET" },
+                  { host: "api.openai.com", port: 443, path: "/v1/files/**", methods: ["GET"] },
                 ],
               },
               201,
@@ -4521,7 +4532,9 @@ test(
               namespaceId: directNamespaceId,
               displayName: "CRM API",
               mode: "static",
-              destinations: [{ method: "GET", host: "api.crm.example", port: 443, path: "/v1/**" }],
+              destinations: [
+                { methods: ["GET"], host: "api.crm.example", port: 443, path: "/v1/**" },
+              ],
             },
             201,
           )
@@ -4549,13 +4562,16 @@ test(
           )
         ).data;
         const billingSettings = (methods: string[]) => ({
-          grantType: "authorization_code",
-          mode: "manual",
-          issuer,
-          authorizationUrl: `${issuer}/authorize`,
-          tokenUrl,
-          scopes: ["billing:read", "billing:write"],
-          authorizationParameters: {},
+          mode: "oauth",
+          oauthMetadata: {
+            grantType: "authorization_code",
+            setup: "manual",
+            issuer,
+            authorizationUrl: `${issuer}/authorize`,
+            tokenUrl,
+            scopes: ["billing:read", "billing:write"],
+            authorizationParameters: {},
+          },
           destinations: [
             { host: "api.billing.example", port: 443, path: "/v2/invoices/**", methods },
           ],
@@ -4572,8 +4588,8 @@ test(
             201,
           )
         ).data;
-        assert.equal(billingTemplate.current.configured, true);
-        assert.equal(billingTemplate.current.useSharedCallback, false);
+        assert.equal(billingTemplate.current.oauthMetadata.configured, true);
+        assert.equal(billingTemplate.current.oauthMetadata.useSharedCallback, false);
         const billingSource = await owner.createSource(
           {
             type: "oauth2-refresh-token",
@@ -4606,7 +4622,9 @@ test(
               namespaceId: directNamespaceId,
               displayName: "Wildcard Method Static",
               mode: "static",
-              destinations: [{ method: "*", host: "api.crm.example", port: 443, path: "/v1/**" }],
+              destinations: [
+                { methods: ["*"], host: "api.crm.example", port: 443, path: "/v1/**" },
+              ],
             },
             201,
           )
@@ -4624,7 +4642,7 @@ test(
               displayName: "Non-443 Static",
               mode: "static",
               destinations: [
-                { method: "GET", host: "api.crm.example", port: 8443, path: "/v1/**" },
+                { methods: ["GET"], host: "api.crm.example", port: 8443, path: "/v1/**" },
               ],
             },
             201,
@@ -4642,7 +4660,7 @@ test(
               namespaceId: directNamespaceId,
               displayName: "IPv4 Static",
               mode: "static",
-              destinations: [{ method: "GET", host: "10.0.0.10", port: 443, path: "/v1/**" }],
+              destinations: [{ methods: ["GET"], host: "10.0.0.10", port: 443, path: "/v1/**" }],
             },
             201,
           )
@@ -4660,7 +4678,7 @@ test(
               displayName: "Percent-escaped Static",
               mode: "static",
               destinations: [
-                { method: "GET", host: "api.crm.example", port: 443, path: "/v1/my%20report" },
+                { methods: ["GET"], host: "api.crm.example", port: 443, path: "/v1/my%20report" },
               ],
             },
             201,
@@ -4677,13 +4695,16 @@ test(
             {
               namespaceId: directNamespaceId,
               displayName: "Plugin-Only Manual OAuth",
-              grantType: "authorization_code",
-              mode: "manual",
-              issuer,
-              authorizationUrl: `${issuer}/authorize`,
-              tokenUrl,
-              scopes: ["read"],
-              authorizationParameters: {},
+              mode: "oauth",
+              oauthMetadata: {
+                grantType: "authorization_code",
+                setup: "manual",
+                issuer,
+                authorizationUrl: `${issuer}/authorize`,
+                tokenUrl,
+                scopes: ["read"],
+                authorizationParameters: {},
+              },
               destinations: [{ host: "api.billing.example", port: 443, path: "/v2/**" }],
             },
             201,
@@ -4719,13 +4740,16 @@ test(
             {
               namespaceId: directNamespaceId,
               displayName: "Unverified Manual OAuth",
-              grantType: "authorization_code",
-              mode: "manual",
-              issuer,
-              authorizationUrl: `${issuer}/authorize`,
-              tokenUrl,
-              scopes: ["read"],
-              authorizationParameters: {},
+              mode: "oauth",
+              oauthMetadata: {
+                grantType: "authorization_code",
+                setup: "manual",
+                issuer,
+                authorizationUrl: `${issuer}/authorize`,
+                tokenUrl,
+                scopes: ["read"],
+                authorizationParameters: {},
+              },
               destinations: [
                 { host: "api.billing.example", port: 443, path: "/v2/**", methods: ["GET"] },
               ],
@@ -4760,18 +4784,21 @@ test(
             version: {
               templateId: unverifiedOAuthTemplate.id,
               version: 2,
-              grantType: "authorization_code",
-              mode: "manual",
-              issuer,
-              authorizationUrl: `${issuer}/authorize`,
-              tokenUrl,
-              scopes: ["read"],
-              authorizationParameters: {},
+              mode: "oauth",
+              oauthMetadata: {
+                grantType: "authorization_code",
+                setup: "manual",
+                issuer,
+                authorizationUrl: `${issuer}/authorize`,
+                tokenUrl,
+                scopes: ["read"],
+                authorizationParameters: {},
+                configured: false,
+                useSharedCallback: false,
+              },
               destinations: [
                 { host: "api.billing.example", port: 443, path: "/v2/**", methods: ["GET"] },
               ],
-              configured: false,
-              useSharedCallback: false,
               createdAt: new Date().toISOString(),
             },
           }),
@@ -4787,30 +4814,33 @@ test(
             current: {
               templateId: mcpTemplateId,
               version: 1,
-              grantType: "authorization_code",
-              mode: "mcp_discovery",
-              issuer,
-              authorizationUrl: `${issuer}/authorize`,
-              tokenUrl,
-              scopes: ["read"],
-              authorizationParameters: {},
-              destinations: [{ host: "mcp.example.test", port: 443, path: "/mcp" }],
-              mcp: {
-                serverUrl: "https://mcp.example.test/mcp",
-                resource: "https://mcp.example.test",
-              },
-              observed: {
-                serverUrl: "https://mcp.example.test/mcp",
-                resource: "https://mcp.example.test",
-                issuers: [issuer],
-                requestedScopes: ["read"],
+              mode: "oauth",
+              oauthMetadata: {
+                grantType: "authorization_code",
+                setup: "mcp_discovery",
                 issuer,
                 authorizationUrl: `${issuer}/authorize`,
                 tokenUrl,
-                tokenEndpointAuthMethods: ["client_secret_post"],
+                scopes: ["read"],
+                authorizationParameters: {},
+                mcp: {
+                  serverUrl: "https://mcp.example.test/mcp",
+                  resource: "https://mcp.example.test",
+                },
+                observed: {
+                  serverUrl: "https://mcp.example.test/mcp",
+                  resource: "https://mcp.example.test",
+                  issuers: [issuer],
+                  requestedScopes: ["read"],
+                  issuer,
+                  authorizationUrl: `${issuer}/authorize`,
+                  tokenUrl,
+                  tokenEndpointAuthMethods: ["client_secret_post"],
+                },
+                configured: true,
+                useSharedCallback: false,
               },
-              configured: true,
-              useSharedCallback: false,
+              destinations: [{ host: "mcp.example.test", port: 443, path: "/mcp" }],
               createdAt: new Date().toISOString(),
             },
           }),
@@ -4967,7 +4997,7 @@ test(
               displayName: "Foreign Direct API",
               mode: "static",
               destinations: [
-                { method: "GET", host: "api.foreign.example", port: 443, path: "/v1/**" },
+                { methods: ["GET"], host: "api.foreign.example", port: 443, path: "/v1/**" },
               ],
             },
             201,
@@ -5406,19 +5436,15 @@ test(
         // a direct route, and each saved exact rule for its host loses port 443, whatever its
         // executable. A saved wildcard rule that covers the host is refused.
         const networkingPath = `${directBase}/agents/${openclawAgent.id}/sandbox-policy/networking`;
-        const deployOpenClaw = async () => {
-          const deployed = (
-            await directRequest(
-              "POST",
-              `${directBase}/agents/${openclawAgent.id}/deploy`,
-              {},
-              202,
-              defaultOpenShellApp,
-            )
-          ).data;
-          const stored = await state.read((view) =>
-            view.revisions.findRevision(directNamespaceId, openclawAgent.id, deployed.id),
+        const deployOpenClaw = async () =>
+          (await directRequest("POST", `${directBase}/agents/${openclawAgent.id}/deploy`, {}, 202))
+            .data;
+        const readOpenClaw = (id: string) =>
+          state.read((view) =>
+            view.revisions.findRevision(directNamespaceId, openclawAgent.id, id),
           );
+        const deployPolicy = async () => {
+          const stored = await readOpenClaw((await deployOpenClaw()).id);
           assert.ok(stored?.credentialDeployment);
           return stored.credentialDeployment;
         };
@@ -5429,7 +5455,7 @@ test(
               (host === "api.crm.example" || host === "api.billing.example"),
           );
 
-        const withoutRule = await deployOpenClaw();
+        const withoutRule = await deployPolicy();
         const directRoutes = withoutRule.bindings
           .filter(({ bindingRef }) => bindingRef.startsWith("credential_source:"))
           .flatMap(({ injectionPolicy }) => injectionPolicy.allowedRequests);
@@ -5460,7 +5486,7 @@ test(
           },
           200,
         );
-        const withRules = await deployOpenClaw();
+        const withRules = await deployPolicy();
         // A rule that names a glob executable is an ordinary saved rule: it loses port 443 on the
         // direct host like any other. A wildcard rule that does not reach port 443 stays as saved.
         assert.deepEqual(
@@ -5657,7 +5683,7 @@ test(
               mode: "static",
               destinations: [
                 {
-                  method: "POST",
+                  methods: ["POST"],
                   host: slack.endpoint.host,
                   port: slack.endpoint.port,
                   path: slack.endpoint.path,
@@ -5833,25 +5859,26 @@ test(
           assert.deepEqual(await effects(), before);
         };
 
+        const saveCrmMethods = async (methods: string[]) => {
+          const result = await directRequest(
+            "PATCH",
+            `/connection-templates/${crmTemplateV1.id}`,
+            {
+              mode: "static",
+              destinations: [
+                { methods: ["GET"], host: "api.crm.example", port: 443, path: "/v1/contacts/**" },
+                { methods, host: "api.crm.example", port: 443, path: "/v1/contacts" },
+              ],
+            },
+            200,
+          );
+          return result.data.current.version;
+        };
+
         // Narrow CRM before widening Billing. No committed state authorizes
         // both the old CRM routes and the new Billing methods.
         await expectTemplateRace(openclawAgent, modelSource.id, {}, async () => {
-          const crmTemplateV2 = (
-            await directRequest(
-              "PATCH",
-              `/connection-templates/${crmTemplateV1.id}`,
-              {
-                mode: "static",
-                destinations: [
-                  { method: "GET", host: "api.crm.example", port: 443, path: "/v1/contacts/**" },
-                  { method: "POST", host: "api.crm.example", port: 443, path: "/v1/contacts" },
-                ],
-              },
-              200,
-            )
-          ).data;
-          assert.equal(crmTemplateV2.current.version, 2);
-
+          assert.equal(await saveCrmMethods(["POST", "PUT"]), 2);
           const updated = await directRequest(
             "PATCH",
             `/connection-templates/${billingTemplate.id}`,
@@ -5891,13 +5918,13 @@ test(
           }
         }
 
-        // A fresh deployment freezes both current versions and their request policies together.
-        const admittedOpenClaw = (
-          await directRequest("POST", `${directBase}/agents/${openclawAgent.id}/deploy`, {}, 202)
-        ).data;
-        const storedOpenClaw = await state.read((view) =>
-          view.revisions.findRevision(directNamespaceId, openclawAgent.id, admittedOpenClaw.id),
-        );
+        // Withdraw only PUT. Read both revisions after redeployment to verify the old policy stayed frozen.
+        const original = await deployOpenClaw();
+        assert.equal(await saveCrmMethods(["POST"]), 3);
+        const admittedOpenClaw = await deployOpenClaw();
+        const previous = await readOpenClaw(original.id);
+        const storedOpenClaw = await readOpenClaw(admittedOpenClaw.id);
+        assert.ok(previous?.credentialDeployment);
         assert.ok(storedOpenClaw?.credentialDeployment);
         assert.deepEqual(
           storedOpenClaw.credentialSources?.find(({ sourceId }) => sourceId === crmSource.id),
@@ -5905,7 +5932,7 @@ test(
             sourceId: crmSource.id,
             sourceType: "static",
             tokenServiceInstanceId: instanceId,
-            connectionTemplate: { id: crmTemplateV1.id, version: 2 },
+            connectionTemplate: { id: crmTemplateV1.id, version: 3 },
           },
         );
         assert.deepEqual(
@@ -5969,29 +5996,33 @@ test(
             },
           ],
         );
-        assert.deepEqual(
-          storedOpenClaw.credentialDeployment.bindings.find(
+        for (const [policy, methods] of [
+          [previous.credentialDeployment, ["POST", "PUT"]],
+          [storedOpenClaw.credentialDeployment, ["POST"]],
+        ] as const) {
+          const crm = policy.bindings.find(
             ({ bindingRef }) => bindingRef === `credential_source:${crmSource.id}`,
-          )?.injectionPolicy,
-          {
-            allowedRequests: [
-              {
-                binary: ANY_EXECUTABLE,
-                host: "api.crm.example",
-                ports: [{ from: 443, to: 443 }],
-                requestPolicy: { type: "http", method: "POST", path: "/v1/contacts" },
-                presentation: { header: "authorization" },
-              },
-              {
-                binary: ANY_EXECUTABLE,
-                host: "api.crm.example",
-                ports: [{ from: 443, to: 443 }],
-                requestPolicy: { type: "http", method: "GET", path: "/v1/contacts/**" },
-                presentation: { header: "authorization" },
-              },
-            ],
-          },
-        );
+          );
+          const routes = [
+            ...methods.map((method) => ({ type: "http", method, path: "/v1/contacts" })),
+            { type: "http", method: "GET", path: "/v1/contacts/**" },
+          ].map((requestPolicy) => ({
+            binary: ANY_EXECUTABLE,
+            host: "api.crm.example",
+            ports: [{ from: 443, to: 443 }],
+            requestPolicy,
+          }));
+          assert.deepEqual(
+            crm?.injectionPolicy.allowedRequests,
+            routes.map((route) => ({ ...route, presentation: { header: "authorization" } })),
+          );
+          assert.deepEqual(
+            policy.networkAccessPolicy.allowed.filter(
+              (rule) => rule.host === "api.crm.example" && rule.requestPolicy,
+            ),
+            routes,
+          );
+        }
         assert.deepEqual(
           storedOpenClaw.credentialDeployment.bindings.find(
             ({ bindingRef }) => bindingRef === `credential_source:${billingSource.id}`,
@@ -6226,7 +6257,7 @@ test(
               displayName: "Files API on the model host",
               mode: "static",
               destinations: [
-                { method: "GET", host: "api.openai.com", port: 443, path: "/v1/files/**" },
+                { methods: ["GET"], host: "api.openai.com", port: 443, path: "/v1/files/**" },
               ],
             },
             201,
@@ -6279,13 +6310,16 @@ test(
 
         // An OAuth Template whose issuer moved needs a new consent before a direct deploy.
         const ledgerSettings = (origin: string) => ({
-          grantType: "authorization_code",
-          mode: "manual",
-          issuer: origin,
-          authorizationUrl: `${origin}/authorize`,
-          tokenUrl: `${origin}/token`,
-          scopes: ["ledger:read"],
-          authorizationParameters: {},
+          mode: "oauth",
+          oauthMetadata: {
+            grantType: "authorization_code",
+            setup: "manual",
+            issuer: origin,
+            authorizationUrl: `${origin}/authorize`,
+            tokenUrl: `${origin}/token`,
+            scopes: ["ledger:read"],
+            authorizationParameters: {},
+          },
           destinations: [
             { host: "api.billing.example", port: 443, path: "/v3/ledger/**", methods: ["GET"] },
           ],
@@ -6343,7 +6377,7 @@ test(
         );
         assert.equal(
           movedIssuerRefused.error.message,
-          "Reconnect the direct Source after its MCP binding, issuer, or token endpoint changes.",
+          "Reconnect the direct Source after its OAuth setup, issuer, or token endpoint changes.",
         );
 
         // A direct Source that stops being ready after the draft was saved is refused at deploy.
@@ -6777,7 +6811,7 @@ test(
           "model and direct Templates fence independent edits on one Agent",
           async () => {
             const modelDestination = {
-              method: "POST",
+              methods: ["POST"],
               host: "llm.example.test",
               port: 8443,
               path: "/v1/responses",
@@ -6827,14 +6861,14 @@ test(
             // Both edits retain a usable route. A 409 must result from version drift,
             // not an invalid endpoint or a missing network grant.
             const crmDestination = {
-              method: "GET",
+              methods: ["GET"],
               host: "api.crm.example",
               port: 443,
               path: "/v1/contacts/current",
             };
             for (const [template, destination, version] of [
               [modelTemplate, modelDestination, 2],
-              [crmTemplateV1, crmDestination, 3],
+              [crmTemplateV1, crmDestination, 4],
             ] as const) {
               await expectTemplateRace(codexAgent, mixedModel.id, body, async () => {
                 const updated = await directRequest(
@@ -6867,7 +6901,7 @@ test(
               [
                 {
                   sourceId: crmSource.id,
-                  connectionTemplate: { id: crmTemplateV1.id, version: 3 },
+                  connectionTemplate: { id: crmTemplateV1.id, version: 4 },
                 },
                 {
                   sourceId: mixedModel.id,
@@ -6947,7 +6981,7 @@ test(
             );
 
             const contacts = { ...crmDestination, path: "/v1/contacts/**" };
-            const head = { ...crmDestination, method: "HEAD" };
+            const head = { ...crmDestination, methods: ["HEAD"] };
             const editCrm = (destinations: (typeof crmDestination)[]) =>
               directRequest(
                 "PATCH",
@@ -7000,22 +7034,18 @@ test(
       });
 
       const post = (host: string, port: number, path: string) => ({
-        method: "POST",
+        methods: ["POST"],
         host,
         port,
         path,
       });
+      const create = (path: string, body: object) => request("POST", path, body, 201);
       const createTemplate = (
         displayName: string,
         namespaceId: string | undefined,
         destinations: ReturnType<typeof post>[],
       ) =>
-        request(
-          "POST",
-          "/connection-templates",
-          { displayName, namespaceId, mode: "static", destinations },
-          201,
-        );
+        create("/connection-templates", { displayName, namespaceId, mode: "static", destinations });
       const responses = (
         baseUrl: string,
         options: { supportsStandaloneWebSearch?: boolean } = {},
@@ -7098,14 +7128,17 @@ test(
           // the selected Source to fetch this team's catalog before an Agent exists.
           const discoveryPath = `${base}/agents/models`;
           const lookup = { modelProviderId: provider.id, sourceId: source.id };
-          let inventory = ["unpublished", "custom-chat"];
+          let inventory: { id: string; meta?: { n_ctx: number; n_ctx_train: number } }[] = [
+            { id: "unpublished" },
+            { id: "custom-chat", meta: { n_ctx: -1, n_ctx_train: 131072 } },
+          ];
           const requests: string[] = [];
           scenario.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
             requests.push(url);
             assert.equal(init.method ?? "GET", "GET");
             assert.equal(init.redirect, "error");
             assert.ok(new Headers(init.headers).get("authorization") === `Bearer ${key}`);
-            return Response.json({ data: inventory.map((id) => ({ id })) });
+            return Response.json({ data: inventory });
           });
           const denied = await memberRequest("POST", discoveryPath, lookup, nativeApp);
           assert.equal(denied.statusCode, 403, denied.body);
@@ -7125,7 +7158,7 @@ test(
             { id: "custom-chat", name: "Internal custom-chat" },
           ]);
           assert.deepEqual(requests, [`https://${host}/models`]);
-          inventory = [key];
+          inventory = [{ id: key }];
           await request("POST", discoveryPath, lookup, 503);
           inventory = [];
           assert.deepEqual(await request("POST", discoveryPath, lookup, 200), []);
@@ -7301,20 +7334,20 @@ test(
               supportsStandaloneWebSearch: false,
             },
           });
-          // No admin metadata is needed to discover or deploy the second model.
-          inventory = ["custom-chat", "vendor/fast"];
+          // Only the first model has an admin override. The second keeps its discovered window.
+          inventory = ["custom-chat", "vendor/fast"].map((id) => ({
+            id,
+            meta: { n_ctx: 65536, n_ctx_train: 131072 },
+          }));
           const choices = await request("POST", discoveryPath, lookup, 200);
           assert.deepEqual(choices, [
-            { id: "custom-chat", name: "Internal custom-chat" },
-            { id: "vendor/fast", name: "vendor/fast" },
+            { id: "custom-chat", name: "Internal custom-chat", contextWindow: 65536 },
+            { id: "vendor/fast", name: "vendor/fast", contextWindow: 65536 },
           ]);
           assert.equal(requests.at(-1), `${replacement.baseUrl}/models`);
-          const native = await request(
-            "POST",
-            `${base}/configurations`,
-            configuration("openclaw", choices[1]!.id),
-            201,
-          );
+          const draft = configuration("openclaw", choices[1]!.id);
+          draft.values.models.providers.openai!.models = choices;
+          const native = await request("POST", `${base}/configurations`, draft, 201);
           const second = await request(
             "POST",
             `${base}/agents`,
@@ -7369,28 +7402,53 @@ test(
         },
       );
 
+      const sources = base + "/credential-sources";
+      const resolveSource = (sourceRef: CredentialSourceReference) =>
+        owner.resolveCredential(
+          { sourceRef, tokenServiceInstanceId: instanceId },
+          AbortSignal.timeout(5000),
+        );
+      function checkGoogleCustody(
+        issuer: Awaited<ReturnType<typeof googleWorkloadIdentity>>,
+        ...records: unknown[]
+      ) {
+        const secrets = [...issuer.subjects, issuer.federated, issuer.gke.token, ...issuer.tokens];
+        material.push(...secrets);
+        const serialized = JSON.stringify(records);
+        for (const secret of secrets) {
+          assert.ok(!serialized.includes(secret));
+        }
+      }
+
       await t.test(
-        "Google workload identity renews a team account and restricts its binding to the approved model POST",
+        "Self-managed WIF renews a model credential only from the projected token",
         async (scenario) => {
           const serviceAccountEmail = "research@project.iam.gserviceaccount.com";
-          const issuer = await googleWorkloadIdentity(scenario, serviceAccountEmail);
+          const issuer = await googleWorkloadIdentity(scenario, serviceAccountEmail, googleToken);
           const host = "us-central1-aiplatform.googleapis.com";
           const prefix = "/v1/projects/project/locations/us-central1/endpoints/openapi";
           const route = prefix + "/chat/completions";
           const type = "gcp-workload-identity";
-          const create = (path: string, body: object) => request("POST", path, body, 201);
+          const policy = (methods: string[]) => ({
+            mode: type,
+            destinations: [{ host, port: 443, path: route, methods }],
+          });
           const template = await create("/connection-templates", {
             displayName: "Vertex AI",
-            mode: type,
-            destinations: [post(host, 443, route)],
+            ...policy(["PUT", "POST"]),
           });
+          const setMethods = (methods: string[]) =>
+            request("PATCH", "/connection-templates/" + template.id, policy(methods), 200);
+          // The same two stored requests round-trip as one destination, independent of order.
+          const reordered = await setMethods(["POST", "PUT"]);
+          assert.equal(reordered.current.version, 1);
+          assert.deepEqual(reordered.current.destinations, policy(["POST", "PUT"]).destinations);
           const input = {
             name: "Research inference account",
             type,
             serviceAccountEmail,
             connectionTemplateId: template.id,
           };
-          const sources = base + "/credential-sources";
           // A Namespace creator can register ordinary credentials, but must not
           // be able to select a Google account granted to the Installation.
           // Collection grants come from configured roles, not the exact-resource IAM route.
@@ -7417,19 +7475,26 @@ test(
           assert.ok(
             !choices.json().data.some((choice: { id: string }) => choice.id === template.id),
           );
-          assert.equal((await memberRequest("POST", sources, input, nativeApp)).statusCode, 403);
-          // A changed projection could select another valid provider. Do not
-          // send it the Pod JWT even if it would issue a token.
-          await issuer.replaceProjection();
+          // A configured provider must not fall back to working GKE metadata
+          // when its projected JWT is missing, on either issuance or renewal.
+          issuer.gke.email = issuer.gke.pool;
           await request("POST", sources, input, 503);
           assert.deepEqual(issuer.exchanges, []);
-          await issuer.restoreProjection();
-          await request(
-            "POST",
-            sources,
-            { ...input, serviceAccountEmail: "denied@project.iam.gserviceaccount.com" },
-            503,
+          await issuer.projectToken();
+          // Even with a valid projection, refuse non-admin enrollment before contacting Google.
+          assert.equal((await memberRequest("POST", sources, input, nativeApp)).statusCode, 403);
+          assert.deepEqual(issuer.exchanges, []);
+          // IAM refusal precedes custody. The caller can safely correct the target and retry.
+          const refused = remember(
+            await inject(
+              "POST",
+              sources,
+              { ...input, serviceAccountEmail: "denied@project.iam.gserviceaccount.com" },
+              nativeApp,
+            ),
           );
+          assert.equal(refused.statusCode, 503, refused.body);
+          assert.equal(refused.json().error.code, "CREDENTIAL_ISSUANCE_FAILED");
           const source = await create(sources, input);
           assert.equal(source.serviceAccountEmail, serviceAccountEmail);
           assert.equal(issuer.tokens.length, 1);
@@ -7472,50 +7537,75 @@ test(
           assert.deepEqual(revision.credentialSources, [
             { ...sourceSnapshot(source.id, template.id, 1), sourceType: type },
           ]);
+          // An inference binding never receives the Template's extra PUT permission.
           const approved = modelRequest(ANY_EXECUTABLE, host, 443, route);
           assert.deepEqual(revision.credentialDeployment?.networkAccessPolicy.allowed, [approved]);
           assert.deepEqual(
             revision.credentialDeployment?.bindings[0]?.injectionPolicy.allowedRequests,
             [{ ...approved, presentation: { header: "authorization" } }],
           );
-          const resolve = () =>
-            owner.resolveCredential(
-              { sourceRef: source.ref, tokenServiceInstanceId: instanceId },
-              AbortSignal.timeout(5000),
-            );
-          const original = await resolve();
+          const original = await resolveSource(source.ref);
           assert.equal(original.credential, issuer.tokens[0]);
           // Wake the actual maintenance scan instead of waiting for the renewal window.
           await state.transact(({ oauthCredentials }) =>
             oauthCredentials.recordTokenSchedule(namespaceId, source.id, "due"),
           );
-          // Neither a cached SDK client nor a valid earlier access token may
-          // let a missing or changed federation source authorize renewal.
+          // Renewal must read the current projection, not reuse a cached subject token.
           await issuer.removeProjection();
-          await owner.maintainOAuthSources(100);
-          assert.equal((await resolve()).version, original.version);
-          await issuer.replaceProjection();
-          await owner.maintainOAuthSources(100);
-          assert.equal((await resolve()).version, original.version);
-          await issuer.restoreProjection();
+          await owner.maintainAccessTokenSources(100);
+          assert.equal((await resolveSource(source.ref)).version, original.version);
+          await issuer.projectToken();
           // Removing the impersonation grant cannot switch identities. A retry
           // must still find the due Source after Google accepts the grant again.
           issuer.deny();
-          await owner.maintainOAuthSources(100);
-          assert.equal((await resolve()).version, original.version);
+          await owner.maintainAccessTokenSources(100);
+          assert.equal((await resolveSource(source.ref)).version, original.version);
+          // A failed exchange preserves the usable token and its original expiry.
+          const retained = await request("GET", `${sources}/${source.id}`, undefined, 200);
+          assert.equal(retained.state, "ready");
+          assert.equal(retained.status.refresh.state, "ready");
+          assert.equal(retained.status.refresh.expiresAt, original.expiresAt);
           issuer.allow();
-          await owner.maintainOAuthSources(100);
-          const renewed = await resolve();
+          await owner.maintainAccessTokenSources(100);
+          const renewed = await resolveSource(source.ref);
           assert.notEqual(original.version, renewed.version);
-          assert.equal(renewed.credential, issuer.tokens[1]);
+          assert.equal(renewed.credential, issuer.tokens.at(-1));
           assert.equal(issuer.tokens.length, 2);
           assert.equal(issuer.gke.tokenRequests, 0);
 
+          // The static key still approves POST. It cannot authorize the Agent's WIF Source.
+          assert.equal((await setMethods(["PUT"])).current.version, 2);
+          await assertRefused(agent.id, {});
+          checkGoogleCustody(issuer, source, revision);
+        },
+      );
+
+      await t.test(
+        "GKE WIF rejects node credentials and scopes direct API and Plugin requests",
+        async (scenario) => {
+          const serviceAccountEmail = "reports@project.iam.gserviceaccount.com";
+          const issuer = await googleWorkloadIdentity(scenario, serviceAccountEmail, googleToken);
+          issuer.useGke();
+          const { gke } = issuer;
+          const type = "gcp-workload-identity";
+          // This Source is for direct Cloud Storage access, not model inference.
+          const storage = { host: "storage.googleapis.com", port: 443, path: "/reports/latest" };
+          const storagePolicy = (methods: string[]) => ({
+            mode: type,
+            destinations: [{ ...storage, methods }],
+          });
+          const reports = await create("/connection-templates", {
+            displayName: "Cloud Storage reports",
+            ...storagePolicy(["GET", "PUT"]),
+          });
+          const gkeInput = {
+            type,
+            serviceAccountEmail,
+            name: "GKE reports account",
+            connectionTemplateId: reports.id,
+          };
           // Even if the node can impersonate the target, the API must require
           // direct federation from the cluster project's workload pool.
-          issuer.useGke();
-          const gke = issuer.gke;
-          const gkeInput = { ...input, name: "GKE research account" };
           gke.email = gke.node;
           await request("POST", sources, gkeInput, 503);
           gke.email = "other.svc.id.goog";
@@ -7524,23 +7614,125 @@ test(
           gke.email = gke.pool;
           const gkeSource = await create(sources, gkeInput);
           assert.equal(gke.tokenRequests, 1);
+          // No saved Model Provider: the Agent uses its preset model and attaches WIF separately.
+          const listed = await request("GET", sources, undefined, 200);
+          assert.equal(
+            listed.find(({ id }: { id: string }) => id === gkeSource.id)?.directCapable,
+            true,
+          );
+          const directInput = {
+            name: "Reports Agent",
+            configurationId,
+            executionMode: "dedicated",
+            harnessAuth: { method: "credential_source", sourceId: nativeSource.id },
+            credentialSources: [
+              { sourceId: nativeSource.id },
+              { sourceId: gkeSource.id, environment: "REPORTS_TOKEN" },
+            ],
+          };
+          // The member can use the model Source but not the reports Source.
+          assert.equal(
+            (await memberRequest("POST", base + "/agents", directInput, nativeApp)).statusCode,
+            403,
+          );
+          const direct = await create(base + "/agents", directInput);
+          const first = await deploy(direct.id);
           await state.transact(({ oauthCredentials }) =>
             oauthCredentials.recordTokenSchedule(namespaceId, gkeSource.id, "due"),
           );
           // A rescheduled API Pod sees node metadata instead. Leave the
           // renewal due until direct federation is available again.
           gke.email = gke.node;
-          await owner.maintainOAuthSources(100);
+          await owner.maintainAccessTokenSources(100);
           assert.equal(gke.tokenRequests, 1);
-          assert.equal(issuer.tokens.length, 3);
+          assert.equal(issuer.tokens.length, 1);
           gke.email = gke.pool;
-          await owner.maintainOAuthSources(100);
+          await owner.maintainAccessTokenSources(100);
           assert.equal(gke.tokenRequests, 2);
-          assert.equal(issuer.tokens.length, 4);
-          material.push(issuer.subject, issuer.federated, gke.token, ...issuer.tokens);
-          for (const token of issuer.tokens) {
-            assert.ok(!JSON.stringify([source, revision]).includes(token));
+          assert.equal(issuer.tokens.length, 2);
+          assert.equal((await resolveSource(gkeSource.ref)).credential, issuer.tokens.at(-1));
+
+          const reportsSourcePath = `${sources}/${gkeSource.id}`;
+          const rotated = await request("POST", reportsSourcePath + "/rotate", undefined, 200);
+          const current = await request("GET", reportsSourcePath, undefined, 200);
+          assert.equal(rotated.status.refresh.state, "ready");
+          assert.equal(
+            rotated.status.refresh.expiresAt,
+            (await resolveSource(gkeSource.ref)).expiresAt,
+          );
+          assert.ok(
+            Date.parse(rotated.status.refresh.nextRefreshAt) <
+              Date.parse(rotated.status.refresh.expiresAt),
+          );
+          assert.deepEqual(current.status, rotated.status);
+
+          // Removing PUT narrows both policies on redeploy, not on the previous revision.
+          await request(
+            "PATCH",
+            "/connection-templates/" + reports.id,
+            storagePolicy(["GET"]),
+            200,
+          );
+          const next = await deploy(direct.id);
+          const previous = await state.read((view) =>
+            view.revisions.findRevision(namespaceId, direct.id, first.id),
+          );
+          for (const [saved, version, methods] of [
+            [previous, 1, ["GET", "PUT"]],
+            [next, 2, ["GET"]],
+          ] as const) {
+            assert.ok(saved?.credentialDeployment);
+            assert.deepEqual(
+              saved.credentialSources?.find(({ sourceId }) => sourceId === gkeSource.id),
+              { ...sourceSnapshot(gkeSource.id, reports.id, version), sourceType: type },
+            );
+            const routes = methods.map((method) => ({
+              binary: ANY_EXECUTABLE,
+              host: storage.host,
+              ports: grant.ports,
+              requestPolicy: { type: "http", method, path: storage.path },
+            }));
+            const { networkAccessPolicy, bindings } = saved.credentialDeployment;
+            assert.deepEqual(
+              networkAccessPolicy.allowed.filter((rule) => rule.host === storage.host),
+              routes,
+            );
+            const binding = bindings.find(({ sourceRef }) => sourceRef.id === gkeSource.id);
+            assert.deepEqual(binding?.projection, { environment: "REPORTS_TOKEN" });
+            assert.deepEqual(
+              binding?.injectionPolicy.allowedRequests,
+              routes.map((rule) => ({ ...rule, presentation: { header: "authorization" } })),
+            );
           }
+
+          // Use the bundled HTTP Skill to check admission only, not Graph authentication.
+          // Its release cannot use the Template's storage grant or write to the calendar.
+          const skillTemplate = await create("/connection-templates", {
+            displayName: "Bearer Skill",
+            mode: type,
+            destinations: [...graphTemplate.current.destinations, { ...storage, methods: ["GET"] }],
+          });
+          const skillSource = await create(sources, {
+            ...gkeInput,
+            name: "Skill account",
+            connectionTemplateId: skillTemplate.id,
+          });
+          const skill = await createDedicatedAgent("Bearer Skill Agent", {
+            plugins: pluginSelection(skillSource.id),
+          });
+          const skillPolicy = (await deploy(skill.id)).credentialDeployment;
+          assert.ok(skillPolicy);
+          assert.deepEqual(
+            skillPolicy.networkAccessPolicy.allowed.filter((rule) => rule.host !== grant.host),
+            [pluginRequest],
+          );
+          assert.deepEqual(
+            skillPolicy.bindings.find(({ sourceRef }) => sourceRef.id === skillSource.id)
+              ?.injectionPolicy,
+            pluginBinding.injectionPolicy,
+          );
+
+          checkGoogleCustody(issuer, gkeSource, previous, next, skillSource, skillPolicy);
         },
       );
 
@@ -7551,7 +7743,6 @@ test(
           material.push(modelLogin.access, modelLogin.renewed, modelLogin.refresh, clientSecret);
           const host = "inference.example.test";
           const port = 8443;
-          const create = (path: string, body: object) => request("POST", path, body, 201);
           const client = await create("/credential-clients", {
             ...modelLogin.client,
             namespaceId,
@@ -7569,7 +7760,7 @@ test(
           });
           const callback = modelLogin.authorize(
             start.authorizationUrl,
-            template.current.redirectUri,
+            template.current.oauthMetadata.redirectUri,
           );
           const result = await inject(
             "GET",

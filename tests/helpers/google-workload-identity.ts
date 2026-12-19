@@ -1,35 +1,20 @@
 import assert from "node:assert/strict";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import https from "node:https";
-import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { setEnvironment } from "./environment.ts";
-import { temporaryDirectory } from "./temporary-directory.ts";
 
 // The SDK talks to simulated Google endpoints. IAM accepts a metadata token
 // even for the node, so the fixture cannot mask a missing OCC identity check.
-export async function googleWorkloadIdentity(t: TestContext, email: string) {
-  const directory = await temporaryDirectory(t, "google-workload-");
-  const subject = randomUUID();
+export async function googleWorkloadIdentity(t: TestContext, email: string, file: string) {
+  const subjects: string[] = [];
   const federated = randomUUID();
+  let expectedBearer = federated;
   const tokens: string[] = [];
   let permitted = true;
-  const audience =
-    "//iam.googleapis.com/projects/123456/locations/global/workloadIdentityPools/test/providers/cluster";
-  const adc = join(directory, "credentials.json");
-  const file = join(directory, "token");
-  const config = {
-    type: "external_account",
-    audience,
-    subject_token_type: "urn:ietf:params:oauth:token-type:jwt",
-    token_url: "https://sts.googleapis.com/v1/token",
-    credential_source: { file },
-  };
-  const contents = JSON.stringify(config);
-  await writeFile(file, subject);
-  await writeFile(adc, contents);
+  const provider = "projects/123456/locations/global/workloadIdentityPools/test/providers/cluster";
   const exchanges: string[] = [];
   const gke = {
     pool: "research.svc.id.goog",
@@ -63,15 +48,13 @@ export async function googleWorkloadIdentity(t: TestContext, email: string) {
     res.setHeader("content-type", "application/json");
     if (req.url === "/v1/token") {
       const data = new URLSearchParams(body);
-      assert.equal(data.get("subject_token"), subject);
+      assert.equal(data.get("subject_token_type"), "urn:ietf:params:oauth:token-type:jwt");
+      assert.equal(data.get("subject_token"), subjects.at(-1));
       exchanges.push(String(data.get("audience")));
       res.end(JSON.stringify({ access_token: federated, token_type: "Bearer", expires_in: 3600 }));
       return;
     }
-    assert.equal(
-      req.headers.authorization,
-      "Bearer " + (gke.tokenRequests ? gke.token : federated),
-    );
+    assert.equal(req.headers.authorization, "Bearer " + expectedBearer);
     assert.deepEqual(JSON.parse(body).scope, ["https://www.googleapis.com/auth/cloud-platform"]);
     if (
       !permitted ||
@@ -93,8 +76,7 @@ export async function googleWorkloadIdentity(t: TestContext, email: string) {
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   setEnvironment(t, {
-    GOOGLE_APPLICATION_CREDENTIALS: adc,
-    OCC_GOOGLE_CREDENTIALS_SHA256: createHash("sha256").update(contents).digest("hex"),
+    OCC_GOOGLE_WORKLOAD_IDENTITY_PROVIDER: provider,
     GCE_METADATA_HOST: "127.0.0.1:" + address.port,
     GCE_METADATA_IP: undefined,
   });
@@ -110,22 +92,22 @@ export async function googleWorkloadIdentity(t: TestContext, email: string) {
     });
   });
   return {
-    subject,
+    subjects,
     federated,
     tokens,
-    audience,
+    audience: "//iam.googleapis.com/" + provider,
     exchanges,
     gke,
     useGke() {
-      setEnvironment(t, {
-        GOOGLE_APPLICATION_CREDENTIALS: undefined,
-        OCC_GOOGLE_CREDENTIALS_SHA256: undefined,
-      });
+      expectedBearer = gke.token;
+      setEnvironment(t, { OCC_GOOGLE_WORKLOAD_IDENTITY_PROVIDER: undefined });
     },
-    replaceProjection: () =>
-      writeFile(adc, JSON.stringify({ ...config, audience: audience + "-other" })),
-    removeProjection: () => rm(adc),
-    restoreProjection: () => writeFile(adc, contents),
+    removeProjection: () => rm(file),
+    projectToken() {
+      const token = randomUUID();
+      subjects.push(token);
+      return writeFile(file, token);
+    },
     deny() {
       permitted = false;
     },

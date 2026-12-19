@@ -25,10 +25,11 @@ export type {
 export type {
   CreateConnectionTemplateInput,
   UpdateConnectionTemplateInput,
-} from "./connection-administration.ts";
-export type {
-  CreateCredentialClientInput,
-  RotateCredentialClientInput,
+} from "@openclaw-enterprise/contracts";
+export {
+  parseJwtBearerSigningKey,
+  type CreateCredentialClientInput,
+  type RotateCredentialClientInput,
 } from "./credential-client-administration.ts";
 export type {
   CreateIAMAccessBindingInput,
@@ -159,6 +160,7 @@ export {
   ClientRegistrationRefusedError,
   CREDENTIAL_PROXY_SELECTION_CONFLICT_MESSAGE,
   CredentialDeliveryFailedError,
+  CredentialIssuanceFailedError,
   GitHubDiscoveryUnavailableError,
   RuntimeDiagnosticsTransportError,
   PersistedStateInvalidError,
@@ -501,7 +503,11 @@ export type {
   ModelCredentialPreset,
   ModelCredentialPresetInput,
 } from "./agent-deployment-admission.ts";
-export type { LookupChannelDirectoryInput, ModelCatalogReader } from "./setup-discovery.ts";
+export type {
+  DiscoveredModel,
+  LookupChannelDirectoryInput,
+  ModelCatalogReader,
+} from "./setup-discovery.ts";
 export type { RotateCredentialSourceInput } from "./credential-source-operations.ts";
 export { PostgresMetricsSnapshot } from "./state/postgres-metrics.ts";
 export type { PlatformMetricsSnapshot } from "./state/postgres-metrics.ts";

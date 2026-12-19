@@ -318,7 +318,7 @@
           "inference URLs preserve canonical private IPv4 destinations and reject unsafe aliases": "agent/switch-model",
           "Static Templates canonicalize and version every approved HTTP destination": "credentials/manage-template",
           "direct credential environment validation enforces format and strict reserved-name denylist": "drivers/credential-proxy/authorize",
-          "manual OAuth connection templates validate optional methods, canonical paths, and version bumps": "credentials/manage-template",
+          "manual OAuth templates validate optional methods and narrow Plugin requests": "credentials/manage-template",
           "a provider request must match a static template's approved method and destination": "drivers/credential-proxy/authorize",
           "network delegation covers every requested host label and port without broadening executables": "network/enforce-egress",
           "the Driver contract exposes the supported platform capabilities": "installation/initialize",

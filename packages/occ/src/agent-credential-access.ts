@@ -8,16 +8,15 @@ import {
 import {
   MAX_AGENT_CREDENTIAL_SOURCES,
   isAllowedDirectCredentialEnvironment,
+  isAuthorizationCodeTemplate,
   isDirectTemplateDnsHost,
   isStandardHttpMethod,
   normalizeOpenClawConfigEnvironmentKey,
-  validRequestPath,
   type AccessBinding,
   type Agent,
   type AgentCredentialSourceBinding,
   type ComputeDriver,
   modelProviderRequestApproved,
-  type ConnectionEndpoint,
   type ConnectionTemplate,
   type ConnectionTemplateVersion,
   type CredentialSource,
@@ -75,60 +74,38 @@ export interface DirectTemplateCredentialBinding {
 function directTemplateDestinations(
   template: ConnectionTemplateVersion,
 ): readonly DirectDestination[] {
-  if (template.mode === "gcp-workload-identity" || template.grantType === "jwt_bearer") {
-    throw new ResourceStateConflictError("This Template does not support direct attachment.");
-  }
-  if (template.grantType === "authorization_code" && template.mcp) {
+  if (template.mode === "oauth" && template.oauthMetadata.setup !== "manual") {
     throw new ResourceStateConflictError(
-      "Direct Credential Source attachment cannot use a grant bound to an MCP resource.",
+      "Direct Credential Source attachment does not support MCP discovery Connection Templates.",
     );
   }
-  if (template.grantType === "authorization_code" && !template.configured) {
+  if (isAuthorizationCodeTemplate(template) && !template.oauthMetadata.configured) {
     throw new ResourceStateConflictError(
-      "Direct OAuth Credential Sources require a configured Connection Template.",
+      "Direct OAuth Credential Sources require a configured manual Connection Template.",
     );
   }
   const invalidDestination =
-    template.mode === "static"
-      ? "Direct Static Templates require DNS hostnames on port 443 with canonical HTTP paths and standard HTTP methods."
-      : "Direct OAuth Connection Templates require DNS hostnames on port 443 with canonical HTTP paths and explicit standard HTTP methods.";
-  const destinations = new Map<string, DirectDestination>();
-  function add({ host, port, path }: ConnectionEndpoint, methods: readonly string[] | undefined) {
+    "Direct credentials require DNS hostnames on port 443 with canonical HTTP paths and explicit standard HTTP methods.";
+  // Template storage already guarantees unique routes and canonical paths for explicit methods.
+  const destinations: DirectDestination[] = [];
+  for (const { host, port, path, methods } of template.destinations) {
     // The Sandbox matches decoded request paths, so a rule with a percent-escape never matches.
     if (path.includes("%")) {
       throw new ResourceStateConflictError(
         "Direct credential Sources require Template paths without percent-escapes (%).",
       );
     }
-    if (
-      !isDirectTemplateDnsHost(host) ||
-      port !== 443 ||
-      !validRequestPath(path, true) ||
-      methods === undefined ||
-      methods.length === 0
-    ) {
+    if (!isDirectTemplateDnsHost(host) || port !== 443 || !methods?.length) {
       throw new ResourceStateConflictError(invalidDestination);
     }
     for (const method of methods) {
       if (!isStandardHttpMethod(method)) {
         throw new ResourceStateConflictError(invalidDestination);
       }
-      destinations.set(JSON.stringify([host, method, path]), { host, port, method, path });
+      destinations.push({ host, port, method, path });
     }
   }
-  if (template.mode === "static") {
-    for (const destination of template.destinations) {
-      add(destination, [destination.method]);
-    }
-  } else {
-    for (const destination of template.destinations) {
-      add(destination, destination.methods);
-    }
-  }
-  if (destinations.size === 0) {
-    throw new ResourceStateConflictError(invalidDestination);
-  }
-  return [...destinations.values()];
+  return destinations;
 }
 
 interface AgentCredentialAccessDependencies {
@@ -233,13 +210,11 @@ function agentOperateSources(
   return referenced.values();
 }
 
-export type StaticTemplateVersion = Extract<ConnectionTemplateVersion, { mode: "static" }>;
-
 export async function qualifyStaticModelTemplate(
   state: PlatformReadView,
   namespaceId: string,
   templateId: string,
-): Promise<StaticTemplateVersion> {
+): Promise<ConnectionTemplateVersion> {
   const template = await state.connectionTemplates.findConnectionTemplate(templateId);
   if (
     !template ||
@@ -466,24 +441,16 @@ export function createAgentCredentialAccess({
       );
     }
     const current = template.current;
-    if (source.type === "gcp-workload-identity") {
-      if (label !== "model" || current.mode !== source.type) {
+    if (source.type === "static" || source.type === "gcp-workload-identity") {
+      if (current.mode !== source.type) {
         throw new ResourceStateConflictError(
-          "Select a Model Provider with the same Google workload identity Template.",
-        );
-      }
-      return { template };
-    }
-    if (source.type === "static") {
-      if (current.mode !== "static") {
-        throw new ResourceStateConflictError(
-          `The static ${label} Source requires a Static Template.`,
+          `The ${label} Source and its Connection Template must use the same authentication method.`,
         );
       }
       return { template };
     }
     if (
-      current.grantType !== "authorization_code" ||
+      !isAuthorizationCodeTemplate(current) ||
       source.type !== "oauth2-refresh-token" ||
       source.consent.kind !== "connection_template" ||
       source.consent.revocationRequestedBy !== undefined ||
@@ -505,18 +472,18 @@ export function createAgentCredentialAccess({
         `The ${label} Source's original OAuth consent version is unavailable.`,
       );
     }
-    if (!consent.configured) {
+    if (!consent.oauthMetadata.configured) {
       throw new ResourceStateConflictError(
         `Reconnect the ${label} Source using a configured OAuth Connection Template.`,
       );
     }
     if (
-      Boolean(current.mcp) !== Boolean(consent.mcp) ||
-      current.issuer !== consent.issuer ||
-      current.tokenUrl !== consent.tokenUrl
+      current.oauthMetadata.setup !== consent.oauthMetadata.setup ||
+      current.oauthMetadata.issuer !== consent.oauthMetadata.issuer ||
+      current.oauthMetadata.tokenUrl !== consent.oauthMetadata.tokenUrl
     ) {
       throw new ResourceStateConflictError(
-        `Reconnect the ${label} Source after its MCP binding, issuer, or token endpoint changes.`,
+        `Reconnect the ${label} Source after its OAuth setup, issuer, or token endpoint changes.`,
       );
     }
     return { template, consent };
@@ -632,11 +599,13 @@ export function createAgentCredentialAccess({
       "Plugin",
     );
     const { current } = template;
-    if (current.grantType !== "authorization_code" || !current.mcp) {
+    if (!isAuthorizationCodeTemplate(current) || current.oauthMetadata.setup !== "mcp_discovery") {
       return current;
     }
+    const { oauthMetadata } = current;
     if (
-      !consent?.mcp ||
+      !consent?.oauthMetadata.mcp ||
+      !oauthMetadata.mcp ||
       source.type !== "oauth2-refresh-token" ||
       source.consent.kind !== "connection_template"
     ) {
@@ -646,13 +615,13 @@ export function createAgentCredentialAccess({
     // Also honor removals and narrowed scope limits at the next admission.
     const { requestedScopes, grantedScopes } = source.consent;
     const original = selectedMcpServers(consent, requestedScopes) ?? [
-      { ...consent.mcp, scopes: requestedScopes },
+      { ...consent.oauthMetadata.mcp, scopes: requestedScopes },
     ];
-    const rows = current.mcpServers ?? [
+    const rows = oauthMetadata.mcpServers ?? [
       {
-        ...current.mcp,
-        scopes: current.scopes,
-        requestedScopes: current.observed?.requestedScopes ?? [],
+        ...oauthMetadata.mcp,
+        scopes: oauthMetadata.scopes,
+        requestedScopes: oauthMetadata.observed?.requestedScopes ?? [],
       },
     ];
     const approved = rows.filter((row) =>
@@ -660,7 +629,7 @@ export function createAgentCredentialAccess({
         if (row.serverUrl !== saved.serverUrl || row.resource !== saved.resource) {
           return false;
         }
-        if (!current.mcpServers && !consent.mcpServers) {
+        if (!oauthMetadata.mcpServers && !consent.oauthMetadata.mcpServers) {
           return true;
         }
         const scopes = saved.scopes.filter((scope) => requestedScopes.includes(scope));
@@ -680,11 +649,14 @@ export function createAgentCredentialAccess({
         "The Plugin Source's MCP resource and server URL must match its original consent.",
       );
     }
-    if (current.mcpServers) {
+    if (oauthMetadata.mcpServers) {
       return {
         ...current,
-        mcp: { serverUrl: primary.serverUrl, resource: primary.resource },
-        mcpServers: approved,
+        oauthMetadata: {
+          ...oauthMetadata,
+          mcp: { serverUrl: primary.serverUrl, resource: primary.resource },
+          mcpServers: approved,
+        },
         destinations: mcpDestinations(current, approved),
       };
     }

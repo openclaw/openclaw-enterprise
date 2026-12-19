@@ -293,22 +293,30 @@ const gitHubAppClientSchema = Type.Object(
   },
   strict,
 );
-const clientMetadata = Type.Union([
-  OAuthClientSchema,
-  gitHubAppClientSchema,
-  Type.Object({ ...signingRegistration, id: CredentialClientId, createdAt: Type.String() }, strict),
-]);
+const clientMetadata = Type.Union(
+  [
+    OAuthClientSchema,
+    gitHubAppClientSchema,
+    Type.Object(
+      { ...signingRegistration, id: CredentialClientId, createdAt: Type.String() },
+      strict,
+    ),
+  ],
+  { title: "Credential Client" },
+);
 
 export const CredentialClientResponse = Type.Object({ data: clientMetadata, meta: Meta }, strict);
+const clientScopes = Type.Optional(
+  Type.Array(Type.Union([Type.Literal("namespace"), Type.Literal("installation")])),
+);
 export const CredentialClientListResponse = Type.Object(
   {
     data: Type.Array(clientMetadata),
     meta: Type.Object(
       {
         ...Meta.properties,
-        githubAppScopes: Type.Optional(
-          Type.Array(Type.Union([Type.Literal("namespace"), Type.Literal("installation")])),
-        ),
+        githubAppScopes: clientScopes,
+        jwtBearerScopes: clientScopes,
         githubDiscovery: Type.Optional(
           Type.Object(
             {

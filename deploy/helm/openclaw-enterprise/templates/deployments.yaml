@@ -2,24 +2,6 @@
 {{- $repositoryGit := include "openclaw.repositoryCredentials.gitEnabled" . }}
 {{- $repositoryRegistry := .Values.repositoryCredentials.registryConfigMapName }}
 {{- $provider := (default dict .Values.googleWorkloadIdentity).provider }}
-{{- $credentials := "" }}
-{{- if $provider }}
-{{- $credentials = dict
-    "type" "external_account"
-    "audience" (printf "//iam.googleapis.com/%s" $provider)
-    "subject_token_type" "urn:ietf:params:oauth:token-type:jwt"
-    "token_url" "https://sts.googleapis.com/v1/token"
-    "credential_source" (dict "file" "/var/run/secrets/google/token") | toJson }}
----
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: openclaw-enterprise-google-workload-identity
-  labels:
-    {{- include "openclaw.labels" (dict "root" $ "component" "api") | nindent 4 }}
-data:
-  credentials.json: {{ $credentials | quote }}
-{{- end }}
 {{- range $component := list "api" "worker" }}
 {{- $google := and (eq $component "api") $provider }}
 {{- $omitOperator := and (eq $component "api") $.Values.backend.openshell.operatorWorkerOnly }}
@@ -103,12 +85,6 @@ spec:
                   audience: {{ printf "https://iam.googleapis.com/%s" $provider | quote }}
                   expirationSeconds: 3600
                   path: token
-              - configMap:
-                  name: openclaw-enterprise-google-workload-identity
-                  # A ConfigMap key must never replace the projected ServiceAccount token.
-                  items:
-                    - key: credentials.json
-                      path: credentials.json
         {{- end }}
         {{- if $.Values.vaultPrivateStore.enabled }}
         - name: vault-identity
@@ -432,10 +408,8 @@ spec:
             {{- toYaml $.Values.resources | nindent 12 }}
           env:
             {{- if $google }}
-            - name: OCC_GOOGLE_CREDENTIALS_SHA256
-              value: {{ $credentials | sha256sum | quote }}
-            - name: GOOGLE_APPLICATION_CREDENTIALS
-              value: /var/run/secrets/google/credentials.json
+            - name: OCC_GOOGLE_WORKLOAD_IDENTITY_PROVIDER
+              value: {{ $provider | quote }}
             {{- end }}
             {{- if $.Values.installation.provisionSecretStore }}
             - name: OCC_INSTALLATION_SECRET_NAMESPACE
