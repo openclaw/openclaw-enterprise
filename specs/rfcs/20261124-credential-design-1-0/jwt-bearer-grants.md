@@ -8,6 +8,12 @@ rfc: index.md
 [Credential Design 1.0](index.md). TokenService exchanges a signed JSON Web Token (JWT) for a
 short-lived access token. To renew, it signs a new JWT instead of using a refresh token.
 
+**Amendment: Use the same grant for direct requests, Plugins and models.**
+A reporting Plugin and a model endpoint can both accept bearer tokens. The
+grant specifies how TokenService gets the token, not which integration may
+use it. An Agent can attach the Source directly or select it for a Plugin
+without creating a Model Provider.
+
 ```mermaid
 ---
 config:
@@ -27,14 +33,14 @@ config:
 flowchart TB
   Owner["<b>TokenService</b><br/>Holds the private key"]
   Issuer["<b>OAuth token endpoint</b><br/>Verifies the signature"]
-  Proxy["<b>Credential Proxy</b><br/>Checks the model request"]
-  Model["<b>Inference endpoint</b><br/>Receives the access token"]
+  Proxy["<b>Credential Proxy</b><br/>Checks the request"]
+  API["<b>Approved API</b><br/>Receives the access token"]
   Owner -.->|signed assertion| Issuer
   Issuer -.->|access token and expiry| Owner
   Owner -.->|supply a current token| Proxy
-  Proxy -.->|approved inference POST| Model
+  Proxy -.->|approved request| API
   classDef pending fill:#F3F4F6,stroke:#98A2AE,color:#44505F,stroke-width:1px,stroke-dasharray:4 4
-  class Owner,Issuer,Proxy,Model pending
+  class Owner,Issuer,Proxy,API pending
   linkStyle default stroke:#8B949E,stroke-width:1px
 ```
 
@@ -62,7 +68,9 @@ Save the Template with `mode: oauth`, `oauthMetadata.setup: manual` and
 signing identity (`iss`, optional `sub` and key ID) and write-only RSA key at
 `POST /credential-clients`. For Google, use the account email as `iss`.
 Pass both IDs to `POST /namespaces/{namespaceId}/credential-sources`.
-The Agent creator [selects the Source](https://github.com/openclaw/openclaw-enterprise/pull/8899).
+The Agent creator selects the ready Source in a direct binding, a Plugin
+connection or a [saved Model Provider](https://github.com/openclaw/openclaw-enterprise/pull/8899).
+No new binding type or enrollment endpoint is needed.
 
 ### IAM
 
@@ -75,7 +83,28 @@ Pin the Client, Namespace, identity and approved Template version, including
 claims, scopes and destinations. Edits cannot expand access. Discovery needs
 separate approval. Public records contain no secrets.
 
+### Authorize requests
+
+At admission, OCC intersects the current Template with the version the
+signing Client approved. A later edit can narrow access, not redirect the
+credential. For example, if the Client approved GET and PUT but the current
+Template allows GET and POST on the same path, only GET remains. OCC rejects
+a binding with no approved requests. Existing revisions keep their snapshots.
+
+- Direct attachment uses an environment placeholder and the usual
+  [explicit methods](template-destinations.md). Neither version can omit them.
+- A Plugin can use only its reviewed requests within both approvals. As for
+  manual OAuth, omitted methods permit only Plugin-declared HTTP operations.
+  Managed MCP requires explicit POST approval for the transport endpoint.
+- A saved Model Provider still requires the exact inference POST.
+
 ### Driver contracts
+
+The Plugin Driver accepts a compatible JWT Bearer Source in a bearer slot.
+OCC records the narrowed requests in the revision's network and injection
+policies. The Sandbox and Credential Proxy enforce those policies as for
+other managed credentials. Neither receives the signing key or assertion.
+Renewal does not change the approved routes.
 
 Both [TokenService Drivers](../../../packages/contracts/src/drivers/token-service/index.ts)
 use the same Template and signing Client. Each advertises its supported Client
@@ -112,4 +141,8 @@ token API and repository permission checks.
 - Reject unapproved URLs, redirects, wrong keys and unauthorized enrollment.
   Exercise expiry, rotation, lost replies, withdrawal and cleanup across restarts.
 - Before and after renewal, run a Dedicated Harness tool call. Only the approved
-  POST receives the token. Keep keys and assertions out of the Harness, Proxy and logs.
+  inference POST receives the model token. Keep keys and assertions out of the Harness, Proxy and logs.
+- Admit a direct binding and a Plugin connection without a Model Provider
+  for the signing account. Verify that neither a Template edit nor a Plugin
+  declaration expands the approved requests. Check rejection after removal
+  of the last shared request and preservation of the previous revision.
