@@ -24,6 +24,9 @@ We propose three changes to how OpenClaw Control Plane (OCC) handles Agent confi
   records what the administrator configured and what OCC approved for the
   Drivers to apply. This includes network edits that do not require a restart.
 
+This RFC defines the data model. Driver roles and the mechanics of live
+updates are out of scope.
+
 ## Motivation
 
 Today, saved settings span [Configuration and Agent](../../packages/contracts/src/index.ts)
@@ -41,9 +44,10 @@ tester compare the same request across the draft and any saved revision.
 
 ## Proposal
 
-**`ResolvedAgentConfiguration` is a data type, not a separate resource.**
-The Agent holds the draft. Each revision keeps an immutable copy of both
-fields. The types are the same; the values can differ.
+The Agent owns one editable `AgentConfiguration`. OCC transforms it into
+a read-only `ResolvedAgentConfiguration` for review, testing and deployment.
+Both are data types, not separate resources. Each `AgentRevision` preserves
+an immutable copy of both values for that deployment.
 
 ```yaml
 Agent:
@@ -93,36 +97,42 @@ satisfies them. If OCC cannot verify a permissible plan, the draft remains
 editable with an explanation. Saving neither creates a revision nor changes
 the running Agent.
 
-Compare the plan with the **request** to identify any extra permissions.
-Show each binding's contribution before combining grants, so reviewers can
-distinguish a broader rule from access already granted elsewhere. Compare
-the plan with the **active revision** to see what deployment would change.
+Compare each binding's plan with its **request** before combining grants.
+This reveals broader rules even when another grant already allows that
+access. Compare the combined plan with the **active revision** to see what
+deployment would change. The tester simulates requests without sending
+them or retrieving credentials.
 
 ### Deploy
 
 OCC rechecks authorization, consent, input versions and Driver support.
 Approval covers the reviewed settings and permissions, not future edits.
 If the reviewed result changes, return it for review without creating a
-revision or queuing work. Once approved, store both configurations, Driver
-identities, input versions and approvals together. Store Source IDs, not
-credential values.
+revision or queuing work. Store both configurations, Driver identities,
+input versions and approvals together. Preserve Source IDs and the names
+shown at review, never credential values.
 
 Drivers apply the approved settings from the revision, not the latest draft.
 Retries recheck authorization and use that same revision. Pod recovery and
 routine token renewal do not create revisions.
 
 Today, [live network updates](../../docs/reference/sandbox-policies.md#desired-and-applied-versions)
-can target the active revision. Instead, create a new revision for every
-deployed configuration change. An eligible network-only change can still
-apply in place. A saved revision describes what should run. The tester
-simulates its policies; it does not send requests. Show **Current: Unknown**
-until the Drivers confirm what is active.
+can leave the saved revision out of sync with the running policy.
+We propose **a new revision for every deployed configuration change**,
+even when a Driver applies it without restarting the workload.
+
+A revision records approval. It neither transfers workload ownership nor
+confirms enforcement. OCC must verify ownership on each live update and
+show **Current: Unknown** until the Driver confirms the running policy.
+A follow-up design will specify how OCC tracks ownership, when it advances
+`activeRevisionId` and how it recovers from interrupted updates.
 
 ## Example: review an Inventory change
 
 Revision 7 permits only GET on the Inventory endpoint. The administrator
-attaches a Source whose Template permits the key only on POST. OCC derives
-the POST route without asking the administrator to enter it again.
+attaches the **Inventory API** Source. Its Template permits the key only
+on POST. OCC derives the POST route without asking the administrator to
+enter it again.
 
 All rules below apply to the same Inventory host and port, omitted for
 clarity. Method and path on an Agent addition illustrate the proposal,
@@ -145,9 +155,9 @@ Agent:
     assessment: { status: supported }
 ```
 
-- **Supported.** Revision 7 blocks POST. The draft permits POST and allows
-  injection when the binding, header and placeholder match. Both versions
-  allow GET without the key.
+- **Supported.** Revision 7 blocks POST. For the draft, the tester shows
+  **Network: Allowed · Credential: Inventory API** when the binding, header
+  and placeholder match. Both versions allow GET without the key.
 - **Requires approval.** If network rules can match the path but not the
   method, allowing POST would also allow DELETE and every other method.
   Only POST could receive the key. If the Installation permits this
@@ -167,34 +177,43 @@ Change the [Agent API](../../packages/contracts/src/api/routes.ts):
   Agent and revision `GET` return the authorized view of both fields.
 - `POST …/deploy` must identify the reviewed result, not just a Configuration
   generation. Live application must use the same revision checks.
-- A policy test selects a draft or revision and a request. It returns
-  separate network and injection decisions with their sources.
+- A policy test selects a draft or revision and a request. It explains
+  the network and injection decisions separately and names the matching
+  rules and Credential Source, if any.
 
 ### IAM
 
-Keep [deployment](../../docs/reference/agents/deployment.md#versions-and-deployment),
-[Configuration](../../docs/reference/drivers/configuration.md#iam) and
-[Source](../../docs/reference/credential-sources.md#bind-a-source-to-an-agent)
-permissions. Agent `deploy` alone cannot approve extra access.
+**Visibility follows the Agent.** Agent readers can inspect and test the
+draft, including its referenced resources and how the Agent uses them.
+Unlike [today's preview](../../docs/reference/sandbox-policies.md#discovery-and-preview),
+this includes Source names, routes and injection rules without separate
+Source `read` permission. The same applies to readers of a specific
+revision. Comparisons require read access to both versions.
+
+**Use requires permission on the resource.** Agent access grants neither
+the credential value nor permission to use the Source. OCC still checks
+the editor's `operate` permission on each affected Source before saving
+[bindings](../../docs/reference/credential-sources.md#bind-a-source-to-an-agent).
+
+Keep existing [Configuration](../../docs/reference/drivers/configuration.md#iam)
+and [deployment](../../docs/reference/agents/deployment.md#versions-and-deployment) permissions.
+Agent `deploy` alone cannot approve extra access.
 [Network edits](../../docs/reference/sandbox-policies.md#authority-and-admission)
 require enabled editing, Agent `manage_policy` and SandboxPolicy `update`.
-Apply the same read checks to details, comparisons and test results.
-Do not reveal hidden Source routes.
 
 ### Database entities
 
-Give each Agent one authoritative draft. Record both configurations in
+Keep one draft per Agent. Record both configurations in
 [agent revisions](../../docs/reference/cheatsheets/database-entities.md#agent_revisions)
-at admission. Whether OCC caches the draft's derived value or recomputes
-it is an implementation choice. It has no independent edit history.
+at admission. The resolved draft has no independent edit history.
 
 ### Driver contracts
 
 Move the [effective native document](../../docs/reference/configuration.md#agent-references-and-immutable-versions)
 from `AgentRevision.configuration` into `resolvedConfiguration`. Revision
-consumers must use the resolved settings. Reuse [deployment policy](../../packages/contracts/src/deployment-policy.ts)
-for the network and credential checks. This proposal requires no new Driver
-role. It does not decide whether to retire the Configuration Driver.
+consumers use the resolved settings. Reuse [deployment policy](../../packages/contracts/src/deployment-policy.ts)
+for network and credential checks. Whether to retire the Configuration
+Driver remains open.
 
 ## Simplifications
 
@@ -208,19 +227,24 @@ also avoids a second policy calculation just for the Console.
 Use the Console and API with PostgreSQL, the worker, real Drivers and a
 controlled Inventory service. Give the administrator the permissions above.
 
-- **AC-1 — Review.** Save the Inventory change. Verify the tester results
-  above, grant origins and unchanged revision 7. Verify a reader without
-  Source access cannot discover restricted routes.
+- **AC-1 — Review.** Save the Inventory change without changing revision 7.
+  As a reader of both versions without Source permissions, compare POST
+  results, reasons and grant origins. Verify the draft names Inventory API
+  but exposes no key and the reader cannot reuse the Source. Deny access
+  to one version and verify OCC withholds its results and the comparison.
 - **AC-2 — Admission.** Exercise each capability outcome. Check revision
   history and queued work: a missing approval, unsupported plan or change
   to the reviewed policies must prevent deployment.
 - **AC-3 — Deployment.** Deploy the supported draft as revision 8. Confirm
   at the service that only the matching POST receives the credential.
-  Edit the draft and verify that testing or retrying revision 8 still uses
-  its snapshot.
-- **AC-4 — Live update.** Deploy an eligible network edit. Verify a new
-  revision, the same running process and the new access at the service.
-  Withhold confirmation and verify that the Console reports unknown status.
+  Remove the binding from the draft. A reader of revision 8 without
+  Source permissions must still see Inventory API in its POST results.
+  Verify that retrying revision 8 uses its snapshot.
+- **AC-4 — Live updates (follow-up).** Deploy two successive network edits
+  in place. Confirm a new revision and the expected access at the service
+  each time, with the same running process. Interrupt confirmation of a
+  third edit. Verify that OCC reports unknown status and checks workload
+  ownership before recovery.
 
 ## Delivery and verification
 
