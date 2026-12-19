@@ -50,6 +50,7 @@ export const connectionTemplateScenarios = {
             displayName: "Team operations",
             mode: "oauth",
             oauthMetadata: {
+              grantType: "authorization_code",
               setup: "mcp_discovery",
               issuer: "https://identity.example.com",
               mcpServers: [
@@ -103,6 +104,7 @@ export const connectionTemplateScenarios = {
             displayName: "Reports",
             mode: "oauth",
             oauthMetadata: {
+              grantType: "authorization_code",
               setup: "manual",
               issuer: "https://identity.example.com",
               authorizationUrl: "https://identity.example.com/authorize",

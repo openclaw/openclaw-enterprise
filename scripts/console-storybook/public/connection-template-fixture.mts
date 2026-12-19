@@ -187,6 +187,7 @@ export function createConnectionTemplateFixture(
             version: 1,
             createdAt,
             ...savedOAuthSettings({
+              grantType: "authorization_code",
               setup: "mcp_discovery",
               serverUrl: observed.serverUrl,
               scopes: pluginConsent ? [] : ["messages.read"],
@@ -238,6 +239,7 @@ export function createConnectionTemplateFixture(
       version: 1,
       mode: "oauth",
       oauthMetadata: {
+        grantType: "authorization_code",
         setup: "manual",
         configured: false,
         useSharedCallback: false,
@@ -270,6 +272,7 @@ export function createConnectionTemplateFixture(
         version: 1,
         mode: "oauth",
         oauthMetadata: {
+          grantType: "authorization_code",
           setup: "manual",
           issuer,
           authorizationUrl: observed.authorizationUrl,
@@ -353,6 +356,7 @@ export function createConnectionTemplateFixture(
         version: 1,
         createdAt,
         ...savedOAuthSettings({
+          grantType: "authorization_code",
           setup: "mcp_discovery",
           authorizationParameters: { access_type: "offline", prompt: "consent", hd: "example.com" },
           mcpServers: Object.entries(scopes).map(([id, offered]) => ({
@@ -401,6 +405,7 @@ export function createConnectionTemplateFixture(
           version: 1,
           mode: "oauth",
           oauthMetadata: {
+            grantType: "authorization_code",
             setup: "manual",
             ...endpoints,
             ...callbackSettings(false, endpoints.issuer),
@@ -543,6 +548,7 @@ export function createConnectionTemplateFixture(
     const researchOAuth = {
       mode: "oauth",
       oauthMetadata: {
+        grantType: "authorization_code",
         setup: "manual",
         ...callbackSettings(false, consent.issuer),
         issuer: consent.issuer,

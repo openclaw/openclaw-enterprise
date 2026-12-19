@@ -139,6 +139,7 @@ const googleExample = {
   displayName: "Google OAuth",
   mode: "oauth",
   oauthMetadata: {
+    grantType: "authorization_code",
     setup: "manual",
     issuer: "https://accounts.google.com",
     authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
@@ -624,6 +625,7 @@ test("editing a manual OAuth template in Console preserves saved destination HTT
       namespaceId: namespace.id,
       mode: "oauth",
       oauthMetadata: {
+        grantType: "authorization_code",
         setup: "manual",
         issuer: "https://identity.example.test",
         authorizationUrl: "https://identity.example.test/authorize",
@@ -962,6 +964,7 @@ test("a manual OAuth template with methods on only some destinations reads as no
     displayName: "Partial API",
     mode: "oauth",
     oauthMetadata: {
+      grantType: "authorization_code",
       setup: "manual",
       authorizationParameters: { custom_hint: "report " },
       issuer: "https://identity.example.test",

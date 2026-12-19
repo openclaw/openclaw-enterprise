@@ -358,6 +358,7 @@ test(
       displayName: "Slack for this Namespace",
       mode: "oauth",
       oauthMetadata: {
+        grantType: "authorization_code",
         setup: "mcp_discovery",
         serverUrl: slack.url,
         issuer: slot.issuer,
@@ -535,6 +536,7 @@ test(
       displayName: "Calendar",
       mode: "oauth",
       oauthMetadata: {
+        grantType: "authorization_code",
         setup: "manual",
         issuer: graphIssuer,
         authorizationUrl: authority + "/oauth2/v2.0/authorize",
@@ -1090,6 +1092,7 @@ test(
       inject("PATCH", `/connection-templates/${connectionTemplateId}`, {
         mode: "oauth",
         oauthMetadata: {
+          grantType: "authorization_code",
           setup: "mcp_discovery",
           serverUrl: slack.url,
           issuer: slot.issuer,
@@ -2184,6 +2187,7 @@ test(
       mode: "oauth",
       oauthMetadata: {
         issuer,
+        grantType: "authorization_code",
         setup: "mcp_discovery",
         authorizationParameters: googleExample.oauthMetadata.authorizationParameters,
       },

@@ -68,6 +68,7 @@ function versionFromRow(row: Row): OAuthConnectionTemplateVersion {
     version: integer(row, "version"),
     mode: "oauth",
     oauthMetadata: {
+      grantType: "authorization_code",
       setup: row.mode === "manual" || row.mode === "mcp_discovery" ? row.mode : invalid(),
       configured: row.callback_path !== null,
       useSharedCallback: row.callback_path === CONNECTION_CALLBACK_PATH,

@@ -274,6 +274,7 @@ test("qualifyAssociatedTemplate uses the direct label for an unconfigured OAuth 
     templateId,
     mode: "oauth" as const,
     oauthMetadata: {
+      grantType: "authorization_code" as const,
       setup: "manual" as const,
       configured: true,
       issuer: "https://auth.partner.example",

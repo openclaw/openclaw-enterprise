@@ -95,6 +95,7 @@ const manual = {
   displayName: "Engineering mail",
   mode: "oauth",
   oauthMetadata: {
+    grantType: "authorization_code",
     setup: "manual",
     issuer,
     authorizationUrl: issuer + "/authorize",
@@ -299,6 +300,7 @@ test(
     const discoveredFamily = await inject("PATCH", path, {
       mode: "oauth",
       oauthMetadata: {
+        grantType: "authorization_code",
         setup: "mcp_discovery",
         serverUrl: "https://127.0.0.1/metadata",
         issuer: "https://issuer.example.test",
@@ -1611,7 +1613,12 @@ test(
     const config = {
       displayName: "Team messaging",
       mode: "oauth",
-      oauthMetadata: { setup: "mcp_discovery", serverUrl, issuer: selected.json().data.issuer },
+      oauthMetadata: {
+        grantType: "authorization_code",
+        setup: "mcp_discovery",
+        serverUrl,
+        issuer: selected.json().data.issuer,
+      },
     };
     assert.equal(
       (
@@ -1675,6 +1682,7 @@ test(
         displayName: "Team messaging and archive",
         mode: "oauth",
         oauthMetadata: {
+          grantType: "authorization_code",
           setup: "mcp_discovery",
           issuer: endpoints.issuer,
           mcpServers: [inbox, peer],

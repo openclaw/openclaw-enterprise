@@ -993,6 +993,7 @@ export function openConnectionTemplateEditor(
         return {
           mode: "oauth" as const,
           oauthMetadata: {
+            grantType: "authorization_code",
             setup: "manual",
             authorizationParameters,
             ...manualProvider,
@@ -1010,6 +1011,7 @@ export function openConnectionTemplateEditor(
       return {
         mode: "oauth" as const,
         oauthMetadata: {
+          grantType: "authorization_code",
           setup: "mcp_discovery",
           authorizationParameters,
           issuer: mcpIssuer,
@@ -1107,7 +1109,9 @@ export function openConnectionTemplateEditor(
         return;
       }
       const oauth =
-        draft?.mode === "oauth" && !("mcpServers" in draft.oauthMetadata)
+        draft?.mode === "oauth" &&
+        draft.oauthMetadata.grantType === "authorization_code" &&
+        !("mcpServers" in draft.oauthMetadata)
           ? draft.oauthMetadata
           : undefined;
       const routes =

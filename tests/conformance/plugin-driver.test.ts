@@ -258,6 +258,7 @@ test("Microsoft Graph accepts a tenant-specific manual OAuth Template only for e
             issuer: tenant + "/v2.0",
             authorizationUrl: tenant + "/oauth2/v2.0/authorize",
             tokenUrl: tenant + "/oauth2/v2.0/token",
+            grantType: "authorization_code",
             setup: "manual",
           },
           destinations: [destination],
@@ -354,6 +355,7 @@ test("released Google and Slack slots accept authorized typed Template Sources w
     mode: "oauth",
     oauthMetadata: {
       ...common,
+      grantType: "authorization_code",
       setup: "mcp_discovery",
       mcp: {
         serverUrl: "https://gmailmcp.googleapis.com/mcp/v1",
@@ -372,6 +374,7 @@ test("released Google and Slack slots accept authorized typed Template Sources w
     mode: "oauth",
     oauthMetadata: {
       ...common,
+      grantType: "authorization_code",
       setup: "mcp_discovery",
       issuer: "https://mcp.slack.com",
       authorizationUrl: "https://mcp.slack.com/authorize",

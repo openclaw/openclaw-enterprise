@@ -30,6 +30,7 @@ const manual = {
   displayName: "Private registration",
   mode: "oauth",
   oauthMetadata: {
+    grantType: "authorization_code",
     setup: "manual",
     issuer: "https://accounts.example.test",
     authorizationUrl: "https://accounts.example.test/authorize",

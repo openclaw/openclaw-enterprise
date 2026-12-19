@@ -4,6 +4,8 @@ import type {
   CredentialSource,
   CredentialSourceReference,
   GitHubAppRepositorySelection,
+  JwtBearerClient,
+  JwtBearerConnectionTemplateVersion,
   Namespace,
   OAuthCredentialSource,
   OAuthConnectionGrant,
@@ -38,6 +40,12 @@ export type GitHubAppClientSecretInstance = CredentialClientSecretOwner & {
   readonly kind: "github-app";
   readonly appId: string;
 };
+
+/** TokenService receives only the approved version, never an Agent-supplied signing request. */
+export type JwtBearerClientSecretInstance = CredentialClientSecretOwner &
+  Omit<JwtBearerClient, "displayName" | "createdAt"> & {
+    readonly template: JwtBearerConnectionTemplateVersion;
+  };
 
 export type CredentialClientSecretInstance =
   OAuthClientSecretInstance | GitHubAppClientSecretInstance;

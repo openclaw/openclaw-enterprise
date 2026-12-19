@@ -43,6 +43,7 @@ export interface McpAuthorizationMetadata {
 
 /** How an administrator configures OAuth, independent of where an Agent can use it. */
 export interface OAuthTemplateMetadata {
+  readonly grantType: "authorization_code";
   readonly setup: "manual" | "mcp_discovery";
   readonly issuer: string;
   readonly authorizationUrl: string;
@@ -85,6 +86,21 @@ export interface OAuthTemplateSettings extends TemplateBase {
   readonly oauthMetadata: OAuthTemplateMetadata;
 }
 
+export interface JwtBearerTemplateMetadata {
+  readonly grantType: "jwt_bearer";
+  readonly setup: "manual";
+  readonly tokenUrl: string;
+  readonly scopes: readonly string[];
+  readonly audience: string;
+  readonly subjectMode: "client" | "omit";
+  readonly scopePlacement: "form" | "jwt";
+}
+
+export interface JwtBearerTemplateSettings extends TemplateBase {
+  readonly mode: "oauth";
+  readonly oauthMetadata: JwtBearerTemplateMetadata;
+}
+
 export type ConnectionTemplateSettings =
   StaticTemplateSettings | GcpWorkloadIdentityTemplateSettings | OAuthTemplateSettings;
 
@@ -95,6 +111,7 @@ interface VersionFields {
 }
 
 export type ConnectionTemplateVersion = ConnectionTemplateSettings & VersionFields;
+export type JwtBearerConnectionTemplateVersion = JwtBearerTemplateSettings & VersionFields;
 export type OAuthConnectionTemplateVersion = OAuthTemplateSettings & VersionFields;
 
 /** Names and availability belong to the Template; credentials refer to versioned settings. */

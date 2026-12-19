@@ -174,6 +174,7 @@ async function createTemplate({ inject, issuer }: Fixture, namespaceId?: string)
     displayName: "Controlled OAuth issuer",
     mode: "oauth",
     oauthMetadata: {
+      grantType: "authorization_code",
       setup: "manual",
       issuer: issuer.issuer,
       authorizationUrl: issuer.authorizationUrl,

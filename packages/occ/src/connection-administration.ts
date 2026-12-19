@@ -62,6 +62,10 @@ async function effectiveConnectionTemplate(
         : discoverTemplate(input, discover));
     }
     const input = template.oauthMetadata;
+    // TODO: The JWT Bearer issuer and persistence land in the Template implementation.
+    if (input.grantType === "jwt_bearer") {
+      throw new ResourceStateConflictError("JWT Bearer is not configured.");
+    }
     const oauthMetadata = {
       ...input,
       configured: true,
@@ -119,6 +123,7 @@ async function discoverTemplate(input: McpAuthentication, discover: DiscoverMcp)
   const server = new URL(observed.serverUrl);
   const oauthMetadata = {
     ...settings,
+    grantType: input.grantType,
     setup: input.setup,
     useSharedCallback: observed.authorizationResponseIssParameterSupported === true,
     issuer: observed.issuer,
@@ -160,6 +165,7 @@ async function sharedMcpTemplate(
     rows.map(async (row, index) => {
       const values = await discoverTemplate(
         {
+          grantType: input.grantType,
           setup: input.setup,
           issuer: input.issuer,
           serverUrl: row.serverUrl,

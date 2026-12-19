@@ -784,6 +784,7 @@ test(
       displayName: "Installed OAuth access",
       mode: "oauth",
       oauthMetadata: {
+        grantType: "authorization_code",
         setup: "manual",
         issuer: "https://identity.example.test",
         authorizationUrl: "https://identity.example.test/authorize",
@@ -4563,6 +4564,7 @@ test(
         const billingSettings = (methods: string[]) => ({
           mode: "oauth",
           oauthMetadata: {
+            grantType: "authorization_code",
             setup: "manual",
             issuer,
             authorizationUrl: `${issuer}/authorize`,
@@ -4695,6 +4697,7 @@ test(
               displayName: "Plugin-Only Manual OAuth",
               mode: "oauth",
               oauthMetadata: {
+                grantType: "authorization_code",
                 setup: "manual",
                 issuer,
                 authorizationUrl: `${issuer}/authorize`,
@@ -4739,6 +4742,7 @@ test(
               displayName: "Unverified Manual OAuth",
               mode: "oauth",
               oauthMetadata: {
+                grantType: "authorization_code",
                 setup: "manual",
                 issuer,
                 authorizationUrl: `${issuer}/authorize`,
@@ -4782,6 +4786,7 @@ test(
               version: 2,
               mode: "oauth",
               oauthMetadata: {
+                grantType: "authorization_code",
                 setup: "manual",
                 issuer,
                 authorizationUrl: `${issuer}/authorize`,
@@ -4811,6 +4816,7 @@ test(
               version: 1,
               mode: "oauth",
               oauthMetadata: {
+                grantType: "authorization_code",
                 setup: "mcp_discovery",
                 issuer,
                 authorizationUrl: `${issuer}/authorize`,
@@ -6306,6 +6312,7 @@ test(
         const ledgerSettings = (origin: string) => ({
           mode: "oauth",
           oauthMetadata: {
+            grantType: "authorization_code",
             setup: "manual",
             issuer: origin,
             authorizationUrl: `${origin}/authorize`,

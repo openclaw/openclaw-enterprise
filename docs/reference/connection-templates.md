@@ -136,7 +136,8 @@ Choose `mode`:
   `methods` list. Each method counts as one request. OCC rejects dot segments,
   query strings and wildcards other than a terminal `/**`. Approved paths allow
   any query string.
-- `oauth`: **OAuth configuration** sets `oauthMetadata.setup` to `manual` or
+- `oauth`: Set `oauthMetadata.grantType` to `authorization_code` for browser sign-in.
+  **OAuth configuration** sets `oauthMetadata.setup` to `manual` or
   `mcp_discovery`.
 
 For `manual`, set the issuer, authorization and token URLs, optional revocation URL
