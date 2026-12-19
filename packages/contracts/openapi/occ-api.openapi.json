@@ -1215,6 +1215,121 @@
                 "type": "object"
               },
               {
+                "additionalProperties": false,
+                "properties": {
+                  "connectionTemplateId": {
+                    "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                    "type": "string"
+                  },
+                  "connectionTemplateVersion": { "minimum": 1, "type": "integer" },
+                  "createdAt": { "format": "date-time", "type": "string" },
+                  "credentialClientId": {
+                    "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                    "type": "string"
+                  },
+                  "directCapable": {
+                    "description": "Present in list results for a Source with a Connection Template: the result of list-time checks for a direct API credential binding. `true` when the Source is ready, the selected TokenService instance owns it, and its Template (with active consent, for OAuth) qualifies; `false` otherwise (for example MCP discovery, OAuth without methods on every destination, or a destination not on port 443). It is not an error contract for saving: saving the Agent separately checks `operate` permission on each Source and validates each binding.",
+                    "type": "boolean"
+                  },
+                  "id": {
+                    "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                    "type": "string"
+                  },
+                  "name": {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
+                    "type": "string"
+                  },
+                  "namespaceId": {
+                    "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                    "type": "string"
+                  },
+                  "ref": {
+                    "additionalProperties": false,
+                    "description": "Exact OCC credential source reference. Shape: `{ \"kind\": \"credential_source\", \"namespaceId\": \"ns_...\", \"id\": \"cs_...\" }`.",
+                    "properties": {
+                      "id": {
+                        "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                        "type": "string"
+                      },
+                      "kind": { "const": "credential_source", "type": "string" },
+                      "namespaceId": {
+                        "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                        "type": "string"
+                      }
+                    },
+                    "required": ["kind", "namespaceId", "id"],
+                    "type": "object"
+                  },
+                  "state": {
+                    "anyOf": [
+                      { "const": "registering", "type": "string" },
+                      { "const": "ready", "type": "string" },
+                      { "const": "deleting", "type": "string" }
+                    ]
+                  },
+                  "status": {
+                    "additionalProperties": false,
+                    "description": "Source admission or owner status. This field contains no credential values.",
+                    "properties": {
+                      "reason": { "maxLength": 512, "type": "string" },
+                      "refresh": {
+                        "additionalProperties": false,
+                        "description": "Credential refresh status for a refresh-type source. It never contains tokens or refresh material.",
+                        "properties": {
+                          "expiresAt": { "format": "date-time", "type": "string" },
+                          "failureCode": { "maxLength": 128, "type": "string" },
+                          "lastRefreshAt": { "format": "date-time", "type": "string" },
+                          "nextRefreshAt": { "format": "date-time", "type": "string" },
+                          "recoveryAction": {
+                            "anyOf": [
+                              { "const": "retry", "type": "string" },
+                              { "const": "reauthorize", "type": "string" },
+                              { "const": "fix_configuration", "type": "string" },
+                              { "const": "investigate", "type": "string" }
+                            ]
+                          },
+                          "state": {
+                            "anyOf": [
+                              { "const": "pending", "type": "string" },
+                              { "const": "ready", "type": "string" },
+                              { "const": "failed", "type": "string" }
+                            ]
+                          }
+                        },
+                        "required": ["state"],
+                        "type": "object"
+                      },
+                      "state": {
+                        "anyOf": [
+                          { "const": "ready", "type": "string" },
+                          { "const": "pending", "type": "string" },
+                          { "const": "failed", "type": "string" },
+                          { "const": "absent", "type": "string" }
+                        ]
+                      }
+                    },
+                    "required": ["state"],
+                    "type": "object"
+                  },
+                  "type": { "const": "oauth2-jwt-bearer", "type": "string" }
+                },
+                "required": [
+                  "id",
+                  "namespaceId",
+                  "name",
+                  "state",
+                  "createdAt",
+                  "ref",
+                  "type",
+                  "connectionTemplateId",
+                  "connectionTemplateVersion",
+                  "credentialClientId"
+                ],
+                "type": "object"
+              },
+              {
                 "anyOf": [
                   {
                     "additionalProperties": false,
@@ -2223,7 +2338,31 @@
         "type": "array",
         "uniqueItems": true
       },
-      "def-27": {
+      "def-21": {
+        "additionalProperties": false,
+        "description": "An Installation administrator enrolls a signing Client in the Namespace with the JWT Bearer Template approved at registration. Requires Source create in the Namespace.",
+        "properties": {
+          "clientId": {
+            "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "connectionTemplateId": {
+            "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
+            "type": "string"
+          },
+          "type": { "const": "oauth2-jwt-bearer", "type": "string" }
+        },
+        "required": ["name", "type", "connectionTemplateId", "clientId"],
+        "title": "RegisterJwtBearerSourceBody",
+        "type": "object"
+      },
+      "def-28": {
         "additionalProperties": false,
         "properties": {
           "consecutiveFailures": { "maximum": 9007199254740991, "minimum": 0, "type": "integer" },
@@ -2265,7 +2404,7 @@
         "title": "AuditCleanupBatchHealth",
         "type": "object"
       },
-      "def-28": {
+      "def-29": {
         "additionalProperties": false,
         "properties": {
           "remainingBytes": {
@@ -17905,8 +18044,47 @@
                               "createdAt"
                             ],
                             "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "connectionTemplateId": {
+                                "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                "type": "string"
+                              },
+                              "connectionTemplateVersion": {
+                                "description": "Approve this current JWT Bearer Template version, including its token URL, claims, scopes and destinations.",
+                                "minimum": 1,
+                                "type": "integer"
+                              },
+                              "createdAt": { "type": "string" },
+                              "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
+                              "id": {
+                                "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                "type": "string"
+                              },
+                              "issuer": { "minLength": 1, "pattern": "\\S", "type": "string" },
+                              "keyId": { "minLength": 1, "pattern": "\\S", "type": "string" },
+                              "kind": { "const": "oauth2-signing", "type": "string" },
+                              "namespaceId": {
+                                "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                "type": "string"
+                              },
+                              "subject": { "minLength": 1, "pattern": "\\S", "type": "string" }
+                            },
+                            "required": [
+                              "displayName",
+                              "kind",
+                              "issuer",
+                              "connectionTemplateId",
+                              "connectionTemplateVersion",
+                              "id",
+                              "createdAt"
+                            ],
+                            "type": "object"
                           }
-                        ]
+                        ],
+                        "title": "Credential Client"
                       },
                       "type": "array"
                     },
@@ -17950,6 +18128,15 @@
                           },
                           "required": ["requiresSecretReveal"],
                           "type": "object"
+                        },
+                        "jwtBearerScopes": {
+                          "items": {
+                            "anyOf": [
+                              { "const": "namespace", "type": "string" },
+                              { "const": "installation", "type": "string" }
+                            ]
+                          },
+                          "type": "array"
                         },
                         "requestId": {
                           "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
@@ -18100,6 +18287,44 @@
                       "tokenEndpointAuthMethod",
                       "issuer",
                       "allowedTokenUrls"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "connectionTemplateId": {
+                        "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                        "type": "string"
+                      },
+                      "connectionTemplateVersion": {
+                        "description": "Approve this current JWT Bearer Template version, including its token URL, claims, scopes and destinations.",
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
+                      "issuer": { "minLength": 1, "pattern": "\\S", "type": "string" },
+                      "keyId": { "minLength": 1, "pattern": "\\S", "type": "string" },
+                      "kind": { "const": "oauth2-signing", "type": "string" },
+                      "namespaceId": {
+                        "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                        "type": "string"
+                      },
+                      "privateKey": {
+                        "maxLength": 20000,
+                        "minLength": 1,
+                        "type": "string",
+                        "writeOnly": true
+                      },
+                      "subject": { "minLength": 1, "pattern": "\\S", "type": "string" }
+                    },
+                    "required": [
+                      "displayName",
+                      "kind",
+                      "issuer",
+                      "connectionTemplateId",
+                      "connectionTemplateVersion",
+                      "privateKey"
                     ],
                     "type": "object"
                   },
@@ -18374,8 +18599,47 @@
                             "createdAt"
                           ],
                           "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "connectionTemplateId": {
+                              "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                              "type": "string"
+                            },
+                            "connectionTemplateVersion": {
+                              "description": "Approve this current JWT Bearer Template version, including its token URL, claims, scopes and destinations.",
+                              "minimum": 1,
+                              "type": "integer"
+                            },
+                            "createdAt": { "type": "string" },
+                            "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
+                            "id": {
+                              "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                              "type": "string"
+                            },
+                            "issuer": { "minLength": 1, "pattern": "\\S", "type": "string" },
+                            "keyId": { "minLength": 1, "pattern": "\\S", "type": "string" },
+                            "kind": { "const": "oauth2-signing", "type": "string" },
+                            "namespaceId": {
+                              "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                              "type": "string"
+                            },
+                            "subject": { "minLength": 1, "pattern": "\\S", "type": "string" }
+                          },
+                          "required": [
+                            "displayName",
+                            "kind",
+                            "issuer",
+                            "connectionTemplateId",
+                            "connectionTemplateVersion",
+                            "id",
+                            "createdAt"
+                          ],
+                          "type": "object"
                         }
-                      ]
+                      ],
+                      "title": "Credential Client"
                     },
                     "meta": {
                       "additionalProperties": false,
@@ -19358,8 +19622,47 @@
                             "createdAt"
                           ],
                           "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "connectionTemplateId": {
+                              "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                              "type": "string"
+                            },
+                            "connectionTemplateVersion": {
+                              "description": "Approve this current JWT Bearer Template version, including its token URL, claims, scopes and destinations.",
+                              "minimum": 1,
+                              "type": "integer"
+                            },
+                            "createdAt": { "type": "string" },
+                            "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
+                            "id": {
+                              "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                              "type": "string"
+                            },
+                            "issuer": { "minLength": 1, "pattern": "\\S", "type": "string" },
+                            "keyId": { "minLength": 1, "pattern": "\\S", "type": "string" },
+                            "kind": { "const": "oauth2-signing", "type": "string" },
+                            "namespaceId": {
+                              "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                              "type": "string"
+                            },
+                            "subject": { "minLength": 1, "pattern": "\\S", "type": "string" }
+                          },
+                          "required": [
+                            "displayName",
+                            "kind",
+                            "issuer",
+                            "connectionTemplateId",
+                            "connectionTemplateVersion",
+                            "id",
+                            "createdAt"
+                          ],
+                          "type": "object"
                         }
-                      ]
+                      ],
+                      "title": "Credential Client"
                     },
                     "meta": {
                       "additionalProperties": false,
@@ -20103,6 +20406,20 @@
                   {
                     "additionalProperties": false,
                     "properties": {
+                      "kind": { "const": "oauth2-signing", "type": "string" },
+                      "privateKey": {
+                        "maxLength": 20000,
+                        "minLength": 1,
+                        "type": "string",
+                        "writeOnly": true
+                      }
+                    },
+                    "required": ["kind", "privateKey"],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
                       "kind": { "const": "github-app", "type": "string" },
                       "privateKey": {
                         "maxLength": 20000,
@@ -20287,8 +20604,47 @@
                             "createdAt"
                           ],
                           "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "connectionTemplateId": {
+                              "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                              "type": "string"
+                            },
+                            "connectionTemplateVersion": {
+                              "description": "Approve this current JWT Bearer Template version, including its token URL, claims, scopes and destinations.",
+                              "minimum": 1,
+                              "type": "integer"
+                            },
+                            "createdAt": { "type": "string" },
+                            "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
+                            "id": {
+                              "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                              "type": "string"
+                            },
+                            "issuer": { "minLength": 1, "pattern": "\\S", "type": "string" },
+                            "keyId": { "minLength": 1, "pattern": "\\S", "type": "string" },
+                            "kind": { "const": "oauth2-signing", "type": "string" },
+                            "namespaceId": {
+                              "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                              "type": "string"
+                            },
+                            "subject": { "minLength": 1, "pattern": "\\S", "type": "string" }
+                          },
+                          "required": [
+                            "displayName",
+                            "kind",
+                            "issuer",
+                            "connectionTemplateId",
+                            "connectionTemplateVersion",
+                            "id",
+                            "createdAt"
+                          ],
+                          "type": "object"
                         }
-                      ]
+                      ],
+                      "title": "Credential Client"
                     },
                     "meta": {
                       "additionalProperties": false,
@@ -21286,8 +21642,8 @@
                         "cleanup": {
                           "additionalProperties": false,
                           "properties": {
-                            "expiry": { "$ref": "#/components/schemas/def-27" },
-                            "purge": { "$ref": "#/components/schemas/def-27" }
+                            "expiry": { "$ref": "#/components/schemas/def-28" },
+                            "purge": { "$ref": "#/components/schemas/def-28" }
                           },
                           "required": ["expiry", "purge"],
                           "type": "object"
@@ -21946,11 +22302,11 @@
                             "writerThresholdStatus": {
                               "additionalProperties": false,
                               "properties": {
-                                "allEvents": { "$ref": "#/components/schemas/def-28" },
-                                "descriptors": { "$ref": "#/components/schemas/def-28" },
-                                "gatewayRuntime": { "$ref": "#/components/schemas/def-28" },
-                                "openShell": { "$ref": "#/components/schemas/def-28" },
-                                "ordinaryEvents": { "$ref": "#/components/schemas/def-28" }
+                                "allEvents": { "$ref": "#/components/schemas/def-29" },
+                                "descriptors": { "$ref": "#/components/schemas/def-29" },
+                                "gatewayRuntime": { "$ref": "#/components/schemas/def-29" },
+                                "openShell": { "$ref": "#/components/schemas/def-29" },
+                                "ordinaryEvents": { "$ref": "#/components/schemas/def-29" }
                               },
                               "required": [
                                 "openShell",
@@ -53493,6 +53849,121 @@
                             "type": "object"
                           },
                           {
+                            "additionalProperties": false,
+                            "properties": {
+                              "connectionTemplateId": {
+                                "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                "type": "string"
+                              },
+                              "connectionTemplateVersion": { "minimum": 1, "type": "integer" },
+                              "createdAt": { "format": "date-time", "type": "string" },
+                              "credentialClientId": {
+                                "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                "type": "string"
+                              },
+                              "directCapable": {
+                                "description": "Present in list results for a Source with a Connection Template: the result of list-time checks for a direct API credential binding. `true` when the Source is ready, the selected TokenService instance owns it, and its Template (with active consent, for OAuth) qualifies; `false` otherwise (for example MCP discovery, OAuth without methods on every destination, or a destination not on port 443). It is not an error contract for saving: saving the Agent separately checks `operate` permission on each Source and validates each binding.",
+                                "type": "boolean"
+                              },
+                              "id": {
+                                "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                "type": "string"
+                              },
+                              "name": {
+                                "maxLength": 200,
+                                "minLength": 1,
+                                "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
+                                "type": "string"
+                              },
+                              "namespaceId": {
+                                "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                "type": "string"
+                              },
+                              "ref": {
+                                "additionalProperties": false,
+                                "description": "Exact OCC credential source reference. Shape: `{ \"kind\": \"credential_source\", \"namespaceId\": \"ns_...\", \"id\": \"cs_...\" }`.",
+                                "properties": {
+                                  "id": {
+                                    "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                    "type": "string"
+                                  },
+                                  "kind": { "const": "credential_source", "type": "string" },
+                                  "namespaceId": {
+                                    "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                    "type": "string"
+                                  }
+                                },
+                                "required": ["kind", "namespaceId", "id"],
+                                "type": "object"
+                              },
+                              "state": {
+                                "anyOf": [
+                                  { "const": "registering", "type": "string" },
+                                  { "const": "ready", "type": "string" },
+                                  { "const": "deleting", "type": "string" }
+                                ]
+                              },
+                              "status": {
+                                "additionalProperties": false,
+                                "description": "Source admission or owner status. This field contains no credential values.",
+                                "properties": {
+                                  "reason": { "maxLength": 512, "type": "string" },
+                                  "refresh": {
+                                    "additionalProperties": false,
+                                    "description": "Credential refresh status for a refresh-type source. It never contains tokens or refresh material.",
+                                    "properties": {
+                                      "expiresAt": { "format": "date-time", "type": "string" },
+                                      "failureCode": { "maxLength": 128, "type": "string" },
+                                      "lastRefreshAt": { "format": "date-time", "type": "string" },
+                                      "nextRefreshAt": { "format": "date-time", "type": "string" },
+                                      "recoveryAction": {
+                                        "anyOf": [
+                                          { "const": "retry", "type": "string" },
+                                          { "const": "reauthorize", "type": "string" },
+                                          { "const": "fix_configuration", "type": "string" },
+                                          { "const": "investigate", "type": "string" }
+                                        ]
+                                      },
+                                      "state": {
+                                        "anyOf": [
+                                          { "const": "pending", "type": "string" },
+                                          { "const": "ready", "type": "string" },
+                                          { "const": "failed", "type": "string" }
+                                        ]
+                                      }
+                                    },
+                                    "required": ["state"],
+                                    "type": "object"
+                                  },
+                                  "state": {
+                                    "anyOf": [
+                                      { "const": "ready", "type": "string" },
+                                      { "const": "pending", "type": "string" },
+                                      { "const": "failed", "type": "string" },
+                                      { "const": "absent", "type": "string" }
+                                    ]
+                                  }
+                                },
+                                "required": ["state"],
+                                "type": "object"
+                              },
+                              "type": { "const": "oauth2-jwt-bearer", "type": "string" }
+                            },
+                            "required": [
+                              "id",
+                              "namespaceId",
+                              "name",
+                              "state",
+                              "createdAt",
+                              "ref",
+                              "type",
+                              "connectionTemplateId",
+                              "connectionTemplateVersion",
+                              "credentialClientId"
+                            ],
+                            "type": "object"
+                          },
+                          {
                             "anyOf": [
                               {
                                 "additionalProperties": false,
@@ -54157,6 +54628,7 @@
                 "anyOf": [
                   { "$ref": "#/components/schemas/RegisterTokenServiceSourceBody" },
                   { "$ref": "#/components/schemas/RegisterGcpWorkloadIdentitySourceBody" },
+                  { "$ref": "#/components/schemas/def-21" },
                   { "$ref": "#/components/schemas/RegisterGitHubAppTokenServiceSourceBody" }
                 ]
               }

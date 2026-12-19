@@ -601,6 +601,14 @@ export interface StaticCredentialSource extends TokenServiceCredentialSource {
   readonly config: Readonly<Record<string, string>>;
 }
 
+export interface JwtBearerSource extends TokenServiceCredentialSource {
+  readonly type: "oauth2-jwt-bearer";
+  readonly state: CredentialSourceState;
+  readonly credentialClientId: string;
+  readonly connectionTemplateId: string;
+  readonly connectionTemplateVersion: number;
+}
+
 export interface GcpWorkloadIdentitySource extends TokenServiceCredentialSource {
   readonly type: "gcp-workload-identity";
   readonly state: "ready" | "deleting";
@@ -1913,6 +1921,7 @@ export {
   type CreateCredentialSourceBody,
   CredentialSourceRegistrationSchemas,
   RegisterGcpWorkloadIdentitySourceBody,
+  RegisterJwtBearerSourceBody,
   RegisterGitHubAppTokenServiceSourceBody,
   RegisterTokenServiceSourceBody,
   UpdateTokenServiceSourceBody,
@@ -2026,6 +2035,7 @@ export type {
   SourceRegistrationInput,
   StaticSourceRegistrationInput,
   GcpWorkloadIdentityRegistrationInput,
+  JwtBearerSourceRegistrationInput,
   OAuthSourceRegistrationInput,
   GitHubAppSourceRegistrationInput,
   SourceUpdate,
