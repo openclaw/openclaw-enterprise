@@ -3621,7 +3621,7 @@ function installDedicatedPiAcpx() {
   if (spec === undefined) {
     return;
   }
-  if (!/^@openclaw\/acpx@[0-9]+\.[0-9]+\.[0-9]+$/.test(spec)) {
+  if (!/^npm:@openclaw\/acpx@[0-9]+\.[0-9]+\.[0-9]+$/.test(spec)) {
     throw new Error("Dedicated Pi ACPX package pin is invalid.");
   }
   const savedToken = process.env.APP_SERVER_TOKEN;

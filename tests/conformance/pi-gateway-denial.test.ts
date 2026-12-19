@@ -260,6 +260,7 @@ test("the Pi gateway installs acpx, applies tool policy, and seeds its workspace
   assert.match(env("PI_LISTENER_URL")?.value ?? "", /^agent-[a-f0-9]{12}\.oce-pi\.svc:18790$/);
   const program = containerProgram(gateway);
   assert.match(program, /Dedicated Pi ACPX install/);
+  assert.match(program, /npm:@openclaw\\\/acpx@/);
   assert.match(program, /OPENCLAW_PI_HARNESS === "dedicated"/);
   const bridge = pod.volumes?.find((volume) => volume.name === "pi-bridge");
   assert.equal(

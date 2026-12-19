@@ -5,8 +5,9 @@
 
 export const PI_ACP_PACKAGE = "pi-acp@0.0.36";
 export const PI_CODING_AGENT_PACKAGE = "@earendil-works/pi-coding-agent@1.10.0";
-// The stock Gateway image does not ship this plugin. The launcher installs this pin.
-export const PI_ACPX_PACKAGE = "@openclaw/acpx@2026.12.15";
+// The stock Gateway image does not ship this plugin. OpenClaw installs an npm
+// registry spec with --pin, and this release matches the runtime plugin API.
+export const PI_ACPX_PACKAGE = "npm:@openclaw/acpx@2026.12.14";
 // Pi's custom catalog id. A built-in name such as "openai" would ignore models.json.
 export const PI_ACP_MODEL_PROVIDER = "compatible";
 
