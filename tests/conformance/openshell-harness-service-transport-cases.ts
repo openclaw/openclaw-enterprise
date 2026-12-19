@@ -154,6 +154,7 @@ type ServiceUpgradeObservation = Omit<ServiceRequestObservation, "method"> & {
 type TlsObservation = {
   servername: TLSSocket["servername"];
   host: IncomingMessage["headers"]["host"];
+  bearerMatches: boolean;
 };
 
 export function registerOpenShellServiceTransportCases(token: string, serviceUrl: string): void {
@@ -445,30 +446,37 @@ export function registerOpenShellServiceTransportCases(token: string, serviceUrl
     }
   });
 
+  async function assertTransportRefusal(
+    client: GrpcOpenShellGatewayClient,
+    reason: OpenShellServiceTransportError["reason"],
+    nextSignal: () => AbortSignal,
+  ) {
+    function matches(error: unknown) {
+      assert.ok(error instanceof DependencyUnavailableError, String(error));
+      assert.ok(error instanceof OpenShellServiceTransportError);
+      assert.equal(error.reason, reason);
+      if (reason === "timeout") {
+        assert.match(error.message, /timed out/);
+      }
+      return true;
+    }
+    await assert.rejects(
+      client.getServiceDocument(serviceUrl, "/openclaw/runtime/status", token, nextSignal()),
+      matches,
+    );
+    await assert.rejects(
+      client.serviceWebSocketHandshake(serviceUrl, token, nextSignal()),
+      matches,
+    );
+  }
+
   test("an unreachable OpenShell gateway listener is a dependency failure, not a starting Harness", async (t) => {
     // A released port can be taken by a parallel test's listener; this one keeps refusing.
     const refusing = await refusingPort();
     t.after(() => refusing.release());
     const { port } = refusing;
     const client = new GrpcOpenShellGatewayClient({ endpoint: `http://127.0.0.1:${port}` });
-    for (const observe of [
-      () =>
-        client.getServiceDocument(
-          serviceUrl,
-          "/openclaw/runtime/status",
-          token,
-          AbortSignal.timeout(5_000),
-        ),
-      () => client.serviceWebSocketHandshake(serviceUrl, token, AbortSignal.timeout(5_000)),
-    ]) {
-      await assert.rejects(observe(), (error) => {
-        assert.ok(error instanceof DependencyUnavailableError, String(error));
-        // The reason is closed vocabulary for the worker's transient-dependency log.
-        assert.ok(error instanceof OpenShellServiceTransportError);
-        assert.equal(error.reason, "unreachable");
-        return true;
-      });
-    }
+    await assertTransportRefusal(client, "unreachable", () => AbortSignal.timeout(5_000));
   });
 
   test("an OpenShell service that never answers times out as a dependency failure", async (t) => {
@@ -486,42 +494,54 @@ export function registerOpenShellServiceTransportCases(token: string, serviceUrl
       endpoint: `http://127.0.0.1:${port}`,
       requestTimeoutMs: 1_000,
     });
-    for (const observe of [
-      (signal: AbortSignal) =>
-        client.getServiceDocument(serviceUrl, "/openclaw/runtime/status", token, signal),
-      (signal: AbortSignal) => client.serviceWebSocketHandshake(serviceUrl, token, signal),
-    ]) {
-      // The caller's own deadline is longer: the request bound must fire first.
-      await assert.rejects(observe(AbortSignal.timeout(20_000)), (error) => {
-        assert.ok(error instanceof DependencyUnavailableError, String(error));
-        assert.ok(error instanceof OpenShellServiceTransportError);
-        assert.equal(error.reason, "timeout");
-        assert.match(error.message, /timed out/);
-        return true;
-      });
-    }
+    // The caller's own deadline is longer: the request bound must fire first.
+    await assertTransportRefusal(client, "timeout", () => AbortSignal.timeout(20_000));
   });
 
   const selfSignedCertificate = (directory: string, name: string, subjectAltName: string) =>
     selfSigned(directory, { name, commonName: "openshell-gateway", subjectAltName });
 
-  // A TLS gateway listener that records the SNI and Host of every request it receives.
   function tlsGateway(keyPath: string, certPath: string, seen: TlsObservation[]) {
+    function record(request: IncomingMessage) {
+      assert.ok(request.socket instanceof TLSSocket);
+      seen.push({
+        servername: request.socket.servername,
+        host: request.headers.host,
+        bearerMatches: request.headers.authorization === `Bearer ${token}`,
+      });
+    }
     const gateway = createSecureServer(
       { key: readFileSync(keyPath), cert: readFileSync(certPath) },
       (request, response) => {
-        assert.ok(request.socket instanceof TLSSocket);
-        seen.push({ servername: request.socket.servername, host: request.headers.host });
+        record(request);
         response.writeHead(200, { "content-type": "application/json" });
         response.end(JSON.stringify({ runtimeFailure: { code: "MODEL_PROBE_FAILED" } }));
       },
     );
     gateway.on("upgrade", (request, socket) => {
-      assert.ok(socket instanceof TLSSocket);
-      seen.push({ servername: socket.servername, host: request.headers.host });
+      record(request);
       finishUpgrade(request, socket);
     });
     return gateway;
+  }
+
+  async function assertVerifiedTls(
+    client: GrpcOpenShellGatewayClient,
+    signal: AbortSignal,
+    seen: TlsObservation[],
+    servername: "localhost" | false,
+  ) {
+    assert.deepEqual(
+      await client.getServiceDocument(serviceUrl, "/openclaw/runtime/status", token, signal),
+      { status: 200, json: { runtimeFailure: { code: "MODEL_PROBE_FAILED" } } },
+    );
+    assert.equal(await client.serviceWebSocketHandshake(serviceUrl, token, signal), true);
+    const expected = {
+      servername,
+      host: "tenant--sandbox.openshell.localhost:8080",
+      bearerMatches: true,
+    };
+    assert.deepEqual(seen, [expected, expected]);
   }
 
   test("the OpenShell client verifies a TLS gateway listener against its root certificate and name", async (t) => {
@@ -538,27 +558,11 @@ export function registerOpenShellServiceTransportCases(token: string, serviceUrl
     const client = new GrpcOpenShellGatewayClient({ endpoint, rootCertificatePath: certPath });
 
     // TLS is verified against the control endpoint's name (SNI), while Host names the service.
-    assert.deepEqual(
-      await client.getServiceDocument(serviceUrl, "/openclaw/runtime/status", token, signal),
-      { status: 200, json: { runtimeFailure: { code: "MODEL_PROBE_FAILED" } } },
-    );
-    assert.equal(await client.serviceWebSocketHandshake(serviceUrl, token, signal), true);
-    assert.deepEqual(seen, [
-      { servername: "localhost", host: "tenant--sandbox.openshell.localhost:8080" },
-      { servername: "localhost", host: "tenant--sandbox.openshell.localhost:8080" },
-    ]);
+    await assertVerifiedTls(client, signal, seen, "localhost");
 
     // Without the gateway CA the listener cannot be verified: an outage, not a starting Harness.
     const untrusted = new GrpcOpenShellGatewayClient({ endpoint });
-    for (const observe of [
-      () => untrusted.getServiceDocument(serviceUrl, "/openclaw/runtime/status", token, signal),
-      () => untrusted.serviceWebSocketHandshake(serviceUrl, token, signal),
-    ]) {
-      await assert.rejects(observe(), (error) => {
-        assert.ok(error instanceof DependencyUnavailableError, String(error));
-        return true;
-      });
-    }
+    await assertTransportRefusal(untrusted, "unreachable", () => signal);
     assert.equal(seen.length, 2, "an unverified listener never receives the bearer");
   });
 
@@ -615,29 +619,11 @@ export function registerOpenShellServiceTransportCases(token: string, serviceUrl
             rootCertificatePath: certPath,
           });
           const signal = AbortSignal.timeout(5_000);
-          const observations = [
-            () => client.getServiceDocument(serviceUrl, "/openclaw/runtime/status", token, signal),
-            () => client.serviceWebSocketHandshake(serviceUrl, token, signal),
-          ] as const;
           if (verified) {
-            assert.deepEqual(await observations[0](), {
-              status: 200,
-              json: { runtimeFailure: { code: "MODEL_PROBE_FAILED" } },
-            });
-            assert.equal(await observations[1](), true);
-            // No SNI is sent for an IP endpoint, and Host still names the service.
-            assert.deepEqual(seen, [
-              { servername: false, host: "tenant--sandbox.openshell.localhost:8080" },
-              { servername: false, host: "tenant--sandbox.openshell.localhost:8080" },
-            ]);
+            await assertVerifiedTls(client, signal, seen, false);
             return;
           }
-          for (const observe of observations) {
-            await assert.rejects(observe(), (error) => {
-              assert.ok(error instanceof DependencyUnavailableError, String(error));
-              return true;
-            });
-          }
+          await assertTransportRefusal(client, "unreachable", () => signal);
           assert.deepEqual(seen, [], "an unverified listener never receives the bearer");
         },
       );
