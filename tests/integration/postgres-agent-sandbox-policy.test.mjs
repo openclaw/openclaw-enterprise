@@ -25,6 +25,7 @@ import {
   verifyChannelPolicyHandoff,
   verifyDeploymentAuthorityAfterWait,
 } from "./postgres-state-repository-network-policy-case.ts";
+import { admitRepositoryNetworkPolicy } from "../../packages/contracts/src/index.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { localMigratorDatabaseUrl, requiresPostgres } from "../helpers/postgres-database.mjs";
 import { callerDenied, GRANT_EXCEEDS_CEILING } from "../helpers/refusal-text.mjs";
@@ -411,6 +412,10 @@ test(
   "deployment cannot acquire grants from an empty Driver request",
   requiresPostgres,
   async (t) => {
+    await t.test(
+      "deployment refuses repository policy returned by base Sandbox admission",
+      verifyDeploymentRepositoryRefusal,
+    );
     const fixture = await createPolicyApp(t);
     const { controller, state, pool, inject, deployAgent, grant, sandboxDriver } = fixture;
     for (const scenario of [
@@ -589,22 +594,7 @@ test(
               "refusal must not write any revision",
             );
             assert.deepEqual(afterJobs, beforeJobs, "refusal must not queue work");
-            assert.equal(response.statusCode, 409, response.body);
-            assert.equal(
-              response.json().error.message,
-              "The Sandbox Driver cannot enforce the complete requested policy.",
-            );
-            assert.deepEqual(response.json().error.details, [
-              {
-                path: "",
-                code: "INVALID_VALUE",
-                message: "The selected Driver could not validate the configuration.",
-              },
-            ]);
-            assert.ok(
-              !response.body.includes(grant.host),
-              "diagnostics must not echo Driver grants",
-            );
+            assertSandboxSnapshotRefused(response, grant.host);
           }
           assert.equal(admissions, scenario.noAdmission ? 0 : 1);
           assert.equal(missingRowReads > 0, scenario.absent === true);
@@ -867,6 +857,13 @@ test(
   "live apply saves edits and enqueues their exact snapshot atomically",
   requiresPostgres,
   async (t) => {
+    await t.test("live apply refuses repository policy returned by base Sandbox admission", (t) =>
+      verifyLiveRepositoryRefusal(t, false),
+    );
+    await t.test(
+      "live apply refuses unsolicited repository policy when replacing a saved grant",
+      (t) => verifyLiveRepositoryRefusal(t, true),
+    );
     const { app, state, pool, inject, deployAgent, grant, providerRefusalGrant } =
       await createPolicyApp(t, true);
     const directory = await temporaryDirectory(t, "oce-policy-cli-");
@@ -1101,6 +1098,219 @@ test(
     }
   },
 );
+
+function assertSandboxSnapshotRefused(response, canary, message) {
+  assert.equal(response.statusCode, 409, message);
+  assert.equal(
+    response.json().error.message,
+    "The Sandbox Driver cannot enforce the complete requested policy.",
+  );
+  assert.deepEqual(response.json().error.details, [
+    {
+      path: "",
+      code: "INVALID_VALUE",
+      message: "The selected Driver could not validate the configuration.",
+    },
+  ]);
+  assert.ok(!response.body.includes(canary), "diagnostics must not echo Driver grants");
+}
+
+// Observe the optional Compute admission without making an absent hook callable.
+function observeComputeAdmission(t, computeDriver) {
+  if (computeDriver.admitRevision !== undefined) {
+    const admission = t.mock.method(computeDriver, "admitRevision");
+    return () => admission.mock.callCount();
+  }
+  // The passive fixture has no implementation. Count the optional lookup on a healthy deploy.
+  const original = Object.getOwnPropertyDescriptor(computeDriver, "admitRevision");
+  let lookups = 0;
+  Object.defineProperty(computeDriver, "admitRevision", {
+    configurable: true,
+    get() {
+      lookups++;
+      return undefined;
+    },
+  });
+  t.after(() => {
+    if (original) {
+      Object.defineProperty(computeDriver, "admitRevision", original);
+    } else {
+      delete computeDriver.admitRevision;
+    }
+  });
+  return () => lookups;
+}
+
+// The Driver must return the injected field. A thrown error can produce the same public refusal.
+async function observeRepositoryRefusal(t, fixture, agent, expectedAdmission) {
+  const { computeDriver, pool, sandboxDriver, state } = fixture;
+  const scope = [agent.namespaceId, agent.id];
+  const admissionChecks = observeComputeAdmission(t, computeDriver);
+  const prepare = t.mock.method(computeDriver, "prepareRevision");
+  const observe = async () => {
+    // Setup can still have successful audit events in flight when the request returns.
+    await waitUntil("policy audit snapshot", () => state.auditDelivery.health().queuedEvents === 0);
+    return {
+      ...(await state.read(async (view) => ({
+        agent: await view.agents.findAgent(...scope),
+        policy: await view.sandboxPolicies.find(...scope),
+        revisions: await view.revisions.listRevisions(...scope),
+      }))),
+      queued: (
+        await pool.query(
+          `SELECT ARRAY(SELECT encode(sha256(convert_to(to_jsonb(w)::text, 'UTF8')), 'hex')
+                        FROM occ.controller_work w WHERE namespace_id=$1 ORDER BY idempotency_key) AS jobs,
+                  ARRAY(SELECT idempotency_key FROM occ.controller_work
+                        WHERE namespace_id=$1 AND state='queued' ORDER BY idempotency_key) AS queued_keys,
+                  ARRAY(SELECT encode(sha256(convert_to(to_jsonb(p)::text, 'UTF8')), 'hex')
+                        FROM occ.agent_provisioning_work p WHERE namespace_id=$1 ORDER BY work_id) AS provisioning,
+                  ARRAY(SELECT encode(sha256(convert_to(to_jsonb(a)::text, 'UTF8')), 'hex')
+                        FROM occ.audit_events a WHERE namespace_id=$1 AND outcome='success' ORDER BY id) AS successes`,
+          [agent.namespaceId],
+        )
+      ).rows[0],
+      admissionChecks: admissionChecks(),
+      compute: [prepare.mock.callCount(), computeDriver.calls.length],
+    };
+  };
+  const before = await observe();
+  assert.ok(before.policy && !Object.hasOwn(before.policy, "repositoryNetworkPolicy"));
+  const grant = { repository: "fixture/unsolicited-repository", access: "write" };
+  const policy = admitRepositoryNetworkPolicy([grant], [grant]);
+  assert.ok(policy);
+  const admit = sandboxDriver.admitNetworkPolicy;
+  const admission = t.mock.fn(admit);
+  // A replacement first validates against current defaults. Fault only the active revision.
+  const sandboxAdmission = t.mock.method(sandboxDriver, "admitNetworkPolicy", function (...args) {
+    const target = expectedAdmission && args[2] === undefined ? admit : admission;
+    return target.apply(this, args);
+  });
+  async function refuse(request, repositoryNetworkPolicy, enumerable = true) {
+    const calls = admission.mock.callCount();
+    const allCalls = sandboxAdmission.mock.callCount();
+    admission.mock.mockImplementationOnce(function (...args) {
+      return Object.defineProperty({ ...admit.apply(this, args) }, "repositoryNetworkPolicy", {
+        value: repositoryNetworkPolicy,
+        enumerable,
+      });
+    });
+    const response = await request();
+    assert.equal(admission.mock.callCount(), calls + 1);
+    const call = admission.mock.calls.at(-1);
+    const field = Object.getOwnPropertyDescriptor(call.result, "repositoryNetworkPolicy");
+    assert.ok(field);
+    assert.equal(field.enumerable, enumerable);
+    assert.deepEqual(field.value, repositoryNetworkPolicy);
+    if (expectedAdmission) {
+      assert.equal(sandboxAdmission.mock.callCount(), allCalls + 2);
+      assert.ok(sandboxAdmission.mock.calls[allCalls].result);
+      assert.deepEqual(call.arguments.slice(0, 3), expectedAdmission);
+    }
+    assertSandboxSnapshotRefused(
+      response,
+      grant.repository,
+      enumerable ? undefined : "non-enumerable repository policy must be refused before copying",
+    );
+    assert.deepEqual(await observe(), before);
+  }
+  return { before, policy, refuse, observe };
+}
+
+async function verifyDeploymentRepositoryRefusal(t) {
+  const fixture = await createPolicyApp(t, true);
+  const { deployAgent, inject } = fixture;
+  const { namespace, agent: starter } = await deployAgent("Repository policy fixture");
+  // First deployment: incompatible revision history cannot explain a refusal.
+  const agents = `/namespaces/${namespace.id}/agents`;
+  const created = await inject("POST", agents, {
+    name: "First deploy",
+    executionMode: "dedicated",
+    configurationId: starter.configurationId,
+    harnessAuth: { method: "runtime" },
+  });
+  assert.equal(created.statusCode, 201, created.body);
+  const agent = created.json().data;
+  const { before, policy, refuse, observe } = await observeRepositoryRefusal(t, fixture, agent);
+  assert.deepEqual(before.revisions, []);
+  const deploy = () => inject("POST", `${agents}/${agent.id}/deploy`);
+  await t.test("unsolicited repository grant", () => refuse(deploy, policy));
+  await t.test("own repository policy field set to undefined", async () => {
+    // Copying drops a non-enumerable field. Check it before the ordinary undefined case.
+    for (const enumerable of [false, true]) {
+      await refuse(deploy, undefined, enumerable);
+    }
+  });
+  await t.test("ordinary deployment", async () => {
+    const response = await deploy();
+    assert.equal(response.statusCode, 202, response.body);
+    const { revisions, admissionChecks } = await observe();
+    assert.equal(admissionChecks, before.admissionChecks + 1);
+    const deployed = revisions.find(({ id }) => id === response.json().data.id);
+    assert.equal(Object.hasOwn(deployed.sandboxPolicy, "repositoryNetworkPolicy"), false);
+  });
+}
+
+async function verifyLiveRepositoryRefusal(t, replace) {
+  const fixture = await createPolicyApp(t, true);
+  const { deployAgent, inject, state, grant, providerRefusalGrant } = fixture;
+  const { namespace, agent, revision } = await deployAgent("Live application repository policy");
+  assert.equal(revision.executionAdmission.mode, "unprotected");
+  // Live apply targets the active revision. Make the ordinary fixture revision active first.
+  await state.transact(async (unit) => {
+    await unit.namespaces.lockNamespace(namespace.id);
+    const active = await unit.agents.compareAndSetActiveRevision(
+      namespace.id,
+      agent.id,
+      undefined,
+      revision.id,
+    );
+    assert.equal(active?.activeRevisionId, revision.id);
+  });
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}/sandbox-policy/networking`;
+  const enabled = await inject("PATCH", `${path}/editing`, { enabled: true });
+  assert.equal(enabled.statusCode, 200, enabled.body);
+  const additions = [{ ...providerRefusalGrant, id: "ports-demo", ports: grant.ports }];
+  let expectedAdmission;
+  if (replace) {
+    const seeded = await inject("PUT", path, { expectedVersion: 1, additions: [grant] });
+    assert.equal(seeded.statusCode, 200, seeded.body);
+    expectedAdmission = [
+      additions,
+      seeded.json().data.version + 1,
+      revision.sandboxPolicy.defaults,
+    ];
+  }
+  const observer = await observeRepositoryRefusal(t, fixture, agent, expectedAdmission);
+  const { before, policy, refuse, observe } = observer;
+  if (replace) {
+    assert.deepEqual(before.policy.additions, [grant]);
+  }
+  const version = before.policy.version + 1;
+  const body = { expectedVersion: before.policy.version, revisionId: revision.id };
+  const request = replace ? { ...body, additions } : body;
+  const apply = () => inject("POST", `${path}/apply`, request);
+  await refuse(apply, policy);
+  const accepted = await apply();
+  assert.equal(accepted.statusCode, 202, accepted.body);
+  const after = await observe();
+  const { application } = after.policy;
+  assert.equal(application.id, accepted.json().data.application.id);
+  assert.equal(application.state, "pending");
+  assert.equal(Object.hasOwn(application.snapshot, "repositoryNetworkPolicy"), false);
+  if (replace) {
+    assert.equal(after.policy.version, version);
+    assert.deepEqual(after.policy.additions, additions);
+    assert.equal(application.revisionId, revision.id);
+    assert.equal(application.policyVersion, version);
+    assert.deepEqual(application.snapshot, { ...revision.sandboxPolicy, version, additions });
+    const key = `agent:${agent.id}:reconcile:sandbox_policy:${application.id}`;
+    assert.equal(after.queued.jobs.length, before.queued.jobs.length + 1);
+    assert.deepEqual(
+      after.queued.queued_keys.toSorted(),
+      [...before.queued.queued_keys, key].sort(),
+    );
+  }
+}
 
 registerSandboxPolicyWorkerRecovery(createPolicyApp);
 
