@@ -172,7 +172,7 @@ async function renderDiagrams() {
   }
   const version = ++diagramVersion;
   const { default: mermaid }: typeof import("mermaid") = await import(
-    "./mermaid/mermaid.esm.min.mjs" as string
+    "./mermaid/mermaid.mjs" as string
   );
   mermaid.initialize({
     startOnLoad: false,
