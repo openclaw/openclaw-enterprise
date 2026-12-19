@@ -19,6 +19,7 @@ import {
   managedMcpInstalls,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import { openShellCredentialProviderName } from "../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts";
+import { openShellEndpointAddresses } from "../../apps/controller/src/drivers/sandbox/openshell/endpoint-addresses.ts";
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { VaultHTTP } from "../../apps/controller/src/drivers/secret/vault-http.ts";
 import { readTestVaultConfiguration } from "./vault-configuration.ts";
@@ -28,7 +29,7 @@ import { asRecord } from "../../packages/utils/src/index.ts";
 import { normalizeOpenShellModelId } from "../../scripts/ci/openshell-model-inputs.ts";
 import { createEnvoyWorkspaceGatewayPlan } from "./envoy-workspace-gateway.mjs";
 import { createHarnessConfiguration, nativeAdminGatewayAuth } from "./harness-configuration.ts";
-import { kubernetesHash } from "./kubernetes-real.ts";
+import { kubernetesHash, realClusterExclusions } from "./kubernetes-real.ts";
 import { installedGatewayRpc } from "./installed-gateway-rpc.ts";
 import { createNativePluginAssertions } from "./native-plugin-assertions.ts";
 import { loadInstallationFile } from "./installation-file.ts";
@@ -107,6 +108,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
   });
   assert.equal(process.env.OCC_TEST_OPENSHELL_HARNESS, "openclaw");
   await fixture.validateOpenShellPrerequisites();
+  const excludedCidrs = await realClusterExclusions(fixture.kubectl);
   const modelKey = process.env.OPENAI_API_KEY;
   const modelName = normalizeOpenShellModelId(process.env.OCC_TEST_OPENAI_MODEL ?? "");
   assert.ok(modelKey, "The real OpenClaw startup requires an authorized model credential.");
@@ -199,6 +201,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
   );
   const configuration = createOpenShellTokenServiceInstallationConfiguration({
     authentication: { mode: "kubeconfig", kubeconfigPath, context: kubernetesContext },
+    excludedCidrs,
     platformNamespace,
     gatewayImage,
     codexImage,
@@ -376,7 +379,9 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
       namespaceId: namespace.id,
       displayName: "Imported fixture server",
       mode: "static",
-      destinations: [{ method: "POST", host: peerUrl.hostname, port: 443, path: peerUrl.pathname }],
+      destinations: [
+        { methods: ["POST"], host: peerUrl.hostname, port: 443, path: peerUrl.pathname },
+      ],
     },
     201,
   );
@@ -400,7 +405,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
       mode: "static",
       destinations: [
         {
-          method: "POST",
+          methods: ["POST"],
           host: slack.endpoint.host,
           port: slack.endpoint.port,
           path: slack.endpoint.path,
@@ -429,11 +434,14 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
   };
   const templateSettings = {
     displayName: "Graph account",
-    mode: "manual",
-    issuer: "https://login.microsoftonline.com/consumers/v2.0",
-    authorizationUrl: "https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize",
-    tokenUrl: "https://login.microsoftonline.com/consumers/oauth2/v2.0/token",
-    scopes,
+    mode: "oauth",
+    oauthMetadata: {
+      setup: "manual",
+      issuer: "https://login.microsoftonline.com/consumers/v2.0",
+      authorizationUrl: "https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize",
+      tokenUrl: "https://login.microsoftonline.com/consumers/oauth2/v2.0/token",
+      scopes,
+    },
     destinations: [inbox],
   };
   const graphTemplate = await request(
@@ -451,10 +459,10 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
     {
       kind: "oauth2",
       namespaceId: namespace.id,
-      issuer: templateSettings.issuer,
+      issuer: templateSettings.oauthMetadata.issuer,
       displayName: "Graph fixture client",
       clientId: randomUUID(),
-      allowedTokenUrls: [templateSettings.tokenUrl],
+      allowedTokenUrls: [templateSettings.oauthMetadata.tokenUrl],
       tokenEndpointAuthMethod: "none",
     },
     201,
@@ -567,7 +575,10 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
     },
     t.signal,
   );
-  const service = new GrpcOpenShellGatewayClient({ endpoint: forward.url });
+  const service = new GrpcOpenShellGatewayClient({
+    endpoint: forward.url,
+    sandboxAddresses: openShellEndpointAddresses(excludedCidrs),
+  });
   t.after(() => service.close());
   // Keep the existing five attempts and bind the observation to this Worker's budget.
   const maxAttempts = 5;

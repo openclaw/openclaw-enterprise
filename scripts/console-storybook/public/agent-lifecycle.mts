@@ -24,6 +24,7 @@ type StoredAgent = {
   executionMode?: unknown;
   gatewayManagedMode?: unknown;
   networkProxy?: unknown;
+  modelProviderId?: unknown;
   harnessAuth?: unknown;
   credentialSources?: unknown;
   plugins?: unknown;
@@ -96,6 +97,7 @@ type UnreadableRevision = Pick<
 type StoredRevision = CreatedRevision | UnreadableRevision;
 type LifecycleScenario = Parameters<typeof createAgentRoutes>[0] & {
   agentNetworkProxy?: AgentWire["networkProxy"];
+  modelProviderId?: string;
   harnessOverrides?: Record<string, unknown>;
   candidateSuperseded?: boolean;
   candidateSelected?: boolean;
@@ -280,6 +282,7 @@ export function createAgentLifecycle(
     ...(scenario.agentNetworkProxy === undefined
       ? {}
       : { networkProxy: structuredClone(scenario.agentNetworkProxy) }),
+    ...(scenario.modelProviderId && { modelProviderId: scenario.modelProviderId }),
     harnessAuth: selectedAuth,
     credentialSources: structuredClone(
       scenario.credentialSources ??

@@ -547,7 +547,7 @@ const getOnlyDestination = { ...templateDestination, methods: ["GET"] };
 
 // Select the write before sending it. A rejected request must never trigger
 // a weaker retry, and the static-key and discovery branches do not apply.
-function candidateSupportsTemplateMethods(contract: unknown, body: object) {
+function candidateTemplateBody(contract: unknown, namespaceId: string) {
   const invalid = "unrecognized candidate manual connection template POST contract";
   function field(value: unknown, ...keys: string[]): unknown {
     return keys.reduce<unknown>((parent, key) => asRecord(parent)?.[key], value);
@@ -558,16 +558,34 @@ function candidateSupportsTemplateMethods(contract: unknown, body: object) {
     field(post, "operationId") === "createConnectionTemplate" && Array.isArray(branches),
     invalid,
   );
+  // The candidate and rollback controller can be different releases.
   const manual = branches.filter(
-    (branch) => field(branch, "properties", "mode", "const") === "manual",
+    (branch) =>
+      field(branch, "properties", "oauthMetadata", "properties", "setup", "const") === "manual" ||
+      field(branch, "properties", "mode", "const") === "manual",
   );
   assert.ok(manual.length === 1, invalid);
+  const issuer = "https://issuer.rehearsal.test";
+  const oauthFields = {
+    issuer,
+    authorizationUrl: issuer + "/authorize",
+    tokenUrl: issuer + "/token",
+    scopes: [],
+  };
+  const body = {
+    namespaceId,
+    displayName: "Controller return rehearsal",
+    ...(field(manual[0], "properties", "oauthMetadata")
+      ? { mode: "oauth", oauthMetadata: { setup: "manual", ...oauthFields } }
+      : { mode: "manual", ...oauthFields }),
+    destinations: [getOnlyDestination],
+  };
   const item = field(manual[0], "properties", "destinations", "items");
   const fields = asRecord(field(item, "properties"));
   assert.ok(fields && field(item, "additionalProperties") === false, invalid);
   if (Object.hasOwn(fields, "methods")) {
     assert.ok(Check(manual[0], body), invalid);
-    return true;
+    return body;
   }
   // Older candidates declare only host, path and port and reject the same
   // request with a methods field. Unknown or unusable contracts fail the run.
@@ -576,7 +594,7 @@ function candidateSupportsTemplateMethods(contract: unknown, body: object) {
     Check(manual[0], { ...body, destinations: [templateDestination] }) && !Check(manual[0], body),
     invalid,
   );
-  return false;
+  return undefined;
 }
 
 // The shared API reports failed status assertions with the response body. Keep
@@ -603,8 +621,9 @@ function checkReturnTemplate(value: unknown, id: string, namespaceId: string) {
   assert.ok(
     template?.id === id &&
       template.namespaceId === namespaceId &&
-      current?.mode === "manual" &&
-      current.templateId === id &&
+      current?.templateId === id &&
+      (current.mode === "manual" ||
+        (current.mode === "oauth" && asRecord(current.oauthMetadata)?.setup === "manual")) &&
       current.version === 1,
     "missing or changed scoped manual connection template",
   );
@@ -632,18 +651,8 @@ export async function readReturnTemplate(api: Api, id: string, namespaceId: stri
 }
 
 export async function createReturnTemplate(api: Api, namespaceId: string, contract: unknown) {
-  const issuer = "https://issuer.rehearsal.test";
-  const body = {
-    namespaceId,
-    displayName: "Controller return rehearsal",
-    mode: "manual",
-    issuer,
-    authorizationUrl: issuer + "/authorize",
-    tokenUrl: issuer + "/token",
-    scopes: [],
-    destinations: [getOnlyDestination],
-  };
-  if (!candidateSupportsTemplateMethods(contract, body)) {
+  const body = candidateTemplateBody(contract, namespaceId);
+  if (!body) {
     return {
       status: "not-exercised",
       reason: "candidate manual POST excludes destination methods",

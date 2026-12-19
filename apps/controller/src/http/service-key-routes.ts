@@ -6,6 +6,7 @@ import type {
   AuthorizationEvidence,
   IAMDriver,
   ResourceRef,
+  ServicePrincipal,
 } from "@openclaw-enterprise/contracts";
 import {
   AuditAppendUnavailableError,
@@ -21,7 +22,7 @@ import {
   type ControllerAuth,
 } from "../auth/index.ts";
 import { type createAuthRouteSchemas, installationAuthOperation } from "./auth-schemas.ts";
-import { dependencyUnavailable, failure } from "./errors.ts";
+import { dependencyUnavailable, failure, unstorableTextFailure } from "./errors.ts";
 import type { RequestContext, RequestOperation } from "./types.ts";
 
 export type RequestAuditHooks = (operation: {
@@ -66,6 +67,13 @@ export type CreateAuditEvent = (
 export const serviceKeyOperations = (
   [
     {
+      operationId: "listServiceKeys",
+      method: "GET",
+      path: "/api/auth/service-keys",
+      action: "openclaw.auth.service-keys.list",
+      summary: "List service API key metadata for a ServicePrincipal",
+    },
+    {
       operationId: "createServiceKey",
       method: "POST",
       path: "/api/auth/service-keys",
@@ -100,18 +108,66 @@ export interface ServiceKeyRouteDeps {
   readonly event: CreateAuditEvent;
 }
 
+interface ServiceKeyTarget {
+  readonly servicePrincipalId: string;
+  readonly namespaceId?: string;
+}
+
+type ServiceKeyQuery = Partial<ServiceKeyTarget> & { readonly cursor?: string };
+
+async function requireKeyPrincipal(
+  selected: IAMDriver,
+  { servicePrincipalId, namespaceId }: ServiceKeyTarget,
+): Promise<ServicePrincipal> {
+  let principal;
+  try {
+    principal = await selected.lookupIdentity({
+      servicePrincipalId,
+      ...(namespaceId === undefined ? {} : { namespaceId }),
+    });
+  } catch {
+    throw dependencyUnavailable();
+  }
+  if (
+    !principal ||
+    principal.kind !== "service_principal" ||
+    principal.agentId !== undefined ||
+    principal.id !== servicePrincipalId ||
+    principal.namespaceId !== namespaceId
+  ) {
+    throw failure(
+      400,
+      "INVALID_REQUEST",
+      "An existing non-Agent ServicePrincipal in the exact scope is required.",
+    );
+  }
+  return principal;
+}
+
 export function registerServiceKeyRoutes(routes: FastifyInstance, deps: ServiceKeyRouteDeps): void {
   for (const operation of serviceKeyOperations) {
     const creating = operation.method === "POST";
+    const listing = operation.method === "GET";
     routes.route({
       method: operation.method,
       url: operation.path,
       ...deps.requestAuditHooks(operation),
       schema: deps.authSchemas.serviceKey(operation, deps.namespaceIdPattern),
-      onRequest: async (request) => deps.admit(request, operation),
-      preValidation: async (request) => deps.refuseUnstorableText(request),
+      onRequest: async (request, reply) => {
+        reply.header("Cache-Control", "no-store");
+        await deps.admit(request, operation);
+      },
+      preValidation: async (request) => {
+        deps.refuseUnstorableText(request);
+        if (listing) {
+          const invalidQuery = unstorableTextFailure("query", request.query);
+          if (invalidQuery) {
+            throw invalidQuery;
+          }
+        }
+      },
       preHandler: async (request) => deps.resolveAuditedIdentity(request, operation),
-      handler: async (request, reply) => {
+      handler: async (request: FastifyRequest, reply: FastifyReply) => {
         const context = deps.getContext(request);
         if (!context) {
           throw dependencyUnavailable();
@@ -185,9 +241,9 @@ export function registerServiceKeyRoutes(routes: FastifyInstance, deps: ServiceK
                     "The caller does not hold every grant of the target ServicePrincipal.",
                   details: {
                     servicePrincipalId,
-                    ...(creating
-                      ? {}
-                      : { serviceKeyId: (request.params as { keyId: string }).keyId }),
+                    ...(operation.method === "DELETE"
+                      ? { serviceKeyId: (request.params as { keyId: string }).keyId }
+                      : {}),
                   },
                 },
               ),
@@ -201,35 +257,31 @@ export function registerServiceKeyRoutes(routes: FastifyInstance, deps: ServiceK
             "The caller does not hold every grant of the target ServicePrincipal.",
           );
         };
-        if (creating) {
-          const body = request.body as {
-            servicePrincipalId: string;
-            namespaceId?: string;
-            name: string;
-            expiresIn?: number;
-          };
-          let principal;
+        if (listing) {
+          const { servicePrincipalId, namespaceId, cursor } = request.query as ServiceKeyQuery;
+          const available = typeof selected.coversIdentityAccess === "function";
+          if (servicePrincipalId === undefined) {
+            if (namespaceId !== undefined || cursor !== undefined) {
+              throw failure(400, "INVALID_REQUEST", "Supply a ServicePrincipal ID to list keys.");
+            }
+            return reply.send({ data: { available, keys: [] }, meta: { requestId: request.id } });
+          }
+          const principal = await requireKeyPrincipal(selected, {
+            servicePrincipalId,
+            ...(namespaceId === undefined ? {} : { namespaceId }),
+          });
+          await requireCoverage(principal.id);
+          let page;
           try {
-            principal = await selected.lookupIdentity({
-              servicePrincipalId: body.servicePrincipalId,
-              ...(body.namespaceId === undefined ? {} : { namespaceId: body.namespaceId }),
-            });
+            page = await deps.auth.listServiceKeys(principal, cursor);
           } catch {
             throw dependencyUnavailable();
           }
-          if (
-            !principal ||
-            principal.kind !== "service_principal" ||
-            principal.agentId !== undefined ||
-            principal.id !== body.servicePrincipalId ||
-            principal.namespaceId !== body.namespaceId
-          ) {
-            throw failure(
-              400,
-              "INVALID_REQUEST",
-              "An existing non-Agent ServicePrincipal in the exact scope is required.",
-            );
-          }
+          return reply.send({ data: { available, ...page }, meta: { requestId: request.id } });
+        }
+        if (creating) {
+          const body = request.body as ServiceKeyTarget & { name: string; expiresIn?: number };
+          const principal = await requireKeyPrincipal(selected, body);
           // A key carries all of its principal's grants; never issue beyond the caller's own.
           await requireCoverage(principal.id);
           let key;

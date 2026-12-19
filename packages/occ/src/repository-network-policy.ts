@@ -149,15 +149,15 @@ export function delegatedRepositoryCeiling(
 }
 
 function selectedRepositoryGrantAllows(
-  selected: RepositoryPolicyResolution | undefined,
+  selected: RepositoryPolicyResolution,
   grant: RepositoryNetworkGrant,
 ): boolean {
   return (
     (!grant.apiLimits ||
-      (selected?.nativeGit === "v1" &&
+      (selected.nativeGit === "v1" &&
         selected.repositoryApiMaxima?.some((option) => option.repository === grant.repository) ===
           true)) &&
-    selected?.selectedRepositoryNetworkGrants?.some(
+    selected.selectedRepositoryNetworkGrants?.some(
       ({ repository, access }) =>
         repository === grant.repository && (access === grant.access || access === "write"),
     ) === true
@@ -165,12 +165,12 @@ function selectedRepositoryGrantAllows(
 }
 
 export function assertSelectedRepositoryGrants(
-  grants: readonly RepositoryNetworkGrant[] | undefined,
-  selected: RepositoryPolicyResolution | undefined,
+  grants: readonly RepositoryNetworkGrant[],
+  selected: RepositoryPolicyResolution,
 ): void {
-  if (grants?.some((grant) => !selectedRepositoryGrantAllows(selected, grant))) {
+  if (grants.some((grant) => !selectedRepositoryGrantAllows(selected, grant))) {
     throw new ResourceStateConflictError(
-      "The saved repository network policy exceeds the Agent's selected Git credential. Review the saved policy and repository bindings before deploying.",
+      "The repository grants exceed the Agent's selected Git credential. Review the repository bindings before deploying.",
       [{ path: "/repositoryNetworkPolicy", code: "INVALID_VALUE" }],
     );
   }
@@ -190,28 +190,34 @@ function refuseRepositoryPolicy(error: unknown): never {
 }
 
 export function admitDeploymentRepositoryPolicy(
-  basePolicy: () => SandboxPolicySnapshot | undefined,
-  grants: readonly RepositoryNetworkGrant[] | undefined,
-  ceiling: RepositoryNetworkPolicyCeiling,
+  sandboxPolicy: SandboxPolicySnapshot | undefined,
+  policy:
+    | {
+        readonly grants: readonly RepositoryNetworkGrant[];
+        readonly ceiling: RepositoryNetworkPolicyCeiling;
+        readonly authority: RepositoryGrantAuthority | undefined;
+      }
+    | undefined,
   sandbox:
     Pick<SandboxDriver, "id" | "implementation" | "admitRepositoryNetworkPolicy"> | undefined,
-  authority: () => RepositoryGrantAuthority | undefined,
   scope?: SandboxNetworkPolicyScope,
 ) {
-  if (grants === undefined) {
-    return { sandboxPolicy: basePolicy(), ownerUnchanged: undefined };
+  if (!policy) {
+    return { sandboxPolicy, ownerUnchanged: undefined };
   }
   try {
+    const { grants, ceiling, authority } = policy;
     const requested = admitRepositoryNetworkPolicy(grants, ceiling)!.grants;
-    const owner = requested.length ? authority() : undefined;
-    const approved =
-      owner && (() => owner.unchanged() && owner.approvesAll(requested) && owner.unchanged());
-    if (requested.length && !approved?.()) {
+    const approved = () =>
+      authority !== undefined &&
+      authority.unchanged() &&
+      authority.approvesAll(requested) &&
+      authority.unchanged();
+    if (!approved()) {
       throw new ResourceStateConflictError(
         "Cannot verify Namespace repository network grants. Review the Installation repository policy before deploying.",
       );
     }
-    const sandboxPolicy = basePolicy();
     if (sandboxPolicy === undefined) {
       throw new RepositoryNetworkPolicyAdmissionError(
         "UNSUPPORTED_POLICY",

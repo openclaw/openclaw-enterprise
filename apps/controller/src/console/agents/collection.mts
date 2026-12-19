@@ -327,30 +327,106 @@ export function renderAgentList(context: AgentListContext) {
   const create = createDenied
     ? null
     : button("Create Agent", () => context.navigate("agents/new"), { tone: "primary" });
+  const namespaceNote = element("p", {
+    className: "status",
+    id: "namespace-not-ready",
+    role: "status",
+  });
+  const namespaceHelp = element("div", {
+    className: "agent-namespace-help",
+    id: "agent-namespace-help",
+    popover: "auto",
+  });
+  const helpButton = element(
+    "button",
+    {
+      type: "button",
+      className: "agent-namespace-help-button",
+      "aria-label": "About Namespace provisioning",
+      "data-refocus-key": "namespace-provisioning-help",
+      "data-refocus-fallback": "agent-search",
+      popovertarget: namespaceHelp.id,
+      hidden: true,
+    },
+    element("span", { "aria-hidden": "true" }, "i"),
+  );
+  const namespaceStatus = element(
+    "div",
+    { className: "agent-namespace-status" },
+    namespaceNote,
+    helpButton,
+    namespaceHelp,
+  );
+
+  function renderNamespaceStatus(namespace: Namespace | null | undefined) {
+    const provisioning = namespace?.status === "provisioning";
+    const ready = namespace?.status === "ready";
+    namespaceStatus.classList.toggle("is-provisioning", provisioning);
+    namespaceNote.dataset.tone = ready ? "success" : "warning";
+    if (provisioning || ready) {
+      const canSaveDraft = provisioning && !notReady?.blocked && !createDenied;
+      let summary = "Agent deployment waits for setup to finish.";
+      if (ready) {
+        summary = "Agents can now be deployed.";
+      } else if (canSaveDraft) {
+        summary = "Save drafts now. Deploy after setup.";
+      } else if (notReady?.blocked && create) {
+        summary = "Create Agents after setup finishes.";
+      }
+      namespaceNote.replaceChildren(
+        element("span", { className: "agent-namespace-icon", "aria-hidden": "true" }),
+        element(
+          "span",
+          {},
+          element("strong", {}, ready ? "Namespace ready" : "Namespace provisioning"),
+          " ",
+          element("span", { className: "agent-namespace-summary" }, summary),
+        ),
+      );
+      if (provisioning) {
+        namespaceHelp.replaceChildren(
+          element("strong", {}, "About Namespace provisioning"),
+          element(
+            "p",
+            {},
+            "The Namespace becomes ready when its setup finishes. Check its status on the Namespaces page. If setup takes longer than expected, ask an operator to check it.",
+          ),
+        );
+        if (canSaveDraft) {
+          namespaceHelp.append(
+            element("p", {}, "You can save drafts that need no new Credential Source or sign-in."),
+          );
+        }
+      }
+    } else {
+      setText(namespaceNote, notReady?.note ?? "");
+    }
+    if (!provisioning && !helpButton.hidden) {
+      const helpHadFocus = document.activeElement === helpButton;
+      namespaceHelp.hidePopover();
+      if (helpHadFocus) {
+        search.focus({ preventScroll: true });
+      }
+    }
+    helpButton.hidden = !provisioning;
+  }
+  // A disabled Create Agent names its reason (UX plan A2) and stays in the Tab order while it
+  // shows (finding 2899), and a provisioning Namespace still takes drafts, so Create Agent stays
+  // enabled and says why nothing deploys yet (finding 1990).
   const describeCreate = () => {
     if (!create) {
       return;
     }
     if (notReady) {
-      create.setAttribute("aria-describedby", "namespace-not-ready");
+      create.setAttribute("aria-describedby", namespaceNote.id);
     } else {
       create.removeAttribute("aria-describedby");
     }
-    setUnavailable(create, notReady?.blocked === true, notReadyNote);
+    setUnavailable(create, notReady?.blocked === true, notReady ? namespaceNote : null);
   };
-  // The Namespace status block (dom.mjs statusBlock's markup), a polite status on load.
-  const namespaceNote = (tone: "warning" | "success", text: string) =>
-    element(
-      "p",
-      {
-        className: "status",
-        "data-tone": tone,
-        role: "status",
-        ...(tone === "warning" ? { id: "namespace-not-ready" } : {}),
-      },
-      text,
-    );
-  let notReadyNote = notReady ? namespaceNote("warning", notReady.note) : null;
+  if (notReady) {
+    renderNamespaceStatus(context.namespace);
+  }
   describeCreate();
   view.replaceChildren(
     element(
@@ -361,7 +437,7 @@ export function renderAgentList(context: AgentListContext) {
       nameHints,
       create,
     ),
-    ...(notReadyNote ? [notReadyNote] : []),
+    ...(notReady ? [namespaceStatus] : []),
     feedback,
     rows,
   );
@@ -1043,6 +1119,17 @@ export function renderAgentList(context: AgentListContext) {
     retireHidden(deployments, shown, (reads) => reads.row);
     retireHidden(permissionReads, shown, (row) => row);
     if (!matches.length) {
+      let emptyMessage: string | undefined;
+      if (query) {
+        emptyMessage = "Try another name or ID.";
+      } else if (createDenied) {
+        emptyMessage = "Agents you can read in this Namespace appear here.";
+      } else if (notReady?.blocked && context.namespace?.status !== "provisioning") {
+        emptyMessage = "Agents cannot be created in this Namespace.";
+      } else if (!notReady) {
+        emptyMessage =
+          "Create an Agent in this Namespace using an editable Configuration template.";
+      }
       rows.replaceChildren(
         element(
           "section",
@@ -1052,21 +1139,7 @@ export function renderAgentList(context: AgentListContext) {
             {},
             query ? "No matching Agents" : createDenied ? "No Agents to show" : "No Agents yet",
           ),
-          element(
-            "p",
-            {},
-            query
-              ? "Try another name or ID."
-              : createDenied
-                ? "Agents you can read in this Namespace appear here."
-                : notReady?.blocked
-                  ? context.namespace?.status === "provisioning" && !notReady.missing
-                    ? "You can create Agents here once this Namespace is ready."
-                    : "Agents cannot be created in this Namespace."
-                  : notReady
-                    ? "You can save an Agent draft here now. It can be deployed once this Namespace is ready."
-                    : "Create an Agent in this Namespace using an editable Configuration template.",
-          ),
+          emptyMessage ? element("p", {}, emptyMessage) : null,
         ),
       );
       return;
@@ -1295,16 +1368,8 @@ export function renderAgentList(context: AgentListContext) {
         context.namespace = namespace;
       }
       notReady = namespace ? namespaceCreation(namespace) : NAMESPACE_MISSING;
-      // A ready Namespace says so where the warning was. The list holds no field being edited,
-      // so the note keeps its own height (Create Agent keeps the warning's, finding 2024).
-      const replacement = notReady
-        ? namespaceNote("warning", notReady.note)
-        : namespaceNote(
-            "success",
-            "Namespace status: Ready. Agents created here can be deployed now.",
-          );
-      notReadyNote?.replaceWith(replacement);
-      notReadyNote = replacement;
+      // Keep the live region mounted so assistive technology announces the status change.
+      renderNamespaceStatus(namespace);
       describeCreate();
       if (!namespace) {
         // A lost Namespace also removes its retained rows, so search cannot reveal them again.

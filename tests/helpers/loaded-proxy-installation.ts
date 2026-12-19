@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { loadInstallationConfiguration } from "../../apps/controller/src/composition/installation-config.ts";
 import { createCredentialProxyInstallationConfiguration } from "./installation-driver-configuration.ts";
 import { loadInstallationFile } from "./installation-file.ts";
+import { gatewayRouting } from "./kubernetes-routed-options.ts";
 import { temporaryDirectory } from "./temporary-directory.ts";
 
 /** Startup owns the profile; a test must not manufacture the installed-owner exception. */
@@ -22,6 +23,10 @@ export async function loadedProxyInstallation(
     await writeFile(registryPath, JSON.stringify(input.registry), { mode: 0o644 });
   }
   const base = createCredentialProxyInstallationConfiguration();
+  // Repository credentials require the inspected Workspace route. Let
+  // Kubernetes Compute supply the same Agent endpoint used at launch.
+  const { compute } = base.drivers;
+  const { gatewayClients: _gatewayClients, ...network } = compute.configuration.network;
   const configuration = {
     ...base,
     backend: [
@@ -35,6 +40,7 @@ export async function loadedProxyInstallation(
     ],
     drivers: {
       ...base.drivers,
+      compute: { ...compute, configuration: { ...compute.configuration, gatewayRouting, network } },
       credential_proxy: { ...base.drivers.credential_proxy, id: input.id },
       sandbox: {
         ...base.drivers.sandbox,

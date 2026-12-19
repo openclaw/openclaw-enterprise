@@ -395,7 +395,7 @@ test("Create Agent ignores account consent across a denied catalog refresh", asy
       namespaceId: namespace.id,
       displayName: "Slack bearer",
       mode: "static",
-      destinations: [{ method: "POST", host: "mcp.slack.com", port: 443, path: "/mcp" }],
+      destinations: [{ methods: ["POST"], host: "mcp.slack.com", port: 443, path: "/mcp" }],
     },
   });
   assert.equal(template.status, 201);
@@ -439,18 +439,21 @@ test("Create Agent ignores account consent across a denied catalog refresh", asy
     namespaceId: namespace.id,
     displayName: "Slack consent",
     current: {
-      mode: "mcp_discovery",
-      issuer: text(slot.issuers[0]),
-      configured: true,
-      useSharedCallback: true,
-      redirectUri: `${fixture.origin}/oauth/callback`,
-      observed: {
-        authorizationResponseIssParameterSupported: true,
-        tokenEndpointAuthMethods: ["none"],
+      mode: "oauth",
+      oauthMetadata: {
+        setup: "mcp_discovery",
+        issuer: text(slot.issuers[0]),
+        configured: true,
+        useSharedCallback: true,
+        redirectUri: `${fixture.origin}/oauth/callback`,
+        observed: {
+          authorizationResponseIssParameterSupported: true,
+          tokenEndpointAuthMethods: ["none"],
+        },
+        tokenUrl,
+        mcp: { serverUrl: recipient.serverUrl, resource: recipient.resource },
+        scopes: [],
       },
-      tokenUrl,
-      mcp: { serverUrl: recipient.serverUrl, resource: recipient.resource },
-      scopes: [],
     },
   };
   const client = {

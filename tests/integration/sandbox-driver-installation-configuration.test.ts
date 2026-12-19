@@ -10,6 +10,7 @@ import type {
   ConfigurationValidationError,
   OpenShellBackendConfiguration,
 } from "../../packages/contracts/src/index.ts";
+import { asRecord } from "../../packages/utils/src/index.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { apiKeyAuth } from "../helpers/kubernetes-routed-scenarios.mjs";
 import { createStrandsCredentialProxyInstallationConfiguration } from "../helpers/installation-driver-configuration.ts";
@@ -206,12 +207,28 @@ test("startup refuses OpenShell Agent resources that are not objects", async (t)
   }
 });
 
-test("startup rejects OpenShell network policies without binary identities", (t) =>
-  rejectsAtStartup(
+test("OpenShell expands omitted binaries to the whole Agent and rejects empty or null selectors", async (t) => {
+  await rejectsAtStartup(
+    t,
+    (c) => Reflect.deleteProperty(c.drivers.compute.configuration.network, "excludedCidrs"),
+    /Pod, Service and node CIDRs/,
+  );
+  const installation = sandboxInstallation();
+  Reflect.deleteProperty(firstPolicyOf(installation), "binaries");
+  const loaded = await loadInstallationFile(t, installation);
+  const snapshot = loaded?.sandboxDriver?.admitNetworkPolicy?.([], 1);
+  assert.deepEqual(asRecord(snapshot?.defaults["model-egress"])?.binaries, [{ path: "/**" }]);
+  await rejectsAtStartup(
     t,
     (c) => (firstPolicyOf(c).binaries = []),
     structuralRefusal("/policy/networkPolicies/0/binaries", "minItems"),
-  ));
+  );
+  await rejectsAtStartup(
+    t,
+    (c) => Reflect.set(firstPolicyOf(c), "binaries", null),
+    structuralRefusal("/policy/networkPolicies/0/binaries", "type", "INVALID_TYPE"),
+  );
+});
 
 test("startup rejects duplicate OpenShell network policy names", async (t) => {
   for (const [name, expected] of [
@@ -271,7 +288,7 @@ test("shipped startup names a rejected OpenShell policy without logging its name
 
   function start(policies: NetworkPolicyInput[]) {
     const configuration = sandboxInstallation();
-    configuration.drivers.sandbox.configuration.policy.networkPolicies = policies;
+    sandboxOf(configuration).policy.networkPolicies = policies;
     const path = join(directory, "installation.yaml");
     return writeFile(path, JSON.stringify(configuration), "utf8").then(() =>
       spawnSync(process.execPath, ["apps/controller/src/server.mjs"], {
@@ -408,29 +425,7 @@ test("the OpenShell Backend names its gateway's namespace only from Service-shap
 });
 
 test("Strands Box sandboxNetworkPolicyDefaults toggles do not rotate InstalledDriver registration digest", async (t) => {
-  const base = createStrandsCredentialProxyInstallationConfiguration();
-  const configuration = {
-    ...base,
-    drivers: {
-      ...base.drivers,
-      sandbox: {
-        ...base.drivers.sandbox,
-        configuration: {
-          ...base.drivers.sandbox.configuration,
-          policy: {
-            ...base.drivers.sandbox.configuration.policy,
-            network: {
-              ...base.drivers.sandbox.configuration.policy.network,
-              endpoints: [
-                { host: "api.openai.com", ports: [443] },
-                { host: "github.com", ports: [443] },
-              ],
-            },
-          },
-        },
-      },
-    },
-  };
+  const configuration = createStrandsCredentialProxyInstallationConfiguration();
   const omitted = await loadInstallationFile(t, configuration);
   const pinned = await loadInstallationFile(t, {
     ...configuration,
@@ -440,6 +435,15 @@ test("Strands Box sandboxNetworkPolicyDefaults toggles do not rotate InstalledDr
     ...configuration,
     sandboxNetworkPolicyDefaults: [],
   });
+  // Recovery must not widen a frozen deployment after an operator removes an exclusion.
+  const narrower = structuredClone(configuration);
+  narrower.drivers.compute.configuration.network.excludedCidrs.push("192.168.57.200/32");
+  const protectedCluster = await loadInstallationFile(t, narrower);
+  assert.ok(protectedCluster?.sandboxRegistration);
+  assert.notEqual(
+    omitted?.sandboxRegistration?.ref.configurationId,
+    protectedCluster.sandboxRegistration.ref.configurationId,
+  );
   assert.ok(omitted?.sandboxRegistration);
   assert.ok(pinned?.sandboxRegistration);
   assert.ok(disabled?.sandboxRegistration);

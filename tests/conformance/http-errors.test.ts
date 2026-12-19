@@ -48,7 +48,6 @@ import {
   PluginDiscoveryError,
   PluginPolicyValidationError,
   PostgresCommitOutcomeUnknownError,
-  ProtectedExecutionNetworkPolicyError,
   RepositoryBindingSelectionError,
   RepositoryGitProfileUnsupportedError,
   RepositoryGitSenderUnqualifiedError,
@@ -241,16 +240,6 @@ const cases = [
       code: "CREDENTIAL_TOKEN_UNSETTLED",
       message:
         "A GitHub token issued for this credential source may still be valid, so it cannot be deleted yet. Retry the deletion after 2026-10-23T01:41:00.000Z, when GitHub's maximum token lifetime has passed.",
-    },
-  ],
-  [
-    "network policy additions refused at save explain how to clear the rules",
-    new ProtectedExecutionNetworkPolicyError(),
-    {
-      status: 409,
-      code: "SANDBOX_POLICY_PROTECTED_EXECUTION",
-      message:
-        "The active version has a fixed network policy. Clear the saved additions before deploying again.",
     },
   ],
   [
@@ -1150,6 +1139,7 @@ for (const [name, error, expected] of cases) {
 // listed here with where it comes from, so a new one fails this test until someone decides which
 // it is.
 const NOT_PROVISIONING_REFUSALS = [
+  "CREDENTIAL_ISSUANCE_FAILED", // Only initial issuance during POST /credential-sources.
   // Discovery and runtime log reads, never a provisioning request.
   "CHANNEL_DIRECTORY_INVALID_RESPONSE",
   "CHANNEL_DIRECTORY_UNAVAILABLE",
