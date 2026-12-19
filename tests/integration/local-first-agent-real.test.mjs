@@ -1482,6 +1482,33 @@ test(
       first.model,
       `${selectedHarness === "codex" ? "codex" : "openai"}/${expectedModel}`,
     );
+    const traceBackend = process.env.OCC_TEST_FIRST_AGENT_TEMPO_URL;
+    if (traceBackend !== undefined) {
+      assert.equal(recorded.deploymentMode, "k3d");
+      const search = new URL("/api/search", traceBackend);
+      assert.equal(search.protocol, "http:");
+      assert.equal(search.hostname, "127.0.0.1", "Tempo proof requires a loopback port forward");
+      assert.ok(!search.username && !search.password);
+      const observationUnit = selectedHarness === "openclaw" ? "request" : "turn";
+      search.searchParams.set(
+        "q",
+        `{ resource.openclaw.namespace.id = ${JSON.stringify(first.namespaceId)} && resource.openclaw.agent.id = ${JSON.stringify(first.identity.agentId)} && resource.openclaw.revision.id = ${JSON.stringify(first.identity.revisionId)} && span:name = "openclaw.harness.run" && span.openclaw.outcome = "completed" } && { span:name = "openclaw.model.call" && span.openclaw.model_call.observation_unit = "${observationUnit}" }`,
+      );
+      // Match a model call within the completed turn so a standalone readiness probe
+      // cannot satisfy the proof. Embedded OpenClaw observes requests and Codex observes turns.
+      await waitUntil(
+        `the first Agent's ${selectedHarness} turn trace`,
+        async () => {
+          const response = await fetch(search, { signal: AbortSignal.timeout(5_000) });
+          assert.equal(response.status, 200);
+          const result = await response.json();
+          return result.traces?.some(
+            (trace) => /^[a-f0-9]{32}$/.test(trace.traceID) && trace.durationMs > 0,
+          );
+        },
+        { timeoutMs: 60_000, intervalMs: 1_000 },
+      );
+    }
     const base = `/namespaces/${first.namespaceId}`;
     const agentPath = `${base}/agents/${first.identity.agentId}`;
     if (selectedSandboxDriver === "openshell") {

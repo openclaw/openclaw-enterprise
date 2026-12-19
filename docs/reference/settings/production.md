@@ -289,6 +289,11 @@ project or require them. No bootstrap PVC is required. Direct initialization use
 protected local files with the same [input contract](../authentication.md#installation-and-account-ownership).
 Reruns do not read inputs or rotate credentials; see [recovery](../../guides/deploy/service-keys.md#recover-an-incomplete-bootstrap).
 
+## Agent tracing
+
+Set Helm `tracing.caConfigMap` for a private receiver CA. Match the
+[Installation tracing setting](../../guides/observability/agent-tracing.md#enable-tracing).
+
 ## Production operational logging collection
 
 `logging.collector` configures the bundled Helm Collector; `enabled` defaults to
