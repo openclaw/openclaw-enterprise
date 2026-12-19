@@ -1,0 +1,160 @@
+# Limit which Groups a SCIM directory can manage
+
+Use the allowlist to choose which Groups your [SCIM directory](scim-users.md)
+can create, change or delete. User provisioning continues.
+**Removing a Group from the list leaves its memberships and grants in place.**
+Revoke unwanted access before you remove the name.
+
+## Choose how to identify each Group
+
+A pin checks the ID supplied by the authenticated directory. Use the
+immutable ID of the source Group.
+
+| Approval                                           | What OCE permits without the source ID                                                   |
+| -------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| Name and `externalId` (pinned)                     | No Group writes.                                                                         |
+| Pinned with `allowRemovalsWithoutExternalId: true` | Member removals, Group deletion and a PATCH that repeats the current name and target ID. |
+| Name only                                          | Creation, membership changes and deletion, subject to any stored ID.                     |
+
+Before allowing writes without the ID, restrict each name to **one verified
+directory object in every channel that shares the SCIM credential**.
+A mistaken mapping can remove members or delete the wrong Group.
+With name approval, it can also grant access.
+
+[PingFederate's SCIM Provisioner omits Group `externalId`](https://docs.pingidentity.com/integrations/scim/pf_scim_connector_user_and_group_management.html).
+For a new Group, you can use name approval if each channel selects only
+the intended object, for example by its LDAP `entryUUID`. If OCE must
+enforce a pin, use a client that sends the ID. Changing to name approval
+still requires PUT to preserve any ID that OCE already stores.
+
+## Configure the allowlist
+
+Review existing Group links, members and grants first. If Groups are
+already syncing, pause the connector and select **Disable group provisioning**.
+
+Set `auth.scim.groupAllowlist` in Helm or pass the same array as JSON in
+`OCC_SCIM_GROUP_ALLOWLIST`. Use `[]` to block all Group writes. Omit the
+setting to allow all Groups.
+
+```yaml
+auth:
+  scim:
+    groupAllowlist:
+      - Reviewers
+      - displayName: Editors
+        externalId: directory-editors
+        allowRemovalsWithoutExternalId: false
+```
+
+`Reviewers` needs only a name match. `Editors` is pinned to
+`directory-editors`. Names and `displayName` filters match exactly
+after trimming. The first push of a new Group creates an Installation
+Group. Reserved names and collisions, including case or whitespace
+variants, return `409`.
+
+For a pinned Group, send the source ID with each write.
+
+- Include `externalId` in POST and PUT.
+- PATCH can include
+  `{"op":"replace","path":"externalId","value":"directory-editors"}`.
+- For DELETE, encode the ID with `encodeURIComponent` and send it in
+  `X-OCC-SCIM-External-Id`. Forward this header. OCE checks it even
+  for Groups without a pin.
+
+Never copy the target's ID as proof or reuse a fixed header across
+Groups. Reads hide the pin unless you filter by that ID.
+
+### Allow withdrawals without the ID
+
+If the connector omits the ID on withdrawals, you can set
+`allowRemovalsWithoutExternalId: true` for that Group. OCE accepts
+a removal-only PATCH, a PUT with an explicit subset of current members,
+or a bodyless DELETE. A PATCH can also repeat the current name and
+target ID. The profile must stay unchanged. Creates, renames and explicit adds
+still need the source ID. This includes an `add` for an existing member.
+
+OCE checks the current directory link and stored pin, rejects a conflicting
+ID and logs `details.externalIdOmitted` for each change made without the ID.
+
+## Grant a Role to an approved Group
+
+Use the Group's original name in [Installation IAM](../../reference/authorization/default-users.md#installation-iam-configuration)
+before or after first sync.
+
+```yaml
+iam:
+  roles:
+    - id: reader
+      permissions: ["namespace:read"]
+  roleBindings:
+    - group: { scim: Editors }
+      role: reader
+      scope: { namespace: default }
+```
+
+This binding applies only to a Group that SCIM creates under the
+allowlist. The binding waits until the Group is created. New grants
+require the current name and any configured pin to match. A string value
+for `group` selects a local Group.
+
+## Verify access after removal
+
+Once all API replicas use the new policy, enable Group provisioning
+and resume the connector. Verify the OCE target ID and roster against
+the directory.
+
+1. Use a disposable Group and test user. Grant the user `namespace:read`
+   in one Namespace only through this Group. Grant read access to a second
+   Namespace independently.
+2. Sign in as that user. Expect `200` from the OCE API's
+   `GET /namespaces/{id}` for both Namespaces.
+3. Remove the member through your connector. After OCE acknowledges the
+   removal, send new requests in the same session. Expect `403` for the
+   first Namespace and `200` for the second. A request authorized before
+   the removal can still finish afterward.
+4. Add the member back and confirm both requests return `200`. Delete the
+   populated Group through your connector. Repeat the checks in step 3.
+
+If the user keeps read access to the **same** Namespace through another
+Group, verify a permission unique to the test Group. For example, in a
+ready test Namespace, grant `preset:create` only through the Group. Create
+an empty Preset as the test user. After removal, try creating a second
+Preset in the same session. Expect `403`. An Owner binding on the first
+Preset can still allow access to that Preset.
+
+If the connector sees a timeout or `503`, check the roster and effective
+access. A failed deletion can leave the Group's grants active. Before
+retrying, verify that the original SCIM Group ID still belongs to the
+intended directory Group.
+
+If unexpected access remains, [check what the provider sent and reconcile
+the rosters](scim-users.md#recover-when-a-former-member-still-has-access).
+
+If an earlier test build enrolled someone into a deleted Group through
+OIDC sign-in, upgrading leaves the membership record in the database.
+It no longer grants access. Repeat the two GET requests with that
+person's existing session and after a fresh sign-in.
+
+An older build can grant access through this membership again.
+During [restore](scim-users.md#upgrade-and-restore), check for bindings
+and OIDC rules that refer to the deleted Group. Remove its bindings and
+its ID from those rules. Keep other Group IDs in the same rules. Verify
+access before reopening ingress.
+
+## Rename or remove an approved Group
+
+To rename Editors, leave its entry in place and approve the new name
+with the same source ID.
+
+```yaml
+- displayName: Senior Editors
+  externalId: directory-editors
+```
+
+Supply that ID on rename. Verify the target ID and members before
+unlisting the old name. Keep `Editors` in the binding. The original
+name stays reserved. Without an original source ID, create a new
+Group and review access separately.
+
+To withdraw a Group's grants, remove the members or bindings and
+verify loss of those permissions **before** unlisting the Group.

@@ -14,6 +14,7 @@ import {
   PersistedStateInvalidError,
   ScopeViolationError,
 } from "../errors.ts";
+import { isConfiguredScimGroup, scimGroupPrefix } from "../iam-policy-operations.ts";
 import {
   IAM_CONFIGURATION_LOCK_KEY,
   PERMISSION_ACTIONS,
@@ -22,6 +23,7 @@ import {
   restrictionFromRow,
 } from "./postgres-iam-policy.ts";
 import {
+  boolean,
   decodeQueryRows,
   decodeRows,
   optionalText,
@@ -54,31 +56,66 @@ export interface NativeIAMReadContext {
   nativeIAM: { readonly state: PersistedNativeIAMState; readonly statement: number } | undefined;
 }
 
-export async function readNativeIAMState(
+export class NativeIAMReader {
+  private scimGroupsPresent = false;
+
+  private async hasScimGroups(client: PostgresQueryClient): Promise<boolean> {
+    if (this.scimGroupsPresent) {
+      return true;
+    }
+
+    // Bootstrap also runs against pre-SCIM schemas. Don't cache absence across an upgrade.
+    const [row] = decodeQueryRows(
+      await client.query("SELECT pg_catalog.to_regclass('occ.scim_groups') IS NOT NULL AS present"),
+    );
+    if (!row) {
+      throw new DependencyUnavailableError(
+        "Cannot determine whether the SCIM Groups table exists.",
+      );
+    }
+    const present = boolean(row, "present");
+    if (present) {
+      this.scimGroupsPresent = true;
+    }
+    return present;
+  }
+
+  async read(
+    context: NativeIAMReadContext,
+    currentInstallation: () => Promise<Readonly<Installation> | undefined>,
+    installationId?: string,
+  ): Promise<PersistedNativeIAMState> {
+    const installation = await currentInstallation();
+    if (installation === undefined) {
+      throw new DependencyUnavailableError("The platform Installation has not been initialized.");
+    }
+    if (installationId !== undefined && installation.id !== installationId) {
+      throw new ScopeViolationError("IAM state belongs to another Installation.");
+    }
+
+    // Read the policy once per unit of work, not once per decision. A READ ONLY REPEATABLE
+    // READ unit sees one snapshot and writes nothing, so its policy cannot change. Any other
+    // unit reuses the policy only while no statement has been issued since it was read, so
+    // its own IAM writes (and anything else it does) are always seen. A commit by another
+    // unit, even one nested in this unit's callback, is not a statement here: back-to-back
+    // decisions do not see it, as if it had committed just after them. Nothing outlives the
+    // unit: a new unit always reads again.
+    const cached = context.nativeIAM;
+    if (cached !== undefined && (context.readOnly || cached.statement === context.statements)) {
+      return cached.state;
+    }
+
+    return readPolicySnapshot(context, await this.hasScimGroups(context.client));
+  }
+}
+
+async function readPolicySnapshot(
   context: NativeIAMReadContext,
-  currentInstallation: () => Promise<Readonly<Installation> | undefined>,
-  installationId?: string,
+  hasScimGroups: boolean,
 ): Promise<PersistedNativeIAMState> {
-  const installation = await currentInstallation();
-  if (installation === undefined) {
-    throw new DependencyUnavailableError("The platform Installation has not been initialized.");
-  }
-  if (installationId !== undefined && installation.id !== installationId) {
-    throw new ScopeViolationError("IAM state belongs to another Installation.");
-  }
-
-  // Read the policy once per unit of work, not once per decision. A READ ONLY REPEATABLE
-  // READ unit sees one snapshot and writes nothing, so its policy cannot change. Any other
-  // unit reuses the policy only while no statement has been issued since it was read, so
-  // its own IAM writes (and anything else it does) are always seen. A commit by another
-  // unit, even one nested in this unit's callback, is not a statement here: back-to-back
-  // decisions do not see it, as if it had committed just after them. Nothing outlives the
-  // unit: a new unit always reads again.
-  const cached = context.nativeIAM;
-  if (cached !== undefined && (context.readOnly || cached.statement === context.statements)) {
-    return cached.state;
-  }
-
+  const linked = hasScimGroups
+    ? "EXISTS (SELECT FROM occ.scim_groups WHERE iam_group_id=g.id)"
+    : "false";
   // One statement gives the borrowed READ COMMITTED unit one policy snapshot.
   const pending = context.client.query(`SELECT
       COALESCE((SELECT jsonb_agg(v ORDER BY id) FROM
@@ -88,7 +125,9 @@ export async function readNativeIAMState(
         (SELECT id, namespace_id, name, permissions FROM occ.iam_roles) v),
         '[]'::jsonb) AS roles,
       COALESCE((SELECT jsonb_agg(v ORDER BY id) FROM
-        (SELECT id, namespace_id, name FROM occ.iam_groups) v),
+        (SELECT id, namespace_id, name,
+           ${linked} AS directory_linked
+         FROM occ.iam_groups g) v),
         '[]'::jsonb) AS groups,
       COALESCE((SELECT jsonb_agg(v ORDER BY group_id, principal_id) FROM
         (SELECT namespace_id, group_id, principal_id FROM occ.iam_group_memberships) v),
@@ -155,10 +194,15 @@ export async function readNativeIAMState(
     };
   });
 
+  const retired = new Set<string>();
   const groups = groupRows.map((row): Group => {
     const namespaceId = optionalText(row, "namespace_id");
+    const id = text(row, "id");
+    if (isConfiguredScimGroup(id) && !boolean(row, "directory_linked")) {
+      retired.add(id);
+    }
     return {
-      id: text(row, "id"),
+      id,
       ...(namespaceId === undefined ? {} : { namespaceId }),
       name: text(row, "name"),
     };
@@ -205,6 +249,11 @@ export async function readNativeIAMState(
 
   const state = { identities, groups, memberships, roles, bindings, restrictions };
   validateIAMState(state, true);
+  // Older builds could enroll a local member after SCIM deleted the Group.
+  // Validate the stored membership above, then exclude it from authorization.
+  if (retired.size > 0) {
+    state.memberships = memberships.filter(({ groupId }) => !retired.has(groupId));
+  }
   // Everything above was built from this query's rows and is shared with nobody, so freezing
   // it in place makes the whole policy immutable without a copy (permissions and restrictions
   // come back already frozen all the way down). An immutable snapshot also lets the IAM
@@ -274,7 +323,7 @@ export async function insertNativeIAMPrincipal(
   return installation.id;
 }
 
-/** Directory-linked Groups only accept membership changes from SCIM. */
+/** Deletion can return an adopted Group to local control. An allowlisted Group ID stays reserved. */
 export async function addLocalGroupMemberships(
   client: PostgresQueryClient,
   principalId: string,
@@ -293,12 +342,13 @@ export async function addLocalGroupMemberships(
        ), added AS (
          INSERT INTO occ.iam_group_memberships(namespace_id,group_id,principal_id)
          SELECT NULL,t.id,$2 FROM targets t
-         WHERE NOT EXISTS (SELECT FROM occ.scim_groups g WHERE g.iam_group_id=t.id)
+         WHERE NOT starts_with(t.id,$3)
+           AND NOT EXISTS (SELECT FROM occ.scim_groups g WHERE g.iam_group_id=t.id)
          ORDER BY t.id ON CONFLICT (group_id,principal_id) DO NOTHING RETURNING group_id
        )
        SELECT (SELECT id FROM requested EXCEPT SELECT id FROM targets LIMIT 1) AS missing,
               ARRAY(SELECT group_id FROM added ORDER BY group_id) AS added`,
-    [groupIds, principalId],
+    [groupIds, principalId, scimGroupPrefix],
   );
   const { missing, added } = result.rows[0] as { missing: string | null; added: string[] };
   if (missing !== null) {

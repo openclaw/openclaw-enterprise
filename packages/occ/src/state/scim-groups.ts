@@ -1,9 +1,23 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { evaluateAuthorization } from "@openclaw-enterprise/iam";
+import {
+  configuredScimGroupId,
+  isConfiguredScimGroup,
+  type ResolveScimGroups,
+} from "../iam-policy-operations.ts";
 import { capLocalTimeoutsMs } from "./postgres-audit-client.ts";
 import type { PostgresPlatformState } from "./postgres-state.ts";
 import type { AuthorizedScimContext } from "./scim-configuration.ts";
 import { ScimError } from "./scim-users.ts";
+
+export interface ScimGroupPin {
+  readonly externalId: string;
+  readonly allowRemovalsWithoutExternalId: boolean;
+}
+
+/** Exact directory name mapped to an ID policy, or null for name-only approval. */
+export type ScimGroupAllowlist = ReadonlyMap<string, ScimGroupPin | null>;
 
 export interface ScimGroupProfile {
   [attribute: string]: unknown;
@@ -18,6 +32,15 @@ export interface ScimGroupInput {
   /** Check intermediate additions even when a later PATCH operation removes them. */
   addedMembers?: readonly string[];
 }
+
+interface GroupClaim {
+  suppliedExternalId: string | undefined;
+  removalWithoutId: boolean;
+}
+
+type GroupMutation =
+  | { update(current: ScimGroupRecord): GroupClaim & { next: ScimGroupInput } }
+  | { delete(): GroupClaim };
 
 export interface ScimGroupMember {
   value: string;
@@ -45,6 +68,13 @@ export const scimGroupMemberLimit = 5000;
 
 const scope = "g.installation_id=$1 AND g.source_id=$2 AND g.provider_id=$3 AND NOT g.deleted";
 
+// A rename waits for the Installation IAM lock after reading the Group. Allow
+// grant resolutions that already hold that lock to finish their KEY SHARE reads.
+const mutationLocks = {
+  update: "FOR NO KEY UPDATE OF g",
+  delete: "FOR UPDATE OF g",
+};
+
 function projection(includeMembers: boolean): string {
   const members = includeMembers
     ? `coalesce((SELECT json_agg(json_build_object('value',m.user_id) ORDER BY m.user_id)
@@ -55,12 +85,76 @@ function projection(includeMembers: boolean): string {
     ${members} AS members,g.created_at AS created,g.updated_at AS modified`;
 }
 
+type BindScimGroup = (unit: AuthorizedScimContext["unit"], groupId: string) => Promise<void>;
+
+function allows(allowlist: ScimGroupAllowlist, name: string, externalId: string | null): boolean {
+  const required = allowlist.get(name);
+  return required === null || required?.externalId === externalId;
+}
+
+function onlyRemovesMembers(current: ScimGroupRecord, next: ScimGroupInput): boolean {
+  // The parser uses null-prototype objects for extension attributes. Compare their values.
+  if (
+    (next.externalId !== undefined && next.externalId !== current.externalId) ||
+    !isDeepStrictEqual(current.profile, next.profile, { skipPrototype: true })
+  ) {
+    return false;
+  }
+  const existing = new Set(current.members.map(({ value }) => value));
+  return (
+    next.members.every((id) => existing.has(id)) &&
+    (next.addedMembers ?? []).every((id) => existing.has(id))
+  );
+}
+
 /** PostgreSQL mirrors directory membership writes to the linked native IAM Group. */
 export class PostgresScimGroups {
   private readonly state: PostgresPlatformState;
+  private readonly allowlist: ScimGroupAllowlist | undefined;
 
-  constructor(state: PostgresPlatformState) {
+  private readonly bindGroup: BindScimGroup | undefined;
+
+  constructor(
+    state: PostgresPlatformState,
+    allowlist?: ScimGroupAllowlist,
+    bindGroup?: BindScimGroup,
+  ) {
     this.state = state;
+    this.allowlist = allowlist;
+    this.bindGroup = bindGroup;
+  }
+
+  get displayNameCaseExact(): boolean {
+    return this.allowlist !== undefined;
+  }
+
+  isPinned(name: string): boolean {
+    return this.allowlist?.get(name) != null;
+  }
+
+  /** Check new grants against the current directory and pin, even after a rename. */
+  static resolveBindings(
+    state: PostgresPlatformState,
+    installationId: string,
+    sourceId: string,
+    providerId: string,
+    allowlist: ScimGroupAllowlist,
+  ): ResolveScimGroups {
+    return async (unit, ids) => {
+      // Keep the unique iam_group_id link until the grant commits. A concurrent
+      // deletion must either wait for the grant or finish first and be excluded.
+      const result = await state.queryInTransaction(
+        unit,
+        `SELECT g.iam_group_id AS id,g.profile->>'displayName' AS name,g.external_id
+         FROM occ.scim_groups g WHERE ${scope} AND g.iam_group_id=ANY($4::text[])
+         ORDER BY g.group_id FOR KEY SHARE OF g`,
+        [installationId, sourceId, providerId, [...ids]],
+      );
+      const rows = result.rows as { id: string; name: string; external_id: string | null }[];
+      return rows
+        .filter((row) => allows(allowlist, row.name, row.external_id))
+        .map(({ id, name }) => ({ id, name }));
+    };
   }
 
   private key(context: AuthorizedScimContext): string[] {
@@ -87,6 +181,7 @@ export class PostgresScimGroups {
     action: "create" | "update" | "delete",
     membersAdded: number,
     membersRemoved: number,
+    externalIdOmitted = false,
   ): Promise<void> {
     await this.state.appendAuditReceipt(context.unit, {
       id: "aud_" + randomUUID(),
@@ -97,7 +192,12 @@ export class PostgresScimGroups {
       action: "authentication.scim.group." + action,
       resource: { kind: "installation", id: context.installationId },
       outcome: "success",
-      details: { groupId, membersAdded, membersRemoved },
+      details: {
+        groupId,
+        membersAdded,
+        membersRemoved,
+        ...(externalIdOmitted ? { externalIdOmitted } : {}),
+      },
     });
   }
 
@@ -123,11 +223,15 @@ export class PostgresScimGroups {
     const args: unknown[] = this.key(context);
     let condition = scope;
     for (const term of filter) {
-      const parameter = "$" + args.push(term.value);
+      // Directories can use a name lookup to select the ID for a members-only PATCH.
+      const exactName = this.displayNameCaseExact && term.attribute === "displayName";
+      const parameter = "$" + args.push(exactName ? term.value.trim() : term.value);
       const expressions = {
         id: "g.group_id=" + parameter,
         externalId: "g.external_id=" + parameter,
-        displayName: "lower(g.profile->>'displayName')=lower(" + parameter + ")",
+        displayName: exactName
+          ? `(g.profile->>'displayName') COLLATE "C"=` + parameter
+          : "lower(g.profile->>'displayName')=lower(" + parameter + ")",
         member:
           "EXISTS (SELECT FROM occ.scim_group_memberships m WHERE m.group_id=g.group_id AND m.user_id=" +
           parameter +
@@ -156,18 +260,32 @@ export class PostgresScimGroups {
     context: AuthorizedScimContext,
     id: string,
     includeMembers = true,
-    lock = false,
+    operation?: keyof typeof mutationLocks,
   ): Promise<ScimGroupRecord> {
+    const lock = operation === undefined ? "" : mutationLocks[operation];
     const result = await this.query(
       context,
       `SELECT ${projection(includeMembers)} FROM occ.scim_groups g
-       WHERE ${scope} AND g.group_id=$4 ${lock ? "FOR UPDATE OF g" : ""}`,
+       WHERE ${scope} AND g.group_id=$4 ${lock}`,
       [...this.key(context), id],
     );
     if (result.rows[0] === undefined) {
       throw new ScimError(404, "Group not found.");
     }
     return result.rows[0] as unknown as ScimGroupRecord;
+  }
+
+  private async removeMembersExcept(
+    context: AuthorizedScimContext,
+    groupId: string,
+    members: readonly string[],
+  ): Promise<number> {
+    const removed = await this.query(
+      context,
+      "DELETE FROM occ.scim_group_memberships WHERE group_id=$1 AND NOT (user_id=ANY($2::text[]))",
+      [groupId, members],
+    );
+    return removed.rowCount ?? 0;
   }
 
   private async replaceMembers(
@@ -197,11 +315,7 @@ export class PostgresScimGroups {
         );
       }
     }
-    const removed = await this.query(
-      context,
-      "DELETE FROM occ.scim_group_memberships WHERE group_id=$1 AND NOT (user_id=ANY($2::text[]))",
-      [groupId, members],
-    );
+    const removed = await this.removeMembersExcept(context, groupId, members);
     const added = await this.query(
       context,
       `INSERT INTO occ.scim_group_memberships(installation_id,source_id,provider_id,group_id,user_id)
@@ -209,13 +323,76 @@ export class PostgresScimGroups {
        ON CONFLICT (group_id,user_id) DO NOTHING`,
       [...this.key(context), groupId, members],
     );
-    return { added: added.rowCount ?? 0, removed: removed.rowCount ?? 0 };
+    return { added: added.rowCount ?? 0, removed };
+  }
+
+  private async linkedGroup(context: AuthorizedScimContext, id: string) {
+    const result = await this.query(
+      context,
+      "SELECT iam_group_id FROM occ.scim_groups WHERE group_id=$1",
+      [id],
+    );
+    return (result.rows[0] as { iam_group_id: string | null }).iam_group_id;
+  }
+
+  // A rename changes the visible IAM name, but the initial name still selects
+  // this Group in role bindings. Only the original owner can rename back.
+  private async checkReservedName(context: AuthorizedScimContext, name: string, groupId?: string) {
+    const result = await this.query(
+      context,
+      `SELECT 1 FROM occ.iam_groups g WHERE g.id=$1 AND NOT EXISTS
+        (SELECT FROM occ.scim_groups s WHERE s.group_id=$2 AND s.iam_group_id=g.id)`,
+      [configuredScimGroupId(name), groupId ?? null],
+    );
+    if (result.rowCount) {
+      throw new ScimError(409, "This name is reserved by another directory Group.", "uniqueness");
+    }
+  }
+
+  private async denyGroup(
+    context: AuthorizedScimContext,
+    action: "create" | "update" | "delete",
+    groupId?: string,
+    detail = "The SCIM allowlist blocks this change. Ask your OCE administrator to check the Group name and externalId.",
+  ): Promise<never> {
+    // The write transaction rolls back. Deliver the denial independently of its receipt.
+    await this.state.auditSink.append({
+      id: "aud_" + randomUUID(),
+      installationId: context.installationId,
+      occurredAt: new Date().toISOString(),
+      kind: "authorization_denial",
+      actorId: "scim:" + context.sourceId,
+      action: "authentication.scim.group." + action,
+      resource: { kind: "installation", id: context.installationId },
+      outcome: "denied",
+      reasonCode: "SCIM_GROUP_NOT_ALLOWED",
+      ...(groupId === undefined ? {} : { details: { groupId } }),
+    });
+    throw new ScimError(403, detail);
   }
 
   async create(context: AuthorizedScimContext, input: ScimGroupInput): Promise<ScimGroupRecord> {
+    if (
+      this.allowlist &&
+      !allows(this.allowlist, input.profile.displayName, input.externalId ?? null)
+    ) {
+      return this.denyGroup(context, "create");
+    }
     await this.holdMutation(context);
     // Default enrollment and configured policy replacement must see either side of takeover.
     await context.unit.installations.holdIAMConfiguration("exclusive");
+    // Reserve a fresh target in this transaction. An exact collision fails the IAM
+    // unique constraint. A case or whitespace variant makes link_scim_group reject
+    // the ambiguous match. Neither path can adopt a local or previously detached Group.
+    const reserved = this.allowlist ? configuredScimGroupId(input.profile.displayName) : undefined;
+    if (reserved) {
+      await this.query(context, "INSERT INTO occ.iam_groups(id,name) VALUES ($1,$2)", [
+        reserved,
+        input.profile.displayName,
+      ]);
+    } else {
+      await this.checkReservedName(context, input.profile.displayName);
+    }
     const recovery = await this.query(
       context,
       `SELECT m.group_id, r.principal_id FROM occ.human_authentication_recovery r
@@ -230,19 +407,26 @@ export class PostgresScimGroups {
        VALUES ($1,$2,$3,$4,$5,$6::jsonb)`,
       [...this.key(context), id, input.externalId ?? null, JSON.stringify(input.profile)],
     );
-    const changed = await this.replaceMembers(context, id, input);
-    if (recovery.rows.length) {
-      const linked = await this.query(
-        context,
-        "SELECT iam_group_id FROM occ.scim_groups WHERE group_id=$1",
-        [id],
+    const linked = await this.linkedGroup(context, id);
+    if (reserved && linked !== reserved) {
+      return this.denyGroup(context, "create");
+    }
+    // Omitting the list later must not expose retained members and grants to a new owner.
+    if (!reserved && linked && isConfiguredScimGroup(linked)) {
+      throw new ScimError(
+        409,
+        "This Group name is reserved by a previous directory Group.",
+        "uniqueness",
       );
-      const { iam_group_id } = linked.rows[0] as { iam_group_id: string };
-      const memberships = recovery.rows as { group_id: string; principal_id: string }[];
-      const removed = memberships.find((row) => row.group_id === iam_group_id);
-      if (removed) {
-        await this.protectRecovery(context, removed.principal_id, removed.group_id);
-      }
+    }
+    const changed = await this.replaceMembers(context, id, input);
+    if (reserved) {
+      await this.bindGroup?.(context.unit, reserved);
+    }
+    const memberships = recovery.rows as { group_id: string; principal_id: string }[];
+    const removed = memberships.find((row) => row.group_id === linked);
+    if (removed) {
+      await this.protectRecovery(context, removed.principal_id, removed.group_id);
     }
     await this.audit(context, id, "create", changed.added, changed.removed);
     return this.get(context, id);
@@ -276,11 +460,74 @@ export class PostgresScimGroups {
   async change(
     context: AuthorizedScimContext,
     id: string,
-    transform: (current: ScimGroupRecord) => ScimGroupInput | null,
+    mutation: GroupMutation,
   ): Promise<ScimGroupRecord | null> {
     await this.holdMutation(context);
-    const current = await this.get(context, id, true, true);
-    const next = transform(current);
+    const deleting = "delete" in mutation;
+    const current = await this.get(context, id, true, deleting ? "delete" : "update");
+    const { next, suppliedExternalId, removalWithoutId } = deleting
+      ? { ...mutation.delete(), next: null }
+      : mutation.update(current);
+    if (
+      this.allowlist &&
+      (!allows(this.allowlist, current.profile.displayName, current.externalId) ||
+        (await this.linkedGroup(context, id)) === null)
+    ) {
+      return this.denyGroup(context, next === null ? "delete" : "update", id);
+    }
+    const pin = this.allowlist?.get(current.profile.displayName);
+    const withdraw =
+      pin?.allowRemovalsWithoutExternalId === true &&
+      removalWithoutId &&
+      suppliedExternalId === undefined;
+    if (withdraw && next !== null) {
+      if (!onlyRemovesMembers(current, next)) {
+        return this.denyGroup(context, "update", id);
+      }
+      // An unchanged profile or a replay must not supply the pin for a later grant.
+      if (next.members.length === current.members.length) {
+        return { ...current, externalId: null };
+      }
+      // Keep the stored pin and never insert memberships on this path.
+      const removed = await this.removeMembersExcept(context, id, next.members);
+      if (removed > 0) {
+        await this.audit(context, id, "update", 0, removed, true);
+      }
+      return { ...(await this.get(context, id)), externalId: null };
+    }
+    if (this.allowlist && next !== null) {
+      // Never move an existing Group's grants to another name on name approval alone.
+      const rename = next.profile.displayName !== current.profile.displayName;
+      if (
+        (next.externalId ?? null) !== current.externalId ||
+        (rename &&
+          (!current.externalId ||
+            this.allowlist.get(next.profile.displayName)?.externalId !== current.externalId))
+      ) {
+        return this.denyGroup(context, "update", id);
+      }
+    }
+    // Check the request itself under the same lock as the roster and directory link.
+    const pinned = this.isPinned(next?.profile.displayName ?? current.profile.displayName);
+    if (
+      !withdraw &&
+      (pinned || (next === null && suppliedExternalId !== undefined)) &&
+      suppliedExternalId !== current.externalId
+    ) {
+      return next === null
+        ? this.denyGroup(
+            context,
+            "delete",
+            current.id,
+            "Send the Group's directory externalId in X-OCC-SCIM-External-Id to confirm deletion.",
+          )
+        : this.denyGroup(
+            context,
+            "update",
+            current.id,
+            "The SCIM allowlist requires the Group's directory externalId in each update.",
+          );
+    }
     if (next === null) {
       // The membership trigger needs the native group ID, which retirement clears.
       await this.query(context, "DELETE FROM occ.scim_group_memberships WHERE group_id=$1", [id]);
@@ -289,11 +536,12 @@ export class PostgresScimGroups {
         "UPDATE occ.scim_groups SET deleted=true,updated_at=clock_timestamp() WHERE group_id=$1",
         [id],
       );
-      await this.audit(context, id, "delete", 0, current.members.length);
+      await this.audit(context, id, "delete", 0, current.members.length, withdraw);
       return null;
     }
     if (current.profile.displayName !== next.profile.displayName) {
       await context.unit.installations.holdIAMConfiguration("exclusive");
+      await this.checkReservedName(context, next.profile.displayName, id);
     }
     const members = await this.replaceMembers(context, id, next);
     const profile = await this.query(

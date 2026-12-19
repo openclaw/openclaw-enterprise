@@ -67,7 +67,7 @@ import {
   insertIAMState,
   addLocalGroupMemberships,
   insertNativeIAMPrincipal,
-  readNativeIAMState,
+  NativeIAMReader,
   removeLocalGroupMemberships,
   type PersistedNativeIAMPrincipalSeed,
   type PersistedNativeIAMState,
@@ -330,6 +330,7 @@ export class PostgresPlatformState implements PlatformStateStore {
     PostgresPlatformStateOptions["preparedTokenProof"]
   >;
   private knownInstallationId: string | undefined;
+  private readonly nativeIAMReader = new NativeIAMReader();
   private bootstrapNativeIAM: PersistedNativeIAMState | undefined;
   private readonly contexts = new WeakMap<PlatformUnitOfWork, TransactionContext>();
   private readonly currentTransaction = new AsyncLocalStorage<TransactionContext>();
@@ -417,7 +418,7 @@ export class PostgresPlatformState implements PlatformStateStore {
       // mutation and audit. An escaped callback retains a closed lifetime and
       // cannot silently acquire a new client after the original operation ends.
       return current.lifetime.run(() =>
-        readNativeIAMState(current, () => this.currentInstallation(current), installationId),
+        this.nativeIAMReader.read(current, () => this.currentInstallation(current), installationId),
       );
     }
     return this.execute({
@@ -427,7 +428,11 @@ export class PostgresPlatformState implements PlatformStateStore {
         if (installation === undefined && this.bootstrapNativeIAM !== undefined) {
           return this.bootstrapNativeIAM;
         }
-        return readNativeIAMState(context, () => this.currentInstallation(context), installationId);
+        return this.nativeIAMReader.read(
+          context,
+          () => this.currentInstallation(context),
+          installationId,
+        );
       },
     });
   }
@@ -446,7 +451,7 @@ export class PostgresPlatformState implements PlatformStateStore {
       throw new DependencyUnavailableError("The platform transaction is unavailable.");
     }
     return context.lifetime.run(() =>
-      readNativeIAMState(context, () => this.currentInstallation(context), installationId),
+      this.nativeIAMReader.read(context, () => this.currentInstallation(context), installationId),
     );
   }
 
