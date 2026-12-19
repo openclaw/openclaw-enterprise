@@ -37,14 +37,13 @@ startup configuration; Source creation does not change that configuration.
 
 ## Reuse an Installation provider
 
-Open **Pages/Model providers → Agent Creator**. Select **Agents** and return
-through **Model providers** in the sidebar. In Engineering, check that
-**Research inference** offers all discovered models and prefers `qwen3-8b`.
-**Team gateway** lists specific models with **Filtered by credential**.
-The page has no **Add model provider** or **Edit** buttons. Switch to Research,
-where the member cannot create Agents. The provider list should disappear.
-Switch back to Engineering to restore it. In **Creator Unavailable**,
-retry the request and check that the providers appear.
+In **Pages/Model providers → Agent Creator**, visit **Agents** and return
+through **Model providers**. Engineering lists **Research inference** with
+all discovered models and preferred `qwen3-8b`. **Team gateway** shows
+specific models **Filtered by credential**. Neither **Add model provider**
+nor **Edit** appears. Switch to Research, where the member lacks Agent
+creation permission. The list disappears. Return to Engineering to restore
+it. In **Creator Unavailable**, retry to load providers.
 
 In **Pages/Model providers → Administrator**, edit **Team gateway**.
 Check the POST to `10.42.0.12:8443` and Dedicated OpenClaw for Chat Completions.
@@ -56,48 +55,58 @@ Under **Specific models**, enter a default model ID and save.
 Reopen and switch to **OpenAI Chat Completions**.
 `/team/ai/chat/completions` no longer matches the Template. Cancel.
 
-Open **Add model provider → Presets**. Choose **Google Vertex AI**, enter
-`demo-project` and select **Apply preset**. Check the global Chat Completions
-POST and the starter model without discovery. Cancel.
+Choose **Add model provider → Presets → Google Vertex AI**. Enter `demo-project`
+and select **Apply preset**. Check the global Chat Completions POST and starter
+model without discovery. Cancel.
 
-Edit **Research inference**. Select both templates, save and reopen. Both
-should stay checked. Clear both and verify that you cannot save.
+Edit **Research inference**. Check both templates, save and reopen. Both
+stay checked. Clear both. The form prevents saving.
 
 In **Pages/Create Agent → Saved provider with a key and an account**, switch
-from **Research key · 32B only** to **Research account** in **Model credential**.
+**Model credential** from **Research key · 32B only** to **Research account**.
 Three models replace one. Choose **Add new credential…**, **Research sign-in**
 and **Research client**. Cancel before sign-in.
-In **Connect model account denied**, check that the permission error prevents
-sign-in.
-In **Pages/Agent detail → Change provider authentication**, replace the draft key
-with **Research account**.
+**Connect model account denied** blocks sign-in with a permission error.
+In **Pages/Agent detail → Change provider authentication**, replace the draft
+key with **Research account**.
 
-In **Proxy without saved model providers**, check that **Research shared** and
-**Add model provider** are unavailable. For the built-in **OpenAI** provider,
-check that you can still select **Research model** as the API key credential.
+In **Pages/Credentials**, check these scenarios:
 
-Open **Pages/Create Agent → Add a model provider in Create Agent**. Register a
-Chat Completions endpoint with its matching template and **All discovered models**. Save the
-provider and check that it is selected in the Agent draft. The Agent name
-stays in place. Choose **Team inference key**, then check a discovered model.
-In **Retry loading model provider templates**, retry the first
-failed template read and check that the provider editor opens.
+- **Create Google workload identity template**: save POST and PUT on one
+  destination. Reopen to verify both methods without a client or service account.
+- **OpenShell TokenService enrollment**: the picker offers **Research inference API**
+  but not **Vertex AI**.
+- **Google workload identity**: create **Research Vertex** with
+  `vertex@example.iam.gserviceaccount.com`, without a key.
 
-Open **Pages/Create Agent → Create Saved Provider**. Select **Research inference**,
-choose a Namespace key and switch from Codex to OpenClaw. Check **qwen3-coder**
-and set it as the default. Both models stay checked.
-Select **Team gateway**. Both providers use port 8443, but only **Research
-inference** uses Responses. Check that only OpenClaw is available for
-**Team gateway** and the previous key clears. Choose
-**Add new credential…** and check the Template before canceling. In **Create
-Saved Provider Missing Key**, confirm the form offers to create a credential.
-These scenarios use simulated responses.
+In **Pages/Create Agent**, check these scenarios:
 
-In **Create Multiple Models**, use the arrow keys on the default radio buttons.
-Only checked models can become the default. To remove the current default,
-select another default first. Check **Configuration** for the selected models.
-In **Create Built In Models**, check another model. Choose **Use only the default
-model** to return to the single model picker.
+- **Register a Google service account**: under **Model credential**, choose
+  **Add new credential… → Vertex AI · Google workload identity**. Enter
+  `denied@example.iam.gserviceaccount.com` and select **Create Source**.
+  Check that the form reports the simulated issuance failure. Without reloading,
+  switch to `vertex@example.iam.gserviceaccount.com` and select **Create Source**.
+  Check that the draft selects the new Source.
+- **Vertex AI with Google workload identity**: as a member, switch from
+  **Vertex account** to **Research Vertex**. Select **Gemini Flash**.
+  **Add new credential…** offers OAuth, not service account registration.
+- **Proxy without saved model providers**: **Research shared** and
+  **Add model provider** are unavailable. Built-in **OpenAI** still accepts
+  **Research model** as its API key.
+- **Add a model provider in Create Agent**: register a Chat Completions endpoint,
+  matching template and **All discovered models**. Saving selects the provider
+  without changing the Agent name. Choose **Team inference key** and a discovered model.
+- **Retry loading model provider templates**: retry the failed read to open the editor.
+- **Create Saved Provider**: select **Research inference**, a Namespace key,
+  then OpenClaw instead of Codex. Make **qwen3-coder** the default. Both models
+  stay checked. Switch to **Team gateway**. Both providers use port 8443, but only
+  **Research inference** uses Responses. Only OpenClaw remains available and the
+  previous key clears. Check the Template under **Add new credential…**, then cancel.
+- **Create Saved Provider Missing Key** offers credential creation.
+- **Create Multiple Models**: arrow keys move between checked models.
+  Change the default before removing it. Verify selections under **Configuration**.
+- **Create Built In Models**: check a second model, then **Use only the default model**
+  to restore single selection.
 
 ## Import a template from JSON
 

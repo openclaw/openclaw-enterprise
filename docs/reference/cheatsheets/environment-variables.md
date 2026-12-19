@@ -27,6 +27,8 @@ For the [CLI installer](../../guides/cli.md#install-the-cli-and-start-a-local-st
 
 ## Controller and authentication
 
+- `OCC_GOOGLE_WORKLOAD_IDENTITY_PROVIDER` — Helm sets the [Google workload identity provider](../../guides/console/google-workload-identity.md) on the API container outside GKE. Omit on GKE.
+
 See the [production settings](../settings/production.md) or
 [development settings](../settings/development.md) for required inputs. The browser
 console uses the current origin and has no separate environment settings.
@@ -196,14 +198,14 @@ credential on the controller.
 
 ## Observability
 
-Set `logging.level` in Installation YAML. See [Observability](../../guides/observability.md).
+Set `logging.level` in Installation YAML. See [Observability](../../guides/observability.md) and [Agent tracing](../../guides/observability/agent-tracing.md).
 
 - `OCC_METRICS_ENABLED`, `OCC_METRICS_HOST`, `OCC_METRICS_PORT` — Private API/worker metrics; the production Helm chart enables Pod-IP port 9464 by default. See [Metrics](../metrics.md).
 - `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` — Collector export endpoint; required by the logging Compose override.
-- `OCC_TRACE_CA_CONFIG_MAP` — Set by Helm to identify the mounted Gateway trace receiver CA. See [Agent tracing](../../guides/observability/agent-tracing.md).
-- `OCE_TRACE_TLS_CERT` and `OCE_TRACE_TLS_KEY` — Mounted certificate and key paths for the trace Collector's OTLP receiver.
-- `OCE_TRACE_GATEWAY_NAMESPACE` — Scope for the trace Collector's Gateway Pod watch. Use a Kubernetes namespace name or an empty string for a cluster-wide watch. See [receiver setup](../../guides/observability/agent-tracing.md#prepare-the-receiver).
-- `OCE_TRACE_BACKEND_ENDPOINT` — OTLP HTTP base URL for the trace Collector's backend. See [Agent tracing](../../guides/observability/agent-tracing.md#prepare-the-receiver).
+- `OCC_TRACE_CA_CONFIG_MAP` — Helm-mounted ConfigMap name for the receiver CA.
+- `OCE_TRACE_TLS_CERT`, `OCE_TRACE_TLS_KEY` — Receiver TLS certificate and key paths.
+- `OCE_TRACE_GATEWAY_NAMESPACE` — Gateway Pod watch namespace. An empty string selects all namespaces.
+- `OCE_TRACE_BACKEND_ENDPOINT` — Trace backend OTLP HTTP base URL.
 - `OTEL_COLLECTOR_PORT` — Local Collector Fluent Forward port; default: `24224`.
 - `OTEL_COLLECTOR_METRICS_PORT` — Local Collector metrics port; default: `8888`.
 - `OCC_DOCKER_LOGGING_ADDRESS` — Docker Compute log destination; local override default: `127.0.0.1:24224`.

@@ -289,6 +289,31 @@
         "title": "PushAgentCredentialsResponse",
         "type": "object"
       },
+      "RegisterGcpWorkloadIdentitySourceBody": {
+        "additionalProperties": false,
+        "description": "An Installation administrator selects a workload identity Template and the Google service account OCC impersonates.",
+        "properties": {
+          "connectionTemplateId": {
+            "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
+            "type": "string"
+          },
+          "serviceAccountEmail": {
+            "maxLength": 254,
+            "pattern": "^[a-z0-9][-a-z0-9.]*@[a-z0-9][-a-z0-9.]*[.]gserviceaccount[.]com$",
+            "type": "string"
+          },
+          "type": { "const": "gcp-workload-identity", "type": "string" }
+        },
+        "required": ["name", "type", "connectionTemplateId", "serviceAccountEmail"],
+        "title": "RegisterGcpWorkloadIdentitySourceBody",
+        "type": "object"
+      },
       "RegisterGitHubAppTokenServiceSourceBody": {
         "additionalProperties": false,
         "description": "Register a GitHub App installation Source. Select a registered App client. OCC verifies the App, installation and permissions for the selected repositories. Agent access requires a separate grant.",
@@ -1080,6 +1105,116 @@
                 "type": "object"
               },
               {
+                "additionalProperties": false,
+                "properties": {
+                  "connectionTemplateId": {
+                    "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                    "type": "string"
+                  },
+                  "createdAt": { "format": "date-time", "type": "string" },
+                  "directCapable": {
+                    "description": "Present in list results for a Source with a Connection Template: the result of list-time checks for a direct API credential binding. `true` when the Source is ready, the selected TokenService instance owns it, and its Template (with active consent, for OAuth) qualifies; `false` otherwise (for example MCP discovery, OAuth without methods on every destination, or a destination not on port 443). It is not an error contract for saving: saving the Agent separately checks `operate` permission on each Source and validates each binding.",
+                    "type": "boolean"
+                  },
+                  "id": {
+                    "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                    "type": "string"
+                  },
+                  "name": {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
+                    "type": "string"
+                  },
+                  "namespaceId": {
+                    "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                    "type": "string"
+                  },
+                  "ref": {
+                    "additionalProperties": false,
+                    "description": "Exact OCC credential source reference. Shape: `{ \"kind\": \"credential_source\", \"namespaceId\": \"ns_...\", \"id\": \"cs_...\" }`.",
+                    "properties": {
+                      "id": {
+                        "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                        "type": "string"
+                      },
+                      "kind": { "const": "credential_source", "type": "string" },
+                      "namespaceId": {
+                        "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                        "type": "string"
+                      }
+                    },
+                    "required": ["kind", "namespaceId", "id"],
+                    "type": "object"
+                  },
+                  "serviceAccountEmail": { "type": "string" },
+                  "state": {
+                    "anyOf": [
+                      { "const": "registering", "type": "string" },
+                      { "const": "ready", "type": "string" },
+                      { "const": "deleting", "type": "string" }
+                    ]
+                  },
+                  "status": {
+                    "additionalProperties": false,
+                    "description": "Source admission or owner status. This field contains no credential values.",
+                    "properties": {
+                      "reason": { "maxLength": 512, "type": "string" },
+                      "refresh": {
+                        "additionalProperties": false,
+                        "description": "Credential refresh status for a refresh-type source. It never contains tokens or refresh material.",
+                        "properties": {
+                          "expiresAt": { "format": "date-time", "type": "string" },
+                          "failureCode": { "maxLength": 128, "type": "string" },
+                          "lastRefreshAt": { "format": "date-time", "type": "string" },
+                          "nextRefreshAt": { "format": "date-time", "type": "string" },
+                          "recoveryAction": {
+                            "anyOf": [
+                              { "const": "retry", "type": "string" },
+                              { "const": "reauthorize", "type": "string" },
+                              { "const": "fix_configuration", "type": "string" },
+                              { "const": "investigate", "type": "string" }
+                            ]
+                          },
+                          "state": {
+                            "anyOf": [
+                              { "const": "pending", "type": "string" },
+                              { "const": "ready", "type": "string" },
+                              { "const": "failed", "type": "string" }
+                            ]
+                          }
+                        },
+                        "required": ["state"],
+                        "type": "object"
+                      },
+                      "state": {
+                        "anyOf": [
+                          { "const": "ready", "type": "string" },
+                          { "const": "pending", "type": "string" },
+                          { "const": "failed", "type": "string" },
+                          { "const": "absent", "type": "string" }
+                        ]
+                      }
+                    },
+                    "required": ["state"],
+                    "type": "object"
+                  },
+                  "type": { "const": "gcp-workload-identity", "type": "string" }
+                },
+                "required": [
+                  "id",
+                  "namespaceId",
+                  "name",
+                  "state",
+                  "createdAt",
+                  "ref",
+                  "type",
+                  "serviceAccountEmail",
+                  "connectionTemplateId"
+                ],
+                "type": "object"
+              },
+              {
                 "anyOf": [
                   {
                     "additionalProperties": false,
@@ -1572,7 +1707,8 @@
                 ],
                 "type": "object"
               }
-            ]
+            ],
+            "title": "Credential Source"
           },
           "meta": {
             "additionalProperties": false,
@@ -1593,21 +1729,6 @@
       "def-13": {
         "additionalProperties": false,
         "properties": {
-          "authorizationParameters": {
-            "additionalProperties": { "maxLength": 1024, "type": "string" },
-            "maxProperties": 32,
-            "type": "object"
-          },
-          "authorizationUrl": {
-            "maxLength": 2048,
-            "pattern": "^https://[^\\s/]",
-            "type": "string"
-          },
-          "configured": {
-            "description": "Whether this version has a callback policy. If false, an administrator must save the Template settings before anyone can start consent.",
-            "readOnly": true,
-            "type": "boolean"
-          },
           "createdAt": { "type": "string" },
           "destinations": {
             "items": {
@@ -1631,156 +1752,203 @@
             "minItems": 1,
             "type": "array"
           },
-          "issuer": { "maxLength": 2048, "pattern": "^https://[^\\s/]", "type": "string" },
-          "mcp": {
+          "mode": { "const": "oauth", "type": "string" },
+          "oauthMetadata": {
             "additionalProperties": false,
             "properties": {
-              "resource": { "maxLength": 2048, "pattern": "^https://[^\\s/]", "type": "string" },
-              "serverUrl": { "maxLength": 2048, "pattern": "^https://[^\\s/]", "type": "string" }
-            },
-            "required": ["serverUrl", "resource"],
-            "type": "object"
-          },
-          "mcpServers": {
-            "items": {
-              "additionalProperties": false,
-              "properties": {
-                "requestedScopes": {
-                  "items": {
-                    "maxLength": 512,
-                    "minLength": 1,
-                    "pattern": "^[\\x21\\x23-\\x5b\\x5d-\\x7e]+$",
-                    "type": "string"
-                  },
-                  "type": "array"
-                },
-                "resource": { "maxLength": 2048, "pattern": "^https://[^\\s/]", "type": "string" },
-                "scopes": {
-                  "items": {
-                    "maxLength": 512,
-                    "minLength": 1,
-                    "pattern": "^[\\x21\\x23-\\x5b\\x5d-\\x7e]+$",
-                    "type": "string"
-                  },
-                  "minItems": 1,
-                  "type": "array",
-                  "uniqueItems": true
-                },
-                "serverUrl": { "maxLength": 2048, "pattern": "^https://[^\\s/]", "type": "string" }
+              "authorizationParameters": {
+                "additionalProperties": { "maxLength": 1024, "type": "string" },
+                "maxProperties": 32,
+                "type": "object"
               },
-              "required": ["serverUrl", "scopes", "resource", "requestedScopes"],
-              "type": "object"
-            },
-            "type": "array"
-          },
-          "mode": {
-            "anyOf": [
-              { "const": "manual", "type": "string" },
-              { "const": "mcp_discovery", "type": "string" }
-            ]
-          },
-          "observed": {
-            "additionalProperties": false,
-            "properties": {
-              "authorizationResponseIssParameterSupported": { "type": "boolean" },
               "authorizationUrl": {
                 "maxLength": 2048,
                 "pattern": "^https://[^\\s/]",
                 "type": "string"
               },
+              "configured": {
+                "description": "Whether this version has a callback policy. If false, an administrator must save the Template settings before anyone can start consent.",
+                "readOnly": true,
+                "type": "boolean"
+              },
               "issuer": { "maxLength": 2048, "pattern": "^https://[^\\s/]", "type": "string" },
-              "issuers": {
-                "items": { "maxLength": 2048, "pattern": "^https://[^\\s/]", "type": "string" },
+              "mcp": {
+                "additionalProperties": false,
+                "properties": {
+                  "resource": {
+                    "maxLength": 2048,
+                    "pattern": "^https://[^\\s/]",
+                    "type": "string"
+                  },
+                  "serverUrl": {
+                    "maxLength": 2048,
+                    "pattern": "^https://[^\\s/]",
+                    "type": "string"
+                  }
+                },
+                "required": ["serverUrl", "resource"],
+                "type": "object"
+              },
+              "mcpServers": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "requestedScopes": {
+                      "items": {
+                        "maxLength": 512,
+                        "minLength": 1,
+                        "pattern": "^[\\x21\\x23-\\x5b\\x5d-\\x7e]+$",
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "resource": {
+                      "maxLength": 2048,
+                      "pattern": "^https://[^\\s/]",
+                      "type": "string"
+                    },
+                    "scopes": {
+                      "items": {
+                        "maxLength": 512,
+                        "minLength": 1,
+                        "pattern": "^[\\x21\\x23-\\x5b\\x5d-\\x7e]+$",
+                        "type": "string"
+                      },
+                      "minItems": 1,
+                      "type": "array",
+                      "uniqueItems": true
+                    },
+                    "serverUrl": {
+                      "maxLength": 2048,
+                      "pattern": "^https://[^\\s/]",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["serverUrl", "scopes", "resource", "requestedScopes"],
+                  "type": "object"
+                },
                 "type": "array"
               },
-              "registrationUrl": {
-                "maxLength": 2048,
-                "pattern": "^https://[^\\s/]",
+              "observed": {
+                "additionalProperties": false,
+                "properties": {
+                  "authorizationResponseIssParameterSupported": { "type": "boolean" },
+                  "authorizationUrl": {
+                    "maxLength": 2048,
+                    "pattern": "^https://[^\\s/]",
+                    "type": "string"
+                  },
+                  "issuer": { "maxLength": 2048, "pattern": "^https://[^\\s/]", "type": "string" },
+                  "issuers": {
+                    "items": { "maxLength": 2048, "pattern": "^https://[^\\s/]", "type": "string" },
+                    "type": "array"
+                  },
+                  "registrationUrl": {
+                    "maxLength": 2048,
+                    "pattern": "^https://[^\\s/]",
+                    "type": "string"
+                  },
+                  "requestedScopes": {
+                    "items": {
+                      "maxLength": 512,
+                      "minLength": 1,
+                      "pattern": "^[\\x21\\x23-\\x5b\\x5d-\\x7e]+$",
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "resource": {
+                    "maxLength": 2048,
+                    "pattern": "^https://[^\\s/]",
+                    "type": "string"
+                  },
+                  "resourceScopes": {
+                    "items": {
+                      "maxLength": 512,
+                      "minLength": 1,
+                      "pattern": "^[\\x21\\x23-\\x5b\\x5d-\\x7e]+$",
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "revocationUrl": {
+                    "maxLength": 2048,
+                    "pattern": "^https://[^\\s/]",
+                    "type": "string"
+                  },
+                  "serverUrl": {
+                    "maxLength": 2048,
+                    "pattern": "^https://[^\\s/]",
+                    "type": "string"
+                  },
+                  "supportedScopes": {
+                    "items": {
+                      "maxLength": 512,
+                      "minLength": 1,
+                      "pattern": "^[\\x21\\x23-\\x5b\\x5d-\\x7e]+$",
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "tokenEndpointAuthMethods": { "items": { "type": "string" }, "type": "array" },
+                  "tokenUrl": { "maxLength": 2048, "pattern": "^https://[^\\s/]", "type": "string" }
+                },
+                "required": ["serverUrl", "resource", "issuers", "requestedScopes"],
+                "type": "object"
+              },
+              "redirectUri": {
+                "description": "Register this exact callback URI with the authorization server. OCC supplies it for configured Templates when it has a public origin.",
+                "readOnly": true,
                 "type": "string"
-              },
-              "requestedScopes": {
-                "items": {
-                  "maxLength": 512,
-                  "minLength": 1,
-                  "pattern": "^[\\x21\\x23-\\x5b\\x5d-\\x7e]+$",
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              "resource": { "maxLength": 2048, "pattern": "^https://[^\\s/]", "type": "string" },
-              "resourceScopes": {
-                "items": {
-                  "maxLength": 512,
-                  "minLength": 1,
-                  "pattern": "^[\\x21\\x23-\\x5b\\x5d-\\x7e]+$",
-                  "type": "string"
-                },
-                "type": "array"
               },
               "revocationUrl": {
                 "maxLength": 2048,
                 "pattern": "^https://[^\\s/]",
                 "type": "string"
               },
-              "serverUrl": { "maxLength": 2048, "pattern": "^https://[^\\s/]", "type": "string" },
-              "supportedScopes": {
+              "scopes": {
+                "description": "Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource.",
                 "items": {
                   "maxLength": 512,
                   "minLength": 1,
                   "pattern": "^[\\x21\\x23-\\x5b\\x5d-\\x7e]+$",
                   "type": "string"
                 },
-                "type": "array"
+                "type": "array",
+                "uniqueItems": true
               },
-              "tokenEndpointAuthMethods": { "items": { "type": "string" }, "type": "array" },
-              "tokenUrl": { "maxLength": 2048, "pattern": "^https://[^\\s/]", "type": "string" }
+              "setup": {
+                "anyOf": [
+                  { "const": "manual", "type": "string" },
+                  { "const": "mcp_discovery", "type": "string" }
+                ]
+              },
+              "tokenUrl": { "maxLength": 2048, "pattern": "^https://[^\\s/]", "type": "string" },
+              "useSharedCallback": {
+                "description": "Whether this version uses /oauth/callback and requires a matching iss parameter on every response, including errors. Manual Templates use the saved choice. For configured MCP Templates, discovery determines whether the issuer supports iss.",
+                "readOnly": true,
+                "type": "boolean"
+              }
             },
-            "required": ["serverUrl", "resource", "issuers", "requestedScopes"],
+            "required": [
+              "setup",
+              "issuer",
+              "authorizationUrl",
+              "tokenUrl",
+              "scopes",
+              "authorizationParameters",
+              "useSharedCallback",
+              "configured"
+            ],
             "type": "object"
-          },
-          "redirectUri": {
-            "description": "Register this exact callback URI with the authorization server. OCC supplies it for configured Templates when it has a public origin.",
-            "readOnly": true,
-            "type": "string"
-          },
-          "revocationUrl": { "maxLength": 2048, "pattern": "^https://[^\\s/]", "type": "string" },
-          "scopes": {
-            "description": "Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource.",
-            "items": {
-              "maxLength": 512,
-              "minLength": 1,
-              "pattern": "^[\\x21\\x23-\\x5b\\x5d-\\x7e]+$",
-              "type": "string"
-            },
-            "type": "array",
-            "uniqueItems": true
           },
           "templateId": {
             "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
             "type": "string"
           },
-          "tokenUrl": { "maxLength": 2048, "pattern": "^https://[^\\s/]", "type": "string" },
-          "useSharedCallback": {
-            "description": "Whether this version uses /oauth/callback and requires a matching iss parameter on every response, including errors. Manual Templates use the saved choice. For configured MCP Templates, discovery determines whether the issuer supports iss.",
-            "readOnly": true,
-            "type": "boolean"
-          },
           "version": { "minimum": 1, "type": "integer" }
         },
-        "required": [
-          "templateId",
-          "version",
-          "createdAt",
-          "mode",
-          "issuer",
-          "authorizationUrl",
-          "tokenUrl",
-          "destinations",
-          "scopes",
-          "authorizationParameters",
-          "useSharedCallback",
-          "configured"
-        ],
+        "required": ["templateId", "version", "createdAt", "mode", "oauthMetadata", "destinations"],
         "title": "OAuth connection template version",
         "type": "object"
       },
@@ -1817,23 +1985,30 @@
               "additionalProperties": false,
               "properties": {
                 "host": { "maxLength": 253, "minLength": 1, "type": "string" },
-                "method": {
-                  "maxLength": 16,
-                  "minLength": 1,
-                  "pattern": "^[!#$%&'*+.^_`|~0-9A-Z-]{1,16}$",
-                  "type": "string"
+                "methods": {
+                  "description": "Explicit uppercase HTTP methods. The Template can authorize up to 128 requests in total.",
+                  "items": { "pattern": "^[!#$%&'*+.^_`|~0-9A-Z-]{1,16}$", "type": "string" },
+                  "maxItems": 128,
+                  "minItems": 1,
+                  "type": "array",
+                  "uniqueItems": true
                 },
                 "path": { "maxLength": 512, "minLength": 1, "pattern": "^/", "type": "string" },
                 "port": { "maximum": 65535, "minimum": 1, "type": "integer" }
               },
-              "required": ["host", "port", "path", "method"],
+              "required": ["host", "port", "path", "methods"],
               "type": "object"
             },
             "maxItems": 128,
             "minItems": 1,
             "type": "array"
           },
-          "mode": { "const": "static", "type": "string" },
+          "mode": {
+            "anyOf": [
+              { "const": "static", "type": "string" },
+              { "const": "gcp-workload-identity", "type": "string" }
+            ]
+          },
           "templateId": {
             "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
             "type": "string"
@@ -1841,7 +2016,7 @@
           "version": { "minimum": 1, "type": "integer" }
         },
         "required": ["mode", "destinations", "templateId", "version", "createdAt"],
-        "title": "Static-key connection template version",
+        "title": "Template version (static key or Google workload identity)",
         "type": "object"
       },
       "def-16": {
@@ -1966,7 +2141,7 @@
         "type": "array",
         "uniqueItems": true
       },
-      "def-25": {
+      "def-26": {
         "additionalProperties": false,
         "properties": {
           "consecutiveFailures": { "maximum": 9007199254740991, "minimum": 0, "type": "integer" },
@@ -2008,7 +2183,7 @@
         "title": "AuditCleanupBatchHealth",
         "type": "object"
       },
-      "def-26": {
+      "def-27": {
         "additionalProperties": false,
         "properties": {
           "remainingBytes": {
@@ -2125,6 +2300,11 @@
                   {
                     "const": "CREDENTIAL_WITHDRAWAL_IN_PROGRESS",
                     "description": "Only credential withdrawal work still queued or running for an Agent revision that held the source keeps it from being deleted.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "CREDENTIAL_ISSUANCE_FAILED",
+                    "description": "Initial token issuance failed before any Credential Source was saved. Correct the configuration and retry registration.",
                     "type": "string"
                   },
                   {
@@ -15782,20 +15962,23 @@
                         {
                           "createdAt": "2026-10-01T12:00:00.000Z",
                           "current": {
-                            "authorizationParameters": {},
-                            "authorizationUrl": "https://accounts.example.com/authorize",
-                            "configured": true,
                             "createdAt": "2026-10-01T12:00:00.000Z",
                             "destinations": [
                               { "host": "api.example.com", "path": "/profile", "port": 443 }
                             ],
-                            "issuer": "https://accounts.example.com",
-                            "mode": "manual",
-                            "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
-                            "scopes": ["profile.read"],
+                            "mode": "oauth",
+                            "oauthMetadata": {
+                              "authorizationParameters": {},
+                              "authorizationUrl": "https://accounts.example.com/authorize",
+                              "configured": true,
+                              "issuer": "https://accounts.example.com",
+                              "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
+                              "scopes": ["profile.read"],
+                              "setup": "manual",
+                              "tokenUrl": "https://accounts.example.com/token",
+                              "useSharedCallback": false
+                            },
                             "templateId": "ctp_123e4567-e89b-42d3-a456-426614174000",
-                            "tokenUrl": "https://accounts.example.com/token",
-                            "useSharedCallback": false,
                             "version": 2
                           },
                           "displayName": "Example account",
@@ -15903,16 +16086,19 @@
                 "example": {
                   "summary": "Example request",
                   "value": {
-                    "authorizationUrl": "https://accounts.example.com/authorize",
                     "destinations": [
                       { "host": "api.example.com", "path": "/profile", "port": 443 }
                     ],
                     "displayName": "Example account",
-                    "issuer": "https://accounts.example.com",
-                    "mode": "manual",
+                    "mode": "oauth",
                     "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
-                    "scopes": ["profile.read"],
-                    "tokenUrl": "https://accounts.example.com/token"
+                    "oauthMetadata": {
+                      "authorizationUrl": "https://accounts.example.com/authorize",
+                      "issuer": "https://accounts.example.com",
+                      "scopes": ["profile.read"],
+                      "setup": "manual",
+                      "tokenUrl": "https://accounts.example.com/token"
+                    }
                   }
                 }
               },
@@ -15926,11 +16112,16 @@
                           "additionalProperties": false,
                           "properties": {
                             "host": { "maxLength": 253, "minLength": 1, "type": "string" },
-                            "method": {
-                              "maxLength": 16,
-                              "minLength": 1,
-                              "pattern": "^[!#$%&'*+.^_`|~0-9A-Z-]{1,16}$",
-                              "type": "string"
+                            "methods": {
+                              "description": "Explicit uppercase HTTP methods. The Template can authorize up to 128 requests in total.",
+                              "items": {
+                                "pattern": "^[!#$%&'*+.^_`|~0-9A-Z-]{1,16}$",
+                                "type": "string"
+                              },
+                              "maxItems": 128,
+                              "minItems": 1,
+                              "type": "array",
+                              "uniqueItems": true
                             },
                             "path": {
                               "maxLength": 512,
@@ -15940,7 +16131,7 @@
                             },
                             "port": { "maximum": 65535, "minimum": 1, "type": "integer" }
                           },
-                          "required": ["host", "port", "path", "method"],
+                          "required": ["host", "port", "path", "methods"],
                           "type": "object"
                         },
                         "maxItems": 128,
@@ -15948,28 +16139,24 @@
                         "type": "array"
                       },
                       "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
-                      "mode": { "const": "static", "type": "string" },
+                      "mode": {
+                        "anyOf": [
+                          { "const": "static", "type": "string" },
+                          { "const": "gcp-workload-identity", "type": "string" }
+                        ]
+                      },
                       "namespaceId": {
                         "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                         "type": "string"
                       }
                     },
                     "required": ["displayName", "mode", "destinations"],
+                    "title": "Static key or Google workload identity",
                     "type": "object"
                   },
                   {
                     "additionalProperties": false,
                     "properties": {
-                      "authorizationParameters": {
-                        "additionalProperties": { "maxLength": 1024, "type": "string" },
-                        "maxProperties": 32,
-                        "type": "object"
-                      },
-                      "authorizationUrl": {
-                        "maxLength": 2048,
-                        "pattern": "^https://[^\\s/]",
-                        "type": "string"
-                      },
                       "destinations": {
                         "items": {
                           "additionalProperties": false,
@@ -16000,143 +16187,172 @@
                         "type": "array"
                       },
                       "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
-                      "issuer": {
-                        "maxLength": 2048,
-                        "pattern": "^https://[^\\s/]",
-                        "type": "string"
-                      },
-                      "mode": { "const": "manual", "type": "string" },
+                      "mode": { "const": "oauth", "type": "string" },
                       "namespaceId": {
                         "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                         "type": "string"
                       },
-                      "revocationUrl": {
-                        "maxLength": 2048,
-                        "pattern": "^https://[^\\s/]",
-                        "type": "string"
-                      },
-                      "scopes": {
-                        "description": "Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource.",
-                        "items": {
-                          "maxLength": 512,
-                          "minLength": 1,
-                          "pattern": "^[\\x21\\x23-\\x5b\\x5d-\\x7e]+$",
-                          "type": "string"
-                        },
-                        "type": "array",
-                        "uniqueItems": true
-                      },
-                      "tokenUrl": {
-                        "maxLength": 2048,
-                        "pattern": "^https://[^\\s/]",
-                        "type": "string"
-                      },
-                      "useSharedCallback": {
-                        "default": false,
-                        "description": "Use /oauth/callback. Every authorization response, including errors, must then include an iss parameter that exactly matches the issuer. By default OCC derives the callback from the issuer, authorization URL and token URL.",
-                        "type": "boolean"
-                      }
-                    },
-                    "required": [
-                      "displayName",
-                      "scopes",
-                      "mode",
-                      "issuer",
-                      "authorizationUrl",
-                      "tokenUrl",
-                      "destinations"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "additionalProperties": false,
-                    "properties": {
-                      "authorizationParameters": {
-                        "additionalProperties": { "maxLength": 1024, "type": "string" },
-                        "maxProperties": 32,
-                        "type": "object"
-                      },
-                      "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
-                      "issuer": {
-                        "maxLength": 2048,
-                        "pattern": "^https://[^\\s/]",
-                        "type": "string"
-                      },
-                      "mode": { "const": "mcp_discovery", "type": "string" },
-                      "namespaceId": {
-                        "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                        "type": "string"
-                      },
-                      "scopes": {
-                        "description": "Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource.",
-                        "items": {
-                          "maxLength": 512,
-                          "minLength": 1,
-                          "pattern": "^[\\x21\\x23-\\x5b\\x5d-\\x7e]+$",
-                          "type": "string"
-                        },
-                        "type": "array",
-                        "uniqueItems": true
-                      },
-                      "serverUrl": {
-                        "maxLength": 2048,
-                        "pattern": "^https://[^\\s/]",
-                        "type": "string"
-                      }
-                    },
-                    "required": ["displayName", "scopes", "mode", "serverUrl", "issuer"],
-                    "type": "object"
-                  },
-                  {
-                    "additionalProperties": false,
-                    "properties": {
-                      "authorizationParameters": {
-                        "additionalProperties": { "maxLength": 1024, "type": "string" },
-                        "maxProperties": 32,
-                        "type": "object"
-                      },
-                      "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
-                      "issuer": {
-                        "maxLength": 2048,
-                        "pattern": "^https://[^\\s/]",
-                        "type": "string"
-                      },
-                      "mcpServers": {
-                        "description": "The Installation administrator approves these MCP servers to share an OAuth grant. A selected scope includes every server that lists it. Each selected server can receive the token with all granted scopes.",
-                        "items": {
-                          "additionalProperties": false,
-                          "properties": {
-                            "scopes": {
-                              "items": {
-                                "maxLength": 512,
-                                "minLength": 1,
-                                "pattern": "^[\\x21\\x23-\\x5b\\x5d-\\x7e]+$",
-                                "type": "string"
-                              },
-                              "minItems": 1,
-                              "type": "array",
-                              "uniqueItems": true
-                            },
-                            "serverUrl": {
-                              "maxLength": 2048,
-                              "pattern": "^https://[^\\s/]",
-                              "type": "string"
-                            }
+                      "oauthMetadata": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "authorizationParameters": {
+                            "additionalProperties": { "maxLength": 1024, "type": "string" },
+                            "maxProperties": 32,
+                            "type": "object"
                           },
-                          "required": ["serverUrl", "scopes"],
-                          "type": "object"
+                          "authorizationUrl": {
+                            "maxLength": 2048,
+                            "pattern": "^https://[^\\s/]",
+                            "type": "string"
+                          },
+                          "issuer": {
+                            "maxLength": 2048,
+                            "pattern": "^https://[^\\s/]",
+                            "type": "string"
+                          },
+                          "revocationUrl": {
+                            "maxLength": 2048,
+                            "pattern": "^https://[^\\s/]",
+                            "type": "string"
+                          },
+                          "scopes": {
+                            "description": "Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource.",
+                            "items": {
+                              "maxLength": 512,
+                              "minLength": 1,
+                              "pattern": "^[\\x21\\x23-\\x5b\\x5d-\\x7e]+$",
+                              "type": "string"
+                            },
+                            "type": "array",
+                            "uniqueItems": true
+                          },
+                          "setup": { "const": "manual", "type": "string" },
+                          "tokenUrl": {
+                            "maxLength": 2048,
+                            "pattern": "^https://[^\\s/]",
+                            "type": "string"
+                          },
+                          "useSharedCallback": {
+                            "default": false,
+                            "description": "Use /oauth/callback. Every authorization response, including errors, must then include an iss parameter that exactly matches the issuer. By default OCC derives the callback from the issuer, authorization URL and token URL.",
+                            "type": "boolean"
+                          }
                         },
-                        "maxItems": 16,
-                        "minItems": 2,
-                        "type": "array"
-                      },
-                      "mode": { "const": "mcp_discovery", "type": "string" },
+                        "required": ["scopes", "setup", "issuer", "authorizationUrl", "tokenUrl"],
+                        "type": "object"
+                      }
+                    },
+                    "required": ["displayName", "mode", "oauthMetadata", "destinations"],
+                    "title": "Manual OAuth",
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
+                      "mode": { "const": "oauth", "type": "string" },
                       "namespaceId": {
                         "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                         "type": "string"
+                      },
+                      "oauthMetadata": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "authorizationParameters": {
+                            "additionalProperties": { "maxLength": 1024, "type": "string" },
+                            "maxProperties": 32,
+                            "type": "object"
+                          },
+                          "issuer": {
+                            "maxLength": 2048,
+                            "pattern": "^https://[^\\s/]",
+                            "type": "string"
+                          },
+                          "scopes": {
+                            "description": "Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource.",
+                            "items": {
+                              "maxLength": 512,
+                              "minLength": 1,
+                              "pattern": "^[\\x21\\x23-\\x5b\\x5d-\\x7e]+$",
+                              "type": "string"
+                            },
+                            "type": "array",
+                            "uniqueItems": true
+                          },
+                          "serverUrl": {
+                            "maxLength": 2048,
+                            "pattern": "^https://[^\\s/]",
+                            "type": "string"
+                          },
+                          "setup": { "const": "mcp_discovery", "type": "string" }
+                        },
+                        "required": ["scopes", "setup", "serverUrl", "issuer"],
+                        "type": "object"
                       }
                     },
-                    "required": ["displayName", "mode", "issuer", "mcpServers"],
+                    "required": ["displayName", "mode", "oauthMetadata"],
+                    "title": "OAuth via MCP discovery",
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
+                      "mode": { "const": "oauth", "type": "string" },
+                      "namespaceId": {
+                        "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                        "type": "string"
+                      },
+                      "oauthMetadata": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "authorizationParameters": {
+                            "additionalProperties": { "maxLength": 1024, "type": "string" },
+                            "maxProperties": 32,
+                            "type": "object"
+                          },
+                          "issuer": {
+                            "maxLength": 2048,
+                            "pattern": "^https://[^\\s/]",
+                            "type": "string"
+                          },
+                          "mcpServers": {
+                            "description": "The Installation administrator approves these MCP servers to share an OAuth grant. A selected scope includes every server that lists it. Each selected server can receive the token with all granted scopes.",
+                            "items": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "scopes": {
+                                  "items": {
+                                    "maxLength": 512,
+                                    "minLength": 1,
+                                    "pattern": "^[\\x21\\x23-\\x5b\\x5d-\\x7e]+$",
+                                    "type": "string"
+                                  },
+                                  "minItems": 1,
+                                  "type": "array",
+                                  "uniqueItems": true
+                                },
+                                "serverUrl": {
+                                  "maxLength": 2048,
+                                  "pattern": "^https://[^\\s/]",
+                                  "type": "string"
+                                }
+                              },
+                              "required": ["serverUrl", "scopes"],
+                              "type": "object"
+                            },
+                            "maxItems": 16,
+                            "minItems": 2,
+                            "type": "array"
+                          },
+                          "setup": { "const": "mcp_discovery", "type": "string" }
+                        },
+                        "required": ["setup", "issuer", "mcpServers"],
+                        "type": "object"
+                      }
+                    },
+                    "required": ["displayName", "mode", "oauthMetadata"],
+                    "title": "OAuth with multiple MCP servers",
                     "type": "object"
                   }
                 ]
@@ -16156,20 +16372,23 @@
                       "data": {
                         "createdAt": "2026-10-01T12:00:00.000Z",
                         "current": {
-                          "authorizationParameters": {},
-                          "authorizationUrl": "https://accounts.example.com/authorize",
-                          "configured": true,
                           "createdAt": "2026-10-01T12:00:00.000Z",
                           "destinations": [
                             { "host": "api.example.com", "path": "/profile", "port": 443 }
                           ],
-                          "issuer": "https://accounts.example.com",
-                          "mode": "manual",
-                          "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
-                          "scopes": ["profile.read"],
+                          "mode": "oauth",
+                          "oauthMetadata": {
+                            "authorizationParameters": {},
+                            "authorizationUrl": "https://accounts.example.com/authorize",
+                            "configured": true,
+                            "issuer": "https://accounts.example.com",
+                            "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
+                            "scopes": ["profile.read"],
+                            "setup": "manual",
+                            "tokenUrl": "https://accounts.example.com/token",
+                            "useSharedCallback": false
+                          },
                           "templateId": "ctp_123e4567-e89b-42d3-a456-426614174000",
-                          "tokenUrl": "https://accounts.example.com/token",
-                          "useSharedCallback": false,
                           "version": 1
                         },
                         "displayName": "Example account",
@@ -16672,20 +16891,23 @@
                       "data": {
                         "createdAt": "2026-10-01T12:00:00.000Z",
                         "current": {
-                          "authorizationParameters": {},
-                          "authorizationUrl": "https://accounts.example.com/authorize",
-                          "configured": true,
                           "createdAt": "2026-10-01T12:00:00.000Z",
                           "destinations": [
                             { "host": "api.example.com", "path": "/profile", "port": 443 }
                           ],
-                          "issuer": "https://accounts.example.com",
-                          "mode": "manual",
-                          "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
-                          "scopes": ["profile.read"],
+                          "mode": "oauth",
+                          "oauthMetadata": {
+                            "authorizationParameters": {},
+                            "authorizationUrl": "https://accounts.example.com/authorize",
+                            "configured": true,
+                            "issuer": "https://accounts.example.com",
+                            "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
+                            "scopes": ["profile.read"],
+                            "setup": "manual",
+                            "tokenUrl": "https://accounts.example.com/token",
+                            "useSharedCallback": false
+                          },
                           "templateId": "ctp_123e4567-e89b-42d3-a456-426614174000",
-                          "tokenUrl": "https://accounts.example.com/token",
-                          "useSharedCallback": false,
                           "version": 2
                         },
                         "displayName": "Example account",
@@ -16819,6 +17041,7 @@
                       "displayName": { "maxLength": 200, "minLength": 1, "type": "string" }
                     },
                     "required": ["displayName"],
+                    "title": "Rename only",
                     "type": "object"
                   },
                   {
@@ -16829,11 +17052,16 @@
                           "additionalProperties": false,
                           "properties": {
                             "host": { "maxLength": 253, "minLength": 1, "type": "string" },
-                            "method": {
-                              "maxLength": 16,
-                              "minLength": 1,
-                              "pattern": "^[!#$%&'*+.^_`|~0-9A-Z-]{1,16}$",
-                              "type": "string"
+                            "methods": {
+                              "description": "Explicit uppercase HTTP methods. The Template can authorize up to 128 requests in total.",
+                              "items": {
+                                "pattern": "^[!#$%&'*+.^_`|~0-9A-Z-]{1,16}$",
+                                "type": "string"
+                              },
+                              "maxItems": 128,
+                              "minItems": 1,
+                              "type": "array",
+                              "uniqueItems": true
                             },
                             "path": {
                               "maxLength": 512,
@@ -16843,7 +17071,7 @@
                             },
                             "port": { "maximum": 65535, "minimum": 1, "type": "integer" }
                           },
-                          "required": ["host", "port", "path", "method"],
+                          "required": ["host", "port", "path", "methods"],
                           "type": "object"
                         },
                         "maxItems": 128,
@@ -16851,24 +17079,20 @@
                         "type": "array"
                       },
                       "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
-                      "mode": { "const": "static", "type": "string" }
+                      "mode": {
+                        "anyOf": [
+                          { "const": "static", "type": "string" },
+                          { "const": "gcp-workload-identity", "type": "string" }
+                        ]
+                      }
                     },
                     "required": ["mode", "destinations"],
+                    "title": "Static key or Google workload identity",
                     "type": "object"
                   },
                   {
                     "additionalProperties": false,
                     "properties": {
-                      "authorizationParameters": {
-                        "additionalProperties": { "maxLength": 1024, "type": "string" },
-                        "maxProperties": 32,
-                        "type": "object"
-                      },
-                      "authorizationUrl": {
-                        "maxLength": 2048,
-                        "pattern": "^https://[^\\s/]",
-                        "type": "string"
-                      },
                       "destinations": {
                         "items": {
                           "additionalProperties": false,
@@ -16900,132 +17124,162 @@
                       },
                       "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
                       "expectedVersion": { "minimum": 1, "type": "integer" },
-                      "issuer": {
-                        "maxLength": 2048,
-                        "pattern": "^https://[^\\s/]",
-                        "type": "string"
-                      },
-                      "mode": { "const": "manual", "type": "string" },
-                      "revocationUrl": {
-                        "maxLength": 2048,
-                        "pattern": "^https://[^\\s/]",
-                        "type": "string"
-                      },
-                      "scopes": {
-                        "description": "Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource.",
-                        "items": {
-                          "maxLength": 512,
-                          "minLength": 1,
-                          "pattern": "^[\\x21\\x23-\\x5b\\x5d-\\x7e]+$",
-                          "type": "string"
-                        },
-                        "type": "array",
-                        "uniqueItems": true
-                      },
-                      "tokenUrl": {
-                        "maxLength": 2048,
-                        "pattern": "^https://[^\\s/]",
-                        "type": "string"
-                      },
-                      "useSharedCallback": {
-                        "default": false,
-                        "description": "Use /oauth/callback. Every authorization response, including errors, must then include an iss parameter that exactly matches the issuer. By default OCC derives the callback from the issuer, authorization URL and token URL.",
-                        "type": "boolean"
-                      }
-                    },
-                    "required": [
-                      "scopes",
-                      "mode",
-                      "issuer",
-                      "authorizationUrl",
-                      "tokenUrl",
-                      "destinations"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "additionalProperties": false,
-                    "properties": {
-                      "authorizationParameters": {
-                        "additionalProperties": { "maxLength": 1024, "type": "string" },
-                        "maxProperties": 32,
-                        "type": "object"
-                      },
-                      "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
-                      "expectedVersion": { "minimum": 1, "type": "integer" },
-                      "issuer": {
-                        "maxLength": 2048,
-                        "pattern": "^https://[^\\s/]",
-                        "type": "string"
-                      },
-                      "mode": { "const": "mcp_discovery", "type": "string" },
-                      "scopes": {
-                        "description": "Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource.",
-                        "items": {
-                          "maxLength": 512,
-                          "minLength": 1,
-                          "pattern": "^[\\x21\\x23-\\x5b\\x5d-\\x7e]+$",
-                          "type": "string"
-                        },
-                        "type": "array",
-                        "uniqueItems": true
-                      },
-                      "serverUrl": {
-                        "maxLength": 2048,
-                        "pattern": "^https://[^\\s/]",
-                        "type": "string"
-                      }
-                    },
-                    "required": ["scopes", "mode", "serverUrl", "issuer"],
-                    "type": "object"
-                  },
-                  {
-                    "additionalProperties": false,
-                    "properties": {
-                      "authorizationParameters": {
-                        "additionalProperties": { "maxLength": 1024, "type": "string" },
-                        "maxProperties": 32,
-                        "type": "object"
-                      },
-                      "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
-                      "expectedVersion": { "minimum": 1, "type": "integer" },
-                      "issuer": {
-                        "maxLength": 2048,
-                        "pattern": "^https://[^\\s/]",
-                        "type": "string"
-                      },
-                      "mcpServers": {
-                        "description": "The Installation administrator approves these MCP servers to share an OAuth grant. A selected scope includes every server that lists it. Each selected server can receive the token with all granted scopes.",
-                        "items": {
-                          "additionalProperties": false,
-                          "properties": {
-                            "scopes": {
-                              "items": {
-                                "maxLength": 512,
-                                "minLength": 1,
-                                "pattern": "^[\\x21\\x23-\\x5b\\x5d-\\x7e]+$",
-                                "type": "string"
-                              },
-                              "minItems": 1,
-                              "type": "array",
-                              "uniqueItems": true
-                            },
-                            "serverUrl": {
-                              "maxLength": 2048,
-                              "pattern": "^https://[^\\s/]",
-                              "type": "string"
-                            }
+                      "mode": { "const": "oauth", "type": "string" },
+                      "oauthMetadata": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "authorizationParameters": {
+                            "additionalProperties": { "maxLength": 1024, "type": "string" },
+                            "maxProperties": 32,
+                            "type": "object"
                           },
-                          "required": ["serverUrl", "scopes"],
-                          "type": "object"
+                          "authorizationUrl": {
+                            "maxLength": 2048,
+                            "pattern": "^https://[^\\s/]",
+                            "type": "string"
+                          },
+                          "issuer": {
+                            "maxLength": 2048,
+                            "pattern": "^https://[^\\s/]",
+                            "type": "string"
+                          },
+                          "revocationUrl": {
+                            "maxLength": 2048,
+                            "pattern": "^https://[^\\s/]",
+                            "type": "string"
+                          },
+                          "scopes": {
+                            "description": "Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource.",
+                            "items": {
+                              "maxLength": 512,
+                              "minLength": 1,
+                              "pattern": "^[\\x21\\x23-\\x5b\\x5d-\\x7e]+$",
+                              "type": "string"
+                            },
+                            "type": "array",
+                            "uniqueItems": true
+                          },
+                          "setup": { "const": "manual", "type": "string" },
+                          "tokenUrl": {
+                            "maxLength": 2048,
+                            "pattern": "^https://[^\\s/]",
+                            "type": "string"
+                          },
+                          "useSharedCallback": {
+                            "default": false,
+                            "description": "Use /oauth/callback. Every authorization response, including errors, must then include an iss parameter that exactly matches the issuer. By default OCC derives the callback from the issuer, authorization URL and token URL.",
+                            "type": "boolean"
+                          }
                         },
-                        "maxItems": 16,
-                        "minItems": 2,
-                        "type": "array"
-                      },
-                      "mode": { "const": "mcp_discovery", "type": "string" }
+                        "required": ["scopes", "setup", "issuer", "authorizationUrl", "tokenUrl"],
+                        "type": "object"
+                      }
                     },
-                    "required": ["mode", "issuer", "mcpServers", "expectedVersion"],
+                    "required": ["mode", "oauthMetadata", "destinations"],
+                    "title": "Manual OAuth",
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
+                      "expectedVersion": { "minimum": 1, "type": "integer" },
+                      "mode": { "const": "oauth", "type": "string" },
+                      "oauthMetadata": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "authorizationParameters": {
+                            "additionalProperties": { "maxLength": 1024, "type": "string" },
+                            "maxProperties": 32,
+                            "type": "object"
+                          },
+                          "issuer": {
+                            "maxLength": 2048,
+                            "pattern": "^https://[^\\s/]",
+                            "type": "string"
+                          },
+                          "scopes": {
+                            "description": "Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource.",
+                            "items": {
+                              "maxLength": 512,
+                              "minLength": 1,
+                              "pattern": "^[\\x21\\x23-\\x5b\\x5d-\\x7e]+$",
+                              "type": "string"
+                            },
+                            "type": "array",
+                            "uniqueItems": true
+                          },
+                          "serverUrl": {
+                            "maxLength": 2048,
+                            "pattern": "^https://[^\\s/]",
+                            "type": "string"
+                          },
+                          "setup": { "const": "mcp_discovery", "type": "string" }
+                        },
+                        "required": ["scopes", "setup", "serverUrl", "issuer"],
+                        "type": "object"
+                      }
+                    },
+                    "required": ["mode", "oauthMetadata"],
+                    "title": "OAuth via MCP discovery",
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
+                      "expectedVersion": { "minimum": 1, "type": "integer" },
+                      "mode": { "const": "oauth", "type": "string" },
+                      "oauthMetadata": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "authorizationParameters": {
+                            "additionalProperties": { "maxLength": 1024, "type": "string" },
+                            "maxProperties": 32,
+                            "type": "object"
+                          },
+                          "issuer": {
+                            "maxLength": 2048,
+                            "pattern": "^https://[^\\s/]",
+                            "type": "string"
+                          },
+                          "mcpServers": {
+                            "description": "The Installation administrator approves these MCP servers to share an OAuth grant. A selected scope includes every server that lists it. Each selected server can receive the token with all granted scopes.",
+                            "items": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "scopes": {
+                                  "items": {
+                                    "maxLength": 512,
+                                    "minLength": 1,
+                                    "pattern": "^[\\x21\\x23-\\x5b\\x5d-\\x7e]+$",
+                                    "type": "string"
+                                  },
+                                  "minItems": 1,
+                                  "type": "array",
+                                  "uniqueItems": true
+                                },
+                                "serverUrl": {
+                                  "maxLength": 2048,
+                                  "pattern": "^https://[^\\s/]",
+                                  "type": "string"
+                                }
+                              },
+                              "required": ["serverUrl", "scopes"],
+                              "type": "object"
+                            },
+                            "maxItems": 16,
+                            "minItems": 2,
+                            "type": "array"
+                          },
+                          "setup": { "const": "mcp_discovery", "type": "string" }
+                        },
+                        "required": ["setup", "issuer", "mcpServers"],
+                        "type": "object"
+                      }
+                    },
+                    "required": ["mode", "oauthMetadata", "expectedVersion"],
+                    "title": "OAuth with multiple MCP servers",
                     "type": "object"
                   }
                 ]
@@ -17045,20 +17299,23 @@
                       "data": {
                         "createdAt": "2026-10-01T12:00:00.000Z",
                         "current": {
-                          "authorizationParameters": {},
-                          "authorizationUrl": "https://accounts.example.com/authorize",
-                          "configured": true,
                           "createdAt": "2026-10-01T12:00:00.000Z",
                           "destinations": [
                             { "host": "api.example.com", "path": "/profile", "port": 443 }
                           ],
-                          "issuer": "https://accounts.example.com",
-                          "mode": "manual",
-                          "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
-                          "scopes": ["profile.read"],
+                          "mode": "oauth",
+                          "oauthMetadata": {
+                            "authorizationParameters": {},
+                            "authorizationUrl": "https://accounts.example.com/authorize",
+                            "configured": true,
+                            "issuer": "https://accounts.example.com",
+                            "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
+                            "scopes": ["profile.read"],
+                            "setup": "manual",
+                            "tokenUrl": "https://accounts.example.com/token",
+                            "useSharedCallback": false
+                          },
                           "templateId": "ctp_123e4567-e89b-42d3-a456-426614174000",
-                          "tokenUrl": "https://accounts.example.com/token",
-                          "useSharedCallback": false,
                           "version": 2
                         },
                         "displayName": "Engineering account",
@@ -20747,8 +21004,8 @@
                         "cleanup": {
                           "additionalProperties": false,
                           "properties": {
-                            "expiry": { "$ref": "#/components/schemas/def-25" },
-                            "purge": { "$ref": "#/components/schemas/def-25" }
+                            "expiry": { "$ref": "#/components/schemas/def-26" },
+                            "purge": { "$ref": "#/components/schemas/def-26" }
                           },
                           "required": ["expiry", "purge"],
                           "type": "object"
@@ -21407,11 +21664,11 @@
                             "writerThresholdStatus": {
                               "additionalProperties": false,
                               "properties": {
-                                "allEvents": { "$ref": "#/components/schemas/def-26" },
-                                "descriptors": { "$ref": "#/components/schemas/def-26" },
-                                "gatewayRuntime": { "$ref": "#/components/schemas/def-26" },
-                                "openShell": { "$ref": "#/components/schemas/def-26" },
-                                "ordinaryEvents": { "$ref": "#/components/schemas/def-26" }
+                                "allEvents": { "$ref": "#/components/schemas/def-27" },
+                                "descriptors": { "$ref": "#/components/schemas/def-27" },
+                                "gatewayRuntime": { "$ref": "#/components/schemas/def-27" },
+                                "openShell": { "$ref": "#/components/schemas/def-27" },
+                                "ordinaryEvents": { "$ref": "#/components/schemas/def-27" }
                               },
                               "required": [
                                 "openShell",
@@ -52096,20 +52353,23 @@
                         {
                           "createdAt": "2026-10-01T12:00:00.000Z",
                           "current": {
-                            "authorizationParameters": {},
-                            "authorizationUrl": "https://accounts.example.com/authorize",
-                            "configured": true,
                             "createdAt": "2026-10-01T12:00:00.000Z",
                             "destinations": [
                               { "host": "api.example.com", "path": "/profile", "port": 443 }
                             ],
-                            "issuer": "https://accounts.example.com",
-                            "mode": "manual",
-                            "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
-                            "scopes": ["profile.read"],
+                            "mode": "oauth",
+                            "oauthMetadata": {
+                              "authorizationParameters": {},
+                              "authorizationUrl": "https://accounts.example.com/authorize",
+                              "configured": true,
+                              "issuer": "https://accounts.example.com",
+                              "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
+                              "scopes": ["profile.read"],
+                              "setup": "manual",
+                              "tokenUrl": "https://accounts.example.com/token",
+                              "useSharedCallback": false
+                            },
                             "templateId": "ctp_123e4567-e89b-42d3-a456-426614174000",
-                            "tokenUrl": "https://accounts.example.com/token",
-                            "useSharedCallback": false,
                             "version": 2
                           },
                           "displayName": "Example account",
@@ -52840,6 +53100,116 @@
                             "type": "object"
                           },
                           {
+                            "additionalProperties": false,
+                            "properties": {
+                              "connectionTemplateId": {
+                                "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                "type": "string"
+                              },
+                              "createdAt": { "format": "date-time", "type": "string" },
+                              "directCapable": {
+                                "description": "Present in list results for a Source with a Connection Template: the result of list-time checks for a direct API credential binding. `true` when the Source is ready, the selected TokenService instance owns it, and its Template (with active consent, for OAuth) qualifies; `false` otherwise (for example MCP discovery, OAuth without methods on every destination, or a destination not on port 443). It is not an error contract for saving: saving the Agent separately checks `operate` permission on each Source and validates each binding.",
+                                "type": "boolean"
+                              },
+                              "id": {
+                                "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                "type": "string"
+                              },
+                              "name": {
+                                "maxLength": 200,
+                                "minLength": 1,
+                                "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
+                                "type": "string"
+                              },
+                              "namespaceId": {
+                                "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                "type": "string"
+                              },
+                              "ref": {
+                                "additionalProperties": false,
+                                "description": "Exact OCC credential source reference. Shape: `{ \"kind\": \"credential_source\", \"namespaceId\": \"ns_...\", \"id\": \"cs_...\" }`.",
+                                "properties": {
+                                  "id": {
+                                    "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                    "type": "string"
+                                  },
+                                  "kind": { "const": "credential_source", "type": "string" },
+                                  "namespaceId": {
+                                    "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                    "type": "string"
+                                  }
+                                },
+                                "required": ["kind", "namespaceId", "id"],
+                                "type": "object"
+                              },
+                              "serviceAccountEmail": { "type": "string" },
+                              "state": {
+                                "anyOf": [
+                                  { "const": "registering", "type": "string" },
+                                  { "const": "ready", "type": "string" },
+                                  { "const": "deleting", "type": "string" }
+                                ]
+                              },
+                              "status": {
+                                "additionalProperties": false,
+                                "description": "Source admission or owner status. This field contains no credential values.",
+                                "properties": {
+                                  "reason": { "maxLength": 512, "type": "string" },
+                                  "refresh": {
+                                    "additionalProperties": false,
+                                    "description": "Credential refresh status for a refresh-type source. It never contains tokens or refresh material.",
+                                    "properties": {
+                                      "expiresAt": { "format": "date-time", "type": "string" },
+                                      "failureCode": { "maxLength": 128, "type": "string" },
+                                      "lastRefreshAt": { "format": "date-time", "type": "string" },
+                                      "nextRefreshAt": { "format": "date-time", "type": "string" },
+                                      "recoveryAction": {
+                                        "anyOf": [
+                                          { "const": "retry", "type": "string" },
+                                          { "const": "reauthorize", "type": "string" },
+                                          { "const": "fix_configuration", "type": "string" },
+                                          { "const": "investigate", "type": "string" }
+                                        ]
+                                      },
+                                      "state": {
+                                        "anyOf": [
+                                          { "const": "pending", "type": "string" },
+                                          { "const": "ready", "type": "string" },
+                                          { "const": "failed", "type": "string" }
+                                        ]
+                                      }
+                                    },
+                                    "required": ["state"],
+                                    "type": "object"
+                                  },
+                                  "state": {
+                                    "anyOf": [
+                                      { "const": "ready", "type": "string" },
+                                      { "const": "pending", "type": "string" },
+                                      { "const": "failed", "type": "string" },
+                                      { "const": "absent", "type": "string" }
+                                    ]
+                                  }
+                                },
+                                "required": ["state"],
+                                "type": "object"
+                              },
+                              "type": { "const": "gcp-workload-identity", "type": "string" }
+                            },
+                            "required": [
+                              "id",
+                              "namespaceId",
+                              "name",
+                              "state",
+                              "createdAt",
+                              "ref",
+                              "type",
+                              "serviceAccountEmail",
+                              "connectionTemplateId"
+                            ],
+                            "type": "object"
+                          },
+                          {
                             "anyOf": [
                               {
                                 "additionalProperties": false,
@@ -53378,7 +53748,8 @@
                             ],
                             "type": "object"
                           }
-                        ]
+                        ],
+                        "title": "Credential Source"
                       },
                       "type": "array"
                     },
@@ -53502,6 +53873,7 @@
               "schema": {
                 "anyOf": [
                   { "$ref": "#/components/schemas/RegisterTokenServiceSourceBody" },
+                  { "$ref": "#/components/schemas/RegisterGcpWorkloadIdentitySourceBody" },
                   { "$ref": "#/components/schemas/RegisterGitHubAppTokenServiceSourceBody" }
                 ]
               }
@@ -54229,7 +54601,7 @@
             "description": "A required dependency is unavailable."
           }
         },
-        "summary": "Renew an OAuth or GitHub App installation credential source",
+        "summary": "Renew an OAuth, Google workload identity or GitHub App installation credential source",
         "tags": ["Credential sources"],
         "x-openclaw-permissions": [
           { "action": "update", "resourceKind": "credential_source", "scope": "requested" }

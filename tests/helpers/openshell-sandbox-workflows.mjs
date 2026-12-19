@@ -1,5 +1,5 @@
 import { readTestVaultConfiguration } from "./vault-configuration.ts";
-import { inferenceKeyDestination } from "../../packages/contracts/src/index.ts";
+import { inferenceTemplateDestination } from "../../packages/contracts/src/index.ts";
 import { createReplacementNodeObservation } from "./openshell-workspace-node-observation.ts";
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
 import { runOpenShellStage } from "./openshell-stage.ts";
@@ -1468,7 +1468,9 @@ async function prepareProductionInstallation(
       namespaceId,
       displayName: "Upstream test model",
       mode: "static",
-      destinations: templateUrls.map((url) => inferenceKeyDestination(url, "openai-responses")),
+      destinations: templateUrls.map((url) =>
+        inferenceTemplateDestination(url, "openai-responses"),
+      ),
     });
     assert.equal(template.status, 201, JSON.stringify(template.error));
     modelSourceInput = {
@@ -4811,10 +4813,9 @@ async function connectPrivateModel(account, { request, privateModel, namespaceId
   const client = await post("/credential-clients", { ...account.client, namespaceId });
   const protocol = selectedHarness === "codex" ? "openai-responses" : "openai-completions";
   const baseUrl = privateModel.serviceUrl;
-  const { method, ...destination } = inferenceKeyDestination(baseUrl, protocol);
   const template = await post("/connection-templates", {
     ...account.template,
-    destinations: [{ ...destination, methods: [method] }],
+    destinations: [inferenceTemplateDestination(baseUrl, protocol)],
   });
   const provider = await post("/model-providers", {
     displayName: "Private model",
@@ -4827,7 +4828,10 @@ async function connectPrivateModel(account, { request, privateModel, namespaceId
     connectionTemplateId: template.id,
     oauthClientId: client.id,
   });
-  const callback = account.authorize(start.authorizationUrl, template.current.redirectUri);
+  const callback = account.authorize(
+    start.authorizationUrl,
+    template.current.oauthMetadata.redirectUri,
+  );
   const result = await request("GET", callback.pathname + callback.search);
   assert.equal(result.status, 303);
   const sources = await request("GET", `${base}/credential-sources`);

@@ -28,11 +28,14 @@ let installation: Installation;
 const inventedValue = () => "private-test-value-" + randomUUID();
 const manual = {
   displayName: "Private registration",
-  mode: "manual",
-  issuer: "https://accounts.example.test",
-  authorizationUrl: "https://accounts.example.test/authorize",
-  tokenUrl: "https://accounts.example.test/token",
-  scopes: ["mail.read"],
+  mode: "oauth",
+  oauthMetadata: {
+    setup: "manual",
+    issuer: "https://accounts.example.test",
+    authorizationUrl: "https://accounts.example.test/authorize",
+    tokenUrl: "https://accounts.example.test/token",
+    scopes: ["mail.read"],
+  },
   destinations: [{ host: "mail.example.test", path: "/v1/**" }],
 };
 const authOptions = (id: string) => ({
@@ -96,7 +99,7 @@ async function fixture(t: TestContext, transportUrl = databaseUrl) {
   const state = new PostgresPlatformState(transport);
   const controller = new OpenClawController(installation, {
     state,
-    oauthIssuer: fixtureOAuthIssuer(manual),
+    oauthIssuer: fixtureOAuthIssuer(manual.oauthMetadata),
   });
   const iam = new NativeIAMDriver(state);
   controller.registerDriver(iam);
@@ -179,9 +182,9 @@ async function fixture(t: TestContext, transportUrl = databaseUrl) {
   const input = () => ({
     kind: "oauth2",
     displayName: "Private client",
-    issuer: manual.issuer,
+    issuer: manual.oauthMetadata.issuer,
     clientId: randomUUID(),
-    allowedTokenUrls: [manual.tokenUrl],
+    allowedTokenUrls: [manual.oauthMetadata.tokenUrl],
     tokenEndpointAuthMethod: "client_secret_basic" as const,
     clientSecret: inventedValue(),
   });

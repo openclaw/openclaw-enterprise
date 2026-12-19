@@ -12,6 +12,8 @@ You need Source `create` in a ready Namespace.
 2. Choose the matching model preset, **Static credential** for a general value,
    or an available [Connection Template](../../reference/connection-templates.md).
 3. For a static Source, enter a name and value and select **Create Source**.
+   For [Google workload identity](google-workload-identity.md), an Installation
+   administrator enters the target service account email instead of a key.
    For OAuth, follow the sign-in or [consent steps](../../reference/connection-templates.md#connect-an-account).
 
 If the result is uncertain, select **Refresh** before trying again. If you
@@ -22,10 +24,15 @@ read it.
 Creating a Source does not give an Agent access. Select the Source where the
 Agent needs the credential. This requires `operate` on that Source.
 
+For direct API access, open **Direct API credentials** on the Agent. Select
+the Source and name its placeholder, for example `REPORTS_TOKEN`. Check
+[all requests on the Template](../../reference/credential-sources.md#bind-a-source-to-an-agent)
+before you deploy. A Google service account does not need a Model Provider
+to call an API.
+
 For [saved Model Providers](../../reference/drivers/kubernetes-compute/model-provider.md#saved-model-providers),
-choose a key or account under **Model credential** in Create Agent. To add
-one, select **Add new credential…**. If several Connection Templates match,
-choose one. Enter a key or sign in. Another Agent in the same Namespace can
+select a Source under **Model credential** in Create Agent. To enter a key or
+sign in, select **Add new credential…**. Choose a Template if prompted. Another Agent in the same Namespace can
 reuse the Source with permission.
 
 ## Replace or remove a credential
@@ -70,12 +77,15 @@ to isolate access.
    ```json
    {
      "displayName": "Team operations",
-     "mode": "mcp_discovery",
-     "issuer": "https://identity.example.com",
-     "mcpServers": [
-       { "serverUrl": "https://reports.example.com/mcp", "scopes": ["read", "reports.write"] },
-       { "serverUrl": "https://tickets.example.com/mcp", "scopes": ["read", "tickets.write"] }
-     ]
+     "mode": "oauth",
+     "oauthMetadata": {
+       "setup": "mcp_discovery",
+       "issuer": "https://identity.example.com",
+       "mcpServers": [
+         { "serverUrl": "https://reports.example.com/mcp", "scopes": ["read", "reports.write"] },
+         { "serverUrl": "https://tickets.example.com/mcp", "scopes": ["read", "tickets.write"] }
+       ]
+     }
    }
    ```
 

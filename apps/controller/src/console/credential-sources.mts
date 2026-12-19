@@ -6,6 +6,7 @@ import {
 } from "./credential-source-metadata.mjs";
 import { button, element, setUnavailable, statusBlock, validateFields } from "./dom.mjs";
 import { createDeviceLogin, type DeviceLogin } from "./agents/device-login.mjs";
+import { templateChoiceLabel } from "./connection-templates.mjs";
 import { isOAuthTemplate } from "./credential-consent.mjs";
 import type { NamespacePageContext } from "./namespaces.mjs";
 import type { ConsolePageContext } from "./page-context.mjs";
@@ -26,9 +27,6 @@ type Context = NamespacePageContext &
     onInventoryAccessRefused(cause: unknown): void;
   };
 
-type UsableTemplate = ConnectionTemplate & {
-  current: Extract<ConnectionTemplate["current"], { mode: "static" | "manual" | "mcp_discovery" }>;
-};
 type InventorySource =
   | CredentialSourceSummary
   | {
@@ -40,6 +38,7 @@ type InventorySource =
     };
 const sourceTypeLabel = new Map<string, string>([
   ["static", "Static"],
+  ["gcp-workload-identity", "Google workload identity"],
   ["oauth2-refresh-token", "OAuth refresh token"],
   ["github-app-installation", "GitHub App installation"],
 ]);
@@ -60,6 +59,9 @@ function sourceOrigin(source: InventorySource) {
   }
   if (source.oauthConsentKind === "builtin_codex") {
     return "Codex OAuth";
+  }
+  if (source.serviceAccountEmail) {
+    return source.serviceAccountEmail;
   }
   if (source.connectionTemplateId) {
     return `Template: ${source.connectionTemplateId}`;
@@ -117,14 +119,14 @@ function sourceList(value: unknown, namespaceId: string) {
   return { items, unavailable };
 }
 
-function usableTemplates(value: unknown, namespaceId: string): UsableTemplate[] {
+function usableTemplates(value: unknown, namespaceId: string): ConnectionTemplate[] {
   if (!Array.isArray(value)) {
     throw new Error("Invalid connection template list");
   }
   return value.flatMap((entry) => {
     const template = responseFields(entry);
     const current = responseFields(template.current);
-    if (!["static", "manual", "mcp_discovery"].includes(String(current.mode))) {
+    if (!["static", "oauth", "gcp-workload-identity"].includes(String(current.mode))) {
       return [];
     }
     if (
@@ -136,7 +138,7 @@ function usableTemplates(value: unknown, namespaceId: string): UsableTemplate[] 
     ) {
       throw new Error("Invalid connection template metadata");
     }
-    return [entry as UsableTemplate];
+    return [entry as ConnectionTemplate];
   });
 }
 
@@ -469,13 +471,18 @@ export function renderCredentialSources(context: Context) {
 
   function renderForm(
     modal: SourceDialog,
-    templates: UsableTemplate[],
+    templates: ConnectionTemplate[],
     templateDiscoveryFailed = false,
   ) {
     const { current, cancel } = modal;
-    const { choice, form, submit, details, result, reset, showStatic, createStaticSource } =
-      createSourceForm(context, modal, {
-        templates,
+    const { choice, form, submit, details, result, reset, showSourceFields } = createSourceForm(
+      context,
+      modal,
+      {
+        templates: templates.map((template) => ({
+          id: template.id,
+          displayName: templateChoiceLabel(template, templates, true),
+        })),
         templateDiscoveryFailed,
         onBusy(busy) {
           pending = busy;
@@ -509,8 +516,9 @@ export function renderCredentialSources(context: Context) {
           toolbar.after(notice);
           setUnavailable(create, true, notice);
         },
-      });
-    let startConsent: ReturnType<typeof prepareOAuthSource> | undefined;
+      },
+    );
+    let submitSelection: (() => Promise<void>) | undefined;
     const selectedTemplate = () =>
       templates.find((template) => `template:${template.id}` === choice.value);
     function renderCodexLogin() {
@@ -553,7 +561,7 @@ export function renderCredentialSources(context: Context) {
 
     function selectionChanged() {
       reset();
-      startConsent = undefined;
+      submitSelection = undefined;
       device?.setActive(false);
       device = null;
       details.replaceChildren();
@@ -568,14 +576,15 @@ export function renderCredentialSources(context: Context) {
         renderCodexLogin();
         return;
       }
-      if (!template || template.current.mode === "static") {
-        showStatic(template?.id);
+      const mode = template?.current.mode ?? "static";
+      if (mode === "static" || mode === "gcp-workload-identity") {
+        submitSelection = showSourceFields(mode, template?.id);
         return;
       }
-      if (!isOAuthTemplate(template)) {
+      if (!template || !isOAuthTemplate(template)) {
         return;
       }
-      startConsent = prepareOAuthSource(context, template, {
+      submitSelection = prepareOAuthSource(context, template, {
         details,
         submit,
         result,
@@ -607,11 +616,7 @@ export function renderCredentialSources(context: Context) {
       if (pending || submit.disabled || dialog !== current || !validateFields([choice])) {
         return;
       }
-      if (startConsent) {
-        await startConsent();
-      } else {
-        await createStaticSource(selectedTemplate()?.id);
-      }
+      await submitSelection?.();
     });
   }
 

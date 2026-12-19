@@ -1,7 +1,9 @@
 {{- $repositoryBroker := .Values.repositoryCredentials.enabled }}
 {{- $repositoryGit := include "openclaw.repositoryCredentials.gitEnabled" . }}
 {{- $repositoryRegistry := .Values.repositoryCredentials.registryConfigMapName }}
+{{- $provider := (default dict .Values.googleWorkloadIdentity).provider }}
 {{- range $component := list "api" "worker" }}
+{{- $google := and (eq $component "api") $provider }}
 {{- $omitOperator := and (eq $component "api") $.Values.backend.openshell.operatorWorkerOnly }}
 {{- $mountOperator := and $.Values.backend.openshell.operatorSecretName (not $omitOperator) }}
 {{- $oidcCa := and (eq $component "api") $.Values.auth.oidc $.Values.auth.oidc.enabled $.Values.auth.oidc.caSecretName }}
@@ -80,6 +82,16 @@ spec:
             name: {{ . | quote }}
             items:
               - {key: ca.crt, path: ca.crt}
+        {{- end }}
+        {{- if $google }}
+        - name: google-workload-identity
+          projected:
+            defaultMode: 288
+            sources:
+              - serviceAccountToken:
+                  audience: {{ printf "https://iam.googleapis.com/%s" $provider | quote }}
+                  expirationSeconds: 3600
+                  path: token
         {{- end }}
         {{- if $.Values.vaultPrivateStore.enabled }}
         - name: vault-identity
@@ -402,6 +414,10 @@ spec:
             {{- include "openclaw.resourceRequirements" (dict "name" "resources" "requirements" $.Values.resources) }}
             {{- toYaml $.Values.resources | nindent 12 }}
           env:
+            {{- if $google }}
+            - name: OCC_GOOGLE_WORKLOAD_IDENTITY_PROVIDER
+              value: {{ $provider | quote }}
+            {{- end }}
             {{- if $.Values.installation.provisionSecretStore }}
             - name: OCC_INSTALLATION_SECRET_NAMESPACE
               value: {{ include "openclaw.installationSecretNamespace" $ | quote }}
@@ -591,6 +607,11 @@ spec:
             {{- if $.Values.tracing.caConfigMap }}
             - name: trace-ca
               mountPath: /etc/openclaw/trace-ca
+              readOnly: true
+            {{- end }}
+            {{- if $google }}
+            - name: google-workload-identity
+              mountPath: /var/run/secrets/google
               readOnly: true
             {{- end }}
             {{- if $.Values.vaultPrivateStore.enabled }}

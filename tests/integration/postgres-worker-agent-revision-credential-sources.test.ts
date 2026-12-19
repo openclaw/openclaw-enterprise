@@ -2176,12 +2176,17 @@ async function enrollTemplateModel(
   namespaceId: string,
   secret: string,
 ) {
-  const route = { method: "POST", host: "api.openai.com", port: 443, path: "/v1/responses" };
+  const route = { methods: ["POST"], host: "api.openai.com", port: 443, path: "/v1/responses" };
   const template = await app.inject({
     method: "POST",
     url: "/connection-templates",
     headers,
-    payload: { displayName: "Model", namespaceId, mode: "static", destinations: [route] },
+    payload: {
+      displayName: "Model",
+      namespaceId,
+      mode: "static",
+      destinations: [route],
+    },
   });
   assert.equal(template.statusCode, 201, template.body);
   const connectionTemplateId = template.json<{ data: { id: string } }>().data.id;
@@ -2541,7 +2546,10 @@ cases.revisionTest(
       method: "PATCH",
       url: `/connection-templates/${connectionTemplateId}`,
       headers,
-      payload: { mode: "static", destinations: [{ ...route, path: "/v1/other" }] },
+      payload: {
+        mode: "static",
+        destinations: [{ ...route, path: "/v1/other" }],
+      },
     });
     assert.equal(changed.statusCode, 200, changed.body);
     await fixture.start(compute, {
@@ -3254,7 +3262,7 @@ cases.revisionTest(
         unit.oauthCredentials.recordTokenSchedule(namespaceId, source.id, "due"),
       );
       gateway.setStale(true);
-      const failedRenewal = await tokenService.maintainOAuthSources(4);
+      const failedRenewal = await tokenService.maintainAccessTokenSources(4);
       assert.equal(failedRenewal.deliveryFailed, true);
       assert.equal(receivedNotifications.at(-1)?.recipient, undefined);
       const committed = await resolve(sourceInstance, context.signal);
@@ -3270,11 +3278,11 @@ cases.revisionTest(
       assert.equal(gateway.updates.length, 1);
 
       // The next pass must keep stale delivery due without rewriting the already-current Provider.
-      assert.deepEqual(await tokenService.maintainOAuthSources(4), failedRenewal);
+      assert.deepEqual(await tokenService.maintainAccessTokenSources(4), failedRenewal);
       assert.equal((await schedule())?.due, true);
       assert.equal(gateway.updates.length, 1);
       gateway.observeCurrentEnvironment();
-      assert.equal((await tokenService.maintainOAuthSources(4)).deliveryFailed, false);
+      assert.equal((await tokenService.maintainAccessTokenSources(4)).deliveryFailed, false);
       const observedSchedule = await schedule();
       assert.equal(observedSchedule?.due, false);
       assert.equal(observedSchedule?.scheduledVersion, committed.version);
