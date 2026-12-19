@@ -1,15 +1,11 @@
 import { RuntimeLogLimiter } from "./runtime-logs.ts";
-import type {
-  SandboxNetworkGrant,
-  SandboxPolicy,
-  SandboxFacet,
-} from "@openclaw-enterprise/contracts";
+import type { SandboxPolicy, SandboxFacet } from "@openclaw-enterprise/contracts";
 import { clientRepositoryAssignment } from "./agents.ts";
 import type { ResourceHandlers } from "./types.ts";
 
 const recommendationLimiter = new RuntimeLogLimiter();
 
-function policyBody(policy: Readonly<SandboxPolicy>, includeRepositoryNetworkPolicy = true) {
+function policyBody(policy: Readonly<SandboxPolicy>) {
   const application = policy.application;
   return {
     id: policy.id,
@@ -17,9 +13,6 @@ function policyBody(policy: Readonly<SandboxPolicy>, includeRepositoryNetworkPol
     agentId: policy.agentId,
     version: policy.version,
     additions: policy.additions,
-    ...(includeRepositoryNetworkPolicy && policy.repositoryNetworkPolicy !== undefined
-      ? { repositoryNetworkPolicy: policy.repositoryNetworkPolicy }
-      : {}),
     ...(policy.applied === undefined ? {} : { applied: policy.applied }),
     ...(application === undefined
       ? {}
@@ -50,6 +43,7 @@ export const sandboxPolicyHandlers = {
     reply.send({ data: { configurations }, meta: { requestId: request.id } });
   },
   async validateAgentSandboxPolicy({
+    resolveHarness,
     controller,
     context,
     namespaceId,
@@ -65,6 +59,7 @@ export const sandboxPolicyHandlers = {
       params.facet as SandboxFacet,
       body!.expectedVersion as number,
       body!.additions,
+      resolveHarness,
     );
     reply.send({ data: result, meta: { requestId: request.id } });
   },
@@ -126,6 +121,7 @@ export const sandboxPolicyHandlers = {
     });
   },
   async updateAgentSandboxPolicy({
+    resolveHarness,
     controller,
     context,
     namespaceId,
@@ -143,7 +139,8 @@ export const sandboxPolicyHandlers = {
           params.agentId!,
           params.facet as SandboxFacet,
           body!.expectedVersion as number,
-          body!.additions as readonly SandboxNetworkGrant[],
+          body!.additions,
+          resolveHarness,
         );
         await unit.audit.append(
           mutationEvent(
@@ -159,13 +156,13 @@ export const sandboxPolicyHandlers = {
       },
       { readCommitted: true },
     );
-    // An additions-only writer may lack permission to read the saved repository grants.
     reply.send({
-      data: policyBody(policy, false),
+      data: policyBody(policy),
       meta: { requestId: request.id },
     });
   },
   async applyAgentSandboxPolicy({
+    resolveHarness,
     controller,
     context,
     namespaceId,
@@ -184,7 +181,8 @@ export const sandboxPolicyHandlers = {
           params.facet as SandboxFacet,
           body!.expectedVersion as number,
           body!.revisionId as string,
-          body!.additions as readonly SandboxNetworkGrant[] | undefined,
+          body!.additions,
+          resolveHarness,
         );
         await unit.audit.append(
           mutationEvent(

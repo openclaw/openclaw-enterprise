@@ -52,7 +52,7 @@ import {
   type OidcSignInConfiguration,
 } from "./oidc.ts";
 import { directoryObjectId } from "./directory-anchor.ts";
-import { resolveOidcEnrollmentPolicy } from "./oidc-enrollment.ts";
+import { oidcMappedGroupIds, resolveOidcEnrollmentPolicy } from "./oidc-enrollment.ts";
 import { sessionBindingKey, sessionKeyHeader, sessionKeyMatches } from "./session-binding.ts";
 import { sessionAuthority } from "./session-authority.ts";
 import { createServiceKeyVerification } from "./service-key-verification.ts";
@@ -521,6 +521,10 @@ export interface ControllerAuth {
   ): Promise<void>;
   createServiceKey(input: ServiceKeyIssue): Promise<IssuedServiceKey>;
   getServiceKey(id: string): Promise<ServiceKey | undefined>;
+  listServiceKeys(
+    principal: Pick<ServicePrincipal, "id" | "namespaceId">,
+    cursor?: string,
+  ): Promise<{ keys: ServiceKey[]; nextCursor?: string }>;
   revokeServiceKey(key: ServiceKey): Promise<void>;
   readonly serviceKeyMutations?: {
     issue(input: ServiceKeyIssue, audit: ServiceKeyAudit): Promise<IssuedServiceKey>;
@@ -823,7 +827,10 @@ function safeSessionResponse(
   };
 }
 
-function safeAuthenticatedSession(response: unknown): AuthenticatedSession | undefined {
+function safeAuthenticatedSession(
+  response: unknown,
+  includeAccountProfile = false,
+): AuthenticatedSession | undefined {
   if (typeof response !== "object" || response === null) {
     return undefined;
   }
@@ -837,7 +844,7 @@ function safeAuthenticatedSession(response: unknown): AuthenticatedSession | und
     return undefined;
   }
   const { id, expiresAt } = session as Record<string, unknown>;
-  const { id: userId } = user as Record<string, unknown>;
+  const { id: userId, name, email, emailVerified } = user as Record<string, unknown>;
   if (!isNonEmptyString(id) || !isNonEmptyString(userId)) {
     return undefined;
   }
@@ -850,7 +857,15 @@ function safeAuthenticatedSession(response: unknown): AuthenticatedSession | und
   if (expiry === undefined || Number.isNaN(expiry.getTime())) {
     return undefined;
   }
-  return { id, userId, expiresAt: expiry.toISOString() };
+  return {
+    id,
+    userId,
+    expiresAt: expiry.toISOString(),
+    ...(includeAccountProfile &&
+      typeof name === "string" &&
+      typeof email === "string" &&
+      typeof emailVerified === "boolean" && { accountProfile: { name, email, emailVerified } }),
+  };
 }
 
 /** What an auth endpoint says when it fails: `refused` for a refusal, `action` names it. */
@@ -1108,7 +1123,7 @@ export class ControllerAdmissionVerifier implements AdmissionVerifier {
       }),
     );
     const response = session && "response" in session ? session.response : session;
-    const authenticatedSession = safeAuthenticatedSession(response);
+    const authenticatedSession = safeAuthenticatedSession(response, request.includeAccountProfile);
     if (authenticatedSession === undefined) {
       throw new AdmissionFailure(401, "UNAUTHENTICATED", "A valid controller session is required.");
     }
@@ -2038,6 +2053,38 @@ function controllerAuth(
       });
       return key ? serviceKeyDetails(key, options.installationId) : undefined;
     },
+    async listServiceKeys(principal, cursor) {
+      const pageSize = 50;
+      const context = await auth.$context;
+      // The development memory adapter sorts with localeCompare, but its gt uses JS string order.
+      const memoryCursor = database == null ? cursor : undefined;
+      const rows = await context.adapter.findMany<Parameters<typeof serviceKeyDetails>[0]>({
+        model: "apikey",
+        select: ["id", "configId", "referenceId", "metadata", "name", "expiresAt"],
+        where: [
+          { field: "configId", value: SERVICE_KEY_CONFIG },
+          { field: "referenceId", value: principal.id },
+          ...(cursor !== undefined && memoryCursor === undefined
+            ? [{ field: "id", operator: "gt" as const, value: cursor }]
+            : []),
+        ],
+        sortBy: { field: "id", direction: "asc" },
+        limit: memoryCursor === undefined ? pageSize + 1 : Number.MAX_SAFE_INTEGER,
+      });
+      const scanned =
+        memoryCursor === undefined
+          ? rows
+          : rows.filter((row) => row.id.localeCompare(memoryCursor) > 0);
+      const page = scanned.slice(0, pageSize);
+      const keys = page.flatMap((row) => {
+        const key = serviceKeyDetails(row, options.installationId);
+        return key && key.namespaceId === principal.namespaceId ? [key] : [];
+      });
+      return {
+        keys,
+        ...(scanned.length > pageSize ? { nextCursor: page[pageSize - 1]!.id } : {}),
+      };
+    },
     async revokeServiceKey(key) {
       // Better Auth recommends direct storage deletion for server-managed
       // revocation. Deletion also prevents a concurrent verification update
@@ -2199,6 +2246,25 @@ export async function createPostgresControllerAuth(
           : resolveOidcEnrollmentPolicy(provider.config.enrollment, defaultUserGroupIds),
     },
   }));
+  // Each provider's sign-in sets its mapped memberships, so no other provider can map or
+  // assign one. Resolution already refuses a provider's own groupIds.
+  const assignedGroupIds = new Set(
+    oidcProviders.flatMap(({ config }) => config.enrollment?.groupIds ?? []),
+  );
+  const mappedGroupIds = new Set<string>();
+  for (const groupId of oidcProviders.flatMap(({ config }) =>
+    config.enrollment === undefined ? [] : oidcMappedGroupIds(config.enrollment),
+  )) {
+    if (mappedGroupIds.has(groupId)) {
+      throw new Error(`OIDC enrollment groupMappings name Group ${groupId} in two providers.`);
+    }
+    if (assignedGroupIds.has(groupId)) {
+      throw new Error(
+        `OIDC enrollment groupMappings name Group ${groupId} from another provider's groupIds.`,
+      );
+    }
+    mappedGroupIds.add(groupId);
+  }
 
   const recoveryUserId = google?.recoveryUserId ?? oidcProviders[0]?.config.recoveryUserId;
   const guarded = recoveryUserId !== undefined;
@@ -2289,7 +2355,9 @@ export async function createPostgresControllerAuth(
                   clientId: oidc.clientId,
                   enrollment: {
                     createAccount: oidc.enrollment?.createAccount.enabled ?? false,
-                    assignGroups: (oidc.enrollment?.groupIds.length ?? 0) > 0,
+                    assignGroups:
+                      (oidc.enrollment?.groupIds.length ?? 0) > 0 ||
+                      oidc.enrollment?.groupMappings !== undefined,
                   },
                 },
               }),
@@ -2341,6 +2409,7 @@ export async function createPostgresControllerAuth(
     if (provider.config.enrollment !== undefined) {
       await persistence!.validateEnrollment({
         groupIds: provider.config.enrollment.groupIds,
+        groupMappings: { managed: oidcMappedGroupIds(provider.config.enrollment) },
         role: provider.config.enrollment.createAccount.role,
       });
     }

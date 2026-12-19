@@ -11,7 +11,7 @@ import {
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
 import { installTokenServiceDriver } from "../../apps/controller/src/composition/token-service.ts";
 import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
-import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
+import { RenewableAccessTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { ANY_EXECUTABLE } from "../../packages/contracts/src/index.ts";
 import { refreshCodexOAuthGrant } from "../../apps/controller/src/drivers/token-service/codex-device-authorization.ts";
@@ -151,7 +151,7 @@ test(
         current,
         state,
         undefined,
-        new OAuthAccountTokens(
+        new RenewableAccessTokens(
           state,
           secretDriver,
           controller.resolveConnectionClient.bind(controller),
@@ -172,7 +172,7 @@ test(
       namespaceId,
       displayName: "Static Template",
       mode: "static",
-      destinations: [{ method: "POST", host: "api.example.test", port: 443, path: "/v1/**" }],
+      destinations: [{ methods: ["POST"], host: "api.example.test", port: 443, path: "/v1/**" }],
     });
     assert.equal(staticTemplate.statusCode, 201, staticTemplate.body);
     // The OAuth caller must reject a static template without reserving a source or consent state.
@@ -195,11 +195,14 @@ test(
     const template = await first.inject("POST", "/connection-templates", {
       namespaceId,
       displayName: "Shared state OAuth",
-      mode: "manual",
-      issuer: consentIssuer,
-      authorizationUrl: `${consentIssuer}/authorize`,
-      tokenUrl: `${consentIssuer}/token`,
-      scopes: [],
+      mode: "oauth",
+      oauthMetadata: {
+        setup: "manual",
+        issuer: consentIssuer,
+        authorizationUrl: `${consentIssuer}/authorize`,
+        tokenUrl: `${consentIssuer}/token`,
+        scopes: [],
+      },
       destinations: [{ host: "api.example.test", path: "/v1/**" }],
     });
     assert.equal(template.statusCode, 201, template.body);
@@ -226,7 +229,7 @@ test(
       return {
         id: createHash("sha256").update(state).digest("hex"),
         callback:
-          new URL(template.json().data.current.redirectUri).pathname +
+          new URL(template.json().data.current.oauthMetadata.redirectUri).pathname +
           `?${new URLSearchParams({ state, error: "access_denied" })}`,
       };
     }
@@ -406,14 +409,13 @@ test(
     assert.equal(ready.private_state, null);
     assert.equal(ready.device_source_id, completed.json().data.source.id);
     const createdSources = await first.pool.query(
-      "SELECT id,type,owner_capability,token_service_instance_id,oauth_provenance FROM occ.credential_sources WHERE namespace_id=$1",
+      "SELECT id,type,token_service_instance_id,oauth_provenance FROM occ.credential_sources WHERE namespace_id=$1",
       [namespaceId],
     );
     assert.deepEqual(createdSources.rows, [
       {
         id: ready.device_source_id,
         type: "oauth2-refresh-token",
-        owner_capability: "token_service",
         token_service_instance_id: instanceId,
         oauth_provenance: "builtin_codex",
       },
@@ -676,7 +678,7 @@ test(
     assert.ok(revision?.credentialDeployment);
     assert.deepEqual(revision.sandboxPolicy?.additions ?? [], []);
     assert.deepEqual(
-      revision.credentialDeployment.injectionPolicies[0]?.allowedRequests,
+      revision.credentialDeployment.bindings[0]?.injectionPolicy.allowedRequests,
       revision.credentialDeployment.networkAccessPolicy.allowed.map((request) => ({
         ...request,
         presentation: { header: "authorization" },
@@ -691,7 +693,7 @@ test(
       [{ bindingRef: "model", sourceId, consumer: { kind: "model", providerId: "codex" } }],
     );
     assert.deepEqual(
-      revision.credentialDeployment.injectionPolicies[0]?.allowedRequests.map(
+      revision.credentialDeployment.bindings[0]?.injectionPolicy.allowedRequests.map(
         ({ binary, host, ports, requestPolicy }) => [binary, host, ports, requestPolicy],
       ),
       [
@@ -726,9 +728,7 @@ test(
       const retained = await app.state.read((view) =>
         view.credentialSources.findCredentialSource(namespaceId, sourceId),
       );
-      assert.ok(
-        retained?.ownerCapability === "token_service" && retained.type === "oauth2-refresh-token",
-      );
+      assert.ok(retained?.type === "oauth2-refresh-token");
       assert.equal(retained.state, "ready");
       assert.equal(retained.consent.revocationRequestedBy, undefined);
       assert.deepEqual(

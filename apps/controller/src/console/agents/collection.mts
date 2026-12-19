@@ -8,7 +8,7 @@ import type {
   NamespaceCallerPermissionsResponse,
 } from "@openclaw-enterprise/contracts";
 import type { Static } from "typebox";
-import { type RequestOptions, requestFailure } from "../api-client.mjs";
+import { GENERIC_DENIAL, type RequestOptions, requestFailure } from "../api-client.mjs";
 import { resourceActionIcon } from "../resource-actions.mjs";
 import {
   button,
@@ -29,12 +29,8 @@ import {
 } from "./lifecycle-confirmation.mjs";
 import { credentialRejectedAsk } from "./deployment-recovery.mjs";
 import {
-  agentCreateDenied,
   AGENT_DELETE_DENIED,
   AGENT_STOP_DENIED,
-  deleteRefused,
-  notIncluded,
-  stopRefused,
   unreadableCurrentVersion,
 } from "./access-reasons.mjs";
 import {
@@ -56,12 +52,11 @@ import {
 
 type AgentPermissions = Static<typeof AgentCallerPermissionsResponse>["data"];
 type RowAction = "stop" | "delete";
-// A refused row action. `text` is set for a refusal that is not about grants: the alert's text,
-// which the row's note repeats (finding D812).
+// A row refusal that requires Refresh. The row's note repeats the alert's text.
 interface RowRefusal {
   id: string;
   kind: RowAction;
-  text?: string;
+  text: string;
   requestId?: string | undefined;
 }
 
@@ -118,7 +113,7 @@ const REFUSAL_ID = "agent-row-refusal";
 // A refusal not about grants waits for Refresh. A refocus that rebuilds the list, because a
 // recheck read changed or a write made the list one it does not reuse, shows it again; any
 // other load drops it (finding D812).
-let keptRefusal: (RowRefusal & { text: string; namespaceId: string }) | null = null;
+let keptRefusal: (RowRefusal & { namespaceId: string }) | null = null;
 const UNREADABLE = "unreadable";
 const NEWER_UNREADABLE = "newer-unreadable";
 type CurrentVersion = AgentRevisionMetadata | typeof UNREADABLE | typeof NEWER_UNREADABLE | null;
@@ -295,14 +290,8 @@ export function renderAgentList(context: AgentListContext) {
   // Agents whose last row action had a conflicting or unconfirmed outcome. Their actions stay
   // disabled until Refresh rereads the list, so the console never repeats an uncertain write.
   const unsettled = new Set<string>();
-  // The row action whose last write the API refused (403). Its icon is described by the alert
-  // above the table, which can sit far from the row on a narrow screen (finding 2952).
+  // The last refused row action and its alert above the table.
   let refusal: RowRefusal | null = null;
-  // Every refused row action ("<id> <kind>"), with the count of permission reads started before
-  // it. Each stays unavailable, and the row's note under its icons names the grant, until a read
-  // started after it allows that action (finding 2955), as on the Agent page.
-  const refusedActions = new Map<string, number>();
-  let permissionReadsStarted = 0;
   // Keep the latest readable outcome for the Stop confirmation copy. It cannot establish
   // whether newer work exists: a queued deployment may be hidden by revision read permissions.
   const latestDeployments = new Map<string, string>();
@@ -320,9 +309,8 @@ export function renderAgentList(context: AgentListContext) {
       cell: HTMLTableCellElement;
     }
   >();
-  // Advisory caller permissions per Agent, read as on Agent detail. A refusal disables that
-  // row's icon before confirmation; a failed read keeps the usual path, and the API still
-  // authorizes every write.
+  // Advisory caller permissions per Agent. A denial hides the corresponding row action.
+  // A failed read keeps the usual path, and the API still authorizes every write.
   const permissionReads = new Map<string, RowReads>();
   // Each row's permission answer as it settles (null when it failed), for text that depends on it.
   const permissionAnswers = new Map<string, Promise<AgentPermissions | null>>();
@@ -330,55 +318,115 @@ export function renderAgentList(context: AgentListContext) {
   type RestrictDialog = (id: string, answer: AgentPermissions) => void;
   let restrictOpenDialog: RestrictDialog | null = null;
   let dismissOpenDialog: (() => void) | null = null;
-  // The page renders with the caller's permission answer, so Create Agent is never painted
-  // enabled and then refused, and the note never pushes the table down (finding 1517). Gating
-  // only: the API still authorizes creation, so an unknown answer keeps the control.
+  // Namespace permission advice hides Create Agent on denial. An unknown answer keeps the
+  // control because the API authorizes creation.
   const createDenied = context.permissions?.agents?.create === false;
   // A Namespace that is not ready names its status here, so the first sign is never a refused
   // Secret or submit, and one that takes no new Agent never invites creating one (finding 1895).
   let notReady = namespaceCreation(context.namespace);
-  const create = button("Create Agent", () => context.navigate("agents/new"), {
-    tone: "primary",
+  const create = createDenied
+    ? null
+    : button("Create Agent", () => context.navigate("agents/new"), { tone: "primary" });
+  const namespaceNote = element("p", {
+    className: "status",
+    id: "namespace-not-ready",
+    role: "status",
   });
-  const createDeniedNote = element(
-    "p",
-    { className: "muted", role: "status", id: "agents-create-denied" },
-    agentCreateDenied(context.permissions),
+  const namespaceHelp = element("div", {
+    className: "agent-namespace-help",
+    id: "agent-namespace-help",
+    popover: "auto",
+  });
+  const helpButton = element(
+    "button",
+    {
+      type: "button",
+      className: "agent-namespace-help-button",
+      "aria-label": "About Namespace provisioning",
+      "data-refocus-key": "namespace-provisioning-help",
+      "data-refocus-fallback": "agent-search",
+      popovertarget: namespaceHelp.id,
+      hidden: true,
+    },
+    element("span", { "aria-hidden": "true" }, "i"),
   );
+  const namespaceStatus = element(
+    "div",
+    { className: "agent-namespace-status" },
+    namespaceNote,
+    helpButton,
+    namespaceHelp,
+  );
+
+  function renderNamespaceStatus(namespace: Namespace | null | undefined) {
+    const provisioning = namespace?.status === "provisioning";
+    const ready = namespace?.status === "ready";
+    namespaceStatus.classList.toggle("is-provisioning", provisioning);
+    namespaceNote.dataset.tone = ready ? "success" : "warning";
+    if (provisioning || ready) {
+      const canSaveDraft = provisioning && !notReady?.blocked && !createDenied;
+      let summary = "Agent deployment waits for setup to finish.";
+      if (ready) {
+        summary = "Agents can now be deployed.";
+      } else if (canSaveDraft) {
+        summary = "Save drafts now. Deploy after setup.";
+      } else if (notReady?.blocked && create) {
+        summary = "Create Agents after setup finishes.";
+      }
+      namespaceNote.replaceChildren(
+        element("span", { className: "agent-namespace-icon", "aria-hidden": "true" }),
+        element(
+          "span",
+          {},
+          element("strong", {}, ready ? "Namespace ready" : "Namespace provisioning"),
+          " ",
+          element("span", { className: "agent-namespace-summary" }, summary),
+        ),
+      );
+      if (provisioning) {
+        namespaceHelp.replaceChildren(
+          element("strong", {}, "About Namespace provisioning"),
+          element(
+            "p",
+            {},
+            "The Namespace becomes ready when its setup finishes. Check its status on the Namespaces page. If setup takes longer than expected, ask an operator to check it.",
+          ),
+        );
+        if (canSaveDraft) {
+          namespaceHelp.append(
+            element("p", {}, "You can save drafts that need no new Credential Source or sign-in."),
+          );
+        }
+      }
+    } else {
+      setText(namespaceNote, notReady?.note ?? "");
+    }
+    if (!provisioning && !helpButton.hidden) {
+      const helpHadFocus = document.activeElement === helpButton;
+      namespaceHelp.hidePopover();
+      if (helpHadFocus) {
+        search.focus({ preventScroll: true });
+      }
+    }
+    helpButton.hidden = !provisioning;
+  }
   // A disabled Create Agent names its reason (UX plan A2) and stays in the Tab order while it
   // shows (finding 2899), and a provisioning Namespace still takes drafts, so Create Agent stays
   // enabled and says why nothing deploys yet (finding 1990).
   const describeCreate = () => {
-    const reasons = [
-      ...(createDenied ? ["agents-create-denied"] : []),
-      ...(notReady ? ["namespace-not-ready"] : []),
-    ];
-    if (reasons.length) {
-      create.setAttribute("aria-describedby", reasons.join(" "));
+    if (!create) {
+      return;
+    }
+    if (notReady) {
+      create.setAttribute("aria-describedby", namespaceNote.id);
     } else {
       create.removeAttribute("aria-describedby");
     }
-    setUnavailable(
-      create,
-      createDenied || notReady?.blocked === true,
-      createDenied ? createDeniedNote : notReadyNoteShown ? notReadyNote : null,
-    );
+    setUnavailable(create, notReady?.blocked === true, notReady ? namespaceNote : null);
   };
-  // The Namespace status block (dom.mjs statusBlock's markup), a polite status on load.
-  const namespaceNote = (tone: "warning" | "success", text: string) =>
-    element(
-      "p",
-      {
-        className: "status",
-        "data-tone": tone,
-        role: "status",
-        ...(tone === "warning" ? { id: "namespace-not-ready" } : {}),
-      },
-      text,
-    );
-  let notReadyNote = notReady ? namespaceNote("warning", notReady.note) : null;
-  // Only a note shown at first paint is replaced in place later (showNamespace).
-  const notReadyNoteShown = notReadyNote !== null;
+  if (notReady) {
+    renderNamespaceStatus(context.namespace);
+  }
   describeCreate();
   view.replaceChildren(
     element(
@@ -389,8 +437,7 @@ export function renderAgentList(context: AgentListContext) {
       nameHints,
       create,
     ),
-    ...(notReadyNote ? [notReadyNote] : []),
-    ...(createDenied ? [createDeniedNote] : []),
+    ...(notReady ? [namespaceStatus] : []),
     feedback,
     rows,
   );
@@ -638,9 +685,7 @@ export function renderAgentList(context: AgentListContext) {
   }) {
     const previous = refusal;
     refusal = refused ?? null;
-    keptRefusal = refused?.text
-      ? { ...refused, text: refused.text, requestId, namespaceId: context.namespaceId }
-      : null;
+    keptRefusal = refused ? { ...refused, requestId, namespaceId: context.namespaceId } : null;
     feedback.replaceChildren(
       ...(notice ? [statusBlock("info", null, notice)] : []),
       ...(error
@@ -690,8 +735,11 @@ export function renderAgentList(context: AgentListContext) {
       // reason to read, sends focus to the name.
       controls[kind].focus();
     } else {
-      // At a narrow width the name is scrolled out of view; keep the table where it was.
       controls.name.focus({ preventScroll: true });
+      // A removed action can leave the focused name clipped by the scrolled table.
+      if (!controls[kind]) {
+        controls.name.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
     }
   }
 
@@ -706,7 +754,6 @@ export function renderAgentList(context: AgentListContext) {
     }
     const row = rowReads();
     permissionReads.set(item.id, row);
-    const started = ++permissionReadsStarted;
     const read = context
       .request(`${agentRequestPath(item.id)}/permissions`, { ...rowRead, signal: row.signal })
       .then((result) => result as AgentPermissions);
@@ -717,23 +764,12 @@ export function renderAgentList(context: AgentListContext) {
     );
     void read.then(
       (answer) => {
-        if (!context.isCurrent()) {
+        if (!context.isCurrent() || permissionReads.get(item.id) !== row) {
           return;
         }
         const previous = permissions.get(item.id);
         permissions.set(item.id, answer);
-        let lifted = false;
-        for (const [kind, permission] of [
-          ["stop", "operate"],
-          ["delete", "delete"],
-        ] as const) {
-          const key = `${item.id} ${kind}`;
-          if (answer[permission] === true && (refusedActions.get(key) ?? started) < started) {
-            refusedActions.delete(key);
-            lifted = true;
-          }
-        }
-        if (restricts(answer) || restricts(previous) || lifted) {
+        if (restricts(answer) || restricts(previous)) {
           restrictOpenDialog?.(item.id, answer);
           updateRowActions(item.id);
         }
@@ -763,9 +799,16 @@ export function renderAgentList(context: AgentListContext) {
     let text;
     let refused;
     if (error.status === 403 && grantRefusal(cause)) {
-      text = kind === "stop" ? stopRefused(item.name) : deleteRefused(item.name);
-      refused = { id: item.id, kind };
-      refusedActions.set(`${item.id} ${kind}`, permissionReadsStarted);
+      const reason = error.serverMessage ?? "The server refused the request.";
+      const help =
+        error.serverMessage === undefined || error.serverMessage === GENERIC_DENIAL
+          ? " Ask an Installation administrator to review this request."
+          : "";
+      text = `Could not ${kind} ${item.name}. ${reason}${help}`;
+      // Recheck the exact row. A write can be refused even when the caller's permission still
+      // allows the action. Retire the old read so it cannot replace the fresh answer.
+      permissionReads.get(item.id)?.retire();
+      permissionReads.delete(item.id);
     } else if (error.status === 400 || error.status === 429) {
       text = `Could not ${kind === "stop" ? "stop" : "delete"} ${item.name}. ${describeFailure(cause, { mutation: true })}`;
     } else {
@@ -948,53 +991,20 @@ export function renderAgentList(context: AgentListContext) {
     // to stop that work, even with no selected version.
     const neverStarted = stopped && !item.activeRevisionId;
     const allowed = permissions.get(item.id);
-    const refusedHere = (kind: RowAction) => refusedActions.has(`${item.id} ${kind}`);
-    const canStop = neverStarted || (allowed?.operate !== false && !refusedHere("stop"));
-    const canDelete = allowed?.delete !== false && !refusedHere("delete");
+    const canStop = !neverStarted && allowed?.operate !== false;
+    const canDelete = allowed?.delete !== false;
     // A refusal not about grants leaves the row waiting for Refresh. The alert above the table
     // can be far above the row on a narrow screen, so the row's note points to it and repeats it
     // for assistive technology, and both icons stay reachable, described by it (finding D812).
-    const held =
-      unsettled.has(item.id) && refusal?.id === item.id && refusal.text !== undefined
-        ? refusal
-        : null;
+    const held = unsettled.has(item.id) && refusal?.id === item.id ? refusal : null;
     // Other unsettled rows wait for Refresh with only the alert, natively disabled.
     const waiting = unsettled.has(item.id) && !held;
-    const stopBlocked = !canStop || held !== null;
-    const deleteBlocked = !canDelete || held !== null;
-    const noteId = `agent-row-note-${item.id}`;
-    // The icons are described by the reason alone, not by the line that repeats its grant.
     const reasonId = `agent-row-reason-${item.id}`;
     const badgeId = `agent-row-badge-${item.id}`;
-    // The note names the grant and who gives it (findings 2539, 2548). Its reserved line fits
-    // only the grant, so the line shows that and the whole reason is its tooltip and what
-    // assistive technology reads.
-    let restriction = null;
-    let grant = null;
-    if (held) {
-      restriction = held.text ?? null;
-      grant = held.kind === "stop" ? "Not stopped: see above" : "Not deleted: see above";
-    } else if (!canStop && !canDelete) {
-      restriction = notIncluded(
-        "stopping or deleting this Agent",
-        "Agent operate and Agent delete on it",
-      );
-      // "Needs Agent operate and delete" overflows the reserved line on a 1280-pixel viewport;
-      // the tooltip and the description name both grants in full.
-      grant = "Needs operate and delete";
-    } else if (!canStop) {
-      restriction = AGENT_STOP_DENIED;
-      grant = "Needs Agent operate";
-    } else if (!canDelete) {
-      restriction = AGENT_DELETE_DENIED;
-      grant = "Needs Agent delete";
-    }
-    // A blocked icon whose refusal is the alert above the table is described by that alert,
-    // which names the Agent and keeps the Request ID; any other by the row's reason.
-    const reasonOf = (blocked: boolean, kind: RowAction) =>
-      !blocked ? null : refusal?.id === item.id && refusal.kind === kind ? REFUSAL_ID : reasonId;
-    const describedBy = (blocked: boolean, badge: string | null, kind: RowAction) => {
-      const ids = [reasonOf(blocked, kind), badge].filter(Boolean);
+    const reasonOf = (kind: RowAction) =>
+      held ? (held.kind === kind ? REFUSAL_ID : reasonId) : null;
+    const describedBy = (badge: string | null, kind: RowAction) => {
+      const ids = [reasonOf(kind), badge].filter(Boolean);
       return ids.length ? { "aria-describedby": ids.join(" ") } : {};
     };
     // The row's Deleting or Stop requested badge (render).
@@ -1004,11 +1014,10 @@ export function renderAgentList(context: AgentListContext) {
     // An icon unavailable for a reason the row shows, the note or the badge, stays in the Tab
     // order with it (finding 2899); one waiting on Refresh after an uncertain write has only the
     // alert above the table, and is natively disabled.
-    const reasonFor = (blocked: boolean, badge: boolean, kind: RowAction) =>
-      reasonOf(blocked, kind) ?? (badge && badgeShown ? badgeId : null);
-    const stop = neverStarted
-      ? null
-      : button(
+    const reasonFor = (badge: boolean, kind: RowAction) =>
+      reasonOf(kind) ?? (badge && badgeShown ? badgeId : null);
+    const stop = canStop
+      ? button(
           resourceActionIcon("stop"),
           (event) => confirmAction(item, "stop", event.currentTarget as HTMLButtonElement),
           {
@@ -1019,41 +1028,45 @@ export function renderAgentList(context: AgentListContext) {
             // A rebuilt row whose Stop is gone or disabled gives focus to its name (finding 2967).
             "data-refocus-fallback": `${item.id} name`,
             // A deleting or Stop requested badge explains a stopped Agent's disabled icon.
-            ...describedBy(stopBlocked, stopped ? badgeId : null, "stop"),
+            ...describedBy(stopped ? badgeId : null, "stop"),
           },
-        );
+        )
+      : null;
     if (stop) {
+      setUnavailable(stop, !available || stopped, waiting ? null : reasonFor(stopped, "stop"));
+    }
+    const remove = canDelete
+      ? button(
+          resourceActionIcon("delete"),
+          (event) => confirmAction(item, "delete", event.currentTarget as HTMLButtonElement),
+          {
+            className: "icon-button",
+            "aria-label": `Delete ${item.name}`,
+            title: "Delete Agent",
+            "data-refocus-key": `${item.id} delete`,
+            "data-refocus-fallback": `${item.id} name`,
+            ...describedBy(item.status === "deleting" ? badgeId : null, "delete"),
+          },
+        )
+      : null;
+    if (remove) {
       setUnavailable(
-        stop,
-        !available || stopped || !canStop,
-        waiting ? null : reasonFor(stopBlocked, stopped, "stop"),
+        remove,
+        !available,
+        waiting ? null : reasonFor(item.status === "deleting", "delete"),
       );
     }
-    const remove = button(
-      resourceActionIcon("delete"),
-      (event) => confirmAction(item, "delete", event.currentTarget as HTMLButtonElement),
-      {
-        className: "icon-button",
-        "aria-label": `Delete ${item.name}`,
-        title: "Delete Agent",
-        "data-refocus-key": `${item.id} delete`,
-        "data-refocus-fallback": `${item.id} name`,
-        ...describedBy(deleteBlocked, item.status === "deleting" ? badgeId : null, "delete"),
-      },
-    );
-    setUnavailable(
-      remove,
-      !available || !canDelete,
-      waiting ? null : reasonFor(deleteBlocked, item.status === "deleting", "delete"),
-    );
-    // The note's line is reserved from the first paint, so advice that lands later only fills it.
     const note = element(
       "span",
-      { className: "row-action-note", id: noteId, ...(restriction ? { title: restriction } : {}) },
-      ...(restriction
+      { className: "row-action-note", ...(held?.text ? { title: held.text } : {}) },
+      ...(held?.text
         ? [
-            element("span", { "aria-hidden": "true" }, grant ?? ""),
-            element("span", { className: "visually-hidden", id: reasonId }, restriction),
+            element(
+              "span",
+              { "aria-hidden": "true" },
+              held.kind === "stop" ? "Not stopped: see above" : "Not deleted: see above",
+            ),
+            element("span", { className: "visually-hidden", id: reasonId }, held.text),
           ]
         : []),
     );
@@ -1062,12 +1075,7 @@ export function renderAgentList(context: AgentListContext) {
 
   function actionCellContent(actions: ReturnType<typeof rowActions>) {
     return [
-      element(
-        "div",
-        { className: "resource-row-actions" },
-        actions.stop ?? element("span", { className: "icon-button-spacer" }),
-        actions.delete,
-      ),
+      element("div", { className: "resource-row-actions" }, actions.stop, actions.delete),
       actions.note,
     ];
   }
@@ -1111,6 +1119,17 @@ export function renderAgentList(context: AgentListContext) {
     retireHidden(deployments, shown, (reads) => reads.row);
     retireHidden(permissionReads, shown, (row) => row);
     if (!matches.length) {
+      let emptyMessage: string | undefined;
+      if (query) {
+        emptyMessage = "Try another name or ID.";
+      } else if (createDenied) {
+        emptyMessage = "Agents you can read in this Namespace appear here.";
+      } else if (notReady?.blocked && context.namespace?.status !== "provisioning") {
+        emptyMessage = "Agents cannot be created in this Namespace.";
+      } else if (!notReady) {
+        emptyMessage =
+          "Create an Agent in this Namespace using an editable Configuration template.";
+      }
       rows.replaceChildren(
         element(
           "section",
@@ -1120,21 +1139,7 @@ export function renderAgentList(context: AgentListContext) {
             {},
             query ? "No matching Agents" : createDenied ? "No Agents to show" : "No Agents yet",
           ),
-          element(
-            "p",
-            {},
-            query
-              ? "Try another name or ID."
-              : createDenied
-                ? "Agents you can read in this Namespace appear here."
-                : notReady?.blocked
-                  ? context.namespace?.status === "provisioning" && !notReady.missing
-                    ? "You can create Agents here once this Namespace is ready."
-                    : "Agents cannot be created in this Namespace."
-                  : notReady
-                    ? "You can save an Agent draft here now. It can be deployed once this Namespace is ready."
-                    : "Create an Agent in this Namespace using an editable Configuration template.",
-          ),
+          emptyMessage ? element("p", {}, emptyMessage) : null,
         ),
       );
       return;
@@ -1147,14 +1152,10 @@ export function renderAgentList(context: AgentListContext) {
         element(
           "tr",
           {},
-          ...[
-            "Agent",
-            "Execution mode",
-            "Current version",
-            "Latest deployment",
-            "Created",
-            "Actions",
-          ].map((label) => element("th", { scope: "col" }, label)),
+          ...["Agent", "Execution mode", "Current version", "Latest deployment", "Created"].map(
+            (label) => element("th", { scope: "col" }, label),
+          ),
+          element("th", { scope: "col", className: "agent-actions-heading" }, "Actions"),
         ),
       ),
     );
@@ -1367,16 +1368,8 @@ export function renderAgentList(context: AgentListContext) {
         context.namespace = namespace;
       }
       notReady = namespace ? namespaceCreation(namespace) : NAMESPACE_MISSING;
-      // A ready Namespace says so where the warning was. The list holds no field being edited,
-      // so the note keeps its own height (Create Agent keeps the warning's, finding 2024).
-      const replacement = notReady
-        ? namespaceNote("warning", notReady.note)
-        : namespaceNote(
-            "success",
-            "Namespace status: Ready. Agents created here can be deployed now.",
-          );
-      notReadyNote?.replaceWith(replacement);
-      notReadyNote = replacement;
+      // Keep the live region mounted so assistive technology announces the status change.
+      renderNamespaceStatus(namespace);
       describeCreate();
       if (!namespace) {
         // A lost Namespace also removes its retained rows, so search cannot reveal them again.

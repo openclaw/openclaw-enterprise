@@ -21,16 +21,22 @@ export function withConnectionCallback(
   publicOrigin: string | undefined,
 ): ConnectionTemplate {
   const version = template.current;
-  if (!publicOrigin || version.mode === "static" || !version.configured) {
+  if (!publicOrigin || version.mode !== "oauth" || !version.oauthMetadata.configured) {
     return template;
   }
   return {
     ...template,
-    current: { ...version, redirectUri: publicOrigin + connectionCallbackPath(version) },
+    current: {
+      ...version,
+      oauthMetadata: {
+        ...version.oauthMetadata,
+        redirectUri: publicOrigin + connectionCallbackPath(version.oauthMetadata),
+      },
+    },
   };
 }
 
-type TemplateHandler = (input: {
+export type InstallationResourceHandler = (input: {
   controller: OpenClawController;
   meta: { requestId: string };
   publicOrigin: string | undefined;
@@ -40,11 +46,16 @@ type TemplateHandler = (input: {
   request: FastifyRequest;
   reply: FastifyReply;
   mutationEvent: (
-    details: { connectionTemplateId: string } | { credentialClientId: string },
+    details:
+      | { connectionTemplateId: string }
+      | { credentialClientId: string }
+      | { modelProviderId: string },
   ) => AuditEvent;
 }) => Promise<void>;
 
-export const connectionTemplateHandlers: Partial<Record<OccApiOperationId, TemplateHandler>> = {
+export const connectionTemplateHandlers: Partial<
+  Record<OccApiOperationId, InstallationResourceHandler>
+> = {
   async listConnectionTemplates({ publicOrigin, meta, controller, actorId, reply }) {
     const data = (await controller.listConnectionTemplates(actorId)).map((template) =>
       withConnectionCallback(template, publicOrigin),

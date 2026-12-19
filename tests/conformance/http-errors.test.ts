@@ -48,7 +48,6 @@ import {
   PluginDiscoveryError,
   PluginPolicyValidationError,
   PostgresCommitOutcomeUnknownError,
-  ProtectedExecutionNetworkPolicyError,
   RepositoryBindingSelectionError,
   RepositoryGitProfileUnsupportedError,
   RepositoryGitSenderUnqualifiedError,
@@ -63,7 +62,6 @@ import {
   ServiceAccountBackendBindingError,
   ServiceAccountCredentialSecretExistsError,
   ServiceAccountDriverNotConfiguredError,
-  StoredCredentialSourceConfigError,
   TokenServiceSourceInputError,
   type TokenServiceSourceInputReason,
 } from "../../packages/occ/src/index.ts";
@@ -78,7 +76,6 @@ import {
   namespaceListDenied,
   RESOURCE_CONFLICT,
   RESOURCE_NOT_FOUND,
-  storedCredentialSourceConfig,
   dedicatedOpenClawSandboxRefusal,
 } from "../helpers/refusal-text.mjs";
 import {
@@ -246,16 +243,6 @@ const cases = [
     },
   ],
   [
-    "network policy additions refused at save explain how to clear the rules",
-    new ProtectedExecutionNetworkPolicyError(),
-    {
-      status: 409,
-      code: "SANDBOX_POLICY_PROTECTED_EXECUTION",
-      message:
-        "The active version has a fixed network policy. Clear the saved additions before deploying again.",
-    },
-  ],
-  [
     "a git-write deploy on a Credential Proxy with no qualified sender names the alternatives",
     new RepositoryGitSenderUnqualifiedError(),
     {
@@ -333,25 +320,6 @@ const cases = [
       code: "DEPENDENCY_UNAVAILABLE",
       message:
         "GitHub access could not be prepared. Verify that the registered GitHub App is installed for the selected repositories, then retry.",
-    },
-  ],
-  [
-    "a stored credential source that breaks a later Gateway rule names the replacement",
-    new StoredCredentialSourceConfigError("token_url"),
-    {
-      status: 409,
-      code: "RESOURCE_CONFLICT",
-      message: storedCredentialSourceConfig("token_url"),
-    },
-  ],
-  [
-    "a stored openai credential source with removed base_url names the supported replacement and rollout order",
-    new StoredCredentialSourceConfigError("base_url"),
-    {
-      status: 409,
-      code: "RESOURCE_CONFLICT",
-      message:
-        "Saved config.base_url was removed. If supported, register a replacement for the same URL. Its config.authorized_base_url must permit the destination selected by the Agent revision. Rebind and redeploy Agents, then delete the old source once unused.",
     },
   ],
   [
@@ -1171,6 +1139,7 @@ for (const [name, error, expected] of cases) {
 // listed here with where it comes from, so a new one fails this test until someone decides which
 // it is.
 const NOT_PROVISIONING_REFUSALS = [
+  "CREDENTIAL_ISSUANCE_FAILED", // Only initial issuance during POST /credential-sources.
   // Discovery and runtime log reads, never a provisioning request.
   "CHANNEL_DIRECTORY_INVALID_RESPONSE",
   "CHANNEL_DIRECTORY_UNAVAILABLE",

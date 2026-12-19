@@ -11,7 +11,10 @@ import {
   setDescription,
   setUnavailable,
 } from "./dom.mjs";
-import { openStaticCredentialSourceDialog } from "./credential-source-dialog.mjs";
+import {
+  openCredentialSourceDialog,
+  type SourceEnrollmentTemplate,
+} from "./credential-source-dialog.mjs";
 import type { createDraftStore } from "./drafts.mjs";
 import type { NamespacePageContext } from "./namespaces.mjs";
 
@@ -67,6 +70,7 @@ export function createCredentialSourcePicker<Criteria>(
     loadOnFocus?: boolean;
     listLabel?: string;
     eligible(source: CredentialSourceSummary, criteria: Criteria | undefined): boolean;
+    sourceLabel?(source: CredentialSourceSummary, criteria: Criteria | undefined): string;
     listStatus(hasEligible: boolean, criteria: Criteria | undefined): string;
     listFailure(cause: unknown): string;
     // Return false for a choice that stays in the picker, such as OAuth sign-in.
@@ -142,7 +146,11 @@ export function createCredentialSourcePicker<Criteria>(
         options.addNew ? "Choose a saved credential" : "Choose a Credential Source",
       ),
       ...eligible.map((source) =>
-        element("option", { value: source.id }, `${source.name} · ${source.id}`),
+        element(
+          "option",
+          { value: source.id },
+          `${options.sourceLabel?.(source, criteria) ?? source.name} · ${source.id}`,
+        ),
       ),
     ];
     if (
@@ -372,6 +380,7 @@ export function createStaticCredentialSourcePicker<Criteria = never>(
       listFailure(cause: unknown): string;
     };
     enrollmentPreset?(): "openai" | "codex-pat" | undefined;
+    onAddNew?(createSource: (template: SourceEnrollmentTemplate) => void): void;
     enrollmentAllowed?(): boolean;
     onChange(source: CredentialSourceReference | null): void;
     onPending(pending: boolean): void;
@@ -400,7 +409,10 @@ export function createStaticCredentialSourcePicker<Criteria = never>(
     },
     id,
     label,
-    addNew: { label: "Add new credential…", onCreate: openCreate },
+    addNew: {
+      label: "Add new credential…",
+      onCreate: () => (options.onAddNew ? options.onAddNew(openCreate) : openCreate()),
+    },
     initial,
     ...(options.criteria === undefined ? {} : { criteria: options.criteria }),
     loadOnFocus: options.loadOnFocus ?? false,
@@ -422,11 +434,12 @@ export function createStaticCredentialSourcePicker<Criteria = never>(
       feedback.textContent = `The credential save for "${unresolvedName}" could not be confirmed. Check Credential Sources and the credential owner, then reload this page before creating another Source.`;
     }
   }
-  function openCreate() {
+  function openCreate(template?: SourceEnrollmentTemplate) {
     const preset = options.enrollmentPreset?.();
-    openStaticCredentialSourceDialog(context, {
+    openCredentialSourceDialog(context, {
       anchor: picker.control,
       preset,
+      template,
       deliveryHint: options.deliveryHint,
       onBusy(pending) {
         options.onPending(pending);

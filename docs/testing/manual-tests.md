@@ -6,6 +6,11 @@ last_verified: "2026-11-04"
 
 # Manual tests
 
+Review the [Credential Proxy limits](../reference/drivers/credential-proxy.md#limits)
+before supplying any test credentials. Use only synthetic credentials for
+plaintext requests. OpenShell 0.1.11 can inject a credential into a matching
+HTTP request on port 443.
+
 These lanes have no configured recurring GitHub runs and are excluded from
 `ci`, `full`, and Full Integration dispatch. Select a lane explicitly after
 completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#results-and-cleanup).
@@ -28,10 +33,11 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
   checks, remove GitHub passthrough, set `sandboxNetworkPolicyDefaults: []`
   before deploying and set the test variable to `off`.
 
-- For the read-only public Repository metadata case, use two public repositories
-  in the same prepared Installation and add `/usr/bin/curl` and `api.github.com:443`
-  to the Sandbox network ceiling. Use the same model Source, OpenShell, and GitHub App
-  inputs with the write and TCP inputs omitted. Run the named case directly:
+- For [public repository metadata](../reference/repository-credentials/access-levels.md#public-repository-metadata),
+  use two public repositories, an empty Sandbox network ceiling and no ordinary
+  GitHub rules. Reuse the model Source, OpenShell and GitHub App inputs.
+  Omit write and TCP inputs. This case uses curl and Node for the selected GET.
+  It checks denial of `HEAD`, the commits subpath and the other repository.
 
   ```sh
   OCC_TEST_OPENSHELL_TOKEN_SERVICE_GIT_AGENT_PUBLIC_METADATA_REAL=1 \
@@ -105,8 +111,8 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
 
   Use a Namespace with no Agents. Supply its ID, a disposable Source ID and an authorized model in the manifest variables. **Both cases delete the Source during cleanup, even if deployment fails.**
 
-  - **OpenClaw (default)** uses a static OpenAI Source. Admit `api.openai.com:443` for the runtime Node.js executable. The test replaces the Source key with synthetic material after a live turn.
-  - **Codex** uses a disposable account enrolled through device login. In the Installation network ceiling, admit `chatgpt.com:443` for exactly one Codex executable that matches the runtime. Grant the service key access to Sandbox logs. Set `OCC_TEST_OPENSHELL_TOKEN_SERVICE_AGENT_HARNESS=codex`. Put the expected Source owner’s principal ID in `OCC_TEST_OPENSHELL_TOKEN_SERVICE_AGENT_DISPOSABLE_OWNER_PRINCIPAL_ID`. After a live turn, the test forces renewal, checks the updated Provider version on the same Sandbox and verifies another turn with a fresh model request.
+  - **OpenClaw (default)** uses a static OpenAI Source. The [preset](../reference/credential-sources/managed-static.md#openai-api-key) approves the model route without a network ceiling entry. The test replaces the Source key with synthetic material after a live turn.
+  - **Codex** uses a disposable account enrolled through device login. The [built-in model routes](../reference/credential-sources.md#codex-account-model-requests) need no network ceiling entry. Grant the service key access to Sandbox logs. Set `OCC_TEST_OPENSHELL_TOKEN_SERVICE_AGENT_HARNESS=codex`. Put the expected Source owner’s principal ID in `OCC_TEST_OPENSHELL_TOKEN_SERVICE_AGENT_DISPOSABLE_OWNER_PRINCIPAL_ID`. After a live turn, the test forces renewal, checks the updated Provider version on the same Sandbox and verifies another turn with a fresh model request.
 
   The original Codex token may still be valid. To wait for its expiry before the second turn, set `OCC_TEST_OPENSHELL_TOKEN_SERVICE_AGENT_WAIT_FOR_EXPIRY=1` and start within 20 minutes of the first token’s expiry, before automatic renewal.
 
@@ -196,6 +202,11 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
   retirement, revoke test keys and remove owned resources. Check claim and
   volume disposition before retiring the guarded setup.
 
+- Run the [sandbox network policy scenario](sandbox-network-policy.md)
+  separately for each Driver. For a native Box check, use a synthetic key
+  and a controlled receiver. An allowed request outside the credential
+  route can carry the unchanged placeholder. Confirm that the receiver
+  gets no real key.
 - [`sandbox-github-actions`](sandbox-github-actions.md): real OpenShell and Strands Box Agents download logs and artifacts with managed credentials. The runner compares bytes with independent references.
 - Run [`strands-stock-model`](../../scripts/ci/test-suites/strands-stock-model.json)
   on a disposable [stock launcher](../reference/drivers/strands-box.md#stock-launcher-preview)

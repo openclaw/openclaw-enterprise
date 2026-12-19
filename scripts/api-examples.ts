@@ -5,12 +5,12 @@ import { AGENT_AUDIT_PROJECTION_VERSION } from "../packages/contracts/src/api/ag
 const uuid = "123e4567-e89b-42d3-a456-426614174000";
 const id = (prefix: string) => `${prefix}_${uuid}`;
 const time = "2026-10-01T12:00:00.000Z";
-const ceilingGrant = {
+const networkAddition = {
   id: "approved-service",
-  binary: "/usr/bin/python3.11",
   host: "service.example.com",
   ports: [{ from: 443, to: 443 }],
 };
+const ceilingGrant = { ...networkAddition, binary: "/**" };
 const installationCeiling = {
   installationId: id("ins"),
   version: 1,
@@ -296,7 +296,7 @@ const modelProviderSettings = {
   protocol: "openai-responses",
   models: [{ id: "research-model" }],
   defaultModelId: "research-model",
-  connectionTemplateId: inferenceConnectionTemplateId,
+  connectionTemplateIds: [inferenceConnectionTemplateId],
 };
 const modelProvider = {
   ...modelProviderSettings,
@@ -346,11 +346,14 @@ const oauthClient = {
   createdAt: time,
 };
 const connectionTemplateInput = {
-  mode: "manual",
-  issuer: oauthClient.issuer,
-  authorizationUrl: "https://accounts.example.com/authorize",
-  tokenUrl: "https://accounts.example.com/token",
-  scopes: ["profile.read"],
+  mode: "oauth",
+  oauthMetadata: {
+    setup: "manual",
+    issuer: oauthClient.issuer,
+    authorizationUrl: "https://accounts.example.com/authorize",
+    tokenUrl: "https://accounts.example.com/token",
+    scopes: ["profile.read"],
+  },
   destinations: [{ host: "api.example.com", port: 443, path: "/profile" }],
 };
 const createdConnectionTemplate = {
@@ -361,10 +364,14 @@ const createdConnectionTemplate = {
   current: {
     ...connectionTemplateInput,
     templateId: connectionTemplateId,
-    authorizationParameters: {},
-    configured: true,
-    useSharedCallback: false,
-    redirectUri: "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
+    mode: "oauth",
+    oauthMetadata: {
+      ...connectionTemplateInput.oauthMetadata,
+      authorizationParameters: {},
+      configured: true,
+      useSharedCallback: false,
+      redirectUri: "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
+    },
     version: 1,
     createdAt: time,
   },
@@ -379,8 +386,8 @@ const discovered = {
   resource: mcpServerUrl,
   issuers: [oauthClient.issuer],
   issuer: oauthClient.issuer,
-  authorizationUrl: connectionTemplateInput.authorizationUrl,
-  tokenUrl: connectionTemplateInput.tokenUrl,
+  authorizationUrl: connectionTemplateInput.oauthMetadata.authorizationUrl,
+  tokenUrl: connectionTemplateInput.oauthMetadata.tokenUrl,
   requestedScopes: ["profile.read"],
   resourceScopes: ["profile.read"],
   tokenEndpointAuthMethods: ["client_secret_basic"],
@@ -401,10 +408,10 @@ const oauthSource = {
     version: 2,
     oauthClientId,
     ownerPrincipalId: userId,
-    requestedScopes: connectionTemplateInput.scopes,
-    grantedScopes: connectionTemplateInput.scopes,
+    requestedScopes: connectionTemplateInput.oauthMetadata.scopes,
+    grantedScopes: connectionTemplateInput.oauthMetadata.scopes,
     issuer: oauthClient.issuer,
-    tokenUrl: connectionTemplateInput.tokenUrl,
+    tokenUrl: connectionTemplateInput.oauthMetadata.tokenUrl,
     clientId: oauthClient.clientId,
     destinations: connectionTemplateInput.destinations,
   },
@@ -455,6 +462,7 @@ export const parameterExamples = {
   key: "review-1",
   expectedConfigurationId: configurationId,
   expectedActiveRevisionId: revisionId,
+  expectedPlatformDrivers: '["reports"]',
   expectedGeneration: "1",
   development: "true",
   harnessOverrides: "{}",
@@ -492,7 +500,7 @@ export const parameterExamples = {
   limit: "20",
   cursor: "opaque-cursor-from-the-previous-response",
   code: "example-provider-code",
-  iss: connectionTemplateInput.issuer,
+  iss: connectionTemplateInput.oauthMetadata.issuer,
   state: "example-browser-bound-state",
   error: "access_denied",
   error_description: "The user declined sign-in.",
@@ -655,9 +663,9 @@ export const requestExamples = {
   pollSavedAgentDeviceAuthorization: {},
   provisionAgentRuntimeCredentials: {},
   updateInstallationSandboxNetworkPolicyCeiling: { expectedVersion: 1, rules: [ceilingGrant] },
-  updateAgentSandboxPolicy: { expectedVersion: 1, additions: [] },
+  updateAgentSandboxPolicy: { expectedVersion: 1, additions: [networkAddition] },
   validateInstallationSandboxNetworkPolicyCeiling: { expectedVersion: 1, rules: [ceilingGrant] },
-  validateAgentSandboxPolicy: { expectedVersion: 1, additions: [] },
+  validateAgentSandboxPolicy: { expectedVersion: 1, additions: [networkAddition] },
   applyAgentSandboxPolicy: { expectedVersion: 1, revisionId },
   TEMPORARY_API_WILL_BREAK_IN_FUTURE_setAgentSandboxPolicyEditing: { enabled: true },
   removeAgentStandingApproval: { expectedGeneration: 1 },
@@ -700,6 +708,14 @@ export const requestExamples = {
   confirmGoogleSignIn: { attemptId: "example".padEnd(43, "0") },
   confirmOidcSignIn: { attemptId: "example".padEnd(43, "0") },
   confirmNamedOidcSignIn: { attemptId: "example".padEnd(43, "0") },
+};
+
+const serviceKey = {
+  id: "key-docs-automation",
+  name: "Documentation automation",
+  namespaceId,
+  servicePrincipalId: principal.id,
+  expiresAt: "2026-10-02T12:00:00.000Z",
 };
 
 const idleCleanup = {
@@ -1092,6 +1108,7 @@ export const responseExamples = {
     configurationUpdate: true,
     delete: true,
     deploy: true,
+    deployGrantsSources: true,
     operate: true,
     readLogs: true,
     sandboxPolicyRead: true,
@@ -1101,6 +1118,34 @@ export const responseExamples = {
     capabilities: {
       modelCredentialSourcePresets: ["openai", "codex-pat"],
       openclaw: { executionModes: ["dedicated"] },
+    },
+  },
+  getAgentConfigurationSchema: {
+    runtime: { commit: "67f29364a94a82f93ca37e28f7e2d980ae05205a" },
+    schema: {
+      $schema: "http://json-schema.org/draft-07/schema#",
+      type: "object",
+      properties: {
+        gateway: {
+          type: "object",
+          properties: { port: { type: "integer", exclusiveMinimum: 0, maximum: 65535 } },
+          additionalProperties: false,
+        },
+      },
+      additionalProperties: false,
+    },
+    uiHints: {
+      gateway: {
+        advanced: true,
+        label: "Gateway",
+        order: 30,
+        docsUrl: "https://docs.openclaw.ai/gateway/configuration",
+      },
+      "gateway.port": {
+        advanced: false,
+        label: "Gateway Port",
+        help: "TCP port used by the gateway listener for API, web app, and channel-facing ingress paths.",
+      },
     },
   },
   getNamespaceCallerPermissions: {
@@ -1150,12 +1195,12 @@ export const responseExamples = {
     policy,
     editingEnabled: true,
     protectedExecution: false,
-    ceiling: [],
+    ceiling: [ceilingGrant],
     repositoryNetworkPolicyCeiling: [],
-    defaults: null,
-    capability: null,
+    defaults: {},
+    capability: { distinguishesExecutable: true, wildcards: true, portRanges: true, live: true },
   },
-  updateAgentSandboxPolicy: { ...policy, version: 2 },
+  updateAgentSandboxPolicy: { ...policy, version: 2, additions: [ceilingGrant] },
   applyAgentSandboxPolicy: {
     ...policy,
     application: {
@@ -1172,7 +1217,10 @@ export const responseExamples = {
     success: true,
     data: { rules: [ceilingGrant] },
   },
-  validateAgentSandboxPolicy: { success: true, data: { additions: [] } },
+  validateAgentSandboxPolicy: {
+    success: true,
+    data: { additions: [ceilingGrant], restrictions: [] },
+  },
   getAgentSandboxRecommendations: { recommendations: [], truncated: false },
   withdrawAgentCredentialSource: withdrawal,
   pushAgentCredentials: { results: [{ sourceId: source.id, outcome: "succeeded" }] },
@@ -1301,14 +1349,8 @@ export const responseExamples = {
     methodId: "method-recovery-password",
     principalId: "principal-recovery-administrator",
   },
-  createServiceKey: {
-    id: "key-docs-automation",
-    name: "Documentation automation",
-    key: "example-key-not-valid-for-authentication",
-    namespaceId,
-    servicePrincipalId: principal.id,
-    expiresAt: "2026-10-02T12:00:00.000Z",
-  },
+  listServiceKeys: { available: true, keys: [serviceKey] },
+  createServiceKey: { ...serviceKey, key: "example-key-not-valid-for-authentication" },
   revokeServiceKey: { id: "key-docs-automation", revoked: true },
   startGoogleSignIn: {
     attemptId: "example".padEnd(43, "0"),

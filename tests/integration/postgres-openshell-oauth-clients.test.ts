@@ -170,13 +170,16 @@ type Fixture = Awaited<ReturnType<typeof createFixture>>;
 
 async function createTemplate({ inject, issuer }: Fixture, namespaceId?: string) {
   const template = await inject("POST", "/connection-templates", {
-    mode: "manual",
     namespaceId,
     displayName: "Controlled OAuth issuer",
-    issuer: issuer.issuer,
-    authorizationUrl: issuer.authorizationUrl,
-    tokenUrl: issuer.tokenUrl,
-    scopes: ["read"],
+    mode: "oauth",
+    oauthMetadata: {
+      setup: "manual",
+      issuer: issuer.issuer,
+      authorizationUrl: issuer.authorizationUrl,
+      tokenUrl: issuer.tokenUrl,
+      scopes: ["read"],
+    },
     destinations: [{ host: "api.example.test", port: 443, path: "/resource" }],
   });
   assert.equal(template.statusCode, 201, template.body);
@@ -303,7 +306,7 @@ async function checkUnpublishedSource(fixture: Fixture, location: URL, refreshCo
   );
   assert.equal(sources.length, 1);
   const pending = sources[0]!;
-  assert.ok(pending.ownerCapability === "token_service");
+  assert.ok(pending.tokenServiceInstanceId);
   const source = {
     sourceRef: { kind: "credential_source" as const, id: pending.id, namespaceId },
     tokenServiceInstanceId: pending.tokenServiceInstanceId,

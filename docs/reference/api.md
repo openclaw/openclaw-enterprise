@@ -68,7 +68,7 @@ the paths.
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `error` | `object` | Yes | — |
-| `error.code` | `"INVALID_REQUEST" or "UNAUTHENTICATED" or "FORBIDDEN" or "NOT_FOUND" or "METHOD_NOT_ALLOWED" or "INSTALLATION_EXISTS" or "RESOURCE_CONFLICT" or "AGENT_DELETING" or "NAMESPACE_NOT_READY" or "NAMESPACE_NOT_EMPTY" or "PAYLOAD_TOO_LARGE" or "UNSUPPORTED_MEDIA_TYPE" or "RATE_LIMITED" or "UNKNOWN_OUTCOME" or "NOT_IMPLEMENTED" or "INTERNAL_ERROR" or "DEPENDENCY_UNAVAILABLE" or "AUDIT_CAPACITY_EXCEEDED" or "CREDENTIAL_WITHDRAWAL_IN_PROGRESS" or "CREDENTIAL_TOKEN_UNSETTLED" or "SANDBOX_POLICY_PROTECTED_EXECUTION" or "REPOSITORY_GIT_SENDER_UNQUALIFIED" or "REPOSITORY_GIT_PROFILE_UNSUPPORTED" or "SERVICE_ACCOUNT_DRIVER_NOT_CONFIGURED" or "REPOSITORY_OPTIONS_UNAVAILABLE" or "MODEL_DISCOVERY_CREDENTIALS_REJECTED" or "MODEL_DISCOVERY_RATE_LIMITED" or "MODEL_DISCOVERY_UNAVAILABLE" or "MODEL_DISCOVERY_INVALID_RESPONSE" or "PLUGIN_DISCOVERY_CREDENTIALS_REJECTED" or "PLUGIN_DISCOVERY_RATE_LIMITED" or "PLUGIN_DISCOVERY_UNAVAILABLE" or "PLUGIN_DISCOVERY_INVALID_RESPONSE" or "CHANNEL_DIRECTORY_CREDENTIALS_REJECTED" or "CHANNEL_DIRECTORY_MISSING_SCOPE" or "CHANNEL_DIRECTORY_RATE_LIMITED" or "CHANNEL_DIRECTORY_INVALID_RESPONSE" or "CHANNEL_DIRECTORY_UNAVAILABLE" or "CHANNEL_CREDENTIAL_ROLE_MISMATCH" or "CHANNEL_CREDENTIAL_CREDENTIALS_REJECTED" or "CHANNEL_CREDENTIAL_UNAVAILABLE" or "CHANNEL_CREDENTIAL_BINDING_REQUIRED" or "RUNTIME_LOGS_CURSOR_INVALID" or "RUNTIME_LOGS_POD_INVALID" or "RUNTIME_LOGS_SOURCE_UNAVAILABLE" or "NATIVE_ADMIN_RETURN_RATE_LIMITED" or "RUNTIME_LOGS_RATE_LIMITED" or "RUNTIME_LOGS_CLUSTER_RBAC" or "RUNTIME_LOGS_SANDBOX_NOT_FOUND" or "RUNTIME_LOGS_UNAVAILABLE" or "RUNTIME_LOGS_AUDIT_UNAVAILABLE" or "RUNTIME_LOGS_TIMEOUT" or "RUNTIME_CREDENTIALS_CLUSTER_RBAC"` | Yes | — |
+| `error.code` | `"INVALID_REQUEST" or "UNAUTHENTICATED" or "FORBIDDEN" or "NOT_FOUND" or "METHOD_NOT_ALLOWED" or "INSTALLATION_EXISTS" or "RESOURCE_CONFLICT" or "AGENT_DELETING" or "NAMESPACE_NOT_READY" or "NAMESPACE_NOT_EMPTY" or "PAYLOAD_TOO_LARGE" or "UNSUPPORTED_MEDIA_TYPE" or "RATE_LIMITED" or "UNKNOWN_OUTCOME" or "NOT_IMPLEMENTED" or "INTERNAL_ERROR" or "DEPENDENCY_UNAVAILABLE" or "AUDIT_CAPACITY_EXCEEDED" or "CREDENTIAL_WITHDRAWAL_IN_PROGRESS" or "CREDENTIAL_ISSUANCE_FAILED" or "CREDENTIAL_TOKEN_UNSETTLED" or "REPOSITORY_GIT_SENDER_UNQUALIFIED" or "REPOSITORY_GIT_PROFILE_UNSUPPORTED" or "SERVICE_ACCOUNT_DRIVER_NOT_CONFIGURED" or "REPOSITORY_OPTIONS_UNAVAILABLE" or "MODEL_DISCOVERY_CREDENTIALS_REJECTED" or "MODEL_DISCOVERY_RATE_LIMITED" or "MODEL_DISCOVERY_UNAVAILABLE" or "MODEL_DISCOVERY_INVALID_RESPONSE" or "PLUGIN_DISCOVERY_CREDENTIALS_REJECTED" or "PLUGIN_DISCOVERY_RATE_LIMITED" or "PLUGIN_DISCOVERY_UNAVAILABLE" or "PLUGIN_DISCOVERY_INVALID_RESPONSE" or "CHANNEL_DIRECTORY_CREDENTIALS_REJECTED" or "CHANNEL_DIRECTORY_MISSING_SCOPE" or "CHANNEL_DIRECTORY_RATE_LIMITED" or "CHANNEL_DIRECTORY_INVALID_RESPONSE" or "CHANNEL_DIRECTORY_UNAVAILABLE" or "CHANNEL_CREDENTIAL_ROLE_MISMATCH" or "CHANNEL_CREDENTIAL_CREDENTIALS_REJECTED" or "CHANNEL_CREDENTIAL_UNAVAILABLE" or "CHANNEL_CREDENTIAL_BINDING_REQUIRED" or "RUNTIME_LOGS_CURSOR_INVALID" or "RUNTIME_LOGS_POD_INVALID" or "RUNTIME_LOGS_SOURCE_UNAVAILABLE" or "NATIVE_ADMIN_RETURN_RATE_LIMITED" or "RUNTIME_LOGS_RATE_LIMITED" or "RUNTIME_LOGS_CLUSTER_RBAC" or "RUNTIME_LOGS_SANDBOX_NOT_FOUND" or "RUNTIME_LOGS_UNAVAILABLE" or "RUNTIME_LOGS_AUDIT_UNAVAILABLE" or "RUNTIME_LOGS_TIMEOUT" or "RUNTIME_CREDENTIALS_CLUSTER_RBAC"` | Yes | — |
 | `error.details` | `array<object>` | No | max items: 32 |
 | `error.details[].code` | `"REQUIRED" or "UNKNOWN_FIELD" or "INVALID_TYPE" or "INVALID_FORMAT" or "INVALID_VALUE" or "TOO_LONG" or "TOO_DEEP" or "INVALID_RANGE" or "OUTSIDE_CEILING"` | Yes | — |
 | `error.details[].message` | `string` | No | max length: 512 |
@@ -88,12 +88,12 @@ the paths.
 
 | Resource | Operations |
 | --- | --- |
-| [Authentication](#authentication) | 36 operations |
+| [Authentication](#authentication) | 37 operations |
 | [Backends](#backends) | 1 operation |
 | [Connections](#connections) | 20 operations |
 | [Installation](#installation) | 26 operations |
 | [Namespaces](#namespaces) | 15 operations |
-| [Agents](#agents) | 66 operations |
+| [Agents](#agents) | 67 operations |
 | [Agent deployments](#agent-deployments) | 4 operations |
 | [Agent revisions](#agent-revisions) | 2 operations |
 | [Configurations](#configurations) | 4 operations |
@@ -140,6 +140,7 @@ the paths.
 | [`POST /api/auth/scim/token/issue`](#post-apiauthscimtokenissue) | Issue the first SCIM bearer token |
 | [`POST /api/auth/scim/token/revoke`](#post-apiauthscimtokenrevoke) | Revoke the SCIM bearer token |
 | [`POST /api/auth/scim/token/rotate`](#post-apiauthscimtokenrotate) | Rotate the SCIM bearer token |
+| [`GET /api/auth/service-keys`](#get-apiauthservicekeys) | List service API key metadata for a ServicePrincipal |
 | [`POST /api/auth/service-keys`](#post-apiauthservicekeys) | Issue a service API key |
 | [`DELETE /api/auth/service-keys/{keyId}`](#delete-apiauthservicekeyskeyid) | Revoke a service API key |
 | [`GET /api/auth/session`](#get-apiauthsession) | Inspect authentication without revealing session tokens |
@@ -2282,6 +2283,77 @@ Example response
 }
 ```
 
+#### `GET /api/auth/service-keys`
+
+<span id="get-apiauthservicekeys"></span>
+
+List service API key metadata for a ServicePrincipal
+
+**Operation ID:** `listServiceKeys`
+
+**Permissions:** Requires a session or Installation-scoped service key with administer on the Installation. With no query, reports whether the selected IAM Driver supports service key management. To list stored key metadata, name an existing non-Agent ServicePrincipal and its exact Namespace, if scoped. The caller must hold every IAM grant of that ServicePrincipal. Each page returns up to 50 records with no credential values. Pass nextCursor as cursor with the same ServicePrincipal and Namespace to continue.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `servicePrincipalId` | query | `string` | No | min length: 1; max length: 200 | "principal-docs-agent" |
+| `namespaceId` | query | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
+| `cursor` | query | `string` | No | min length: 1; max length: 200 | "key-docs-automation" |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | Bad Request |
+| `401` | Unauthorized |
+| `403` | Forbidden |
+| `404` | Not Found |
+| `409` | Conflict |
+| `503` | Service Unavailable |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.available` | `boolean` | Yes | — |
+| `data.keys` | `array<object>` | Yes | — |
+| `data.keys[].expiresAt` | `string (date-time)` | Yes | — |
+| `data.keys[].id` | `string` | Yes | — |
+| `data.keys[].name` | `string` | Yes | — |
+| `data.keys[].namespaceId` | `string` | No | — |
+| `data.keys[].servicePrincipalId` | `string` | Yes | — |
+| `data.nextCursor` | `string` | No | min length: 1; max length: 200 |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | — |
+
+Example response
+```json
+{
+  "data": {
+    "available": true,
+    "keys": [
+      {
+        "expiresAt": "2026-10-02T12:00:00.000Z",
+        "id": "key-docs-automation",
+        "name": "Documentation automation",
+        "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
+        "servicePrincipalId": "principal-docs-agent"
+      }
+    ]
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
 #### `POST /api/auth/service-keys`
 
 <span id="post-apiauthservicekeys"></span>
@@ -2738,56 +2810,58 @@ List all Installation-wide and Namespace-scoped connection templates
 | --- | --- | --- | --- |
 | `data` | `array<Connection template>` | Yes | — |
 | `data[].createdAt` | `string` | Yes | — |
-| `data[].current` | `OAuth connection template version or Static-key connection template version` | Yes | — |
+| `data[].current` | `OAuth connection template version or Template version (static key or Google workload identity)` | Yes | — |
 | **`data[].current`: OAuth connection template version** | — | — | Fields below apply to this variant. |
-| `data[].current.authorizationParameters` | `object<string, string>` | Yes | max properties: 32 |
-| `data[].current.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.configured` | `boolean` | Yes | Whether this version has a callback policy. If false, an administrator must save the Template settings before anyone can start consent. |
 | `data[].current.createdAt` | `string` | Yes | — |
 | `data[].current.destinations` | `array<object>` | Yes | min items: 1 |
 | `data[].current.destinations[].host` | `string` | Yes | — |
 | `data[].current.destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
 | `data[].current.destinations[].path` | `string` | Yes | — |
 | `data[].current.destinations[].port` | `integer` | Yes | — |
-| `data[].current.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.mcp` | `object` | No | — |
-| `data[].current.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.mcp.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.mcpServers` | `array<object>` | No | — |
-| `data[].current.mcpServers[].requestedScopes` | `array<string>` | Yes | — |
-| `data[].current.mcpServers[].resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
-| `data[].current.mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.mode` | `"manual" or "mcp_discovery"` | Yes | — |
-| `data[].current.observed` | `object` | No | — |
-| `data[].current.observed.authorizationResponseIssParameterSupported` | `boolean` | No | — |
-| `data[].current.observed.authorizationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.observed.issuer` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.observed.issuers` | `array<string>` | Yes | — |
-| `data[].current.observed.registrationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.observed.requestedScopes` | `array<string>` | Yes | — |
-| `data[].current.observed.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.observed.resourceScopes` | `array<string>` | No | — |
-| `data[].current.observed.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.observed.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.observed.supportedScopes` | `array<string>` | No | — |
-| `data[].current.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
-| `data[].current.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.redirectUri` | `string` | No | Register this exact callback URI with the authorization server. OCC supplies it for configured Templates when it has a public origin. |
-| `data[].current.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
+| `data[].current.mode` | `"oauth"` | Yes | — |
+| `data[].current.oauthMetadata` | `object` | Yes | — |
+| `data[].current.oauthMetadata.authorizationParameters` | `object<string, string>` | Yes | max properties: 32 |
+| `data[].current.oauthMetadata.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.configured` | `boolean` | Yes | Whether this version has a callback policy. If false, an administrator must save the Template settings before anyone can start consent. |
+| `data[].current.oauthMetadata.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.mcp` | `object` | No | — |
+| `data[].current.oauthMetadata.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.mcp.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.mcpServers` | `array<object>` | No | — |
+| `data[].current.oauthMetadata.mcpServers[].requestedScopes` | `array<string>` | Yes | — |
+| `data[].current.oauthMetadata.mcpServers[].resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
+| `data[].current.oauthMetadata.mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.observed` | `object` | No | — |
+| `data[].current.oauthMetadata.observed.authorizationResponseIssParameterSupported` | `boolean` | No | — |
+| `data[].current.oauthMetadata.observed.authorizationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.observed.issuer` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.observed.issuers` | `array<string>` | Yes | — |
+| `data[].current.oauthMetadata.observed.registrationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.observed.requestedScopes` | `array<string>` | Yes | — |
+| `data[].current.oauthMetadata.observed.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.observed.resourceScopes` | `array<string>` | No | — |
+| `data[].current.oauthMetadata.observed.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.observed.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.observed.supportedScopes` | `array<string>` | No | — |
+| `data[].current.oauthMetadata.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
+| `data[].current.oauthMetadata.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.redirectUri` | `string` | No | Register this exact callback URI with the authorization server. OCC supplies it for configured Templates when it has a public origin. |
+| `data[].current.oauthMetadata.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
+| `data[].current.oauthMetadata.setup` | `"manual" or "mcp_discovery"` | Yes | — |
+| `data[].current.oauthMetadata.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.useSharedCallback` | `boolean` | Yes | Whether this version uses /oauth/callback and requires a matching iss parameter on every response, including errors. Manual Templates use the saved choice. For configured MCP Templates, discovery determines whether the issuer supports iss. |
 | `data[].current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `data[].current.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.useSharedCallback` | `boolean` | Yes | Whether this version uses /oauth/callback and requires a matching iss parameter on every response, including errors. Manual Templates use the saved choice. For configured MCP Templates, discovery determines whether the issuer supports iss. |
 | `data[].current.version` | `integer` | Yes | minimum: 1 |
-| **`data[].current`: Static-key connection template version** | — | — | Fields below apply to this variant. |
+| **`data[].current`: Template version (static key or Google workload identity)** | — | — | Fields below apply to this variant. |
 | `data[].current.createdAt` | `string` | Yes | — |
 | `data[].current.destinations` | `array<object>` | Yes | min items: 1; max items: 128 |
 | `data[].current.destinations[].host` | `string` | Yes | min length: 1; max length: 253 |
-| `data[].current.destinations[].method` | `string` | Yes | min length: 1; max length: 16; pattern: ``^[!#$%&'*+.^_`\|~0-9A-Z-]{1,16}$`` |
+| `data[].current.destinations[].methods` | `array<string>` | Yes | min items: 1; max items: 128; unique items: true; Explicit uppercase HTTP methods. The Template can authorize up to 128 requests in total. |
 | `data[].current.destinations[].path` | `string` | Yes | min length: 1; max length: 512; pattern: `^/` |
 | `data[].current.destinations[].port` | `integer` | Yes | minimum: 1; maximum: 65535 |
-| `data[].current.mode` | `"static"` | Yes | — |
+| `data[].current.mode` | `"static" or "gcp-workload-identity"` | Yes | — |
 | `data[].current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data[].current.version` | `integer` | Yes | minimum: 1 |
 | `data[].displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -2813,9 +2887,6 @@ Example response
     {
       "createdAt": "2026-10-01T12:00:00.000Z",
       "current": {
-        "authorizationParameters": {},
-        "authorizationUrl": "https://accounts.example.com/authorize",
-        "configured": true,
         "createdAt": "2026-10-01T12:00:00.000Z",
         "destinations": [
           {
@@ -2824,15 +2895,21 @@ Example response
             "port": 443
           }
         ],
-        "issuer": "https://accounts.example.com",
-        "mode": "manual",
-        "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
-        "scopes": [
-          "profile.read"
-        ],
+        "mode": "oauth",
+        "oauthMetadata": {
+          "authorizationParameters": {},
+          "authorizationUrl": "https://accounts.example.com/authorize",
+          "configured": true,
+          "issuer": "https://accounts.example.com",
+          "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
+          "scopes": [
+            "profile.read"
+          ],
+          "setup": "manual",
+          "tokenUrl": "https://accounts.example.com/token",
+          "useSharedCallback": false
+        },
         "templateId": "ctp_123e4567-e89b-42d3-a456-426614174000",
-        "tokenUrl": "https://accounts.example.com/token",
-        "useSharedCallback": false,
         "version": 2
       },
       "displayName": "Example account",
@@ -2866,68 +2943,73 @@ Create an Installation-wide or Namespace-scoped connection template
 
 **Content type:** `application/json`
 
-**`mode: "static"`**
+**Static key or Google workload identity (required fields: `displayName`, `mode`, `destinations`)**
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `destinations` | `array<object>` | Yes | min items: 1; max items: 128 |
 | `destinations[].host` | `string` | Yes | min length: 1; max length: 253 |
-| `destinations[].method` | `string` | Yes | min length: 1; max length: 16; pattern: ``^[!#$%&'*+.^_`\|~0-9A-Z-]{1,16}$`` |
+| `destinations[].methods` | `array<string>` | Yes | min items: 1; max items: 128; unique items: true; Explicit uppercase HTTP methods. The Template can authorize up to 128 requests in total. |
 | `destinations[].path` | `string` | Yes | min length: 1; max length: 512; pattern: `^/` |
 | `destinations[].port` | `integer` | Yes | minimum: 1; maximum: 65535 |
 | `displayName` | `string` | Yes | min length: 1; max length: 200 |
-| `mode` | `"static"` | Yes | — |
+| `mode` | `"static" or "gcp-workload-identity"` | Yes | — |
 | `namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
-**`mode: "manual"`**
+**Manual OAuth (required fields: `displayName`, `mode`, `oauthMetadata`, `destinations`)**
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `authorizationParameters` | `object<string, string>` | No | max properties: 32 |
-| `authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `destinations` | `array<object>` | Yes | min items: 1 |
 | `destinations[].host` | `string` | Yes | min length: 1; max length: 253 |
 | `destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
 | `destinations[].path` | `string` | No | min length: 1; max length: 512; pattern: `^/` |
 | `destinations[].port` | `integer` | No | minimum: 1; maximum: 65535 |
 | `displayName` | `string` | Yes | min length: 1; max length: 200 |
-| `issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `mode` | `"manual"` | Yes | — |
+| `mode` | `"oauth"` | Yes | — |
 | `namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
-| `tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `useSharedCallback` | `boolean` | No | default: false; Use /oauth/callback. Every authorization response, including errors, must then include an iss parameter that exactly matches the issuer. By default OCC derives the callback from the issuer, authorization URL and token URL. |
+| `oauthMetadata` | `object` | Yes | — |
+| `oauthMetadata.authorizationParameters` | `object<string, string>` | No | max properties: 32 |
+| `oauthMetadata.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `oauthMetadata.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `oauthMetadata.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `oauthMetadata.scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
+| `oauthMetadata.setup` | `"manual"` | Yes | — |
+| `oauthMetadata.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `oauthMetadata.useSharedCallback` | `boolean` | No | default: false; Use /oauth/callback. Every authorization response, including errors, must then include an iss parameter that exactly matches the issuer. By default OCC derives the callback from the issuer, authorization URL and token URL. |
 
-**`mode: "mcp_discovery"`**
+**OAuth via MCP discovery (required fields: `displayName`, `mode`, `oauthMetadata`)**
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `authorizationParameters` | `object<string, string>` | No | max properties: 32 |
 | `displayName` | `string` | Yes | min length: 1; max length: 200 |
-| `issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `mode` | `"mcp_discovery"` | Yes | — |
+| `mode` | `"oauth"` | Yes | — |
 | `namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
-| `serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `oauthMetadata` | `object` | Yes | — |
+| `oauthMetadata.authorizationParameters` | `object<string, string>` | No | max properties: 32 |
+| `oauthMetadata.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `oauthMetadata.scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
+| `oauthMetadata.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `oauthMetadata.setup` | `"mcp_discovery"` | Yes | — |
 
-**`mode: "mcp_discovery"`**
+**OAuth with multiple MCP servers (required fields: `displayName`, `mode`, `oauthMetadata`)**
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `authorizationParameters` | `object<string, string>` | No | max properties: 32 |
 | `displayName` | `string` | Yes | min length: 1; max length: 200 |
-| `issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `mcpServers` | `array<object>` | Yes | min items: 2; max items: 16; The Installation administrator approves these MCP servers to share an OAuth grant. A selected scope includes every server that lists it. Each selected server can receive the token with all granted scopes. |
-| `mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
-| `mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `mode` | `"mcp_discovery"` | Yes | — |
+| `mode` | `"oauth"` | Yes | — |
 | `namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `oauthMetadata` | `object` | Yes | — |
+| `oauthMetadata.authorizationParameters` | `object<string, string>` | No | max properties: 32 |
+| `oauthMetadata.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `oauthMetadata.mcpServers` | `array<object>` | Yes | min items: 2; max items: 16; The Installation administrator approves these MCP servers to share an OAuth grant. A selected scope includes every server that lists it. Each selected server can receive the token with all granted scopes. |
+| `oauthMetadata.mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
+| `oauthMetadata.mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `oauthMetadata.setup` | `"mcp_discovery"` | Yes | — |
 
 Example request
 ```json
 {
-  "authorizationUrl": "https://accounts.example.com/authorize",
   "destinations": [
     {
       "host": "api.example.com",
@@ -2936,13 +3018,17 @@ Example request
     }
   ],
   "displayName": "Example account",
-  "issuer": "https://accounts.example.com",
-  "mode": "manual",
+  "mode": "oauth",
   "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
-  "scopes": [
-    "profile.read"
-  ],
-  "tokenUrl": "https://accounts.example.com/token"
+  "oauthMetadata": {
+    "authorizationUrl": "https://accounts.example.com/authorize",
+    "issuer": "https://accounts.example.com",
+    "scopes": [
+      "profile.read"
+    ],
+    "setup": "manual",
+    "tokenUrl": "https://accounts.example.com/token"
+  }
 }
 ```
 
@@ -2967,56 +3053,58 @@ Example request
 | --- | --- | --- | --- |
 | `data` | `Connection template` | Yes | — |
 | `data.createdAt` | `string` | Yes | — |
-| `data.current` | `OAuth connection template version or Static-key connection template version` | Yes | — |
+| `data.current` | `OAuth connection template version or Template version (static key or Google workload identity)` | Yes | — |
 | **`data.current`: OAuth connection template version** | — | — | Fields below apply to this variant. |
-| `data.current.authorizationParameters` | `object<string, string>` | Yes | max properties: 32 |
-| `data.current.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.configured` | `boolean` | Yes | Whether this version has a callback policy. If false, an administrator must save the Template settings before anyone can start consent. |
 | `data.current.createdAt` | `string` | Yes | — |
 | `data.current.destinations` | `array<object>` | Yes | min items: 1 |
 | `data.current.destinations[].host` | `string` | Yes | — |
 | `data.current.destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
 | `data.current.destinations[].path` | `string` | Yes | — |
 | `data.current.destinations[].port` | `integer` | Yes | — |
-| `data.current.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.mcp` | `object` | No | — |
-| `data.current.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.mcp.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.mcpServers` | `array<object>` | No | — |
-| `data.current.mcpServers[].requestedScopes` | `array<string>` | Yes | — |
-| `data.current.mcpServers[].resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
-| `data.current.mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.mode` | `"manual" or "mcp_discovery"` | Yes | — |
-| `data.current.observed` | `object` | No | — |
-| `data.current.observed.authorizationResponseIssParameterSupported` | `boolean` | No | — |
-| `data.current.observed.authorizationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.observed.issuer` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.observed.issuers` | `array<string>` | Yes | — |
-| `data.current.observed.registrationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.observed.requestedScopes` | `array<string>` | Yes | — |
-| `data.current.observed.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.observed.resourceScopes` | `array<string>` | No | — |
-| `data.current.observed.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.observed.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.observed.supportedScopes` | `array<string>` | No | — |
-| `data.current.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
-| `data.current.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.redirectUri` | `string` | No | Register this exact callback URI with the authorization server. OCC supplies it for configured Templates when it has a public origin. |
-| `data.current.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
+| `data.current.mode` | `"oauth"` | Yes | — |
+| `data.current.oauthMetadata` | `object` | Yes | — |
+| `data.current.oauthMetadata.authorizationParameters` | `object<string, string>` | Yes | max properties: 32 |
+| `data.current.oauthMetadata.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.configured` | `boolean` | Yes | Whether this version has a callback policy. If false, an administrator must save the Template settings before anyone can start consent. |
+| `data.current.oauthMetadata.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.mcp` | `object` | No | — |
+| `data.current.oauthMetadata.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.mcp.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.mcpServers` | `array<object>` | No | — |
+| `data.current.oauthMetadata.mcpServers[].requestedScopes` | `array<string>` | Yes | — |
+| `data.current.oauthMetadata.mcpServers[].resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
+| `data.current.oauthMetadata.mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.observed` | `object` | No | — |
+| `data.current.oauthMetadata.observed.authorizationResponseIssParameterSupported` | `boolean` | No | — |
+| `data.current.oauthMetadata.observed.authorizationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.observed.issuer` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.observed.issuers` | `array<string>` | Yes | — |
+| `data.current.oauthMetadata.observed.registrationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.observed.requestedScopes` | `array<string>` | Yes | — |
+| `data.current.oauthMetadata.observed.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.observed.resourceScopes` | `array<string>` | No | — |
+| `data.current.oauthMetadata.observed.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.observed.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.observed.supportedScopes` | `array<string>` | No | — |
+| `data.current.oauthMetadata.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
+| `data.current.oauthMetadata.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.redirectUri` | `string` | No | Register this exact callback URI with the authorization server. OCC supplies it for configured Templates when it has a public origin. |
+| `data.current.oauthMetadata.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
+| `data.current.oauthMetadata.setup` | `"manual" or "mcp_discovery"` | Yes | — |
+| `data.current.oauthMetadata.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.useSharedCallback` | `boolean` | Yes | Whether this version uses /oauth/callback and requires a matching iss parameter on every response, including errors. Manual Templates use the saved choice. For configured MCP Templates, discovery determines whether the issuer supports iss. |
 | `data.current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `data.current.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.useSharedCallback` | `boolean` | Yes | Whether this version uses /oauth/callback and requires a matching iss parameter on every response, including errors. Manual Templates use the saved choice. For configured MCP Templates, discovery determines whether the issuer supports iss. |
 | `data.current.version` | `integer` | Yes | minimum: 1 |
-| **`data.current`: Static-key connection template version** | — | — | Fields below apply to this variant. |
+| **`data.current`: Template version (static key or Google workload identity)** | — | — | Fields below apply to this variant. |
 | `data.current.createdAt` | `string` | Yes | — |
 | `data.current.destinations` | `array<object>` | Yes | min items: 1; max items: 128 |
 | `data.current.destinations[].host` | `string` | Yes | min length: 1; max length: 253 |
-| `data.current.destinations[].method` | `string` | Yes | min length: 1; max length: 16; pattern: ``^[!#$%&'*+.^_`\|~0-9A-Z-]{1,16}$`` |
+| `data.current.destinations[].methods` | `array<string>` | Yes | min items: 1; max items: 128; unique items: true; Explicit uppercase HTTP methods. The Template can authorize up to 128 requests in total. |
 | `data.current.destinations[].path` | `string` | Yes | min length: 1; max length: 512; pattern: `^/` |
 | `data.current.destinations[].port` | `integer` | Yes | minimum: 1; maximum: 65535 |
-| `data.current.mode` | `"static"` | Yes | — |
+| `data.current.mode` | `"static" or "gcp-workload-identity"` | Yes | — |
 | `data.current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.current.version` | `integer` | Yes | minimum: 1 |
 | `data.displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -3031,9 +3119,6 @@ Example response
   "data": {
     "createdAt": "2026-10-01T12:00:00.000Z",
     "current": {
-      "authorizationParameters": {},
-      "authorizationUrl": "https://accounts.example.com/authorize",
-      "configured": true,
       "createdAt": "2026-10-01T12:00:00.000Z",
       "destinations": [
         {
@@ -3042,15 +3127,21 @@ Example response
           "port": 443
         }
       ],
-      "issuer": "https://accounts.example.com",
-      "mode": "manual",
-      "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
-      "scopes": [
-        "profile.read"
-      ],
+      "mode": "oauth",
+      "oauthMetadata": {
+        "authorizationParameters": {},
+        "authorizationUrl": "https://accounts.example.com/authorize",
+        "configured": true,
+        "issuer": "https://accounts.example.com",
+        "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
+        "scopes": [
+          "profile.read"
+        ],
+        "setup": "manual",
+        "tokenUrl": "https://accounts.example.com/token",
+        "useSharedCallback": false
+      },
       "templateId": "ctp_123e4567-e89b-42d3-a456-426614174000",
-      "tokenUrl": "https://accounts.example.com/token",
-      "useSharedCallback": false,
       "version": 1
     },
     "displayName": "Example account",
@@ -3230,56 +3321,58 @@ Get one connection template
 | --- | --- | --- | --- |
 | `data` | `Connection template` | Yes | — |
 | `data.createdAt` | `string` | Yes | — |
-| `data.current` | `OAuth connection template version or Static-key connection template version` | Yes | — |
+| `data.current` | `OAuth connection template version or Template version (static key or Google workload identity)` | Yes | — |
 | **`data.current`: OAuth connection template version** | — | — | Fields below apply to this variant. |
-| `data.current.authorizationParameters` | `object<string, string>` | Yes | max properties: 32 |
-| `data.current.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.configured` | `boolean` | Yes | Whether this version has a callback policy. If false, an administrator must save the Template settings before anyone can start consent. |
 | `data.current.createdAt` | `string` | Yes | — |
 | `data.current.destinations` | `array<object>` | Yes | min items: 1 |
 | `data.current.destinations[].host` | `string` | Yes | — |
 | `data.current.destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
 | `data.current.destinations[].path` | `string` | Yes | — |
 | `data.current.destinations[].port` | `integer` | Yes | — |
-| `data.current.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.mcp` | `object` | No | — |
-| `data.current.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.mcp.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.mcpServers` | `array<object>` | No | — |
-| `data.current.mcpServers[].requestedScopes` | `array<string>` | Yes | — |
-| `data.current.mcpServers[].resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
-| `data.current.mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.mode` | `"manual" or "mcp_discovery"` | Yes | — |
-| `data.current.observed` | `object` | No | — |
-| `data.current.observed.authorizationResponseIssParameterSupported` | `boolean` | No | — |
-| `data.current.observed.authorizationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.observed.issuer` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.observed.issuers` | `array<string>` | Yes | — |
-| `data.current.observed.registrationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.observed.requestedScopes` | `array<string>` | Yes | — |
-| `data.current.observed.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.observed.resourceScopes` | `array<string>` | No | — |
-| `data.current.observed.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.observed.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.observed.supportedScopes` | `array<string>` | No | — |
-| `data.current.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
-| `data.current.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.redirectUri` | `string` | No | Register this exact callback URI with the authorization server. OCC supplies it for configured Templates when it has a public origin. |
-| `data.current.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
+| `data.current.mode` | `"oauth"` | Yes | — |
+| `data.current.oauthMetadata` | `object` | Yes | — |
+| `data.current.oauthMetadata.authorizationParameters` | `object<string, string>` | Yes | max properties: 32 |
+| `data.current.oauthMetadata.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.configured` | `boolean` | Yes | Whether this version has a callback policy. If false, an administrator must save the Template settings before anyone can start consent. |
+| `data.current.oauthMetadata.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.mcp` | `object` | No | — |
+| `data.current.oauthMetadata.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.mcp.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.mcpServers` | `array<object>` | No | — |
+| `data.current.oauthMetadata.mcpServers[].requestedScopes` | `array<string>` | Yes | — |
+| `data.current.oauthMetadata.mcpServers[].resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
+| `data.current.oauthMetadata.mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.observed` | `object` | No | — |
+| `data.current.oauthMetadata.observed.authorizationResponseIssParameterSupported` | `boolean` | No | — |
+| `data.current.oauthMetadata.observed.authorizationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.observed.issuer` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.observed.issuers` | `array<string>` | Yes | — |
+| `data.current.oauthMetadata.observed.registrationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.observed.requestedScopes` | `array<string>` | Yes | — |
+| `data.current.oauthMetadata.observed.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.observed.resourceScopes` | `array<string>` | No | — |
+| `data.current.oauthMetadata.observed.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.observed.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.observed.supportedScopes` | `array<string>` | No | — |
+| `data.current.oauthMetadata.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
+| `data.current.oauthMetadata.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.redirectUri` | `string` | No | Register this exact callback URI with the authorization server. OCC supplies it for configured Templates when it has a public origin. |
+| `data.current.oauthMetadata.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
+| `data.current.oauthMetadata.setup` | `"manual" or "mcp_discovery"` | Yes | — |
+| `data.current.oauthMetadata.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.useSharedCallback` | `boolean` | Yes | Whether this version uses /oauth/callback and requires a matching iss parameter on every response, including errors. Manual Templates use the saved choice. For configured MCP Templates, discovery determines whether the issuer supports iss. |
 | `data.current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `data.current.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.useSharedCallback` | `boolean` | Yes | Whether this version uses /oauth/callback and requires a matching iss parameter on every response, including errors. Manual Templates use the saved choice. For configured MCP Templates, discovery determines whether the issuer supports iss. |
 | `data.current.version` | `integer` | Yes | minimum: 1 |
-| **`data.current`: Static-key connection template version** | — | — | Fields below apply to this variant. |
+| **`data.current`: Template version (static key or Google workload identity)** | — | — | Fields below apply to this variant. |
 | `data.current.createdAt` | `string` | Yes | — |
 | `data.current.destinations` | `array<object>` | Yes | min items: 1; max items: 128 |
 | `data.current.destinations[].host` | `string` | Yes | min length: 1; max length: 253 |
-| `data.current.destinations[].method` | `string` | Yes | min length: 1; max length: 16; pattern: ``^[!#$%&'*+.^_`\|~0-9A-Z-]{1,16}$`` |
+| `data.current.destinations[].methods` | `array<string>` | Yes | min items: 1; max items: 128; unique items: true; Explicit uppercase HTTP methods. The Template can authorize up to 128 requests in total. |
 | `data.current.destinations[].path` | `string` | Yes | min length: 1; max length: 512; pattern: `^/` |
 | `data.current.destinations[].port` | `integer` | Yes | minimum: 1; maximum: 65535 |
-| `data.current.mode` | `"static"` | Yes | — |
+| `data.current.mode` | `"static" or "gcp-workload-identity"` | Yes | — |
 | `data.current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.current.version` | `integer` | Yes | minimum: 1 |
 | `data.displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -3294,9 +3387,6 @@ Example response
   "data": {
     "createdAt": "2026-10-01T12:00:00.000Z",
     "current": {
-      "authorizationParameters": {},
-      "authorizationUrl": "https://accounts.example.com/authorize",
-      "configured": true,
       "createdAt": "2026-10-01T12:00:00.000Z",
       "destinations": [
         {
@@ -3305,15 +3395,21 @@ Example response
           "port": 443
         }
       ],
-      "issuer": "https://accounts.example.com",
-      "mode": "manual",
-      "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
-      "scopes": [
-        "profile.read"
-      ],
+      "mode": "oauth",
+      "oauthMetadata": {
+        "authorizationParameters": {},
+        "authorizationUrl": "https://accounts.example.com/authorize",
+        "configured": true,
+        "issuer": "https://accounts.example.com",
+        "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
+        "scopes": [
+          "profile.read"
+        ],
+        "setup": "manual",
+        "tokenUrl": "https://accounts.example.com/token",
+        "useSharedCallback": false
+      },
       "templateId": "ctp_123e4567-e89b-42d3-a456-426614174000",
-      "tokenUrl": "https://accounts.example.com/token",
-      "useSharedCallback": false,
       "version": 2
     },
     "displayName": "Example account",
@@ -3352,30 +3448,28 @@ Rename a connection template or create a version with updated settings
 
 **Content type:** `application/json`
 
-**Required fields: `displayName`**
+**Rename only (required fields: `displayName`)**
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `displayName` | `string` | Yes | min length: 1; max length: 200 |
 
-**`mode: "static"`**
+**Static key or Google workload identity (required fields: `mode`, `destinations`)**
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `destinations` | `array<object>` | Yes | min items: 1; max items: 128 |
 | `destinations[].host` | `string` | Yes | min length: 1; max length: 253 |
-| `destinations[].method` | `string` | Yes | min length: 1; max length: 16; pattern: ``^[!#$%&'*+.^_`\|~0-9A-Z-]{1,16}$`` |
+| `destinations[].methods` | `array<string>` | Yes | min items: 1; max items: 128; unique items: true; Explicit uppercase HTTP methods. The Template can authorize up to 128 requests in total. |
 | `destinations[].path` | `string` | Yes | min length: 1; max length: 512; pattern: `^/` |
 | `destinations[].port` | `integer` | Yes | minimum: 1; maximum: 65535 |
 | `displayName` | `string` | No | min length: 1; max length: 200 |
-| `mode` | `"static"` | Yes | — |
+| `mode` | `"static" or "gcp-workload-identity"` | Yes | — |
 
-**`mode: "manual"`**
+**Manual OAuth (required fields: `mode`, `oauthMetadata`, `destinations`)**
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `authorizationParameters` | `object<string, string>` | No | max properties: 32 |
-| `authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `destinations` | `array<object>` | Yes | min items: 1 |
 | `destinations[].host` | `string` | Yes | min length: 1; max length: 253 |
 | `destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
@@ -3383,37 +3477,45 @@ Rename a connection template or create a version with updated settings
 | `destinations[].port` | `integer` | No | minimum: 1; maximum: 65535 |
 | `displayName` | `string` | No | min length: 1; max length: 200 |
 | `expectedVersion` | `integer` | No | minimum: 1 |
-| `issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `mode` | `"manual"` | Yes | — |
-| `revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
-| `tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `useSharedCallback` | `boolean` | No | default: false; Use /oauth/callback. Every authorization response, including errors, must then include an iss parameter that exactly matches the issuer. By default OCC derives the callback from the issuer, authorization URL and token URL. |
+| `mode` | `"oauth"` | Yes | — |
+| `oauthMetadata` | `object` | Yes | — |
+| `oauthMetadata.authorizationParameters` | `object<string, string>` | No | max properties: 32 |
+| `oauthMetadata.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `oauthMetadata.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `oauthMetadata.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `oauthMetadata.scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
+| `oauthMetadata.setup` | `"manual"` | Yes | — |
+| `oauthMetadata.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `oauthMetadata.useSharedCallback` | `boolean` | No | default: false; Use /oauth/callback. Every authorization response, including errors, must then include an iss parameter that exactly matches the issuer. By default OCC derives the callback from the issuer, authorization URL and token URL. |
 
-**`mode: "mcp_discovery"`**
+**OAuth via MCP discovery (required fields: `mode`, `oauthMetadata`)**
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `authorizationParameters` | `object<string, string>` | No | max properties: 32 |
 | `displayName` | `string` | No | min length: 1; max length: 200 |
 | `expectedVersion` | `integer` | No | minimum: 1 |
-| `issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `mode` | `"mcp_discovery"` | Yes | — |
-| `scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
-| `serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `mode` | `"oauth"` | Yes | — |
+| `oauthMetadata` | `object` | Yes | — |
+| `oauthMetadata.authorizationParameters` | `object<string, string>` | No | max properties: 32 |
+| `oauthMetadata.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `oauthMetadata.scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
+| `oauthMetadata.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `oauthMetadata.setup` | `"mcp_discovery"` | Yes | — |
 
-**`mode: "mcp_discovery"`**
+**OAuth with multiple MCP servers (required fields: `mode`, `oauthMetadata`, `expectedVersion`)**
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `authorizationParameters` | `object<string, string>` | No | max properties: 32 |
 | `displayName` | `string` | No | min length: 1; max length: 200 |
 | `expectedVersion` | `integer` | Yes | minimum: 1 |
-| `issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `mcpServers` | `array<object>` | Yes | min items: 2; max items: 16; The Installation administrator approves these MCP servers to share an OAuth grant. A selected scope includes every server that lists it. Each selected server can receive the token with all granted scopes. |
-| `mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
-| `mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `mode` | `"mcp_discovery"` | Yes | — |
+| `mode` | `"oauth"` | Yes | — |
+| `oauthMetadata` | `object` | Yes | — |
+| `oauthMetadata.authorizationParameters` | `object<string, string>` | No | max properties: 32 |
+| `oauthMetadata.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `oauthMetadata.mcpServers` | `array<object>` | Yes | min items: 2; max items: 16; The Installation administrator approves these MCP servers to share an OAuth grant. A selected scope includes every server that lists it. Each selected server can receive the token with all granted scopes. |
+| `oauthMetadata.mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
+| `oauthMetadata.mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `oauthMetadata.setup` | `"mcp_discovery"` | Yes | — |
 
 Example request
 ```json
@@ -3443,56 +3545,58 @@ Example request
 | --- | --- | --- | --- |
 | `data` | `Connection template` | Yes | — |
 | `data.createdAt` | `string` | Yes | — |
-| `data.current` | `OAuth connection template version or Static-key connection template version` | Yes | — |
+| `data.current` | `OAuth connection template version or Template version (static key or Google workload identity)` | Yes | — |
 | **`data.current`: OAuth connection template version** | — | — | Fields below apply to this variant. |
-| `data.current.authorizationParameters` | `object<string, string>` | Yes | max properties: 32 |
-| `data.current.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.configured` | `boolean` | Yes | Whether this version has a callback policy. If false, an administrator must save the Template settings before anyone can start consent. |
 | `data.current.createdAt` | `string` | Yes | — |
 | `data.current.destinations` | `array<object>` | Yes | min items: 1 |
 | `data.current.destinations[].host` | `string` | Yes | — |
 | `data.current.destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
 | `data.current.destinations[].path` | `string` | Yes | — |
 | `data.current.destinations[].port` | `integer` | Yes | — |
-| `data.current.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.mcp` | `object` | No | — |
-| `data.current.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.mcp.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.mcpServers` | `array<object>` | No | — |
-| `data.current.mcpServers[].requestedScopes` | `array<string>` | Yes | — |
-| `data.current.mcpServers[].resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
-| `data.current.mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.mode` | `"manual" or "mcp_discovery"` | Yes | — |
-| `data.current.observed` | `object` | No | — |
-| `data.current.observed.authorizationResponseIssParameterSupported` | `boolean` | No | — |
-| `data.current.observed.authorizationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.observed.issuer` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.observed.issuers` | `array<string>` | Yes | — |
-| `data.current.observed.registrationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.observed.requestedScopes` | `array<string>` | Yes | — |
-| `data.current.observed.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.observed.resourceScopes` | `array<string>` | No | — |
-| `data.current.observed.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.observed.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.observed.supportedScopes` | `array<string>` | No | — |
-| `data.current.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
-| `data.current.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.redirectUri` | `string` | No | Register this exact callback URI with the authorization server. OCC supplies it for configured Templates when it has a public origin. |
-| `data.current.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
+| `data.current.mode` | `"oauth"` | Yes | — |
+| `data.current.oauthMetadata` | `object` | Yes | — |
+| `data.current.oauthMetadata.authorizationParameters` | `object<string, string>` | Yes | max properties: 32 |
+| `data.current.oauthMetadata.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.configured` | `boolean` | Yes | Whether this version has a callback policy. If false, an administrator must save the Template settings before anyone can start consent. |
+| `data.current.oauthMetadata.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.mcp` | `object` | No | — |
+| `data.current.oauthMetadata.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.mcp.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.mcpServers` | `array<object>` | No | — |
+| `data.current.oauthMetadata.mcpServers[].requestedScopes` | `array<string>` | Yes | — |
+| `data.current.oauthMetadata.mcpServers[].resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
+| `data.current.oauthMetadata.mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.observed` | `object` | No | — |
+| `data.current.oauthMetadata.observed.authorizationResponseIssParameterSupported` | `boolean` | No | — |
+| `data.current.oauthMetadata.observed.authorizationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.observed.issuer` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.observed.issuers` | `array<string>` | Yes | — |
+| `data.current.oauthMetadata.observed.registrationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.observed.requestedScopes` | `array<string>` | Yes | — |
+| `data.current.oauthMetadata.observed.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.observed.resourceScopes` | `array<string>` | No | — |
+| `data.current.oauthMetadata.observed.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.observed.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.observed.supportedScopes` | `array<string>` | No | — |
+| `data.current.oauthMetadata.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
+| `data.current.oauthMetadata.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.redirectUri` | `string` | No | Register this exact callback URI with the authorization server. OCC supplies it for configured Templates when it has a public origin. |
+| `data.current.oauthMetadata.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
+| `data.current.oauthMetadata.setup` | `"manual" or "mcp_discovery"` | Yes | — |
+| `data.current.oauthMetadata.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.oauthMetadata.useSharedCallback` | `boolean` | Yes | Whether this version uses /oauth/callback and requires a matching iss parameter on every response, including errors. Manual Templates use the saved choice. For configured MCP Templates, discovery determines whether the issuer supports iss. |
 | `data.current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `data.current.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.useSharedCallback` | `boolean` | Yes | Whether this version uses /oauth/callback and requires a matching iss parameter on every response, including errors. Manual Templates use the saved choice. For configured MCP Templates, discovery determines whether the issuer supports iss. |
 | `data.current.version` | `integer` | Yes | minimum: 1 |
-| **`data.current`: Static-key connection template version** | — | — | Fields below apply to this variant. |
+| **`data.current`: Template version (static key or Google workload identity)** | — | — | Fields below apply to this variant. |
 | `data.current.createdAt` | `string` | Yes | — |
 | `data.current.destinations` | `array<object>` | Yes | min items: 1; max items: 128 |
 | `data.current.destinations[].host` | `string` | Yes | min length: 1; max length: 253 |
-| `data.current.destinations[].method` | `string` | Yes | min length: 1; max length: 16; pattern: ``^[!#$%&'*+.^_`\|~0-9A-Z-]{1,16}$`` |
+| `data.current.destinations[].methods` | `array<string>` | Yes | min items: 1; max items: 128; unique items: true; Explicit uppercase HTTP methods. The Template can authorize up to 128 requests in total. |
 | `data.current.destinations[].path` | `string` | Yes | min length: 1; max length: 512; pattern: `^/` |
 | `data.current.destinations[].port` | `integer` | Yes | minimum: 1; maximum: 65535 |
-| `data.current.mode` | `"static"` | Yes | — |
+| `data.current.mode` | `"static" or "gcp-workload-identity"` | Yes | — |
 | `data.current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.current.version` | `integer` | Yes | minimum: 1 |
 | `data.displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -3507,9 +3611,6 @@ Example response
   "data": {
     "createdAt": "2026-10-01T12:00:00.000Z",
     "current": {
-      "authorizationParameters": {},
-      "authorizationUrl": "https://accounts.example.com/authorize",
-      "configured": true,
       "createdAt": "2026-10-01T12:00:00.000Z",
       "destinations": [
         {
@@ -3518,15 +3619,21 @@ Example response
           "port": 443
         }
       ],
-      "issuer": "https://accounts.example.com",
-      "mode": "manual",
-      "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
-      "scopes": [
-        "profile.read"
-      ],
+      "mode": "oauth",
+      "oauthMetadata": {
+        "authorizationParameters": {},
+        "authorizationUrl": "https://accounts.example.com/authorize",
+        "configured": true,
+        "issuer": "https://accounts.example.com",
+        "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
+        "scopes": [
+          "profile.read"
+        ],
+        "setup": "manual",
+        "tokenUrl": "https://accounts.example.com/token",
+        "useSharedCallback": false
+      },
       "templateId": "ctp_123e4567-e89b-42d3-a456-426614174000",
-      "tokenUrl": "https://accounts.example.com/token",
-      "useSharedCallback": false,
       "version": 2
     },
     "displayName": "Engineering account",
@@ -4429,56 +4536,58 @@ List connection templates available in this Namespace
 | --- | --- | --- | --- |
 | `data` | `array<Connection template>` | Yes | — |
 | `data[].createdAt` | `string` | Yes | — |
-| `data[].current` | `OAuth connection template version or Static-key connection template version` | Yes | — |
+| `data[].current` | `OAuth connection template version or Template version (static key or Google workload identity)` | Yes | — |
 | **`data[].current`: OAuth connection template version** | — | — | Fields below apply to this variant. |
-| `data[].current.authorizationParameters` | `object<string, string>` | Yes | max properties: 32 |
-| `data[].current.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.configured` | `boolean` | Yes | Whether this version has a callback policy. If false, an administrator must save the Template settings before anyone can start consent. |
 | `data[].current.createdAt` | `string` | Yes | — |
 | `data[].current.destinations` | `array<object>` | Yes | min items: 1 |
 | `data[].current.destinations[].host` | `string` | Yes | — |
 | `data[].current.destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
 | `data[].current.destinations[].path` | `string` | Yes | — |
 | `data[].current.destinations[].port` | `integer` | Yes | — |
-| `data[].current.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.mcp` | `object` | No | — |
-| `data[].current.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.mcp.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.mcpServers` | `array<object>` | No | — |
-| `data[].current.mcpServers[].requestedScopes` | `array<string>` | Yes | — |
-| `data[].current.mcpServers[].resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
-| `data[].current.mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.mode` | `"manual" or "mcp_discovery"` | Yes | — |
-| `data[].current.observed` | `object` | No | — |
-| `data[].current.observed.authorizationResponseIssParameterSupported` | `boolean` | No | — |
-| `data[].current.observed.authorizationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.observed.issuer` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.observed.issuers` | `array<string>` | Yes | — |
-| `data[].current.observed.registrationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.observed.requestedScopes` | `array<string>` | Yes | — |
-| `data[].current.observed.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.observed.resourceScopes` | `array<string>` | No | — |
-| `data[].current.observed.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.observed.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.observed.supportedScopes` | `array<string>` | No | — |
-| `data[].current.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
-| `data[].current.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.redirectUri` | `string` | No | Register this exact callback URI with the authorization server. OCC supplies it for configured Templates when it has a public origin. |
-| `data[].current.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
+| `data[].current.mode` | `"oauth"` | Yes | — |
+| `data[].current.oauthMetadata` | `object` | Yes | — |
+| `data[].current.oauthMetadata.authorizationParameters` | `object<string, string>` | Yes | max properties: 32 |
+| `data[].current.oauthMetadata.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.configured` | `boolean` | Yes | Whether this version has a callback policy. If false, an administrator must save the Template settings before anyone can start consent. |
+| `data[].current.oauthMetadata.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.mcp` | `object` | No | — |
+| `data[].current.oauthMetadata.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.mcp.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.mcpServers` | `array<object>` | No | — |
+| `data[].current.oauthMetadata.mcpServers[].requestedScopes` | `array<string>` | Yes | — |
+| `data[].current.oauthMetadata.mcpServers[].resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.mcpServers[].scopes` | `array<string>` | Yes | min items: 1; unique items: true |
+| `data[].current.oauthMetadata.mcpServers[].serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.observed` | `object` | No | — |
+| `data[].current.oauthMetadata.observed.authorizationResponseIssParameterSupported` | `boolean` | No | — |
+| `data[].current.oauthMetadata.observed.authorizationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.observed.issuer` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.observed.issuers` | `array<string>` | Yes | — |
+| `data[].current.oauthMetadata.observed.registrationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.observed.requestedScopes` | `array<string>` | Yes | — |
+| `data[].current.oauthMetadata.observed.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.observed.resourceScopes` | `array<string>` | No | — |
+| `data[].current.oauthMetadata.observed.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.observed.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.observed.supportedScopes` | `array<string>` | No | — |
+| `data[].current.oauthMetadata.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
+| `data[].current.oauthMetadata.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.redirectUri` | `string` | No | Register this exact callback URI with the authorization server. OCC supplies it for configured Templates when it has a public origin. |
+| `data[].current.oauthMetadata.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
+| `data[].current.oauthMetadata.setup` | `"manual" or "mcp_discovery"` | Yes | — |
+| `data[].current.oauthMetadata.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.oauthMetadata.useSharedCallback` | `boolean` | Yes | Whether this version uses /oauth/callback and requires a matching iss parameter on every response, including errors. Manual Templates use the saved choice. For configured MCP Templates, discovery determines whether the issuer supports iss. |
 | `data[].current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `data[].current.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.useSharedCallback` | `boolean` | Yes | Whether this version uses /oauth/callback and requires a matching iss parameter on every response, including errors. Manual Templates use the saved choice. For configured MCP Templates, discovery determines whether the issuer supports iss. |
 | `data[].current.version` | `integer` | Yes | minimum: 1 |
-| **`data[].current`: Static-key connection template version** | — | — | Fields below apply to this variant. |
+| **`data[].current`: Template version (static key or Google workload identity)** | — | — | Fields below apply to this variant. |
 | `data[].current.createdAt` | `string` | Yes | — |
 | `data[].current.destinations` | `array<object>` | Yes | min items: 1; max items: 128 |
 | `data[].current.destinations[].host` | `string` | Yes | min length: 1; max length: 253 |
-| `data[].current.destinations[].method` | `string` | Yes | min length: 1; max length: 16; pattern: ``^[!#$%&'*+.^_`\|~0-9A-Z-]{1,16}$`` |
+| `data[].current.destinations[].methods` | `array<string>` | Yes | min items: 1; max items: 128; unique items: true; Explicit uppercase HTTP methods. The Template can authorize up to 128 requests in total. |
 | `data[].current.destinations[].path` | `string` | Yes | min length: 1; max length: 512; pattern: `^/` |
 | `data[].current.destinations[].port` | `integer` | Yes | minimum: 1; maximum: 65535 |
-| `data[].current.mode` | `"static"` | Yes | — |
+| `data[].current.mode` | `"static" or "gcp-workload-identity"` | Yes | — |
 | `data[].current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data[].current.version` | `integer` | Yes | minimum: 1 |
 | `data[].displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -4504,9 +4613,6 @@ Example response
     {
       "createdAt": "2026-10-01T12:00:00.000Z",
       "current": {
-        "authorizationParameters": {},
-        "authorizationUrl": "https://accounts.example.com/authorize",
-        "configured": true,
         "createdAt": "2026-10-01T12:00:00.000Z",
         "destinations": [
           {
@@ -4515,15 +4621,21 @@ Example response
             "port": 443
           }
         ],
-        "issuer": "https://accounts.example.com",
-        "mode": "manual",
-        "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
-        "scopes": [
-          "profile.read"
-        ],
+        "mode": "oauth",
+        "oauthMetadata": {
+          "authorizationParameters": {},
+          "authorizationUrl": "https://accounts.example.com/authorize",
+          "configured": true,
+          "issuer": "https://accounts.example.com",
+          "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
+          "scopes": [
+            "profile.read"
+          ],
+          "setup": "manual",
+          "tokenUrl": "https://accounts.example.com/token",
+          "useSharedCallback": false
+        },
         "templateId": "ctp_123e4567-e89b-42d3-a456-426614174000",
-        "tokenUrl": "https://accounts.example.com/token",
-        "useSharedCallback": false,
         "version": 2
       },
       "displayName": "Example account",
@@ -4886,6 +4998,7 @@ Get the singleton Installation
 | `data.capabilities.pluginCatalogs[].pluginPolicies.tools.approval` | `array<"provider_default" or "all_actions" or "write_actions" or "none">` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.tools.enabled` | `boolean` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.tools.reviewer` | `array<"human" or "auto">` | Yes | — |
+| `data.capabilities.savedModelProviders` | `true` | No | — |
 | `data.createdAt` | `string (date-time)` | Yes | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
 | `data.id` | `string` | Yes | pattern: `^ins_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.name` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
@@ -5531,6 +5644,7 @@ Example request
 | `data.capabilities.pluginCatalogs[].pluginPolicies.tools.approval` | `array<"provider_default" or "all_actions" or "write_actions" or "none">` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.tools.enabled` | `boolean` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.tools.reviewer` | `array<"human" or "auto">` | Yes | — |
+| `data.capabilities.savedModelProviders` | `true` | No | — |
 | `data.createdAt` | `string (date-time)` | Yes | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
 | `data.id` | `string` | Yes | pattern: `^ins_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.name` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
@@ -5730,8 +5844,8 @@ Get the Installation network policy ceiling
 | `data` | `object` | Yes | — |
 | `data.installationId` | `string` | Yes | — |
 | `data.rules` | `array<object>` | Yes | max items: 16384 |
-| `data.rules[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f]+$`; Absolute path of the executable receiving access. |
-| `data.rules[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied. |
+| `data.rules[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f\x7f]+$`; Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox. |
+| `data.rules[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver. |
 | `data.rules[].id` | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,47}$` |
 | `data.rules[].ports` | `array<object>` | Yes | min items: 1; max items: 16 |
 | `data.rules[].ports[].from` | `integer` | Yes | minimum: 1; maximum: 65535 |
@@ -5782,8 +5896,8 @@ Update the Installation network policy ceiling
 | --- | --- | --- | --- |
 | `expectedVersion` | `integer` | Yes | minimum: 1; maximum: 2147483647 |
 | `rules` | `array<object>` | Yes | max items: 16384 |
-| `rules[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f]+$`; Absolute path of the executable receiving access. |
-| `rules[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied. |
+| `rules[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f\x7f]+$`; Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox. |
+| `rules[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver. |
 | `rules[].id` | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,47}$` |
 | `rules[].ports` | `array<object>` | Yes | min items: 1; max items: 16 |
 | `rules[].ports[].from` | `integer` | Yes | minimum: 1; maximum: 65535 |
@@ -5795,7 +5909,7 @@ Example request
   "expectedVersion": 1,
   "rules": [
     {
-      "binary": "/usr/bin/python3.11",
+      "binary": "/**",
       "host": "service.example.com",
       "id": "approved-service",
       "ports": [
@@ -5831,8 +5945,8 @@ Example request
 | `data` | `object` | Yes | — |
 | `data.installationId` | `string` | Yes | — |
 | `data.rules` | `array<object>` | Yes | max items: 16384 |
-| `data.rules[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f]+$`; Absolute path of the executable receiving access. |
-| `data.rules[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied. |
+| `data.rules[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f\x7f]+$`; Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox. |
+| `data.rules[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver. |
 | `data.rules[].id` | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,47}$` |
 | `data.rules[].ports` | `array<object>` | Yes | min items: 1; max items: 16 |
 | `data.rules[].ports[].from` | `integer` | Yes | minimum: 1; maximum: 65535 |
@@ -5850,7 +5964,7 @@ Example response
     "installationId": "ins_123e4567-e89b-42d3-a456-426614174000",
     "rules": [
       {
-        "binary": "/usr/bin/python3.11",
+        "binary": "/**",
         "host": "service.example.com",
         "id": "approved-service",
         "ports": [
@@ -5902,7 +6016,7 @@ Example request
   "expectedVersion": 1,
   "rules": [
     {
-      "binary": "/usr/bin/python3.11",
+      "binary": "/**",
       "host": "service.example.com",
       "id": "approved-service",
       "ports": [
@@ -5946,7 +6060,7 @@ Example response
     "data": {
       "rules": [
         {
-          "binary": "/usr/bin/python3.11",
+          "binary": "/**",
           "host": "service.example.com",
           "id": "approved-service",
           "ports": [
@@ -5997,12 +6111,13 @@ List Installation model providers
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `data` | `array<Model Provider>` | Yes | — |
-| `data[].baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; Exact HTTPS inference URL with a DNS hostname or private IPv4 address and a path ending in /v1. |
-| `data[].connectionTemplateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`; Installation-wide static-key Connection Template that approves the inference request. |
-| `data[].defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Optional default from the models offered by this provider. |
+| `data[].baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation. |
+| `data[].connectionTemplateIds` | `array<string>` | Yes | min items: 1; unique items: true; Installation Connection Templates for inference. The Namespace catalog includes only Templates that approve the inference POST. |
+| `data[].defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Preferred model if available. List this ID unless discovery is set to 'all'. |
+| `data[].discovery` | `"all" or "specific"` | No | Show all discovered models or only those in the configured list. Omit to use the list without discovery. |
 | `data[].displayName` | `string` | Yes | min length: 1; max length: 200 |
 | `data[].id` | `string` | Yes | pattern: `^mpr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `data[].models` | `array<Model offered by this provider>` | Yes | min items: 1; max items: 256; Models offered by this provider. Each model ID must be unique. |
+| `data[].models` | `array<Model offered by this provider>` | Yes | max items: 256; List each model ID once. With discovery set to 'all', the list supplies metadata overrides and can be empty. Otherwise, list at least one model. |
 | `data[].models[].contextWindow` | `integer` | No | minimum: 1 |
 | `data[].models[].cost` | `object` | No | Cost in USD per million tokens. |
 | `data[].models[].cost.cacheRead` | `number` | Yes | minimum: 0 |
@@ -6033,7 +6148,9 @@ Example response
   "data": [
     {
       "baseUrl": "https://inference.example.com/v1",
-      "connectionTemplateId": "ctp_223e4567-e89b-42d3-a456-426614174000",
+      "connectionTemplateIds": [
+        "ctp_223e4567-e89b-42d3-a456-426614174000"
+      ],
       "defaultModelId": "research-model",
       "displayName": "Research inference",
       "id": "mpr_123e4567-e89b-42d3-a456-426614174000",
@@ -6074,11 +6191,12 @@ Create an Installation model provider
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; Exact HTTPS inference URL with a DNS hostname or private IPv4 address and a path ending in /v1. |
-| `connectionTemplateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`; Installation-wide static-key Connection Template that approves the inference request. |
-| `defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Optional default from the models offered by this provider. |
+| `baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation. |
+| `connectionTemplateIds` | `array<string>` | Yes | min items: 1; unique items: true; Installation Connection Templates for inference. The Namespace catalog includes only Templates that approve the inference POST. |
+| `defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Preferred model if available. List this ID unless discovery is set to 'all'. |
+| `discovery` | `"all" or "specific"` | No | Show all discovered models or only those in the configured list. Omit to use the list without discovery. |
 | `displayName` | `string` | Yes | min length: 1; max length: 200 |
-| `models` | `array<Model offered by this provider>` | Yes | min items: 1; max items: 256; Models offered by this provider. Each model ID must be unique. |
+| `models` | `array<Model offered by this provider>` | Yes | max items: 256; List each model ID once. With discovery set to 'all', the list supplies metadata overrides and can be empty. Otherwise, list at least one model. |
 | `models[].contextWindow` | `integer` | No | minimum: 1 |
 | `models[].cost` | `object` | No | Cost in USD per million tokens. |
 | `models[].cost.cacheRead` | `number` | Yes | minimum: 0 |
@@ -6094,7 +6212,9 @@ Example request
 ```json
 {
   "baseUrl": "https://inference.example.com/v1",
-  "connectionTemplateId": "ctp_223e4567-e89b-42d3-a456-426614174000",
+  "connectionTemplateIds": [
+    "ctp_223e4567-e89b-42d3-a456-426614174000"
+  ],
   "defaultModelId": "research-model",
   "displayName": "Research inference",
   "models": [
@@ -6126,12 +6246,13 @@ Example request
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `data` | `Model Provider` | Yes | — |
-| `data.baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; Exact HTTPS inference URL with a DNS hostname or private IPv4 address and a path ending in /v1. |
-| `data.connectionTemplateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`; Installation-wide static-key Connection Template that approves the inference request. |
-| `data.defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Optional default from the models offered by this provider. |
+| `data.baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation. |
+| `data.connectionTemplateIds` | `array<string>` | Yes | min items: 1; unique items: true; Installation Connection Templates for inference. The Namespace catalog includes only Templates that approve the inference POST. |
+| `data.defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Preferred model if available. List this ID unless discovery is set to 'all'. |
+| `data.discovery` | `"all" or "specific"` | No | Show all discovered models or only those in the configured list. Omit to use the list without discovery. |
 | `data.displayName` | `string` | Yes | min length: 1; max length: 200 |
 | `data.id` | `string` | Yes | pattern: `^mpr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `data.models` | `array<Model offered by this provider>` | Yes | min items: 1; max items: 256; Models offered by this provider. Each model ID must be unique. |
+| `data.models` | `array<Model offered by this provider>` | Yes | max items: 256; List each model ID once. With discovery set to 'all', the list supplies metadata overrides and can be empty. Otherwise, list at least one model. |
 | `data.models[].contextWindow` | `integer` | No | minimum: 1 |
 | `data.models[].cost` | `object` | No | Cost in USD per million tokens. |
 | `data.models[].cost.cacheRead` | `number` | Yes | minimum: 0 |
@@ -6151,7 +6272,9 @@ Example response
 {
   "data": {
     "baseUrl": "https://inference.example.com/v1",
-    "connectionTemplateId": "ctp_223e4567-e89b-42d3-a456-426614174000",
+    "connectionTemplateIds": [
+      "ctp_223e4567-e89b-42d3-a456-426614174000"
+    ],
     "defaultModelId": "research-model",
     "displayName": "Research inference",
     "id": "mpr_123e4567-e89b-42d3-a456-426614174000",
@@ -6206,12 +6329,13 @@ Read a model provider
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `data` | `Model Provider` | Yes | — |
-| `data.baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; Exact HTTPS inference URL with a DNS hostname or private IPv4 address and a path ending in /v1. |
-| `data.connectionTemplateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`; Installation-wide static-key Connection Template that approves the inference request. |
-| `data.defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Optional default from the models offered by this provider. |
+| `data.baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation. |
+| `data.connectionTemplateIds` | `array<string>` | Yes | min items: 1; unique items: true; Installation Connection Templates for inference. The Namespace catalog includes only Templates that approve the inference POST. |
+| `data.defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Preferred model if available. List this ID unless discovery is set to 'all'. |
+| `data.discovery` | `"all" or "specific"` | No | Show all discovered models or only those in the configured list. Omit to use the list without discovery. |
 | `data.displayName` | `string` | Yes | min length: 1; max length: 200 |
 | `data.id` | `string` | Yes | pattern: `^mpr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `data.models` | `array<Model offered by this provider>` | Yes | min items: 1; max items: 256; Models offered by this provider. Each model ID must be unique. |
+| `data.models` | `array<Model offered by this provider>` | Yes | max items: 256; List each model ID once. With discovery set to 'all', the list supplies metadata overrides and can be empty. Otherwise, list at least one model. |
 | `data.models[].contextWindow` | `integer` | No | minimum: 1 |
 | `data.models[].cost` | `object` | No | Cost in USD per million tokens. |
 | `data.models[].cost.cacheRead` | `number` | Yes | minimum: 0 |
@@ -6231,7 +6355,9 @@ Example response
 {
   "data": {
     "baseUrl": "https://inference.example.com/v1",
-    "connectionTemplateId": "ctp_223e4567-e89b-42d3-a456-426614174000",
+    "connectionTemplateIds": [
+      "ctp_223e4567-e89b-42d3-a456-426614174000"
+    ],
     "defaultModelId": "research-model",
     "displayName": "Research inference",
     "id": "mpr_123e4567-e89b-42d3-a456-426614174000",
@@ -6277,12 +6403,13 @@ Replace model provider settings if the saved fingerprint matches
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; Exact HTTPS inference URL with a DNS hostname or private IPv4 address and a path ending in /v1. |
-| `connectionTemplateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`; Installation-wide static-key Connection Template that approves the inference request. |
-| `defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Optional default from the models offered by this provider. |
+| `baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation. |
+| `connectionTemplateIds` | `array<string>` | Yes | min items: 1; unique items: true; Installation Connection Templates for inference. The Namespace catalog includes only Templates that approve the inference POST. |
+| `defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Preferred model if available. List this ID unless discovery is set to 'all'. |
+| `discovery` | `"all" or "specific"` | No | Show all discovered models or only those in the configured list. Omit to use the list without discovery. |
 | `displayName` | `string` | Yes | min length: 1; max length: 200 |
 | `expectedSettingsFingerprint` | `string` | Yes | pattern: `^[a-f0-9]{64}$`; Fingerprint of the saved settings, used for conditional updates. |
-| `models` | `array<Model offered by this provider>` | Yes | min items: 1; max items: 256; Models offered by this provider. Each model ID must be unique. |
+| `models` | `array<Model offered by this provider>` | Yes | max items: 256; List each model ID once. With discovery set to 'all', the list supplies metadata overrides and can be empty. Otherwise, list at least one model. |
 | `models[].contextWindow` | `integer` | No | minimum: 1 |
 | `models[].cost` | `object` | No | Cost in USD per million tokens. |
 | `models[].cost.cacheRead` | `number` | Yes | minimum: 0 |
@@ -6298,7 +6425,9 @@ Example request
 ```json
 {
   "baseUrl": "https://inference.example.com/v1",
-  "connectionTemplateId": "ctp_223e4567-e89b-42d3-a456-426614174000",
+  "connectionTemplateIds": [
+    "ctp_223e4567-e89b-42d3-a456-426614174000"
+  ],
   "defaultModelId": "research-model",
   "displayName": "Research inference",
   "expectedSettingsFingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -6331,12 +6460,13 @@ Example request
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `data` | `Model Provider` | Yes | — |
-| `data.baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; Exact HTTPS inference URL with a DNS hostname or private IPv4 address and a path ending in /v1. |
-| `data.connectionTemplateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`; Installation-wide static-key Connection Template that approves the inference request. |
-| `data.defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Optional default from the models offered by this provider. |
+| `data.baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation. |
+| `data.connectionTemplateIds` | `array<string>` | Yes | min items: 1; unique items: true; Installation Connection Templates for inference. The Namespace catalog includes only Templates that approve the inference POST. |
+| `data.defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Preferred model if available. List this ID unless discovery is set to 'all'. |
+| `data.discovery` | `"all" or "specific"` | No | Show all discovered models or only those in the configured list. Omit to use the list without discovery. |
 | `data.displayName` | `string` | Yes | min length: 1; max length: 200 |
 | `data.id` | `string` | Yes | pattern: `^mpr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `data.models` | `array<Model offered by this provider>` | Yes | min items: 1; max items: 256; Models offered by this provider. Each model ID must be unique. |
+| `data.models` | `array<Model offered by this provider>` | Yes | max items: 256; List each model ID once. With discovery set to 'all', the list supplies metadata overrides and can be empty. Otherwise, list at least one model. |
 | `data.models[].contextWindow` | `integer` | No | minimum: 1 |
 | `data.models[].cost` | `object` | No | Cost in USD per million tokens. |
 | `data.models[].cost.cacheRead` | `number` | Yes | minimum: 0 |
@@ -6356,7 +6486,9 @@ Example response
 {
   "data": {
     "baseUrl": "https://inference.example.com/v1",
-    "connectionTemplateId": "ctp_223e4567-e89b-42d3-a456-426614174000",
+    "connectionTemplateIds": [
+      "ctp_223e4567-e89b-42d3-a456-426614174000"
+    ],
     "defaultModelId": "research-model",
     "displayName": "Research inference",
     "id": "mpr_123e4567-e89b-42d3-a456-426614174000",
@@ -6411,12 +6543,13 @@ List the model providers available when creating an Agent
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `data` | `array<Model Provider>` | Yes | — |
-| `data[].baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; Exact HTTPS inference URL with a DNS hostname or private IPv4 address and a path ending in /v1. |
-| `data[].connectionTemplateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`; Installation-wide static-key Connection Template that approves the inference request. |
-| `data[].defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Optional default from the models offered by this provider. |
+| `data[].baseUrl` | `string` | Yes | max length: 2048; pattern: `^https://`; HTTPS inference base URL with a DNS hostname or private IPv4 address and an optional path prefix. Omit the API operation. |
+| `data[].connectionTemplateIds` | `array<string>` | Yes | min items: 1; unique items: true; Installation Connection Templates for inference. The Namespace catalog includes only Templates that approve the inference POST. |
+| `data[].defaultModelId` | `string` | No | min length: 1; max length: 256; pattern: `^[^\s\x00-\x1f\x7f]+$`; Preferred model if available. List this ID unless discovery is set to 'all'. |
+| `data[].discovery` | `"all" or "specific"` | No | Show all discovered models or only those in the configured list. Omit to use the list without discovery. |
 | `data[].displayName` | `string` | Yes | min length: 1; max length: 200 |
 | `data[].id` | `string` | Yes | pattern: `^mpr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `data[].models` | `array<Model offered by this provider>` | Yes | min items: 1; max items: 256; Models offered by this provider. Each model ID must be unique. |
+| `data[].models` | `array<Model offered by this provider>` | Yes | max items: 256; List each model ID once. With discovery set to 'all', the list supplies metadata overrides and can be empty. Otherwise, list at least one model. |
 | `data[].models[].contextWindow` | `integer` | No | minimum: 1 |
 | `data[].models[].cost` | `object` | No | Cost in USD per million tokens. |
 | `data[].models[].cost.cacheRead` | `number` | Yes | minimum: 0 |
@@ -6447,7 +6580,9 @@ Example response
   "data": [
     {
       "baseUrl": "https://inference.example.com/v1",
-      "connectionTemplateId": "ctp_223e4567-e89b-42d3-a456-426614174000",
+      "connectionTemplateIds": [
+        "ctp_223e4567-e89b-42d3-a456-426614174000"
+      ],
       "defaultModelId": "research-model",
       "displayName": "Research inference",
       "id": "mpr_123e4567-e89b-42d3-a456-426614174000",
@@ -7390,6 +7525,7 @@ Report the Installation capabilities that Agent creation in this Namespace needs
 | `data.capabilities.pluginCatalogs[].pluginPolicies.tools.approval` | `array<"provider_default" or "all_actions" or "write_actions" or "none">` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.tools.enabled` | `boolean` | Yes | — |
 | `data.capabilities.pluginCatalogs[].pluginPolicies.tools.reviewer` | `array<"human" or "auto">` | Yes | — |
+| `data.capabilities.savedModelProviders` | `true` | No | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -8190,10 +8326,11 @@ Unpublish a Namespace plugin release
 | [`POST /agents/{agentId}/chat`](#post-agentsagentidchat) | Submit an Agent turn and receive native JSON or SSE |
 | [`GET /namespaces/{namespaceId}/agents`](#get-namespacesnamespaceidagents) | List authorized Agents in one exact Namespace |
 | [`POST /namespaces/{namespaceId}/agents`](#post-namespacesnamespaceidagents) | Create a Namespace-owned Agent |
+| [`GET /namespaces/{namespaceId}/agents/configuration-schema`](#get-namespacesnamespaceidagentsconfigurationschema) | Get the configuration JSON Schema and display hints of the pinned OpenClaw runtime, which describe Agent Configuration values |
 | [`POST /namespaces/{namespaceId}/agents/device-authorizations`](#post-namespacesnamespaceidagentsdeviceauthorizations) | Experimental: Start a private device login for Agent configuration |
 | [`DELETE /namespaces/{namespaceId}/agents/device-authorizations/{sessionId}`](#delete-namespacesnamespaceidagentsdeviceauthorizationssessionid) | Experimental: Discard a local device login without upstream revocation |
 | [`POST /namespaces/{namespaceId}/agents/device-authorizations/{sessionId}/poll`](#post-namespacesnamespaceidagentsdeviceauthorizationssessionidpoll) | Experimental: Complete device login without returning credential material |
-| [`POST /namespaces/{namespaceId}/agents/models`](#post-namespacesnamespaceidagentsmodels) | List provider models for Agent creation without storing the supplied credential |
+| [`POST /namespaces/{namespaceId}/agents/models`](#post-namespacesnamespaceidagentsmodels) | List models for Agent creation using a saved provider and Credential Source or a supplied credential |
 | [`POST /namespaces/{namespaceId}/agents/plugins`](#post-namespacesnamespaceidagentsplugins) | List or search available plugins for Agent creation using the selected Driver; credential choices include only readable Sources |
 | [`POST /namespaces/{namespaceId}/agents/plugins/details`](#post-namespacesnamespaceidagentspluginsdetails) | Read plugin details using the selected Driver; managed MCP discovery requires operate access to the selected Source |
 | [`POST /namespaces/{namespaceId}/agents/provision`](#post-namespacesnamespaceidagentsprovision) | Create a new Agent and queue first-time provisioning |
@@ -8242,7 +8379,7 @@ Unpublish a Namespace plugin release
 | [`POST /namespaces/{namespaceId}/agents/{agentId}/runtime-credentials`](#post-namespacesnamespaceidagentsagentidruntimecredentials) | Provision initial runtime credentials for one undeployed Agent |
 | [`GET /namespaces/{namespaceId}/agents/{agentId}/runtime-images`](#get-namespacesnamespaceidagentsagentidruntimeimages) | Read observed images and source commits for an Agent's active runtime |
 | [`GET /namespaces/{namespaceId}/agents/{agentId}/sandbox-policy/{facet}`](#get-namespacesnamespaceidagentsagentidsandboxpolicyfacet) | Read one Agent sandbox policy and delegation ceiling |
-| [`PUT /namespaces/{namespaceId}/agents/{agentId}/sandbox-policy/{facet}`](#put-namespacesnamespaceidagentsagentidsandboxpolicyfacet) | Replace one Agent network policy additions |
+| [`PUT /namespaces/{namespaceId}/agents/{agentId}/sandbox-policy/{facet}`](#put-namespacesnamespaceidagentsagentidsandboxpolicyfacet) | Replace an Agent's network policy additions |
 | [`POST /namespaces/{namespaceId}/agents/{agentId}/sandbox-policy/{facet}/apply`](#post-namespacesnamespaceidagentsagentidsandboxpolicyfacetapply) | Queue policy application to the running Agent revision, optionally replacing saved additions |
 | [`PATCH /namespaces/{namespaceId}/agents/{agentId}/sandbox-policy/{facet}/editing`](#patch-namespacesnamespaceidagentsagentidsandboxpolicyfacetediting) | Temporarily enable or disable future policy edits for one Agent |
 | [`POST /namespaces/{namespaceId}/agents/{agentId}/sandbox-policy/{facet}/validate`](#post-namespacesnamespaceidagentsagentidsandboxpolicyfacetvalidate) | Preview Agent network policy admission without saving or applying |
@@ -8490,6 +8627,7 @@ Create a Namespace-owned Agent
 | `networkProxy` | `object` | No | — |
 | `networkProxy.credentialSourceId` | `string` | No | pattern: `^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `networkProxy.url` | `string` | Yes | min length: 1; max length: 2048; HTTP or HTTPS upstream endpoint for Gateway channel traffic only. Do not include credentials. |
+| `platformDrivers` | `array<string>` | No | max items: 32; unique items: true |
 | `pluginApprovers` | `PluginApprovers` | No | max items: 64; unique items: true |
 | `pluginApprovers[].channel` | `string` | Yes | min length: 1; max length: 64; pattern: `^[a-z][a-z0-9_-]*$` |
 | `pluginApprovers[].id` | `string` | Yes | min length: 1; max length: 200; pattern: `^[^\u0000-\u0020\u007f]+$` |
@@ -8554,6 +8692,7 @@ Example request
 | `data.networkProxy` | `object` | No | — |
 | `data.networkProxy.credentialSourceId` | `string` | No | pattern: `^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.networkProxy.url` | `string` | Yes | min length: 1; max length: 2048; HTTP or HTTPS upstream endpoint for Gateway channel traffic only. Do not include credentials. |
+| `data.platformDrivers` | `array<string>` | No | — |
 | `data.pluginApprovers` | `PluginApprovers` | No | max items: 64; unique items: true |
 | `data.pluginApprovers[].channel` | `string` | Yes | min length: 1; max length: 64; pattern: `^[a-z][a-z0-9_-]*$` |
 | `data.pluginApprovers[].id` | `string` | Yes | min length: 1; max length: 200; pattern: `^[^\u0000-\u0020\u007f]+$` |
@@ -8603,6 +8742,95 @@ Example response
     "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
     "servicePrincipalId": "principal-research-agent",
     "status": "active"
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `GET /namespaces/{namespaceId}/agents/configuration-schema`
+
+<span id="get-namespacesnamespaceidagentsconfigurationschema"></span>
+
+Get the configuration JSON Schema and display hints of the pinned OpenClaw runtime, which describe Agent Configuration values
+
+**Operation ID:** `getAgentConfigurationSchema`
+
+**Permissions:** Requires read permission on the requested Namespace.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `read` | `namespace` | `requested` |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `500` | The platform request could not be completed. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.runtime` | `object` | Yes | — |
+| `data.runtime.commit` | `string` | Yes | min length: 1; The OpenClaw source commit the schema and hints describe. |
+| `data.schema` | `object<string, any>` | Yes | The JSON Schema (draft-07) that `openclaw config schema` prints at that commit. It describes the native configuration document an Agent Configuration holds in `values`. |
+| `data.uiHints` | `object<string, object>` | Yes | The display hints of the OpenClaw Control UI at that commit, keyed by dotted setting path. `*` stands for any map key and `[]` for any list entry, as in `agents.entries.*.model`. |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "runtime": {
+      "commit": "67f29364a94a82f93ca37e28f7e2d980ae05205a"
+    },
+    "schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false,
+      "properties": {
+        "gateway": {
+          "additionalProperties": false,
+          "properties": {
+            "port": {
+              "exclusiveMinimum": 0,
+              "maximum": 65535,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "uiHints": {
+      "gateway": {
+        "advanced": true,
+        "docsUrl": "https://docs.openclaw.ai/gateway/configuration",
+        "label": "Gateway",
+        "order": 30
+      },
+      "gateway.port": {
+        "advanced": false,
+        "help": "TCP port used by the gateway listener for API, web app, and channel-facing ingress paths.",
+        "label": "Gateway Port"
+      }
+    }
   },
   "meta": {
     "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
@@ -8834,7 +9062,7 @@ Example response
 
 <span id="post-namespacesnamespaceidagentsmodels"></span>
 
-List provider models for Agent creation without storing the supplied credential
+List models for Agent creation using a saved provider and Credential Source or a supplied credential
 
 **Operation ID:** `discoverAgentModels`
 
@@ -8855,6 +9083,15 @@ List provider models for Agent creation without storing the supplied credential
 **Required:** Yes
 
 **Content type:** `application/json`
+
+**Saved Model Provider and Namespace Credential Source (required fields: `modelProviderId`, `sourceId`)**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `modelProviderId` | `string` | Yes | pattern: `^mpr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `sourceId` | `string` | Yes | pattern: `^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+**Built-in provider and supplied credential (required fields: `provider`, `authMethod`, `apiKey`)**
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
@@ -8885,7 +9122,6 @@ Example request
 | `415` | The request content type is not supported. |
 | `429` | Too many requests. Wait for Retry-After and try again. |
 | `500` | The platform request could not be completed. |
-| `501` | The selected Driver does not support this operation. |
 | `503` | A required dependency is unavailable. |
 
 **`200` response body:** `application/json`
@@ -8893,6 +9129,7 @@ Example request
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `data` | `array<object>` | Yes | — |
+| `data[].contextWindow` | `integer` | No | minimum: 1 |
 | `data[].id` | `string` | Yes | — |
 | `data[].name` | `string` | Yes | — |
 | `meta` | `object` | Yes | — |
@@ -9889,6 +10126,7 @@ Begin or retry deletion of the requested Agent and its Agent revisions
 | `data.networkProxy` | `object` | No | — |
 | `data.networkProxy.credentialSourceId` | `string` | No | pattern: `^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.networkProxy.url` | `string` | Yes | min length: 1; max length: 2048; HTTP or HTTPS upstream endpoint for Gateway channel traffic only. Do not include credentials. |
+| `data.platformDrivers` | `array<string>` | No | — |
 | `data.pluginApprovers` | `PluginApprovers` | No | max items: 64; unique items: true |
 | `data.pluginApprovers[].channel` | `string` | Yes | min length: 1; max length: 64; pattern: `^[a-z][a-z0-9_-]*$` |
 | `data.pluginApprovers[].id` | `string` | Yes | min length: 1; max length: 200; pattern: `^[^\u0000-\u0020\u007f]+$` |
@@ -10062,6 +10300,7 @@ Replace an exact Namespace-owned Agent's editable draft
 | `harnessAuth` | `object or object or object or null` | No | — |
 | `modelProviderId` | `string or null` | No | — |
 | `networkProxy` | `object or null` | No | — |
+| `platformDrivers` | `array<string>` | No | max items: 32; unique items: true |
 | `pluginApprovers` | `PluginApprovers or null` | No | — |
 | `plugins` | `PluginDesiredState` | No | Agent plugin selection map. Keys must be 1-253 characters matching ^[A-Za-z0-9._~:@-]{1,253}$. |
 | `repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Stay within each grant and use the same permissions, including pull request creation, for every selected repository. |
@@ -10131,6 +10370,7 @@ Example request
 | `data.networkProxy` | `object` | No | — |
 | `data.networkProxy.credentialSourceId` | `string` | No | pattern: `^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.networkProxy.url` | `string` | Yes | min length: 1; max length: 2048; HTTP or HTTPS upstream endpoint for Gateway channel traffic only. Do not include credentials. |
+| `data.platformDrivers` | `array<string>` | No | — |
 | `data.pluginApprovers` | `PluginApprovers` | No | max items: 64; unique items: true |
 | `data.pluginApprovers[].channel` | `string` | Yes | min length: 1; max length: 64; pattern: `^[a-z][a-z0-9_-]*$` |
 | `data.pluginApprovers[].id` | `string` | Yes | min length: 1; max length: 200; pattern: `^[^\u0000-\u0020\u007f]+$` |
@@ -11222,7 +11462,7 @@ Save an Agent revision from the Agent's saved settings
 
 **Operation ID:** `deployAgent`
 
-**Permissions:** Requires deploy permission on the requested Agent. Requires read permission on the requested Configuration. Requires read permission on the Agent when the selected Compute Driver must generate missing runtime credentials for its first deployment. Requires operate permission on the Agent when the selected Compute Driver must generate missing runtime credentials for its first deployment. Requires operate permission on each Credential Source in the Configuration, credentialSources, Harness authentication, Plugin connections and network proxy. Requires read permission on the Agent's SandboxPolicy when it has saved network policy additions, saved GitHub App repository access, or an explicit repository network policy list, including an empty list. Requires manage_policy permission on the exact Agent when the Agent has saved GitHub App repository access or an explicit repository network policy list, including an empty list. Requires update permission on the exact SandboxPolicy when the Agent has saved GitHub App repository access or an explicit repository network policy list, including an empty list. Requires operate permission on the exact CredentialSource used for the Agent's saved GitHub App repository access. Requires create permission on the CredentialSource collection when deployment needs to create a GitHub App Source. The Agent service principal also needs operate permission on each bound Credential Source.
+**Permissions:** Requires deploy permission on the requested Agent. Requires read permission on the requested Configuration. Requires read permission on the Agent when the selected Compute Driver must generate missing runtime credentials for its first deployment. Requires operate permission on the Agent when the selected Compute Driver must generate missing runtime credentials for its first deployment. Requires operate permission on each Credential Source in the Configuration, credentialSources, Harness authentication, Plugin connections and network proxy. Requires read permission on the Agent's SandboxPolicy when it has saved network policy additions or saved GitHub App repository access. Requires manage_policy permission on the exact Agent when the Agent has saved GitHub App repository access. Requires update permission on the exact SandboxPolicy when the Agent has saved GitHub App repository access. Requires operate permission on the exact CredentialSource used for the Agent's saved GitHub App repository access. Requires create permission on the CredentialSource collection when deployment needs to create a GitHub App Source. The Agent service principal also needs operate permission on each bound Credential Source.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
@@ -11231,9 +11471,9 @@ Save an Agent revision from the Agent's saved settings
 | `read` | `agent` | `requested` |
 | `operate` | `agent` | `requested` |
 | `operate` | `credential_source` | `requested` (when bound) |
-| `read` | `sandbox_policy` | `requested` (when saved network policy additions or an explicit repository network policy list exist, including an empty list) |
-| `manage_policy` | `agent` | `requested` (when an explicit repository network policy list exists, including an empty list) |
-| `update` | `sandbox_policy` | `requested` (when an explicit repository network policy list exists, including an empty list) |
+| `read` | `sandbox_policy` | `requested` (when the Agent has saved network policy additions or GitHub App repository access) |
+| `manage_policy` | `agent` | `requested` (when the Agent has saved GitHub App repository access) |
+| `update` | `sandbox_policy` | `requested` (when the Agent has saved GitHub App repository access) |
 | `operate` | `credential_source` | `requested` |
 | `create` | `credential_source` | `namespace` |
 
@@ -11253,7 +11493,6 @@ Save an Agent revision from the Agent's saved settings
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `development` | `boolean` | No | default: false; Opt in for this deployment only. Required for Embedded execution, execution without a Sandbox, or delivery that lets Agent code read a usable credential. All other access checks still apply. |
-| `expectedRepositoryPolicyVersion` | `integer or null` | No | Send the reviewed networking policy version to require a saved repository policy at that version. Send null to require no saved repository policy. Omit to skip this check. A version or a saved repository policy requires SandboxPolicy read. An authorized mismatch returns HTTP 409. |
 | `harnessOverrides` | `object<string, any>` | No | Nonsecret settings owned and validated by the selected Compute Driver. |
 
 Example request
@@ -11311,6 +11550,7 @@ Example request
 | `data.networkProxy` | `object` | No | — |
 | `data.networkProxy.credentialSourceId` | `string` | No | pattern: `^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.networkProxy.url` | `string` | Yes | min length: 1; max length: 2048; HTTP or HTTPS upstream endpoint for Gateway channel traffic only. Do not include credentials. |
+| `data.platformDrivers` | `array<string>` | No | — |
 | `data.pluginApprovers` | `PluginApprovers` | No | max items: 64; unique items: true |
 | `data.pluginApprovers[].channel` | `string` | Yes | min length: 1; max length: 64; pattern: `^[a-z][a-z0-9_-]*$` |
 | `data.pluginApprovers[].id` | `string` | Yes | min length: 1; max length: 200; pattern: `^[^\u0000-\u0020\u007f]+$` |
@@ -11461,7 +11701,7 @@ Admit the first deployment of an exact reviewed Configuration; requires Configur
 
 **Operation ID:** `deployAgentFirst`
 
-**Permissions:** Fresh admission has the same permissions and conditional access requirements as ordinary deployment. Permissions marked fresh_admission apply only when creating the first revision. Recovery of a matching admission requires only current deploy permission on the exact Agent and read permission on the reviewed Configuration. Requires deploy permission on the requested Agent. Requires read permission on the requested Configuration. Requires read permission on the Agent when the selected Compute Driver must generate missing runtime credentials for its first deployment. Requires operate permission on the Agent when the selected Compute Driver must generate missing runtime credentials for its first deployment. Requires operate permission on each Credential Source in the Configuration, credentialSources, Harness authentication, Plugin connections and network proxy. Requires read permission on the Agent's SandboxPolicy when it has saved network policy additions, saved GitHub App repository access, or an explicit repository network policy list, including an empty list. Requires manage_policy permission on the exact Agent when the Agent has saved GitHub App repository access or an explicit repository network policy list, including an empty list. Requires update permission on the exact SandboxPolicy when the Agent has saved GitHub App repository access or an explicit repository network policy list, including an empty list. Requires operate permission on the exact CredentialSource used for the Agent's saved GitHub App repository access. Requires create permission on the CredentialSource collection when deployment needs to create a GitHub App Source. The Agent service principal also needs operate permission on each bound Credential Source.
+**Permissions:** Fresh admission has the same permissions and conditional access requirements as ordinary deployment. Permissions marked fresh_admission apply only when creating the first revision. Recovery of a matching admission requires only current deploy permission on the exact Agent and read permission on the reviewed Configuration. Requires deploy permission on the requested Agent. Requires read permission on the requested Configuration. Requires read permission on the Agent when the selected Compute Driver must generate missing runtime credentials for its first deployment. Requires operate permission on the Agent when the selected Compute Driver must generate missing runtime credentials for its first deployment. Requires operate permission on each Credential Source in the Configuration, credentialSources, Harness authentication, Plugin connections and network proxy. Requires read permission on the Agent's SandboxPolicy when it has saved network policy additions or saved GitHub App repository access. Requires manage_policy permission on the exact Agent when the Agent has saved GitHub App repository access. Requires update permission on the exact SandboxPolicy when the Agent has saved GitHub App repository access. Requires operate permission on the exact CredentialSource used for the Agent's saved GitHub App repository access. Requires create permission on the CredentialSource collection when deployment needs to create a GitHub App Source. The Agent service principal also needs operate permission on each bound Credential Source.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
@@ -11470,9 +11710,9 @@ Admit the first deployment of an exact reviewed Configuration; requires Configur
 | `read` | `agent` | `requested` |
 | `operate` | `agent` | `requested` |
 | `operate` | `credential_source` | `requested` (when bound) |
-| `read` | `sandbox_policy` | `requested` (when saved network policy additions or an explicit repository network policy list exist, including an empty list) |
-| `manage_policy` | `agent` | `requested` (when an explicit repository network policy list exists, including an empty list) |
-| `update` | `sandbox_policy` | `requested` (when an explicit repository network policy list exists, including an empty list) |
+| `read` | `sandbox_policy` | `requested` (when the Agent has saved network policy additions or GitHub App repository access) |
+| `manage_policy` | `agent` | `requested` (when the Agent has saved GitHub App repository access) |
+| `update` | `sandbox_policy` | `requested` (when the Agent has saved GitHub App repository access) |
 | `operate` | `credential_source` | `requested` |
 | `create` | `credential_source` | `namespace` |
 
@@ -11494,6 +11734,7 @@ Admit the first deployment of an exact reviewed Configuration; requires Configur
 | `development` | `boolean` | No | default: false; Opt in for this deployment only. Required for Embedded execution, execution without a Sandbox, or delivery that lets Agent code read a usable credential. All other access checks still apply. |
 | `expectedConfigurationId` | `string` | Yes | pattern: `^cfg_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `expectedGeneration` | `integer` | Yes | minimum: 1; maximum: 9007199254740991 |
+| `expectedPlatformDrivers` | `array<string>` | No | max items: 32; unique items: true |
 | `harnessOverrides` | `object<string, any>` | No | Nonsecret settings owned and validated by the selected Compute Driver. |
 | `key` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._~-]*$` |
 
@@ -11573,6 +11814,7 @@ Read an exact first-deployment receipt; null does not prove failure; requires Co
 | Name | In | Type | Required | Constraints | Example |
 | --- | --- | --- | --- | --- | --- |
 | `development` | query | `"true" or "false"` | No | — | "true" |
+| `expectedPlatformDrivers` | query | `string` | No | max length: 4096 | "[\"reports\"]" |
 | `harnessOverrides` | query | `string` | No | max length: 8192 | "{}" |
 | `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
 | `agentId` | path | `string` | Yes | pattern: `^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "agt_123e4567-e89b-42d3-a456-426614174000" |
@@ -12250,6 +12492,7 @@ Report advisory primary IAM permissions on a readable Agent, not authorization f
 | `data.configurationUpdate` | `boolean` | Yes | Whether the selected IAM Driver allows update of the Agent's Configuration now, which saving its draft Configuration needs. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation. |
 | `data.delete` | `boolean` | Yes | Whether the selected IAM Driver allows Agent delete now. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation. |
 | `data.deploy` | `boolean` | Yes | Whether the selected IAM Driver allows Agent deploy now. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation. |
+| `data.deployGrantsSources` | `boolean` | Yes | True when deployment can grant the Agent operate on referenced Credential Sources that the deployer can operate. Otherwise the Agent needs access before deployment. See deploy for the caller’s permission. |
 | `data.modelDelivery` | `object` | No | Current model delivery options for callers who can update or deploy this Agent. Each Source operation and deployment still requires authorization. |
 | `data.modelDelivery.dedicatedModelDelivery` | `"direct" or "interceptor" or "proxy"` | No | — |
 | `data.modelDelivery.deviceAuthorization` | `true` | No | — |
@@ -12259,6 +12502,7 @@ Report advisory primary IAM permissions on a readable Agent, not authorization f
 | `data.modelDelivery.openclaw.sandboxDriverUnavailable` | `true` | No | Present while the selected Sandbox Driver is unavailable. executionModes is then empty until it returns, and Agent save and deploy answer 503 DEPENDENCY_UNAVAILABLE. |
 | `data.modelDelivery.openclaw.settingRefusals` | `object` | No | Present when the selected Sandbox Driver can provision a mode missing from executionModes but its settings refuse it. Each value is the message Agent save and deploy return for that mode, naming the setting an operator changes. Absent for other reasons a mode is missing. |
 | `data.modelDelivery.openclaw.settingRefusals.dedicated` | `string` | No | min length: 1 |
+| `data.modelDelivery.savedModelProviders` | `true` | No | — |
 | `data.operate` | `boolean` | Yes | Whether the selected IAM Driver allows Agent operate (used for Stop) now. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation. |
 | `data.readLogs` | `boolean` | Yes | Whether the selected IAM Driver allows reading the Agent's runtime log text now: Agent `read_logs`, or Agent `administer` when no Restriction denies `read_logs`. Advisory only: other required permissions, Compute Driver support, or a later authorization decision can still prevent the read. |
 | `data.sandboxPolicyRead` | `boolean` | Yes | Whether the selected IAM Driver allows read now on the Agent's sandbox policy, which reading its network policy and policy suggestions needs. Advisory only: other required permissions, Sandbox Driver support, or a later authorization decision can still prevent the read. |
@@ -12278,6 +12522,7 @@ Example response
     "configurationUpdate": true,
     "delete": true,
     "deploy": true,
+    "deployGrantsSources": true,
     "operate": true,
     "readLogs": true,
     "sandboxPolicyRead": true,
@@ -12975,8 +13220,8 @@ Read policy suggestions for the requested Agent revision
 | `data.providerVersion` | `string` | No | max length: 128 |
 | `data.recommendations` | `array<object>` | Yes | max items: 32 |
 | `data.recommendations[].grant` | `object` | Yes | — |
-| `data.recommendations[].grant.binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f]+$`; Absolute path of the executable receiving access. |
-| `data.recommendations[].grant.host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied. |
+| `data.recommendations[].grant.binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f\x7f]+$`; Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox. |
+| `data.recommendations[].grant.host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver. |
 | `data.recommendations[].grant.id` | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,47}$` |
 | `data.recommendations[].grant.ports` | `array<object>` | Yes | min items: 1; max items: 16 |
 | `data.recommendations[].grant.ports[].from` | `integer` | Yes | minimum: 1; maximum: 65535 |
@@ -13231,8 +13476,8 @@ Read one Agent sandbox policy and delegation ceiling
 | `data` | `object` | Yes | — |
 | `data.capability` | `null or object` | Yes | — |
 | `data.ceiling` | `array<object>` | Yes | max items: 16384 |
-| `data.ceiling[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f]+$`; Absolute path of the executable receiving access. |
-| `data.ceiling[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied. |
+| `data.ceiling[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f\x7f]+$`; Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox. |
+| `data.ceiling[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver. |
 | `data.ceiling[].id` | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,47}$` |
 | `data.ceiling[].ports` | `array<object>` | Yes | min items: 1; max items: 16 |
 | `data.ceiling[].ports[].from` | `integer` | Yes | minimum: 1; maximum: 65535 |
@@ -13269,8 +13514,8 @@ Read one Agent sandbox policy and delegation ceiling
 | `data.editingEnabled` | `boolean` | Yes | — |
 | `data.policy` | `object` | Yes | — |
 | `data.policy.additions` | `array<object>` | Yes | max items: 16384 |
-| `data.policy.additions[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f]+$`; Absolute path of the executable receiving access. |
-| `data.policy.additions[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied. |
+| `data.policy.additions[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f\x7f]+$`; Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox. |
+| `data.policy.additions[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver. |
 | `data.policy.additions[].id` | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,47}$` |
 | `data.policy.additions[].ports` | `array<object>` | Yes | min items: 1; max items: 16 |
 | `data.policy.additions[].ports[].from` | `integer` | Yes | minimum: 1; maximum: 65535 |
@@ -13292,15 +13537,8 @@ Read one Agent sandbox policy and delegation ceiling
 | `data.policy.applied.revisionId` | `string` | Yes | pattern: `^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.policy.id` | `string` | Yes | pattern: `^sbp_[0-9a-f-]{36}$` |
 | `data.policy.namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `data.policy.repositoryNetworkPolicy` | `array<object>` | No | max items: 32; Read-only legacy repository grants. An empty list denies all repository grants. To end access from earlier grants on a running Agent, stop the Agent and wait for Stop to succeed. The Sandbox network policy may separately allow public Git reads. |
-| `data.policy.repositoryNetworkPolicy[].access` | `"read" or "write"` | Yes | — |
-| `data.policy.repositoryNetworkPolicy[].apiLimits` | `object` | No | min properties: 1; Saved limits for native API routes. Write permits read and creation. Unspecified resources inherit unless default is none. |
-| `data.policy.repositoryNetworkPolicy[].apiLimits.default` | `"none"` | No | — |
-| `data.policy.repositoryNetworkPolicy[].apiLimits.issues` | `"none" or "read" or "write"` | No | — |
-| `data.policy.repositoryNetworkPolicy[].apiLimits.pull_requests` | `"none" or "read" or "write"` | No | — |
-| `data.policy.repositoryNetworkPolicy[].repository` | `string` | Yes | pattern: `^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$`; Canonical lowercase GitHub owner/name without a .git suffix. |
 | `data.policy.version` | `integer` | Yes | minimum: 1; maximum: 2147483647 |
-| `data.protectedExecution` | `boolean or null` | Yes | Null when the controller cannot read the active revision for a saved repository policy. See unavailableReason. True when the active revision uses standalone credentials. |
+| `data.protectedExecution` | `boolean` | Yes | True when the active revision requires a new deployment to apply network additions. |
 | `data.repositoryNetworkPolicyCeiling` | `array<object>` | Yes | max items: 32; Repository access levels the current policy owner approved for this Namespace when the view was generated. |
 | `data.repositoryNetworkPolicyCeiling[].access` | `"read" or "write"` | Yes | — |
 | `data.repositoryNetworkPolicyCeiling[].repository` | `string` | Yes | pattern: `^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$`; Canonical lowercase GitHub owner/name without a .git suffix. |
@@ -13312,9 +13550,26 @@ Example response
 ```json
 {
   "data": {
-    "capability": null,
-    "ceiling": [],
-    "defaults": null,
+    "capability": {
+      "distinguishesExecutable": true,
+      "live": true,
+      "portRanges": true,
+      "wildcards": true
+    },
+    "ceiling": [
+      {
+        "binary": "/**",
+        "host": "service.example.com",
+        "id": "approved-service",
+        "ports": [
+          {
+            "from": 443,
+            "to": 443
+          }
+        ]
+      }
+    ],
+    "defaults": {},
     "editingEnabled": true,
     "policy": {
       "additions": [],
@@ -13336,7 +13591,7 @@ Example response
 
 <span id="put-namespacesnamespaceidagentsagentidsandboxpolicyfacet"></span>
 
-Replace one Agent network policy additions
+Replace an Agent's network policy additions
 
 **Operation ID:** `updateAgentSandboxPolicy`
 
@@ -13364,8 +13619,8 @@ Replace one Agent network policy additions
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `additions` | `array<object>` | Yes | max items: 16384 |
-| `additions[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f]+$`; Absolute path of the executable receiving access. |
-| `additions[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied. |
+| `additions[].binary` | `string` | No | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f\x7f]+$`; Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox. |
+| `additions[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver. |
 | `additions[].id` | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,47}$` |
 | `additions[].ports` | `array<object>` | Yes | min items: 1; max items: 16 |
 | `additions[].ports[].from` | `integer` | Yes | minimum: 1; maximum: 65535 |
@@ -13375,7 +13630,18 @@ Replace one Agent network policy additions
 Example request
 ```json
 {
-  "additions": [],
+  "additions": [
+    {
+      "host": "service.example.com",
+      "id": "approved-service",
+      "ports": [
+        {
+          "from": 443,
+          "to": 443
+        }
+      ]
+    }
+  ],
   "expectedVersion": 1
 }
 ```
@@ -13401,8 +13667,8 @@ Example request
 | --- | --- | --- | --- |
 | `data` | `object` | Yes | — |
 | `data.additions` | `array<object>` | Yes | max items: 16384 |
-| `data.additions[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f]+$`; Absolute path of the executable receiving access. |
-| `data.additions[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied. |
+| `data.additions[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f\x7f]+$`; Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox. |
+| `data.additions[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver. |
 | `data.additions[].id` | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,47}$` |
 | `data.additions[].ports` | `array<object>` | Yes | min items: 1; max items: 16 |
 | `data.additions[].ports[].from` | `integer` | Yes | minimum: 1; maximum: 65535 |
@@ -13424,13 +13690,6 @@ Example request
 | `data.applied.revisionId` | `string` | Yes | pattern: `^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.id` | `string` | Yes | pattern: `^sbp_[0-9a-f-]{36}$` |
 | `data.namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `data.repositoryNetworkPolicy` | `array<object>` | No | max items: 32; Read-only legacy repository grants. An empty list denies all repository grants. To end access from earlier grants on a running Agent, stop the Agent and wait for Stop to succeed. The Sandbox network policy may separately allow public Git reads. |
-| `data.repositoryNetworkPolicy[].access` | `"read" or "write"` | Yes | — |
-| `data.repositoryNetworkPolicy[].apiLimits` | `object` | No | min properties: 1; Saved limits for native API routes. Write permits read and creation. Unspecified resources inherit unless default is none. |
-| `data.repositoryNetworkPolicy[].apiLimits.default` | `"none"` | No | — |
-| `data.repositoryNetworkPolicy[].apiLimits.issues` | `"none" or "read" or "write"` | No | — |
-| `data.repositoryNetworkPolicy[].apiLimits.pull_requests` | `"none" or "read" or "write"` | No | — |
-| `data.repositoryNetworkPolicy[].repository` | `string` | Yes | pattern: `^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$`; Canonical lowercase GitHub owner/name without a .git suffix. |
 | `data.version` | `integer` | Yes | minimum: 1; maximum: 2147483647 |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
@@ -13439,7 +13698,19 @@ Example response
 ```json
 {
   "data": {
-    "additions": [],
+    "additions": [
+      {
+        "binary": "/**",
+        "host": "service.example.com",
+        "id": "approved-service",
+        "ports": [
+          {
+            "from": 443,
+            "to": 443
+          }
+        ]
+      }
+    ],
     "agentId": "agt_123e4567-e89b-42d3-a456-426614174000",
     "id": "sbp_123e4567-e89b-42d3-a456-426614174000",
     "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
@@ -13484,8 +13755,8 @@ Queue policy application to the running Agent revision, optionally replacing sav
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `additions` | `array<object>` | No | max items: 16384 |
-| `additions[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f]+$`; Absolute path of the executable receiving access. |
-| `additions[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied. |
+| `additions[].binary` | `string` | No | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f\x7f]+$`; Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox. |
+| `additions[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver. |
 | `additions[].id` | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,47}$` |
 | `additions[].ports` | `array<object>` | Yes | min items: 1; max items: 16 |
 | `additions[].ports[].from` | `integer` | Yes | minimum: 1; maximum: 65535 |
@@ -13522,8 +13793,8 @@ Example request
 | --- | --- | --- | --- |
 | `data` | `object` | Yes | — |
 | `data.additions` | `array<object>` | Yes | max items: 16384 |
-| `data.additions[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f]+$`; Absolute path of the executable receiving access. |
-| `data.additions[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied. |
+| `data.additions[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f\x7f]+$`; Absolute executable path or pattern. Use /** for all processes in the Agent's sandbox. |
+| `data.additions[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; Exact IPv4 address, DNS hostname or DNS pattern supported by the selected Sandbox Driver. |
 | `data.additions[].id` | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,47}$` |
 | `data.additions[].ports` | `array<object>` | Yes | min items: 1; max items: 16 |
 | `data.additions[].ports[].from` | `integer` | Yes | minimum: 1; maximum: 65535 |
@@ -13545,13 +13816,6 @@ Example request
 | `data.applied.revisionId` | `string` | Yes | pattern: `^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.id` | `string` | Yes | pattern: `^sbp_[0-9a-f-]{36}$` |
 | `data.namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `data.repositoryNetworkPolicy` | `array<object>` | No | max items: 32; Read-only legacy repository grants. An empty list denies all repository grants. To end access from earlier grants on a running Agent, stop the Agent and wait for Stop to succeed. The Sandbox network policy may separately allow public Git reads. |
-| `data.repositoryNetworkPolicy[].access` | `"read" or "write"` | Yes | — |
-| `data.repositoryNetworkPolicy[].apiLimits` | `object` | No | min properties: 1; Saved limits for native API routes. Write permits read and creation. Unspecified resources inherit unless default is none. |
-| `data.repositoryNetworkPolicy[].apiLimits.default` | `"none"` | No | — |
-| `data.repositoryNetworkPolicy[].apiLimits.issues` | `"none" or "read" or "write"` | No | — |
-| `data.repositoryNetworkPolicy[].apiLimits.pull_requests` | `"none" or "read" or "write"` | No | — |
-| `data.repositoryNetworkPolicy[].repository` | `string` | Yes | pattern: `^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$`; Canonical lowercase GitHub owner/name without a .git suffix. |
 | `data.version` | `integer` | Yes | minimum: 1; maximum: 2147483647 |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
@@ -13658,6 +13922,7 @@ Example request
 | `data.networkProxy` | `object` | No | — |
 | `data.networkProxy.credentialSourceId` | `string` | No | pattern: `^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.networkProxy.url` | `string` | Yes | min length: 1; max length: 2048; HTTP or HTTPS upstream endpoint for Gateway channel traffic only. Do not include credentials. |
+| `data.platformDrivers` | `array<string>` | No | — |
 | `data.pluginApprovers` | `PluginApprovers` | No | max items: 64; unique items: true |
 | `data.pluginApprovers[].channel` | `string` | Yes | min length: 1; max length: 64; pattern: `^[a-z][a-z0-9_-]*$` |
 | `data.pluginApprovers[].id` | `string` | Yes | min length: 1; max length: 200; pattern: `^[^\u0000-\u0020\u007f]+$` |
@@ -13750,7 +14015,18 @@ Preview Agent network policy admission without saving or applying
 Example request
 ```json
 {
-  "additions": [],
+  "additions": [
+    {
+      "host": "service.example.com",
+      "id": "approved-service",
+      "ports": [
+        {
+          "from": 443,
+          "to": 443
+        }
+      ]
+    }
+  ],
   "expectedVersion": 1
 }
 ```
@@ -13783,7 +14059,20 @@ Example response
 {
   "data": {
     "data": {
-      "additions": []
+      "additions": [
+        {
+          "binary": "/**",
+          "host": "service.example.com",
+          "id": "approved-service",
+          "ports": [
+            {
+              "from": 443,
+              "to": 443
+            }
+          ]
+        }
+      ],
+      "restrictions": []
     },
     "success": true
   },
@@ -13851,6 +14140,7 @@ Stop one Agent and keep its saved Agent revision and persistent state
 | `data.networkProxy` | `object` | No | — |
 | `data.networkProxy.credentialSourceId` | `string` | No | pattern: `^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.networkProxy.url` | `string` | Yes | min length: 1; max length: 2048; HTTP or HTTPS upstream endpoint for Gateway channel traffic only. Do not include credentials. |
+| `data.platformDrivers` | `array<string>` | No | — |
 | `data.pluginApprovers` | `PluginApprovers` | No | max items: 64; unique items: true |
 | `data.pluginApprovers[].channel` | `string` | Yes | min length: 1; max length: 64; pattern: `^[a-z][a-z0-9_-]*$` |
 | `data.pluginApprovers[].id` | `string` | Yes | min length: 1; max length: 200; pattern: `^[^\u0000-\u0020\u007f]+$` |
@@ -14769,6 +15059,7 @@ List Agent revision summaries that you can read for the requested Agent, newest 
 | `data[].networkProxy` | `object` | No | — |
 | `data[].networkProxy.credentialSourceId` | `string` | No | pattern: `^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data[].networkProxy.url` | `string` | Yes | min length: 1; max length: 2048; HTTP or HTTPS upstream endpoint for Gateway channel traffic only. Do not include credentials. |
+| `data[].platformDrivers` | `array<string>` | No | — |
 | `data[].revision` | `integer` | Yes | minimum: 1 |
 | `meta` | `object` | Yes | — |
 | `meta.nextCursor` | `string or null` | Yes | Pass this value as `cursor` to read older Agent revisions. OCC returns a cursor only when it finds an older Agent revision that you can read during this request. A later page can be empty if access changes. `null` means OCC found no older Agent revision that you can read. |
@@ -15620,7 +15911,7 @@ Example response
 | [`DELETE /namespaces/{namespaceId}/credential-sources/{credentialSourceId}`](#delete-namespacesnamespaceidcredentialsourcescredentialsourceid) | Remove an unreferenced credential source |
 | [`GET /namespaces/{namespaceId}/credential-sources/{credentialSourceId}`](#get-namespacesnamespaceidcredentialsourcescredentialsourceid) | Get one readable credential source and its available status |
 | [`PATCH /namespaces/{namespaceId}/credential-sources/{credentialSourceId}`](#patch-namespacesnamespaceidcredentialsourcescredentialsourceid) | Update a Source through its recorded owner |
-| [`POST /namespaces/{namespaceId}/credential-sources/{credentialSourceId}/rotate`](#post-namespacesnamespaceidcredentialsourcescredentialsourceidrotate) | Renew an OAuth or GitHub App installation credential source |
+| [`POST /namespaces/{namespaceId}/credential-sources/{credentialSourceId}/rotate`](#post-namespacesnamespaceidcredentialsourcescredentialsourceidrotate) | Renew an OAuth, Google workload identity or GitHub App installation credential source |
 
 #### `GET /namespaces/{namespaceId}/credential-sources`
 
@@ -15659,7 +15950,7 @@ List readable credential sources without revealing credential values
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `data` | `array<object or object or object or object>` | Yes | — |
+| `data` | `array<Credential Source>` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -15774,6 +16065,17 @@ Register a managed static Source. If you supply connectionTemplateId, OCC valida
 | `secret` | `string` | Yes | min length: 1; max length: 65536; pattern: `^[^\u0000]*$`; Opaque credential value. |
 | `type` | `"static"` | Yes | — |
 
+**RegisterGcpWorkloadIdentitySourceBody (required fields: `name`, `type`, `connectionTemplateId`, `serviceAccountEmail`)**
+
+An Installation administrator selects a workload identity Template and the Google service account OCC impersonates.
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `connectionTemplateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `name` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
+| `serviceAccountEmail` | `string` | Yes | max length: 254; pattern: `^[a-z0-9][-a-z0-9.]*@[a-z0-9][-a-z0-9.]*[.]gserviceaccount[.]com$` |
+| `type` | `"gcp-workload-identity"` | Yes | — |
+
 **RegisterGitHubAppTokenServiceSourceBody (required fields: `name`, `type`, `clientId`, `repositoryRefs`)**
 
 Register a GitHub App installation Source. Select a registered App client. OCC verifies the App, installation and permissions for the selected repositories. Agent access requires a separate grant.
@@ -15818,7 +16120,7 @@ Example request
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `data` | `object or object or object or object` | Yes | — |
+| `data` | `Credential Source` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -15919,7 +16221,7 @@ Get one readable credential source and its available status
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `data` | `object or object or object or object` | Yes | — |
+| `data` | `Credential Source` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -16026,7 +16328,7 @@ Example request
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `data` | `object or object or object or object` | Yes | — |
+| `data` | `Credential Source` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -16059,7 +16361,7 @@ Example response
 
 <span id="post-namespacesnamespaceidcredentialsourcescredentialsourceidrotate"></span>
 
-Renew an OAuth or GitHub App installation credential source
+Renew an OAuth, Google workload identity or GitHub App installation credential source
 
 **Operation ID:** `rotateCredentialSource`
 
@@ -16093,7 +16395,7 @@ Renew an OAuth or GitHub App installation credential source
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `data` | `object or object or object or object` | Yes | — |
+| `data` | `Credential Source` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -18076,6 +18378,7 @@ Reusable schema names are referenced by operation request and response tables.
 | --- | --- |
 | `PushAgentCredentialsBody` | `object` |
 | `PushAgentCredentialsResponse` | `object` |
+| `RegisterGcpWorkloadIdentitySourceBody` | `object` |
 | `RegisterGitHubAppTokenServiceSourceBody` | `object` |
 | `RegisterTokenServiceSourceBody` | `object` |
 | `ScimAdministrationError` | `object` |
@@ -18088,7 +18391,7 @@ Reusable schema names are referenced by operation request and response tables.
 | `CredentialSourceResponse` | `object` |
 | `OAuth connection template version` | `object` |
 | `Connection template` | `object` |
-| `Static-key connection template version` | `object` |
+| `Template version (static key or Google workload identity)` | `object` |
 | `Model offered by this provider` | `object` |
 | `Model Provider` | `object` |
 | `PluginApprovers` | `array<object>` |

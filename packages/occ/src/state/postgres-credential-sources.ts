@@ -26,7 +26,7 @@ import {
 } from "./postgres-row-helpers.ts";
 
 const CREDENTIAL_SOURCE_COLUMNS = `cs.id, cs.namespace_id, cs.name, cs.type, cs.config,
-  cs.owner_capability, cs.state, cs.created_at,
+  cs.state, cs.created_at,
   cs.token_service_instance_id, cs.backend_ref, cs.connection_template_id, cs.oauth_provenance, cs.oauth_account, cs.oauth_consent_version, cs.oauth_client_id, cs.oauth_owner_principal_id, cs.oauth_requested_scopes, cs.oauth_granted_scopes, cs.oauth_revocation_requested_by, cs.oauth_revoked_at, cs.github_app_client_id, cs.github_app_scope`;
 
 const CREDENTIAL_WITHDRAWAL_COLUMNS = `namespace_id, agent_id, revision_id, credential_source_id,
@@ -59,11 +59,9 @@ function credentialSourceFromRow(row: PostgresRow): Readonly<CredentialSource> {
   const namespaceId = text(row, "namespace_id");
   const state = text(row, "state");
   const type = text(row, "type");
-  const ownerCapability = text(row, "owner_capability");
   const config = jsonObject(row.config);
   if (
     (state !== "registering" && state !== "ready" && state !== "deleting") ||
-    ownerCapability !== "token_service" ||
     Object.values(config).some((value) => typeof value !== "string")
   ) {
     throw new PersistedStateInvalidError("Persisted credential source metadata is invalid.");
@@ -76,12 +74,20 @@ function credentialSourceFromRow(row: PostgresRow): Readonly<CredentialSource> {
   };
   const owned = {
     ...common,
-    ownerCapability,
     tokenServiceInstanceId: text(row, "token_service_instance_id"),
     ...(row.backend_ref == null
       ? {}
       : { backendRef: jsonObject(row.backend_ref) as Record<string, string> }),
   } as const;
+  if (type === "gcp-workload-identity" && state !== "registering") {
+    return immutableCopy({
+      ...owned,
+      type,
+      state,
+      connectionTemplateId: text(row, "connection_template_id"),
+      serviceAccountEmail: text(config, "service_account_email"),
+    });
+  }
   if (type === "static" || type === "github-app-installation") {
     if (type === "static") {
       if (state === "registering") {
@@ -342,7 +348,7 @@ export function postgresCredentialSources(
           await client.query(
             `SELECT cs.namespace_id, cs.id FROM occ.credential_sources cs
              JOIN occ.namespaces n ON n.id=cs.namespace_id
-             WHERE cs.owner_capability='token_service' AND cs.type=$1
+             WHERE cs.type=$1
                AND cs.token_service_instance_id=$2 AND cs.state='ready'
                AND n.status='ready' AND n.deleted_at IS NULL AND cs.id>$3
              ORDER BY cs.id LIMIT $4`,
@@ -387,17 +393,22 @@ export function postgresCredentialSources(
       try {
         await client.query(
           `INSERT INTO occ.credential_sources
-           (id, namespace_id, name, type, config, state, created_at, owner_capability, token_service_instance_id, connection_template_id, oauth_provenance, oauth_account, oauth_consent_version, oauth_client_id, oauth_owner_principal_id, oauth_requested_scopes, oauth_granted_scopes, oauth_revocation_requested_by, oauth_revoked_at, github_app_client_id, github_app_scope, backend_ref, git_cleanup_after)
-           VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11, $12::jsonb, $13, $14, $15, $16, $17, $18, $19, $20, $21::jsonb, $22::jsonb, CASE WHEN $23::boolean THEN clock_timestamp() + $24::integer * interval '1 millisecond' END)`,
+           (id, namespace_id, name, type, config, state, created_at, token_service_instance_id, connection_template_id, oauth_provenance, oauth_account, oauth_consent_version, oauth_client_id, oauth_owner_principal_id, oauth_requested_scopes, oauth_granted_scopes, oauth_revocation_requested_by, oauth_revoked_at, github_app_client_id, github_app_scope, backend_ref, git_cleanup_after)
+           VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11::jsonb, $12, $13, $14, $15, $16, $17, $18, $19, $20::jsonb, $21::jsonb, CASE WHEN $22::boolean THEN clock_timestamp() + $23::integer * interval '1 millisecond' END)`,
           [
             source.id,
             source.namespaceId,
             source.name,
             source.type,
-            JSON.stringify(source.type === "static" ? source.config : {}),
+            JSON.stringify(
+              source.type === "static"
+                ? source.config
+                : source.type === "gcp-workload-identity"
+                  ? { service_account_email: source.serviceAccountEmail }
+                  : {},
+            ),
             source.state,
             source.createdAt,
-            source.ownerCapability,
             source.tokenServiceInstanceId,
             source.type !== "github-app-installation"
               ? (source.connectionTemplateId ?? null)
@@ -533,7 +544,6 @@ export function postgresCredentialSources(
                  AND (predecessor.network_proxy_credential_source_id = $2
                    -- Embedded and Dedicated startup models both leave a revision copy.
                    OR (predecessor.admitted_spec #>> '{harness_auth,sourceId}' = $2
-                       AND predecessor.admitted_spec->'harness_auth' ? 'tokenServiceInstanceId'
                        AND (predecessor.admitted_spec #>> '{harness,mode}' = 'embedded'
                          OR predecessor.admitted_spec->'harness_auth' ? 'startup'))
                    OR EXISTS (

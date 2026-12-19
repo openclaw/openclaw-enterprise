@@ -108,6 +108,7 @@
           }
         },
         "network": {
+          "excludedCidrs": $excludedCidrs,
           "dns": {
             "namespace": "kube-system",
             "podLabels": {

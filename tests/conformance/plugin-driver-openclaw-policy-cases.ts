@@ -232,7 +232,6 @@ test("dedicated OpenClaw admits Google and Slack together and validates Slack's 
     name: "Slack test account",
     namespaceId: "ns_test",
     type: "static",
-    ownerCapability: "token_service",
     tokenServiceInstanceId: "occ",
     connectionTemplateId: "ct_slack",
     createdAt,
@@ -252,7 +251,7 @@ test("dedicated OpenClaw admits Google and Slack together and validates Slack's 
         version: 1,
         createdAt,
         mode: "static",
-        destinations: [{ method: "POST", host: "mcp.slack.com", port: 443, path: "/mcp" }],
+        destinations: [{ methods: ["POST"], host: "mcp.slack.com", port: 443, path: "/mcp" }],
       },
     ],
     [
@@ -262,7 +261,7 @@ test("dedicated OpenClaw admits Google and Slack together and validates Slack's 
         version: 1,
         createdAt,
         mode: "static",
-        destinations: [{ method: "GET", host: "mcp.slack.com", port: 443, path: "/mcp" }],
+        destinations: [{ methods: ["GET"], host: "mcp.slack.com", port: 443, path: "/mcp" }],
       },
     ],
   ]);

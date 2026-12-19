@@ -279,7 +279,8 @@ export function postgresRepositorySessions(
          SELECT $1, $2, $3, $4, $5, $6, $7, 'opening', NULL, $8, $8, $9, $10, $11
          FROM occ.agent_revisions
          WHERE namespace_id = $1 AND agent_id = $2 AND id = $3
-           AND admitted_spec #>> '{execution_admission,mode}' = 'unprotected'
+           AND NOT (admitted_spec ?| ARRAY['retired', 'credential_deployment'])
+           AND admitted_spec #> '{sandbox_policy,repositoryNetworkPolicy}' IS NULL
          RETURNING ${columns}`,
         [
           input.namespaceId,

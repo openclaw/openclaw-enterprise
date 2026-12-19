@@ -98,6 +98,14 @@ export const ConfigurationEditor = {
   }),
   name: "Edit Configuration",
 };
+export const ConfigurationSettings = story("configurationSettings");
+export const ConfigurationSettingsEditing = story("configurationSettingsEditing");
+export const ConfigurationSettingsSearch = story("configurationSettingsSearch");
+export const ConfigurationSettingsSearchEmpty = story("configurationSettingsSearchEmpty");
+export const ConfigurationSettingsUnknownKeys = story("configurationSettingsUnknownKeys");
+export const ConfigurationSettingsUnavailable = story("configurationSettingsUnavailable");
+export const ConfigurationSettingsRefused = story("configurationSettingsRefused");
+export const ConfigurationSettingsMobile = story("configurationSettingsMobile");
 export const GatewayConfigurationCredentialBinding = story("configurationGatewayCredentialBinding");
 export const GatewaySourceLoading = story("configurationGatewaySourceLoading");
 export const GatewaySourceDiscoveryDenied = story("configurationGatewaySourceDiscoveryDenied");
@@ -137,6 +145,7 @@ export const SlackMcpAccountRecovery = {
 };
 export const SlackMcpBoundAgentDiscovery = story("slackMcpBoundAgentDiscovery");
 export const SlackMcpSavedToolsUnavailable = story("slackMcpSavedToolsUnavailable");
+export const ReportsPluginAccount = story("reportsPluginAccount");
 export const MicrosoftGraphTemplates = story("microsoftGraphTemplates");
 export const PluginAccountConsent = story("pluginAccountConsent");
 export const PluginAccountConsentMultipleClients = story("pluginAccountConsentMultipleClients");
@@ -252,6 +261,7 @@ export const DeploymentFailedCodexRequirementsSize = story("deploymentFailedCode
 export const DeploymentFailedGatewayCredentialDelivery = story(
   "deploymentFailedGatewayCredentialDelivery",
 );
+export const DeploymentFailedGatewayConfiguration = story("deploymentFailedGatewayConfiguration");
 export const DeploymentFailedStoredInconsistent = story("deploymentFailedStoredInconsistent");
 export const DeploymentModelProbeFailedDeployOnlyUnreadable = story(
   "deploymentModelProbeFailedDeployOnlyUnreadable",
@@ -355,6 +365,14 @@ export const DeployRefusedSetting = {
   ...story("deployRefusedSetting"),
   name: "Deployment refused by a Configuration setting",
 };
+export const DeployRequiresStop = {
+  ...story("deployRequiresStop"),
+  name: "Stop required before deploying a new version",
+};
+export const DeployStopAlreadyRequested = {
+  ...story("deployStopAlreadyRequested"),
+  name: "Stop already requested",
+};
 export const DeployOpensVersion = {
   ...story("deployOpensVersion"),
   name: "Deployment opens the new version",
@@ -401,6 +419,7 @@ export const Sharing = { ...story("agentSharing") };
 export const SharingRequiredFields = { ...story("agentSharingRequiredFields") };
 export const PluginsRequiredFields = { ...story("agentPluginsRequiredFields") };
 export const AuthenticationRequiredFields = { ...story("agentAuthenticationRequiredFields") };
+export const AgentProviderMethod = story("agentProviderMethod");
 export const WorkspaceRequiredFields = { ...story("agentWorkspaceRequiredFields") };
 export const SharingGranted = { ...story("agentSharingGranted") };
 export const SharingReadFailed = story("agentSharingReadFailed");
@@ -445,6 +464,7 @@ export const PolicyDenialsReadDenied = story("policyDenialsReadDenied");
 export const PolicyDenialsLoading = story("policyDenialsLoading");
 export const PolicyDenialsNoCredential = story("policyDenialsNoCredential");
 export const PolicyDenialsProtected = story("policyDenialsProtected");
+export const PolicyWholeAgentBox = story("policyWholeAgentBox");
 export const PolicyDenialsWithheldOne = story("policyDenialsWithheldOne");
 export const PolicyDenialsWithheldMany = story("policyDenialsWithheldMany");
 

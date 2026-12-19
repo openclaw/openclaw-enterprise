@@ -31,13 +31,19 @@
       "path": "tests/integration/channel-egress-disabled-helm-real.test.ts",
       "expectedTests": [
         "one-off upgrades an actual disabled Helm installation without Envoy or Agent transitions"
-      ]
+      ],
+      "ownership": {
+        "scenario": "installation/upgrade"
+      }
     },
     {
       "path": "tests/integration/channel-egress-upgrade-helm-real.test.ts",
       "expectedTests": [
         "one-off channel upgrade stops legacy Slack and recovers a channel-free Agent with a real model turn"
-      ]
+      ],
+      "ownership": {
+        "scenario": "installation/upgrade"
+      }
     }
   ]
 }

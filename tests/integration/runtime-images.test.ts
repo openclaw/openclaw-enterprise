@@ -98,7 +98,6 @@ test("runtime image fixture", selected, async (t) => {
                 configuration: {},
               },
               compute: { id: compute.id, implementation: compute.implementation },
-              executionAdmission: { version: 2, mode: "unprotected" },
               harnessAuth: { method: "runtime" },
               servicePrincipalId: `sp_${randomUUID()}`,
               createdAt: new Date().toISOString(),

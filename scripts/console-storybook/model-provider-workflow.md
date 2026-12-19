@@ -35,6 +35,79 @@ fixes the Source.
 **Pages/Settings → Shared model provider** remains a read-only view of Installation
 startup configuration; Source creation does not change that configuration.
 
+## Reuse an Installation provider
+
+In **Pages/Model providers → Agent Creator**, visit **Agents** and return
+through **Model providers**. Engineering lists **Research inference** with
+all discovered models and preferred `qwen3-8b`. **Team gateway** shows
+specific models **Filtered by credential**. Neither **Add model provider**
+nor **Edit** appears. Switch to Research, where the member lacks Agent
+creation permission. The list disappears. Return to Engineering to restore
+it. In **Creator Unavailable**, retry to load providers.
+
+In **Pages/Model providers → Administrator**, edit **Team gateway**.
+Check the POST to `10.42.0.12:8443` and Dedicated OpenClaw for Chat Completions.
+Cancel. In **Add model provider**, enter a name and
+`https://models.example.com/team/ai/`. For **OpenAI Responses**, expect
+`POST https://models.example.com/team/ai/responses`. Choose **Create connection template**.
+Verify the host, port 443 and POST path. Save the Template.
+Under **Specific models**, enter a default model ID and save.
+Reopen and switch to **OpenAI Chat Completions**.
+`/team/ai/chat/completions` no longer matches the Template. Cancel.
+
+Choose **Add model provider → Presets → Google Vertex AI**. Enter `demo-project`
+and select **Apply preset**. Check the global Chat Completions POST and starter
+model without discovery. Cancel.
+
+Edit **Research inference**. Check both templates, save and reopen. Both
+stay checked. Clear both. The form prevents saving.
+
+In **Pages/Create Agent → Saved provider with a key and an account**, switch
+**Model credential** from **Research key · 32B only** to **Research account**.
+Three models replace one. Choose **Add new credential…**, **Research sign-in**
+and **Research client**. Cancel before sign-in.
+**Connect model account denied** blocks sign-in with a permission error.
+In **Pages/Agent detail → Change provider authentication**, replace the draft
+key with **Research account**.
+
+In **Pages/Credentials**, check these scenarios:
+
+- **Create Google workload identity template**: save POST and PUT on one
+  destination. Reopen to verify both methods without a client or service account.
+- **OpenShell TokenService enrollment**: the picker offers **Research inference API**
+  but not **Vertex AI**.
+- **Google workload identity**: create **Research Vertex** with
+  `vertex@example.iam.gserviceaccount.com`, without a key.
+
+In **Pages/Create Agent**, check these scenarios:
+
+- **Register a Google service account**: under **Model credential**, choose
+  **Add new credential… → Vertex AI · Google workload identity**. Enter
+  `denied@example.iam.gserviceaccount.com` and select **Create Source**.
+  Check that the form reports the simulated issuance failure. Without reloading,
+  switch to `vertex@example.iam.gserviceaccount.com` and select **Create Source**.
+  Check that the draft selects the new Source.
+- **Vertex AI with Google workload identity**: as a member, switch from
+  **Vertex account** to **Research Vertex**. Select **Gemini Flash**.
+  **Add new credential…** offers OAuth, not service account registration.
+- **Proxy without saved model providers**: **Research shared** and
+  **Add model provider** are unavailable. Built-in **OpenAI** still accepts
+  **Research model** as its API key.
+- **Add a model provider in Create Agent**: register a Chat Completions endpoint,
+  matching template and **All discovered models**. Saving selects the provider
+  without changing the Agent name. Choose **Team inference key** and a discovered model.
+- **Retry loading model provider templates**: retry the failed read to open the editor.
+- **Create Saved Provider**: select **Research inference**, a Namespace key,
+  then OpenClaw instead of Codex. Make **qwen3-coder** the default. Both models
+  stay checked. Switch to **Team gateway**. Both providers use port 8443, but only
+  **Research inference** uses Responses. Only OpenClaw remains available and the
+  previous key clears. Check the Template under **Add new credential…**, then cancel.
+- **Create Saved Provider Missing Key** offers credential creation.
+- **Create Multiple Models**: arrow keys move between checked models.
+  Change the default before removing it. Verify selections under **Configuration**.
+- **Create Built In Models**: check a second model, then **Use only the default model**
+  to restore single selection.
+
 ## Import a template from JSON
 
 Open **Pages/Credentials → Manual OAuth template**. The form opens blank.
@@ -57,7 +130,8 @@ Open **Import Google Workspace**. Choose the
 [Google Workspace example](../../apps/controller/plugins/oce-google-workspace/ai.openclaw.oce/connection-templates/google-workspace.json)
 and select **Use JSON**. Check that all three servers and six scopes are selected.
 Clear the Gmail server. Under Drive, clear `drive` and keep `drive.readonly`.
-Choose **Create template**. Reopen it and check that only `drive.readonly`
+Check that **Selected scopes** shows the full URLs for `drive.readonly`
+and both Calendar scopes. Choose **Create template**. Reopen it and check that only `drive.readonly`
 and both Calendar scopes are selected. Storybook simulates discovery and saving.
 
 Open **Edit Google Workspace servers and scopes**. Leave only `gmail.modify`
@@ -121,8 +195,8 @@ preview loads too quickly.
 In **Create a Credential Source**, choose **OpenAI API key**, **Codex PAT**, **Static credential**,
 or an approved static Connection Template. The static choices show **Source name** and
 **Credential value**. Enter a dummy value and select **Create Source**. Confirm that the
-Source appears in the inventory and its value is not returned. Dedicated model authentication
-excludes Template Sources. Qualified Embedded OpenClaw can use a ready static Template Source;
+Source appears in the inventory and its value is not returned. A saved provider
+offers Sources that use its Template. Qualified Embedded OpenClaw can use a ready static Template Source;
 the Gateway and its tools can use its key outside the Template routes.
 
 Open **Create with Codex OAuth** and confirm that the static fields are absent and

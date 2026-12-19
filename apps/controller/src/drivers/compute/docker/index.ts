@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { request as httpRequest } from "node:http";
 import type {
   AgentRevision,
+  ExecutionAdmissionRevision,
   ComputeDriver,
   ComputeAgentBinding,
   ComputeRevisionContext,
@@ -36,9 +37,9 @@ import {
   workspaceSetupMainEntry,
   workspaceSetupVerifier,
 } from "../workspace-setup-runtime.ts";
+import { openClawProgram } from "../openclaw-program.ts";
 import { ComputeLifecycleDispatcher } from "../lifecycle-hooks.ts";
 import { nodeProgramArguments } from "../node-program.ts";
-import { discoverHarnessModels } from "../model-discovery.ts";
 import { failureAfterCleanup } from "../cleanup-failure.ts";
 import {
   currentComputeAbortSignal,
@@ -410,10 +411,8 @@ function containerTransportToken(inspect: DockerContainerInspect): string | unde
 }
 
 function validTopology(revision: AgentRevision): boolean {
-  return (
-    (revision.harness.id === "openclaw" && revision.harness.mode === "embedded") ||
-    (revision.harness.id === "codex" && revision.harness.mode === "dedicated")
-  );
+  const program = openClawProgram(revision.harness);
+  return program === "gateway" || program === "codex-app-server";
 }
 
 type SettingError = (setting: string, requirement: string) => Error;
@@ -506,8 +505,6 @@ function dockerLoggingAddress(value: string | undefined): string | undefined {
 }
 
 export class DockerComputeDriver implements ComputeDriver {
-  readonly discoverHarnessModels = discoverHarnessModels;
-
   readonly id = DRIVER_ID;
   readonly capability = "compute" as const;
   readonly supportsGatewayManagedMode = true as const;
@@ -669,7 +666,7 @@ export class DockerComputeDriver implements ComputeDriver {
     configuration: Readonly<OpenClawConfigurationDocument>,
   ): void {
     dockerSetupWorkspace(configuration, callerSettingError);
-    if (harness.id === "codex" && harness.mode === "dedicated") {
+    if (openClawProgram(harness) === "codex-app-server") {
       managedGatewayConfiguration(configuration, configuration, true, callerSettingError);
     }
   }
@@ -680,7 +677,7 @@ export class DockerComputeDriver implements ComputeDriver {
     );
   }
 
-  validateExecutionAdmission(revision: Pick<AgentRevision, "executionAdmission">): void {
+  validateExecutionAdmission(revision: ExecutionAdmissionRevision): void {
     assertExecutionReleaseAllowed(revision);
   }
 

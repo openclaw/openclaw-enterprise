@@ -56,6 +56,7 @@ import { fetchLoopback } from "../helpers/console-fixture-transport.ts";
 import { importedPluginPackage, pluginArchive } from "../helpers/imported-plugin-package.ts";
 import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
 import { assertApiError } from "../helpers/api-error.ts";
+import { createChannelProviders } from "../../apps/controller/src/drivers/channel/index.ts";
 import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
 import { validateModelCredentialReferences } from "../../apps/controller/src/drivers/configuration/model-auth.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
@@ -1032,7 +1033,9 @@ test("a publisher reviews one remote MCP URL and publishes only the reviewed end
       namespaceId: namespace.id,
       displayName: "Notes MCP",
       mode: "static",
-      destinations: [{ method: "POST", host: "notes.example.org", port: 443, path: "/team/mcp" }],
+      destinations: [
+        { methods: ["POST"], host: "notes.example.org", port: 443, path: "/team/mcp" },
+      ],
     },
   });
   assert.equal(template.status, 201, JSON.stringify(template.body));
@@ -1100,11 +1103,9 @@ test("a publisher reviews one remote MCP URL and publishes only the reviewed end
   );
   assert.ok(managedBinding);
   assert.equal(managedBinding.consumer.kind, "plugin");
-  const admittedCalls = revision.credentialDeployment.injectionPolicies
-    .find((policy) => policy.bindingRef === managedBinding.bindingRef)
-    ?.allowedRequests.filter(
-      (rule) => rule.requestPolicy?.type === "mcp" && rule.requestPolicy.method === "tools/call",
-    );
+  const admittedCalls = managedBinding.injectionPolicy.allowedRequests.filter(
+    (rule) => rule.requestPolicy?.type === "mcp" && rule.requestPolicy.method === "tools/call",
+  );
   assert.equal(admittedCalls?.length, 1);
   assert.equal(admittedCalls[0].host, "notes.example.org");
   assert.deepEqual(admittedCalls[0].requestPolicy, {
@@ -2070,7 +2071,7 @@ test("an Installation-wide public MCP-only release deploys on standalone API-key
   const revision = await fixture.platformState.read((state) =>
     state.revisions.findRevision(namespace.id, agent.id, deployed.data.id),
   );
-  assert.equal(revision.executionAdmission.mode, "unprotected");
+  assert.equal(revision.credentialDeployment, undefined);
   assert.deepEqual(revision.plugins.plugins, plugins);
   assert.equal(revision.credentialDeployment, undefined);
 });
@@ -3017,6 +3018,7 @@ test("two Namespaces become independently ready and deletion tombstones only its
     "harnessAuth",
     "id",
     "namespaceId",
+    "platformDrivers",
     "revision",
   ]);
   assert.equal(readyDeployment.data.configurationId, firstConfiguration.id);
@@ -3341,13 +3343,16 @@ test("Slack activation without managed egress fails before provider transport", 
   // Managed routing is a precondition even if another API egress grant could
   // reach Slack. Admission must not probe a direct-internet fallback.
   let calls = 0;
-  const channel = new SlackChannelDriver(
-    async () => {
-      calls++;
-      throw new Error("Unexpected provider transport without managed routing");
+  // Production composition expects the managed listener; the direct seam must stay unused.
+  const [{ driver: channel }] = createChannelProviders(
+    [{ id: "slack-channel", configuration: {} }],
+    {
+      expectProxy: true,
+      request: async () => {
+        calls++;
+        throw new Error("Unexpected provider transport without managed routing");
+      },
     },
-    undefined,
-    { expectProxy: true },
   );
   fixture.controller.installChannelDrivers([{ provider: "slack", driver: channel }]);
   const configuration = slackValidationConfiguration({

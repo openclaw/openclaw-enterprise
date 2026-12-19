@@ -157,6 +157,7 @@ const defaultStatePath = join(
   process.env.RUNNER_TEMP ?? tmpdir(),
   "openclaw-enterprise-ci-state.json",
 );
+const slackHelmFile = "tests/integration/channel-egress-helm-real.test.ts";
 const fixtureLanes = new Set([
   "k3d-fixture-configuration",
   "k3d-fixture-state",
@@ -1513,6 +1514,17 @@ async function prepareLane({
   if (cleanupOwner !== undefined) {
     state.cleanupOwner = cleanupOwner;
   }
+  if (name === "slack" && (relativeFile === undefined || relativeFile === slackHelmFile)) {
+    // Validate before any Slack file can post. Persist only the selection so a
+    // separate run command cannot lose the credentials and report Slack alone.
+    const { readHelmTeamsCredentials } = await import("../../tests/helpers/qa-secrets.ts");
+    if (await readHelmTeamsCredentials(process.env)) {
+      state.env = { OCC_TEST_TEAMS_LIVE: "1" };
+      progress(name, "Helm will check Slack, Teams and combined deployments.");
+    } else {
+      progress(name, "No Teams bot selected. Helm will check Slack only.");
+    }
+  }
   const env = baseEnv(resolvedStatePath, state);
   await persistState(resolvedStatePath, state, { exclusive: true });
 
@@ -1971,6 +1983,9 @@ async function prepareLane({
       await prepareLaneLogging(resolvedStatePath, state, env, cluster);
       break;
     }
+    case "openshell-private-model":
+    case "openshell-private-model-codex":
+    case "openshell-private-model-openclaw":
     case "openshell-installers":
     case "openshell-policy":
     case "openshell": {
@@ -2046,6 +2061,9 @@ async function prepareLane({
         source: agentSandbox.sourceImage!,
         reference: agentSandbox.reference!,
       });
+      if (name.startsWith("openshell-private-model")) {
+        break;
+      }
       // The OAuth2 refresh proof's Keycloak: pulled here with pullImage's retry and
       // imported, so the cluster never pulls it from the registry.
       env.OCC_TEST_KEYCLOAK_IMAGE = (
@@ -2274,7 +2292,17 @@ async function prepareFileWithState({
   const env = baseEnv(resolvedStatePath, effectiveState);
   const resourceIds: string[] = [];
 
-  if (name === "slack" && relativeFile === "tests/integration/channel-egress-helm-real.test.ts") {
+  if (name === "slack" && env.OCC_TEST_TEAMS_LIVE === "1") {
+    requireEnv([
+      "OCC_TEST_TEAMS_APP_ID",
+      "OCC_TEST_TEAMS_TENANT_ID",
+      "OCC_TEST_TEAMS_APP_PASSWORD_FILE",
+    ]);
+    if (relativeFile !== slackHelmFile) {
+      delete env.OCC_TEST_TEAMS_LIVE;
+    }
+  }
+  if (name === "slack" && relativeFile === slackHelmFile) {
     env.OCC_TEST_KUBERNETES_PLUGIN_STATUS_PROXY_CIDRS = await prepareSlackHelmPluginStatusProxy(
       effectiveState,
       env,
@@ -2497,7 +2525,7 @@ export {
   prepareLane,
 };
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.main) {
   runPreparationCli(process.argv.slice(2), { prepareFile, prepareLane }).catch((error) => {
     console.error((error as Error).message);
     process.exitCode = 1;

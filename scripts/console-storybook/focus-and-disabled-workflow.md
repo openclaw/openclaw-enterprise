@@ -76,14 +76,19 @@ ring, including its bottom edge, is visible. Repeat at 390 px.
    not the whole button, so its focus ring keeps full contrast. **Deploy new
    version**, **Save plugin selections**, **Discard changes**, **Save channel
    credentials**, **Strict mode** and the Gateway toggles do the same (finding
-   2878); an unavailable checkbox's label draws its ring. So do the list's
-   **Create Agent**, Stop and Delete icons, **Run
+   2878); an unavailable checkbox's label draws its ring. So do **Run
    diagnostics**, the Logs controls, the plugin dialog's **Load plugins** and
    pager, and the read-only authentication fields (finding 2899): a select or
    text field fades its text and ignores arrow keys and typing. Open
    **Components / Credentials / Slack Sources, viewer can only read**. Tab to
    each Slack Source selector. It receives focus, names the Configuration
    read-only reason, and keeps its saved selection when you press an arrow key.
+   In **Pages / Agents / Stop access without Create or Delete**, search for
+   **Documentation** and check that the Actions column disappears. Clear
+   the search, open Stop on **Research assistant**, and cancel. Focus returns
+   to Stop. In **Stop refused with permission still granted**, check the
+   request ID and reopen Stop. In **Delete refused after access changes**,
+   confirm Delete from the Actions column. The focused Agent name comes into view.
    The issued account
    select (**Components / Credentials / Issued service accounts unavailable**)
    also stays keyboard-reachable (finding 2925). On **Pages / Agents / Stop from the list**,
@@ -106,10 +111,9 @@ ring, including its bottom edge, is visible. Repeat at 390 px.
    confirmation is open**). Delete Agent after an unknown outcome
    (**Components / Deletion / Outcome unknown**) or a refusal (**Components /
    Deletion / Permission denied**, finding 2951) is described by its alert, as
-   is a refused Stop Agent (**Components / Stop Agent / Permission denied**)
-   and a refused list row icon, whose row note names the grant (**Pages /
-   Agents / Stop from the list denied**, finding 2955). So are the header's
-   Namespace selector with no readable Namespace (**Pages / Agents / No
+   is a refused Stop Agent (**Components / Stop Agent / Permission denied**).
+   The header's Namespace selector also has a description when the caller has
+   no readable Namespace (**Pages / Agents / No
    readable Namespaces**, finding 2936). Without a default Preset (**Pages /
    Create Agent / No Presets**, finding 2937), the form opens with **No
    Preset** and the status under **Preset** says why. With other Presets
@@ -149,11 +153,13 @@ ring, including its bottom edge, is visible. Repeat at 390 px.
     hover. **View admitted native configuration** is dark and underlined, not
     accent, and still opens the JSON. In **Components / Dialogs / Plugins
     (wide)**, **Access and credential setup** looks the same.
-15. Open **Components / Native admin / Refreshing access**. Tab to **Refresh
-    access** and press Enter. While it reads (1.5 s) it keeps focus. Repeat and
-    press Tab during the read: focus stays where you moved it. On **Available
-    once a deployment completes**, focus the unavailable **Open Agent UI**
-    before the poll lands: the live link that replaces it keeps focus.
+15. In **Components / Native admin**, check three stories.
+    - **Refreshing access**. Press Enter on **Refresh access**. Focus stays for
+      the 1.5-second read. Repeat, then press Tab. Focus stays where you moved it.
+    - **Available once a deployment completes**. Focus the unavailable
+      **Open Agent UI**. The link keeps focus after the poll.
+    - **Browser access after canceling a draft edit**. Edit Repositories, then
+      choose **Cancel** when v7 shows **Completed**. Wait for **Open Agent UI**.
 
 16. Open **Pages / Create Agent / OpenAI with Codex harness** at 1280 x 800.
     The form is taller than the window. **Cancel**, **Start over** and

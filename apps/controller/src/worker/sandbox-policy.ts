@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { validateExecutionAdmission } from "./revision-inputs.ts";
 import type { WorkOutcome } from "../metrics/index.ts";
 import type {
+  AgentRevision,
   AuditEvent,
   AuthorizationRequest,
   ComputeDriver,
@@ -10,10 +12,12 @@ import type {
 } from "@openclaw-enterprise/contracts";
 import {
   requireConfiguration,
-  sandboxNetworkGrantsWithinCeiling,
+  sandboxNetworkAuthorityRetained,
   validateSandboxNetworkGrants,
 } from "@openclaw-enterprise/contracts";
 import {
+  checkedSandboxPolicySnapshot,
+  pluginNetworkAuthorityRetained,
   SandboxNetworkPolicyConflictError,
   SandboxRevisionUnsupportedError,
   WorkClaimLostError,
@@ -36,6 +40,8 @@ interface PolicyWorkOptions {
   readonly queueOptions: PostgresWorkQueueOptions;
   readonly driver: SandboxDriver | undefined;
   readonly compute: ComputeDriver;
+  readonly credentialDeliveryRef?:
+    NonNullable<AgentRevision["credentialDeployment"]>["driver"] | undefined;
   readonly iam: IAMDriver;
   readonly installationId: string;
   readonly signal: AbortSignal;
@@ -192,10 +198,7 @@ export async function reconcileSandboxPolicy(
         await fail("SANDBOX_POLICY_CEILING_UNAVAILABLE");
         return "permanent";
       }
-      if (!sandboxNetworkGrantsWithinCeiling(policy.additions, ceiling.rules)) {
-        await fail("SANDBOX_POLICY_CEILING_CHANGED");
-        return "permanent";
-      }
+      const snapshot = policy.application.snapshot;
       const revision = await unit.revisions.findRevision(
         claim.namespaceId,
         claim.agentId!,
@@ -205,34 +208,57 @@ export async function reconcileSandboxPolicy(
       if (
         revision === undefined ||
         revision.sandboxDriverId !== driver?.id ||
-        driver?.implementation !== policy.application.snapshot.implementation ||
+        driver?.implementation !== snapshot.implementation ||
+        !driver.networkPolicy?.live ||
         driver?.applyNetworkPolicy === undefined ||
         driver.observeNetworkPolicy === undefined
       ) {
         await fail("SANDBOX_POLICY_UNSUPPORTED");
         return "permanent";
       }
-      // Recheck queued work before it can replace a credential deployment's frozen policy.
-      if (revision.executionAdmission.mode !== "unprotected") {
-        await fail("SANDBOX_POLICY_PROTECTED_EXECUTION");
+      if (
+        !sandboxNetworkAuthorityRetained(snapshot, ceiling.rules) ||
+        !pluginNetworkAuthorityRetained(revision, ceiling.rules)
+      ) {
+        await fail("SANDBOX_POLICY_CEILING_CHANGED");
         return "permanent";
       }
+      if (revision.credentialDeployment) {
+        // Withdrawal removes routes before detaching the Provider. Do not restore
+        // them between those two steps, including after an interrupted withdrawal.
+        const withdrawals = await unit.credentialSources.listCredentialWithdrawals(
+          claim.namespaceId,
+          revision.id,
+        );
+        if (
+          withdrawals.some(({ state }) => state === "pending") ||
+          revision.credentialDeployment.bindings.some(
+            ({ consumer }) => consumer.kind === "repository",
+          )
+        ) {
+          await fail("SANDBOX_POLICY_PROTECTED_EXECUTION");
+          return "permanent";
+        }
+      }
       try {
+        validateExecutionAdmission(options.compute, revision, options.credentialDeliveryRef);
         const { contribution } = options.configurations.resolve(
           "sandbox",
           driver.id,
           "agent",
           "sandbox-network-policy",
         );
-        validateSandboxNetworkGrants(policy.application.snapshot.additions);
-        requireConfiguration(contribution, { additions: policy.application.snapshot.additions });
+        validateSandboxNetworkGrants(snapshot.additions);
+        requireConfiguration(contribution, { additions: snapshot.additions });
         if (driver.admitNetworkPolicy === undefined) {
           throw new Error();
         }
-        driver.admitNetworkPolicy(
-          policy.application.snapshot.additions,
+        checkedSandboxPolicySnapshot(
+          driver,
+          snapshot.additions,
           policy.version,
-          policy.application.snapshot.defaults,
+          snapshot.defaults,
+          snapshot.publicOnlyAdditions && { publicOnlyAdditions: snapshot.publicOnlyAdditions },
         );
       } catch {
         await fail("SANDBOX_POLICY_VALIDATION_FAILED");
@@ -274,7 +300,7 @@ export async function reconcileSandboxPolicy(
       try {
         placement = await options.compute.resolveSandboxNamespace(namespace);
         await renew();
-        observation = await driver.observeNetworkPolicy(context(), policy.application.snapshot);
+        observation = await driver.observeNetworkPolicy(context(), snapshot);
         await renew();
         if (policy.application.expectedProviderVersion !== undefined && !observation.matches) {
           if (observation.resourceVersion !== policy.application.expectedProviderVersion) {
@@ -282,12 +308,12 @@ export async function reconcileSandboxPolicy(
           } else {
             writeSent = true;
             await driver.applyNetworkPolicy(context(), {
-              snapshot: policy.application.snapshot,
+              snapshot,
               expectedProviderVersion: policy.application.expectedProviderVersion,
               operationId: policy.application.id,
             });
             await renew();
-            observation = await driver.observeNetworkPolicy(context(), policy.application.snapshot);
+            observation = await driver.observeNetworkPolicy(context(), snapshot);
             await renew();
           }
         }
@@ -310,13 +336,11 @@ export async function reconcileSandboxPolicy(
         let current;
         if (writeSent) {
           await renew();
-          current = await driver
-            .observeNetworkPolicy(context(), policy.application.snapshot)
-            .catch((readError) => {
-              if (options.signal.aborted) {
-                throw readError;
-              }
-            });
+          current = await driver.observeNetworkPolicy(context(), snapshot).catch((readError) => {
+            if (options.signal.aborted) {
+              throw readError;
+            }
+          });
           if (current !== undefined) {
             options.signal.throwIfAborted();
             await renew();
