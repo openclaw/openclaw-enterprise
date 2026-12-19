@@ -319,10 +319,11 @@ to keep main guides focused and route edge-case diagnostics to troubleshooting.
 
 ## Deferred implementation
 
-Track deferred work in its issue or implementation plan. Name the missing
-capability and the condition for replacing temporary code. Preserve a source
-`TODO` when a verified tool consumes it. Keep permanent security boundaries
-and intentional architecture distinct from deferred work.
+For new deferred work, name the missing capability and the condition for
+removing temporary code in its issue or implementation plan. During `deslop`,
+keep a pending `TODO` until that record exists. Then remove the note unless
+a verified tool reads it. Keep permanent security boundaries and intentional
+architecture distinct from deferred work.
 
 ## Implementation specifications
 
@@ -407,10 +408,13 @@ Use `tests/fixtures/synthetic-credential-url.mjs` to construct synthetic credent
   skip the affected integration explicitly or report the verification gap.
   Never replace missing infrastructure with a self-fulfilling fake and claim
   the original integration passed.
-- Express intent through names, types and control flow. Omit explanatory source
-  and test comments. Name integration scenarios and setup helpers for the
-  business or security boundary they exercise. Test important invariants by
-  asserting the observable outcome at each affected transition.
+- Express intent through names, types and control flow. Omit explanatory
+  comments in new source and tests. Name scenarios and setup helpers for the
+  boundaries they exercise. Test important invariants by asserting the outcome.
+- During `test-audit` or `deslop`, retain an existing note about a scenario,
+  setup or invariant until the test names the scenario, makes its setup clear
+  and asserts the behavior or security boundary the note describes. Then
+  remove the explanatory prose.
 - During comment cleanup, keep legal notices, shebangs, required compiler,
   type, lint, build and coverage directives, and comments a verified tool
   reads. Preserve public documentation, runtime strings and fixture contents.
