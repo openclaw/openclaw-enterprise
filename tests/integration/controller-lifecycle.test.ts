@@ -445,6 +445,44 @@ test("the controller selects explicitly registered Sandbox Drivers with closed f
       DriverSelectionError,
     );
   }
+  // Both getter results are valid; registration must check one value, not combine two reads.
+  let reads = 0;
+  const alternating = {
+    ...createSandboxDriver({ id: "alternating-labels" }),
+    get workspaceNodePeerLabels() {
+      return ++reads % 2 === 1 ? () => ({}) : undefined;
+    },
+  };
+  controller.registerDriver(alternating);
+  assert.equal(reads, 1);
+
+  for (const member of [
+    "harnessEndpoint",
+    "harnessStatus",
+    "withdrawHarnessExposure",
+    "harnessResource",
+    "workspaceNodePeerLabels",
+  ]) {
+    controller.registerDriver({
+      ...createSandboxDriver({ id: `undefined-${member}` }),
+      [member]: undefined,
+    });
+    controller.registerDriver({
+      ...createSandboxDriver({ id: `callable-${member}` }),
+      [member]: () => {
+        throw new Error("Registration must not invoke Harness operations");
+      },
+    });
+    assert.throws(
+      () =>
+        controller.registerDriver({
+          ...createSandboxDriver({ id: `invalid-${member}` }),
+          [member]: "invalid",
+        }),
+      DriverSelectionError,
+      member,
+    );
+  }
   for (const hook of ["validateWorkspaceSetup", "ensureNamespace", "provisionHarness", "cleanup"]) {
     assert.throws(
       () =>
@@ -456,6 +494,14 @@ test("the controller selects explicitly registered Sandbox Drivers with closed f
     );
   }
 });
+
+// Former Harness operation names are available for provider metadata.
+for (const member of ["enrollHarness", "observeHeldRepositoryGitPreview"]) {
+  test(`Sandbox registration accepts metadata named ${member}`, () => {
+    const { controller } = createController();
+    controller.registerDriver({ ...createSandboxDriver(), [member]: "provider metadata" });
+  });
+}
 
 test("controller validates selected lifecycle hooks and registered Driver ownership", () => {
   for (const hooks of [
