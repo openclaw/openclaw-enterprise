@@ -8,7 +8,11 @@ import type { StoryAction } from "../../story-action.mts";
 import type { configurationValues } from "../configuration-fixture.mts";
 import type { createFixtureFetch } from "../preview-rules.mts";
 import { click, fillCredentialSource } from "../create-agent-form-data.mts";
-import { previewCodexPatSource, previewModelSources } from "./credential-sources.mts";
+import {
+  previewCodexPatSource,
+  previewModelSources,
+  previewReportsReader,
+} from "./credential-sources.mts";
 
 const directTemplateSources: readonly CredentialSourceResponse["data"][] = [
   {
@@ -54,6 +58,7 @@ const directTemplateSources: readonly CredentialSourceResponse["data"][] = [
     },
     createdAt: "2026-04-08T12:00:00Z",
   },
+  previewReportsReader,
   {
     // The API marks a Template it refuses for direct use; the picker omits this Source.
     id: "cs_00000000-0000-4000-8000-000000000093",
@@ -832,6 +837,7 @@ export function credentialsScenarios({
       description:
         "Shows attached direct API credentials on the draft editor alongside the active deployment withdrawal panel. Unsaved direct edits survive saving Harness Authentication, and Withdraw opens a confirmation dialog before calling POST .../withdraw.",
       steps: [
+        "Switch Reports API key to Reports reader. Check the Google service account email. Save direct API credentials and confirm that the active revision still lists Reports API key. Reset the story.",
         "Edit REPORTS_TOKEN without saving, then select Save authentication source. Confirm the unsaved direct API credential edit stays in the editor.",
         "Select Withdraw on REPORTS_TOKEN and confirm in the dialog. Confirm the status transitions from Active to Pending against the simulated API.",
       ],

@@ -27,7 +27,6 @@ import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
 import {
   credentialSourceMetadata,
-  workloadIdentityMetadata,
   githubAppCredentialSourceMetadata,
   credentialSourceRef,
 } from "./credential-source-metadata.ts";
@@ -382,6 +381,12 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
         }
       }
       const owner = ownedTokenServiceDriver();
+      const type = input.type === "deployment" ? "github-app-installation" : input.type;
+      if (!owner.sourceRegistrationTypes.includes(type)) {
+        throw new ResourceStateConflictError(
+          "The selected TokenService does not support registering this Source type.",
+        );
+      }
       await state.audit.append(audit(collection, "registration_started"));
       return owner;
     });
@@ -466,7 +471,7 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
       created.connectionTemplateId === registration.connectionTemplateId &&
       created.serviceAccountEmail === registration.serviceAccountEmail
     ) {
-      metadata = workloadIdentityMetadata(created);
+      metadata = credentialSourceMetadata(created);
     } else if (
       registration.type === "github-app-installation" &&
       created.type === "github-app-installation" &&

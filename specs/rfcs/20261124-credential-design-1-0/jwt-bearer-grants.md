@@ -57,7 +57,8 @@ Never take the token URL from an imported key.
 
 ### APIs
 
-Save the Template with `type: oauth2` and `grantType: jwt_bearer`. Register the
+Save the Template with `mode: oauth`, `oauthMetadata.setup: manual` and
+`oauthMetadata.grantType: jwt_bearer`. Register the
 signing identity (`iss`, optional `sub` and key ID) and write-only RSA key at
 `POST /credential-clients`. For Google, use the account email as `iss`.
 Pass both IDs to `POST /namespaces/{namespaceId}/credential-sources`.

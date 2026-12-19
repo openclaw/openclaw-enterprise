@@ -175,16 +175,17 @@ export type {
   McpAuthorizationMetadata,
   StandardHttpMethod,
   ConnectionEndpoint,
-  StaticKeyDestination,
+  HttpRequestDestination,
   ConnectionTemplate,
-  ConnectionTemplateValues,
+  OAuthTemplateSettings,
+  JwtBearerTemplateSettings,
+  JwtBearerTemplateMetadata,
+  JwtBearerConnectionTemplateVersion,
+  OAuthTemplateMetadata,
   ConnectionTemplateSettings,
   ConnectionTemplateVersion,
-  StaticKeyTemplateValues,
-  JwtBearerTemplateValues,
-  OAuthTemplateSettings,
-  DestinationTemplateValues,
-  GcpWorkloadIdentityTemplateValues,
+  StaticTemplateSettings,
+  GcpWorkloadIdentityTemplateSettings,
   OAuthConnectionTemplateVersion,
 } from "./connection-templates.ts";
 export {
@@ -197,7 +198,6 @@ export {
   isFlowOwnedOAuthParameter,
   isStandardHttpMethod,
   normalizeConnectionDestinations,
-  normalizeStaticKeyDestinations,
   validateConnectionTemplateAuthorization,
   validateOAuthUrl,
   validateConnectionTemplateDestinations,
@@ -476,6 +476,7 @@ export type {
 } from "./model-providers.ts";
 export {
   inferenceKeyDestination,
+  inferenceTemplateDestination,
   isModelProviderModelId,
   isSourceProviderPresetId,
   modelProviderRequestApproved,
@@ -653,6 +654,13 @@ export type CredentialSource =
   | OAuthCredentialSource
   | GitHubAppInstallationCredentialSource;
 
+/** OAuth and workload identity share access-token renewal. GitHub App installations renew separately. */
+export function usesSharedTokenLifecycle(
+  type: string | undefined,
+): type is OAuthCredentialSource["type"] | GcpWorkloadIdentitySource["type"] {
+  return type === "oauth2-refresh-token" || type === "gcp-workload-identity";
+}
+
 interface OAuthIssuerMetadata {
   readonly issuer: string;
   readonly tokenUrl: string;
@@ -699,6 +707,10 @@ type StaticSourceMetadata = CredentialSourceMetadataBase<StaticCredentialSource>
     readonly config: Readonly<Record<string, string>>;
   };
 
+type WorkloadIdentitySourceMetadata = CredentialSourceMetadataBase<GcpWorkloadIdentitySource> &
+  DirectCapability &
+  Pick<GcpWorkloadIdentitySource, "connectionTemplateId" | "serviceAccountEmail">;
+
 type TemplateOAuthSourceMetadata = CredentialSourceMetadataBase<TemplateOAuthCredentialSource> &
   DirectCapability & {
     readonly connectionTemplateId: string;
@@ -718,8 +730,7 @@ type GitHubAppSourceMetadata =
 
 export type CredentialSourceMetadata =
   | StaticSourceMetadata
-  | (CredentialSourceMetadataBase<GcpWorkloadIdentitySource> &
-      Pick<GcpWorkloadIdentitySource, "connectionTemplateId" | "serviceAccountEmail">)
+  | WorkloadIdentitySourceMetadata
   | TemplateOAuthSourceMetadata
   | BuiltinCodexSourceMetadata
   | GitHubAppSourceMetadata;
@@ -1889,12 +1900,16 @@ export {
 export {
   ConnectionTemplateSchema,
   CreateConnectionTemplateBody,
+  type CreateConnectionTemplateInput,
+  type UpdateConnectionTemplateInput,
   OAuthConnectionTemplateVersionSchema,
   JwtBearerConnectionTemplateVersionSchema,
-  StaticKeyConnectionTemplateVersionSchema,
+  ExplicitMethodsConnectionTemplateVersionSchema,
 } from "./api/connection-templates.ts";
 export { ModelProviderSchema, ModelProviderModelSchema } from "./api/model-providers.ts";
 export {
+  type CreateCredentialSourceBody,
+  CredentialSourceRegistrationSchemas,
   RegisterGcpWorkloadIdentitySourceBody,
   RegisterGitHubAppTokenServiceSourceBody,
   RegisterTokenServiceSourceBody,
@@ -1999,8 +2014,8 @@ export type {
   CredentialClientScope,
   TokenServiceClientScopes,
   OAuthClientSecretInstance,
-  GitHubAppClientSecretInstance,
   JwtBearerClientSecretInstance,
+  GitHubAppClientSecretInstance,
   CredentialClientSecretInstance,
   CredentialClientSecretRegistration,
   CredentialClientRecoveryMode,

@@ -1777,16 +1777,20 @@ function repositories(
     version: ConnectionTemplateVersion,
   ) => {
     validateConnectionTemplateDestinations(version);
-    if ("issuer" in version && version.configured && !version.useSharedCallback) {
-      const path = connectionCallbackPath(version);
+    if (
+      version.mode === "oauth" &&
+      version.oauthMetadata.configured &&
+      !version.oauthMetadata.useSharedCallback
+    ) {
+      const path = connectionCallbackPath(version.oauthMetadata);
       for (const existing of snapshot.connectionTemplateVersions.values()) {
         if (
-          "issuer" in existing &&
-          existing.configured &&
-          connectionCallbackPath(existing) === path &&
-          (existing.issuer !== version.issuer ||
-            existing.authorizationUrl !== version.authorizationUrl ||
-            existing.tokenUrl !== version.tokenUrl)
+          existing.mode === "oauth" &&
+          existing.oauthMetadata.configured &&
+          connectionCallbackPath(existing.oauthMetadata) === path &&
+          (existing.oauthMetadata.issuer !== version.oauthMetadata.issuer ||
+            existing.oauthMetadata.authorizationUrl !== version.oauthMetadata.authorizationUrl ||
+            existing.oauthMetadata.tokenUrl !== version.oauthMetadata.tokenUrl)
         ) {
           throw new ResourceStateConflictError(
             "This callback belongs to different OAuth endpoints.",
@@ -1794,11 +1798,7 @@ function repositories(
         }
       }
     }
-    if (
-      version.templateId !== template.id ||
-      (version.mode !== template.current.mode &&
-        (!("issuer" in version) || !("issuer" in template.current)))
-    ) {
+    if (version.templateId !== template.id || version.mode !== template.current.mode) {
       throw new ResourceStateConflictError(
         "The version must match the template identity and authentication method.",
       );
@@ -2181,7 +2181,7 @@ function repositories(
     },
     findOAuthConnectionTemplateVersion: async (templateId, version) => {
       const found = snapshot.connectionTemplateVersions.get(versionKey(templateId, version));
-      return found === undefined || !("issuer" in found) ? undefined : immutableCopy(found);
+      return found === undefined || found.mode !== "oauth" ? undefined : immutableCopy(found);
     },
     lockConnectionTemplate: findConnectionTemplate,
     createConnectionTemplate: async (template) => {
@@ -2262,7 +2262,7 @@ function repositories(
       !template ||
       (template.namespaceId !== undefined && template.namespaceId !== record.namespaceId) ||
       !version ||
-      !("issuer" in version) ||
+      version.mode !== "oauth" ||
       !client ||
       client.cleanupAfter !== undefined ||
       client.kind !== "oauth2" ||
@@ -2340,11 +2340,8 @@ function repositories(
                 nextRefreshAt: schedule.nextRefreshAt,
               };
       snapshot.connectionTokenCustody.set(key, storedCopy(next));
-      if (typeof schedule === "object") {
-        await recordGrantedScopes(namespaceId, sourceId, schedule.grantedScopes);
-      }
     },
-    listDueOAuthSources: async (tokenServiceInstanceId, limit, afterSourceId) =>
+    listDueAccessTokenSources: async (tokenServiceInstanceId, limit, afterSourceId) =>
       [...snapshot.credentialSources.values()]
         .filter(
           (s) =>
@@ -2946,8 +2943,7 @@ function repositories(
           (template.namespaceId !== undefined && template.namespaceId !== source.namespaceId) ||
           (source.type === "static" &&
             Object.hasOwn(source.config, SOURCE_PROVIDER_PRESET_CONFIG_KEY)) ||
-          source.type !==
-            ("issuer" in template.current ? "oauth2-refresh-token" : template.current.mode)
+          template.current.mode !== (source.type === "oauth2-refresh-token" ? "oauth" : source.type)
         ) {
           throw new ResourceStateConflictError(
             "The Source Template is unavailable or incompatible.",
@@ -2965,7 +2961,7 @@ function repositories(
           const client = snapshot.clientRegistrations.get(source.credentialClientId);
           if (
             !version ||
-            !("issuer" in version) ||
+            version.mode !== "oauth" ||
             !client ||
             client.kind !== "oauth2" ||
             client.cleanupAfter !== undefined ||

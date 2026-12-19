@@ -3,8 +3,7 @@ import {
   admitGitHubRepositoryCredentials,
   stagedRepositoryAccessApproved,
 } from "./github-repository-admission.ts";
-import { createHash, randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 
 import {
@@ -29,7 +28,7 @@ import { raceAbortSignal } from "@openclaw-enterprise/utils";
 import type { FastifyInstance } from "fastify";
 
 import { withIndependentComputeAbortSignal } from "../drivers/compute/operation-context.ts";
-import { OAuthAccountTokens } from "../backends/token-service/oauth-connection.ts";
+import { RenewableAccessTokens } from "../backends/token-service/oauth-connection.ts";
 import {
   KubernetesComputeDriver,
   kubernetesNamespaceName,
@@ -133,23 +132,13 @@ export function bindGitHubApp(
   });
 }
 
-/** Helm sets both values only for a configured provider. Never fall back
- * to metadata when the projected configuration is missing or invalid. */
-export async function readGoogleIdentity() {
-  const digest = process.env.OCC_GOOGLE_CREDENTIALS_SHA256;
-  const path = process.env.GOOGLE_APPLICATION_CREDENTIALS;
-  if (digest === undefined && path === undefined) {
-    return "gke" as const;
-  }
-  if (path && digest) {
-    // A mounted ConfigMap can change without a Pod restart. Use the same
-    // bytes for verification and SDK configuration on each exchange.
-    const contents = await readFile(path);
-    if (createHash("sha256").update(contents).digest("hex") === digest) {
-      return { credentials: contents.toString("utf8") };
-    }
-  }
-  throw new Error("Missing or mismatched Google workload identity configuration.");
+/** Only an absent provider selects GKE. A broken projection must never
+ * switch issuance or renewal to another identity. */
+export function readGoogleIdentity() {
+  const provider = process.env.OCC_GOOGLE_WORKLOAD_IDENTITY_PROVIDER;
+  return provider === undefined
+    ? ("gke" as const)
+    : { provider, file: "/var/run/secrets/google/token" };
 }
 
 /** Activate and install the selected TokenService owner. */
@@ -246,7 +235,7 @@ export async function installTokenServiceDriver(
     instanceId,
     state,
     delivery,
-    new OAuthAccountTokens(
+    new RenewableAccessTokens(
       state,
       store,
       controller.resolveConnectionClient.bind(controller),
@@ -469,19 +458,17 @@ export async function installTokenServiceDriver(
             bound.namespaceId === sourceRef.namespaceId && bound.id === sourceRef.id,
         );
         const isRepositorySource = source.type === "github-app-installation";
-        const isDirectOAuthSource =
-          source.type === "oauth2-refresh-token" &&
+        const isDirectToken =
+          pushedBinding?.consumer.kind === "credential_source" &&
+          (source.type === "gcp-workload-identity" ||
+            (source.type === "oauth2-refresh-token" &&
+              source.consent.kind === "connection_template" &&
+              source.consent.revocationRequestedBy === undefined &&
+              source.consent.revokedAt === undefined)) &&
           source.connectionTemplateId !== undefined &&
-          source.consent.kind === "connection_template" &&
-          source.consent.revocationRequestedBy === undefined &&
-          source.consent.revokedAt === undefined &&
           source.connectionTemplateId ===
-            revisionCredentialSourceSnapshot(revision, sourceRef.id)?.connectionTemplate?.id &&
-          deployment.bindings.some(
-            ({ consumer, sourceRef: bound }) =>
-              consumer.kind === "credential_source" && bound.id === sourceRef.id,
-          );
-        if (!pushedBinding || (!isRepositorySource && !isDirectOAuthSource)) {
+            revisionCredentialSourceSnapshot(revision, sourceRef.id)?.connectionTemplate?.id;
+        if (!pushedBinding || (!isRepositorySource && !isDirectToken)) {
           return refuseRenewal("revision_or_source_invalid", warningEvent);
         }
         if (snapshot.withdrawals.length > 0 || hasRepositoryWithdrawal) {
@@ -729,7 +716,7 @@ export async function installTokenServiceDriver(
         if (!currentSandboxNetwork(resolved.revision)) {
           refuseDelivery("sandbox_network_changed", warningEvent);
         }
-        // A static or OAuth push checks only the pushed Source: a recipient's lost grant on
+        // A static credential or access token push checks only the pushed Source: a recipient's lost grant on
         // another Source is that Source's withdrawal, not a reason to stop its peers' rotation.
         const authorizedBindings =
           resolved.source.type === "github-app-installation"
@@ -764,8 +751,8 @@ export function scheduleTokenServiceMaintenance(
       tasks.push(
         maintainSources(owner.maintainGitSources.bind(owner), "git-source", stop.signal, logger),
         maintainSources(
-          owner.maintainOAuthSources.bind(owner),
-          "oauth-source",
+          owner.maintainAccessTokenSources.bind(owner),
+          "access-token",
           stop.signal,
           logger,
         ),
@@ -802,14 +789,14 @@ async function cleanupSources(
 
 async function maintainSources(
   maintain: OCCTokenServiceDriver["maintainGitSources"],
-  kind: "git-source" | "oauth-source",
+  kind: "git-source" | "access-token",
   stop: AbortSignal,
   logger: OccLogger | undefined,
 ): Promise<void> {
   const batchSize = 4;
   const renewalFailed =
-    kind === "git-source" ? "GIT_SOURCE_RENEWAL_FAILED" : "OAUTH_SOURCE_RENEWAL_FAILED";
-  const scanFailed = kind === "git-source" ? "GIT_SOURCE_SCAN_FAILED" : "OAUTH_SOURCE_SCAN_FAILED";
+    kind === "git-source" ? "GIT_SOURCE_RENEWAL_FAILED" : "ACCESS_TOKEN_RENEWAL_FAILED";
+  const scanFailed = kind === "git-source" ? "GIT_SOURCE_SCAN_FAILED" : "ACCESS_TOKEN_SCAN_FAILED";
   let cursor: string | undefined;
   while (!stop.aborted) {
     try {

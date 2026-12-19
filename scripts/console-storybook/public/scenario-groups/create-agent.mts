@@ -423,6 +423,13 @@ const providerWithKey = {
     { selector: "#agent-model-credential", value: researchCredential.id },
   ],
 } as const;
+const vertexProviderForm = {
+  ...providerForm,
+  actions: [
+    ...providerForm.actions,
+    { selector: "#model-provider", value: "mpr_00000000-0000-4000-8000-000000000031" },
+  ],
+} as const;
 const oauthProviderForm = {
   ...providerForm,
   actions: [
@@ -448,6 +455,7 @@ export const createAgentFormScenarios = {
     description:
       "Register an endpoint and choose the Namespace key without leaving the Agent draft.",
     steps: [
+      "Open Add model provider → Presets. Choose Google Vertex AI and apply the preset for demo-project. Create a matching template and add a second model. Save and check that the draft selects Google Vertex AI and Dedicated OpenClaw. Select both models. Reload.",
       "Select Add model provider. Enter a name and https://10.42.0.12:8443/v1.",
       "Select OpenAI Chat Completions. Check the request preview and select Team gateway's template.",
       "Keep All discovered models. Check the GET /v1/models preview and save the provider.",
@@ -477,18 +485,26 @@ export const createAgentFormScenarios = {
       "Select Team gateway. The previous credential clears. Add a dummy key to see one of the two configured models.",
     ],
   },
+  createWorkloadIdentityEnrollment: {
+    ...vertexProviderForm,
+    name: "Register a Google service account",
+    description:
+      "An Installation administrator can add a Google service account without leaving the Agent draft.",
+    steps: [
+      "In Model credential, choose Add new credential… and Vertex AI · Google workload identity.",
+      "Try denied@example.iam.gserviceaccount.com. Select Create Source and check that the dialog lets you correct the account without reloading.",
+      "Enter vertex@example.iam.gserviceaccount.com and select Create Source. Confirm the new selection and choose Gemini Flash.",
+    ],
+    gap: "Simulated Source registration. This preview does not call Google or deploy an Agent.",
+  },
   createWorkloadIdentityProvider: {
-    ...providerForm,
+    ...vertexProviderForm,
     name: "Vertex AI with Google workload identity",
     observabilityDenied: true,
     initialCredentialSources: [
       previewWorkloadIdentity,
       previewVertexAccount,
       ...providerForm.initialCredentialSources,
-    ],
-    actions: [
-      ...providerForm.actions,
-      { selector: "#model-provider", value: "mpr_00000000-0000-4000-8000-000000000031" },
     ],
     description:
       "A Namespace member can use a registered service account or an OAuth account for Vertex AI.",

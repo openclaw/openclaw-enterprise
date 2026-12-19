@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-18"
-last_updated_session: "authoring-run/aea973f7-794e-4315-aff9-10578d0cf8e1"
+last_updated_session: "authoring-run/8d033e16-0d95-4034-ab57-aea6b5316e60"
 ---
 
 # Credential source lifecycle flow
@@ -61,7 +61,9 @@ graph TD
 
 `packages/occ/src/managed-credential-sources.ts:createManagedCredentialSource`
 
-OCC checks `credential_source:create`, validates any Static Template, grants access, audits creation and returns nonsecret metadata. TokenService [stores the credential](token-service-static-custody.md).
+OCC checks `credential_source:create`, Template access and TokenService
+`sourceRegistrationTypes` before [storage](token-service-static-custody.md).
+OCC grants access, audits creation and returns metadata.
 
 Startup rejects `credential_gateway` and `credential_refresh` (`packages/occ/src/backends.ts:validateOpenShellBackend`).
 
@@ -114,7 +116,7 @@ OAuth consent must match the request, issuer and token URL.
 [`compileOpenShellCredentialPolicy`](../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts)
 uses the approved host and port subject to cluster exclusions. Matching plaintext requests can receive credentials.
 
-[Direct bindings](../reference/credential-sources.md#bind-a-source-to-an-agent) require a distinct Source, Sandbox, and Static or configured manual OAuth Template with explicit methods and DNS hosts on port 443. OCC rejects reserved or duplicate `credentialSources[].environment` names, collisions with Secret bindings or normalized Configuration variables, and requests matching public Plugin or repository requests. OAuth requires active matching consent.
+[Direct bindings](../reference/credential-sources.md#bind-a-source-to-an-agent) require a Sandbox and a separate Source. OCC checks Template mode, DNS names, port 443, explicit methods, environment collisions and public route conflicts. [Plugins](agent-plugins.md) get only matching requests. Manual OAuth requires active consent.
 
 OCC separates [credential headers](../reference/drivers/credential-proxy.md#properties)
 from [network grants](agent-sandbox-policy.md#1-admit-and-persist-desired-additions).
@@ -155,7 +157,7 @@ until versions match. Static updates refresh copies with new placeholders per bi
 
 For [OpenShell custody](../reference/credential-sources/openshell.md), `apps/controller/src/drivers/token-service/openshell/driver.ts:resolveNativeProvider` verifies Source, Workspace and Provider identity before Proxy attaches it. `apps/controller/src/drivers/sandbox/openshell/driver.ts:prepareStagedHarness` maps its supervisor placeholder to the binding's environment and removes the internal variable before Harness startup. Dedicated OpenClaw stores placeholders in `directCredentialPlaceholders`; `deploy/runtime/openshell-direct-credentials.cjs` sets them per tool command.
 
-Worker authenticates the Box launcher and verifies access and projections before release. Box reads direct tokens from `credsd://api_<N>`, keeping them out of the launcher environment. Static tokens stay fixed in `-material` without `expires_at`; Box reloads OAuth from `-refresh`. Each mounted file (`material.json` or `tokens.json`) must fit within 64 KiB.
+Worker authenticates the Box launcher and checks projections before release. Box reads `credsd://api_<N>`, not launcher variables. Static tokens stay in `-material` without expiry. Box reloads OAuth and Google tokens from `-refresh`. Each file must fit within 64 KiB.
 
 On OpenShell, admission grants every Sandbox process [three OAuth](../reference/credential-sources.md#codex-account-model-requests) or [seven PAT](../reference/credential-sources/managed-static.md#codex-pat) base requests. [Enabled hosted plugins](agent-plugins.md#2-admit-an-immutable-plugin-deployment) add requests to either binding. Both use placeholders.
 
@@ -213,15 +215,15 @@ On conflict, [Box Proxy](strands-box-companion.md#renewal-after-release) recheck
 
 With OpenShell custody, TokenService updates the Workspace Provider, the Proxy checks its resource version and OpenShell updates attached Sandboxes.
 
-Failed delivery preserves custody. PATCH audits both outcomes (`503 DEPENDENCY_UNAVAILABLE`). OAuth retries until renewal.
+Failed delivery retains custody. PATCH audits both outcomes (`503 DEPENDENCY_UNAVAILABLE`). OCC retries delivery of renewed access tokens.
 
 #### Issue and renew a Google access token
 
-At issuance and renewal, [`readGoogleIdentity`](../../apps/controller/src/composition/token-service.ts)
-verifies the provider’s file digest. Without a provider,
-[`issueGoogleAccessToken`](../../apps/controller/src/backends/token-service/google-workload-identity.ts)
-checks GKE’s project and pool before impersonating the [Source’s account](../guides/console/google-workload-identity.md).
-Mismatches block registration or leave renewal due.
+[TokenService](../../apps/controller/src/backends/token-service/oauth-connection.ts) schedules OAuth refresh and Google impersonation.
+[OCC](../../apps/controller/src/composition/token-service.ts) selects the configured JWT or GKE.
+The [issuer](../../apps/controller/src/backends/token-service/google-workload-identity.ts)
+verifies federation before [impersonation](../guides/console/google-workload-identity.md).
+[Source reads and rotation](../../packages/occ/src/credential-source-operations.ts) report token status separately from enrollment.
 
 <a id="6-issue-and-renew-a-github-installation-token"></a>
 
@@ -240,7 +242,7 @@ OCC scans every five seconds. [GitHub retry intervals](../reference/repository-c
 
 TokenService saves shortened deadlines even on cancellation and closes local access before revoking expired or rejected tokens. Proxy sends an inert replacement. The Pod daemon retires the old version on receipt and denies Git and API lookups at expiry. Box may cache tokens until refresh or provider refusal.
 
-A rejected grant blocks replacement (including manual rotation) until confirmed revocation or provider expiry plus skew, while other Sources continue. Upgrade verifiers first, drain old writers before enabling new ones, and settle rejected grants before rollback (older code can drop retry state or reject expired projections). Shutdown drains GitHub and [OAuth](connection-templates.md#5-renew-the-grant) scans before closing PostgreSQL.
+A rejected grant blocks replacement (including manual rotation) until confirmed revocation or provider expiry plus skew, while other Sources continue. Upgrade verifiers first, drain old writers before enabling new ones, and settle rejected grants before rollback (older code can drop retry state or reject expired projections). Shutdown drains both scans before closing PostgreSQL.
 
 OCC retries retirement after deployment-created Git Sources lose their last blocking reference, preserving manual Sources and shared Clients. Removing a Provider stops renewal; issued tokens may remain valid until expiry.
 
@@ -287,6 +289,9 @@ Retry audit and `credential.resolution_failed` or `credential.delivery_failed` l
 
 ## Changelog
 
+- 2026-12-18 23:55: Trace enrollment and refresh status. (authoring-run/8d033e16-0d95-4034-ab57-aea6b5316e60 - 43a072be13bf2ed74fe1d1570324d43d26083000)
+- 2026-12-18 23:26: Trace Google API and Plugin credentials. (authoring-run/f8ccd666-2056-46cb-aa2c-6f9b7f68eaed - 210a6aace3a652e305bf7525f329b547b9c99521)
+- 2026-12-18 21:31: Trace JWT exchange and renewal. (authoring-run/2768f8c9-f725-4023-b5e5-9bd69e05655b - 900bf34bbff5d8f6fd5f5a8dd29dd2b87d53baa5)
 - 2026-12-18 08:33: Verify federation sources. (authoring-run/aea973f7-794e-4315-aff9-10578d0cf8e1 - 0992d077f30e9b8707a0cf7025d55e5c4ee4a34d)
 - 2026-12-18 07:21: Check the selected Source's own Template. (authoring-run/7e913446-3610-477f-aff5-98deffc6bc52 - 6a093985fca32cfebd22da37421e32d89dfde66d)
 - 2026-12-18 02:19: Trace API workload impersonation and renewal. (authoring-run/0b0de614-2088-433a-8731-0a7050f7d94d - 51700596c318f4ecd76ff0578a4e30d0a95a909a)

@@ -2,6 +2,9 @@
 
 Simulations cannot verify persistence or runtime behavior.
 
+In **Agent detail**, select **Deploy new version** in **Stop required before
+deploying a new version** and **Stop already requested**. Follow the error’s recovery steps.
+
 In **Pages / Agent detail / Startup credential uses Installation destination**,
 deploy with **Development mode** off. After refusal, select it and deploy again.
 Verify **Development mode on**. Reopen the draft and check that the box is clear.

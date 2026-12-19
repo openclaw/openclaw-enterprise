@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
-import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
+import { RenewableAccessTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import type { PrivateSecretRef } from "../../packages/contracts/src/index.ts";
 import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
@@ -124,7 +124,7 @@ export async function assertRetiredOAuthGrantRequiresConsent({
       instanceId,
       state,
       undefined,
-      new OAuthAccountTokens(
+      new RenewableAccessTokens(
         state,
         store,
         controller.resolveConnectionClient.bind(controller),
@@ -162,7 +162,7 @@ export async function assertRetiredOAuthGrantRequiresConsent({
         { sourceRef, tokenServiceInstanceId: instanceId },
         AbortSignal.timeout(5000),
       ),
-      /OAuth credential is unavailable/,
+      /access token is unavailable/,
     );
     await assert.rejects(
       controller.rotateCredentialSource(actorId, { namespaceId, credentialSourceId: sourceId }),
@@ -175,7 +175,7 @@ export async function assertRetiredOAuthGrantRequiresConsent({
     await state.transact(({ oauthCredentials }) =>
       oauthCredentials.recordTokenSchedule(namespaceId, sourceId, "due"),
     );
-    assert.equal((await owner.maintainOAuthSources(10)).failed, false);
+    assert.equal((await owner.maintainAccessTokenSources(10)).failed, false);
     await assertRenewalStopped(pool, namespaceId, sourceId);
     assert.equal(await store.withValue(secretRef, async (value) => value === saved), true);
 
