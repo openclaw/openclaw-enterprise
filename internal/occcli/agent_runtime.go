@@ -82,19 +82,23 @@ func (app *application) agentRevision(
 		// Revision lists are permission-filtered, so a candidate with Pods can be
 		// older than the active one: name its order only when the exact active
 		// metadata read during selection proves it (finding 1513).
+		var noticeErr error
 		switch probe.order {
 		case "newer":
-			noticef(
+			noticeErr = noticef(
 				notices,
 				"notice: reading revision %s, newer than the active revision %s and not yet active; pass --revision %s for the active revision",
 				probe.latest, active, active,
 			)
 		default:
-			noticef(
+			noticeErr = noticef(
 				notices,
 				"notice: reading revision %s, another readable revision that still has Pods, not the active revision %s; pass --revision %s for the active revision",
 				probe.latest, active, active,
 			)
+		}
+		if noticeErr != nil {
+			return "", nil, noticeErr
 		}
 		return probe.latest, probe.description, nil
 	case probe.err != nil:
