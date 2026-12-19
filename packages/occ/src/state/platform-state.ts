@@ -2,11 +2,16 @@ import type { InstallationSandboxNetworkPolicyCeiling } from "@openclaw-enterpri
 import { BackgroundAuditDelivery } from "@openclaw-enterprise/audit";
 import { GIT_SOURCE_GRACE_MS } from "../ports/credential-sources.ts";
 import { canonicalProvisioningJson } from "../agent-provisioning.ts";
-import { connectionCallbackPath, matchesOAuthTemplate } from "../oauth-template.ts";
+import {
+  connectionCallbackPath,
+  matchesOAuthTemplate,
+  templateSourceType,
+} from "../oauth-template.ts";
 import type { SelectedPluginBinding } from "../plugin-credential-bindings.ts";
 import {
   isCanonicalRepositoryNetworkPolicy,
   isAuthorizationCodeTemplate,
+  usesSharedTokenLifecycle,
   isJwtBearerTemplate,
   type PluginCatalogRelease,
   isNativeStagedRepositoryRevision,
@@ -1299,8 +1304,7 @@ function assertCredentialSource(source: CredentialSource): void {
       Object.values(backendRef).every((value) => typeof value === "string" && value.length > 0));
   const validOwner =
     (source.type === "static" ||
-      source.type === "gcp-workload-identity" ||
-      source.type === "oauth2-refresh-token" ||
+      usesSharedTokenLifecycle(source.type) ||
       (source.type === "github-app-installation" &&
         typeof source.credentialClientId === "string" &&
         /^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
@@ -2065,7 +2069,7 @@ function repositories(
     create: async (registration, cleanupAfter) => {
       assertInitialized(snapshot);
       const confidential =
-        registration.kind === "github-app" || registration.tokenEndpointAuthMethod !== "none";
+        registration.kind !== "oauth2" || registration.tokenEndpointAuthMethod !== "none";
       if (
         confidential !== (registration.tokenServiceInstanceId !== undefined) ||
         (confidential &&
@@ -2351,8 +2355,8 @@ function repositories(
       [...snapshot.credentialSources.values()]
         .filter(
           (s) =>
-            (s.type === "gcp-workload-identity" ||
-              (s.type === "oauth2-refresh-token" && !s.consent.revocationRequestedBy)) &&
+            usesSharedTokenLifecycle(s.type) &&
+            (s.type !== "oauth2-refresh-token" || !s.consent.revocationRequestedBy) &&
             s.tokenServiceInstanceId === tokenServiceInstanceId &&
             s.state === "ready" &&
             s.id > (afterSourceId ?? "") &&
@@ -2949,11 +2953,24 @@ function repositories(
           (template.namespaceId !== undefined && template.namespaceId !== source.namespaceId) ||
           (source.type === "static" &&
             Object.hasOwn(source.config, SOURCE_PROVIDER_PRESET_CONFIG_KEY)) ||
-          template.current.mode !== (source.type === "oauth2-refresh-token" ? "oauth" : source.type)
+          templateSourceType(template.current) !== source.type
         ) {
           throw new ResourceStateConflictError(
             "The Source Template is unavailable or incompatible.",
           );
+        }
+        if (source.type === "oauth2-jwt-bearer") {
+          const client = snapshot.clientRegistrations.get(source.credentialClientId);
+          if (
+            client?.kind !== "oauth2-signing" ||
+            client.cleanupAfter !== undefined ||
+            client.tokenServiceInstanceId !== source.tokenServiceInstanceId ||
+            (client.namespaceId !== undefined && client.namespaceId !== source.namespaceId) ||
+            client.connectionTemplateId !== source.connectionTemplateId ||
+            client.connectionTemplateVersion !== source.connectionTemplateVersion
+          ) {
+            throw new ResourceStateConflictError("The signing Client does not match this Source.");
+          }
         }
         if (source.type === "oauth2-refresh-token") {
           if (source.consent.kind !== "connection_template") {

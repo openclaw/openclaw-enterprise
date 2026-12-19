@@ -9,6 +9,8 @@ import { asRecord } from "@openclaw-enterprise/utils";
 
 import {
   GITHUB_APP_INSTALLATION_STRATEGY,
+  JWT_BEARER_STRATEGY,
+  type OpenShellRefreshStrategy,
   OAUTH2_REFRESH_TOKEN_STRATEGY,
   type OpenShellGatewayClient,
   type OpenShellProfileCredentialRefresh,
@@ -73,6 +75,7 @@ export function refreshDeclaration(
   return {
     strategy: refresh.strategy,
     tokenUrl: refresh.tokenUrl,
+    ...(refresh.scopes && { scopes: refresh.scopes }),
     material: [
       ...Object.keys(parameters).map((name) => ({ name, required: true, secret: false })),
       ...secretNames.map((name) => ({ name, required: true, secret: true })),
@@ -80,13 +83,16 @@ export function refreshDeclaration(
   };
 }
 
-function strategyFor(key: string) {
-  return key === "GITHUB_TOKEN" ? GITHUB_APP_INSTALLATION_STRATEGY : OAUTH2_REFRESH_TOKEN_STRATEGY;
-}
+export const nativeStrategies = {
+  "github-app-installation": GITHUB_APP_INSTALLATION_STRATEGY,
+  "oauth2-refresh-token": OAUTH2_REFRESH_TOKEN_STRATEGY,
+  "oauth2-jwt-bearer": JWT_BEARER_STRATEGY,
+} as const;
 
 export function checkRenewableProfile(
   stored: OpenShellStoredProviderProfile,
   key: string,
+  strategy: OpenShellRefreshStrategy,
   expected?: OpenShellProviderRefreshConfig,
 ) {
   const definition = stored.definition;
@@ -107,8 +113,10 @@ export function checkRenewableProfile(
     credential.auth_style !== "bearer" ||
     credential.header_name !== "authorization" ||
     credential.stable_placeholder === true ||
-    refresh?.strategy !== strategyFor(key) ||
-    (expected && refresh.token_url !== expected.tokenUrl)
+    refresh?.strategy !== strategy ||
+    (expected &&
+      (refresh.token_url !== expected.tokenUrl ||
+        (expected.scopes && !isDeepStrictEqual(refresh.scopes, expected.scopes))))
   ) {
     throw new ResourceStateConflictError(
       "The OpenShell account profile no longer matches its Source.",
@@ -120,13 +128,14 @@ export function nativeRefreshStatus(
   status: OpenShellRefreshStatus | undefined,
   provider: { readonly id: string; readonly name: string },
   credentialKey: string,
+  strategy: OpenShellRefreshStrategy,
 ): CredentialRefreshStatus {
   if (
     !status ||
     status.providerId !== provider.id ||
     status.provider !== provider.name ||
     status.credentialKey !== credentialKey ||
-    status.strategy !== strategyFor(credentialKey)
+    status.strategy !== strategy
   ) {
     throw new ResourceStateConflictError(
       "OpenShell returned no matching credential refresh state.",

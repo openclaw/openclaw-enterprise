@@ -9,6 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import {
   isNativeStagedRepositoryRevision,
   revisionCredentialSourceSnapshot,
+  usesSharedTokenLifecycle,
   type AgentRevision,
   type ComputeDriver,
   type GitHubAppInstallationCredentialSource,
@@ -259,7 +260,10 @@ export async function installTokenServiceDriver(
         role,
         independentRecipients: pair?.kind === "strands-box",
         runRenewal: withIndependentComputeAbortSignal,
-        ...(role === "api" && { readGoogleIdentity }),
+        ...(role === "api" && {
+          readGoogleIdentity,
+          mintSigningGrant: (source, signal) => owner.mintSigningGrant(source, signal),
+        }),
       },
     ),
     options.githubAppIssuerOptions,
@@ -461,6 +465,7 @@ export async function installTokenServiceDriver(
         const isDirectToken =
           pushedBinding?.consumer.kind === "credential_source" &&
           (source.type === "gcp-workload-identity" ||
+            source.type === "oauth2-jwt-bearer" ||
             (source.type === "oauth2-refresh-token" &&
               source.consent.kind === "connection_template" &&
               source.consent.revocationRequestedBy === undefined &&
@@ -683,10 +688,7 @@ export async function installTokenServiceDriver(
           if (!approved) {
             refuseDelivery("repository_policy_changed");
           }
-        } else if (
-          resolved.source.type === "oauth2-refresh-token" ||
-          resolved.source.type === "gcp-workload-identity"
-        ) {
+        } else if (usesSharedTokenLifecycle(resolved.source.type)) {
           if (
             resolved.source.type === "oauth2-refresh-token" &&
             (resolved.source.consent.revocationRequestedBy !== undefined ||
@@ -695,7 +697,7 @@ export async function installTokenServiceDriver(
             refuseDelivery("oauth_consent_revoked", warningEvent);
           }
           if (
-            (resolved.source.type === "gcp-workload-identity" ||
+            (resolved.source.type !== "oauth2-refresh-token" ||
               resolved.source.consent.kind === "connection_template") &&
             resolved.source.connectionTemplateId !==
               revisionCredentialSourceSnapshot(resolved.revision, sourceRef.id)?.connectionTemplate

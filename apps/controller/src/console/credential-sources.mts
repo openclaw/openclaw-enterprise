@@ -38,6 +38,7 @@ type InventorySource =
     };
 const sourceTypeLabel = new Map<string, string>([
   ["static", "Static"],
+  ["oauth2-jwt-bearer", "JWT Bearer"],
   ["gcp-workload-identity", "Google workload identity"],
   ["oauth2-refresh-token", "OAuth refresh token"],
   ["github-app-installation", "GitHub App installation"],
@@ -576,12 +577,8 @@ export function renderCredentialSources(context: Context) {
         renderCodexLogin();
         return;
       }
-      const mode = template?.current.mode ?? "static";
-      if (mode === "static" || mode === "gcp-workload-identity") {
-        submitSelection = showSourceFields(mode, template?.id);
-        return;
-      }
       if (!template || !isBrowserOAuthTemplate(template)) {
+        submitSelection = showSourceFields(template);
         return;
       }
       submitSelection = prepareOAuthSource(context, template, {

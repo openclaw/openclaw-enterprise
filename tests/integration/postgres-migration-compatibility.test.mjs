@@ -1934,6 +1934,7 @@ test(
       [156, "preModelProviderTemplates"],
       [157, "preGcpWorkloadIdentity"],
       [158, "preJwtBearerTemplates"],
+      [159, "preJwtBearerClients"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3996,6 +3997,7 @@ test(
       [156, "preModelProviderTemplates"],
       [157, "preGcpWorkloadIdentity"],
       [158, "preJwtBearerTemplates"],
+      [159, "preJwtBearerClients"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -4160,25 +4162,26 @@ test(
             await import("../../packages/occ/src/state/postgres-state.ts");
           await withPool(db.applicationUrl, async (pool) => {
             const state = new PostgresPlatformState(pool);
-            await state.transact(async (unit) => {
-              const instance = await unit.installations.selectTokenServiceInstance({
+            const instance = await state.transact((unit) =>
+              unit.installations.selectTokenServiceInstance({
                 id: randomUUID(),
                 driverId: "occ",
                 storeIdentity: randomUUID(),
-              });
-              await unit.credentialClients.create({
-                id: clientId,
-                kind: "github-app",
-                namespaceId: namespace,
-                displayName: "Migration fixture",
-                createdAt: new Date().toISOString(),
-                appId: "12345",
-                tokenServiceInstanceId: instance.id,
-                registrationId: randomUUID(),
-                githubOrigin: "https://api.github.com",
-                installations: [approval],
-                allowedTokenUrls: [approval.tokenUrl],
-              });
+              }),
+            );
+            // Prefix 121 predates the signing columns in the current Client INSERT.
+            await db.app.query(
+              `INSERT INTO occ.oauth_clients
+                 (id,kind,namespace_id,display_name,app_id,token_service_instance_id,created_at,
+                  github_registration_id,github_origin,allowed_token_urls)
+               VALUES($1,'github-app',$2,'Migration fixture','12345',$3,now(),$4,'https://api.github.com','{}')`,
+              [clientId, namespace, instance.id, randomUUID()],
+            );
+            await db.app.query(
+              "INSERT INTO occ.github_installations(client_id,installation_id,approval) VALUES($1,$2,$3::jsonb)",
+              [clientId, approval.installationId, JSON.stringify(approval)],
+            );
+            await state.transact(async (unit) => {
               await unit.credentialClients.setGitHubAssignments(
                 clientId,
                 approval.installationId,
@@ -6849,6 +6852,7 @@ test(
       [156, "preModelProviderTemplates"],
       [157, "preGcpWorkloadIdentity"],
       [158, "preJwtBearerTemplates"],
+      [159, "preJwtBearerClients"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7102,6 +7106,7 @@ test(
       [156, "preModelProviderTemplates"],
       [157, "preGcpWorkloadIdentity"],
       [158, "preJwtBearerTemplates"],
+      [159, "preJwtBearerClients"],
     ]) {
       assert.ok(Object.hasOwn(catalogs, history), `Missing catalog for ${history}`);
       histories.set(prefix, history);
@@ -7958,6 +7963,7 @@ test(
       [156, "preModelProviderTemplates"],
       [157, "preGcpWorkloadIdentity"],
       [158, "preJwtBearerTemplates"],
+      [159, "preJwtBearerClients"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -8212,6 +8218,11 @@ test(
           // Interrupt the revision constraint replacement after the catalog and Agent link exist.
           failAt =
             "IF to_regclass('occ.model_providers') IS NULL OR NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'occ.agents'::regclass AND attname = 'model_provider_id') THEN RETURN; END IF;";
+        } else if (history === "preJwtBearerClients") {
+          // Interrupt the Source change after the signing Client table and guard have changed.
+          rollbackEvent = "ddl_command_end";
+          failAt =
+            "IF NOT EXISTS (SELECT FROM pg_constraint WHERE conname='credential_sources_type_and_state_valid' AND pg_get_constraintdef(oid) LIKE '%oauth2-jwt-bearer%') THEN RETURN; END IF;";
         } else if (history === "preGcpWorkloadIdentity") {
           // Fail after the Source constraint to roll back the Template conversion too.
           rollbackEvent = "ddl_command_end";

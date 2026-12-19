@@ -1109,6 +1109,7 @@ export class OpenClawController {
       clients,
       ...this.composition.credentials.managedCredentialSources.githubOptions(),
       githubAppScopes: driver?.clientScopes["github-app"],
+      jwtBearerScopes: driver?.clientScopes["oauth2-signing"],
     };
   }
 

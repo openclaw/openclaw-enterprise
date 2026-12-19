@@ -192,6 +192,29 @@ export const previewReportsReader = {
   connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000023",
   directCapable: true,
 } satisfies CredentialSourceResponse["data"];
+const jwtSourceId = "cs_00000000-0000-4000-8000-000000000033";
+export const previewJwtBearer = {
+  id: jwtSourceId,
+  namespaceId,
+  name: "Team inference",
+  type: "oauth2-jwt-bearer",
+  state: "ready",
+  ref: { kind: "credential_source", namespaceId, id: jwtSourceId },
+  createdAt: "2026-09-01T12:00:00.000Z",
+  connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000033",
+  connectionTemplateVersion: 1,
+  credentialClientId: "ccr_00000000-0000-4000-8000-000000000033",
+} satisfies CredentialSourceResponse["data"];
+const reportsJwtId = "cs_00000000-0000-4000-8000-000000000034";
+export const previewReportsJwt = {
+  ...previewJwtBearer,
+  id: reportsJwtId,
+  ref: { kind: "credential_source", namespaceId, id: reportsJwtId },
+  name: "Reports automation",
+  connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000034",
+  credentialClientId: "ccr_00000000-0000-4000-8000-000000000034",
+  directCapable: true,
+} satisfies CredentialSourceResponse["data"];
 export const vertexBaseUrl = new URL(
   "https://us-central1-aiplatform.googleapis.com/v1/projects/example/locations/us-central1/endpoints/openapi",
 );

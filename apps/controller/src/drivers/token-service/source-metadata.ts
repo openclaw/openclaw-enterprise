@@ -3,12 +3,19 @@ import type {
   GitHubAppInstallationCredentialSource,
   GitHubAppInstallationScope,
   OAuthCredentialSource,
+  JwtBearerSource,
+  JwtBearerSourceRegistrationInput,
   GitHubAppSourceRegistrationInput,
   OAuthSourceRegistrationInput,
   StaticSourceRegistrationInput,
   StaticCredentialSource,
 } from "@openclaw-enterprise/contracts";
-import { ScopeViolationError } from "@openclaw-enterprise/occ";
+import {
+  ScopeViolationError,
+  ResourceStateConflictError,
+  jwtBearerClientInstance,
+  type StoredCredentialClient,
+} from "@openclaw-enterprise/occ";
 
 function sourceMetadata(
   ref: CredentialSourceReference,
@@ -21,6 +28,45 @@ function sourceMetadata(
     name,
     tokenServiceInstanceId,
   };
+}
+
+/** Only saved Client settings can authorize a service account exchange. */
+export function signingClient(
+  client: Readonly<StoredCredentialClient> | undefined,
+  input: JwtBearerSourceRegistrationInput | JwtBearerSource,
+  tokenServiceInstanceId: string,
+) {
+  if (
+    client?.kind !== "oauth2-signing" ||
+    client.tokenServiceInstanceId !== tokenServiceInstanceId ||
+    (client.namespaceId !== undefined && client.namespaceId !== input.namespaceId) ||
+    client.connectionTemplateId !== input.connectionTemplateId ||
+    ("connectionTemplateVersion" in input &&
+      client.connectionTemplateVersion !== input.connectionTemplateVersion)
+  ) {
+    throw new ResourceStateConflictError("The signing Client is unavailable for this Source.");
+  }
+  return jwtBearerClientInstance(client);
+}
+
+export function buildJwtBearerSource(
+  storedClient: Readonly<StoredCredentialClient> | undefined,
+  input: JwtBearerSourceRegistrationInput,
+  ref: CredentialSourceReference,
+  tokenServiceInstanceId: string,
+  state: "registering" | "ready",
+) {
+  const client = signingClient(storedClient, input, tokenServiceInstanceId);
+  const source: JwtBearerSource = {
+    ...sourceMetadata(ref, input.name, tokenServiceInstanceId),
+    type: input.type,
+    credentialClientId: client.id,
+    connectionTemplateId: client.connectionTemplateId,
+    connectionTemplateVersion: client.connectionTemplateVersion,
+    state,
+    createdAt: new Date().toISOString(),
+  };
+  return { source, client };
 }
 
 /** Each Driver sets createdAt when it saves the Source, after preparing its credential. */

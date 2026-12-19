@@ -42,6 +42,7 @@ import {
   injectionRequestMatch,
   type AgentRevision,
   type ComputeRevisionContext,
+  type ConnectionEndpoint,
   type CredentialProxyDriver,
   type CredentialSourceReference,
   type CredentialUpdateNotification,
@@ -76,7 +77,15 @@ import {
   loadSelectedOpenShellAgentInstallation,
 } from "./sandbox-driver-installation-fixture.ts";
 import { modelAccount } from "../helpers/model-account.ts";
-import { oauthIssuerWithTransport } from "../helpers/oauth-issuer.ts";
+import {
+  sharedRsaKeyPair,
+  sharedRsaPrivateKeyPem,
+} from "../fixtures/repository-credentials/shared-keys.ts";
+import {
+  loopbackOAuthIssuer,
+  oauthIssuerWithTransport,
+  verifiedJwtClaims,
+} from "../helpers/oauth-issuer.ts";
 
 import {
   assertNoStagedCredentialMaterial,
@@ -617,7 +626,7 @@ test(
       }
     };
     const googleToken = join(await temporaryDirectory(t, "google-workload-"), "token");
-    const owner = new OCCTokenServiceDriver(
+    const owner: OCCTokenServiceDriver = new OCCTokenServiceDriver(
       "selected-owner",
       controller.installation.id,
       driver,
@@ -631,6 +640,7 @@ test(
         refreshCodexOAuthGrant,
         undefined,
         {
+          mintSigningGrant: (source, signal) => owner.mintSigningGrant(source, signal),
           readGoogleIdentity() {
             // Use OCC's source selection, with the Pod projection in a temporary directory.
             const identity = readGoogleIdentity();
@@ -7420,6 +7430,35 @@ test(
         }
       }
 
+      // A Namespace creator can register ordinary credentials, but only an Installation
+      // administrator can enroll a service account through WIF or JWT Bearer.
+      // Collection grants come from configured roles, not the exact-resource IAM route.
+      const creatorRole = "role-" + randomUUID();
+      await pool.query("INSERT INTO occ.iam_roles (id,name,permissions) VALUES ($1,$2,$3::jsonb)", [
+        creatorRole,
+        "Namespace Source creator",
+        JSON.stringify([{ action: "create", resourceKind: "credential_source" }]),
+      ]);
+      await pool.query(
+        "INSERT INTO occ.iam_access_bindings (id,namespace_id,identity_subject_id,role_id) VALUES ($1,$2,$3,$4)",
+        ["binding-" + randomUUID(), namespaceId, authorId, creatorRole],
+      );
+      async function assertEnrollmentRequiresAdmin(input: { connectionTemplateId: string }) {
+        const choices = await memberRequest(
+          "GET",
+          base + "/connection-templates",
+          undefined,
+          nativeApp,
+        );
+        assert.equal(choices.statusCode, 200, choices.body);
+        assert.ok(
+          !choices
+            .json()
+            .data.some((choice: { id: string }) => choice.id === input.connectionTemplateId),
+        );
+        assert.equal((await memberRequest("POST", sources, input, nativeApp)).statusCode, 403);
+      }
+
       await t.test(
         "Self-managed WIF renews a model credential only from the projected token",
         async (scenario) => {
@@ -7449,32 +7488,6 @@ test(
             serviceAccountEmail,
             connectionTemplateId: template.id,
           };
-          // A Namespace creator can register ordinary credentials, but must not
-          // be able to select a Google account granted to the Installation.
-          // Collection grants come from configured roles, not the exact-resource IAM route.
-          const creatorRole = "role-" + randomUUID();
-          await pool.query(
-            "INSERT INTO occ.iam_roles (id,name,permissions) VALUES ($1,$2,$3::jsonb)",
-            [
-              creatorRole,
-              "Namespace Source creator",
-              JSON.stringify([{ action: "create", resourceKind: "credential_source" }]),
-            ],
-          );
-          await pool.query(
-            "INSERT INTO occ.iam_access_bindings (id,namespace_id,identity_subject_id,role_id) VALUES ($1,$2,$3,$4)",
-            ["binding-" + randomUUID(), namespaceId, authorId, creatorRole],
-          );
-          const choices = await memberRequest(
-            "GET",
-            base + "/connection-templates",
-            undefined,
-            nativeApp,
-          );
-          assert.equal(choices.statusCode, 200, choices.body);
-          assert.ok(
-            !choices.json().data.some((choice: { id: string }) => choice.id === template.id),
-          );
           // A configured provider must not fall back to working GKE metadata
           // when its projected JWT is missing, on either issuance or renewal.
           issuer.gke.email = issuer.gke.pool;
@@ -7482,7 +7495,7 @@ test(
           assert.deepEqual(issuer.exchanges, []);
           await issuer.projectToken();
           // Even with a valid projection, refuse non-admin enrollment before contacting Google.
-          assert.equal((await memberRequest("POST", sources, input, nativeApp)).statusCode, 403);
+          await assertEnrollmentRequiresAdmin(input);
           assert.deepEqual(issuer.exchanges, []);
           // IAM refusal precedes custody. The caller can safely correct the target and retry.
           const refused = remember(
@@ -7733,6 +7746,230 @@ test(
           );
 
           checkGoogleCustody(issuer, gkeSource, previous, next, skillSource, skillPolicy);
+        },
+      );
+
+      await t.test(
+        "JWT Bearer enrollment pins the signing account through model deployment and renewal",
+        async (scenario) => {
+          const issuer = await loopbackOAuthIssuer(scenario);
+          const email = "research@project.iam.gserviceaccount.com";
+          const scope = "https://www.googleapis.com/auth/cloud-platform";
+          const tokens: string[] = [];
+          const privateKey = sharedRsaPrivateKeyPem("inference").toString();
+          material.push(privateKey);
+          let offline = true;
+          let grantedScope = scope;
+          issuer.setTokenHandler(({ parameters }) => {
+            const claims = verifiedJwtClaims(parameters, sharedRsaKeyPair("inference").publicKey);
+            if (
+              !claims ||
+              parameters.has("scope") ||
+              claims.iss !== email ||
+              claims.sub !== undefined ||
+              claims.scope !== scope ||
+              claims.aud !== issuer.tokenUrl
+            ) {
+              return Response.json({ error: "invalid_grant" }, { status: 400 });
+            }
+            material.push(parameters.get("assertion")!);
+            if (offline) {
+              return "disconnect";
+            }
+            const token = randomUUID();
+            tokens.push(token);
+            material.push(token);
+            return Response.json({
+              access_token: token,
+              token_type: "Bearer",
+              expires_in: 3600,
+              scope: grantedScope,
+            });
+          });
+          const host = "us-central1-aiplatform.googleapis.com";
+          const route = "/team/chat/completions";
+          // The bundled Graph Skill exercises HTTP admission, not authentication to Graph.
+          const events = {
+            host: pluginRequest.host,
+            port: 443,
+            path: pluginRequest.requestPolicy.path,
+          };
+          const jwtTemplate = {
+            mode: "oauth",
+            oauthMetadata: {
+              setup: "manual",
+              grantType: "jwt_bearer",
+              tokenUrl: issuer.tokenUrl,
+              audience: issuer.tokenUrl,
+              subjectMode: "omit",
+              scopePlacement: "jwt",
+              scopes: [scope],
+            },
+            destinations: [post(host, 443, route), { ...events, methods: ["GET", "PUT"] }],
+          };
+          const template = await create("/connection-templates", {
+            ...jwtTemplate,
+            displayName: "Vertex JWT",
+          });
+          const client = await create("/credential-clients", {
+            kind: "oauth2-signing",
+            displayName: "Research service",
+            issuer: email,
+            privateKey,
+            connectionTemplateId: template.id,
+            connectionTemplateVersion: template.current.version,
+          });
+          const input = {
+            name: "Research signing account",
+            type: "oauth2-jwt-bearer",
+            clientId: client.id,
+            connectionTemplateId: template.id,
+          };
+          await assertEnrollmentRequiresAdmin(input);
+          assert.equal(issuer.requests.length, 0);
+          // No Source has been published if exchange fails. Retry after correcting the issuer.
+          const failed = remember(await inject("POST", sources, input, nativeApp));
+          assert.equal(failed.statusCode, 503, failed.body);
+          assert.equal(failed.json().error.code, "CREDENTIAL_ISSUANCE_FAILED");
+          offline = false;
+          const source = await create(sources, input);
+          assert.equal(source.credentialClientId, client.id);
+          assert.equal(source.connectionTemplateVersion, 1);
+          assert.equal(tokens.length, 1);
+          await request("DELETE", "/credential-clients/" + client.id, undefined, 409);
+          const settings = {
+            displayName: "Research JWT",
+            baseUrl: "https://" + host + "/team",
+            protocol: "openai-completions",
+            connectionTemplateIds: [template.id],
+            models: [{ id: "google/gemini-3.1-flash-lite" }],
+          };
+          const provider = await create("/model-providers", settings);
+          const config = await create(base + "/configurations", {
+            kind: "agent",
+            values: createHarnessConfiguration("openclaw", settings.models[0]!.id),
+          });
+          const agentInput = {
+            name: "Research JWT Agent",
+            configurationId: config.id,
+            modelProviderId: provider.id,
+            executionMode: "dedicated",
+            harnessAuth: { method: "credential_source", sourceId: source.id },
+            credentialSources: [{ sourceId: source.id }],
+          };
+          const agent = await create(base + "/agents", agentInput);
+          const revision = await deploy(agent.id);
+          assert.deepEqual(revision.credentialSources, [
+            { ...sourceSnapshot(source.id, template.id, 1), sourceType: input.type },
+          ]);
+          const approved = modelRequest(ANY_EXECUTABLE, host, 443, route);
+          assert.deepEqual(revision.credentialDeployment?.networkAccessPolicy.allowed, [approved]);
+          assert.deepEqual(revision.credentialDeployment?.bindings, [
+            modelBinding(source.id, "openai", approved),
+          ]);
+          const initialAssertion = issuer.requests.at(-1)?.parameters.get("assertion");
+          const original = await resolveSource(source.ref);
+          assert.equal(original.credential, tokens[0]);
+          // Move inference, revoke PUT and add POST on a broader subtree. Only the original
+          // GET remains authorized by both the signing Client and the current Template.
+          const setDestinations = (destinations: readonly ConnectionEndpoint[]) =>
+            request(
+              "PATCH",
+              "/connection-templates/" + template.id,
+              { ...jwtTemplate, destinations },
+              200,
+            );
+          const moved = post(host, 443, "/other/chat/completions");
+          await setDestinations([
+            moved,
+            { ...events, path: "/v1.0/me/**", methods: ["GET", "POST"] },
+          ]);
+          const other = await create("/model-providers", {
+            ...settings,
+            displayName: "Other Vertex",
+            baseUrl: "https://" + host + "/other",
+          });
+          await request(
+            "POST",
+            base + "/agents",
+            { ...agentInput, name: "Alternate route", modelProviderId: other.id },
+            409,
+          );
+          const directCapable = async () => {
+            const listed = await request("GET", sources, undefined, 200);
+            return listed.find(({ id }: { id: string }) => id === source.id)?.directCapable;
+          };
+          assert.equal(await directCapable(), true);
+          const direct = await create(base + "/agents", {
+            name: "Calendar API",
+            configurationId,
+            executionMode: "dedicated",
+            harnessAuth: { method: "credential_source", sourceId: nativeSource.id },
+            credentialSources: [
+              { sourceId: nativeSource.id },
+              { sourceId: source.id, environment: "CALENDAR_TOKEN" },
+            ],
+          });
+          const skill = await createDedicatedAgent("Calendar Skill", {
+            plugins: pluginSelection(source.id),
+          });
+          for (const [candidate, environment] of [
+            [direct, "CALENDAR_TOKEN"],
+            [skill, "MICROSOFT_GRAPH_TOKEN"],
+          ] as const) {
+            const policy = (await deploy(candidate.id)).credentialDeployment;
+            assert.ok(policy);
+            assert.deepEqual(
+              policy.networkAccessPolicy.allowed.filter((rule) => rule.host !== grant.host),
+              [pluginRequest],
+            );
+            const binding = policy.bindings.find(({ sourceRef }) => sourceRef.id === source.id);
+            assert.deepEqual(binding?.projection, { environment });
+            assert.deepEqual(binding?.injectionPolicy, pluginBinding.injectionPolicy);
+          }
+          // Omitting methods delegates to the HTTP Skill, not to direct callers. The Skill
+          // declares POST too, but the signing Client approved only GET and PUT.
+          await setDestinations([moved, events]);
+          assert.equal(await directCapable(), false);
+          const delegated = (await deploy(skill.id)).credentialDeployment?.bindings.find(
+            ({ sourceRef }) => sourceRef.id === source.id,
+          );
+          assert.deepEqual(
+            delegated?.injectionPolicy.allowedRequests
+              .map(({ requestPolicy }) => requestPolicy?.method)
+              .sort(),
+            ["GET", "PUT"],
+          );
+          // A rejected renewal leaves the usable token and the due schedule intact.
+          await state.transact(({ oauthCredentials }) =>
+            oauthCredentials.recordTokenSchedule(namespaceId, source.id, "due"),
+          );
+          // A broader token is no more usable than an unavailable issuer.
+          grantedScope = scope + " admin";
+          await owner.maintainAccessTokenSources(100);
+          assert.notEqual(tokens.at(-1), original.credential);
+          assert.equal((await resolveSource(source.ref)).version, original.version);
+          grantedScope = scope;
+          await owner.maintainAccessTokenSources(100);
+          const renewed = await resolveSource(source.ref);
+          assert.notEqual(renewed.version, original.version);
+          assert.equal(renewed.credential, tokens.at(-1));
+          assert.notEqual(renewed.credential, original.credential);
+          assert.notEqual(initialAssertion, issuer.requests.at(-1)?.parameters.get("assertion"));
+          // Losing the last shared route blocks new deployments, not the admitted revision.
+          await setDestinations([moved]);
+          assert.equal(await directCapable(), false);
+          for (const { id } of [agent, direct, skill]) {
+            await request("POST", `${base}/agents/${id}/deploy`, {}, 409);
+          }
+          const saved = await state.read((view) =>
+            view.revisions.findRevision(namespaceId, agent.id, revision.id),
+          );
+          assert.deepEqual(saved?.credentialDeployment, revision.credentialDeployment);
+          const published = JSON.stringify([client, source, revision]);
+          for (const secret of [privateKey, ...tokens]) {
+            assert.ok(!published.includes(JSON.stringify(secret)));
+          }
         },
       );
 

@@ -36,6 +36,13 @@ export type PluginCatalogKind = "default" | "combined" | "namespace";
 
 type PluginCatalogQuery = { readonly cursor?: string; readonly q?: string };
 
+/** A manual OAuth row without methods can cover Plugin-declared HTTP calls,
+ * but cannot authorize an MCP transport. OCC supplies a separate HTTP ceiling
+ * when either the approved or the current Template omits methods. */
+export type PluginCredentialTemplate = ConnectionTemplateVersion & {
+  readonly httpDestinations?: readonly ConnectionEndpoint[];
+};
+
 export interface PluginDriver extends Driver {
   readonly capability: "plugin";
   /** Default Harness for this Driver. */
@@ -67,7 +74,7 @@ export interface PluginDriver extends Driver {
     ): readonly DeploymentRequestMatch[] | undefined;
     choices(
       sources: readonly CredentialSource[],
-      templates?: ReadonlyMap<string, ConnectionTemplateVersion>,
+      templates?: ReadonlyMap<string, PluginCredentialTemplate>,
       releases?: readonly PluginRelease[],
     ): readonly AgentPluginCredentialSlot[];
     /** Reports selected Source IDs before source or release validation. */
@@ -80,14 +87,14 @@ export interface PluginDriver extends Driver {
       pluginId: string,
       slotId: string,
       source: CredentialSource | null,
-      template?: ConnectionTemplateVersion,
+      template?: PluginCredentialTemplate,
       release?: PluginRelease,
     ): { readonly endpoint: string } | undefined;
     validate(
       selections: PluginDesiredState,
       sources: readonly CredentialSource[],
       modelSourceId?: string,
-      templates?: ReadonlyMap<string, ConnectionTemplateVersion>,
+      templates?: ReadonlyMap<string, PluginCredentialTemplate>,
       releases?: PluginReleaseMap,
       /** Saved discovery may authorize one MCP server. Admission always checks all slots. */
       savedSlot?: string,

@@ -10,6 +10,7 @@ import {
   isAllowedDirectCredentialEnvironment,
   isAuthorizationCodeTemplate,
   isDirectTemplateDnsHost,
+  pathCovered,
   isStandardHttpMethod,
   normalizeOpenClawConfigEnvironmentKey,
   type AccessBinding,
@@ -17,6 +18,7 @@ import {
   type AgentCredentialSourceBinding,
   type ComputeDriver,
   modelProviderRequestApproved,
+  type ConnectionEndpoint,
   type ConnectionTemplate,
   type ConnectionTemplateVersion,
   type CredentialSource,
@@ -25,6 +27,7 @@ import {
   type HarnessAuthBinding,
   type PluginReleaseMap,
   type OAuthConnectionTemplateVersion,
+  type PluginCredentialTemplate,
   type PluginDriver,
   type PluginDeploymentDescription,
   type RevisionHarnessDescriptor,
@@ -42,7 +45,7 @@ import {
   ScopeViolationError,
 } from "./errors.ts";
 import { providerTemplateApproved } from "./model-provider-operations.ts";
-import { mcpDestinations, selectedMcpServers } from "./oauth-template.ts";
+import { mcpDestinations, selectedMcpServers, templateSourceType } from "./oauth-template.ts";
 import { iamPolicyOperation, type IAMPolicyOperations } from "./iam-policy-operations.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import type { PlatformReadView } from "./ports/platform-read-view.ts";
@@ -50,10 +53,64 @@ import type { ConnectionTemplateReadRepository } from "./ports/connection-templa
 
 /** The Template reads that qualify a template-associated Source. */
 export interface DirectTemplateReads {
+  readonly credentialClients: Pick<PlatformReadView["credentialClients"], "find">;
   readonly connectionTemplates: Pick<
     ConnectionTemplateReadRepository,
     "findConnectionTemplate" | "findOAuthConnectionTemplateVersion"
   >;
+}
+
+type CredentialPurpose = "direct" | "model" | "plugin";
+
+/** Intersect the signing approval and the current Template, never their union.
+ * A subtree can narrow to a child path in either version. */
+function signingDestinations(
+  current: readonly ConnectionEndpoint[],
+  approved: readonly ConnectionEndpoint[],
+  purpose: CredentialPurpose,
+) {
+  if (purpose === "direct" && [...current, ...approved].some((row) => !row.methods)) {
+    throw new ResourceStateConflictError(
+      "Direct attachment requires explicit methods in both Template versions.",
+    );
+  }
+  const destinations: ConnectionEndpoint[] = [];
+  const httpOnly: ConnectionEndpoint[] = [];
+  for (const row of current) {
+    for (const original of approved) {
+      if (row.host !== original.host || row.port !== original.port) {
+        continue;
+      }
+      let path = row.path;
+      if (!pathCovered(path, original.path)) {
+        if (!pathCovered(original.path, path)) {
+          continue;
+        }
+        path = original.path;
+      }
+      const approvedMethods = original.methods;
+      // Omission delegates to the Plugin's HTTP declarations, not to MCP or inference.
+      if (!approvedMethods || !row.methods) {
+        if (purpose === "plugin") {
+          httpOnly.push({ ...(row.methods ? row : original), path });
+        }
+        continue;
+      }
+      const methods = row.methods.filter((method) => approvedMethods.includes(method));
+      if (methods.length) {
+        destinations.push({ ...row, path, methods });
+      }
+    }
+  }
+  if (!destinations.length && !httpOnly.length) {
+    throw new ResourceStateConflictError(
+      "The signing Client and current Template approve no common requests.",
+    );
+  }
+  return {
+    destinations,
+    ...(httpOnly.length && { httpDestinations: [...destinations, ...httpOnly] }),
+  };
 }
 
 interface DirectDestination {
@@ -416,11 +473,12 @@ export function createAgentCredentialAccess({
     state: DirectTemplateReads,
     namespaceId: string,
     source: Readonly<CredentialSource>,
-    label: string,
+    purpose: CredentialPurpose,
   ): Promise<{
     readonly template: Readonly<ConnectionTemplate>;
     readonly consent?: OAuthConnectionTemplateVersion;
   }> {
+    const label = purpose === "plugin" ? "Plugin" : purpose;
     if (source.namespaceId !== namespaceId || source.state !== "ready") {
       throw new ResourceStateConflictError(
         `The ${label} connection requires a ready TokenService Source.`,
@@ -441,17 +499,31 @@ export function createAgentCredentialAccess({
       );
     }
     const current = template.current;
-    if (source.type === "static" || source.type === "gcp-workload-identity") {
-      if (current.mode !== source.type) {
+    if (source.type !== "oauth2-refresh-token") {
+      if (templateSourceType(current) !== source.type) {
         throw new ResourceStateConflictError(
           `The ${label} Source and its Connection Template must use the same authentication method.`,
         );
+      }
+      if (
+        source.type === "oauth2-jwt-bearer" &&
+        source.connectionTemplateVersion !== current.version
+      ) {
+        const client = await state.credentialClients.find(source.credentialClientId);
+        if (client?.kind !== "oauth2-signing") {
+          throw new ResourceStateConflictError("The signing Client is unavailable.");
+        }
+        const routes = signingDestinations(
+          current.destinations,
+          client.template.destinations,
+          purpose,
+        );
+        return { template: { ...template, current: { ...current, ...routes } } };
       }
       return { template };
     }
     if (
       !isAuthorizationCodeTemplate(current) ||
-      source.type !== "oauth2-refresh-token" ||
       source.consent.kind !== "connection_template" ||
       source.consent.revocationRequestedBy !== undefined ||
       source.consent.revokedAt !== undefined
@@ -525,9 +597,9 @@ export function createAgentCredentialAccess({
     plannedApiKey = false,
   ) {
     if (id === undefined) {
-      if (source?.type === "gcp-workload-identity") {
+      if (source?.type === "oauth2-jwt-bearer" || source?.type === "gcp-workload-identity") {
         throw new ResourceStateConflictError(
-          "Select a Model Provider for this Google workload identity.",
+          "To use this service account for inference, select a Model Provider.",
         );
       }
       if (
@@ -591,12 +663,12 @@ export function createAgentCredentialAccess({
     state: PlatformReadView,
     namespaceId: string,
     source: Readonly<CredentialSource>,
-  ): Promise<ConnectionTemplateVersion> {
+  ): Promise<PluginCredentialTemplate> {
     const { template, consent } = await qualifyAssociatedTemplate(
       state,
       namespaceId,
       source,
-      "Plugin",
+      "plugin",
     );
     const { current } = template;
     if (!isAuthorizationCodeTemplate(current) || current.oauthMetadata.setup !== "mcp_discovery") {
@@ -673,7 +745,7 @@ export function createAgentCredentialAccess({
     attached: readonly CredentialSource[] = [],
   ) {
     const sources = new Map(attached.map((source) => [source.id, source]));
-    const templates = new Map<string, ConnectionTemplateVersion>();
+    const templates = new Map<string, PluginCredentialTemplate>();
     for (const sourceId of pluginSourceIds(bindings)) {
       let source = sources.get(sourceId);
       if (source === undefined) {
@@ -800,7 +872,7 @@ export function createAgentCredentialAccess({
       }
     };
     await assertTemplatesCurrent();
-    const templates = new Map<string, ConnectionTemplateVersion>(plugin.templates);
+    const templates = new Map<string, PluginCredentialTemplate>(plugin.templates);
     for (const [sourceId, template] of directTemplates) {
       templates.set(sourceId, template);
     }

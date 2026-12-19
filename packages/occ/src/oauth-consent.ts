@@ -5,7 +5,6 @@ import {
   ConnectionTemplateValidationError,
   isOAuthScopeToken,
   isAuthorizationCodeTemplate,
-  isJwtBearerTemplate,
   type AuditEvent,
   type ConnectionTemplate,
   type IAMDriver,
@@ -40,6 +39,8 @@ import {
   matchesOAuthTemplate,
   selectedMcpServers,
   matchesPluginTemplate,
+  templateSourceType,
+  requiresSourceEnrollmentAdmin,
 } from "./oauth-template.ts";
 import { exactNamespace, lockNamespace } from "./resource-scope.ts";
 
@@ -204,21 +205,19 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
       const visible = templates.filter(
         ({ namespaceId: scope, current }) =>
           (scope === undefined || scope === namespaceId) &&
-          // TODO: Offer signing Templates when Source enrollment accepts a signing Client.
-          !isJwtBearerTemplate(current) &&
-          sourceRegistrationTypes.includes(
-            current.mode === "oauth" ? "oauth2-refresh-token" : current.mode,
-          ),
+          sourceRegistrationTypes.includes(templateSourceType(current)),
       );
       if (!slot) {
         // This is the Source creation picker, not the catalog of usable providers.
-        if (visible.some((t) => t.current.mode === "gcp-workload-identity")) {
+        const adminOnly = ({ current }: ConnectionTemplate) =>
+          requiresSourceEnrollmentAdmin(templateSourceType(current));
+        if (visible.some(adminOnly)) {
           const { decision } = await deps.authorizationDecision(principalId, "administer", {
             kind: "installation",
             id: deps.installationId,
           });
           if (!decision.allowed) {
-            return visible.filter((t) => t.current.mode !== "gcp-workload-identity");
+            return visible.filter((t) => !adminOnly(t));
           }
         }
         return visible;

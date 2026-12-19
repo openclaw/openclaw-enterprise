@@ -4214,7 +4214,7 @@ function renderAgentForm(
   function modelCredentialHelp(template?: SourceEnrollmentTemplate) {
     const provider = providers.selected();
     if (provider) {
-      if (template?.mode === "gcp-workload-identity") {
+      if (template && template.current.mode !== "static") {
         return `Use this service account for ${provider.displayName} at ${provider.baseUrl}. It stays in Credentials even if you discard this draft.`;
       }
       return `Use an API key for ${provider.displayName} at ${provider.baseUrl}. The Connection Template controls where the Agent can use this key.`;

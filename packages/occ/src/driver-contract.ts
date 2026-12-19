@@ -16,6 +16,7 @@ import { asRecord } from "@openclaw-enterprise/utils";
 const SOURCE_REGISTRATION_TYPES = {
   static: true,
   "oauth2-refresh-token": true,
+  "oauth2-jwt-bearer": true,
   "github-app-installation": true,
   "gcp-workload-identity": true,
 } satisfies Record<SourceRegistrationInput["type"], true>;

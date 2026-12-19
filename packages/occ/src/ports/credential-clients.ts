@@ -4,10 +4,17 @@ import type {
   GitHubInstallationLimitChange,
   GitHubRepositoryChange,
   GitHubRepositoryPolicy,
+  JwtBearerClient,
+  JwtBearerClientSecretInstance,
 } from "@openclaw-enterprise/contracts";
 
 /** Private custody fields stay out of public Client metadata. */
-export type StoredCredentialClient = CredentialClient & {
+type SigningClient = JwtBearerClient & {
+  readonly template: JwtBearerClientSecretInstance["template"];
+};
+type OtherClient = Exclude<CredentialClient, JwtBearerClient> & { readonly template?: never };
+
+export type StoredCredentialClient = (SigningClient | OtherClient) & {
   readonly tokenServiceInstanceId?: string;
   readonly githubOrigin?: string;
   /** The private store binds this Client to its original, nonempty set of token URLs. */

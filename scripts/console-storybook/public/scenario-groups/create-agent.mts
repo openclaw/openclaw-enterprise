@@ -42,6 +42,7 @@ import {
   previewModelSources,
   previewResearchAccount,
   previewTemplateSource,
+  previewJwtBearer,
   previewVertexAccount,
   previewWorkloadIdentity,
 } from "./credential-sources.mts";
@@ -496,6 +497,31 @@ export const createAgentFormScenarios = {
       "Enter vertex@example.iam.gserviceaccount.com and select Create Source. Confirm the new selection and choose Gemini Flash.",
     ],
     gap: "Simulated Source registration. This preview does not call Google or deploy an Agent.",
+  },
+  createJwtBearerEnrollment: {
+    ...vertexProviderForm,
+    name: "Register a JWT Bearer Source",
+    description: "An Installation administrator can enroll a signing client from the Agent draft.",
+    steps: [
+      "Choose Add new credential… and Vertex signing account · JWT Bearer.",
+      "Choose the reporting service account and create the Source. Confirm the selection and choose Gemini Flash.",
+    ],
+    gap: "Simulated Source registration. No key exchange, inference or deployment.",
+  },
+  createJwtBearerProvider: {
+    ...vertexProviderForm,
+    name: "Vertex AI with a JWT Bearer Source",
+    observabilityDenied: true,
+    initialCredentialSources: [
+      previewJwtBearer,
+      previewVertexAccount,
+      ...providerForm.initialCredentialSources,
+    ],
+    description: "Select an enrolled signing account without entering the service account key.",
+    steps: [
+      "Switch from Vertex account to Team inference · JWT Bearer in Model credential. Choose Gemini Flash.",
+      "Check that selecting the existing Source does not ask for a key or start browser sign-in.",
+    ],
   },
   createWorkloadIdentityProvider: {
     ...vertexProviderForm,

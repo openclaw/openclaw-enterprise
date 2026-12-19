@@ -21,6 +21,7 @@ import {
   isBrowserOAuthTemplate,
   isJwtBearerTemplate,
   type OAuthTemplate,
+  type JwtBearerTemplate,
 } from "./credential-consent.mjs";
 import { refusedAsNonAdministrator, requestFailure } from "./api-client.mjs";
 import {
@@ -32,6 +33,7 @@ import {
 } from "./oauth-client-registration.mjs";
 import { button, element, field, validateFields } from "./dom.mjs";
 import { resourceActionIcon } from "./resource-actions.mjs";
+import { loadCredentialClients } from "./credential-clients.mjs";
 import { oauthCatalog } from "./oauth-catalog.mjs";
 import { oauthDeleteButton } from "./oauth-deletion.mjs";
 import type { ConsolePageContext } from "./page-context.mjs";
@@ -76,11 +78,8 @@ function option(value: string, label: string) {
 
 type OAuthVersion = Extract<ConnectionTemplate["current"], { mode: "oauth" }>;
 
-function oauthDestinationMethodsSummary({ destinations, oauthMetadata }: OAuthVersion) {
+function oauthDestinationMethodsSummary({ destinations }: OAuthVersion) {
   const withMethods = destinations.filter((destination) => (destination.methods?.length ?? 0) > 0);
-  if (oauthMetadata.grantType === "jwt_bearer" && withMethods.length < destinations.length) {
-    return `Methods set on ${withMethods.length}/${destinations.length} destinations`;
-  }
   if (withMethods.length === 0) {
     return "Plugin-only";
   }
@@ -267,7 +266,7 @@ function destinationEditor(
             "p",
             { className: "hint" },
             grantType === "jwt_bearer"
-              ? "For inference, enter the exact request path, including /responses or /chat/completions. Select POST to allow requests to that path."
+              ? "For direct API access, select methods for every destination. If you leave all methods unchecked, only HTTP methods declared by a Plugin can use that path, including writes. For MCP or inference, select POST on the request path, such as /chat/completions."
               : "Select allowed methods for each destination. Leaving all unchecked allows every method the plugin declares for that path, including writes. To attach a credential without a plugin, select at least one method on every destination.",
           ),
         ]
@@ -378,7 +377,7 @@ export function renderConnectionTemplates(
               String(template.current.version),
             ],
             actions: [
-              ...(oauth
+              ...(oauth || isJwtBearerTemplate(template)
                 ? [
                     button("Register client", () => registerClient(template), {
                       size: "sm",
@@ -421,12 +420,33 @@ export function renderConnectionTemplates(
     }
   }
 
-  function registerClient(template: OAuthTemplate) {
+  async function registerClient(template: OAuthTemplate | JwtBearerTemplate) {
     notice.textContent = "";
+    let scopes;
+    if (isJwtBearerTemplate(template)) {
+      notice.textContent = "Checking signing client availability…";
+      try {
+        const { jwtBearerScopes } = await loadCredentialClients(context);
+        if (
+          !context.isCurrent() ||
+          !savedTemplates.includes(template) ||
+          section.querySelector("dialog[open]")
+        ) {
+          return;
+        }
+        notice.textContent = "";
+        scopes = jwtBearerScopes;
+      } catch (cause) {
+        notice.textContent = failure(cause, "signing client availability");
+        return;
+      }
+    }
     openCredentialClientRegistration(context, {
       parent: section,
       namespaces,
+      currentNamespace,
       selected: template,
+      ...(scopes && { jwtBearerScopes: scopes }),
       onRegistration(created) {
         if (created) {
           notice.textContent = `Registered ${created.displayName}. Manage it in Credential clients.`;
@@ -608,7 +628,7 @@ function jwtBearerEditor(
     element(
       "p",
       { className: "hint" },
-      "TokenService exchanges a signed JWT for an access token without browser sign-in. Saved Model Providers use Installation-wide templates.",
+      "TokenService exchanges a signed JWT for an access token without browser sign-in. Direct API credentials and Plugins can use Namespace templates without a Model Provider. Model Providers require Installation-wide templates.",
     ),
     google,
     field({ label: "Token URL", control: token }),

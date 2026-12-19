@@ -11,6 +11,7 @@ import type {
   CredentialClientSecretInstance,
   CredentialClientSecretRegistration,
   JwtBearerClientSecretInstance,
+  JwtBearerSource,
   OAuthClientSecretInstance,
   CredentialSourceReference,
   ErrorDetail,
@@ -77,7 +78,13 @@ import {
   resolveGitHubAppSourceCredential,
 } from "../github-app-source.ts";
 
-import { buildGitHubAppSource, buildOAuthSource, buildStaticSource } from "../source-metadata.ts";
+import {
+  buildJwtBearerSource,
+  signingClient,
+  buildGitHubAppSource,
+  buildOAuthSource,
+  buildStaticSource,
+} from "../source-metadata.ts";
 
 const maxSecretValueBytes: number = Reflect.get(SecretValue, "maxLength");
 const allClientScopes = Object.freeze(["installation", "namespace"] as const);
@@ -215,6 +222,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
   readonly sourceRegistrationTypes = Object.freeze([
     "static",
     "oauth2-refresh-token",
+    "oauth2-jwt-bearer",
     "github-app-installation",
     "gcp-workload-identity",
   ] as const);
@@ -410,6 +418,16 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
       signal.throwIfAborted();
     }
     await withComputeAbortSignal(signal, () => this.store.update(ref, secret));
+  }
+
+  async mintSigningGrant(source: JwtBearerSource, signal: AbortSignal) {
+    const client = await this.state.read((view) =>
+      view.credentialClients.find(source.credentialClientId),
+    );
+    return this.issueJwtBearerToken(
+      signingClient(client, source, this.tokenServiceInstanceId),
+      signal,
+    );
   }
 
   /** Only the expiring grant leaves the private store read. */
@@ -643,21 +661,30 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
         "Access token custody is unavailable for this TokenService.",
       );
     }
-    if (input.type === "gcp-workload-identity") {
-      const source = {
-        ...input,
-        id: ref.id,
-        tokenServiceInstanceId: this.tokenServiceInstanceId,
-        state: "ready" as const,
-        createdAt: new Date().toISOString(),
-      };
+    if (input.type === "oauth2-refresh-token") {
+      const source = buildOAuthSource(input, ref, this.tokenServiceInstanceId, "ready");
       return withComputeAbortSignal(signal, () =>
-        tokens.registerWorkloadIdentity(this.tokenRef(ref), source, signal),
+        tokens.registerSource(this.tokenRef(ref), source, input.grant, signal),
       );
     }
-    const source = buildOAuthSource(input, ref, this.tokenServiceInstanceId, "ready");
+    const source =
+      input.type === "oauth2-jwt-bearer"
+        ? buildJwtBearerSource(
+            await this.state.read((view) => view.credentialClients.find(input.credentialClientId)),
+            input,
+            ref,
+            this.tokenServiceInstanceId,
+            "ready",
+          ).source
+        : {
+            ...input,
+            id: ref.id,
+            tokenServiceInstanceId: this.tokenServiceInstanceId,
+            state: "ready" as const,
+            createdAt: new Date().toISOString(),
+          };
     return withComputeAbortSignal(signal, () =>
-      tokens.registerSource(this.tokenRef(ref), source, input.grant, signal),
+      tokens.registerServiceAccount(this.tokenRef(ref), source, signal),
     );
   }
 

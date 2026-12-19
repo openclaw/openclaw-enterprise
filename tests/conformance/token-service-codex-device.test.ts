@@ -252,7 +252,7 @@ test("the selected TokenService refreshes the fixed Codex grant using the provid
   const registerSource = (name: string, refreshToken: string, scopes: string[] = []) =>
     owner.createSource(
       {
-        kind: "oauth_refresh_token",
+        type: "oauth2-refresh-token",
         namespaceId: namespace.id,
         name,
         consent: {

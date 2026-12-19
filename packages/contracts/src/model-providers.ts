@@ -2,6 +2,7 @@ import {
   ConnectionTemplateValidationError,
   isApprovedDestinationHost,
   isAuthorizationCodeTemplate,
+  isJwtBearerTemplate,
   type ConnectionEndpoint,
   type ConnectionTemplateSettings,
 } from "./connection-templates.ts";
@@ -135,6 +136,7 @@ export function modelProviderRequestApproved(
   return (
     (template.mode === "static" ||
       template.mode === "gcp-workload-identity" ||
+      isJwtBearerTemplate(template) ||
       (isAuthorizationCodeTemplate(template) &&
         template.oauthMetadata.setup === "manual" &&
         template.oauthMetadata.configured)) &&

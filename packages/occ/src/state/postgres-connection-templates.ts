@@ -94,7 +94,7 @@ function versionFromRow(row: Row): OAuthConnectionTemplateVersion {
   return version;
 }
 
-function jwtVersionFromRow(row: Row): JwtBearerConnectionTemplateVersion {
+export function jwtVersionFromRow(row: Row): JwtBearerConnectionTemplateVersion {
   return {
     mode: "oauth",
     templateId: text(row, "template_id"),

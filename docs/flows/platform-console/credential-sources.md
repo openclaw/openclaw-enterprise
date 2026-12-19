@@ -1,21 +1,21 @@
 ---
 created: 2026-11-25
 updated: "2026-12-19"
-last_updated_session: "authoring-run/d90b2a60-687e-4282-a145-47e9da4c5632"
+last_updated_session: "authoring-run/c3d1cf4f-36a7-42ff-8489-d9f93bdd4c0f"
 ---
 
 # Console Credential Source discovery and creation
 
 ## Overview
 
-Credentials lists readable Credential Sources in the selected Namespace. A user selects a built-in preset or available Connection Template to create a Source. Static values go to TokenService; OAuth Sources appear only after sign-in completes. This flow ends at a confirmed Source, refusal, or uncertain result; Agent binding and deployment remain separate.
+Credentials lists readable Credential Sources in the selected Namespace. A user selects a built-in preset or available Connection Template to create a Source. Browser OAuth requires sign-in. Service accounts use a signing Client or Google workload identity. This flow ends at a confirmed Source, refusal, or uncertain result; Agent binding and deployment remain separate.
 
 ## Entry Points
 
 - A signed-in user opens **Credentials** and selects a readable Namespace.
 - `apps/controller/src/console/console.mts:loadPage` reads the selected Source collection.
 - `apps/controller/src/console/credential-sources.mts:renderCredentialSources` renders the inventory and creation dialog.
-- `apps/controller/src/console/credential-consent.mts:authorizeInNewTab` opens browser consent for an OAuth Template.
+- `apps/controller/src/console/credential-consent.mts:authorizeInNewTab` opens browser consent for an authorization code Template.
 
 ## Flow
 
@@ -27,7 +27,9 @@ graph TD
   B -->|Google workload identity| W["OCC TokenService: impersonate the selected account"]
   W -->|token issued| J
   B -->|Codex OAuth| E["Start and poll device login"]
-  B -->|OAuth Template| F["Select compatible Credential Client and scopes"]
+  B -->|JWT Bearer| S["Select a signing Client"]
+  S -->|Source ready| J
+  B -->|Authorization code| F["Select compatible Credential Client and scopes"]
   F --> G["Open provider consent in a new tab"]
   G --> H["Callback verifies session and exchanges code"]
   H --> I["TokenService creates OAuth Source"]
@@ -57,16 +59,25 @@ The dialog lists built-in OpenAI API key, Codex PAT, Codex OAuth, and plain stat
 
 <a id="3-register-a-static-source"></a>
 
-### 3. Register a static or Google workload identity Source
+<a id="3-register-a-static-or-google-workload-identity-source"></a>
+
+### 3. Register a static or service account Source
 
 `apps/controller/src/console/credential-source-dialog.mts:createSourceForm`, `createSource`
 
 For a saved Model Provider, `agents/harness-auth.mts:addProviderCredential`
 intersects the Namespace enrollment choices with the provider’s Templates
-and approved inference request. OAuth starts consent. For a key or Google
+and approved inference request. Browser OAuth starts consent. For a key or
 service account, `openCredentialSourceDialog` fixes the selected Template.
 The Console checks the response against the Namespace, type, Template and
-target account before selecting the new Source. Cancel keeps the previous selection.
+target account or signing Client before selecting the new Source. Cancel
+keeps the previous selection.
+
+For [JWT Bearer](../../reference/credential-sources/jwt-bearer.md), an Installation
+administrator selects a signing Client. `loadSigningClients` filters by Template
+ID and Namespace and displays the approved version. The Console submits
+`clientId`, not the signing key. OCC checks the Client before
+[Source publication](../credential-source-lifecycle.md#1-register-a-source).
 
 OCC offers [Google workload identity](../../guides/console/google-workload-identity.md)
 only to Installation administrators using OCC TokenService.
@@ -75,8 +86,9 @@ selected Driver’s `sourceRegistrationTypes`, not the Proxy name. The Console s
 the Template ID, Source name and service account email.
 OCC rechecks Installation administration before the API exchanges its workload
 identity through the Google SDK. The Console never receives a token.
-`RenewableAccessTokens.registerWorkloadIdentity` obtains the initial token
-before it calls `publishSource`. If issuance fails, OCC returns
+For both service account types, OCC TokenService calls
+`RenewableAccessTokens.registerServiceAccount` to obtain the initial token
+before `publishSource`. If issuance fails, OCC returns
 `503 CREDENTIAL_ISSUANCE_FAILED` and the form stays open for another attempt.
 Other `503` responses can follow a successful write, so the form blocks
 resubmission until the user checks the inventory and reloads.
@@ -87,7 +99,7 @@ For a static choice, Console sends the name and write-only value to the Source P
 
 `apps/controller/src/console/credential-sources.mts:selectionChanged`; `apps/controller/src/console/credential-consent.mts:authorizeInNewTab`, `scopeChoices`; `apps/controller/src/http/connections.ts:createConnectionCallback`
 
-For OAuth, Console requests eligible Clients. OCC checks Template configuration,
+For browser OAuth, Console requests eligible Clients. OCC checks Template configuration,
 the exact issuer, the allowed token URL, availability, TokenService ownership
 and the authentication method. If setup or the public origin is missing, follow
 [Template setup](../connection-templates.md#1-save-the-template-version).
@@ -105,7 +117,7 @@ verified callback confirms its ID to the original tab, which refreshes the list.
 
 The built-in Codex choice uses the existing Agent device-authorization route. Starting requires Agent `create` and Source `create` in the Namespace, plus a selected TokenService that supports device authorization. The user completes sign-in and Console polls; a completed response identifies the saved built-in Codex OAuth Source. Polling an already linked Source checks exact Source `operate`.
 
-The next owner is [Agent creation](agent-creation.md), which lists compatible saved model Sources and checks exact Source `operate` when saving an Agent. Template-backed and plain static Sources are not model presets. GitHub App Sources remain resolved through Agent deployment.
+For [Agent creation](agent-creation.md), select a compatible Source for a model, a direct binding or a Plugin. Saving requires exact Source `operate`. Template-backed and plain static Sources are not model presets. GitHub App Sources remain resolved through Agent deployment.
 
 ## Debugging and Verification
 
@@ -125,6 +137,7 @@ The next owner is [Agent creation](agent-creation.md), which lists compatible sa
 
 ## Changelog
 
+- 2026-12-19 01:25: Distinguish signing Clients from browser consent. (authoring-run/c3d1cf4f-36a7-42ff-8489-d9f93bdd4c0f - 2978bb78e044bee039c0245f3c77196169ac428d)
 - 2026-12-19 00:12: Distinguish failed initial issuance from an uncertain Source save. (authoring-run/d90b2a60-687e-4282-a145-47e9da4c5632 - 0c8abc3058de474f172f2247fe54992556cbda9a)
 - 2026-12-18 23:55: Trace inline enrollment from a saved provider. (authoring-run/8d033e16-0d95-4034-ab57-aea6b5316e60 - 43a072be13bf2ed74fe1d1570324d43d26083000)
 - 2026-12-18 22:48: Trace Google workload identity registration through the shared Source form. (authoring-run/caa935ab-d702-49a4-b00e-0fbe8b0dc7b4 - e8697cb92a6973e535dd6bb9cf9f3caad671cd3e)

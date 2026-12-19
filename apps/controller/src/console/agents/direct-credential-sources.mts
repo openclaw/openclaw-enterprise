@@ -85,6 +85,9 @@ export function formatDirectSourceLabel(source: CredentialSourceSummary): string
   if (source.type === "oauth2-refresh-token") {
     return `${source.name} · OAuth · ${source.oauthIssuer ?? source.connectionTemplateId}`;
   }
+  if (source.type === "oauth2-jwt-bearer") {
+    return `${source.name} · JWT Bearer · ${source.connectionTemplateId}`;
+  }
   if (source.type === "gcp-workload-identity") {
     return `${source.name} · Google workload identity · ${source.serviceAccountEmail ?? source.connectionTemplateId}`;
   }

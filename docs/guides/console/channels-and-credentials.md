@@ -78,6 +78,8 @@ Configuration JSON.
 | **Operator-managed credentials** | Use credentials configured by the runtime operator.                                                              |
 | **ChatGPT service account**      | Select an already issued account in the Namespace.                                                               |
 
+For a saved Model Provider with a [JWT Bearer Template](../../reference/credential-sources/jwt-bearer.md), select an enrolled Source under **Model credential** in **Create Agent**. An Installation administrator can also choose **Add new credential** and select a registered signing Client. Do not enter the signing key as an API key.
+
 The selected delivery profile determines compatibility. A managed Proxy requires its matching model preset or supported OAuth login. The older interceptor accepts only a plain static API key Source.
 
 For direct Codex and Embedded OpenClaw, select [Development mode](../../reference/agents/deployment.md#development-mode) each time you deploy. Direct Codex supports static API keys and imported `codex-pat` Sources. Embedded OpenClaw accepts static API keys, including approved static Template Sources. It rejects PATs and renewable credentials. Its Gateway and tools can read the key directly, so Template routes cannot restrict its use.

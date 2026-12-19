@@ -12,6 +12,7 @@ import {
   previewCodexPatSource,
   previewModelSources,
   previewReportsReader,
+  previewReportsJwt,
 } from "./credential-sources.mts";
 
 const directTemplateSources: readonly CredentialSourceResponse["data"][] = [
@@ -827,7 +828,7 @@ export function credentialsScenarios({
       name: "Direct API credentials, editor and active withdrawal",
       path: `${draft}&tab=credentials`,
       deployed: true,
-      initialCredentialSources: directTemplateSources,
+      initialCredentialSources: [...directTemplateSources, previewReportsJwt],
       credentialSources: [
         {
           sourceId: "cs_00000000-0000-4000-8000-000000000021",
@@ -837,6 +838,7 @@ export function credentialsScenarios({
       description:
         "Shows attached direct API credentials on the draft editor alongside the active deployment withdrawal panel. Unsaved direct edits survive saving Harness Authentication, and Withdraw opens a confirmation dialog before calling POST .../withdraw.",
       steps: [
+        "Select Reports automation · JWT Bearer. Save direct API credentials. Check that the draft uses Reports automation but the active revision still lists Reports API key. Reset the story.",
         "Switch Reports API key to Reports reader. Check the Google service account email. Save direct API credentials and confirm that the active revision still lists Reports API key. Reset the story.",
         "Edit REPORTS_TOKEN without saving, then select Save authentication source. Confirm the unsaved direct API credential edit stays in the editor.",
         "Select Withdraw on REPORTS_TOKEN and confirm in the dialog. Confirm the status transitions from Active to Pending against the simulated API.",

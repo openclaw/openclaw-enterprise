@@ -44,6 +44,7 @@ import {
   type Configuration,
   type ConfigurationDriver,
   type ConnectionTemplateVersion,
+  type PluginCredentialTemplate,
   type ConnectionTemplateSettings,
   type CredentialProxyDriver,
   type CredentialInjectionPolicy,
@@ -961,7 +962,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     delivery: ReturnType<typeof prepareCredentialDelivery>,
     stagedModel: PreparedModelCredentialDeployment | undefined,
     descriptions: ReadonlyMap<string, PluginDeploymentDescription>,
-    templates: ReadonlyMap<string, ConnectionTemplateVersion>,
+    templates: ReadonlyMap<string, PluginCredentialTemplate>,
     snapshot: NetworkAdditions,
     ceiling: readonly SandboxNetworkGrant[],
     repository?: {

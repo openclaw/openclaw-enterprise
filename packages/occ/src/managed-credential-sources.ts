@@ -18,6 +18,7 @@ import {
   type GitHubAppRepositorySelection,
   type StaticSourceRegistrationInput,
   type GcpWorkloadIdentityRegistrationInput,
+  type JwtBearerSourceRegistrationInput,
   type SourceRegistrationInput,
   type SourceUpdate,
   type TokenServiceDriver,
@@ -50,6 +51,7 @@ import {
   type LoadRepositoryPolicy,
 } from "./live-repository-policy.ts";
 import { selectedPluginBindings } from "./plugin-credential-bindings.ts";
+import { templateSourceType, requiresSourceEnrollmentAdmin } from "./oauth-template.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import type { TokenServiceInstance } from "./ports/token-service.ts";
 import { publicNamespaceShape } from "./ports/namespaces.ts";
@@ -74,6 +76,7 @@ interface CreateGitHubAppSourceInput {
 export type CreateManagedCredentialSourceInput =
   | CreateStaticCredentialSourceInput
   | CreateGitHubAppSourceInput
+  | Omit<JwtBearerSourceRegistrationInput, "namespaceId">
   | Omit<GcpWorkloadIdentityRegistrationInput, "namespaceId">;
 
 export interface DeploymentGitHubAppSource {
@@ -350,17 +353,15 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
           "A Connection Template Source cannot use a model provider preset.",
         );
       }
-      if (input.type === "gcp-workload-identity") {
-        // The API identity can impersonate accounts for other Namespaces too.
+      const type = input.type === "deployment" ? "github-app-installation" : input.type;
+      if (requiresSourceEnrollmentAdmin(type)) {
+        // Enrollment can give the Namespace access to an Installation-wide identity.
         await dependencies.authority.authorize(principalId, "administer", {
           kind: "installation",
           id: dependencies.installationId,
         });
       }
-      if (
-        (input.type === "static" || input.type === "gcp-workload-identity") &&
-        input.connectionTemplateId !== undefined
-      ) {
+      if ("connectionTemplateId" in input && input.connectionTemplateId !== undefined) {
         const template = await state.connectionTemplates.findConnectionTemplate(
           input.connectionTemplateId,
         );
@@ -372,16 +373,13 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
             "The Connection Template is unavailable in this Namespace.",
           );
         }
-        if (template.current.mode !== input.type) {
+        if (templateSourceType(template.current) !== input.type) {
           throw new ResourceStateConflictError(
-            input.type === "static"
-              ? "Choose an approved Static Template."
-              : "Choose a Google workload identity Template.",
+            "Choose a Connection Template matching the Source's authentication method.",
           );
         }
       }
       const owner = ownedTokenServiceDriver();
-      const type = input.type === "deployment" ? "github-app-installation" : input.type;
       if (!owner.sourceRegistrationTypes.includes(type)) {
         throw new ResourceStateConflictError(
           "The selected TokenService does not support registering this Source type.",
@@ -394,14 +392,8 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
     const config =
       providerPreset === undefined ? {} : { [SOURCE_PROVIDER_PRESET_CONFIG_KEY]: providerPreset };
     let registration: SourceRegistrationInput;
-    if (input.type === "gcp-workload-identity") {
-      registration = {
-        type: input.type,
-        namespaceId,
-        name: input.name,
-        connectionTemplateId: input.connectionTemplateId,
-        serviceAccountEmail: input.serviceAccountEmail,
-      };
+    if (input.type === "gcp-workload-identity" || input.type === "oauth2-jwt-bearer") {
+      registration = { ...input, namespaceId };
     } else if (input.type === "static") {
       registration = {
         type: "static",
@@ -463,6 +455,13 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
       created.type === "static" &&
       created.connectionTemplateId === registration.connectionTemplateId &&
       JSON.stringify(created.config) === JSON.stringify(config)
+    ) {
+      metadata = credentialSourceMetadata(created);
+    } else if (
+      registration.type === "oauth2-jwt-bearer" &&
+      created.type === registration.type &&
+      created.connectionTemplateId === registration.connectionTemplateId &&
+      created.credentialClientId === registration.credentialClientId
     ) {
       metadata = credentialSourceMetadata(created);
     } else if (

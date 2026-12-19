@@ -69,14 +69,14 @@ export const credentialSourceHandlers = {
     mutationEvent,
   }) {
     const input = match(body as CreateCredentialSourceBody)
-      // TODO: Connect enrollment when TokenService registers JWT Bearer Sources.
-      .with({ type: "oauth2-jwt-bearer" }, () => {
-        throw failure(409, "RESOURCE_STATE_CONFLICT", "JWT Bearer enrollment is not configured.");
-      })
-      .with({ type: "github-app-installation" }, ({ clientId, ...source }) => ({
-        ...source,
-        credentialClientId: clientId,
-      }))
+      .with(
+        { type: "github-app-installation" },
+        { type: "oauth2-jwt-bearer" },
+        ({ clientId, ...source }) => ({
+          ...source,
+          credentialClientId: clientId,
+        }),
+      )
       .with({ type: "gcp-workload-identity" }, (source) => source)
       .with({ type: "static" }, ({ config, ...source }) => {
         const { [SOURCE_PROVIDER_PRESET_CONFIG_KEY]: providerPreset, ...settings } = config ?? {};
