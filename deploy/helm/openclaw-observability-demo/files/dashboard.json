@@ -168,7 +168,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (work_kind, outcome) (rate(occ_reconciliation_attempts_total{outcome=~\"retry|permanent|error|claim_lost\"}[5m])) or on () label_replace(0 * max(up{job=\"occ-worker\"} == 1), \"outcome\", \"none\", \"\", \"\")",
+          "expr": "(sum by (work_kind, outcome) (rate(occ_reconciliation_attempts_total{outcome=~\"retry|permanent|error|claim_lost\"}[5m])) > 0) or on () label_replace(0 * max(up{job=\"occ-worker\"} == 1), \"outcome\", \"none\", \"\", \"\")",
           "legendFormat": "{{work_kind}} {{outcome}}"
         }
       ],
@@ -178,7 +178,7 @@
         },
         "overrides": []
       },
-      "description": "Shows zero when a worker is being scraped successfully and no retry or failure series exist. An unavailable worker does not produce a zero fallback."
+      "description": "Shows positive retry and failure rates. If no rate is positive, shows one zero only when a worker scrape succeeds."
     },
     {
       "id": 12,

@@ -22,17 +22,20 @@ const CHAT_INTERRUPTION_SERIES: readonly (readonly [
   ["upstream_truncated", "post_headers"],
 ];
 
-export type WorkKind =
-  | "namespace_ensure"
-  | "namespace_delete"
-  | "agent_provisioning"
-  | "agent_revision"
-  | "agent_stop"
-  | "agent_delete"
-  | "agent_repository_cleanup"
-  | "agent_credential_withdrawal"
-  | "agent_sandbox_policy";
-export type WorkOutcome = "success" | "pending" | "retry" | "permanent" | "claim_lost" | "error";
+const WORK_KINDS = [
+  "namespace_ensure",
+  "namespace_delete",
+  "agent_provisioning",
+  "agent_revision",
+  "agent_stop",
+  "agent_delete",
+  "agent_repository_cleanup",
+  "agent_credential_withdrawal",
+  "agent_sandbox_policy",
+] as const;
+const FAILURE_OUTCOMES = ["retry", "permanent", "claim_lost", "error"] as const;
+export type WorkKind = (typeof WORK_KINDS)[number];
+export type WorkOutcome = "success" | "pending" | (typeof FAILURE_OUTCOMES)[number];
 
 const processFamilies = new Set([
   "process_cpu_user_seconds_total",
@@ -146,6 +149,13 @@ export function createOccMetrics(
         }
       : undefined;
   // These bounded label sets provide a baseline before the first observation.
+  if (worker) {
+    for (const work_kind of WORK_KINDS) {
+      for (const outcome of FAILURE_OUTCOMES) {
+        worker.attempts.inc({ work_kind, outcome }, 0);
+      }
+    }
+  }
   worker?.operationDuration.zero({ operation: "deploy" });
   worker?.operationDuration.zero({ operation: "stop" });
   for (const provider of ["google", "oidc"]) {
