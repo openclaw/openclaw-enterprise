@@ -108,8 +108,25 @@ async function rejectSharedMarkers(readinessPath: string, livenessPath: string, 
   }
 }
 
+async function writeInitialLiveness(livenessPath: string) {
+  try {
+    await writeFile(livenessPath, `${Date.now()}\n`, { flag: "wx", mode: 0o600 });
+  } catch (cause) {
+    throw markerRefusal("OCC_WORKER_LIVENESS_PATH", cause);
+  }
+}
+
 // Probe a sibling so readiness cannot appear before queue health (finding 2311).
-async function probeReadinessPath(readinessPath: string, livenessPath: string | undefined) {
+async function initializeMarkers(
+  readinessPath: string | undefined,
+  livenessPath: string | undefined,
+) {
+  if (readinessPath === undefined) {
+    if (livenessPath !== undefined) {
+      await writeInitialLiveness(livenessPath);
+    }
+    return;
+  }
   const suffix = `.${randomBytes(4).toString("hex")}`;
   const probe = readinessPath + suffix;
   try {
@@ -120,6 +137,10 @@ async function probeReadinessPath(readinessPath: string, livenessPath: string | 
   try {
     if (livenessPath !== undefined) {
       await rejectSharedMarkers(readinessPath, livenessPath, suffix);
+      // Both files must fit at once, even on a volume with a file quota.
+      await writeInitialLiveness(livenessPath);
+      // Windows can assign a short name only when the actual liveness file appears.
+      await rejectSharedMarkers(readinessPath, livenessPath);
     }
   } finally {
     await unlink(probe).catch((cause: unknown) => {
@@ -226,22 +247,7 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
       }
     }
     // Reclaim distinct stale markers before allocating the temporary probe.
-    if (readinessPath !== undefined) {
-      await probeReadinessPath(readinessPath, livenessPath);
-    }
-    // Startup (Installation and IAM load, Compute preflight) counts against the liveness
-    // bound, and an unwritable path fails here rather than as a restart loop later.
-    if (livenessPath !== undefined) {
-      try {
-        await writeFile(livenessPath, `${Date.now()}\n`, { flag: "wx", mode: 0o600 });
-      } catch (cause) {
-        throw markerRefusal("OCC_WORKER_LIVENESS_PATH", cause);
-      }
-      // Windows can assign a short name only when the actual liveness file appears.
-      if (readinessPath !== undefined) {
-        await rejectSharedMarkers(readinessPath, livenessPath);
-      }
-    }
+    await initializeMarkers(readinessPath, livenessPath);
     const databasePoolOptions = workerDatabasePoolOptions(databaseTimeoutMs);
     pool = await createPostgresPool(databaseUrl, databasePoolOptions);
     // Work completion observations can be active even when optional recording is off.
