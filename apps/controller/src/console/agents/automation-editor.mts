@@ -183,6 +183,8 @@ export function automationEditor(initial?: AutomationFields) {
   name.value = initial?.name ?? "";
   const initialNameField = name.value;
   prompt.value = initial?.prompt ?? "";
+  // The textarea exposes native CRLF and CR line endings as LF.
+  const initialPromptField = prompt.value;
   enabled.checked = initial?.enabled ?? true;
   kind.value = initial?.schedule.kind ?? "every";
   interval.value = "60";
@@ -268,7 +270,7 @@ export function automationEditor(initial?: AutomationFields) {
     return {
       name: initial && name.value === initialNameField ? initial.name : name.value.trim(),
       enabled: enabled.checked,
-      prompt: prompt.value,
+      prompt: initial && prompt.value === initialPromptField ? initial.prompt : prompt.value,
       schedule,
     };
   }

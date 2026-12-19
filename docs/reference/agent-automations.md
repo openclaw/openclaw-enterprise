@@ -10,6 +10,8 @@ The Agent must be running. Each request requires a human session with
 Open a running Agent, select **Automations**, then select **New automation**.
 Enter a name, prompt, and schedule. Clear **Enabled** to save a paused job.
 From the list, open **Run history** or edit, enable, pause, or delete a job.
+When you rename a job without editing its prompt, the Console preserves the
+prompt's original line endings.
 
 For **One time**, choose a future time in the browser's time zone. The Console
 rejects times skipped by a daylight-saving transition. For **Repeating
