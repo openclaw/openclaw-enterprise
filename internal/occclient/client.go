@@ -408,7 +408,7 @@ func (err *UnconfirmedDeployError) Error() string {
 }
 
 // DeployAgent creates an immutable revision with this request's settings.
-func (client *Client) DeployAgent(namespaceID, agentID string, overrides map[string]any, development bool) (any, error) {
+func (client *Client) DeployAgent(namespaceID, agentID string, overrides map[string]any, development bool) (map[string]any, error) {
 	var body any
 	if len(overrides) > 0 || development {
 		settings := map[string]any{}
