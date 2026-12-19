@@ -359,7 +359,7 @@
         "properties": {
           "config": {
             "additionalProperties": { "maxLength": 2048, "minLength": 1, "type": "string" },
-            "description": "Non-secret configuration. provider_preset selects an approved model operation: openai or codex-pat.",
+            "description": "Non-secret configuration. Use openai or codex-pat for a model credential. For Git-only repository access through OCC TokenService, use github and supply repositories as comma-separated lowercase owner/name:read or owner/name:write entries.",
             "maxProperties": 32,
             "type": "object"
           },
@@ -553,7 +553,7 @@
         "properties": {
           "config": {
             "additionalProperties": { "maxLength": 2048, "minLength": 1, "type": "string" },
-            "description": "Non-secret configuration. provider_preset selects an approved model operation: openai or codex-pat.",
+            "description": "Non-secret configuration. Use openai or codex-pat for a model credential. For Git-only repository access through OCC TokenService, use github and supply repositories as comma-separated lowercase owner/name:read or owner/name:write entries.",
             "maxProperties": 32,
             "type": "object"
           },

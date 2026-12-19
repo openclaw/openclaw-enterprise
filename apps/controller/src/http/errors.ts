@@ -994,6 +994,22 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
     return failure(409, "RESOURCE_CONFLICT", "The requested platform resource already exists.");
   }
   if (error instanceof TokenServiceSourceInputError) {
+    if (error.reason === "repository_token_invalid") {
+      return failure(
+        400,
+        "INVALID_REQUEST",
+        "Supply a supported GitHub fine-grained personal access token.",
+        [{ path: "/secret", code: "INVALID_VALUE" }],
+      );
+    }
+    if (error.reason === "repository_source_unsupported") {
+      return failure(
+        400,
+        "INVALID_REQUEST",
+        "GitHub repository token Sources require OCC TokenService.",
+        [{ path: "/config/provider_preset", code: "INVALID_VALUE" }],
+      );
+    }
     if (error.reason === "client_secret_invalid") {
       return failure(
         400,

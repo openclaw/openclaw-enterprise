@@ -1829,6 +1829,7 @@
       "ownership": {
         "cases": {
           "Git network grants require the canonical repository and exact Namespace contents rights": "drivers/repo/git-access",
+          "a configured repository token pins one Git-only Source across the selected repositories": "drivers/repo/git-access",
           "native API limits are strict, canonical and bound to credential authority": "drivers/repo/write",
           "canonical registry fingerprints bind exact authority and the selected Namespace policy": "drivers/repo/git-access",
           "Git-only registry policy binds its transport and exact ref before opening a session": "drivers/repo/git-access",

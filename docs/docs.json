@@ -612,6 +612,10 @@
                         "label": "Setup"
                       },
                       {
+                        "page": "guides/repository-credentials/repository-token",
+                        "label": "GitHub Repository Tokens"
+                      },
+                      {
                         "page": "guides/repository-credentials/installation",
                         "label": "Installation"
                       },

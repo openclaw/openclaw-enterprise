@@ -5,6 +5,8 @@ TokenService owns the Source. Sandbox installs each Agent's approved Repository
 network rules, and Credential Proxy prepares the token Provider. Choose an
 [access level](../reference/repository-credentials/access-levels.md) for the task.
 
+For Git-only access without a GitHub App, see [Use a repository token](repository-credentials/repository-token.md).
+
 The prepared repository sender is a separate no-Sandbox path outside Credential
 Design 1.0. Its exact-ref and draft-PR features do not belong to Source-backed Git
 and do not require the legacy egress proxy.

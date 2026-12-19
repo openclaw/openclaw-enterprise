@@ -1933,6 +1933,7 @@ test(
       [155, "preRetireSavedRepositoryPolicy"],
       [156, "preModelProviderTemplates"],
       [157, "preGcpWorkloadIdentity"],
+      [158, "preRepositoryTokenSources"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3994,6 +3995,7 @@ test(
       [155, "preRetireSavedRepositoryPolicy"],
       [156, "preModelProviderTemplates"],
       [157, "preGcpWorkloadIdentity"],
+      [158, "preRepositoryTokenSources"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -4364,6 +4366,16 @@ test(
             [JSON.stringify(legacySelections), namespaceId],
           );
         }
+        const configuredAccess = { defaultProfile: "git-read", repositories: legacySelections };
+        const configuredAgent =
+          history === "preRepositoryTokenSources"
+            ? (
+                await db.app.query(
+                  "UPDATE occ.agents SET repository_access=$1::jsonb WHERE namespace_id=$2 RETURNING id",
+                  [JSON.stringify(configuredAccess), namespaceId],
+                )
+              ).rows[0]
+            : undefined;
         const receipts = await historyReceipts(db.migrator);
         const beforeTemplates = history === "preDirectTemplateCredentialSources";
         const beforeNetwork = history === "preSharedSandboxNetworkPolicy";
@@ -4393,11 +4405,26 @@ test(
               },
             ]);
           }
-          await assertCompletedHistory(db, receipts, prefix === 94 ? 1 : 0, policyVersion);
+          const selectedRepositories =
+            prefix === 94 || history === "preRepositoryTokenSources" ? 1 : 0;
+          await assertCompletedHistory(db, receipts, selectedRepositories, policyVersion);
           // The network policy fixture contains several historical revisions.
           // It probes the runtime filter separately after the upgrade.
           if (!beforeNetwork) {
             await assertUpgradedRevisionReadable(db);
+          }
+          if (history === "preRepositoryTokenSources") {
+            assert.ok(configuredAgent);
+            // An Agent saved before PAT support must still expose its configured Git selections.
+            const { PostgresPlatformState } =
+              await import("../../packages/occ/src/state/postgres-state.ts");
+            await withPool(db.applicationUrl, async (pool) => {
+              const state = new PostgresPlatformState(pool);
+              const saved = await state.read(({ agents }) =>
+                agents.findAgent(namespaceId, configuredAgent.id),
+              );
+              assert.deepEqual(saved?.repositoryAccess, configuredAccess);
+            });
           }
           assert.deepEqual(
             await canonicalData(db),
@@ -6846,6 +6873,7 @@ test(
       [155, "preRetireSavedRepositoryPolicy"],
       [156, "preModelProviderTemplates"],
       [157, "preGcpWorkloadIdentity"],
+      [158, "preRepositoryTokenSources"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7098,6 +7126,7 @@ test(
       [155, "preRetireSavedRepositoryPolicy"],
       [156, "preModelProviderTemplates"],
       [157, "preGcpWorkloadIdentity"],
+      [158, "preRepositoryTokenSources"],
     ]) {
       assert.ok(Object.hasOwn(catalogs, history), `Missing catalog for ${history}`);
       histories.set(prefix, history);
@@ -7953,6 +7982,7 @@ test(
       [155, "preRetireSavedRepositoryPolicy"],
       [156, "preModelProviderTemplates"],
       [157, "preGcpWorkloadIdentity"],
+      [158, "preRepositoryTokenSources"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -8033,6 +8063,8 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [158, "CREATE FUNCTION"],
+                [157, "ALTER TABLE"],
                 [150, "ALTER TABLE"],
                 [148, "ALTER TABLE"],
                 [147, "GRANT"],
@@ -8124,6 +8156,14 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (history === "preRepositoryTokenSources") {
+          // Reject the final guard replacement after the copy table and grants exist.
+          rollbackEvent = "ddl_command_end";
+          failAt = `IF NOT EXISTS (
+            SELECT FROM pg_event_trigger_ddl_commands() cmd
+            WHERE cmd.classid = 'pg_proc'::regclass
+              AND cmd.objid = 'occ.guard_sandbox_repository_policy_revision()'::regprocedure
+          ) THEN RETURN; END IF;`;
         } else if (history === "prePlatformDrivers") {
           failAt =
             "IF to_regprocedure('occ.platform_ids_valid(text[])') IS NULL THEN RETURN; END IF;";
