@@ -200,8 +200,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
     },
   );
   const configuration = createOpenShellTokenServiceInstallationConfiguration({
-    mode: "oauth",
-    oauthMetadata: { mode: "kubeconfig", kubeconfigPath, context: kubernetesContext },
+    authentication: { mode: "kubeconfig", kubeconfigPath, context: kubernetesContext },
     excludedCidrs,
     platformNamespace,
     gatewayImage,
