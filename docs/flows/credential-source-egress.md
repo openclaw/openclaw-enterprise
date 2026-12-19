@@ -1,7 +1,7 @@
 ---
 created: "2026-10-14"
 updated: "2026-12-16"
-last_updated_session: "authoring-run/90742a0c-83ff-45c0-bf50-0488906ae75c"
+last_updated_session: "authoring-run/3712984b-4a6d-4dcc-982e-2e105e5bca2f"
 ---
 
 # Protected credential request flow
@@ -16,6 +16,12 @@ For public metadata, an admitted Sandbox rule permits a GET that returns the ups
 
 `packages/occ/src/agent-deployment-admission.ts:admitPreparedDeployment` records
 Source snapshots and, for staged delivery, `credentialDeployment` with the approved bindings.
+Before PostgreSQL inserts the revision, OCC applies the same credential checks
+it uses when reading revisions. For Repository bindings, the saved policy must
+identify the same Sandbox Driver as the revision. OCC rejects a mismatch before
+it can enter the history that later deployments read.
+See `packages/occ/src/state/platform-state.ts:revisionCredentialSnapshotIssue`.
+
 Once [legacy delivery is settled](../guides/deploy/production-upgrade-credentials.md),
 the [upgrade](../../migrations/0147_retire_protected_revision_settings.sql)
 clears the network proxy fields of each retired `protected` revision.
@@ -347,6 +353,7 @@ None.
 
 ## Changelog
 
+- 2026-12-16 04:59: Trace the credential snapshot check before insertion. (authoring-run/3712984b-4a6d-4dcc-982e-2e105e5bca2f - 4afa940e7b4e69dcc613fe4949e6934ae8a049b7)
 - 2026-12-16 00:21: Describe current admission without execution modes. (authoring-run/90742a0c-83ff-45c0-bf50-0488906ae75c - 3115e35ba8476b7b49a147e0fe13b4b6a1fe61d9)
 - 2026-12-14 13:23: Retain version identity after automatic settings cleanup. (authoring-run/ef12d718-a611-455f-ac60-a0b127205b17 - 16cde93432)
 

@@ -1,19 +1,22 @@
-import type { ConnectionTemplate } from "@openclaw-enterprise/contracts";
+import type {
+  ConnectionTemplate,
+  OAuthConnectionTemplateVersion,
+} from "@openclaw-enterprise/contracts";
 import { button, element, field, patchChildren } from "./dom.mjs";
 
 export type OAuthTemplate = ConnectionTemplate & {
-  readonly current: Extract<ConnectionTemplate["current"], { mode: "manual" | "mcp_discovery" }>;
+  readonly current: OAuthConnectionTemplateVersion;
 };
 
 export function isOAuthTemplate(template: ConnectionTemplate): template is OAuthTemplate {
-  return template.current.mode === "manual" || template.current.mode === "mcp_discovery";
+  return template.current.mode === "oauth";
 }
 
 export function consentSetupProblem(template: OAuthTemplate) {
-  if (!template.current.configured) {
+  if (!template.current.oauthMetadata.configured) {
     return "Ask an Installation administrator to review and save this template before signing in.";
   }
-  if (!template.current.redirectUri) {
+  if (!template.current.oauthMetadata.redirectUri) {
     return "Ask an Installation administrator to configure the public origin for OAuth callbacks.";
   }
   return undefined;
@@ -187,17 +190,21 @@ export function scopeChoices(
   requiredServer?: string,
 ) {
   const version = template.current;
-  const unrestricted = version.scopes.length === 0;
+  const unrestricted = version.oauthMetadata.scopes.length === 0;
   const offered = unrestricted
-    ? (version.observed?.supportedScopes ?? version.observed?.requestedScopes ?? [])
-    : version.scopes;
-  const fixed = version.mode === "manual" && !unrestricted;
+    ? (version.oauthMetadata.observed?.supportedScopes ??
+      version.oauthMetadata.observed?.requestedScopes ??
+      [])
+    : version.oauthMetadata.scopes;
+  const fixed = version.oauthMetadata.setup === "manual" && !unrestricted;
   // The first server's challenge does not apply to the other resources.
-  const servers = version.mcpServers;
+  const servers = version.oauthMetadata.mcpServers;
   const active = servers?.find((server) => server.serverUrl === requiredServer);
-  const required = new Set(servers ? active?.requestedScopes : version.observed?.requestedScopes);
+  const required = new Set(
+    servers ? active?.requestedScopes : version.oauthMetadata.observed?.requestedScopes,
+  );
   const incompatible =
-    !unrestricted && [...required].some((scope) => !version.scopes.includes(scope));
+    !unrestricted && [...required].some((scope) => !version.oauthMetadata.scopes.includes(scope));
   const scopes = [...new Set([...required, ...offered])];
   const fieldset = element(
     "fieldset",

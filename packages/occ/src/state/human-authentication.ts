@@ -275,11 +275,13 @@ export class PostgresHumanAuthentication {
         if (!row) {
           return undefined;
         }
+        const { name, email, emailVerified } = userFromRow(row);
         return {
           id: row.id as string,
           userId: row.user_id as string,
           expiresAt: row.expires_at as Date,
           principalId: row.session_principal_id as string,
+          accountProfile: { name, email, emailVerified },
         };
       },
     );

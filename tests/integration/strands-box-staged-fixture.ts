@@ -9,6 +9,7 @@ import type { TestContext } from "node:test";
 
 import {
   KubernetesObjectApi,
+  PatchStrategy,
   type KubernetesObject,
   type V1ConfigMap,
   type V1Deployment,
@@ -427,7 +428,7 @@ export async function attachStagedBoxKubernetesHarness(
       }
       return deserializeStoredObject(created);
     },
-    async patch(ref: KubernetesObject) {
+    async patch(...[ref, , , , , strategy]: Parameters<KubernetesObjectApi["patch"]>) {
       const key = objectKey(ref);
       const previous = transport.objects.get(key);
       if (
@@ -439,9 +440,16 @@ export async function attachStagedBoxKubernetesHarness(
       }
       const prevMeta: Record<string, unknown> = previous?.metadata ?? {};
       const nextMeta = structuredClone(ref.metadata ?? {});
+      const update = structuredClone(ref);
+      if (ref.kind === "NetworkPolicy") {
+        // The merge patch replaces egress while retaining ingress and the Pod selector.
+        assert.equal(strategy, PatchStrategy.MergePatch);
+        assert.ok(previous && "spec" in previous && "spec" in update);
+        update.spec = { ...asRecord(previous.spec), ...asRecord(update.spec) };
+      }
       const patched = {
         ...previous,
-        ...structuredClone(ref),
+        ...update,
         apiVersion: ref.apiVersion ?? previous?.apiVersion ?? "v1",
         kind: ref.kind ?? previous?.kind ?? "Secret",
         metadata: {
@@ -687,7 +695,6 @@ export async function attachStagedBoxKubernetesHarness(
   );
   Object.assign(box.sandboxDriver, {
     observer: Promise.resolve(objects),
-    endpointAddresses: async () => [{ cidr: "192.0.2.1/32", port: 443 }],
     harnessServiceAddress: async (context: unknown, diagnostic: boolean, retainedPort?: number) => {
       const address: string = await serviceAddress(context, diagnostic, retainedPort);
       return diagnostic && readinessPort ? `localhost:${readinessPort}` : address;

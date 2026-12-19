@@ -51,6 +51,34 @@
     "tags": [],
     "scenario": "bootstrap/k3d"
   },
+  "end2end-k3d": {
+    "source": ".github/workflows/end2end.yml",
+    "entry": "bash scripts/ci/end2end/k3d.sh",
+    "selection": "Approved main dispatch on local-k3d, clean install through operator API and Console sign-in",
+    "tags": [],
+    "scenario": "bootstrap/k3d"
+  },
+  "end2end-k8s": {
+    "source": ".github/workflows/end2end.yml",
+    "entry": "bash scripts/ci/end2end/k8s.sh",
+    "selection": "Approved main dispatch on standalone-k3s, production install through operator access and tenant isolation",
+    "tags": [],
+    "scenario": "bootstrap/k8s"
+  },
+  "end2end-first-agent-api": {
+    "source": ".github/workflows/end2end.yml",
+    "entry": "node scripts/ci/end2end/first-agent-api.ts",
+    "selection": "Approved main dispatch or team-approved e2e-first-agent-api label on a same-repository PR on local-k3d with dedicated Codex and OpenShell, one Agent through Slack, GitHub, Linear and recall",
+    "tags": [],
+    "scenario": "first-agent/api"
+  },
+  "end2end-first-agent-console": {
+    "source": ".github/workflows/end2end.yml",
+    "entry": "node scripts/ci/end2end/first-agent-console.ts",
+    "selection": "Approved main dispatch or team-approved e2e-first-agent-console label on a same-repository PR on local-k3d with dedicated Codex and OpenShell, configure one Agent in the Console and verify Slack, GitHub, Linear and recall",
+    "tags": [],
+    "scenario": "first-agent/console"
+  },
   "docker-compute-local": {
     "source": "package.json",
     "entry": "\"docker:test\"",

@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import {
   ConfigurationValidationError,
+  validatePublicOnlyAdditions,
   validateSandboxNetworkGrants,
   validateSandboxDeploymentNetworkGrants,
   type SandboxDriver,
@@ -51,6 +52,7 @@ export function checkedSandboxPolicySnapshot(
 ): SandboxPolicySnapshot {
   let returned: SandboxPolicySnapshot;
   try {
+    validatePublicOnlyAdditions({ additions, publicOnlyAdditions: scope?.publicOnlyAdditions });
     validateSandboxDeploymentNetworkGrants(scope?.deploymentGrants ?? []);
     returned = driver.admitNetworkPolicy!(
       immutableCopy(additions),
@@ -80,6 +82,7 @@ export function checkedSandboxPolicySnapshot(
       typeof snapshot.defaults !== "object" ||
       Array.isArray(snapshot.defaults) ||
       !isDeepStrictEqual(snapshot.additions, additions) ||
+      !isDeepStrictEqual(snapshot.publicOnlyAdditions, scope?.publicOnlyAdditions) ||
       !isDeepStrictEqual(snapshot.deploymentGrants ?? [], scope?.deploymentGrants ?? [])
     ) {
       throw sandboxPolicyRefused();

@@ -198,6 +198,7 @@ export function registerNativeAdminHttpIntegrityCases(
       "x-occ-browser-key": "invented-browser-key",
       "x-openclaw-scopes": "invented-browser-scope",
       "x-safe-client-header": "integrity-preserved",
+      "x-occ-git-coauthor-name": "Forged Name",
     };
     const lengthBody = "native-content-length-control";
     const length = await liveNativeRequest(context, "/integrity-content-length", {
@@ -298,7 +299,7 @@ export function registerNativeAdminHttpIntegrityCases(
     assert.match(String(parsedRequest.headers["x-occ-identity"]), /^test:/);
     assert.equal(parsedRequest.headers["x-occ-browser-key"], "server-browser-credential");
     assert.equal(parsedRequest.headers["x-openclaw-scopes"], "operator.admin");
-    for (const name of ["cookie", "authorization", "x-forwarded-for"]) {
+    for (const name of ["cookie", "authorization", "x-forwarded-for", "x-occ-git-coauthor-name"]) {
       assert.equal(parsedRequest.headers[name], undefined, name + " must not reach the peer");
     }
     const positiveControls = {

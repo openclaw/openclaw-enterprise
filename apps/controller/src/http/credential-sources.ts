@@ -1,6 +1,8 @@
+import { match } from "ts-pattern";
 import {
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
   type AuditEvent,
+  type CreateCredentialSourceBody,
   type CredentialSourceMetadata,
   type CredentialSourceStatus,
   type CredentialWithdrawalStatus,
@@ -66,58 +68,41 @@ export const credentialSourceHandlers = {
     namespaceId,
     mutationEvent,
   }) {
-    if (
-      body?.type === "github-app-installation" &&
-      "clientId" in body &&
-      "repositoryRefs" in body
-    ) {
-      const created = await controller
-        .createManagedCredentialSource(
-          context.actorId,
-          namespaceId,
-          {
-            type: "github-app-installation",
-            credentialClientId: body.clientId as string,
-            repositoryRefs: body.repositoryRefs as readonly string[],
-            ...(typeof body.installationId === "string" && { installationId: body.installationId }),
-            name: body.name as string,
-          },
-          (resource, phase) => phaseAudit(mutationEvent(resource), phase),
-        )
-        .catch((error: unknown) => {
-          if (error instanceof PostgresCommitOutcomeUnknownError) {
-            throw failure(
-              503,
-              "DEPENDENCY_UNAVAILABLE",
-              "The GitHub App Source may already exist. If it is missing from your list, ask a Namespace operator with access to read it before retrying.",
-            );
-          }
-          throw error;
-        });
-      reply
-        .status(201)
-        .send({ data: clientCredentialSource(created), meta: { requestId: request.id } });
-      return;
-    }
-    const { [SOURCE_PROVIDER_PRESET_CONFIG_KEY]: providerPreset, ...settings } =
-      (body?.config as Record<string, string> | undefined) ?? {};
-    const created = await controller.createManagedCredentialSource(
-      context.actorId,
-      namespaceId,
-      {
-        type: "static",
-        name: body!.name as string,
-        lifecycleConfig: { settings },
-        secret: body!.secret as string,
-        ...(providerPreset === undefined ? {} : { providerPreset }),
-        ...(body!.connectionTemplateId === undefined
-          ? {}
-          : { connectionTemplateId: body!.connectionTemplateId as string }),
-      },
-      (resource, phase) => phaseAudit(mutationEvent(resource), phase),
-    );
-    const source = clientCredentialSource(created);
-    reply.status(201).send({ data: source, meta: { requestId: request.id } });
+    const input = match(body as CreateCredentialSourceBody)
+      .with({ type: "github-app-installation" }, ({ clientId, ...source }) => ({
+        ...source,
+        credentialClientId: clientId,
+      }))
+      .with({ type: "gcp-workload-identity" }, (source) => source)
+      .with({ type: "static" }, ({ config, ...source }) => {
+        const { [SOURCE_PROVIDER_PRESET_CONFIG_KEY]: providerPreset, ...settings } = config ?? {};
+        return {
+          ...source,
+          lifecycleConfig: { settings },
+          ...(providerPreset === undefined ? {} : { providerPreset }),
+        };
+      })
+      .exhaustive();
+    const created = await controller
+      .createManagedCredentialSource(context.actorId, namespaceId, input, (resource, phase) =>
+        phaseAudit(mutationEvent(resource), phase),
+      )
+      .catch((error: unknown) => {
+        if (
+          input.type === "github-app-installation" &&
+          error instanceof PostgresCommitOutcomeUnknownError
+        ) {
+          throw failure(
+            503,
+            "DEPENDENCY_UNAVAILABLE",
+            "The GitHub App Source may already exist. If it is missing from your list, ask a Namespace operator with access to read it before retrying.",
+          );
+        }
+        throw error;
+      });
+    reply
+      .status(201)
+      .send({ data: clientCredentialSource(created), meta: { requestId: request.id } });
   },
   async listCredentialSources({ controller, context, request, reply, namespaceId }) {
     const sources = await controller.listCredentialSources(context.actorId, namespaceId);

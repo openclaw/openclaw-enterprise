@@ -1,6 +1,6 @@
 import { randomUUID, timingSafeEqual } from "node:crypto";
 
-import { isName, SecretValue } from "@openclaw-enterprise/contracts";
+import { isName, SecretValue, usesSharedTokenLifecycle } from "@openclaw-enterprise/contracts";
 import type {
   AccessBinding,
   CredentialRefreshStatus,
@@ -39,7 +39,7 @@ import type { PlatformReadView, PlatformStateStore } from "@openclaw-enterprise/
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 
 import { withoutMutationDeadline } from "../../../admission/mutation-deadline.ts";
-import type { OAuthAccountTokens } from "../../../backends/token-service/oauth-connection.ts";
+import type { RenewableAccessTokens } from "../../../backends/token-service/oauth-connection.ts";
 import { withComputeAbortSignal } from "../../compute/operation-context.ts";
 import { parseGitHubNumericId } from "../../repo/github/access/repository-grant.ts";
 import { providerClockSkewMs } from "../../repo/github/access/driver/lifetime.ts";
@@ -205,6 +205,12 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
 
   readonly capability = "token_service";
   readonly implementation = OCCTokenServiceDriver.implementation;
+  readonly sourceRegistrationTypes = Object.freeze([
+    "static",
+    "oauth2-refresh-token",
+    "github-app-installation",
+    "gcp-workload-identity",
+  ] as const);
   readonly clientScopes: TokenServiceDriver["clientScopes"] = Object.freeze({
     "oauth2-public": allClientScopes,
     oauth2: allClientScopes,
@@ -215,7 +221,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
   private readonly store: SecretDriver;
   private readonly tokenServiceInstanceId: string;
   private readonly state: PlatformStateStore;
-  private readonly oauth: OAuthAccountTokens | undefined;
+  private readonly tokens: RenewableAccessTokens | undefined;
   private readonly githubApp: GitHubAppPolicy | undefined;
   private readonly projectedDelivery: boolean;
   private readonly githubAppIssuer: GitHubAppSourceIssuer;
@@ -240,7 +246,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
       CredentialProxyDriver,
       "notifyCredentialUpdated" | "requiresRuntimeRetirementForStaticUpdate"
     >,
-    oauth?: OAuthAccountTokens,
+    tokens?: RenewableAccessTokens,
     githubAppIssuerOptions?: GitHubAppIssuerOptions,
     githubApp?: GitHubAppPolicy,
     projectedDelivery = false,
@@ -254,7 +260,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     this.tokenServiceInstanceId = tokenServiceInstanceId;
     this.state = state;
     this.credentialProxy = credentialProxy;
-    this.oauth = oauth;
+    this.tokens = tokens;
     this.githubApp = githubApp;
     this.projectedDelivery = projectedDelivery;
     this.githubAppIssuer = createGitHubAppSourceIssuer(githubAppIssuerOptions);
@@ -295,9 +301,8 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     };
   }
 
-  private oauthAccount(ref: CredentialSourceReference) {
+  private tokenRef(ref: CredentialSourceReference) {
     return {
-      kind: "oauth_refresh_token" as const,
       namespaceId: ref.namespaceId,
       sourceId: ref.id,
       secret: this.storageRef(ref),
@@ -421,7 +426,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
       context.harnessId !== "codex" ||
       !isNonEmptyString(context.namespaceId) ||
       !isNonEmptyString(context.ownerPrincipalId) ||
-      !this.oauth
+      !this.tokens
     ) {
       throw new ScopeViolationError("Device login is unavailable for this enrollment.");
     }
@@ -593,13 +598,27 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     if (input.type === "github-app-installation") {
       return this.createGitHubAppSource(input, ref, signal);
     }
-    const oauth = this.oauth;
-    if (!oauth) {
-      throw new ResourceStateConflictError("OAuth custody is unavailable for this TokenService.");
+    const tokens = this.tokens;
+    if (!tokens) {
+      throw new ResourceStateConflictError(
+        "Access token custody is unavailable for this TokenService.",
+      );
+    }
+    if (input.type === "gcp-workload-identity") {
+      const source = {
+        ...input,
+        id: ref.id,
+        tokenServiceInstanceId: this.tokenServiceInstanceId,
+        state: "ready" as const,
+        createdAt: new Date().toISOString(),
+      };
+      return withComputeAbortSignal(signal, () =>
+        tokens.registerWorkloadIdentity(this.tokenRef(ref), source, signal),
+      );
     }
     const source = buildOAuthSource(input, ref, this.tokenServiceInstanceId, "ready");
     return withComputeAbortSignal(signal, () =>
-      oauth.registerSource(this.oauthAccount(ref), source, input.grant, signal),
+      tokens.registerSource(this.tokenRef(ref), source, input.grant, signal),
     );
   }
 
@@ -693,12 +712,12 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     if (found?.state !== "ready") {
       throw new ResourceStateConflictError("The credential source is unavailable.");
     }
-    if (found.type === "oauth2-refresh-token") {
-      if (!this.oauth) {
-        throw new ResourceStateConflictError("OAuth custody is unavailable.");
+    if (usesSharedTokenLifecycle(found.type)) {
+      if (!this.tokens) {
+        throw new ResourceStateConflictError("Access token custody is unavailable.");
       }
       return withComputeAbortSignal(signal, () =>
-        this.oauth!.currentVersion(this.oauthAccount(ref), signal),
+        this.tokens!.currentVersion(this.tokenRef(ref), signal),
       );
     }
     if (found.type === "github-app-installation") {
@@ -715,7 +734,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     );
   }
 
-  /** Confirm a projected Source (static, GitHub App, or OAuth) without returning credential bytes. */
+  /** Confirm a projected Source without returning credential bytes. */
   async verifySourceProjection(
     source: TokenServiceSourceInstance,
     projected: ProjectedCredential,
@@ -734,13 +753,13 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     if (found.type === "static") {
       return this.verifyStaticProjection(source, projected, signal);
     }
-    if (found.type === "oauth2-refresh-token") {
-      if (!this.oauth) {
-        return { conflict: "OAuth custody is unavailable." };
+    if (usesSharedTokenLifecycle(found.type)) {
+      if (!this.tokens) {
+        return { conflict: "Access token custody is unavailable." };
       }
       return withComputeAbortSignal(signal, () =>
-        this.oauth!.verifyProjection(
-          this.oauthAccount(ref),
+        this.tokens!.verifyProjection(
+          this.tokenRef(ref),
           projected,
           (actualValue, candidateValue) => {
             const actual = Buffer.from(actualValue);
@@ -844,10 +863,10 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     if (found?.state !== "ready") {
       throw new ResourceStateConflictError("The credential source is unavailable.");
     }
-    if (found.type === "oauth2-refresh-token") {
+    if (usesSharedTokenLifecycle(found.type)) {
       const token = await withComputeAbortSignal(signal, async () =>
-        this.oauth?.resolve(
-          this.oauthAccount(ref),
+        this.tokens?.resolve(
+          this.tokenRef(ref),
           {
             signal,
             deadlineAt: new Date(Date.now() + 30_000).toISOString(),
@@ -857,7 +876,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
         ),
       );
       if (!token) {
-        throw new ResourceStateConflictError("The OAuth credential is unavailable.");
+        throw new ResourceStateConflictError("The access token is unavailable.");
       }
       return {
         credential: token.accessToken,
@@ -894,13 +913,11 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     if (found?.state !== "ready") {
       throw new ResourceStateConflictError("The credential source is unavailable.");
     }
-    if (found.type === "oauth2-refresh-token") {
-      if (!this.oauth) {
-        throw new ResourceStateConflictError("OAuth custody is unavailable.");
+    if (usesSharedTokenLifecycle(found.type)) {
+      if (!this.tokens) {
+        throw new ResourceStateConflictError("Access token custody is unavailable.");
       }
-      await withComputeAbortSignal(signal, () =>
-        this.oauth!.refresh(this.oauthAccount(ref), signal),
-      );
+      await withComputeAbortSignal(signal, () => this.tokens!.refresh(this.tokenRef(ref), signal));
       return { ...source, operationId: randomUUID() };
     }
     if (found.type === "github-app-installation") {
@@ -912,20 +929,20 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     );
   }
 
-  async maintainOAuthSources(limit: number, afterId?: string) {
-    const oauth = this.oauth;
-    if (!oauth) {
+  async maintainAccessTokenSources(limit: number, afterId?: string) {
+    const tokens = this.tokens;
+    if (!tokens) {
       return { cursor: undefined, failed: false, deliveryFailed: false, failures: [] };
     }
     const sources = await this.state.read(({ oauthCredentials }) =>
-      oauthCredentials.listDueOAuthSources(this.tokenServiceInstanceId, limit, afterId),
+      oauthCredentials.listDueAccessTokenSources(this.tokenServiceInstanceId, limit, afterId),
     );
     const outcomes = await Promise.allSettled(
       sources.map(({ id, namespaceId }) => {
         const signal = AbortSignal.timeout(30_000);
         return withComputeAbortSignal(signal, () =>
-          oauth.refresh(
-            this.oauthAccount({ kind: "credential_source", namespaceId, id }),
+          tokens.refresh(
+            this.tokenRef({ kind: "credential_source", namespaceId, id }),
             signal,
             "due",
           ),
@@ -1174,12 +1191,12 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     if (found?.state !== "ready") {
       throw new ResourceStateConflictError("The credential source is unavailable.");
     }
-    if (found.type === "oauth2-refresh-token") {
+    if (usesSharedTokenLifecycle(found.type)) {
       const status = await withComputeAbortSignal(signal, async () =>
-        this.oauth?.status(this.oauthAccount(ref), signal),
+        this.tokens?.status(this.tokenRef(ref), signal),
       );
       if (!status) {
-        throw new ResourceStateConflictError("OAuth custody is unavailable.");
+        throw new ResourceStateConflictError("Access token custody is unavailable.");
       }
       const { schedule: _schedule, ...refresh } = status;
       return refresh;
@@ -1285,12 +1302,10 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
         throw new ResourceStateConflictError("The OAuth Source is not retiring.");
       }
       if (!found.consent.revokedAt) {
-        if (!this.oauth) {
+        if (!this.tokens) {
           throw new ResourceStateConflictError("OAuth custody is unavailable.");
         }
-        await withComputeAbortSignal(signal, () =>
-          this.oauth!.retire(this.oauthAccount(ref), signal),
-        );
+        await withComputeAbortSignal(signal, () => this.tokens!.retire(this.tokenRef(ref), signal));
         await this.state.transact((unit) =>
           unit.credentialSources.confirmOAuthRevocation(
             ref.namespaceId,

@@ -81,6 +81,10 @@ The operator requests administrator scopes and sends forged reserved identity
 and browser-key headers. HTTP and WebSocket administrative operations must
 still fail. Reconnect and replacement of the test Agent's Gateway Pod with
 retained storage must preserve both profiles and their attribution. After
+enabling verified account details on the existing Agent, the journey checks
+each user's full name and read-only SSO email in Settings → Profile with Git
+co-author credit off. The owner enables Git credit there, and a further Pod
+replacement must retain that consent and the same profile. After
 replacement, the test withdraws the operator's grant, checks that only the
 operator's stream closes, and verifies that regrant restores the same profile.
 It also checks that the Gateway refuses access without its delegation Secret

@@ -8,6 +8,7 @@ import {
   previewCodexPatSource,
   previewModelSources,
 } from "./scenario-groups/credential-sources.mts";
+import type { SettingsScenario } from "./scenario-groups/settings.mts";
 import type {
   AgentDeviceAuthorizationResponse,
   AgentPluginCredentialSlot,
@@ -55,6 +56,7 @@ type FixtureScenario = Parameters<typeof createCeilingFixture>[0] &
   Parameters<typeof createPresetFixtures>[0] &
   Parameters<typeof createNetworkPolicyFixture>[0] &
   Omit<Parameters<typeof installationFixture>[0], "pluginCapabilities"> &
+  Pick<SettingsScenario, "serviceKeys" | "servicePrincipalChoices"> &
   Parameters<typeof installationDriverConfigurations>[0] & {
     oauthCatalog?: string;
     group?: string;
@@ -65,6 +67,7 @@ type FixtureScenario = Parameters<typeof createCeilingFixture>[0] &
     navigationAgentLookupMismatch?: true;
     namespaceStatus?: string;
     sessionUser?: unknown;
+    teamsBindings?: boolean;
     slackBindings?: boolean | "app" | readonly string[];
     auth?: null | string;
     namespaceDeleteOutcome?: string;
@@ -181,10 +184,14 @@ const createdAt = "2026-09-01T12:00:00.000Z";
 const namespaceId = "ns_00000000-0000-4000-8000-000000000001";
 const lookupSiblingNamespaceId = "ns_00000000-0000-4000-8000-000000000003";
 const candidateRevisionId = "rev_00000000-0000-4000-8000-000000000007";
-const slackSources: Record<string, { id: string; name: string }> = {
+const channelSources: Record<string, { id: string; name: string }> = {
   SLACK_APP_TOKEN: { id: "cs_00000000-0000-4000-8000-000000000041", name: "Slack app token" },
   SLACK_BOT_TOKEN: { id: "cs_00000000-0000-4000-8000-000000000042", name: "Slack bot token" },
   SLACK_BACKUP_TOKEN: { id: "cs_00000000-0000-4000-8000-000000000043", name: "Slack backup token" },
+  MSTEAMS_APP_PASSWORD: {
+    id: "cs_00000000-0000-4000-8000-000000000044",
+    name: "Teams app password",
+  },
 };
 const sourceRef = (id: string) => ({ kind: "credential_source" as const, namespaceId, id });
 const auth: HarnessAuthBinding = {
@@ -296,13 +303,14 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
       (scenario.group === "Pages/Create Agent" ? [previewModelSources[0]] : [])
     ).map((source) => [source.id, source]),
   );
-  // Slack and Create Agent previews use simulated public Credential Source metadata.
-  const sourceBackedSlack =
+  // Channel and Create Agent previews use simulated public Credential Source metadata.
+  const sourceBackedChannels =
     scenario.group === "Pages/Create Agent" ||
     scenario.group === "Flows" ||
-    Boolean(scenario.slack);
-  if (sourceBackedSlack) {
-    for (const { id, name } of Object.values(slackSources)) {
+    Boolean(scenario.slack) ||
+    Boolean(scenario.teams);
+  if (sourceBackedChannels) {
+    for (const { id, name } of Object.values(channelSources)) {
       credentialSources.set(id, {
         id,
         namespaceId,
@@ -390,6 +398,12 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
     config.generation = 2;
     config.values.agents.defaults.model = "codex/gpt-5.1";
   }
+  if (scenario.teams && scenario.teamsBindings !== false) {
+    config.secretBindings.MSTEAMS_APP_PASSWORD = {
+      source: sourceRef(channelSources.MSTEAMS_APP_PASSWORD!.id),
+      delivery: { type: "env" },
+    };
+  }
   if (scenario.slack && scenario.slackBindings !== false) {
     const keys =
       typeof scenario.slackBindings === "object"
@@ -398,7 +412,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
           ? ["SLACK_APP_TOKEN"]
           : ["SLACK_APP_TOKEN", "SLACK_BOT_TOKEN"];
     for (const key of keys) {
-      const source = slackSources[key];
+      const source = channelSources[key];
       if (!source) {
         throw new Error(`Unsupported simulated Slack binding ${key}`);
       }
@@ -481,11 +495,16 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
   });
   let delayHistoryLookup = scenario.navigationAgentHistory === true;
   let misrouteLookup = scenario.navigationAgentLookupMismatch === true;
+  const administer =
+    !scenario.readOnlyPermissionSummary &&
+    !scenario.observabilityDenied &&
+    !scenario.namespaceDeleteDenied;
   const templates = createConnectionTemplateFixture(
     scenario.oauthCatalog,
     createdAt,
     namespaceId,
     nextId,
+    administer,
   );
   const presets = createPresetFixtures(scenario, namespaceId);
   const networkPolicy = createNetworkPolicyFixture(scenario, {
@@ -495,6 +514,50 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
     seedAgent: () => lifecycle.seedAgent(),
   });
   const ceiling = createCeilingFixture(scenario, createdAt);
+  const keyTarget = {
+    servicePrincipalId: "sp_00000000-0000-4000-8000-000000000002",
+    namespaceId: "ns_00000000-0000-4000-8000-000000000001",
+  };
+  const serviceKeyPrincipals = [
+    {
+      id: keyTarget.servicePrincipalId,
+      namespaceId,
+      roleId: "storybook-reporting-role",
+      roleName: "Reporting reader",
+    },
+    ...(scenario.servicePrincipalChoices === "multiple"
+      ? [
+          {
+            id: "sp_00000000-0000-4000-8000-000000000003",
+            namespaceId,
+            roleId: "storybook-ci-role",
+            roleName: "CI deployer",
+          },
+        ]
+      : []),
+  ];
+  const keyRecords =
+    scenario.serviceKeys === "populated"
+      ? [
+          {
+            ...keyTarget,
+            id: "storybook-key-reader",
+            name: "Reporting reader",
+            expiresAt: "2030-12-15T12:00:00.000Z",
+          },
+        ]
+      : [];
+  if (scenario.serviceKeys === "paginated") {
+    for (let index = 1; index <= 51; index++) {
+      const number = String(index).padStart(2, "0");
+      keyRecords.push({
+        ...keyTarget,
+        id: `storybook-key-${number}`,
+        name: `Automation key ${number}`,
+        expiresAt: "2030-12-15T12:00:00.000Z",
+      });
+    }
+  }
   let deployRevoked = false;
   if (scenario.revokeDeployOnRefresh) {
     window.addEventListener(
@@ -553,6 +616,91 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
     if (path === "/api/auth/sign-out" && method === "POST") {
       signedIn = false;
       return response({});
+    }
+    if (scenario.serviceKeys && method === "GET") {
+      const serviceKeyIamPath = `/namespaces/${namespaceId}/iam`;
+      if (path === `${serviceKeyIamPath}/service-principals`) {
+        return scenario.servicePrincipalChoices === "unavailable"
+          ? error(503, "DEPENDENCY_UNAVAILABLE")
+          : response(serviceKeyPrincipals.map(({ id, namespaceId }) => ({ id, namespaceId })));
+      }
+      if (path === `${serviceKeyIamPath}/roles`) {
+        return response(
+          serviceKeyPrincipals.map(({ roleId, roleName }) => ({
+            id: roleId,
+            namespaceId,
+            name: roleName,
+            permissions: [{ action: "read", resourceKind: "namespace" }],
+          })),
+        );
+      }
+      if (path === `${serviceKeyIamPath}/access-bindings`) {
+        return response(
+          serviceKeyPrincipals.map(({ id, roleId }) => ({
+            id: `binding-${roleId}`,
+            namespaceId,
+            subjectId: id,
+            subjectKind: "identity",
+            roleId,
+            resourceKind: "namespace",
+            resourceId: namespaceId,
+          })),
+        );
+      }
+    }
+    if (path === "/api/auth/service-keys") {
+      if (method === "GET") {
+        if (!url.searchParams.has("servicePrincipalId")) {
+          return response({ available: scenario.serviceKeys !== undefined, keys: [] });
+        }
+        if (
+          url.searchParams.get("servicePrincipalId") !== keyTarget.servicePrincipalId ||
+          url.searchParams.get("namespaceId") !== keyTarget.namespaceId
+        ) {
+          return error(
+            400,
+            "INVALID_REQUEST",
+            "An existing non-Agent ServicePrincipal in the exact scope is required.",
+          );
+        }
+        const cursor = url.searchParams.get("cursor");
+        const remaining = keyRecords
+          .filter((key) => cursor === null || key.id > cursor)
+          .sort((a, b) => a.id.localeCompare(b.id));
+        const keys = remaining.slice(0, 50);
+        return response({
+          available: true,
+          keys,
+          ...(remaining.length > keys.length ? { nextCursor: keys.at(-1)!.id } : {}),
+        });
+      }
+      if (
+        method === "POST" &&
+        body &&
+        typeof body === "object" &&
+        "name" in body &&
+        typeof body.name === "string" &&
+        "expiresIn" in body &&
+        typeof body.expiresIn === "number"
+      ) {
+        const metadata = {
+          ...keyTarget,
+          id: crypto.randomUUID(),
+          name: body.name,
+          expiresAt: new Date(Date.now() + body.expiresIn * 1000).toISOString(),
+        };
+        keyRecords.push(metadata);
+        return response({ ...metadata, key: "storybook-placeholder-only" }, 201);
+      }
+    }
+    if (path.startsWith("/api/auth/service-keys/") && method === "DELETE") {
+      const id = path.split("/").at(-1);
+      const index = keyRecords.findIndex((key) => key.id === id);
+      if (index < 0) {
+        return error(404, "NOT_FOUND", "The service API key was not found.");
+      }
+      keyRecords.splice(index, 1);
+      return response({ id, revoked: true });
     }
     const scimResponse = scim(path, method, body);
     if (scimResponse) {
@@ -1088,6 +1236,34 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
             );
           }
           const input = Object(body) as Record<string, unknown>;
+          if (
+            input.type === "gcp-workload-identity" &&
+            typeof input.name === "string" &&
+            typeof input.connectionTemplateId === "string" &&
+            typeof input.serviceAccountEmail === "string"
+          ) {
+            if (input.serviceAccountEmail === "denied@example.iam.gserviceaccount.com") {
+              return error(
+                503,
+                "CREDENTIAL_ISSUANCE_FAILED",
+                "Could not obtain the initial access token. No Credential Source was created.",
+              );
+            }
+            const id = nextId("cs");
+            const saved: StoredCredentialSource = {
+              id,
+              namespaceId,
+              ref: { kind: "credential_source", namespaceId, id },
+              name: input.name,
+              type: input.type,
+              connectionTemplateId: input.connectionTemplateId,
+              serviceAccountEmail: input.serviceAccountEmail,
+              createdAt,
+              state: "ready",
+            };
+            credentialSources.set(id, saved);
+            return response(saved, 201);
+          }
           const material = input.secret;
           if (
             input.type !== "static" ||
@@ -1155,14 +1331,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
           agents: {
             create: !scenario.readOnlyPermissionSummary && !scenario.agentCreateRestricted,
           },
-          // A read-only member is no Installation administrator either, nor is a member refused
-          // Namespace delete.
-          installation: {
-            administer:
-              !scenario.readOnlyPermissionSummary &&
-              !scenario.observabilityDenied &&
-              !scenario.namespaceDeleteDenied,
-          },
+          installation: { administer },
         });
       }
       if (resource === "agent-capabilities" && method === "GET") {
@@ -1179,6 +1348,15 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
         if (reply !== undefined) {
           return reply;
         }
+      }
+      if (resource === "agents/configuration-schema" && method === "GET") {
+        // The generated file the controller serves, read when a story first asks for it.
+        const { default: file } = await import("/console/runtime-configuration-schema.mjs");
+        return response({
+          runtime: { commit: file.openclaw.commit },
+          schema: file.schema,
+          uiHints: file.uiHints,
+        });
       }
       const agentMatch = resource.match(/^agents\/([^/]+)(.*)$/);
       if (agentMatch) {
@@ -1383,6 +1561,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
                     ? { dedicatedModelDelivery: capabilities.dedicatedModelDelivery }
                     : {}),
                   ...(capabilities.deviceAuthorization ? { deviceAuthorization: true } : {}),
+                  ...(capabilities.savedModelProviders ? { savedModelProviders: true } : {}),
                   openclaw: {
                     executionModes: capabilities.openclaw?.executionModes ?? [],
                     ...(capabilities.openclaw?.embeddedModelSources

@@ -2,7 +2,10 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 
-import { revisionCredentialSourceSnapshot } from "@openclaw-enterprise/contracts";
+import {
+  revisionCredentialSourceSnapshot,
+  usesSharedTokenLifecycle,
+} from "@openclaw-enterprise/contracts";
 import type {
   Backend,
   AgentRevision,
@@ -55,6 +58,7 @@ import {
   openShellWorkspaceName,
   type OpenShellGateway,
 } from "../../../backends/openshell/backend.ts";
+import { openShellWithdrawalRequest } from "../../../backends/openshell/gateway-client.ts";
 import type {
   OpenShellGatewayClient,
   OpenShellPolicyStatus,
@@ -643,9 +647,10 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
               workspace: initialTarget.workspace,
               namespaceId: context.namespace.id,
               binding,
-              requireCurrentVersion:
+              requireCurrentVersion: usesSharedTokenLifecycle(
                 revisionCredentialSourceSnapshot(context.revision, binding.sourceRef.id)
-                  ?.sourceType === "oauth2-refresh-token",
+                  ?.sourceType,
+              ),
               // Rotation can finish while the first Provider is absent from the Gateway.
               // Read custody after the copy is visible, independent of the Worker's material cache.
               verifySourceVersion: async (provider) => {
@@ -949,6 +954,15 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
         ) {
           return { state: "pending" };
         }
+        // StartSandbox retains the previous instance ID until the new supervisor connects.
+        // If OBSERVE saw the replacement first, confirm it on the same owned Sandbox.
+        const initialProcessId = target.sandbox.mainProcessInstanceId;
+        const currentProcessId =
+          status.state === "PROVIDER_READINESS_STATE_READY" &&
+          status.networkInstanceId &&
+          status.networkInstanceId !== initialProcessId
+            ? (await this.readSandboxTarget(context, expected)).sandbox.mainProcessInstanceId
+            : initialProcessId;
         assertProviderStatusReady(status, {
           kind: "PROVIDER_MUTATION_KIND_OBSERVE",
           workspace: target.workspace,
@@ -959,11 +973,15 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
           providerEnvRevision: config.provider_env_revision,
           configRevision: config.config_revision,
           policyHash: config.policy_hash,
-          mainProcessInstanceId: target.sandbox.mainProcessInstanceId,
+          mainProcessInstanceId: currentProcessId,
         });
         const after = await this.readDeploymentProvider(context, target, binding);
         if (!isDeepStrictEqual(after, provider)) {
           throw new OpenShellCredentialDeliveryRefusedError();
+        }
+        // Recheck the entire configuration against one process before release.
+        if (currentProcessId !== initialProcessId) {
+          return { state: "pending" };
         }
       }
       return { state: "ready" };
@@ -1309,13 +1327,13 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     providers: ReadonlySet<string>,
     routes: readonly OpenShellCredentialRoute[],
   ): Promise<void> {
-    const { client, workspace, name, sandbox } = target;
+    const { client, sandbox } = target;
     const stopped = (value: OpenShellSandboxResponse) =>
       value.phase === "SANDBOX_PHASE_STOPPED" || value.phase === 7;
     if (!stopped(sandbox) || !client.getPolicyStatus || !client.updatePolicy) {
       throw new DependencyUnavailableError("The stopped Sandbox policy cannot be reduced.");
     }
-    const request = { workspace, sandbox: name };
+    const request = openShellWithdrawalRequest(sandbox);
     const { policy } = await client.getPolicyStatus(request, context.signal);
     const networks = asRecord(policy.network_policies) ?? {};
     const remaining = { ...networks };
@@ -1419,7 +1437,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     if (!client.getPolicyStatus || !client.updatePolicy || !client.getSandboxConfig) {
       throw new DependencyUnavailableError("The combined credential policy cannot be reduced.");
     }
-    const request = { workspace: target.workspace, sandbox: target.name };
+    const request = openShellWithdrawalRequest(target.sandbox);
     const current = await client.getPolicyStatus(request, context.signal);
     const { combined: admitted, deploymentRuleBindings } = this.repositoryPolicies(
       context,
@@ -1459,7 +1477,12 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       );
     }
     const observed = await client.getPolicyStatus(request, context.signal);
-    const effective = await client.getSandboxConfig(target.workspace, target.name, context.signal);
+    const effective = await client.getSandboxConfig(
+      target.workspace,
+      target.name,
+      context.signal,
+      request,
+    );
     const effectiveNetworks = asRecord(asRecord(effective.policy)?.network_policies);
     if (observed.state !== "POLICY_STATUS_LOADED" || observed.activeVersion !== observed.version) {
       throw new DependencyUnavailableError(
