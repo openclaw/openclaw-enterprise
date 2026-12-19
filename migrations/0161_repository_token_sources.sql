@@ -179,7 +179,6 @@ BEGIN
     OR NOT occ.harness_auth_is_valid(auth, owner_namespace, true)
     OR NOT occ.credential_source_snapshots_are_valid(snapshots) THEN RETURN false; END IF;
   -- Keep each public Plugin approval, including requests shared with other owners.
-  -- The NOT VALID constraint below leaves historical revisions readable for cleanup.
   IF spec ? 'plugins' THEN
     IF jsonb_typeof(spec #> '{plugins,publicNetworkRequests}') IS DISTINCT FROM 'array'
       THEN RETURN false; END IF;
@@ -224,13 +223,14 @@ BEGIN
       model_bindings := model_bindings + 1;
       IF model_bindings <> 1 OR auth->>'method' IS DISTINCT FROM 'credential_source'
         OR snapshot->>'sourceId' IS DISTINCT FROM auth->>'sourceId'
-        OR snapshot->>'sourceType' NOT IN ('static','oauth2-refresh-token')
+        OR snapshot->>'sourceType' NOT IN ('static','oauth2-refresh-token','gcp-workload-identity')
+        OR (snapshot->>'sourceType' = 'gcp-workload-identity' AND NOT (snapshot ? 'connectionTemplate'))
         OR NOT ((binding->'consumer') ?& ARRAY['kind', 'providerId'])
         OR (binding->'consumer') - 'kind' - 'providerId' <> '{}'::jsonb
         OR jsonb_typeof(binding #> '{consumer,providerId}') IS DISTINCT FROM 'string'
         OR COALESCE(btrim(binding #>> '{consumer,providerId}'), '') = '' THEN RETURN false; END IF;
     ELSIF binding #>> '{consumer,kind}' = 'plugin' THEN
-      IF snapshot->>'sourceType' NOT IN ('static', 'oauth2-refresh-token')
+      IF snapshot->>'sourceType' NOT IN ('static','oauth2-refresh-token','gcp-workload-identity')
         OR NOT (snapshot ? 'connectionTemplate')
         OR NOT ((binding->'consumer') ?& ARRAY['kind', 'pluginId', 'requirement', 'connection'])
         OR (binding->'consumer') - 'kind' - 'pluginId' - 'requirement' - 'connection' <> '{}'::jsonb
@@ -245,7 +245,7 @@ BEGIN
       IF consumer_key = ANY(consumer_keys) THEN RETURN false; END IF;
       consumer_keys := array_append(consumer_keys, consumer_key);
     ELSIF binding #>> '{consumer,kind}' = 'credential_source' THEN
-      IF snapshot->>'sourceType' NOT IN ('static', 'oauth2-refresh-token')
+      IF snapshot->>'sourceType' NOT IN ('static','oauth2-refresh-token','gcp-workload-identity')
         OR NOT (snapshot ? 'connectionTemplate')
         OR binding->'consumer' <> '{"kind":"credential_source"}'::jsonb
         OR (auth->>'method' = 'credential_source' AND snapshot->>'sourceId' = auth->>'sourceId')
@@ -444,7 +444,6 @@ BEGIN
   RETURN true;
 END;
 $$;
-
 --> statement-breakpoint
 CREATE OR REPLACE FUNCTION occ.guard_sandbox_repository_policy_revision() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, occ AS $$

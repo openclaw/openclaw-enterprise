@@ -3,6 +3,7 @@ import {
   ClientRegistrationRefusedError,
   DependencyUnavailableError,
   CredentialDeliveryFailedError,
+  CredentialIssuanceFailedError,
   PostgresCommitOutcomeUnknownError,
   ResourceConflictError,
   ResourceStateConflictError,
@@ -32,6 +33,9 @@ export async function driverOperation<T>(
       }
       if (error instanceof ClientRegistrationRefusedError) {
         throw new ClientRegistrationRefusedError();
+      }
+      if (error instanceof CredentialIssuanceFailedError) {
+        throw new CredentialIssuanceFailedError();
       }
       if (error instanceof CredentialDeliveryFailedError) {
         throw new CredentialDeliveryFailedError();

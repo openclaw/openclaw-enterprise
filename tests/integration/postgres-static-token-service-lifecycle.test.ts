@@ -4,7 +4,7 @@ import test from "node:test";
 import type { Pool } from "pg";
 
 import { createPostgresAuthAccountProvisioner } from "../../apps/controller/src/auth/index.ts";
-import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
+import { RenewableAccessTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { refreshCodexOAuthGrant } from "../../apps/controller/src/drivers/token-service/codex-device-authorization.ts";
 import { BUILTIN_CODEX_OAUTH_PRESET } from "../../apps/controller/src/backends/token-service/codex-oauth-preset.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
@@ -109,7 +109,7 @@ test(
       instanceId,
       state,
       undefined,
-      new OAuthAccountTokens(
+      new RenewableAccessTokens(
         state,
         driver,
         controller.resolveConnectionClient.bind(controller),

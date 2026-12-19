@@ -2,7 +2,10 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 
-import { revisionCredentialSourceSnapshot } from "@openclaw-enterprise/contracts";
+import {
+  revisionCredentialSourceSnapshot,
+  usesSharedTokenLifecycle,
+} from "@openclaw-enterprise/contracts";
 import type {
   Backend,
   AgentRevision,
@@ -838,9 +841,10 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
                 namespaceId: context.namespace.id,
                 binding,
                 providerName: this.providerName(binding, context.revision),
-                requireCurrentVersion:
+                requireCurrentVersion: usesSharedTokenLifecycle(
                   revisionCredentialSourceSnapshot(context.revision, binding.sourceRef.id)
-                    ?.sourceType === "oauth2-refresh-token",
+                    ?.sourceType,
+                ),
                 // Rotation can finish while the first Provider is absent from the Gateway.
                 // Read custody after the copy is visible, independent of the Worker's material cache.
                 verifySourceVersion: async (provider) => {

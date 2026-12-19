@@ -34,6 +34,24 @@ export const RegisterTokenServiceSourceBody = Type.Object(
   },
 );
 
+export const RegisterGcpWorkloadIdentitySourceBody = Type.Object(
+  {
+    name: Name,
+    type: Type.Literal("gcp-workload-identity"),
+    connectionTemplateId: ConnectionTemplateId,
+    serviceAccountEmail: Type.String({
+      maxLength: 254,
+      pattern: "^[a-z0-9][-a-z0-9.]*@[a-z0-9][-a-z0-9.]*[.]gserviceaccount[.]com$",
+    }),
+  },
+  {
+    $id: "RegisterGcpWorkloadIdentitySourceBody",
+    additionalProperties: false,
+    description:
+      "An Installation administrator selects a workload identity Template and the Google service account OCC impersonates.",
+  },
+);
+
 export const RegisterGitHubAppTokenServiceSourceBody = Type.Object(
   {
     name: Name,
@@ -63,6 +81,16 @@ export const RegisterGitHubAppTokenServiceSourceBody = Type.Object(
       "Register a GitHub App installation Source. Select a registered App client. OCC verifies the App, installation and permissions for the selected repositories. Agent access requires a separate grant.",
   },
 );
+
+export const CredentialSourceRegistrationSchemas = {
+  RegisterTokenServiceSourceBody,
+  RegisterGcpWorkloadIdentitySourceBody,
+  RegisterGitHubAppTokenServiceSourceBody,
+};
+
+export type CreateCredentialSourceBody = Type.Static<
+  (typeof CredentialSourceRegistrationSchemas)[keyof typeof CredentialSourceRegistrationSchemas]
+>;
 
 export const UpdateTokenServiceSourceBody = Type.Object(
   { config: Type.Optional(managedConfig), secret: Type.Optional(material) },

@@ -37,7 +37,7 @@ function endpoint(value: unknown) {
 
 // Only load settings the editor can represent. In particular, dropping an unknown method
 // would leave the row unchecked and allow every method the plugin declares for this route.
-function destination(value: unknown, isStatic: boolean) {
+function destination(value: unknown, requireMethods: boolean) {
   if (!record(value)) {
     return false;
   }
@@ -48,7 +48,7 @@ function destination(value: unknown, isStatic: boolean) {
   if (Object.keys(extra).length || typeof host !== "string" || !host || /\s/.test(host)) {
     return false;
   }
-  if (isStatic) {
+  if (requireMethods) {
     return (
       validPort &&
       validPath &&
@@ -74,8 +74,11 @@ export function templateDraftProblem(value: unknown): string | undefined {
     return "Provide a JSON object.";
   }
   const { displayName, mode, oauthMetadata, destinations, ...extra } = value;
-  if ((mode !== "static" && mode !== "oauth") || Object.keys(extra).length) {
-    return "Choose static or oauth. Remove credentials, namespaceId and other extra fields.";
+  if (
+    (mode !== "static" && mode !== "oauth" && mode !== "gcp-workload-identity") ||
+    Object.keys(extra).length
+  ) {
+    return "Choose static, oauth or gcp-workload-identity. Remove credentials, namespaceId and other extra fields.";
   }
   if (typeof displayName !== "string" || !displayName.trim() || /[\r\n]/.test(displayName)) {
     return "Provide a template name in displayName.";
@@ -84,12 +87,12 @@ export function templateDraftProblem(value: unknown): string | undefined {
     !(mode === "oauth" && record(oauthMetadata) && oauthMetadata.setup === "mcp_discovery") &&
     (!Array.isArray(destinations) ||
       !destinations.length ||
-      !destinations.every((d) => destination(d, mode === "static")))
+      !destinations.every((d) => destination(d, mode !== "oauth")))
   ) {
-    return "Check the API destinations. Use a nonempty methods array for each static destination.";
+    return "Check the API destinations. Use a nonempty methods array for each static or Google workload identity destination.";
   }
-  if (mode === "static") {
-    return "oauthMetadata" in value ? "Remove oauthMetadata from a static template." : undefined;
+  if (mode !== "oauth") {
+    return "oauthMetadata" in value ? "Only OAuth templates accept oauthMetadata." : undefined;
   }
   if (!record(oauthMetadata)) {
     return "Provide oauthMetadata for an OAuth template.";

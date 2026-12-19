@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
-import type { OAuthAccountRef } from "../../packages/contracts/src/index.ts";
-import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
+import { RenewableAccessTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import {
   discoverMcpAuthorization,
   type OAuthTransportOptions,
@@ -19,7 +18,7 @@ export async function consentFixture(
   oauthIssuer: ReturnType<typeof oauthIssuerWithTransport>,
   options: {
     transport?: OAuthTransportOptions;
-    notifyRenewed?: (ref: OAuthAccountRef, version: string) => Promise<void>;
+    notifyRenewed?: ConstructorParameters<typeof RenewableAccessTokens>[4];
   } = {},
 ) {
   const secrets = createTestSecretDriver({ id: "endpoint-pg-secret" });
@@ -138,11 +137,11 @@ export async function consentFixture(
     await state.transact(({ oauthCredentials }) =>
       oauthCredentials.recordTokenSchedule(namespaceId, source, "due"),
     );
-    await owner.maintainOAuthSources(10);
+    await owner.maintainAccessTokenSources(10);
   }
   async function renewOnReplica(source: string) {
     // Share durable state and custody, but not the first API process's in-flight promises.
-    const replica = new OAuthAccountTokens(
+    const replica = new RenewableAccessTokens(
       state,
       secrets,
       controller.resolveConnectionClient.bind(controller),
@@ -151,7 +150,7 @@ export async function consentFixture(
       oauthCredentials.findTokenCustody(namespaceId, source),
     );
     assert.ok(custody);
-    return replica.refresh({ ...custody, kind: "oauth_refresh_token" }, t.signal);
+    return replica.refresh(custody, t.signal);
   }
   async function cleanup() {
     for (const path of [

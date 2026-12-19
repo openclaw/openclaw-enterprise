@@ -1,19 +1,19 @@
 ---
 created: "2026-11-04"
 updated: "2026-12-18"
-last_updated_session: "authoring-run/fa5d79c0-56ca-4b4f-98bb-c9d3f9105bf0"
+last_updated_session: "authoring-run/f8ccd666-2056-46cb-aa2c-6f9b7f68eaed"
 ---
 
 # How OCC saves a connection template
 
 ## Overview
 
-OCC saves Static and OAuth Templates and handles browser consent. TokenService stores and renews OAuth grants. This flow excludes static credential delivery.
+OCC saves Templates and handles OAuth consent. TokenService stores and renews OAuth grants.
 
 ## Entry Points
 
 - Installation administrators manage templates under **Credentials → Connection templates** or through the API. `apps/controller/src/console/connection-templates.mts:renderConnectionTemplates` and `apps/controller/src/http/connection-templates.ts:connectionTemplateHandlers`
-- A signed-in user with `credential_source:create` in the Namespace starts consent with an available OAuth template. The provider redirects to the saved callback. `packages/occ/src/oauth-consent.ts:startNamespaceConnection`
+- Users with Namespace `credential_source:create` start OAuth consent. The provider redirects to the saved callback. `packages/occ/src/oauth-consent.ts:startNamespaceConnection`
 
 ## Flow
 
@@ -21,7 +21,7 @@ OCC saves Static and OAuth Templates and handles browser consent. TokenService s
 
 ```mermaid
 graph TD
-  Admin["Administrator"] -->|Static Template destinations| Version["OCC saves the template version"]
+  Admin["Administrator"] -->|Static or Google workload identity destinations| Version["OCC saves the template version"]
   Admin -->|Manual OAuth settings| Version
   Admin -->|MCP server URLs| Discovery["OCC verifies each server"]
   Discovery --> Version
@@ -64,10 +64,11 @@ the bundled plugin, not imported JSON. For [Google Workspace](../../apps/control
 it builds the API link from selected servers and lists distinct scopes for Data Access.
 OCC checks Installation administration and Namespace access on save.
 
-OCC saves `mode`, `destinations` and, for OAuth, `oauthMetadata` per version.
-It groups methods by host, port and path. The PostgreSQL adapter writes one
-entry per static request and groups them on read. Reordering or renaming
-preserves the version. Settings changes create a version. [Audit delivery](audit-ledger.md) follows commit.
+OCC stores immutable `mode` on the Template. Versions hold destinations and OAuth settings, if applicable.
+For static keys and Google workload identity,
+`packages/occ/src/state/postgres-connection-templates.ts:insertVersion` stores
+explicit methods per request. `explicitVersionFromRow` groups them by host, port
+and path. Reordering and renaming preserve the version. [Audit delivery](audit-ledger.md) follows commit.
 
 Manual OAuth uses administrator-supplied HTTPS endpoints.
 **Use shared callback URL** defaults off and requires the exact `iss` on every response, including errors.
@@ -207,7 +208,7 @@ lets Vault save a rotated grant even if the caller disconnects.
 TokenService saves the next renewal and any narrower scopes. Maintenance can
 retry a current access token without another exchange.
 
-During delivery, `OAuthAccountTokens.resolve` records narrower MCP scopes
+During delivery, `RenewableAccessTokens.resolve` records narrower MCP scopes
 before returning the token for use. The retry schedule stays unchanged.
 `packages/occ/src/plugin-discovery.ts:validateCurrent` rechecks the selected
 server before each request and before returning tools. Other servers can lose
@@ -260,6 +261,9 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-18 23:26: Store mode on the Template. (authoring-run/f8ccd666-2056-46cb-aa2c-6f9b7f68eaed - 210a6aace3a652e305bf7525f329b547b9c99521)
+- 2026-12-18 22:48: Share explicit methods between static and Google workload identity Templates. (authoring-run/caa935ab-d702-49a4-b00e-0fbe8b0dc7b4 - e8697cb92a6973e535dd6bb9cf9f3caad671cd3e)
 
 - 2026-12-18 21:34: Group methods per destination and separate authentication. (authoring-run/fa5d79c0-56ca-4b4f-98bb-c9d3f9105bf0 - 3ddcd2cebb899f4b640fde06ec3395951ff617d4)
 

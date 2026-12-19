@@ -1105,7 +1105,14 @@
       "idx": 160,
       "version": "7",
       "when": 1787000000160,
-      "tag": "0160_repository_token_sources",
+      "tag": "0160_gcp_workload_identity",
+      "breakpoints": true
+    },
+    {
+      "idx": 161,
+      "version": "7",
+      "when": 1787000000161,
+      "tag": "0161_repository_token_sources",
       "breakpoints": true
     }
   ]

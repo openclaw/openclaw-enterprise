@@ -174,14 +174,16 @@ test(
     assert.ok(catalog.json().data.some((entry: { id: string }) => entry.id === scopedId));
     const sharedOAuthId = await createManualDraft(inject);
     const oauthId = await createManualDraft(inject, namespaceId);
-    await installClientOwner(controller, state);
-    const registered = await inject("POST", "/credential-clients", clientInput(namespaceId));
-    assert.equal(registered.statusCode, 201, registered.body);
     const usable = async (id: string) => {
       const result = await inject("GET", `/namespaces/${id}/connection-templates`);
       assert.equal(result.statusCode, 200, result.body);
       return result.json().data.map((entry: { id: string }) => entry.id);
     };
+    // The catalog is editable without a TokenService, but it cannot enroll a Source.
+    assert.deepEqual(await usable(namespaceId), []);
+    await installClientOwner(controller, state);
+    const registered = await inject("POST", "/credential-clients", clientInput(namespaceId));
+    assert.equal(registered.statusCode, 201, registered.body);
     // OAuth Templates are available independently of whether a Client has been registered.
     const ownerTemplates = await usable(namespaceId);
     const peerTemplates = await usable(peerId);

@@ -414,6 +414,9 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preModelProviderTemplates";
   }
   if (count === 157 && completedCount > 157) {
+    return "preGcpWorkloadIdentity";
+  }
+  if (count === 158 && completedCount > 158) {
     return "preRepositoryTokenSources";
   }
   if (count === completedCount) {

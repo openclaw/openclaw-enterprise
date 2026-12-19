@@ -158,6 +158,7 @@ export {
   ClientRegistrationRefusedError,
   CREDENTIAL_PROXY_SELECTION_CONFLICT_MESSAGE,
   CredentialDeliveryFailedError,
+  CredentialIssuanceFailedError,
   GitHubDiscoveryUnavailableError,
   RuntimeDiagnosticsTransportError,
   PersistedStateInvalidError,

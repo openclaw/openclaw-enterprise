@@ -4,7 +4,7 @@ import type {
   CredentialSourceReference,
   CredentialSourceStatus,
   GitHubAppInstallationCredentialSource,
-  OAuthCredentialSource,
+  GcpWorkloadIdentitySource,
   StaticCredentialSource,
 } from "@openclaw-enterprise/contracts";
 
@@ -30,26 +30,32 @@ export type CredentialSourceManagementMetadata = Readonly<
 >;
 
 export function credentialSourceMetadata(
-  source: Readonly<StaticCredentialSource>,
-  status?: CredentialSourceStatus,
-): Readonly<
-  Extract<CredentialSourceMetadata, { type: "static" }> & {
-    readonly status?: CredentialSourceStatus;
+  source: Readonly<StaticCredentialSource | GcpWorkloadIdentitySource>,
+): CredentialSourceMetadata {
+  const { id, namespaceId, name, state, createdAt } = source;
+  const common = {
+    id,
+    namespaceId,
+    name,
+    state,
+    createdAt,
+    ref: Object.freeze(credentialSourceRef(source)),
+  };
+  if (source.type === "gcp-workload-identity") {
+    return Object.freeze({
+      ...common,
+      type: source.type,
+      connectionTemplateId: source.connectionTemplateId,
+      serviceAccountEmail: source.serviceAccountEmail,
+    });
   }
-> {
   return Object.freeze({
-    id: source.id,
-    namespaceId: source.namespaceId,
-    name: source.name,
+    ...common,
     type: source.type,
     ...(source.connectionTemplateId === undefined
       ? {}
       : { connectionTemplateId: source.connectionTemplateId }),
     config: source.config,
-    state: source.state,
-    createdAt: source.createdAt,
-    ref: Object.freeze(credentialSourceRef(source)),
-    ...(status === undefined ? {} : { status }),
   });
 }
 
@@ -78,18 +84,18 @@ export function githubAppCredentialSourceMetadata(
   });
 }
 
-/** Derive nonsecret issuer details from the Source's server-owned OAuth provenance. */
-export async function oauthCredentialSourceMetadata(
+/** Read saved metadata without contacting TokenService, including in inventory lists. */
+export async function readCredentialSourceMetadata(
   view: PlatformReadView,
-  source: Readonly<OAuthCredentialSource>,
-  status?: CredentialSourceStatus,
-): Promise<
-  Readonly<
-    Extract<CredentialSourceMetadata, { type: "oauth2-refresh-token" }> & {
-      readonly status?: CredentialSourceStatus;
-    }
-  >
-> {
+  source: Readonly<CredentialSource>,
+): Promise<CredentialSourceManagementMetadata> {
+  if (source.type === "github-app-installation") {
+    return githubAppCredentialSourceMetadata(source);
+  }
+  if (source.type === "static" || source.type === "gcp-workload-identity") {
+    return credentialSourceMetadata(source);
+  }
+  // Derive issuer details from the Source's server-owned OAuth provenance.
   const common = {
     id: source.id,
     namespaceId: source.namespaceId,
@@ -98,7 +104,6 @@ export async function oauthCredentialSourceMetadata(
     state: source.state,
     createdAt: source.createdAt,
     ref: Object.freeze(credentialSourceRef(source)),
-    ...(status === undefined ? {} : { status }),
   };
   if (source.consent.kind !== "connection_template") {
     return Object.freeze({

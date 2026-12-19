@@ -9,15 +9,19 @@ import { isDeepStrictEqual } from "node:util";
 import { KubernetesObjectApi } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 
 import { createPostgresAuthAccountProvisioner } from "../../apps/controller/src/auth/index.ts";
-import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
+import { googleWorkloadIdentity } from "../helpers/google-workload-identity.ts";
+import { RenewableAccessTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { openShellProviderName } from "../../apps/controller/src/backends/openshell/backend.ts";
 import {
   credentialSourceDeliveryBinding,
   installationControllerOptions,
 } from "../../apps/controller/src/composition/installation-config.ts";
-import { installTokenServiceDriver } from "../../apps/controller/src/composition/token-service.ts";
+import {
+  installTokenServiceDriver,
+  readGoogleIdentity,
+  gatewayStartupSourceDelivery,
+} from "../../apps/controller/src/composition/token-service.ts";
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
-import { gatewayStartupSourceDelivery } from "../../apps/controller/src/composition/token-service.ts";
 import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { OpenShellCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/openshell/driver.ts";
 import { openShellCredentialProviderName } from "../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts";
@@ -612,6 +616,7 @@ test(
         throw error;
       }
     };
+    const googleToken = join(await temporaryDirectory(t, "google-workload-"), "token");
     const owner = new OCCTokenServiceDriver(
       "selected-owner",
       controller.installation.id,
@@ -619,11 +624,19 @@ test(
       instanceId,
       state,
       { notifyCredentialUpdated: notify },
-      new OAuthAccountTokens(
+      new RenewableAccessTokens(
         state,
         driver,
         controller.resolveConnectionClient.bind(controller),
         refreshCodexOAuthGrant,
+        undefined,
+        {
+          readGoogleIdentity() {
+            // Use OCC's source selection, with the Pod projection in a temporary directory.
+            const identity = readGoogleIdentity();
+            return identity === "gke" ? identity : { ...identity, file: googleToken };
+          },
+        },
       ),
     );
     controller.registerDriver(owner);
@@ -1710,6 +1723,7 @@ test(
         codexGrant,
         wildcardGrant,
         slackGrant,
+        { ...grant, id: "graph", binary: ANY_EXECUTABLE, host: "graph.microsoft.com" },
         customCodexGrant,
         customCodexV2Grant,
         customOpenClawGrant,
@@ -1980,7 +1994,7 @@ test(
     }
     await request("PATCH", `${base}/agents/${dedicatedId}`, { configurationId }, 200);
 
-    // A manual OAuth slot cannot accept a static Source, even for an approved destination.
+    // This Bearer slot cannot accept a static Source, even for an approved destination.
     const graph = bundledReleases.find(({ id }) => id === "occ-plugin:microsoft-graph@1.0.1");
     assert.ok(graph);
     const graphTemplate = await request(
@@ -2079,7 +2093,7 @@ test(
     assert.equal(refusedAssociation.statusCode, 409, refusedAssociation.body);
     assert.match(refusedAssociation.json().error.message, /Connection Template/);
 
-    // A valid static Template cannot make its Source eligible for Graph's OAuth slot.
+    // A valid static Template cannot make its Source eligible for Graph's account slot.
     const refusedSlot = await inject(
       "PATCH",
       updateUrl,
@@ -7070,17 +7084,13 @@ test(
         port,
         path,
       });
+      const create = (path: string, body: object) => request("POST", path, body, 201);
       const createTemplate = (
         displayName: string,
         namespaceId: string | undefined,
         destinations: ReturnType<typeof post>[],
       ) =>
-        request(
-          "POST",
-          "/connection-templates",
-          { displayName, namespaceId, mode: "static", destinations },
-          201,
-        );
+        create("/connection-templates", { displayName, namespaceId, mode: "static", destinations });
       const responses = (
         baseUrl: string,
         options: { supportsStandaloneWebSearch?: boolean } = {},
@@ -7437,6 +7447,340 @@ test(
         },
       );
 
+      const sources = base + "/credential-sources";
+      const resolveSource = (sourceRef: CredentialSourceReference) =>
+        owner.resolveCredential(
+          { sourceRef, tokenServiceInstanceId: instanceId },
+          AbortSignal.timeout(5000),
+        );
+      function checkGoogleCustody(
+        issuer: Awaited<ReturnType<typeof googleWorkloadIdentity>>,
+        ...records: unknown[]
+      ) {
+        const secrets = [...issuer.subjects, issuer.federated, issuer.gke.token, ...issuer.tokens];
+        material.push(...secrets);
+        const serialized = JSON.stringify(records);
+        for (const secret of secrets) {
+          assert.ok(!serialized.includes(secret));
+        }
+      }
+
+      await t.test(
+        "Self-managed WIF renews a model credential only from the projected token",
+        async (scenario) => {
+          const serviceAccountEmail = "research@project.iam.gserviceaccount.com";
+          const issuer = await googleWorkloadIdentity(scenario, serviceAccountEmail, googleToken);
+          const host = "us-central1-aiplatform.googleapis.com";
+          const prefix = "/v1/projects/project/locations/us-central1/endpoints/openapi";
+          const route = prefix + "/chat/completions";
+          const type = "gcp-workload-identity";
+          const policy = (methods: string[]) => ({
+            mode: type,
+            destinations: [{ host, port: 443, path: route, methods }],
+          });
+          const template = await create("/connection-templates", {
+            displayName: "Vertex AI",
+            ...policy(["PUT", "POST"]),
+          });
+          const setMethods = (methods: string[]) =>
+            request("PATCH", "/connection-templates/" + template.id, policy(methods), 200);
+          // The same two stored requests round-trip as one destination, independent of order.
+          const reordered = await setMethods(["POST", "PUT"]);
+          assert.equal(reordered.current.version, 1);
+          assert.deepEqual(reordered.current.destinations, policy(["POST", "PUT"]).destinations);
+          const input = {
+            name: "Research inference account",
+            type,
+            serviceAccountEmail,
+            connectionTemplateId: template.id,
+          };
+          // A Namespace creator can register ordinary credentials, but must not
+          // be able to select a Google account granted to the Installation.
+          // Collection grants come from configured roles, not the exact-resource IAM route.
+          const creatorRole = "role-" + randomUUID();
+          await pool.query(
+            "INSERT INTO occ.iam_roles (id,name,permissions) VALUES ($1,$2,$3::jsonb)",
+            [
+              creatorRole,
+              "Namespace Source creator",
+              JSON.stringify([{ action: "create", resourceKind: "credential_source" }]),
+            ],
+          );
+          await pool.query(
+            "INSERT INTO occ.iam_access_bindings (id,namespace_id,identity_subject_id,role_id) VALUES ($1,$2,$3,$4)",
+            ["binding-" + randomUUID(), namespaceId, authorId, creatorRole],
+          );
+          const choices = await memberRequest(
+            "GET",
+            base + "/connection-templates",
+            undefined,
+            nativeApp,
+          );
+          assert.equal(choices.statusCode, 200, choices.body);
+          assert.ok(
+            !choices.json().data.some((choice: { id: string }) => choice.id === template.id),
+          );
+          // A configured provider must not fall back to working GKE metadata
+          // when its projected JWT is missing, on either issuance or renewal.
+          issuer.gke.email = issuer.gke.pool;
+          await request("POST", sources, input, 503);
+          assert.deepEqual(issuer.exchanges, []);
+          await issuer.projectToken();
+          // Even with a valid projection, refuse non-admin enrollment before contacting Google.
+          assert.equal((await memberRequest("POST", sources, input, nativeApp)).statusCode, 403);
+          assert.deepEqual(issuer.exchanges, []);
+          // IAM refusal precedes custody. The caller can safely correct the target and retry.
+          const refused = remember(
+            await inject(
+              "POST",
+              sources,
+              { ...input, serviceAccountEmail: "denied@project.iam.gserviceaccount.com" },
+              nativeApp,
+            ),
+          );
+          assert.equal(refused.statusCode, 503, refused.body);
+          assert.equal(refused.json().error.code, "CREDENTIAL_ISSUANCE_FAILED");
+          const source = await create(sources, input);
+          assert.equal(source.serviceAccountEmail, serviceAccountEmail);
+          assert.equal(issuer.tokens.length, 1);
+          assert.equal(issuer.exchanges.at(-1), issuer.audience);
+          const keys = await createTemplate("Vertex keys", undefined, [
+            post(host, 443, route),
+            post(host, 443, "/other/chat/completions"),
+          ]);
+          const settings = {
+            displayName: "Research Vertex",
+            baseUrl: "https://" + host + prefix,
+            protocol: "openai-completions",
+            connectionTemplateIds: [keys.id, template.id],
+            models: [{ id: "google/gemini-2.5-flash" }],
+          };
+          // The key approves this alternate route, but the workload identity does not.
+          await request(
+            "POST",
+            "/model-providers",
+            { ...settings, baseUrl: "https://" + host + "/other" },
+            409,
+          );
+          const provider = await create("/model-providers", settings);
+          const configuration = await create(base + "/configurations", {
+            kind: "agent",
+            values: createHarnessConfiguration("openclaw", settings.models[0]!.id),
+          });
+          const agentInput = {
+            name: "Research Vertex Agent",
+            configurationId: configuration.id,
+            modelProviderId: provider.id,
+            executionMode: "dedicated",
+            harnessAuth: { method: "credential_source", sourceId: source.id },
+            credentialSources: [{ sourceId: source.id }],
+          };
+          const denied = await memberRequest("POST", base + "/agents", agentInput, nativeApp);
+          assert.equal(denied.statusCode, 403, denied.body);
+          const agent = await create(base + "/agents", agentInput);
+          const revision = await deploy(agent.id);
+          assert.deepEqual(revision.credentialSources, [
+            { ...sourceSnapshot(source.id, template.id, 1), sourceType: type },
+          ]);
+          // An inference binding never receives the Template's extra PUT permission.
+          const approved = modelRequest(ANY_EXECUTABLE, host, 443, route);
+          assert.deepEqual(revision.credentialDeployment?.networkAccessPolicy.allowed, [approved]);
+          assert.deepEqual(
+            revision.credentialDeployment?.bindings[0]?.injectionPolicy.allowedRequests,
+            [{ ...approved, presentation: { header: "authorization" } }],
+          );
+          const original = await resolveSource(source.ref);
+          assert.equal(original.credential, issuer.tokens[0]);
+          // Wake the actual maintenance scan instead of waiting for the renewal window.
+          await state.transact(({ oauthCredentials }) =>
+            oauthCredentials.recordTokenSchedule(namespaceId, source.id, "due"),
+          );
+          // Renewal must read the current projection, not reuse a cached subject token.
+          await issuer.removeProjection();
+          await owner.maintainAccessTokenSources(100);
+          assert.equal((await resolveSource(source.ref)).version, original.version);
+          await issuer.projectToken();
+          // Removing the impersonation grant cannot switch identities. A retry
+          // must still find the due Source after Google accepts the grant again.
+          issuer.deny();
+          await owner.maintainAccessTokenSources(100);
+          assert.equal((await resolveSource(source.ref)).version, original.version);
+          // A failed exchange preserves the usable token and its original expiry.
+          const retained = await request("GET", `${sources}/${source.id}`, undefined, 200);
+          assert.equal(retained.state, "ready");
+          assert.equal(retained.status.refresh.state, "ready");
+          assert.equal(retained.status.refresh.expiresAt, original.expiresAt);
+          issuer.allow();
+          await owner.maintainAccessTokenSources(100);
+          const renewed = await resolveSource(source.ref);
+          assert.notEqual(original.version, renewed.version);
+          assert.equal(renewed.credential, issuer.tokens.at(-1));
+          assert.equal(issuer.tokens.length, 2);
+          assert.equal(issuer.gke.tokenRequests, 0);
+
+          // The static key still approves POST. It cannot authorize the Agent's WIF Source.
+          assert.equal((await setMethods(["PUT"])).current.version, 2);
+          await assertRefused(agent.id, {});
+          checkGoogleCustody(issuer, source, revision);
+        },
+      );
+
+      await t.test(
+        "GKE WIF rejects node credentials and scopes direct API and Plugin requests",
+        async (scenario) => {
+          const serviceAccountEmail = "reports@project.iam.gserviceaccount.com";
+          const issuer = await googleWorkloadIdentity(scenario, serviceAccountEmail, googleToken);
+          issuer.useGke();
+          const { gke } = issuer;
+          const type = "gcp-workload-identity";
+          // This Source is for direct Cloud Storage access, not model inference.
+          const storage = { host: "storage.googleapis.com", port: 443, path: "/reports/latest" };
+          const storagePolicy = (methods: string[]) => ({
+            mode: type,
+            destinations: [{ ...storage, methods }],
+          });
+          const reports = await create("/connection-templates", {
+            displayName: "Cloud Storage reports",
+            ...storagePolicy(["GET", "PUT"]),
+          });
+          const gkeInput = {
+            type,
+            serviceAccountEmail,
+            name: "GKE reports account",
+            connectionTemplateId: reports.id,
+          };
+          // Even if the node can impersonate the target, the API must require
+          // direct federation from the cluster project's workload pool.
+          gke.email = gke.node;
+          await request("POST", sources, gkeInput, 503);
+          gke.email = "other.svc.id.goog";
+          await request("POST", sources, gkeInput, 503);
+          assert.equal(gke.tokenRequests, 0);
+          gke.email = gke.pool;
+          const gkeSource = await create(sources, gkeInput);
+          assert.equal(gke.tokenRequests, 1);
+          // No saved Model Provider: the Agent uses its preset model and attaches WIF separately.
+          const listed = await request("GET", sources, undefined, 200);
+          assert.equal(
+            listed.find(({ id }: { id: string }) => id === gkeSource.id)?.directCapable,
+            true,
+          );
+          const directInput = {
+            name: "Reports Agent",
+            configurationId,
+            executionMode: "dedicated",
+            harnessAuth: { method: "credential_source", sourceId: nativeSource.id },
+            credentialSources: [
+              { sourceId: nativeSource.id },
+              { sourceId: gkeSource.id, environment: "REPORTS_TOKEN" },
+            ],
+          };
+          // The member can use the model Source but not the reports Source.
+          assert.equal(
+            (await memberRequest("POST", base + "/agents", directInput, nativeApp)).statusCode,
+            403,
+          );
+          const direct = await create(base + "/agents", directInput);
+          const first = await deploy(direct.id);
+          await state.transact(({ oauthCredentials }) =>
+            oauthCredentials.recordTokenSchedule(namespaceId, gkeSource.id, "due"),
+          );
+          // A rescheduled API Pod sees node metadata instead. Leave the
+          // renewal due until direct federation is available again.
+          gke.email = gke.node;
+          await owner.maintainAccessTokenSources(100);
+          assert.equal(gke.tokenRequests, 1);
+          assert.equal(issuer.tokens.length, 1);
+          gke.email = gke.pool;
+          await owner.maintainAccessTokenSources(100);
+          assert.equal(gke.tokenRequests, 2);
+          assert.equal(issuer.tokens.length, 2);
+          assert.equal((await resolveSource(gkeSource.ref)).credential, issuer.tokens.at(-1));
+
+          const reportsSourcePath = `${sources}/${gkeSource.id}`;
+          const rotated = await request("POST", reportsSourcePath + "/rotate", undefined, 200);
+          const current = await request("GET", reportsSourcePath, undefined, 200);
+          assert.equal(rotated.status.refresh.state, "ready");
+          assert.equal(
+            rotated.status.refresh.expiresAt,
+            (await resolveSource(gkeSource.ref)).expiresAt,
+          );
+          assert.ok(
+            Date.parse(rotated.status.refresh.nextRefreshAt) <
+              Date.parse(rotated.status.refresh.expiresAt),
+          );
+          assert.deepEqual(current.status, rotated.status);
+
+          // Removing PUT narrows both policies on redeploy, not on the previous revision.
+          await request(
+            "PATCH",
+            "/connection-templates/" + reports.id,
+            storagePolicy(["GET"]),
+            200,
+          );
+          const next = await deploy(direct.id);
+          const previous = await state.read((view) =>
+            view.revisions.findRevision(namespaceId, direct.id, first.id),
+          );
+          for (const [saved, version, methods] of [
+            [previous, 1, ["GET", "PUT"]],
+            [next, 2, ["GET"]],
+          ] as const) {
+            assert.ok(saved?.credentialDeployment);
+            assert.deepEqual(
+              saved.credentialSources?.find(({ sourceId }) => sourceId === gkeSource.id),
+              { ...sourceSnapshot(gkeSource.id, reports.id, version), sourceType: type },
+            );
+            const routes = methods.map((method) => ({
+              binary: ANY_EXECUTABLE,
+              host: storage.host,
+              ports: grant.ports,
+              requestPolicy: { type: "http", method, path: storage.path },
+            }));
+            const { networkAccessPolicy, bindings } = saved.credentialDeployment;
+            assert.deepEqual(
+              networkAccessPolicy.allowed.filter((rule) => rule.host === storage.host),
+              routes,
+            );
+            const binding = bindings.find(({ sourceRef }) => sourceRef.id === gkeSource.id);
+            assert.deepEqual(binding?.projection, { environment: "REPORTS_TOKEN" });
+            assert.deepEqual(
+              binding?.injectionPolicy.allowedRequests,
+              routes.map((rule) => ({ ...rule, presentation: { header: "authorization" } })),
+            );
+          }
+
+          // Use the bundled HTTP Skill to check admission only, not Graph authentication.
+          // Its release cannot use the Template's storage grant or write to the calendar.
+          const skillTemplate = await create("/connection-templates", {
+            displayName: "Bearer Skill",
+            mode: type,
+            destinations: [...graphTemplate.current.destinations, { ...storage, methods: ["GET"] }],
+          });
+          const skillSource = await create(sources, {
+            ...gkeInput,
+            name: "Skill account",
+            connectionTemplateId: skillTemplate.id,
+          });
+          const skill = await createDedicatedAgent("Bearer Skill Agent", {
+            plugins: pluginSelection(skillSource.id),
+          });
+          const skillPolicy = (await deploy(skill.id)).credentialDeployment;
+          assert.ok(skillPolicy);
+          assert.deepEqual(
+            skillPolicy.networkAccessPolicy.allowed.filter((rule) => rule.host !== grant.host),
+            [pluginRequest],
+          );
+          assert.deepEqual(
+            skillPolicy.bindings.find(({ sourceRef }) => sourceRef.id === skillSource.id)
+              ?.injectionPolicy,
+            pluginBinding.injectionPolicy,
+          );
+
+          checkGoogleCustody(issuer, gkeSource, previous, next, skillSource, skillPolicy);
+        },
+      );
+
       await t.test(
         "connected model providers preserve consent and route only inference across token renewal",
         async (scenario) => {
@@ -7444,7 +7788,6 @@ test(
           material.push(modelLogin.access, modelLogin.renewed, modelLogin.refresh, clientSecret);
           const host = "inference.example.test";
           const port = 8443;
-          const create = (path: string, body: object) => request("POST", path, body, 201);
           const client = await create("/credential-clients", {
             ...modelLogin.client,
             namespaceId,

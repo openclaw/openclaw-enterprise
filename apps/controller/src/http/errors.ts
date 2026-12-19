@@ -27,6 +27,7 @@ import {
   CredentialWithdrawalNotFoundError,
   DependencyUnavailableError,
   CredentialDeliveryFailedError,
+  CredentialIssuanceFailedError,
   GitHubDiscoveryUnavailableError,
   DeviceAuthorizationStartError,
   BrowserAuthorizationError,
@@ -952,6 +953,9 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
       "DEPENDENCY_UNAVAILABLE",
       "The operation outcome is unknown. Do not retry automatically; inspect current state before a deliberate new action.",
     );
+  }
+  if (error instanceof CredentialIssuanceFailedError) {
+    return failure(503, "CREDENTIAL_ISSUANCE_FAILED", error.message);
   }
   if (error instanceof RetryLaterError) {
     // A fixed message naming the retry or restart after the caller's grant and lookup.

@@ -1067,13 +1067,26 @@ export const GitHubAppInstallationCredentialSourceSchema = Type.Object(
   },
 );
 
-export const CredentialSourceSchema = Type.Union([
-  StaticCredentialSourceSchema,
-  OAuthCredentialSourceSchema,
-  Type.Object(GitHubAppInstallationCredentialSourceSchema.properties, {
-    additionalProperties: false,
-  }),
-]);
+export const CredentialSourceSchema = Type.Union(
+  [
+    StaticCredentialSourceSchema,
+    Type.Object(
+      {
+        ...CredentialSourceCommon,
+        type: Type.Literal("gcp-workload-identity"),
+        directCapable: DirectCapable,
+        serviceAccountEmail: Type.String(),
+        connectionTemplateId: ConnectionTemplateId,
+      },
+      { additionalProperties: false },
+    ),
+    OAuthCredentialSourceSchema,
+    Type.Object(GitHubAppInstallationCredentialSourceSchema.properties, {
+      additionalProperties: false,
+    }),
+  ],
+  { title: "Credential Source" },
+);
 
 export const AgentRuntimeCredentialStatusSchema = Type.Object(
   {

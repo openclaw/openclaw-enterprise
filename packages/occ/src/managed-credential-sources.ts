@@ -21,6 +21,7 @@ import {
   type PluginDriver,
   type GitHubAppRepositorySelection,
   type StaticSourceRegistrationInput,
+  type GcpWorkloadIdentityRegistrationInput,
   type SourceRegistrationInput,
   type SourceUpdate,
   type TokenServiceDriver,
@@ -76,7 +77,9 @@ interface CreateGitHubAppSourceInput {
 }
 
 export type CreateManagedCredentialSourceInput =
-  CreateStaticCredentialSourceInput | CreateGitHubAppSourceInput;
+  | CreateStaticCredentialSourceInput
+  | CreateGitHubAppSourceInput
+  | Omit<GcpWorkloadIdentityRegistrationInput, "namespaceId">;
 
 export interface DeploymentGitHubAppSource {
   readonly credentialClientId: string;
@@ -378,9 +381,19 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
           "A Connection Template Source cannot use a model provider preset.",
         );
       }
-      if (staticInput?.connectionTemplateId !== undefined) {
+      if (input.type === "gcp-workload-identity") {
+        // The API identity can impersonate accounts for other Namespaces too.
+        await dependencies.authority.authorize(principalId, "administer", {
+          kind: "installation",
+          id: dependencies.installationId,
+        });
+      }
+      if (
+        (input.type === "static" || input.type === "gcp-workload-identity") &&
+        input.connectionTemplateId !== undefined
+      ) {
         const template = await state.connectionTemplates.findConnectionTemplate(
-          staticInput.connectionTemplateId,
+          input.connectionTemplateId,
         );
         if (
           !template ||
@@ -390,11 +403,21 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
             "The Connection Template is unavailable in this Namespace.",
           );
         }
-        if (template.current.mode !== "static") {
-          throw new ResourceStateConflictError("Choose an approved Static Template.");
+        if (template.current.mode !== input.type) {
+          throw new ResourceStateConflictError(
+            input.type === "static"
+              ? "Choose an approved Static Template."
+              : "Choose a Google workload identity Template.",
+          );
         }
       }
       const owner = ownedTokenServiceDriver();
+      const type = input.type === "deployment" ? "github-app-installation" : input.type;
+      if (!owner.sourceRegistrationTypes.includes(type)) {
+        throw new ResourceStateConflictError(
+          "The selected TokenService does not support registering this Source type.",
+        );
+      }
       await state.audit.append(audit(collection, "registration_started"));
       return {
         owner,
@@ -405,7 +428,15 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
       };
     });
     let registration: SourceRegistrationInput;
-    if (input.type === "static") {
+    if (input.type === "gcp-workload-identity") {
+      registration = {
+        type: input.type,
+        namespaceId,
+        name: input.name,
+        connectionTemplateId: input.connectionTemplateId,
+        serviceAccountEmail: input.serviceAccountEmail,
+      };
+    } else if (input.type === "static") {
       registration = {
         type: "static",
         namespaceId,
@@ -466,6 +497,13 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
       created.type === "static" &&
       created.connectionTemplateId === registration.connectionTemplateId &&
       JSON.stringify(created.config) === JSON.stringify(config)
+    ) {
+      metadata = credentialSourceMetadata(created);
+    } else if (
+      registration.type === "gcp-workload-identity" &&
+      created.type === registration.type &&
+      created.connectionTemplateId === registration.connectionTemplateId &&
+      created.serviceAccountEmail === registration.serviceAccountEmail
     ) {
       metadata = credentialSourceMetadata(created);
     } else if (
