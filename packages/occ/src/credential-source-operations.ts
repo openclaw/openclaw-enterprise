@@ -1,18 +1,17 @@
+import { usesSharedTokenLifecycle } from "@openclaw-enterprise/contracts";
 import type {
   AuditEvent,
   CredentialRefreshStatus,
   CredentialSource,
   Namespace,
-  OAuthConnectionStatus,
+  TokenServiceSourceInstance,
 } from "@openclaw-enterprise/contracts";
 
 import type { DirectTemplateReads } from "./agent-credential-access.ts";
 import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
 import {
-  credentialSourceMetadata,
-  githubAppCredentialSourceMetadata,
-  oauthCredentialSourceMetadata,
+  readCredentialSourceMetadata,
   type CredentialSourceManagementMetadata,
 } from "./credential-source-metadata.ts";
 import {
@@ -34,10 +33,9 @@ interface CredentialSourceDependencies {
   readonly transactions: Pick<ControllerTransactions, "read" | "transact">;
   readonly authority: Pick<ControllerAuthority, "authorize" | "canRead">;
   readonly getNamespace: (principalId: string, namespaceId: string) => Promise<Readonly<Namespace>>;
-  readonly readConnectionStatus: (
-    namespaceId: string,
-    sourceId: string,
-  ) => Promise<OAuthConnectionStatus>;
+  readonly readRefreshStatus: (
+    source: TokenServiceSourceInstance,
+  ) => Promise<CredentialRefreshStatus>;
   readonly refreshTokenServiceSource: (
     namespaceId: string,
     sourceId: string,
@@ -89,6 +87,18 @@ function assertRefreshMinted(status: CredentialRefreshStatus): void {
   throw new DependencyUnavailableError(`TokenService did not mint a token${code}.`);
 }
 
+function reportsRefreshStatus(metadata: CredentialSourceManagementMetadata): boolean {
+  // A required OAuth consent upgrade takes precedence over a still-usable token.
+  return metadata.state === "ready" && !metadata.status && usesSharedTokenLifecycle(metadata.type);
+}
+
+function withRefreshStatus(
+  metadata: CredentialSourceManagementMetadata,
+  refresh: CredentialRefreshStatus,
+): CredentialSourceManagementMetadata {
+  return Object.freeze({ ...metadata, status: { state: refresh.state, refresh } });
+}
+
 export function createCredentialSourceOperations(dependencies: CredentialSourceDependencies) {
   async function rotateCredentialSource(
     principalId: string,
@@ -118,7 +128,7 @@ export function createCredentialSourceOperations(dependencies: CredentialSourceD
       }
       if (source.type === "static" || source.state !== "ready") {
         throw new ResourceStateConflictError(
-          "Only a ready TokenService OAuth or GitHub App installation Source can be renewed.",
+          "Only a ready, renewable TokenService Source can be renewed.",
         );
       }
       return source;
@@ -137,9 +147,8 @@ export function createCredentialSourceOperations(dependencies: CredentialSourceD
         if (current === undefined || current.type !== source.type || current.state !== "ready") {
           throw new ResourceStateConflictError("The credential Source was retired during renewal.");
         }
-        return current.type === "github-app-installation"
-          ? githubAppCredentialSourceMetadata(current)
-          : oauthCredentialSourceMetadata(view, current, { state: "ready", refresh });
+        const metadata = await readCredentialSourceMetadata(view, current);
+        return reportsRefreshStatus(metadata) ? withRefreshStatus(metadata, refresh) : metadata;
       });
     } catch (error) {
       if (failureAudit) {
@@ -173,45 +182,42 @@ export function createCredentialSourceOperations(dependencies: CredentialSourceD
       id: credentialSourceId,
       namespaceId,
     });
-    const source = await dependencies.transactions.read(async (state) => {
-      await exactNamespace(state, namespaceId);
-      const source = await state.credentialSources.findCredentialSource(
-        namespaceId,
-        credentialSourceId,
-      );
-      if (!source) {
-        throw new ScopeViolationError(
-          "The credential source does not belong to the exact Namespace.",
+    const { metadata, tokenServiceInstanceId } = await dependencies.transactions.read(
+      async (state) => {
+        await exactNamespace(state, namespaceId);
+        const source = await state.credentialSources.findCredentialSource(
+          namespaceId,
+          credentialSourceId,
         );
-      }
-      return source;
-    });
-    if (source.type === "static") {
-      return credentialSourceMetadata(source);
-    }
-    if (source.type === "github-app-installation") {
-      return githubAppCredentialSourceMetadata(source);
-    }
-    let refresh: OAuthConnectionStatus | undefined;
-    if (source.state === "ready") {
-      try {
-        refresh = await dependencies.readConnectionStatus(namespaceId, source.id);
-      } catch (error) {
-        if (
-          !(error instanceof DependencyUnavailableError) &&
-          !(error instanceof ResourceStateConflictError)
-        ) {
-          throw error;
+        if (!source) {
+          throw new ScopeViolationError(
+            "The credential source does not belong to the exact Namespace.",
+          );
         }
-      }
-    }
-    return dependencies.transactions.read((view) =>
-      oauthCredentialSourceMetadata(
-        view,
-        source,
-        refresh === undefined ? undefined : { state: refresh.state, refresh },
-      ),
+        return {
+          metadata: await readCredentialSourceMetadata(state, source),
+          tokenServiceInstanceId: source.tokenServiceInstanceId,
+        };
+      },
     );
+    if (!reportsRefreshStatus(metadata)) {
+      return metadata;
+    }
+    try {
+      const refresh = await dependencies.readRefreshStatus({
+        sourceRef: metadata.ref,
+        tokenServiceInstanceId,
+      });
+      return withRefreshStatus(metadata, refresh);
+    } catch (error) {
+      if (
+        error instanceof DependencyUnavailableError ||
+        error instanceof ResourceStateConflictError
+      ) {
+        return metadata;
+      }
+      throw error;
+    }
   }
 
   async function listCredentialSources(
@@ -239,13 +245,7 @@ export function createCredentialSourceOperations(dependencies: CredentialSourceD
       return Object.freeze(
         await Promise.all(
           sources.map(async (source) => {
-            if (source.type === "github-app-installation") {
-              return githubAppCredentialSourceMetadata(source);
-            }
-            const metadata =
-              source.type === "static"
-                ? credentialSourceMetadata(source)
-                : await oauthCredentialSourceMetadata(view, source);
+            const metadata = await readCredentialSourceMetadata(view, source);
             return source.connectionTemplateId === undefined
               ? metadata
               : Object.freeze({

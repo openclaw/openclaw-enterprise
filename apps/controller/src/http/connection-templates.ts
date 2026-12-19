@@ -21,12 +21,18 @@ export function withConnectionCallback(
   publicOrigin: string | undefined,
 ): ConnectionTemplate {
   const version = template.current;
-  if (!publicOrigin || version.mode === "static" || !version.configured) {
+  if (!publicOrigin || version.mode !== "oauth" || !version.oauthMetadata.configured) {
     return template;
   }
   return {
     ...template,
-    current: { ...version, redirectUri: publicOrigin + connectionCallbackPath(version) },
+    current: {
+      ...version,
+      oauthMetadata: {
+        ...version.oauthMetadata,
+        redirectUri: publicOrigin + connectionCallbackPath(version.oauthMetadata),
+      },
+    },
   };
 }
 

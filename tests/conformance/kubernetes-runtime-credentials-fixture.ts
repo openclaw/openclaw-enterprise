@@ -173,7 +173,7 @@ type PrivateMethods = {
       namespace: NamespaceTarget;
       images: Readonly<{ runtime: string; workspaceSetup: string }>;
       serviceAccountName: string;
-      role: "gateway";
+      program: { kind: "gateway" };
       environment: Readonly<Record<string, string>>;
       loggingLevel: LoggingLevel;
       configuration: unknown;

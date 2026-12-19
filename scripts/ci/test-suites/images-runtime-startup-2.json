@@ -91,6 +91,7 @@
       "path": "tests/integration/sandbox-driver-startup.test.ts",
       "expectedTests": [
         "OpenShell observes canonical staged model and exact Repository policies",
+        "OpenShell compiles separate Google Workspace MCP routes for one shared Source",
         "OpenShell qualifies and stages the managed MCP session and selected tool policy",
         "OpenShell reconciles renewed codex workspace-node setup into its revision provider",
         "OpenShell reconciles renewed openclaw workspace-node setup into its revision provider",
@@ -155,7 +156,8 @@
           "Managed OpenShell delivers codex initial workspace files privately after supervisor readiness": "drivers/sandbox/openshell/isolate-workspace",
           "Managed OpenShell delivers openclaw initial workspace files privately after supervisor readiness": "drivers/sandbox/openshell/isolate-workspace",
           "native initializer serializes retries and preserves later edits": "drivers/sandbox/openshell/isolate-workspace",
-          "OpenShell refuses unstaged HTTP skill account delivery and policy changes on a retained Sandbox": "drivers/sandbox/openshell/enforce-policy"
+          "OpenShell refuses unstaged HTTP skill account delivery and policy changes on a retained Sandbox": "drivers/sandbox/openshell/enforce-policy",
+          "OpenShell compiles separate Google Workspace MCP routes for one shared Source": "drivers/plugin/use-tool"
         }
       }
     },
@@ -172,6 +174,8 @@
     {
       "path": "tests/integration/sandbox-driver-startup-validation.test.ts",
       "expectedTests": [
+        "Strands Box freezes public Git reads on managed stock launchers unless operator rules conflict",
+        "Strands Box admits only enforceable shared network defaults",
         "startup rejects invalid bundled OpenShell configuration before invoking an injected factory",
         "startup refuses unknown OpenShell settings and invalid Agent resource quantities",
         "startup rejects removed OpenShell gateway and storage options",
@@ -189,7 +193,9 @@
           "Strands Box validates sandboxNetworkPolicyDefaults and freezes oce-public-git-reads only when github.com:443 is permitted": "drivers/sandbox/strands-box/enforce-policy",
           "OpenShell rejects missing policies and routes that conflict with a pinned public Git default": "drivers/sandbox/openshell/git-access",
           "OpenShell network policy compiles tls: terminate by omitting tls while preserving tls: skip": "drivers/sandbox/openshell/enforce-policy",
-          "startup requires the managed OpenShell workspace mount and write policy": "drivers/sandbox/openshell/isolate-workspace"
+          "startup requires the managed OpenShell workspace mount and write policy": "drivers/sandbox/openshell/isolate-workspace",
+          "Strands Box freezes public Git reads on managed stock launchers unless operator rules conflict": "drivers/repo/git-access",
+          "Strands Box admits only enforceable shared network defaults": "network/enforce-egress"
         }
       }
     },
@@ -203,7 +209,7 @@
         "startup refuses OpenShell filesystem paths before any Sandbox is created",
         "startup refuses a non-boolean userNamespaces and an endpoint without ports",
         "startup refuses OpenShell Agent resources that are not objects",
-        "startup rejects OpenShell network policies without binary identities",
+        "OpenShell expands omitted binaries to the whole Agent and rejects empty or null selectors",
         "startup rejects duplicate OpenShell network policy names",
         "startup rejects inherited OpenShell network enum property names",
         "startup rejects the deprecated OpenShell passthrough spelling",
@@ -219,7 +225,6 @@
           "startup refuses OpenShell filesystem paths before any Sandbox is created": "drivers/sandbox/openshell/enforce-policy",
           "startup refuses a non-boolean userNamespaces and an endpoint without ports": "drivers/sandbox/openshell/enforce-policy",
           "startup refuses OpenShell Agent resources that are not objects": "drivers/sandbox/openshell/provision",
-          "startup rejects OpenShell network policies without binary identities": "drivers/sandbox/openshell/enforce-policy",
           "startup rejects duplicate OpenShell network policy names": "drivers/sandbox/openshell/enforce-policy",
           "startup rejects inherited OpenShell network enum property names": "drivers/sandbox/openshell/enforce-policy",
           "startup rejects the deprecated OpenShell passthrough spelling": "drivers/sandbox/openshell/enforce-policy",
@@ -227,7 +232,8 @@
           "shipped startup names a rejected OpenShell policy without logging its name": "drivers/sandbox/openshell/enforce-policy",
           "the OpenShell Backend names its gateway's namespace only from Service-shaped hosts": "drivers/sandbox/openshell/provision",
           "Strands Box sandboxNetworkPolicyDefaults toggles do not rotate InstalledDriver registration digest": "drivers/sandbox/strands-box/enforce-policy",
-          "stock Box refuses a projected service account token before deployment": "agent/deploy"
+          "stock Box refuses a projected service account token before deployment": "agent/deploy",
+          "OpenShell expands omitted binaries to the whole Agent and rejects empty or null selectors": "drivers/sandbox/openshell/enforce-policy"
         }
       }
     },

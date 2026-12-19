@@ -1,8 +1,10 @@
 {{- $repositoryBroker := .Values.repositoryCredentials.enabled }}
 {{- $repositoryGit := include "openclaw.repositoryCredentials.gitEnabled" . }}
 {{- $repositoryRegistry := .Values.repositoryCredentials.registryConfigMapName }}
+{{- $provider := (default dict .Values.googleWorkloadIdentity).provider }}
 {{- $auditExport := default dict .Values.controlPlaneAudit.otlpExport }}
 {{- range $component := list "api" "worker" }}
+{{- $google := and (eq $component "api") $provider }}
 {{- $omitOperator := and (eq $component "api") $.Values.backend.openshell.operatorWorkerOnly }}
 {{- $mountOperator := and $.Values.backend.openshell.operatorSecretName (not $omitOperator) }}
 {{- $oidcCa := and (eq $component "api") $.Values.auth.oidc $.Values.auth.oidc.enabled $.Values.auth.oidc.caSecretName }}
@@ -75,6 +77,16 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       volumes:
+        {{- if $google }}
+        - name: google-workload-identity
+          projected:
+            defaultMode: 288
+            sources:
+              - serviceAccountToken:
+                  audience: {{ printf "https://iam.googleapis.com/%s" $provider | quote }}
+                  expirationSeconds: 3600
+                  path: token
+        {{- end }}
         {{- if $.Values.vaultPrivateStore.enabled }}
         - name: vault-identity
           projected:
@@ -250,6 +262,12 @@ spec:
         {{- end }}
         {{- end }}
         {{- end }}
+        {{- with $.Values.installation.platformManifestConfigMap }}
+        - name: platform-manifests
+          configMap:
+            name: {{ . | quote }}
+            defaultMode: 0444
+        {{- end }}
         - name: installation-startup
           secret:
             secretName: {{ $.Values.installation.secretName | quote }}
@@ -406,6 +424,10 @@ spec:
             {{- include "openclaw.resourceRequirements" (dict "name" "resources" "requirements" $.Values.resources) }}
             {{- toYaml $.Values.resources | nindent 12 }}
           env:
+            {{- if $google }}
+            - name: OCC_GOOGLE_WORKLOAD_IDENTITY_PROVIDER
+              value: {{ $provider | quote }}
+            {{- end }}
             {{- if $.Values.installation.provisionSecretStore }}
             - name: OCC_INSTALLATION_SECRET_NAMESPACE
               value: {{ include "openclaw.installationSecretNamespace" $ | quote }}
@@ -600,6 +622,11 @@ spec:
             {{- end }}
             {{- end }}
           volumeMounts:
+            {{- if $google }}
+            - name: google-workload-identity
+              mountPath: /var/run/secrets/google
+              readOnly: true
+            {{- end }}
             {{- if $.Values.vaultPrivateStore.enabled }}
             - name: vault-identity
               mountPath: /var/run/secrets/vault
@@ -681,6 +708,11 @@ spec:
               mountPath: /run/openclaw/repository-control
             {{- end }}
             {{- end }}
+            {{- end }}
+            {{- if $.Values.installation.platformManifestConfigMap }}
+            - name: platform-manifests
+              mountPath: /etc/oce/platform
+              readOnly: true
             {{- end }}
             - name: installation-startup
               mountPath: /etc/openclaw/installation

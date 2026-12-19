@@ -161,7 +161,8 @@
     "tests/integration/refusal-answers.test.ts",
     "tests/integration/namespace-deletion-console-api.test.ts",
     "tests/integration/github-selected-repositories.test.ts",
-    "tests/integration/sandbox-policy-capacity.test.mjs"
+    "tests/integration/sandbox-policy-capacity.test.mjs",
+    "tests/conformance/platform-driver.test.ts"
   ],
   "files": [
     {
@@ -317,7 +318,7 @@
           "inference URLs preserve canonical private IPv4 destinations and reject unsafe aliases": "agent/switch-model",
           "Static Templates canonicalize and version every approved HTTP destination": "credentials/manage-template",
           "direct credential environment validation enforces format and strict reserved-name denylist": "drivers/credential-proxy/authorize",
-          "manual OAuth connection templates validate optional methods, canonical paths, and version bumps": "credentials/manage-template",
+          "manual OAuth templates validate optional methods and narrow Plugin requests": "credentials/manage-template",
           "a provider request must match a static template's approved method and destination": "drivers/credential-proxy/authorize",
           "network delegation covers every requested host label and port without broadening executables": "network/enforce-egress",
           "the Driver contract exposes the supported platform capabilities": "installation/initialize",
@@ -346,9 +347,7 @@
           "model admission checks the reviewed provider presentation before proxy support": "drivers/credential-proxy/authorize",
           "withdrawing the last binding still guards the remaining network routes": "drivers/credential-proxy/authorize",
           "mandatory proxy routing covers credentialless destinations and every allowed port": "drivers/credential-proxy/authorize",
-          "conflictingAllowances compares subjects explicitly instead of raw binary equality": "network/enforce-egress",
           "direct bindings require port 443, an authorized HTTP method and distinct Sources and environments": "credentials/manage-source",
-          "hostname wildcard ceilings preserve label boundaries, subjects and port coverage": "network/enforce-egress",
           "configuration diagnostics collapse extra-field noise without accepting false schemas": "installation/initialize",
           "a Driver configuration schema that changes after a passing check is checked again": "installation/initialize",
           "configuration admission retains original values while isolating semantic callback references": "installation/initialize",
@@ -366,7 +365,10 @@
           "a PROCESS_EXIT cause recorded today reads under a controller from before the closed vocabulary": "agent/diagnose",
           "every model-probe cause a runtime program publishes is recorded as published": "agent/diagnose",
           "every signal and system error code Node names on Linux is in the PROCESS_EXIT vocabulary": "agent/diagnose",
-          "runtime diagnostics outside that vocabulary are returned as UNRECOGNIZED": "agent/diagnose"
+          "runtime diagnostics outside that vocabulary are returned as UNRECOGNIZED": "agent/diagnose",
+          "whole-Agent requests overlap executable-specific access on the same destination": "network/enforce-egress",
+          "a wildcard ceiling limits exact additions to public addresses on the delegated ports": "network/enforce-egress",
+          "hostname wildcard ceilings preserve label boundaries, executables and port coverage": "network/enforce-egress"
         }
       }
     },
@@ -525,6 +527,7 @@
           "dedicated Gateway waits for its own audit grant and reuses the winning Secret on retry": "observability/trace-audit",
           "staged Codex account and PAT authentication use fixed routing while static OpenAI retains provider settings": "agent/switch-model",
           "generated: tests/conformance/kubernetes-compute.test.mjs :: `Compute selects native ${name} startup for an admitted Codex model`": "agent/switch-model",
+          "saved OAuth model providers use API-key startup on both dedicated Harnesses": "agent/switch-model",
           "staged Repository Compute freezes and revalidates dedicated Harness runtime inputs": "drivers/repo/git-access",
           "dedicated Gateway refuses a revision audit Secret owned by another revision": "observability/trace-audit",
           "dedicated Gateway suspends the audit grant on stop and retires the owned Secret": "observability/trace-audit",
@@ -762,6 +765,7 @@
           "channel callbacks use only the active revision and withdraw when the domain disappears": "drivers/channel/deliver",
           "managed Strands Box requires canonical skills.allowBundled in immutable Gateway ConfigMaps": "drivers/plugin/use-tool",
           "delayed Gateway writes cannot replace a successor or disable its Service": "agent/deploy",
+          "channel Gateways route only provider traffic through the process-wide channel proxy": "drivers/channel/change-proxy",
           "Gateway admission and creation enforce the 1 MiB rendered ConfigMap limit": "agent/deploy",
           "Strands Box admission rejects malformed skills even without repository bindings": "agent/deploy"
         }
@@ -932,6 +936,7 @@
         "cases": {
           "the retried Gateway must converge to one Ready Pod on the expected binding": "drivers/channel/change-proxy",
           "all serving Gateway endpoints must target the observed Pod": "drivers/channel/change-proxy",
+          "a Ready endpoint rechecks a Gateway listed before IP assignment": "network/enforce-egress",
           "a deleting Ready Pod still counts against the retried Gateway limit": "drivers/channel/change-proxy",
           "missing and ambiguous Gateway evidence stays separate from confirmed observations": "drivers/channel/change-proxy",
           "a Gateway CONNECT probe reports fixed progress and requires a successful exec": "drivers/channel/change-proxy",
@@ -1371,9 +1376,10 @@
           "Strands Box refuses the ordinary Service as the diagnostic create response during maintenance": "drivers/sandbox/strands-box/serve-model",
           "generated: tests/conformance/strands-box-adoption.test.ts :: `Strands Box refuses a ConfigMap with matching metadata but ${change}`": "drivers/sandbox/strands-box/serve-model",
           "Strands Box checks the ConfigMap found after a create conflict": "drivers/sandbox/strands-box/serve-model",
-          "Strands Box public-https-443 provisions, adopts, and refuses tampered ipBlock.except rules without DNS lookups": "drivers/sandbox/strands-box/enforce-policy",
-          "Strands Box recovers an interrupted receiver with the pinned endpoint policy hash": "drivers/sandbox/strands-box/serve-model",
-          "Strands Box updates retained and interrupted stock deployments from pinned egress and refuses changed policies": "drivers/sandbox/strands-box/enforce-policy"
+          "Strands Box refuses legacy network settings and protected destinations before provisioning": "network/enforce-egress",
+          "Strands Box restricts wildcard egress by port and refuses changed exclusions or extra pins": "network/enforce-egress",
+          "Strands Box resumes an interrupted receiver only with the original network inputs": "network/enforce-egress",
+          "Strands Box refuses changed cluster exclusions on interrupted and retained stock workloads": "network/enforce-egress"
         }
       }
     },
@@ -1413,7 +1419,7 @@
         "standalone stock Git renders only admitted repositories and refuses executable grants",
         "boxConfigFiles assigns unique Cedar @id annotations across combined model and Git routes",
         "gitRoute validates canonical repository grants and permits only none apiLimits",
-        "stock configuration rejects overlapping destinations and foreign profiles",
+        "stock configuration accepts whole-Agent HTTP ports and rejects unsupported rules and profiles",
         "stock rendering refuses credential aliases, extra authorities and another tenant",
         "a held stock revision projects material only on its launcher and refuses mismatched policies",
         "configuration validation accepts arm64, restricts amd64 to stockLauncher, and rejects unsupported architectures",
@@ -1434,11 +1440,11 @@
         "admission policy renderer restricts stock-refresh Secret exclusively to staged box-workload",
         "admission check fails fast on TTY or empty stdin and runs checks for a piped manifest",
         "custom Dedicated Codex configurations reach the revision listener in stock and receiver modes",
-        "staged Box routes static and rotating direct APIs via credsd://, permits /usr/bin/curl only with direct bindings, and refuses prefix overlaps",
+        "Strands Box limits static and rotating direct APIs to approved requests and refuses prefix overlaps",
         "strands-box-model rejects duplicate sourceId entries in revision.credentialSources",
         "stock-credsd uses Object.hasOwn when looking up refresh tokens and ignores prototype properties",
         "the Box credential deployment hook returns false for a refusal it names",
-        "Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-except egress, and compiles grouped GET-only Actions downloads without egress credential blocks"
+        "Strands Box rejects retired network settings and admits only credential-free GET requests for Actions downloads"
       ],
       "ownership": {
         "cases": {
@@ -1449,7 +1455,6 @@
           "standalone stock Git renders only admitted repositories and refuses executable grants": "drivers/repo/git-access",
           "boxConfigFiles assigns unique Cedar @id annotations across combined model and Git routes": "drivers/sandbox/strands-box/enforce-policy",
           "gitRoute validates canonical repository grants and permits only none apiLimits": "drivers/repo/git-access",
-          "stock configuration rejects overlapping destinations and foreign profiles": "drivers/sandbox/strands-box/enforce-policy",
           "stock rendering refuses credential aliases, extra authorities and another tenant": "drivers/sandbox/strands-box/enforce-policy",
           "a held stock revision projects material only on its launcher and refuses mismatched policies": "drivers/sandbox/strands-box/serve-model",
           "configuration validation accepts arm64, restricts amd64 to stockLauncher, and rejects unsupported architectures": "drivers/sandbox/strands-box/serve-model",
@@ -1471,14 +1476,15 @@
           "admission policy renderer restricts stock-refresh Secret exclusively to staged box-workload": "drivers/sandbox/strands-box/enforce-policy",
           "admission check fails fast on TTY or empty stdin and runs checks for a piped manifest": "drivers/sandbox/strands-box/enforce-policy",
           "custom Dedicated Codex configurations reach the revision listener in stock and receiver modes": "drivers/sandbox/strands-box/serve-model",
-          "staged Box routes static and rotating direct APIs via credsd://, permits /usr/bin/curl only with direct bindings, and refuses prefix overlaps": "drivers/credential-proxy/authorize",
           "strands-box-model rejects duplicate sourceId entries in revision.credentialSources": "drivers/sandbox/strands-box/serve-model",
           "stock-credsd uses Object.hasOwn when looking up refresh tokens and ignores prototype properties": "drivers/token-service/renew",
           "the Box credential deployment hook returns false for a refusal it names": "drivers/sandbox/strands-box/serve-model",
-          "Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-except egress, and compiles grouped GET-only Actions downloads without egress credential blocks": "drivers/sandbox/strands-box/enforce-policy",
           "Strands Box compiles GitHub commit checks and statuses reads with guardRepositoryFamily and rejects writes": "drivers/repo/git-access",
           "Strands Box renders Write as guarded issue and pull request write subtrees": "drivers/repo/write",
-          "Strands Box public Git reads render Cedar predicates, scope managed gitconfig/destinations, and reject direct github.com conflicts": "drivers/repo/read-public"
+          "Strands Box public Git reads render Cedar predicates, scope managed gitconfig/destinations, and reject direct github.com conflicts": "drivers/repo/read-public",
+          "stock configuration accepts whole-Agent HTTP ports and rejects unsupported rules and profiles": "network/enforce-egress",
+          "Strands Box limits static and rotating direct APIs to approved requests and refuses prefix overlaps": "network/enforce-egress",
+          "Strands Box rejects retired network settings and admits only credential-free GET requests for Actions downloads": "network/enforce-egress"
         }
       }
     },
@@ -1511,9 +1517,9 @@
           "strandsBoxAgentModelGrant refuses draft plugins or networkProxy and maps revision failures to ResourceStateConflictError": "drivers/sandbox/strands-box/serve-model",
           "Strands Box notifyCredentialUpdated bounds non-cooperative renewalAuthorizer and fences late Secret writes": "drivers/token-service/renew",
           "Strands Box notifyCredentialUpdated scopes delivery to recipient when provided and rejects malformed recipient": "drivers/credential-proxy/authorize",
-          "Strands Box renewal authorizer allows additive policy.network.endpoints changes and refuses removed endpoints": "drivers/credential-proxy/authorize",
           "staticUpdateGuard bounds hung Kubernetes probes with DependencyUnavailableError and OCCTokenServiceDriver skips redundant static push when requiresRuntimeRetirementForStaticUpdate is true": "drivers/token-service/renew",
-          "staged Box inspects and observes frozen oce-public-git-reads policy even after admin opts out for new revisions": "drivers/repo/read-public"
+          "staged Box inspects and observes frozen oce-public-git-reads policy even after admin opts out for new revisions": "drivers/repo/read-public",
+          "Strands Box renewal preserves the frozen policy across a change to ordinary defaults": "network/enforce-egress"
         }
       }
     },
@@ -2046,12 +2052,12 @@
           "every /api/auth operation that takes a body answers the 400, 413 and 415 it lists": "identity/sign-in",
           "untrusted cookie mutations do not clean up an expired session": "identity/sign-in",
           "deployment delivers a Channel Source only through the captured validator": "drivers/channel/deliver",
-          "Console hides foreign Repository delegation and checks saved policy authority": "drivers/repo/git-access",
-          "Channel deployment guards the bound Source across policy refusal and receipt replay": "drivers/channel/deliver",
-          "deploy refuses empty and nonempty saved repository policies without native delivery": "drivers/repo/git-access",
+          "Console hides foreign Repository delegation": "drivers/repo/git-access",
+          "Channel deployment guards the bound Source across authorization denial and receipt replay": "drivers/channel/deliver",
           "public Agent revisions return the selected binding without private credential resolution metadata": "credentials/manage-source",
           "native browser access accepts operate while administer answers remain exact": "agent/open-native-admin",
-          "an IAM failure on any caller permission decision fails the whole answer instead of reading as a denial": "drivers/iam/grant-access"
+          "an IAM failure on any caller permission decision fails the whole answer instead of reading as a denial": "drivers/iam/grant-access",
+          "the Agent configuration schema describes the pinned OpenClaw runtime and needs Namespace read": "drivers/configuration/apply"
         }
       }
     },
@@ -2407,7 +2413,6 @@
           "Codex service-account discovery returns visible models when the catalog omits priority": "agent/switch-model",
           "Service account token discovery rejects invalid identity without falling through to the API-key endpoint": "agent/switch-model",
           "Agent model discovery requires namespace Agent-create permission before provider I/O": "agent/switch-model",
-          "Agent model discovery reports unsupported Compute Drivers without contacting a provider": "agent/switch-model",
           "Agent model discovery bounds and redacts provider failures": "agent/switch-model"
         }
       }
@@ -2990,6 +2995,12 @@
       "path": "tests/integration/channel-egress-upgrade.test.ts",
       "ownership": {
         "scenario": "installation/upgrade"
+      }
+    },
+    {
+      "path": "tests/conformance/platform-driver.test.ts",
+      "ownership": {
+        "scenario": "drivers/platform/customize-gateway"
       }
     }
   ]

@@ -7,7 +7,9 @@ import type { AgentNetworkProxy } from "./agent-network-proxy.ts";
 import type { HarnessAuthBindingSchema } from "./api/common.ts";
 import type { ConnectionEndpoint } from "./connection-templates.ts";
 import type { CredentialClient } from "./credential-clients.ts";
+import type { DeploymentRequestMatch } from "./credential-deployment.ts";
 import type { DeploymentPolicy } from "./deployment-policy.ts";
+import { validateMatches } from "./deployment-request-match.ts";
 import {
   PluginReleaseSchema,
   type PluginRelease,
@@ -99,8 +101,11 @@ export { SandboxPolicyDecisionSchema, validSandboxPolicyDecision } from "./sandb
 import type { SandboxPolicySnapshot } from "./sandbox-policy.ts";
 
 export type {
+  PublicOnlyAddition,
+  SandboxNetworkEndpoint,
   SandboxNetworkGrant,
   SandboxNetworkPolicyDefault,
+  SandboxNetworkPolicyRule,
   SandboxPolicy,
   SandboxPolicySnapshot,
   SandboxPolicyApplication,
@@ -109,14 +114,27 @@ export type {
   SandboxPolicyRecommendations,
 } from "./sandbox-policy.ts";
 export {
+  ANY_EXECUTABLE,
   SandboxNetworkGrantSchema,
   SandboxNetworkGrantsSchema,
+  SandboxNetworkPoliciesSchema,
   SandboxNetworkPolicyConfiguration,
+  isSandboxNetworkPolicyBinaries,
+  sandboxNetworkPolicyBinaries,
   parseSandboxNetworkPolicyDefaults,
   requireNoSandboxNetworkPolicyDefaults,
   validateSandboxNetworkGrants,
   createSandboxNetworkGrantChecker,
+  mergedPortRanges,
 } from "./sandbox-policy.ts";
+export {
+  derivePublicOnlyAdditions,
+  SandboxNetworkRangeLimitError,
+  sandboxNetworkAuthorityRetained,
+  splitSandboxNetworkAdditions,
+  validatePublicOnlyAdditions,
+  type ScopedSandboxNetworkGrant,
+} from "./sandbox-network-authority.ts";
 export {
   maxRepositoryNetworkGrants,
   parseRepositoryApiLimits,
@@ -156,12 +174,14 @@ export type {
   McpAuthorizationMetadata,
   StandardHttpMethod,
   ConnectionEndpoint,
-  StaticKeyDestination,
+  HttpRequestDestination,
   ConnectionTemplate,
-  ConnectionTemplateValues,
+  OAuthTemplateSettings,
+  OAuthTemplateMetadata,
   ConnectionTemplateSettings,
   ConnectionTemplateVersion,
-  StaticKeyTemplateValues,
+  StaticTemplateSettings,
+  GcpWorkloadIdentityTemplateSettings,
   OAuthConnectionTemplateVersion,
 } from "./connection-templates.ts";
 export {
@@ -174,7 +194,6 @@ export {
   isFlowOwnedOAuthParameter,
   isStandardHttpMethod,
   normalizeConnectionDestinations,
-  normalizeStaticKeyDestinations,
   validateConnectionTemplateAuthorization,
   validateOAuthUrl,
   validateConnectionTemplateDestinations,
@@ -364,6 +383,8 @@ export interface InstallationCapabilities {
   readonly deviceAuthorization?: true;
   /** Placement selected by the Installation. Admission checks each Agent and Source. */
   readonly dedicatedModelDelivery?: "direct" | "interceptor" | "proxy";
+  /** The selected delivery profile can use a saved Model Provider for inference. */
+  readonly savedModelProviders?: true;
   /** Model presets that enroll credentials through the selected TokenService and native delivery. */
   readonly modelCredentialSourcePresets?: readonly import("./model-providers.ts").SourceProviderPresetId[];
   /** Plugin catalogs by Harness. */
@@ -451,6 +472,8 @@ export type {
 } from "./model-providers.ts";
 export {
   inferenceKeyDestination,
+  inferenceTemplateDestination,
+  isModelProviderModelId,
   isSourceProviderPresetId,
   modelProviderRequestApproved,
   normalizeInferenceBaseUrl,
@@ -572,6 +595,14 @@ export interface StaticCredentialSource extends TokenServiceCredentialSource {
   readonly config: Readonly<Record<string, string>>;
 }
 
+export interface GcpWorkloadIdentitySource extends TokenServiceCredentialSource {
+  readonly type: "gcp-workload-identity";
+  readonly state: "ready" | "deleting";
+  readonly credentialClientId?: never;
+  readonly connectionTemplateId: string;
+  readonly serviceAccountEmail: string;
+}
+
 interface OAuthCredentialSourceBase extends TokenServiceCredentialSource {
   readonly state: CredentialSourceState;
   readonly type: "oauth2-refresh-token";
@@ -614,7 +645,17 @@ export interface GitHubAppInstallationCredentialSource extends TokenServiceCrede
 
 /** The selected TokenService creates and owns managed Sources. */
 export type CredentialSource =
-  StaticCredentialSource | OAuthCredentialSource | GitHubAppInstallationCredentialSource;
+  | StaticCredentialSource
+  | GcpWorkloadIdentitySource
+  | OAuthCredentialSource
+  | GitHubAppInstallationCredentialSource;
+
+/** OAuth and workload identity share access-token renewal. GitHub App installations renew separately. */
+export function usesSharedTokenLifecycle(
+  type: string | undefined,
+): type is OAuthCredentialSource["type"] | GcpWorkloadIdentitySource["type"] {
+  return type === "oauth2-refresh-token" || type === "gcp-workload-identity";
+}
 
 interface OAuthIssuerMetadata {
   readonly issuer: string;
@@ -662,6 +703,10 @@ type StaticSourceMetadata = CredentialSourceMetadataBase<StaticCredentialSource>
     readonly config: Readonly<Record<string, string>>;
   };
 
+type WorkloadIdentitySourceMetadata = CredentialSourceMetadataBase<GcpWorkloadIdentitySource> &
+  DirectCapability &
+  Pick<GcpWorkloadIdentitySource, "connectionTemplateId" | "serviceAccountEmail">;
+
 type TemplateOAuthSourceMetadata = CredentialSourceMetadataBase<TemplateOAuthCredentialSource> &
   DirectCapability & {
     readonly connectionTemplateId: string;
@@ -681,6 +726,7 @@ type GitHubAppSourceMetadata =
 
 export type CredentialSourceMetadata =
   | StaticSourceMetadata
+  | WorkloadIdentitySourceMetadata
   | TemplateOAuthSourceMetadata
   | BuiltinCodexSourceMetadata
   | GitHubAppSourceMetadata;
@@ -959,6 +1005,11 @@ export function managedCatalogEntries(releases: readonly PluginCatalogRelease[],
 }
 
 export interface PluginRevisionState {
+  /** Each Plugin keeps its own approval even when the Sandbox receives one shared request. */
+  readonly publicNetworkRequests?: readonly {
+    readonly pluginId: string;
+    readonly request: DeploymentRequestMatch;
+  }[];
   /** Compact metadata only. Full skill content stays in the immutable Namespace release. */
   readonly importedReleases?: PluginReleaseMap;
   readonly driver: PluginDriverIdentity;
@@ -1019,6 +1070,14 @@ const pluginRevision = Type.Object(
     driver: PluginDriverIdentitySchema,
     plugins: PluginDesiredStateSchema,
     importedReleases: Type.Optional(Type.Record(Type.String(), PluginReleaseSchema)),
+    publicNetworkRequests: Type.Optional(
+      Type.Array(
+        Type.Object(
+          { pluginId: Type.String({ minLength: 1 }), request: Type.Unknown() },
+          { additionalProperties: false },
+        ),
+      ),
+    ),
   },
   { additionalProperties: false },
 );
@@ -1030,7 +1089,20 @@ export function validPluginRevisionState(value: unknown): value is PluginRevisio
   if (!Check(PLUGIN_SCHEMA_REFS, pluginRevision, value)) {
     return false;
   }
-  const { driver, plugins, importedReleases = {} } = value as PluginRevisionState;
+  const {
+    driver,
+    plugins,
+    publicNetworkRequests = [],
+    importedReleases = {},
+  } = value as PluginRevisionState;
+  if (
+    publicNetworkRequests.some(
+      ({ pluginId, request }) =>
+        plugins[pluginId]?.enabled !== true || validateMatches([request], "").length > 0,
+    )
+  ) {
+    return false;
+  }
   if (!isNonEmptyString(driver.id) || !isNonEmptyString(driver.implementation)) {
     return false;
   }
@@ -1168,6 +1240,7 @@ export type AgentDesiredRuntimeState = "running" | "stopped";
  */
 export type AgentStatus = "active" | "deleting";
 export interface Agent extends Scope {
+  readonly platformDrivers?: readonly string[];
   /** Upstream proxy for Gateway channel traffic on future deployments. */
   readonly networkProxy?: AgentNetworkProxy;
   /** Installation provider selected for future deployments. */
@@ -1261,6 +1334,7 @@ export interface RevisionHarnessDescriptor extends HarnessDescriptor {
 }
 
 export interface AgentRevision extends Scope {
+  readonly platform?: readonly import("./drivers/platform/index.ts").PlatformSnapshot[];
   /** Gateway channel proxy selection saved for this deployment. */
   readonly networkProxy?: AgentNetworkProxy;
   /** Private selected owner for this revision's upstream proxy Source. */
@@ -1331,6 +1405,7 @@ export type AgentRevisionMetadata = Pick<
  */
 export type AgentRevisionSummary = AgentRevisionMetadata &
   Pick<AgentRevision, "configurationId" | "configurationGeneration" | "networkProxy"> & {
+    readonly platformDrivers?: readonly string[];
     readonly harness: RevisionHarnessDescriptor;
   };
 
@@ -1348,6 +1423,7 @@ export type AgentRevisionRead =
 export function freezeAgentRevision(revision: AgentRevision): Readonly<AgentRevision> {
   return Object.freeze({
     ...revision,
+    ...(revision.platform && { platform: immutableCopy(revision.platform) }),
     ...(revision.credentialDeployment === undefined
       ? {}
       : { credentialDeployment: immutableCopy(revision.credentialDeployment) }),
@@ -1820,11 +1896,16 @@ export {
 export {
   ConnectionTemplateSchema,
   CreateConnectionTemplateBody,
+  type CreateConnectionTemplateInput,
+  type UpdateConnectionTemplateInput,
   OAuthConnectionTemplateVersionSchema,
-  StaticKeyConnectionTemplateVersionSchema,
+  ExplicitMethodsConnectionTemplateVersionSchema,
 } from "./api/connection-templates.ts";
 export { ModelProviderSchema, ModelProviderModelSchema } from "./api/model-providers.ts";
 export {
+  type CreateCredentialSourceBody,
+  CredentialSourceRegistrationSchemas,
+  RegisterGcpWorkloadIdentitySourceBody,
   RegisterGitHubAppTokenServiceSourceBody,
   RegisterTokenServiceSourceBody,
   UpdateTokenServiceSourceBody,
@@ -1936,6 +2017,7 @@ export type {
   SourceLifecycleConfig,
   SourceRegistrationInput,
   StaticSourceRegistrationInput,
+  GcpWorkloadIdentityRegistrationInput,
   OAuthSourceRegistrationInput,
   GitHubAppSourceRegistrationInput,
   SourceUpdate,
@@ -1949,12 +2031,14 @@ export type {
 } from "./drivers/token-service/index.ts";
 
 export {
-  ANY_EXECUTABLE,
   credentialHeader,
+  executablesOverlap,
   injectionRequestMatch,
   intersectCredentialRequests,
+  intersectPorts,
   requestCovered,
   validateInjectionRules,
+  validateMatches,
 } from "./deployment-request-match.ts";
 
 export {
@@ -2009,3 +2093,18 @@ export {
   sandboxDeploymentNetworkRequests,
   validateSandboxDeploymentNetworkGrants,
 } from "./sandbox-deployment-network.ts";
+
+export { PlatformManifestSchema, PlatformRegistrationSchema } from "./drivers/platform/index.ts";
+export type {
+  PlatformBinding,
+  PlatformDriver,
+  PlatformRegistration,
+  PlatformRevisionContext,
+  PlatformManifest,
+  PlatformSnapshot,
+  PlatformConsumer,
+  PlatformContainer,
+  PlatformMount,
+  PlatformVolume,
+  GatewayContribution,
+} from "./drivers/platform/index.ts";

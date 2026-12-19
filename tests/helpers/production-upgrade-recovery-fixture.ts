@@ -108,6 +108,7 @@ export type RecoveryFixtureOptions = {
   candidates?: boolean;
   valuesExtension?: "json" | "yaml";
   controllerOnly?: boolean;
+  controlPlanePodIdentity?: "admission";
   channelTransition?: boolean;
   continuity?: { before: object; after: object } | null;
   repositoryCredentials?: boolean;
@@ -450,6 +451,7 @@ export function createRecoveryFixture(tools: RecoveryTools) {
       candidates = false,
       valuesExtension = "json",
       controllerOnly = false,
+      controlPlanePodIdentity,
       channelTransition = false,
       continuity = null,
       repositoryCredentials = false,
@@ -598,6 +600,7 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
     const collectorSecretName = "occ-demo-collector-config";
     let values = JSON.stringify({
       images: { controller },
+      ...(controlPlanePodIdentity && { controlPlane: { podIdentity: controlPlanePodIdentity } }),
       ...(collector
         ? { logging: { collector: { enabled: true, configSecretName: collectorSecretName } } }
         : {}),
@@ -734,6 +737,7 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
         // and owns Harness identity, so Compute must not project ServicePrincipals.
         compute.servicePrincipalCredentials = { mode: "disabled" };
         const { backend, drivers } = createCredentialProxyInstallationConfiguration();
+        compute.network.excludedCidrs = drivers.compute.configuration.network.excludedCidrs;
         openShellTestToken = join(directory, "openshell-test-token");
         await writeFile(openShellTestToken, "fixture-only");
         // The image runs as a different user. Only this synthetic file is mounted.

@@ -361,17 +361,20 @@ Template edits to running Agents. This design keeps each revision’s approved r
   [Installation ownership and delivery](installation-credential-ownership.md),
   [Source registration and lifecycle](credential-source-ownership.md),
   [TokenService identity and updates](token-service-instance-and-updates.md).
+- **Templates.** [One destination format](template-destinations.md), implemented in [#8933](https://github.com/openclaw/openclaw-enterprise/pull/8933). See [Connection Templates](../../../docs/reference/connection-templates.md).
 - **Clients.** [Registration and storage](client-registration-and-custody.md),
   [Client secret identity and recovery](client-custody-receipts.md),
   [consent](oauth-client-associations.md),
   [scopes and renewal](../0027-agent-oauth-connections/contracts.md#client-authentication-and-account-custody),
   [endpoint authority](../20261125-oauth-endpoint-authority.md),
-  [allowed token URLs](../20261201-oauth-client-token-urls.md).
+  [allowed token URLs](../20261201-oauth-client-token-urls.md),
+  [proposed OAuth JWT Bearer grants](jwt-bearer-grants.md).
 - **Deployment.** [Worker preparation and activation](worker-credential-configuration.md),
   [proposed Credential Proxy contract changes](credential-proxy-contract.md),
   [optional Plugin Source withdrawal](worker-credential-configuration.md#amendment-continue-without-a-withdrawn-optional-plugin-source),
   [Gateway startup credentials](../20261125-gateway-startup-credentials.md),
-  [credential headers for approved requests](generic-credential-presentations.md).
+  [credential headers for approved requests](generic-credential-presentations.md),
+  [proposed Anthropic preset for Dedicated OpenClaw](anthropic-model-preset.md).
 - **Codex and Plugins.** [Codex device login and account projection](codex-device-login.md),
   [hosted plugin request authority](hosted-plugin-requests.md),
   [PAT and ServiceAccount implementation](https://github.com/openclaw/openclaw-enterprise/pull/7224).

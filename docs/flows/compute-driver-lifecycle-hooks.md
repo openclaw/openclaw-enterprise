@@ -1,7 +1,7 @@
 ---
 created: 2026-08-20
-updated: 2026-12-07
-last_updated_session: authoring-run/8a94a2dd-de4d-4ba5-b630-14695ab40261
+updated: 2026-12-16
+last_updated_session: codex/01a2585b-a432-7670-aa3f-b280ae628f9e
 ---
 
 # Compute Driver Lifecycle Hooks Flow
@@ -34,11 +34,16 @@ graph TD
 
   subgraph Lifecycle["Compute-owned lifecycle"]
     C --> D{"Lifecycle operation"}
-    D -->|ensure Namespace| E["OCC prepares infrastructure, then registration hooks"]
+    D -->|ensure Namespace| E["OCC prepares infrastructure and lifecycle participants"]
     D -->|prepare version| F["Prepare or stage version resources"]
     D -->|retire version| G["Revoke workload access before stopping"]
-    D -->|delete Namespace| H["OCC checks eligibility and cleans registrations"]
+    D -->|delete Namespace| H["OCC checks eligibility and calls lifecycle participants"]
     E -->|success| I["Report ready"]
+    F -->|Platform selection| P["Check frozen inputs, deployment state and resource grants"]
+    P -->|allowed| Q["Compose the Gateway Pod"]
+    P -->|unavailable| R["Defer changes and keep the serving revision"]
+    P -->|withdrawn| G
+    Q -->|ready| J
     F -->|ready| J["Return readiness for worker activation"]
     E -->|pending or failed| M["Block readiness and keep completed effects"]
     F -->|beforeWorkloadStart fails| K["Try stop hooks for completed owners in reverse order"]
@@ -143,6 +148,40 @@ accepted placeholders only into the combined embedded gateway or separate dedica
 never a separate dedicated gateway. A failed launch or activation revokes successfully prepared
 workload bindings.
 
+For [Platform Drivers](../reference/drivers/platform.md),
+`packages/occ/src/agent-deployment-admission.ts:admitAgentDeployment` saves
+selected manifests, routing rules and ConfigMap identities. It reads external
+assets before taking row locks and checks the selection again under the Agent
+lock. Compute checks reserved inputs before replacement.
+`apps/controller/src/worker.ts:preparePlatformContext` checks authority
+and calls each selected Driver with frozen inputs. Drivers return contributions
+without I/O. `apps/controller/src/http/agents.ts` records draft IDs on selection
+and frozen IDs on deployment. `servingPlatformRevision` requires
+a matching active revision and a successful deployment record. Publishing
+the pointer can precede activation. The original claim still checks
+`deploy`. A pending detach also checks the caller before stopping the
+Gateway. `beforePlatformStop` checks the exact handoff for an admission refusal.
+For repair, `runtimeSuccessor` checks the active owner and current `pre-stop`
+target. A replacement can change that target while the Worker is offline.
+If the latest deployment fails, the same boundary covers failed exclusive
+candidates between the serving revision and that target. A `stopping` record
+still prevents repair.
+
+`commitRevisionTransition` saves `publishedDetach` with the new active
+pointer. A retry can then recognize the pending detach even though its
+selection is empty. A confirmed denial queues release of that revision
+and conditionally clears its pointer. A successor keeps its own pointer.
+`apps/controller/src/drivers/compute/kubernetes/index.ts:writeGatewayDeployment`
+uses `preparePlatform` during preparation, activation and repair.
+Kubernetes Compute calls `platformPlan` for both preflight and rendering.
+`apps/controller/src/drivers/platform/gateway-policy.ts:GatewayPlatformPolicy.apply`
+checks the final template and adds native sidecars, init containers, variables and mounts only to the
+Gateway template. Compute stages immutable copies and revision grants in
+the Gateway namespace. Kubernetes probes and restarts continue during Worker
+outages. An unavailable IAM decision defers deployment. Repair checks
+resource and credential grants independently of the deployer's current
+permission to deploy.
+
 ### 5. Revoke access before stopping owned resources
 
 `apps/controller/src/drivers/compute/kubernetes/index.ts:KubernetesComputeDriver.retireRevision`
@@ -160,6 +199,27 @@ the Driver still runs these cleanup steps; network absence alone does not establ
 Namespace deletion. It verifies any existing network before teardown and removes it
 after the remaining resources. The worker settles deletion only from the resulting
 `namespaceDeleted` observation.
+
+Worker `recordPlatformWithdrawal` queues release on confirmed withdrawal or
+terminal candidate failure.
+
+`packages/occ/src/state/postgres-work-queue.ts:recoverStale` gives a published
+deployment one recovery attempt after loss of its final claim. If that attempt fails, the original
+deployment transfers cleanup even if the pointer still names it.
+`releasePlatform` closes credentials and stops the exact revision.
+Compute deletes its copies and NetworkPolicy.
+Compute retries from frozen inputs even if the registration is gone.
+Worker `appendPlatformCleanup` records the revision and registration IDs
+when the owning transition commits. Exclusive replacement records the
+confirmed stop before the candidate starts. The `auditedStop` ID prevents a
+repeat if that candidate fails and the predecessor pointer remains.
+`completeSupersededRevision` confirms that an unpublished exclusive candidate
+has stopped. The claim records cleanup and the stop evidence together.
+`runtimeSuccessor` can then resume repair if the newer replacement failed
+before handoff. `auditPlatformTeardown` checks the active revision and batches
+lookups for newer pending deployments during Stop and deletion. It attributes cleanup to the operator
+before deletion removes the Work. Rechecking history adds no events.
+See [Platform Driver verification](../testing/ci.md#platform-driver).
 
 ## Debugging and Verification
 
@@ -190,6 +250,28 @@ after the remaining resources. The worker settles deletion only from the resulti
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-16 16:24: Trace retargeted replacements and cleanup during Agent deletion. (01a2585b-a432-7670-aa3f-b280ae628f9e - f5eaae4a4)
+
+- 2026-12-16 16:13: Trace failed Platform activation recovery, repair and pending Stop. (01a2585b-a432-7670-aa3f-b280ae628f9e - c9adfec9a)
+
+- 2026-12-16 09:18: Trace preflight failures and superseded candidate cleanup. (01a2585b-a432-7670-aa3f-b280ae628f9e - 7d7b70834)
+
+- 2026-12-15 16:25: Record confirmed predecessor stops before replacement startup. (01a2585b-a432-7670-aa3f-b280ae628f9e - 364c531f1)
+
+- 2026-12-15 16:17: Trace declarative Gateway composition and Compute cleanup audit. (01a2585b-a432-7670-aa3f-b280ae628f9e - 4b0e2f5f6)
+
+- 2026-12-15 15:12: Distinguish pending deployments from repair of successful Gateway revisions. (01a2585b-a432-7670-aa3f-b280ae628f9e - eef9b03e6)
+
+- 2026-12-15 13:11: Limit Gateway composition to processes, mounts, variables and routes. (01a2585b-a432-7670-aa3f-b280ae628f9e - 36440f7ee)
+
+- 2026-12-09 10:23: Preserve approved execution during outages and recover failed candidate cleanup. (01a2585b-a432-7670-aa3f-b280ae628f9e - db97706c8)
+
+- 2026-12-15 11:54: Trace Gateway composition and revision cleanup. (01a2585b-a432-7670-aa3f-b280ae628f9e - c9046ce6d)
+
+- 2026-12-09 09:50: Trace Platform preflight, reservation locking and failed candidate release. (01a2585b-a432-7670-aa3f-b280ae628f9e - 68229c47e)
+
+- 2026-12-08 18:10: Trace Platform setup, projection and release. (01a2585b-a432-7670-aa3f-b280ae628f9e - 01cf4118cbabe03edf2aed3c19c16bfa93d4e3a2)
 
 - 2026-12-07 18:29: Distinguish tenant Configuration checks from Installation credential storage. (authoring-run/8a94a2dd-de4d-4ba5-b630-14695ab40261 - e369f91b42961fd937bd3877534e20d5dbe400d3)
 - 2026-12-05 00:58: Trace guarded Namespace verification through Compute and tenant storage. (authoring-run/0239529e-971c-4904-a8b8-c80b4c115067 - 01ed803af1f27b45d0d4a11e750e60b24bc52ae9)
