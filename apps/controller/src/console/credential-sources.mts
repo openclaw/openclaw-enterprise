@@ -7,7 +7,7 @@ import {
 import { button, element, setUnavailable, statusBlock, validateFields } from "./dom.mjs";
 import { createDeviceLogin, type DeviceLogin } from "./agents/device-login.mjs";
 import { templateChoiceLabel } from "./connection-templates.mjs";
-import { isOAuthTemplate } from "./credential-consent.mjs";
+import { isBrowserOAuthTemplate } from "./credential-consent.mjs";
 import type { NamespacePageContext } from "./namespaces.mjs";
 import type { ConsolePageContext } from "./page-context.mjs";
 import {
@@ -581,7 +581,7 @@ export function renderCredentialSources(context: Context) {
         submitSelection = showSourceFields(mode, template?.id);
         return;
       }
-      if (!template || !isOAuthTemplate(template)) {
+      if (!template || !isBrowserOAuthTemplate(template)) {
         return;
       }
       submitSelection = prepareOAuthSource(context, template, {

@@ -368,7 +368,7 @@ Template edits to running Agents. This design keeps each revision’s approved r
   [scopes and renewal](../0027-agent-oauth-connections/contracts.md#client-authentication-and-account-custody),
   [endpoint authority](../20261125-oauth-endpoint-authority.md),
   [allowed token URLs](../20261201-oauth-client-token-urls.md),
-  [proposed OAuth JWT Bearer grants](jwt-bearer-grants.md).
+  [OAuth JWT Bearer grants](jwt-bearer-grants.md). [#8906](https://github.com/openclaw/openclaw-enterprise/pull/8906) implements [JWT Bearer Templates](../../../docs/reference/credential-sources/jwt-bearer.md). [Enrollment](https://github.com/openclaw/openclaw-enterprise/pull/8922) remains open.
 - **Deployment.** [Worker preparation and activation](worker-credential-configuration.md),
   [proposed Credential Proxy contract changes](credential-proxy-contract.md),
   [optional Plugin Source withdrawal](worker-credential-configuration.md#amendment-continue-without-a-withdrawn-optional-plugin-source),

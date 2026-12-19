@@ -10,7 +10,7 @@ import { button, element, setUnavailable, statusBlock } from "../dom.mjs";
 import { normalizeOpenAiBaseUrl } from "../openai-endpoint-url.mjs";
 import { templateChoiceLabel } from "../connection-templates.mjs";
 import { providerEnrollmentTemplates } from "../model-providers.mjs";
-import { isOAuthTemplate, type OAuthTemplate } from "../credential-consent.mjs";
+import { isBrowserOAuthTemplate, type OAuthTemplate } from "../credential-consent.mjs";
 import { describeFailure } from "./list.mjs";
 import {
   createFailure,
@@ -358,7 +358,7 @@ export async function addProviderCredential(
     if (mode === "static" || mode === "gcp-workload-identity") {
       dialog.close();
       createSource({ id: selected.id, displayName: selected.displayName, mode });
-    } else if (isOAuthTemplate(selected)) {
+    } else if (isBrowserOAuthTemplate(selected)) {
       connectAccount(selected);
     }
   }

@@ -1933,6 +1933,7 @@ test(
       [155, "preRetireSavedRepositoryPolicy"],
       [156, "preModelProviderTemplates"],
       [157, "preGcpWorkloadIdentity"],
+      [158, "preJwtBearerTemplates"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3994,6 +3995,7 @@ test(
       [155, "preRetireSavedRepositoryPolicy"],
       [156, "preModelProviderTemplates"],
       [157, "preGcpWorkloadIdentity"],
+      [158, "preJwtBearerTemplates"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6846,6 +6848,7 @@ test(
       [155, "preRetireSavedRepositoryPolicy"],
       [156, "preModelProviderTemplates"],
       [157, "preGcpWorkloadIdentity"],
+      [158, "preJwtBearerTemplates"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7098,6 +7101,7 @@ test(
       [155, "preRetireSavedRepositoryPolicy"],
       [156, "preModelProviderTemplates"],
       [157, "preGcpWorkloadIdentity"],
+      [158, "preJwtBearerTemplates"],
     ]) {
       assert.ok(Object.hasOwn(catalogs, history), `Missing catalog for ${history}`);
       histories.set(prefix, history);
@@ -7953,6 +7957,7 @@ test(
       [155, "preRetireSavedRepositoryPolicy"],
       [156, "preModelProviderTemplates"],
       [157, "preGcpWorkloadIdentity"],
+      [158, "preJwtBearerTemplates"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -8156,7 +8161,8 @@ test(
           history === "preModelProviderBasePaths" ||
           history === "preModelProviderDiscovery" ||
           history === "preRetireSavedRepositoryPolicy" ||
-          history === "preModelProviderTemplates"
+          history === "preModelProviderTemplates" ||
+          history === "preJwtBearerTemplates"
         ) {
           // Fail after the only ALTER to verify rollback of the new column or replaced constraint.
           rollbackEvent = "ddl_command_end";

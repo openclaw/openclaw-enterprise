@@ -947,6 +947,7 @@
         "cases": {
           "Credentials opens the unified inventory and lets an Installation administrator manage shared templates": "credentials/manage-template",
           "a manual OAuth template shares its callback only when the administrator selects it": "credentials/manage-template",
+          "a saved JWT Bearer Template reopens without browser consent fields": "credentials/manage-template",
           "an administrator manages Static Templates without OAuth client registration": "credentials/manage-template",
           "a template needs an explicit availability when the administrator has no Namespace": "credentials/manage-template",
           "editing a manual OAuth template in Console preserves saved destination HTTP methods": "credentials/manage-template",

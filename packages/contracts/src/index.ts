@@ -193,6 +193,8 @@ export {
   STANDARD_HTTP_METHODS,
   connectionValuesChanged,
   isApprovedDestinationHost,
+  isAuthorizationCodeTemplate,
+  isJwtBearerTemplate,
   isDirectCredentialSourceRequest,
   isDirectTemplateDnsHost,
   isFlowOwnedOAuthParameter,

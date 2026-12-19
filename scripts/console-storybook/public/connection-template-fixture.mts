@@ -146,6 +146,9 @@ export function createConnectionTemplateFixture(
     return savedOAuthSettings(oauthMetadata, destinations);
   }
   function savedOAuthSettings(oauthMetadata: Record<string, unknown>, destinations?: unknown) {
+    if (oauthMetadata.grantType === "jwt_bearer") {
+      return { mode: "oauth", oauthMetadata, destinations };
+    }
     if (oauthMetadata.setup !== "mcp_discovery") {
       return {
         mode: "oauth",
@@ -678,6 +681,10 @@ export function createConnectionTemplateFixture(
           (template) =>
             (!template.namespaceId || template.namespaceId === namespaceId) &&
             isRecord(template.current) &&
+            !(
+              isRecord(template.current.oauthMetadata) &&
+              template.current.oauthMetadata.grantType === "jwt_bearer"
+            ) &&
             ((administer && !openShell) || template.current.mode !== "gcp-workload-identity") &&
             (!pluginId ||
               (query?.get("slotId") === "account" &&

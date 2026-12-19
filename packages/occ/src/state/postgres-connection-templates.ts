@@ -4,6 +4,8 @@ import type {
   ConnectionTemplate,
   ConnectionTemplateVersion,
   HttpRequestDestination,
+  JwtBearerConnectionTemplateVersion,
+  JwtBearerTemplateMetadata,
   OAuthTemplateMetadata,
   OAuthConnectionTemplateVersion,
 } from "@openclaw-enterprise/contracts";
@@ -14,7 +16,7 @@ import type { PostgresQueryClient } from "./postgres-work-queue.ts";
 type Row = Record<string, unknown>;
 
 // Template versions are immutable. Omit the retired grant group from historical discovery metadata.
-const versionColumns = `v.template_id, v.version, v.issuer, v.mode,
+const versionColumns = `v.template_id, v.version, v.issuer, v.mode, v.grant_type, v.audience, v.scope_placement, v.subject_mode,
   v.observed_metadata - 'sharedGrantGroup' AS observed_metadata, v.callback_path, v.revocation_url,
   v.authorization_url, v.token_url, v.scopes, v.authorization_parameters, v.destinations, v.created_at AS version_created_at`;
 
@@ -92,12 +94,38 @@ function versionFromRow(row: Row): OAuthConnectionTemplateVersion {
   return version;
 }
 
+function jwtVersionFromRow(row: Row): JwtBearerConnectionTemplateVersion {
+  return {
+    mode: "oauth",
+    templateId: text(row, "template_id"),
+    version: integer(row, "version"),
+    createdAt: timestamp(row, "version_created_at"),
+    oauthMetadata: {
+      setup: "manual",
+      grantType: "jwt_bearer",
+      tokenUrl: text(row, "token_url"),
+      audience: text(row, "audience"),
+      subjectMode: row.subject_mode as JwtBearerTemplateMetadata["subjectMode"],
+      scopePlacement: row.scope_placement as JwtBearerTemplateMetadata["scopePlacement"],
+      scopes: row.scopes as string[],
+    },
+    destinations: row.destinations as JwtBearerConnectionTemplateVersion["destinations"],
+  };
+}
+
+function currentVersion(row: Row): ConnectionTemplateVersion {
+  if (row.template_mode !== "oauth") {
+    return explicitVersionFromRow(row);
+  }
+  return row.grant_type === "jwt_bearer" ? jwtVersionFromRow(row) : versionFromRow(row);
+}
+
 function templateFromRow(row: Row): Readonly<ConnectionTemplate> {
   return immutableCopy({
     id: text(row, "id"),
     ...(row.namespace_id === null ? {} : { namespaceId: text(row, "namespace_id") }),
     displayName: text(row, "display_name"),
-    current: row.template_mode === "oauth" ? versionFromRow(row) : explicitVersionFromRow(row),
+    current: currentVersion(row),
     createdAt: timestamp(row, "created_at"),
   });
 }
@@ -146,14 +174,34 @@ async function insertVersion(
     return;
   }
   const { oauthMetadata } = version;
+  if (oauthMetadata.grantType === "jwt_bearer") {
+    await client.query(
+      `INSERT INTO occ.oauth_connection_template_versions
+        (template_id, version, mode, grant_type, token_url, audience, subject_mode, scope_placement,
+         scopes, destinations, created_at, authorization_parameters)
+       VALUES ($1,$2,'manual','jwt_bearer',$3,$4,$5,$6,$7,$8,$9,'{}')`,
+      [
+        version.templateId,
+        version.version,
+        oauthMetadata.tokenUrl,
+        oauthMetadata.audience,
+        oauthMetadata.subjectMode,
+        oauthMetadata.scopePlacement,
+        oauthMetadata.scopes,
+        JSON.stringify(version.destinations),
+        version.createdAt,
+      ],
+    );
+    return;
+  }
   if (!oauthMetadata.configured && oauthMetadata.useSharedCallback) {
     invalid();
   }
   await client.query(
     `INSERT INTO occ.oauth_connection_template_versions
      (template_id, version, issuer, mode, authorization_url, token_url, revocation_url, scopes,
-      authorization_parameters, destinations, observed_metadata, callback_path, created_at)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+      authorization_parameters, destinations, observed_metadata, callback_path, created_at, grant_type)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'authorization_code')`,
     [
       version.templateId,
       version.version,
@@ -216,7 +264,7 @@ export function postgresConnectionTemplates(
       const [row] = (
         await client.query(
           `SELECT ${versionColumns} FROM occ.oauth_connection_template_versions v
-           WHERE v.template_id = $1 AND v.version = $2`,
+           WHERE v.template_id = $1 AND v.version = $2 AND v.grant_type = 'authorization_code'`,
           [templateId, version],
         )
       ).rows;

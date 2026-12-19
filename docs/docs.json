@@ -325,6 +325,10 @@
                     "label": "Managed Static Sources"
                   },
                   {
+                    "page": "reference/credential-sources/jwt-bearer",
+                    "label": "JWT Bearer Service Accounts"
+                  },
+                  {
                     "page": "reference/credential-sources/openshell",
                     "label": "OpenShell Custody"
                   },
