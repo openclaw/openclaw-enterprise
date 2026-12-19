@@ -1242,6 +1242,13 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
             typeof input.connectionTemplateId === "string" &&
             typeof input.serviceAccountEmail === "string"
           ) {
+            if (input.serviceAccountEmail === "denied@example.iam.gserviceaccount.com") {
+              return error(
+                503,
+                "CREDENTIAL_ISSUANCE_FAILED",
+                "Could not obtain the initial access token. No Credential Source was created.",
+              );
+            }
             const id = nextId("cs");
             const saved: StoredCredentialSource = {
               id,

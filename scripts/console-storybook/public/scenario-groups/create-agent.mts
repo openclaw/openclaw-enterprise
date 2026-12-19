@@ -492,6 +492,7 @@ export const createAgentFormScenarios = {
       "An Installation administrator can add a Google service account without leaving the Agent draft.",
     steps: [
       "In Model credential, choose Add new credential… and Vertex AI · Google workload identity.",
+      "Try denied@example.iam.gserviceaccount.com. Select Create Source and check that the dialog lets you correct the account without reloading.",
       "Enter vertex@example.iam.gserviceaccount.com and select Create Source. Confirm the new selection and choose Gemini Flash.",
     ],
     gap: "Simulated Source registration. This preview does not call Google or deploy an Agent.",

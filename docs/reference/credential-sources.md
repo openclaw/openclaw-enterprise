@@ -78,6 +78,9 @@ Template are immutable. OCC verifies federation before issuance and renewal
 without trying another identity. Google must issue the first token before
 the Source becomes ready. The API never returns the token.
 
+`503 CREDENTIAL_ISSUANCE_FAILED` means OCC saved no Source. Correct the setup
+and retry. For other `503` responses, check the inventory first.
+
 Choose a service that accepts a service account token with the `cloud-platform` scope. A direct binding grants
 all requests on the Template. A Plugin can only use matching requests.
 For MCP, approve `POST` to the server and review the [Proxy limits](drivers/credential-proxy.md#limits).
@@ -95,7 +98,12 @@ For example, register an OpenAI API key as a managed static Source with `POST /n
 }
 ```
 
-The caller needs `credential_source:create` on a ready Namespace. The response contains the Source ID and metadata, never the credential. See [managed static sources](credential-sources/managed-static.md) for the complete API and first-deployment example. To create a Template-backed OAuth Source, start the separate [browser consent workflow](connection-templates.md#connect-an-account). TokenService creates that Source only after the provider returns a grant. The built-in Codex OAuth choice uses Agent device login and requires both Namespace Agent `create` and Credential Source `create`.
+Registration requires `credential_source:create` on a ready Namespace and returns
+only the Source ID and metadata. See [managed static sources](credential-sources/managed-static.md)
+for a deployment example. For Template-backed OAuth, TokenService creates the
+Source only after [browser consent](connection-templates.md#connect-an-account)
+returns a grant. Built-in Codex OAuth uses device login and requires both
+Namespace Agent `create` and Credential Source `create`.
 
 ## Read and list sources
 

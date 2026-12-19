@@ -15,6 +15,7 @@ import type {
 import {
   BrowserAuthorizationError,
   CredentialDeliveryFailedError,
+  CredentialIssuanceFailedError,
   ResourceStateConflictError,
   oauthConsentUpgradeRequired,
   refreshPinnedOAuthGrant,
@@ -642,7 +643,10 @@ export class RenewableAccessTokens {
       source.serviceAccountEmail,
       signal,
       this.readGoogleIdentity,
-    );
+    ).catch(() => {
+      throw new CredentialIssuanceFailedError();
+    });
+    // Once publication starts, a lost response can mean the Source already exists.
     await this.publishSource(ref, source, grant, signal);
     return source;
   }

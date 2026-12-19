@@ -2303,6 +2303,11 @@
                     "type": "string"
                   },
                   {
+                    "const": "CREDENTIAL_ISSUANCE_FAILED",
+                    "description": "Initial token issuance failed before any Credential Source was saved. Correct the configuration and retry registration.",
+                    "type": "string"
+                  },
+                  {
                     "const": "CREDENTIAL_TOKEN_UNSETTLED",
                     "description": "A provider token issued for the source may still be valid after a lost issue or revocation outcome; retry the deletion after the time in the message.",
                     "type": "string"

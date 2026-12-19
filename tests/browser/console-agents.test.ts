@@ -2703,13 +2703,21 @@ test("Create Agent applies the Vertex AI preset and preserves the endpoint model
   const picker = page.getByLabel("Model credential", { exact: true });
   await picker.selectOption("new");
   const dialog = page.getByRole("dialog", { name: "Create Credential Source" });
-  await dialog.getByLabel("Google service account email").fill(account);
+  const email = dialog.getByLabel("Google service account email");
+  const submit = dialog.getByRole("button", { name: "Create Source", exact: true });
+  // Google rejected the target before the Source was saved. Correct it in the same draft.
+  await email.fill("denied@project.iam.gserviceaccount.com");
+  await submit.click();
+  await dialog.getByRole("alert").waitFor();
+  assert.match(await dialog.innerText(), /Could not obtain a Google access token/);
+  assert.ok(await submit.isEnabled());
+  await email.fill(account);
   const registering = responseTo(
     page,
     "POST",
     `${fixture.origin}/namespaces/${namespace.id}/credential-sources`,
   );
-  await dialog.getByRole("button", { name: "Create Source", exact: true }).click();
+  await submit.click();
   const registered = await registering;
   assert.equal(registered.status(), 201, await registered.text());
   const sourceId = (await registered.json()).data.id;

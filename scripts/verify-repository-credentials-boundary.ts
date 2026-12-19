@@ -160,6 +160,7 @@ const reviewedImports: ReviewedModules = {
     "@openclaw-enterprise/occ": [
       "BrowserAuthorizationError",
       "CredentialDeliveryFailedError",
+      "CredentialIssuanceFailedError",
       "ResourceStateConflictError",
       "oauthConsentUpgradeRequired",
       "refreshPinnedOAuthGrant",

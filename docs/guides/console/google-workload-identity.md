@@ -153,10 +153,13 @@ Choose the Source under **Model credential**, select a model and deploy.
 Send the Agent a request and confirm that it replies. If the Agent uses a
 tool, check that the final reply includes the result.
 
-- **Source creation fails (`503`):** Check the impersonation grant. On GKE,
+- **Source not created:** Check the service account email and impersonation grant. On GKE,
   the [metadata server](https://docs.cloud.google.com/kubernetes-engine/docs/troubleshooting/workload-identity#workloads_fall_back_to_the_node_service_account)
   must report `CLUSTER_PROJECT_ID.svc.id.goog`, not a service account email. Elsewhere,
   check the provider name, issuer, audience and mapped subject. Do not print the token.
+  Correct the problem and select **Create Source** again in the same dialog.
+- **Source not confirmed:** OCC might have saved the Source. Check **Credential Sources**
+  before you retry.
 - **Source ready but inference fails:** Check the model ID, location, target
   account permissions and the Template’s exact request path.
 - **Renewal fails:** [Read the Source](../../reference/credential-sources.md#read-and-list-sources)

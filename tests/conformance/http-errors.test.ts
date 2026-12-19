@@ -1139,6 +1139,7 @@ for (const [name, error, expected] of cases) {
 // listed here with where it comes from, so a new one fails this test until someone decides which
 // it is.
 const NOT_PROVISIONING_REFUSALS = [
+  "CREDENTIAL_ISSUANCE_FAILED", // Only initial issuance during POST /credential-sources.
   // Discovery and runtime log reads, never a provisioning request.
   "CHANNEL_DIRECTORY_INVALID_RESPONSE",
   "CHANNEL_DIRECTORY_UNAVAILABLE",

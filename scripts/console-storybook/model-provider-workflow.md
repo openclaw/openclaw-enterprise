@@ -83,8 +83,10 @@ In **Pages/Create Agent**, check these scenarios:
 
 - **Register a Google service account**: under **Model credential**, choose
   **Add new credential… → Vertex AI · Google workload identity**. Enter
-  `vertex@example.iam.gserviceaccount.com`. Select **Create Source** and check
-  that the new Source is selected in the draft.
+  `denied@example.iam.gserviceaccount.com` and select **Create Source**.
+  Check that the form reports the simulated issuance failure. Without reloading,
+  switch to `vertex@example.iam.gserviceaccount.com` and select **Create Source**.
+  Check that the draft selects the new Source.
 - **Vertex AI with Google workload identity**: as a member, switch from
   **Vertex account** to **Research Vertex**. Select **Gemini Flash**.
   **Add new credential…** offers OAuth, not service account registration.

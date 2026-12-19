@@ -385,6 +385,20 @@ export function createSourceForm(
           return;
         }
         value.value = "";
+        if (
+          workloadIdentity &&
+          failure.status === 503 &&
+          failure.code === "CREDENTIAL_ISSUANCE_FAILED"
+        ) {
+          result.replaceChildren(
+            statusBlock(
+              "danger",
+              "Source not created",
+              "Could not obtain a Google access token. Check the workload identity configuration and service account impersonation grant, then try again.",
+            ),
+          );
+          return;
+        }
         result.replaceChildren(statusBlock("danger", "Source not confirmed", createFailure(cause)));
         const outcomeUnknown = ![400, 403, 404, 429, 501].includes(failure.status ?? 0);
         submissionBlocked = outcomeUnknown || failure.status === 403;
