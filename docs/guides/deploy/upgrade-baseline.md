@@ -6,14 +6,12 @@ The helper records the release it changes.
 
 ## Set the inputs
 
-Use the protected files and OCC connection from the
-[upgrade preparation](production-upgrade.md#prepare-the-release) and the OCC CLI
-you will pass to the helper. Run the commands from a host that can reach the
-cluster and the database. For the database, use the `occ_migrator` role, which
-owns the `occ` and `drizzle` schemas, with its password in a protected
-[password file](https://www.postgresql.org/docs/current/libpq-pgpass.html) and
-TLS verification in the URL. Keep every output private: the dump contains all
-control-plane data.
+Use the [protected files and OCC connection](production-upgrade.md#prepare-the-release)
+and the OCC CLI you will pass to the helper. Your host needs cluster and database access.
+Use `occ_migrator` (owner of the `occ` and `drizzle` schemas), a protected
+[password file](https://www.postgresql.org/docs/current/libpq-pgpass.html)
+and TLS verification in the database URL. Keep all outputs private.
+The dump contains all control-plane data.
 
 ```bash
 umask 077
@@ -38,8 +36,15 @@ configuration from the same Secret version.
   set +a
   set -euo pipefail
   trap 'echo "Baseline capture failed. Check access, tools, inputs and storage." >&2; exit 2' ERR
-  helm history oce "${helm_args[@]}" 2>/dev/null >"$BASELINE/helm-history.txt"
-  helm get values oce "${helm_args[@]}" --output yaml 2>/dev/null >"$BASELINE/live-values.yaml"
+  history_limit=256
+  helm history oce "${helm_args[@]}" --max "$history_limit" -o json >"$BASELINE/helm-history.json" 2>/dev/null
+  revision=$(jq -ers --argjson limit "$history_limit" '
+    select(length == 1) | .[0] | arrays | select(length < $limit) |
+    map(select(.status == "deployed")) | select(length == 1) |
+    .[0].revision | numbers | select(. > 0 and . == floor)
+  ' "$BASELINE/helm-history.json" 2>/dev/null)
+  helm get values oce "${helm_args[@]}" --revision "$revision" --output yaml \
+    >"$BASELINE/live-values.yaml" 2>/dev/null
   scripts/compare-upgrade-baseline /secure/occ/values.yaml "$BASELINE/live-values.yaml" || exit "$?"
   OCC_INSTALLATION_SECRET="$(yq -er '.installation.secretName // "occ-installation-startup"' "$BASELINE/live-values.yaml" 2>/dev/null)"
   OCC_INSTALLATION_KEY="$(yq -er '.installation.key // "installation.yaml"' "$BASELINE/live-values.yaml" 2>/dev/null)"
@@ -61,12 +66,13 @@ configuration from the same Secret version.
 )
 ```
 
-Check the exit status immediately. Even if both files exist, discard a failed
-capture. Correct the problem and restart in a fresh baseline directory.
+Check the exit status immediately. Require exactly one deployed revision.
+If history fills `history_limit`, increase it. Discard failed captures,
+correct the cause and retry in a fresh directory.
 
 - Exit 0 means both comparisons printed `Configurations match.`
 - On exit 1, reconcile configuration drift before maintenance.
-- On exit 2, check reads, writes, decoding and parsing.
+- On exit 2, check history, reads, writes, decoding and parsing.
 
 Each input must contain one YAML mapping (possibly `{}`).
 Comparisons ignore formatting and field order but check scalar types and array order.
@@ -76,6 +82,8 @@ If `installation-secret.json` records `null` for a missing
 `openclaw.dev/installation-id` annotation,
 [bind the Installation once](production-upgrade.md#bind-the-installation-once)
 and repeat the capture before [checking access](upgrade-checklist.md#check-operator-access).
+
+On success, [verify mounts and preserve external inputs](production-installation-changes.md#preserve-the-inputs-for-each-release).
 
 ## Record images and Kubernetes state
 
@@ -101,10 +109,9 @@ and repeat the capture before [checking access](upgrade-checklist.md#check-opera
 )
 ```
 
-Check the exit status immediately. If it is nonzero, discard the incomplete
-capture. Resolve the failure, then repeat the setup and capture in a fresh
-baseline directory. Only for private Agent routing, also require the following
-read to succeed before using the baseline:
+Check the exit status immediately. On failure, discard the capture, fix
+the cause and repeat setup and capture in a fresh directory.
+Private Agent routing also requires this read to succeed before using the baseline.
 
 ```bash
 "${kube[@]}" get gateways,httproutes -A -o yaml >"$BASELINE/gateway-api.yaml"
@@ -116,17 +123,17 @@ reconcile the claim, volume identity and workspace against the baseline.
 
 ## Record the OCC inventory
 
-On controllers that support it, record the installation-wide deployment inventory:
+Where supported, record the Installation’s deployment inventory.
 
 ```bash
 "${occ_json[@]}" installation deployment-inventory >"$BASELINE/deployment-inventory.json"
 ```
 
-Require this read to succeed. It requires Installation `administer` and read
-access to each Namespace and Agent. For an active, desired-running Agent with a selected revision
-and no deployment in progress, it also checks Agent `deploy` and revision read
-access. An authorization or connection failure does not mean the endpoint is
-unavailable on that release.
+Require success. You need Installation `administer` and read access to each
+Namespace and Agent. For active, desired-running Agents with a selected
+revision and no deployment in progress, you also need Agent `deploy` and
+revision read access. Authorization or connection errors cannot prove the
+endpoint is missing.
 
 For older controllers, ask the resource or database owner for Namespace and
 Agent IDs, desired states and selected revisions. Include stopped Agents.
@@ -209,21 +216,23 @@ provenance, or authorize launch, recovery or retry. Never overwrite the original
 
 ## Restore the retained candidate database
 
-On failure, keep writers stopped and retain the candidate database. Reconcile
-accepted and uncertain operations before capturing fresh receipts and a backup.
-Older backups can omit writes.
+Keep writers stopped. Retain the candidate and reconcile accepted and
+uncertain operations before capturing fresh receipts and a backup.
 
-Use the rehearsal's protected password file, TLS settings and PostgreSQL clients.
-Set `CANDIDATE_MIGRATION_DATABASE_URL` privately for the retained candidate's `occ_migrator`.
-Provision the required roles and a separate, empty database. The restore below
-does not grant database-level `CREATE`. Confirm `occ_migrator` has it there and
-`occ_app` does not. Point `RESTORE_DATABASE_URL` and `RESTORED_MIGRATION_DATABASE_URL`
-at that target with the restore and migrator logins respectively. Preserve ownership
-and grants. Never restore over the candidate, add `--clean`, or drop schemas.
+Older backups can lose writes and revive withdrawn grants or revoked service keys.
+Reconcile later revocations using the retained database or, if unavailable,
+independent records. Keep access closed until you confirm those denials.
 
-Use Bash and jq from the candidate checkout root. Install dependencies and disable
-tracing. Set `EXPECTED_CANDIDATE_HISTORY` from reconciled history (`completed` after
-all migrations). Errors and mismatches stop the block.
+Reuse the rehearsal's PostgreSQL clients, TLS settings and protected password
+file. Set `CANDIDATE_MIGRATION_DATABASE_URL` privately for the candidate's
+`occ_migrator`. Provision roles and a separate empty target. Confirm
+`occ_migrator` has database `CREATE` and `occ_app` lacks it.
+Set `RESTORE_DATABASE_URL` and `RESTORED_MIGRATION_DATABASE_URL` for its
+restore and migrator logins respectively. Preserve ownership and grants.
+Never overwrite the candidate, use `--clean` or drop schemas.
+
+Install dependencies. Run Bash and jq from the candidate root without tracing.
+Set `EXPECTED_CANDIDATE_HISTORY` from reconciled history (`completed` once current).
 
 ```bash
 (
