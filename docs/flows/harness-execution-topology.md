@@ -1,6 +1,6 @@
 ---
 created: 2026-08-21
-updated: 2026-12-17
+updated: 2026-12-18
 last_updated_session: authoring-run/25cfba32-f5c4-4473-90c2-6b331e3bdb26
 ---
 
@@ -144,8 +144,9 @@ storage Namespace pages for the labels required by the
 Configuration rejects listener overlap with private status TCP/18791.
 
 `ensureNamespace` prepares one single-cluster tenant namespace, including adopted
-targets; its storage-role label enables discovery. Two-cluster Gateways retain
-their control-cluster target. Dedicated Gateway/Harness Pods, identities and Compute-owned PVCs remain separate.
+targets; its storage-role label enables discovery. A deleting Namespace is not
+ready, and Compute does not reconcile into it. Two-cluster Gateways retain
+their control-cluster target.
 In [admission mode](../reference/drivers/kubernetes-compute/configuration.md#pod-identity),
 `KubernetesComputeDriver.deployment` omits fixed user and group IDs. Its
 `privateStateInitContainer` creates private subpaths under the admitted UID and
