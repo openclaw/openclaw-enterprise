@@ -50,7 +50,7 @@ test("OCC resolves only the selected provider models for Compute", () => {
     defaultModelId: "other",
     models: [alternative, { id: "other" }, fallback, primary],
   };
-  const { modelIds } = resolveConfiguredHarness({
+  const configured = resolveConfiguredHarness({
     agents: {
       defaults: {
         model: "codex/chat",
@@ -65,7 +65,7 @@ test("OCC resolves only the selected provider models for Compute", () => {
     },
     models: { providers: { codex: { models: [{ id: "codex/chat" }, { id: "quick" }] } } },
   });
-  assert.deepEqual(resolveModelProvider(provider, modelIds), {
+  assert.deepEqual(resolveModelProvider(provider, configured), {
     baseUrl: provider.baseUrl,
     protocol: provider.protocol,
     models: [primary, fallback, alternative],

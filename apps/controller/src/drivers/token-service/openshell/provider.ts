@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type {
   Backend,
-  CredentialSource,
   GitHubAppInstallationCredentialSource,
   Namespace,
   OAuthCredentialSource,
@@ -37,14 +36,12 @@ import type {
   OpenShellProviderRefreshConfig,
   OpenShellProviderResponse,
   OpenShellRefreshClient,
-  OpenShellRefreshStrategy,
   OpenShellStoredProviderProfile,
 } from "../../../backends/openshell/gateway-client.ts";
 
 import {
   checkRenewableProfile,
   nativeRefreshStatus,
-  nativeStrategies,
   refreshDeclaration,
   requireRefreshSupport,
 } from "./refresh.ts";
@@ -63,15 +60,18 @@ export interface OpenShellNativeProvider {
   readonly profileVersion: string;
 }
 
+type ProviderSource =
+  StaticCredentialSource | OAuthCredentialSource | GitHubAppInstallationCredentialSource;
+
 /** An existing Source may predate storage of the Workspace name. Both IDs are mandatory. */
 export interface StoredProvider {
   readonly namespace: Readonly<Namespace>;
-  readonly source: CredentialSource;
+  readonly source: ProviderSource;
   readonly workspaceId: string;
   readonly providerId: string;
 }
 
-type SourceIdentity = Pick<CredentialSource, "id" | "namespaceId" | "type">;
+type SourceIdentity = Pick<ProviderSource, "id" | "namespaceId" | "type">;
 
 export type ProviderIdentity = {
   readonly workspace: string;
@@ -128,7 +128,6 @@ async function rotateProvider(
   client: OpenShellRefreshClient,
   provider: OpenShellNativeProvider,
   key: string,
-  strategy: OpenShellRefreshStrategy,
   signal: AbortSignal,
 ) {
   const operationId = randomUUID();
@@ -139,7 +138,7 @@ async function rotateProvider(
     operationId,
     signal,
   );
-  nativeRefreshStatus(result, provider, key, strategy);
+  nativeRefreshStatus(result, provider, key);
   return operationId;
 }
 
@@ -205,9 +204,7 @@ export class OpenShellProviderStore {
       id: openShellProviderName(source.id),
       displayName: {
         static: "OpenClaw Enterprise static credential",
-        "gcp-workload-identity": "OpenClaw Enterprise Google workload identity",
         "oauth2-refresh-token": "OpenClaw Enterprise renewable credential",
-        jwt_bearer: "OpenClaw Enterprise service account",
         "github-app-installation": "OpenClaw Enterprise GitHub installation",
       }[source.type],
       environment: credentialKey(source),
@@ -362,7 +359,7 @@ export class OpenShellProviderStore {
   async create(
     namespace: Readonly<Namespace>,
     input: ProviderEnrollment,
-    saveIdentity: (backendRef: ProviderIdentity) => Promise<CredentialSource>,
+    saveIdentity: (backendRef: ProviderIdentity) => Promise<ProviderSource>,
     signal: AbortSignal,
   ) {
     const { source } = input;
@@ -386,7 +383,7 @@ export class OpenShellProviderStore {
     let providerId: string | undefined;
     try {
       if (refresh) {
-        checkRenewableProfile(owned, key, refresh.strategy, refresh);
+        checkRenewableProfile(owned, key, refresh);
       }
       await this.sourceWorkspace(namespace, source, signal, workspaceId);
       // TODO: Require the Workspace and profile identity on create when OpenShell #5931 ships.
@@ -439,16 +436,11 @@ export class OpenShellProviderStore {
         ? this.ownedProfile(stored, source)
         : this.stableProfile(stored, source);
     const profileVersion = profile.resourceVersion;
-    let strategy: OpenShellRefreshStrategy | undefined;
     if (purpose !== "withdrawal" && source.type !== "static") {
-      if (source.type === "gcp-workload-identity") {
-        throw new ResourceStateConflictError("Google workload identity requires OCC TokenService.");
-      }
-      strategy = nativeStrategies[source.type];
       if (profileVersion !== source.backendRef?.profileVersion) {
         ownershipConflict();
       }
-      checkRenewableProfile(profile, credentialKey(source), strategy);
+      checkRenewableProfile(profile, credentialKey(source));
     }
     const current = this.ownedProvider(
       await client.getProvider(workspace, name, signal),
@@ -464,12 +456,12 @@ export class OpenShellProviderStore {
       resourceVersion: current.resourceVersion,
       profileVersion,
     };
-    return { client, profile, provider, current, strategy };
+    return { client, profile, provider, current };
   }
 
   /** Preserve the Provider ID and require the exact version we checked before rotation. */
   private async replaceCredential(
-    source: CredentialSource,
+    source: StaticCredentialSource,
     client: OpenShellGatewayClient,
     current: OpenShellNativeProvider,
     credential: string,
@@ -524,10 +516,10 @@ export class OpenShellProviderStore {
 
   private async renewableProvider(saved: StoredProvider, signal: AbortSignal) {
     const { source } = saved;
-    const { client, provider, profile, strategy } = await this.verifiedProvider(saved, signal);
-    if (!strategy) {
+    if (source.type === "static") {
       throw new ResourceStateConflictError("This Source has no native renewal.");
     }
+    const { client, provider, profile } = await this.verifiedProvider(saved, signal);
     requireRefreshSupport(client);
     return {
       client,
@@ -535,7 +527,6 @@ export class OpenShellProviderStore {
       profile,
       source,
       key: credentialKey(source),
-      strategy,
     };
   }
 
@@ -547,7 +538,7 @@ export class OpenShellProviderStore {
   ) {
     const { client, provider, profile, key } = await this.renewableProvider(saved, signal);
     const refresh = await refreshFor(provider.workspace);
-    checkRenewableProfile(profile, key, refresh.strategy, refresh);
+    checkRenewableProfile(profile, key, refresh);
     const status = await client.configureProviderRefresh(
       {
         workspace: provider.workspace,
@@ -560,7 +551,7 @@ export class OpenShellProviderStore {
       },
       signal,
     );
-    const configured = nativeRefreshStatus(status, provider, key, refresh.strategy);
+    const configured = nativeRefreshStatus(status, provider, key);
     if (
       (expiresAt !== undefined && configured.state !== "ready") ||
       !isDeepStrictEqual(status.workspaceSecretNames, refresh.inputs.workspaceSecretNames)
@@ -569,31 +560,31 @@ export class OpenShellProviderStore {
         "The native Source has no confirmed credential or matching Client.",
       );
     }
-    if (expiresAt === undefined) {
+    if (saved.source.type === "github-app-installation") {
       // Configuration schedules the first mint. Recheck ownership and readiness after minting.
       if (configured.state !== "ready") {
-        await rotateProvider(client, provider, key, refresh.strategy, signal);
+        await rotateProvider(client, provider, key, signal);
       }
       if ((await this.getRefreshStatus(saved, signal)).state !== "ready") {
-        throw new ResourceStateConflictError("OpenShell could not issue the initial token.");
+        throw new ResourceStateConflictError("OpenShell could not issue the installation token.");
       }
     }
   }
 
   async forceRefresh(saved: StoredProvider, signal: AbortSignal) {
-    const { client, provider, key, strategy } = await this.renewableProvider(saved, signal);
-    return rotateProvider(client, provider, key, strategy, signal);
+    const { client, provider, key } = await this.renewableProvider(saved, signal);
+    return rotateProvider(client, provider, key, signal);
   }
 
   private async readRefreshStatus(saved: StoredProvider, signal: AbortSignal) {
-    const { client, provider, key, strategy } = await this.renewableProvider(saved, signal);
+    const { client, provider, key } = await this.renewableProvider(saved, signal);
     const result = await client.getProviderRefreshStatus(
       provider.workspace,
       provider.name,
       key,
       signal,
     );
-    return { provider, status: nativeRefreshStatus(result, provider, key, strategy) };
+    return { provider, status: nativeRefreshStatus(result, provider, key) };
   }
 
   async getRefreshStatus(saved: StoredProvider, signal: AbortSignal) {
@@ -657,7 +648,7 @@ export class OpenShellProviderStore {
   /** Run only before the database commit. Never guess the identity of an unconfirmed create. */
   private async discardEnrollment(
     namespace: Readonly<Namespace>,
-    source: CredentialSource,
+    source: ProviderSource,
     workspaceId: string,
     profileVersion: string,
     providerId: string | undefined,
@@ -691,7 +682,7 @@ export class OpenShellProviderStore {
 
   private async removeNativeSource(
     namespace: Readonly<Namespace>,
-    saved: CredentialSource,
+    saved: ProviderSource,
     workspaceId: string,
     providerId: string | undefined,
     signal: AbortSignal,

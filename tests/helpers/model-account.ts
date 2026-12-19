@@ -43,12 +43,15 @@ export async function modelAccount(
     },
     template: {
       displayName: "Research sign-in",
-      grantType: "authorization_code",
-      mode: "manual",
-      issuer: issuer.issuer,
-      authorizationUrl: issuer.authorizationUrl,
-      tokenUrl: issuer.tokenUrl,
-      scopes: ["inference"],
+      mode: "oauth",
+      oauthMetadata: {
+        grantType: "authorization_code",
+        setup: "manual",
+        issuer: issuer.issuer,
+        authorizationUrl: issuer.authorizationUrl,
+        tokenUrl: issuer.tokenUrl,
+        scopes: ["inference"],
+      },
     },
     // Simulate only the issuer redirect. OCC consumes the actual state and exchanges the code over TLS.
     authorize(authorizationUrl: string, redirectUri: string) {

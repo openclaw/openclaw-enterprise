@@ -27,8 +27,7 @@ For the [CLI installer](../../guides/cli.md#install-the-cli-and-start-a-local-st
 
 ## Controller and authentication
 
-- `GOOGLE_APPLICATION_CREDENTIALS` — API-only external account file that Helm mounts for [Google workload identity outside GKE](../../guides/console/google-workload-identity.md).
-- `OCC_GOOGLE_CREDENTIALS_SHA256` — Expected digest of the external account file.
+- `OCC_GOOGLE_WORKLOAD_IDENTITY_PROVIDER` — Helm sets the [Google workload identity provider](../../guides/console/google-workload-identity.md) on the API container outside GKE. Omit on GKE.
 
 See the [production settings](../settings/production.md) or
 [development settings](../settings/development.md) for required inputs. The browser

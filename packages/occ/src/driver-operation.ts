@@ -3,6 +3,7 @@ import {
   ClientRegistrationRefusedError,
   DependencyUnavailableError,
   CredentialDeliveryFailedError,
+  CredentialIssuanceFailedError,
   PostgresCommitOutcomeUnknownError,
   ResourceConflictError,
   ResourceStateConflictError,
@@ -33,6 +34,9 @@ export async function driverOperation<T>(
       if (error instanceof ClientRegistrationRefusedError) {
         throw new ClientRegistrationRefusedError();
       }
+      if (error instanceof CredentialIssuanceFailedError) {
+        throw new CredentialIssuanceFailedError();
+      }
       if (error instanceof CredentialDeliveryFailedError) {
         throw new CredentialDeliveryFailedError();
       }
@@ -40,7 +44,8 @@ export async function driverOperation<T>(
         const reason =
           error.reason === "line_break_not_allowed" ||
           error.reason === "client_secret_invalid" ||
-          error.reason === "client_endpoints_invalid"
+          error.reason === "client_endpoints_invalid" ||
+          error.reason === "jwt_bearer_unsupported"
             ? error.reason
             : undefined;
         throw new TokenServiceSourceInputError(

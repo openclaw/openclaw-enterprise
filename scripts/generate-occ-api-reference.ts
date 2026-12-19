@@ -137,6 +137,11 @@ function schemaType(schema: unknown, document: unknown): unknown {
   }
   const anyOf = field(schema, "anyOf");
   if (anyOf) {
+    // Name tagged object variants instead of repeating "object or object" in response fields.
+    const title = field(schema, "title");
+    if (title && array(anyOf).some((variant) => schemaVariantLabel(variant, document))) {
+      return title;
+    }
     return array(anyOf)
       .map((value) => schemaType(value, document))
       .join(" or ");
@@ -207,12 +212,7 @@ function objectVariants(schema: unknown, document: unknown): unknown[] | undefin
   if (
     !Array.isArray(variants) ||
     !variants.every((variant) => optionalField(resolveSchema(variant, document), "properties")) ||
-    (!variants.some((variant) => schemaVariantLabel(variant, document)) &&
-      !variants.every(
-        (variant) =>
-          optionalField(variant, "$ref") &&
-          optionalField(resolveSchema(variant, document), "title"),
-      ))
+    !variants.some((variant) => schemaVariantLabel(variant, document))
   ) {
     return undefined;
   }

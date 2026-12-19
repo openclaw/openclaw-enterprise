@@ -4,7 +4,7 @@ import type { OAuthCredentialRepository } from "../ports/oauth-credentials.ts";
 import type { PostgresQueryClient } from "./postgres-work-queue.ts";
 
 function invalid(): never {
-  throw new DependencyUnavailableError("Persisted OAuth custody is invalid.");
+  throw new DependencyUnavailableError("Persisted access token custody is invalid.");
 }
 
 export function postgresOAuthCredentials(client: PostgresQueryClient): OAuthCredentialRepository {
@@ -88,11 +88,8 @@ export function postgresOAuthCredentials(client: PostgresQueryClient): OAuthCred
       if (!result.rowCount) {
         invalid();
       }
-      if (timing) {
-        await recordGrantedScopes(namespaceId, sourceId, timing.grantedScopes);
-      }
     },
-    listDueOAuthSources: async (tokenServiceInstanceId, limit, afterSourceId) => {
+    listDueAccessTokenSources: async (tokenServiceInstanceId, limit, afterSourceId) => {
       const { rows } = await client.query(
         "SELECT s.namespace_id,s.id FROM occ.credential_sources s JOIN occ.connection_token_custody c ON c.namespace_id=s.namespace_id AND c.credential_source_id=s.id WHERE s.token_service_instance_id=$1 AND s.type IN ('oauth2-refresh-token','gcp-workload-identity') AND s.state='ready' AND s.oauth_revocation_requested_by IS NULL AND c.next_refresh_at<=now() AND s.id>$2 ORDER BY s.id LIMIT $3",
         [tokenServiceInstanceId, afterSourceId ?? "", limit],

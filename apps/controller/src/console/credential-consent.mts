@@ -1,42 +1,33 @@
 import type {
   ConnectionTemplate,
+  JwtBearerConnectionTemplateVersion,
   OAuthConnectionTemplateVersion,
 } from "@openclaw-enterprise/contracts";
 import { button, element, field, patchChildren } from "./dom.mjs";
 
 export type OAuthTemplate = ConnectionTemplate & {
-  readonly current: Readonly<OAuthConnectionTemplateVersion>;
+  readonly current: OAuthConnectionTemplateVersion;
 };
 
 export function isBrowserOAuthTemplate(template: ConnectionTemplate): template is OAuthTemplate {
-  return template.current.grantType === "authorization_code";
+  const { current } = template;
+  return current.mode === "oauth" && current.oauthMetadata.grantType === "authorization_code";
 }
 
-export function templateChoiceLabel(
-  template: ConnectionTemplate,
-  choices: readonly ConnectionTemplate[],
-  compact = false,
-) {
-  const { id, displayName, current } = template;
-  const others = choices.filter((t) => t.id !== id && t.displayName === displayName);
-  if (compact && !others.length) {
-    return displayName;
-  }
-  const method = {
-    static: "API key",
-    "gcp-workload-identity": "Google workload identity",
-    manual: "OAuth account",
-    mcp_discovery: "MCP OAuth account",
-  }[current.mode];
-  const duplicate = others.some((t) => t.current.mode === current.mode);
-  return `${displayName} · ${method}` + (duplicate ? " · " + id : "");
+export type JwtBearerTemplate = ConnectionTemplate & {
+  readonly current: JwtBearerConnectionTemplateVersion;
+};
+
+export function isJwtBearerTemplate(template: ConnectionTemplate): template is JwtBearerTemplate {
+  const { current } = template;
+  return current.mode === "oauth" && current.oauthMetadata.grantType === "jwt_bearer";
 }
 
 export function consentSetupProblem(template: OAuthTemplate) {
-  if (!template.current.configured) {
+  if (!template.current.oauthMetadata.configured) {
     return "Ask an Installation administrator to review and save this template before signing in.";
   }
-  if (!template.current.redirectUri) {
+  if (!template.current.oauthMetadata.redirectUri) {
     return "Ask an Installation administrator to configure the public origin for OAuth callbacks.";
   }
   return undefined;
@@ -210,17 +201,21 @@ export function scopeChoices(
   requiredServer?: string,
 ) {
   const version = template.current;
-  const unrestricted = version.scopes.length === 0;
+  const unrestricted = version.oauthMetadata.scopes.length === 0;
   const offered = unrestricted
-    ? (version.observed?.supportedScopes ?? version.observed?.requestedScopes ?? [])
-    : version.scopes;
-  const fixed = !version.mcp && !unrestricted;
+    ? (version.oauthMetadata.observed?.supportedScopes ??
+      version.oauthMetadata.observed?.requestedScopes ??
+      [])
+    : version.oauthMetadata.scopes;
+  const fixed = version.oauthMetadata.setup === "manual" && !unrestricted;
   // The first server's challenge does not apply to the other resources.
-  const servers = version.mcpServers;
+  const servers = version.oauthMetadata.mcpServers;
   const active = servers?.find((server) => server.serverUrl === requiredServer);
-  const required = new Set(servers ? active?.requestedScopes : version.observed?.requestedScopes);
+  const required = new Set(
+    servers ? active?.requestedScopes : version.oauthMetadata.observed?.requestedScopes,
+  );
   const incompatible =
-    !unrestricted && [...required].some((scope) => !version.scopes.includes(scope));
+    !unrestricted && [...required].some((scope) => !version.oauthMetadata.scopes.includes(scope));
   const scopes = [...new Set([...required, ...offered])];
   const fieldset = element(
     "fieldset",

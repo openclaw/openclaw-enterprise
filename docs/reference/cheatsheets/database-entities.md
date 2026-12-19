@@ -165,7 +165,7 @@ Stores the scope, authentication method, and current version of each Connection 
 - `id`
 - `namespace_id`
 - `display_name`
-- `current_version`, `static_key`
+- `current_version`, `mode`
 - `installation_template_id` (generated reference for shared providers)
 - `current_oauth_version`, `current_static_version` (generated current-version references)
 - `created_at`
@@ -187,7 +187,7 @@ Lists the Installation Connection Templates that each Model Provider accepts.
 
 Stores each immutable Static or Google workload identity Template version, including the exact HTTP method, host, and port, plus the exact path or subtree for each allowed destination.
 
-- `template_id`, `version`, `mode`, `destinations`, `created_at`
+- `template_id`, `version`, `destinations`, `created_at`
 
 ### `oauth_connection_template_versions`
 

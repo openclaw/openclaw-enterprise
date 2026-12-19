@@ -256,7 +256,16 @@ export async function discoverMcpIssuer(issuer: string, { fetch, pinEndpoint }: 
       return response;
     },
   });
-  if (!metadata?.token_endpoint || issuerDiscoveryUrl(metadata.issuer) !== discoveryUrl) {
+  if (
+    !metadata?.authorization_endpoint ||
+    !metadata.token_endpoint ||
+    issuerDiscoveryUrl(metadata.issuer) !== discoveryUrl ||
+    !metadata.response_types_supported.includes("code") ||
+    (metadata.grant_types_supported &&
+      !metadata.grant_types_supported.includes("authorization_code")) ||
+    (metadata.code_challenge_methods_supported &&
+      !metadata.code_challenge_methods_supported.includes("S256"))
+  ) {
     throw new ConnectionTemplateValidationError(
       "issuer",
       "The selected issuer returned invalid OAuth metadata.",
@@ -268,30 +277,12 @@ export async function discoverMcpIssuer(issuer: string, { fetch, pinEndpoint }: 
     "revocation_endpoint" in metadata ? metadata.revocation_endpoint : undefined;
   const endpoints = {
     issuer: metadata.issuer,
+    authorizationUrl,
     tokenUrl,
     ...(revocationUrl !== undefined && { revocationUrl }),
   };
-  // An issuer can advertise token exchange without supporting browser consent.
-  const supportsAuthorizationCode =
-    !!authorizationUrl &&
-    metadata.response_types_supported.includes("code") &&
-    (!metadata.grant_types_supported ||
-      metadata.grant_types_supported.includes("authorization_code")) &&
-    (!metadata.code_challenge_methods_supported ||
-      metadata.code_challenge_methods_supported.includes("S256"));
-  if (supportsAuthorizationCode) {
-    validateConnectionTemplateAuthorization({
-      ...endpoints,
-      authorizationUrl,
-      authorizationParameters: {},
-    });
-    await pinEndpoint(authorizationUrl);
-  } else {
-    validateOAuthUrl("tokenUrl", tokenUrl);
-    if (revocationUrl) {
-      validateOAuthUrl("revocationUrl", revocationUrl);
-    }
-  }
+  validateConnectionTemplateAuthorization({ ...endpoints, authorizationParameters: {} });
+  await pinEndpoint(authorizationUrl);
   await pinEndpoint(tokenUrl);
   if (registrationUrl) {
     await pinEndpoint(registrationUrl);
@@ -301,12 +292,10 @@ export async function discoverMcpIssuer(issuer: string, { fetch, pinEndpoint }: 
   }
   return {
     ...endpoints,
-    ...(supportsAuthorizationCode && { authorizationUrl }),
     ...(registrationUrl ? { registrationUrl } : {}),
-    ...(supportsAuthorizationCode &&
-      metadata.authorization_response_iss_parameter_supported === true && {
-        authorizationResponseIssParameterSupported: true,
-      }),
+    ...(metadata.authorization_response_iss_parameter_supported === true && {
+      authorizationResponseIssParameterSupported: true,
+    }),
     ...(metadata.scopes_supported && { supportedScopes: metadata.scopes_supported }),
     ...(metadata.token_endpoint_auth_methods_supported && {
       tokenEndpointAuthMethods: metadata.token_endpoint_auth_methods_supported,

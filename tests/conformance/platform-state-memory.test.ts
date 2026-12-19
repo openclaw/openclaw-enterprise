@@ -272,17 +272,21 @@ test("qualifyAssociatedTemplate uses the direct label for an unconfigured OAuth 
   const now = new Date().toISOString();
   const baseVersion = {
     templateId,
-    grantType: "authorization_code" as const,
-    mode: "manual" as const,
-    issuer: "https://auth.partner.example",
-    authorizationUrl: "https://auth.partner.example/authorize",
-    tokenUrl: "https://auth.partner.example/token",
-    scopes: ["read"],
-    authorizationParameters: {},
+    mode: "oauth" as const,
+    oauthMetadata: {
+      grantType: "authorization_code" as const,
+      setup: "manual" as const,
+      configured: true,
+      issuer: "https://auth.partner.example",
+      authorizationUrl: "https://auth.partner.example/authorize",
+      tokenUrl: "https://auth.partner.example/token",
+      scopes: ["read"],
+      authorizationParameters: {},
+      useSharedCallback: false,
+    },
     destinations: [
       { host: "api.partner.example", port: 443, path: "/v1/**", methods: ["GET" as const] },
     ],
-    useSharedCallback: false,
     createdAt: now,
   };
 
@@ -308,8 +312,8 @@ test("qualifyAssociatedTemplate uses the direct label for an unconfigured OAuth 
       namespaceId,
       kind: "oauth2",
       displayName: "Partner OAuth Client",
-      issuer: baseVersion.issuer,
-      allowedTokenUrls: [baseVersion.tokenUrl],
+      issuer: baseVersion.oauthMetadata.issuer,
+      allowedTokenUrls: [baseVersion.oauthMetadata.tokenUrl],
       clientId: "partner-client",
       tokenEndpointAuthMethod: "none",
       createdAt: now,
@@ -319,7 +323,7 @@ test("qualifyAssociatedTemplate uses the direct label for an unconfigured OAuth 
       namespaceId,
       displayName: "Partner OAuth Template",
       createdAt: now,
-      current: { ...baseVersion, version: 1, configured: true },
+      current: { ...baseVersion, version: 1 },
     });
     await unit.credentialSources.createCredentialSource({
       id: sourceId,
@@ -341,7 +345,7 @@ test("qualifyAssociatedTemplate uses the direct label for an unconfigured OAuth 
       backendRef: { provider: "occ" },
     });
     await unit.connectionTemplates.updateConnectionTemplate(templateId, {
-      version: { ...baseVersion, version: 2, configured: true },
+      version: { ...baseVersion, version: 2 },
     });
   });
 
@@ -387,7 +391,12 @@ test("qualifyAssociatedTemplate uses the direct label for an unconfigured OAuth 
             id,
             version,
           );
-          return found ? { ...found, configured: false } : undefined;
+          return found
+            ? {
+                ...found,
+                oauthMetadata: { ...found.oauthMetadata, configured: false },
+              }
+            : undefined;
         },
       },
     };

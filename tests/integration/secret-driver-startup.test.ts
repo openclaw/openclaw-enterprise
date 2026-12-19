@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash, randomUUID, verify } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import test from "node:test";
 import {
   ConfigurationValidationError,
@@ -49,9 +49,7 @@ import {
   startGitHubFixture,
   type GitHubFixture,
 } from "../fixtures/repository-credentials/github.ts";
-import { temporaryDirectory } from "../helpers/temporary-directory.ts";
-import { caAndLeaf } from "../helpers/certificates.ts";
-import { controlledOAuthIssuer } from "../helpers/oauth-issuer.ts";
+import { loopbackOAuthIssuer, verifiedJwtClaims } from "../helpers/oauth-issuer.ts";
 import {
   sharedRsaKeyPair,
   sharedRsaPrivateKeyPem,
@@ -374,27 +372,23 @@ async function signingOwner(gh?: GitHubFixture) {
 
 test("JWT Bearer signs a new grant for each exchange at the approved TLS endpoint", async (t) => {
   const { owner, core, instanceId } = await signingOwner();
-  const provider = await controlledOAuthIssuer(
-    t,
-    await caAndLeaf(await temporaryDirectory(t, "jwt-issuer-"), {
-      caName: "JWT test CA",
-      commonName: "127.0.0.1",
-      subjectAltName: "IP:127.0.0.1",
-    }),
-  );
+  const provider = await loopbackOAuthIssuer(t);
   let { publicKey } = sharedRsaKeyPair("reporting");
   const privateKey = sharedRsaPrivateKeyPem("reporting").toString();
   const template = {
-    type: "oauth2",
-    grantType: "jwt_bearer",
-    mode: "manual",
-    scopePlacement: "form",
-    subjectMode: "client",
     templateId: randomUUID(),
     version: 2,
-    tokenUrl: provider.tokenUrl,
-    audience: "urn:example:accounts",
-    scopes: ["reports.read", "reports.write"],
+    createdAt: new Date().toISOString(),
+    mode: "oauth",
+    oauthMetadata: {
+      setup: "manual",
+      grantType: "jwt_bearer",
+      scopePlacement: "form",
+      subjectMode: "client",
+      tokenUrl: provider.tokenUrl,
+      audience: "urn:example:accounts",
+      scopes: ["reports.read", "reports.write"],
+    },
     destinations: [
       { host: "reports.example.test", port: 443, path: "/reports", methods: ["POST"] },
     ],
@@ -411,7 +405,8 @@ test("JWT Bearer signs a new grant for each exchange at the approved TLS endpoin
     connectionTemplateId: template.templateId,
     connectionTemplateVersion: template.version,
   } satisfies JwtBearerClientSecretInstance;
-  const registration = { ...client, allowedTokenUrls: [template.tokenUrl] };
+  const { oauthMetadata } = template;
+  const registration = { ...client, allowedTokenUrls: [provider.tokenUrl] };
   await assert.rejects(
     owner.registerClientSecret({ ...registration, allowedTokenUrls: [] }, privateKey, t.signal),
     ScopeViolationError,
@@ -426,11 +421,11 @@ test("JWT Bearer signs a new grant for each exchange at the approved TLS endpoin
   // Neither a new Template version nor a changed audience can use the stored key.
   for (const changed of [
     { version: 3 },
-    { audience: "urn:other" },
-    { scopePlacement: "jwt" as const },
-    { subjectMode: "omit" as const },
-    { tokenUrl: provider.tokenUrl + "/other" },
-    { scopes: ["admin"] },
+    { oauthMetadata: { ...oauthMetadata, audience: "urn:other" } },
+    { oauthMetadata: { ...oauthMetadata, scopePlacement: "jwt" as const } },
+    { oauthMetadata: { ...oauthMetadata, subjectMode: "omit" as const } },
+    { oauthMetadata: { ...oauthMetadata, tokenUrl: provider.tokenUrl + "/other" } },
+    { oauthMetadata: { ...oauthMetadata, scopes: ["admin"] } },
     { destinations: [{ ...template.destinations[0]!, host: "other.example.test" }] },
   ]) {
     const unapproved = { ...client, template: { ...template, ...changed } };
@@ -455,29 +450,19 @@ test("JWT Bearer signs a new grant for each exchange at the approved TLS endpoin
     token_type: "Bearer",
     refresh_token: randomUUID(),
   };
-  provider.setTokenHandler(({ parameters }) => {
-    const [header, payload, signature] = parameters.get("assertion")!.split(".");
-    if (
-      !signature ||
-      !verify(
-        "sha256",
-        Buffer.from(header + "." + payload),
-        publicKey,
-        Buffer.from(signature, "base64url"),
-      )
-    ) {
-      return Response.json({ error: "invalid_grant" }, { status: 400 });
-    }
-    return Response.json(tokens);
-  });
+  provider.setTokenHandler(({ parameters }) =>
+    verifiedJwtClaims(parameters, publicKey)
+      ? Response.json(tokens)
+      : Response.json({ error: "invalid_grant" }, { status: 400 }),
+  );
   const first = await issue();
   const next = await issue();
-  assert.deepEqual(next.grantedScopes, template.scopes);
+  assert.deepEqual(next.grantedScopes, oauthMetadata.scopes);
   assert.equal(first.accessToken, tokens.access_token);
   assert.equal("refreshToken" in first, false);
   const jwtIds = new Set<string>();
   for (const { authorization, url, parameters } of provider.requests) {
-    assert.equal(url, template.tokenUrl);
+    assert.equal(url, provider.tokenUrl);
     assert.equal(authorization, undefined);
     assert.equal(parameters.get("grant_type"), "urn:ietf:params:oauth:grant-type:jwt-bearer");
     assert.equal(parameters.get("scope"), "reports.read reports.write");
@@ -529,11 +514,14 @@ test("JWT Bearer signs a new grant for each exchange at the approved TLS endpoin
     template: {
       ...template,
       version: 3,
-      subjectMode: "omit" as const,
-      scopePlacement: "jwt" as const,
+      oauthMetadata: {
+        ...oauthMetadata,
+        subjectMode: "omit" as const,
+        scopePlacement: "jwt" as const,
+      },
     },
   };
-  const serviceRegistration = { ...service, allowedTokenUrls: [template.tokenUrl] };
+  const serviceRegistration = { ...service, allowedTokenUrls: [provider.tokenUrl] };
   await assert.rejects(
     owner.registerClientSecret(
       { ...serviceRegistration, subject: "unexpected" },
@@ -552,11 +540,10 @@ test("JWT Bearer signs a new grant for each exchange at the approved TLS endpoin
   await owner.issueJwtBearerToken(service, t.signal);
   const form = provider.requests.at(-1)!.parameters;
   assert.equal(form.has("scope"), false);
-  const claims = JSON.parse(
-    Buffer.from(form.get("assertion")!.split(".")[1]!, "base64url").toString(),
-  );
+  const claims = verifiedJwtClaims(form, sharedRsaKeyPair("reporting").publicKey);
+  assert.ok(claims);
   assert.equal(claims.scope, "reports.read reports.write");
-  assert.equal(claims.aud, template.audience);
+  assert.equal(claims.aud, oauthMetadata.audience);
   assert.equal("sub" in claims, false);
   await owner.removeClientSecret(service, t.signal);
 });

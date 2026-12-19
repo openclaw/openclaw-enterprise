@@ -28,14 +28,20 @@ type Context = Pick<NamespacePageContext, "request" | "isCurrent" | "onExpired">
   namespaceId: string;
 };
 
-type StaticSourceOptions = {
+export type SourceEnrollmentTemplate = {
+  id: string;
+  displayName: string;
+  mode: "static" | "gcp-workload-identity";
+};
+
+type SourcePickerOptions = {
   anchor: HTMLSelectElement;
   preset?: "openai" | "codex-pat" | undefined;
-  connectionTemplateId?: string | undefined;
+  template?: SourceEnrollmentTemplate | undefined;
   initialName?: string | undefined;
   deliveryHint?: string | HTMLElement;
   isCurrent?(): boolean;
-  beforeCreate?(): Promise<void>;
+  beforeCreateKey?(): Promise<void>;
   onCreated(source: CredentialSourceSummary): void;
   onUnconfirmed(name: string): void;
   onBusy?(busy: boolean): void;
@@ -130,7 +136,7 @@ export function createSourceForm(
   options: {
     templates?: readonly { id: string; displayName: string }[];
     templateDiscoveryFailed?: boolean;
-    picker?: StaticSourceOptions;
+    picker?: SourcePickerOptions;
     onBusy(busy: boolean): void;
     onCreated(source: CredentialSourceSummary): void | Promise<void>;
     onBlocked(name: string, cause: unknown): void;
@@ -170,8 +176,8 @@ export function createSourceForm(
     "data-trim": "",
   });
   if (picker) {
-    if (picker.connectionTemplateId) {
-      choice.value = `template:${picker.connectionTemplateId}`;
+    if (picker.template) {
+      choice.value = `template:${picker.template.id}`;
     } else {
       choice.value = picker.preset ? `model:${picker.preset}` : "plain";
     }
@@ -199,7 +205,6 @@ export function createSourceForm(
     control: account,
     help: "Only Installation administrators can create this Source. Grant the API workload identity access to impersonate this account.",
   });
-  let workloadIdentity = false;
   const valueHint = element(
     "p",
     { className: "hint" },
@@ -207,7 +212,7 @@ export function createSourceForm(
       ? "This Source stays in Credentials even if you cancel setup. You cannot read the value back."
       : "The value is write-only and cannot be read back.",
   );
-  const staticFields = element(
+  const sourceFields = element(
     "div",
     { className: "stack" },
     field({ label: "Source name", control: name }),
@@ -253,25 +258,27 @@ export function createSourceForm(
   function updateSubmit(disabled = false) {
     submit.disabled = pending || submissionBlocked || disabled;
   }
-  function showStatic(templateId?: string, useWorkloadIdentity = false) {
-    workloadIdentity = useWorkloadIdentity;
+  function showSourceFields(type: "static" | "gcp-workload-identity", templateId?: string) {
+    const workloadIdentity = type === "gcp-workload-identity";
     valueField.hidden = workloadIdentity;
     accountField.hidden = !workloadIdentity;
     account.value = "";
     valueHint.hidden = workloadIdentity;
-    details.append(staticFields);
+    details.append(sourceFields);
     if (templateId) {
       details.append(
         element("p", { className: "hint" }, "This Source uses the selected Connection Template."),
       );
     }
     updateSubmit();
+    return () => createSource(type, templateId);
   }
   const active = () =>
     current.open &&
     context.isCurrent() &&
     (!picker || (picker.anchor.isConnected && picker.isCurrent?.() !== false));
-  async function createStaticSource(templateId?: string) {
+  async function createSource(type: "static" | "gcp-workload-identity", templateId?: string) {
+    const workloadIdentity = type === "gcp-workload-identity";
     if (
       pending ||
       submissionBlocked ||
@@ -306,8 +313,9 @@ export function createSourceForm(
     let created = false;
     let submitted = false;
     try {
-      if (picker?.beforeCreate) {
-        await picker.beforeCreate();
+      // The Agent preflight plans a static key. Other enrollments are checked at Agent save.
+      if (type === "static" && picker?.beforeCreateKey) {
+        await picker.beforeCreateKey();
         if (!active()) {
           return;
         }
@@ -344,7 +352,7 @@ export function createSourceForm(
       if (
         !source ||
         source.name !== sourceName ||
-        source.type !== (workloadIdentity ? "gcp-workload-identity" : "static") ||
+        source.type !== type ||
         (workloadIdentity && source.serviceAccountEmail !== account.value.trim()) ||
         source.state !== "ready" ||
         source.modelPreset !== preset ||
@@ -377,6 +385,20 @@ export function createSourceForm(
           return;
         }
         value.value = "";
+        if (
+          workloadIdentity &&
+          failure.status === 503 &&
+          failure.code === "CREDENTIAL_ISSUANCE_FAILED"
+        ) {
+          result.replaceChildren(
+            statusBlock(
+              "danger",
+              "Source not created",
+              "Could not obtain a Google access token. Check the workload identity configuration and service account impersonation grant, then try again.",
+            ),
+          );
+          return;
+        }
         result.replaceChildren(statusBlock("danger", "Source not confirmed", createFailure(cause)));
         const outcomeUnknown = ![400, 403, 404, 429, 501].includes(failure.status ?? 0);
         submissionBlocked = outcomeUnknown || failure.status === 403;
@@ -407,15 +429,14 @@ export function createSourceForm(
     details,
     result,
     reset,
-    showStatic,
+    showSourceFields,
     updateSubmit,
-    createStaticSource,
     name,
   };
 }
 
-/** The caller already knows which static preset or Template the binding accepts. No Template read is required. */
-export function openStaticCredentialSourceDialog(context: Context, options: StaticSourceOptions) {
+/** The caller has already selected the preset or Template. */
+export function openCredentialSourceDialog(context: Context, options: SourcePickerOptions) {
   const { anchor } = options;
   let busy = false;
   // Keep the Source form outside the caller's form and its draft serialization.
@@ -437,16 +458,12 @@ export function openStaticCredentialSourceDialog(context: Context, options: Stat
     },
   );
   dialog.current.dataset.sourcePicker = "";
-  const { name, submit, form, showStatic, createStaticSource, updateSubmit, reset } =
-    createSourceForm(context, dialog, {
+  const { name, submit, form, showSourceFields, updateSubmit, reset } = createSourceForm(
+    context,
+    dialog,
+    {
       picker: options,
-      ...(options.connectionTemplateId
-        ? {
-            templates: [
-              { id: options.connectionTemplateId, displayName: options.connectionTemplateId },
-            ],
-          }
-        : {}),
+      templates: options.template ? [options.template] : [],
       onCreated: options.onCreated,
       onBusy(pending) {
         busy = pending;
@@ -458,7 +475,8 @@ export function openStaticCredentialSourceDialog(context: Context, options: Stat
           options.onUnconfirmed(sourceName);
         }
       },
-    });
+    },
+  );
   // A permission recheck or navigation can invalidate the parent while the modal is open.
   const observer = new MutationObserver(() => {
     if (!anchor.isConnected || options.isCurrent?.() === false) {
@@ -477,10 +495,13 @@ export function openStaticCredentialSourceDialog(context: Context, options: Stat
   });
   observer.observe(anchor, { attributes: true, attributeFilter: ["disabled", "aria-disabled"] });
   submit.hidden = false;
-  showStatic(options.connectionTemplateId);
+  const submitSelection = showSourceFields(
+    options.template?.mode ?? "static",
+    options.template?.id,
+  );
   form.addEventListener("submit", (event) => {
     event.preventDefault();
-    void createStaticSource(options.connectionTemplateId);
+    void submitSelection();
   });
   name.focus();
 }
