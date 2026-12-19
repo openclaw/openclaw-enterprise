@@ -10,7 +10,7 @@ async function healthMarker(name: string, label: "readiness" | "liveness") {
   if (typeof marker !== "string" || !marker.startsWith("/")) {
     throw new Error(`The worker ${label} marker must be an explicit absolute path.`);
   }
-  const observed = await stat(marker);
+  const observed = await stat(marker, { bigint: true });
   if (!observed.isFile()) {
     throw new Error(`The worker ${label} marker must be a regular file.`);
   }
@@ -25,8 +25,16 @@ try {
   const lease = milliseconds("OCC_WORKER_LEASE_DURATION_MS", 5000);
   if (process.argv[3] === "ready") {
     const observed = await healthMarker("OCC_WORKER_READINESS_PATH", "readiness");
-    if (Date.now() - observed.mtimeMs > Math.max(15_000, poll * 60, lease * 3)) {
+    if (Date.now() - Number(observed.mtimeMs) > Math.max(15_000, poll * 60, lease * 3)) {
       throw new Error("The worker has not reported a recent healthy database observation.");
+    }
+    // A probe can run before startup rejects a new short-name alias. Compare identities,
+    // not sizes: a healthy refresh briefly truncates its own file.
+    if (process.env.OCC_WORKER_LIVENESS_PATH !== undefined) {
+      const live = await healthMarker("OCC_WORKER_LIVENESS_PATH", "liveness");
+      if (observed.dev === live.dev && observed.ino === live.ino) {
+        throw new Error("Worker readiness and liveness markers must be separate files.");
+      }
     }
   } else if (process.env.OCC_WORKER_LIVENESS_PATH !== undefined) {
     // Liveness asks only whether the run loop still moves. A database outage keeps it
@@ -35,7 +43,10 @@ try {
     // and one abandoned database statement costs at most one database timeout.
     const database = milliseconds("OCC_WORKER_DATABASE_TIMEOUT_MS", 60_000);
     const moved = await healthMarker("OCC_WORKER_LIVENESS_PATH", "liveness");
-    if (Date.now() - moved.mtimeMs > Math.max(120_000, poll * 240, lease * 6, database * 2)) {
+    if (
+      Date.now() - Number(moved.mtimeMs) >
+      Math.max(120_000, poll * 240, lease * 6, database * 2)
+    ) {
       throw new Error("The worker run loop has not made progress recently.");
     }
   } else {
