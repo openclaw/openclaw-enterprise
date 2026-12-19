@@ -1270,7 +1270,9 @@ export class PostgresWorkQueue {
   /**
    * Whether some Work could be claimed now. Work for an Agent or Namespace that
    * already has a claim (the caller's own included) does not count: no worker
-   * could take it. Neither does Work named in `except`.
+   * could take it. Neither does Work named in `except`. Match claim()'s lock
+   * check. The worker runs this as a standalone statement so any row lock
+   * is released before it decides whether to yield.
    */
   async claimableWorkWaiting(
     options: { readonly except?: readonly string[] } = {},
@@ -1285,6 +1287,7 @@ export class PostgresWorkQueue {
          FROM occ.controller_work AS work
          WHERE ${this.claimablePredicate("$1")}
            AND work.idempotency_key <> ALL($2::text[])
+         FOR UPDATE OF work SKIP LOCKED
        ) AS waiting`,
       [this.maxAttempts, except],
     );

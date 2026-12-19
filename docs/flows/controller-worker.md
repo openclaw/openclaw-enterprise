@@ -115,7 +115,9 @@ Each pass calls `recoverStale()`. When idle and every five claims,
 `withdrawHarnessExposure` sweeps one active-at-start or failed version with
 five logged attempts.
 
-`FOR UPDATE SKIP LOCKED` protects claims. Exclusive Namespace row locks
+`FOR UPDATE SKIP LOCKED` protects claims. Before yielding, the worker also
+skips locked rows in `claimableWorkWaiting`. Its standalone query releases
+the lock without claiming work. Exclusive Namespace row locks
 (including GitHub repository-assignment and installation-limit edits) use
 `FOR NO KEY UPDATE`: they block each other and `FOR SHARE`, but not foreign-key
 checks. Other GitHub review paths use `FOR SHARE`. PostgreSQL commits the
@@ -433,6 +435,8 @@ runtime on failure). So does a deployment whose predecessor stop yielded
 ## Changelog
 
 - 2026-12-17 23:40: Clarify which repository grants require permission checks at dispatch. (authoring-run/4211d8eb-45c9-4ae9-b086-2aba8668a6c3 - f20897d66e18902b7a3c40992f2158f769be7ea7)
+
+- 2026-12-16 19:05: Skip locked work when deciding whether to yield. (authoring-run/codex-skip-locked-work-when-yielding - 44c75db49efb0e5e53662bcee8289cd18d3ae354)
 - 2026-12-16 00:53: Count unfinished stops. (authoring-run/f9585022-ec97-4655-89a6-574d56b5765e - a59dd81c5d51c654d5a7c8ced28e92a264073156)
 
 - 2026-12-14 13:23: Check current native Git authority. (authoring-run/ef12d718-a611-455f-ac60-a0b127205b17 - 16cde93432)
