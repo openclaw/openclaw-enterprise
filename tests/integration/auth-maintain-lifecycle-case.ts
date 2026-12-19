@@ -138,6 +138,17 @@ export async function runAuthMaintenanceLifecycle(
     const replica = new pg.Client({ connectionString: databaseUrl });
     await replica.connect();
     try {
+      const { rows } = await replica.query<{ pid: unknown }>("SELECT pg_backend_pid() AS pid");
+      const pid = rows[0]?.pid;
+      assert.equal(typeof pid, "number");
+      const connected = await maintain(["status"]);
+      assert.equal(connected.code, 0, connected.stderr);
+      const clients = readRecords(
+        requiredOutput(connected).otherBackends,
+        "Expected connected clients in maintenance status",
+      );
+      assert.ok(clients.some((client) => client.pid === pid && client.user === "occ_app"));
+
       const refused = await maintainScript([
         "activate",
         "--recovery-user",
@@ -148,13 +159,17 @@ export async function runAuthMaintenanceLifecycle(
       const output = requiredOutput(refused);
       assert.equal(output.event, "auth-maintain.writers-running");
       const backends = readRecords(output.backends, "Expected PostgreSQL backends in the refusal");
-      assert.ok(backends.some((backend) => backend.user === "occ_app"));
+      assert.ok(backends.some((backend) => backend.pid === pid && backend.user === "occ_app"));
     } finally {
       await replica.end();
     }
     const status = await maintain(["status"]);
+    assert.equal(status.code, 0, status.stderr);
     assert.equal(requiredOutput(status).profile, "legacy");
+    assert.deepEqual(requiredOutput(status).otherBackends, []);
+  });
 
+  await context.test("activation requires an existing recovery user", async () => {
     // A failed activation precondition is a refusal (exit 3), not a failure.
     const unknown = await maintainScript([
       "activate",
