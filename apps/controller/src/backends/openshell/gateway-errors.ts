@@ -77,9 +77,11 @@ export class OpenShellDeletionUnconfirmedError extends OpenShellGatewayFailure {
  * exposure and its credentials stay live (findings 1670, 1676). GetWorkspace keeps
  * PERMISSION_DENIED, so a Workspace this identity can still read is the proof; a refusal there
  * fails with `SANDBOX_GATEWAY_UNAUTHORIZED` through `refused`, and a Workspace OpenShell reports
- * missing fails closed with `absent()`. With the documented `user` role a Workspace deleted out
+ * missing is handed to `absent`. That callback decides what absence means for its caller:
+ * returning `undefined` records the target as gone, while throwing keeps the caller fail-closed.
+ * With the documented `user` role a Workspace deleted out
  * of band presents as a refusal too, since OpenShell drops the membership before the record, so
- * `absent()` is defense in depth for identities with a platform role.
+ * absence is defense in depth for identities with a platform role.
  *
  * GetWorkspace proves the role now, not at the earlier read: a role restored between the two
  * would otherwise confirm a live target (finding 1692). So `reread` repeats the target read
@@ -93,11 +95,11 @@ export async function confirmSandboxAbsent<T>(
   workspace: string,
   signal: AbortSignal,
   refused: GatewayCall,
-  absent: () => Error,
+  absent: () => T | undefined,
   reread: () => Promise<T | undefined>,
 ): Promise<T | undefined> {
   if ((await refused(() => client.getWorkspace(workspace, signal))) === undefined) {
-    throw absent();
+    return absent();
   }
   return refused(reread);
 }

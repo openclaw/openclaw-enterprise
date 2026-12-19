@@ -313,12 +313,13 @@ and removes owned artifacts, including workspace data. Namespace Configurations
 and Credential Sources survive. See [Credential Source implementation status](credential-sources.md#implementation-status) for managed credential retirement. Deletion releases its name;
 [repository cleanup](repository-credentials.md#repo-driver-contract) continues independently.
 
-Permanent failure or exhausted attempts leave the Agent `deleting`.
-After a fix, the initiating caller can repeat DELETE to
-reset attempts; OCC and the worker recheck permission. Another
-permitted actor gets `403`, audited with the `initiatingActorId`, until the
-initiator loses permission, then takes over. Prior failure audits remain and
-each retry is audited, as in [Namespace recovery](namespaces.md#failure-semantics-and-limitations).
+Permanent failure or exhausted attempts leave the Agent `deleting`. After a fix,
+the initiating caller can repeat DELETE to reset attempts; OCC and the worker
+recheck permission. Any caller that holds delete on the Agent can also retry,
+even while the initiating actor still holds it. A caller other than the
+initiator takes over the work, audited as a takeover with the `previousActorId`.
+Prior failure audits remain and each retry is audited, as in
+[Namespace recovery](namespaces.md#failure-semantics-and-limitations).
 
 ## Editable configuration
 

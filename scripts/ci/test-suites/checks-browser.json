@@ -215,7 +215,7 @@
           "A deletion status poll that ends scoped access respects focus moved during the read": "agent/deploy",
           "Agent delete uncertainty requires refresh before another destructive request": "agent/deploy",
           "An already deleting Agent permits only a confirmed manual repeat DELETE": "agent/deploy",
-          "Repeat deletion preserves bounded retry ownership feedback and ordinary denial guidance": "agent/deploy",
+          "Repeat deletion preserves bounded refusal feedback and ordinary denial guidance": "agent/deploy",
           "Agent page Stop shows the API's 400 and 409 reasons": "agent/deploy",
           "failed repeat deletion preserves feedback when a poll was rearmed during its request": "agent/deploy",
           "a repeat confirmed during a deletion status read waits for it, shows as sending, then sends once": "agent/deploy",

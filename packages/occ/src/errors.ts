@@ -136,9 +136,10 @@ export class AgentPrincipalAuthorizationError extends AuthorizationDeniedError {
 }
 
 /**
- * A permanently failed deletion belongs to the actor that started it. Another caller that
- * also holds delete may take it over only after the initiating actor loses delete, so the
- * refusal names that condition and, for audit only, the initiating actor.
+ * A permanently failed Namespace deletion belongs to the actor that started it. Another caller
+ * that also holds delete may take it over only after the initiating actor loses delete, so the
+ * refusal names that condition and, for audit only, the initiating actor. Agent deletion does
+ * not use this refusal: any caller that holds delete may retry it.
  */
 export class DeletionRetryOwnedError extends AuthorizationDeniedError {
   readonly initiatingActorId: string;

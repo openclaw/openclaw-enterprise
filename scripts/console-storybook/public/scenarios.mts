@@ -771,8 +771,7 @@ const authoredScenarios = {
         method: "DELETE",
         status: 403,
         code: "FORBIDDEN",
-        message:
-          "Only the actor that started this deletion can retry it while that actor still holds delete. Retry as that actor, or remove its delete permission first.",
+        message: "The acting identity is unavailable.",
       },
     ],
     actions: [
@@ -780,7 +779,7 @@ const authoredScenarios = {
       { selector: ".agent-delete-dialog button.danger", click: true },
     ],
     description:
-      "The row is stale: another person's deletion of this Agent failed after the list loaded, and the controller refuses this caller's Delete for that reason, not for a missing grant. The alert shows the API's text with the Agent's name. The row's note names no grant; it reads Not deleted: see above, so a narrow screen that scrolled the alert away still says why. Both icons stay in the Tab order, unavailable and described by the refusal, until Refresh; focus stays on Delete.",
+      "The row is stale: the caller's account became unavailable after the list loaded, and the controller refuses this caller's Delete for that reason, not for a missing grant. The alert shows the API's text with the Agent's name. The row's note names no grant; it reads Not deleted: see above, so a narrow screen that scrolled the alert away still says why. Both icons stay in the Tab order, unavailable and described by the refusal, until Refresh; focus stays on Delete.",
   } satisfies LocalScenario,
   agentsRowRefocusDeleting: {
     group: "Pages/Agents",
@@ -793,8 +792,7 @@ const authoredScenarios = {
         method: "DELETE",
         status: 403,
         code: "FORBIDDEN",
-        message:
-          "Only the actor that started this deletion can retry it while that actor still holds delete. Retry as that actor, or remove its delete permission first.",
+        message: "The acting identity is unavailable.",
       },
     ],
     actions: [

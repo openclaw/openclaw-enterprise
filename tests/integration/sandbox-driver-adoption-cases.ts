@@ -3,6 +3,8 @@ import {
   OpenShellSandboxAlreadyExistsError,
   type OpenShellSandboxCreateRequest,
 } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
+import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
+import type { ComputeAgentBinding } from "../../packages/contracts/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { SandboxRevisionUnsupportedError } from "../../packages/occ/src/index.ts";
 import { storedSandbox } from "./sandbox-driver-gateway-response-fixture.ts";
@@ -92,13 +94,13 @@ export async function verifyConfirmedSandboxCleanup(): Promise<void> {
   assert.equal(gateway.sandboxes.get(resourceName)?.phase, "SANDBOX_PHASE_STOPPED");
   assert.ok(gateway.providers.size > 0, "stop retains runtime material for the next revision");
 
-  // NOT_FOUND can hide a present Sandbox. Workspace visibility and the second read
-  // must both succeed before cleanup can confirm absence.
+  // NOT_FOUND can hide a present Sandbox. A visible Workspace still needs the second
+  // read; an absent Workspace cannot hold one, so cleanup has converged.
   gateway.sandboxes.clear();
   await cleanup();
   const getWorkspace = gateway.getWorkspace;
   gateway.getWorkspace = async () => undefined;
-  await assert.rejects(cleanup(), /Cannot confirm managed Sandbox absence/);
+  await cleanup();
   const denied = Object.assign(new Error("OpenShell refused GetWorkspace"), { code: 7 });
   gateway.getWorkspace = async () => {
     throw denied;
@@ -114,6 +116,27 @@ export async function verifyConfirmedSandboxCleanup(): Promise<void> {
     revision.id,
   );
   assert.equal(stops, 2);
+}
+
+export async function verifyManagedAgentDeletionWithoutWorkspace(): Promise<void> {
+  const { gateway, driver, context } = managedHarnessFixture("openclaw");
+  const { namespace, revision } = context;
+  // The Workspace was removed out of band. Its Sandbox and runtime Provider cannot
+  // outlive it, so Agent deletion has nothing left to remove and must converge.
+  gateway.getWorkspace = async () => undefined;
+  let deletes = 0;
+  gateway.deleteSandbox = async () => {
+    deletes += 1;
+  };
+  gateway.deleteProvider = async () => {
+    deletes += 1;
+  };
+  const binding = {
+    namespace,
+    agent: { id: revision.agentId, namespaceId: namespace.id },
+  } as ComputeAgentBinding;
+  await (driver as ManagedOpenShellSandbox).deleteAgent(binding, context.signal);
+  assert.equal(deletes, 0, "an absent Workspace leaves no Sandbox or Provider to delete");
 }
 
 export async function verifyNativeHeldFailureExposure(): Promise<void> {
