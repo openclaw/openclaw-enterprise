@@ -152,7 +152,11 @@ Optional `controlPlane.clusterPort` sets the Kubernetes API egress port (default
 most 253 characters: the existing GatewayClass that Envoy Gateway serves, the
 Secret that holds the `occ` key, and the database CA Secret.
 
-For the `codex` profile, add the reviewed Codex seccomp profile to the base input:
+The `codex` profile uses the Pod's `RuntimeDefault` seccomp profile by default.
+If that blocks the `workspace-write` sandbox, follow the [Codex sandbox checklist](codex-sandbox.md).
+With fixed Pod identities, use a reviewed `Localhost` profile for the dedicated
+Codex Agent by adding its relative path to the base input. Admission-assigned
+Pod identities do not support a `Localhost` profile:
 
 ```json
 {
@@ -382,7 +386,7 @@ the install as ready:
   admin, wildcard DNS and TLS for native admin and the shared cookie parent domain.
 - A default ReadWriteOnce storage class for dedicated Codex workspace claims and
   `runtime.gatewayStorageClassName` for gateway state.
-- For Codex, the configured localhost seccomp profile installed and verified on
+- If you set `runtime.codexSeccompProfile`, install and verify that profile on
   every node selected by `runtime.nodeSelector`.
 - For `stock-box` and managed channel egress, supply Pod, Service and node
   ranges (including public node addresses) in `channels.excludedCidrs`.

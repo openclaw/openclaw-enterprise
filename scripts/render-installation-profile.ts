@@ -2339,6 +2339,13 @@ function buildRendered(
       "controlPlane.podIdentity: admission does not support runtime.codexSeccompProfile.",
     );
   }
+  const codexSeccompProfile =
+    profile.name === "codex" && !admissionIdentity
+      ? optionalString(runtime, ["runtime", "codexSeccompProfile"], diagnostics, {
+          validate: isCodexSeccompProfile,
+          description: "a relative localhost profile path without traversal or unconfined mode",
+        })
+      : undefined;
   const collectorExporterValues = collectorExporter(
     loggingCollector,
     collectorEnabled,
@@ -2606,20 +2613,7 @@ function buildRendered(
             ...(runtime.modelProvider === undefined
               ? {}
               : { modelProvider: sharedModelProvider(runtime, diagnostics) }),
-            ...(profile.name === "codex" && !admissionIdentity
-              ? {
-                  codexSeccompProfile: asString(
-                    runtime,
-                    ["runtime", "codexSeccompProfile"],
-                    diagnostics,
-                    {
-                      validate: isCodexSeccompProfile,
-                      description:
-                        "a relative localhost profile path without traversal or unconfined mode",
-                    },
-                  ),
-                }
-              : {}),
+            ...(codexSeccompProfile === undefined ? {} : { codexSeccompProfile }),
             ...(channelEgress === undefined ? {} : { channelEgress }),
           },
         },
@@ -2827,8 +2821,16 @@ function buildRendered(
     }
   }
   if (profile.name === "codex") {
+    if (codexSeccompProfile !== undefined) {
+      diagnostics.prerequisites.push(
+        "Configured Codex seccomp profile installed and verified on every node selected by runtime.nodeSelector.",
+      );
+    } else if (runtime.codexSeccompProfile === undefined) {
+      diagnostics.warnings.push(
+        "Codex uses RuntimeDefault seccomp when runtime.codexSeccompProfile is omitted. Repository-bound turns or sandboxed commands can fail on nodes whose default profile blocks the Codex sandbox. Verify the Codex sandbox on the selected nodes.",
+      );
+    }
     diagnostics.prerequisites.push(
-      "Configured Codex seccomp profile installed and verified on every node selected by runtime.nodeSelector.",
       "Register a Credential Source in the Agent Namespace. Hosted discovery needs a supported account Source. Select a static Source for direct model delivery.",
     );
     if (Object.keys(managedServiceAccounts).length === 0) {
