@@ -9,6 +9,7 @@ import { postgresAgentAuditState } from "../../apps/controller/src/composition/c
 import type { AgentAuditPage, ComputeDriver } from "../../packages/contracts/src/index.ts";
 import type { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { waitUntil } from "../helpers/wait-for.ts";
+import { createAuditReader, grantAgentPermission } from "./postgres-agent-audit-disclosure-case.ts";
 
 type Fixture = Awaited<ReturnType<typeof createPostgresAgentApp>>;
 
@@ -172,6 +173,22 @@ export async function checkProtectedHttpChat(
     ),
     false,
   );
+  // A second human with only Agent read can follow this chat but cannot open its bodies.
+  const iamPath = `/namespaces/${namespace.id}/iam`;
+  const reader = await createAuditReader(fixture);
+  await grantAgentPermission(fixture, iamPath, agent.id, "read", reader.id);
+  const timeline = await reader.get(`${base}?limit=100&projectionVersion=6`);
+  assert.equal(timeline.statusCode, 200, timeline.body);
+  assert.deepEqual(
+    (timeline.json().data as AgentAuditPage).events.filter(
+      (entry) => entry.requestId === requestId && entry.event === "http_chat",
+    ),
+    rows,
+  );
+  for (const page of [v5, v6, timeline]) {
+    assert.doesNotMatch(page.body, /protected-name\.txt|observed request|observed reply/u);
+  }
+  const captures = [];
   for (const [action, kind] of [
     ["openclaw.agents.chat.admitted", "http_message_list"],
     ["openclaw.agents.chat.completed", "message_output"],
@@ -181,7 +198,24 @@ export async function checkProtectedHttpChat(
     assert.equal(row.provenance, "occ_http_relay");
     const descriptor = row.content?.find((item) => item.kind === kind);
     assert.ok(descriptor && "ref" in descriptor && descriptor.ref);
-    const disclosed = await inject("GET", `${base}/${row.id}/content/${descriptor.ref}`);
+    assert.equal(row.actorId, fixture.principal.id);
+    const path = `${base}/${row.id}/content/${descriptor.ref}`;
+    // Even the sender needs a separate grant to open captured messages.
+    for (const denied of [await inject("GET", path), await reader.get(path)]) {
+      assert.equal(denied.statusCode, 403);
+      assert.equal(denied.json().data, undefined);
+    }
+    captures.push({ path, kind });
+  }
+  const { grant } = await grantAgentPermission(
+    fixture,
+    iamPath,
+    agent.id,
+    "read_audit_content",
+    reader.id,
+  );
+  for (const { path, kind } of captures) {
+    const disclosed = await reader.get(path);
     assert.equal(disclosed.statusCode, 200, disclosed.body);
     const plain = disclosed.json().data.content as string;
     if (kind === "http_message_list") {
@@ -193,7 +227,12 @@ export async function checkProtectedHttpChat(
       assert.equal(plain, "observed reply");
     }
   }
-  assert.ok(!v6.body.includes("protected-name.txt") && !v6.body.includes("observed request"));
+  const revoked = await inject("DELETE", `${iamPath}/access-bindings/${grant.json().data.id}`);
+  assert.equal(revoked.statusCode, 204, revoked.body);
+  assert.equal((await reader.get(base)).statusCode, 200);
+  for (const { path } of captures) {
+    assert.equal((await reader.get(path)).statusCode, 403);
+  }
   assert.equal(calls, 1);
   // A sparse controller stays warm without any preceding policy or chat request.
   await new Promise<void>((resolve) => setTimeout(resolve, 10_100));

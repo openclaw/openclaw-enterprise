@@ -983,13 +983,15 @@ test("Agent detail hides sharing instead of showing an error to non-administrato
   const configuration = page.getByRole("tab", { name: "Configuration", selected: true });
   await configuration.waitFor();
   assert.equal(await page.getByRole("tab", { name: "Access" }).count(), 0);
-  // The arrow keys skip the hidden Access tab: End and wrapping stop at Deployment.
+  // With Access hidden, Audit log is the last tab and wraps to Configuration.
   const focused = () => page.evaluate(() => globalThis.document.activeElement?.textContent);
   await configuration.focus();
   await page.keyboard.press("End");
-  assert.equal(await focused(), "Deployment");
+  assert.equal(await focused(), "Audit log");
   await page.keyboard.press("ArrowRight");
   assert.equal(await focused(), "Configuration");
+  await page.keyboard.press("ArrowLeft");
+  assert.equal(await focused(), "Audit log");
   await page.keyboard.press("ArrowLeft");
   assert.equal(await focused(), "Deployment");
 });

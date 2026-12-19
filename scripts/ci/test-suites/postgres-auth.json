@@ -24,6 +24,7 @@
     "tests/integration/postgres-password-default.test.ts",
     "tests/integration/postgres-oidc-admin-scope.test.ts",
     "tests/integration/postgres-agent-access-display-names.test.ts",
+    "tests/integration/postgres-agent-audit-console.test.ts",
     "tests/integration/postgres-oidc-cookie-commit.test.ts",
     "tests/integration/postgres-sign-in-result-processes.test.ts",
     "tests/integration/postgres-sign-in-unmatched-callbacks.test.ts",
@@ -83,6 +84,13 @@
         "PostgreSQL native browser launch rechecks parent expiry after waiting for the Namespace",
         "PostgreSQL native browser shutdown drains an in-flight launch without returning access",
         "PostgreSQL host-only relaunch preserves an existing socket only for the same parent and revision"
+      ]
+    },
+    {
+      "path": "tests/integration/postgres-agent-audit-console.test.ts",
+      "ownership": { "scenario": "observability/trace-audit" },
+      "expectedTests": [
+        "Agent readers need a separate grant for protected content on PostgreSQL audit pages"
       ]
     },
     {

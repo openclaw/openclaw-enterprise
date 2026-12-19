@@ -225,10 +225,23 @@ against the account method. Flat OIDC omits this ID. Stop if evidence is incompl
 
 ## Read an Agent’s audit events
 
-Sign in with a human account. Ask an Installation administrator to
+Sign in with a human account. To read audit metadata, you need `read` on
+the active Agent or a direct `read_audit` grant on that Agent.
+
+Opening linked or captured content always requires an additional direct
+`read_audit_content` grant, even for your own messages. It can reveal other
+users’ messages and tool data. Ask an administrator to
 [bind a Namespace Role](../../reference/authorization.md#manage-namespace-policy)
-with `read_audit` directly to your Principal and the Agent. OCC checks the grant
-on every page.
+directly to your Principal on the Agent. OCC checks every request. A
+`read_audit` Restriction blocks both reads. A `read_audit_content` Restriction
+blocks content only.
+
+The Console also needs ordinary `read` access to the Namespace and Agent.
+Open **Agents**, select the Agent and choose **Audit log**.
+The log covers all versions. Use **Change window** for an earlier UTC end
+time. Search and filters cover loaded metadata only. Choose **Load older
+events** to include more of the same window. Open an action for related
+events and **View** for an available protected item.
 
 Send `GET /namespaces/{namespaceId}/agents/{agentId}/audit-events`. The response
 returns Agent lifecycle, HTTP chat, runtime, API read, and worker records for a
@@ -257,8 +270,7 @@ change capture, normal chat, runtime logs or tool execution.
 
 Capture defaults off. Check the [Installation policy](../../reference/api.md#get-installationauditcapturepolicy)
 and the [effective Namespace policy](../../reference/api.md#get-namespacesnamespaceidauditcapturepolicy).
-With direct `read_audit` and `read_audit_content` grants, request the event page
-with `projectionVersion=6`. Use the event ID and a descriptor’s `ref` to
+Request the event page with `projectionVersion=6`. Use the event ID and a descriptor’s `ref` to
 [read the encrypted record](../../reference/api.md#get-namespacesnamespaceidagentsagentidauditeventsauditeventidcontentref).
 OCC decrypts it for the authorized response. A descriptor can remain after expiry.
 
@@ -274,11 +286,8 @@ Deploy a new revision to use the current default with a new ConfigMap.
 
 ### Open a linked message or tool content
 
-Ask an Installation administrator to grant your human Principal both
-`read_audit` and `read_audit_content` directly on the Agent (one Role can
-contain both). `read_audit_content` grants access to linked turn user messages
-and permitted `tool_content.linked` fields, including chats started by other
-users.
+The [Agent audit access rules](#read-an-agents-audit-events) also apply to
+linked user messages and permitted `tool_content.linked` fields.
 
 1. List the Agent's audit events and find a turn with `details.messageLink: linked`
    or a `tool_content.linked` event. Other events return `404` without a `reason`.
@@ -321,7 +330,7 @@ the completion. `messageLink` is `linked`, `input_hidden`, `input_blocked`,
 
 | Status | What to check                                                                                                                                                                                   |
 | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `403`  | Check both direct grants on this Agent.                                                                                                                                                         |
+| `403`  | Check metadata access, the direct `read_audit_content` grant and audit Restrictions on this Agent.                                                                                              |
 | `404`  | `revision_unavailable`: event's revision cannot serve the lookup. `message_unavailable`: history cannot return eligible turn text (≤ 64 KiB) or permitted tool fields. Neither proves deletion. |
 | `501`  | Installation must use Native IAM, PostgreSQL, and Control Plane audit with managed Gateway routing.                                                                                             |
 | `503`  | Gateway lookup, the read transaction or a required receipt failed. A lost reply can leave a committed receipt.                                                                                  |

@@ -1198,7 +1198,14 @@ function retainMountedView(returnControl: Element | null, scrollY = window.scrol
   // The mounted view's own node, never another page shown in its place: an Agent page renders
   // hidden behind the page that stands in for it (finding 1542).
   const view = mountedViewState?.view ?? null;
-  if (!owner || mountedRouteKey === null || !view?.isConnected || view.hidden) {
+  // A history snapshot, even a detached clone, must never contain audit evidence.
+  if (
+    !owner ||
+    mountedRouteKey === null ||
+    !view?.isConnected ||
+    view.hidden ||
+    view.querySelector(".agent-audit")
+  ) {
     return;
   }
   const state =
@@ -3566,6 +3573,7 @@ async function loadPage({
           ...agentContext,
           namespaceId: selectedNamespace,
           agentId: current.agentId,
+          currentViewSignal: () => lifetime.signal,
           onRechecked: (handler) => viewState.rechecked.add(handler),
           onProtectedReadDenied(error, receipt) {
             if (viewIsCurrent()) {
@@ -4309,7 +4317,8 @@ async function revalidateMountedAgent(current: Route) {
       ) {
         return { ...rechecked, reload: true };
       }
-      if (current.url.searchParams.get("tab") !== "workspace") {
+      const tab = current.url.searchParams.get("tab");
+      if (tab !== "workspace") {
         const selected =
           current.url.searchParams.get("revision") ?? agent.activeRevisionId ?? "draft";
         const snapshotPath =
@@ -4355,8 +4364,13 @@ async function revalidateMountedAgent(current: Route) {
                   (responseFields(meta).nextCursor ?? null) === null &&
                   !data.some((item) => responseFields(item).id === selected),
               ))));
+        // Audit is independent of a version, but a previously opened tab may still hold its data.
         const snapshotRead = shownUnreadable()
-          .then((unreadable) => (unreadable || !isCurrent() ? undefined : request(snapshotPath)))
+          .then((unreadable) =>
+            unreadable || !isCurrent() || (tab === "audit" && !snapshotWasReadable)
+              ? undefined
+              : request(snapshotPath),
+          )
           .catch((error: unknown) => {
             // Initial admission can show an Agent with its draft Configuration denied. Keep
             // that same refusal, but scrub a page whose previously readable data was revoked.

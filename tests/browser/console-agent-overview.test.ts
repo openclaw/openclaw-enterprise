@@ -5490,6 +5490,7 @@ test("Share Agent is on the Access tab, not the overview", async (t) => {
     "Policy denials",
     "Deployment",
     "Logs",
+    "Audit log",
     "Access",
   ]);
   assert.equal(await page.getByRole("heading", { name: "Share Agent" }).count(), 0);

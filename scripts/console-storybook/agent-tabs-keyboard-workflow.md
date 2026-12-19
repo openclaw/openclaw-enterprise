@@ -11,7 +11,8 @@ Enter to open. Use the keyboard, not the mouse.
    address keeps its `tab=`.
 3. Press End, then Enter. **Access** opens, the address shows
    `tab=access`, and the strip marks it selected. To open **Workspace files**
-   from Access, press Left five times, then Enter. The address shows `tab=workspace`.
+   from Access, press Left past **Audit log** until **Workspace files** has
+   focus, then Enter. The address shows `tab=workspace`.
 4. Go Back once for each tab you opened. **Configuration** is selected again
    and focus moves to it.
 5. Press End, then Tab and Shift+Tab. Focus returns to the selected tab, not
@@ -20,6 +21,25 @@ Enter to open. Use the keyboard, not the mouse.
    fades while more tabs are past it, and after scrolling to the end only the
    left edge fades. Press End: the focused tab scrolls into view clear of the
    fade, and stays in view if you resize again.
+
+## Investigate an audit decision
+
+1. Open **Pages → Agent detail → Audit Log** and **Audit log on phone**.
+   Check the time, action, Principal, Agent and outcome for each event. Tab through
+   search, **Action**, **Outcome** and **Clear filters**.
+   Filter **Outcome** to **Denied**. Press Enter on **Policy decision**.
+2. In **Related events**, open **Turn started** and choose **View** to
+   see the request for LT-918. Open the first **Tool call requested**.
+   The message disappears. View the arguments for 84 Finance laptops,
+   then the related **Tool call result observed** for LT-918.
+3. Choose **Back to events**. The denied row regains focus and the filter
+   stays set. Clear it and choose **Load older events**. Check that the
+   window stays fixed and search includes the newly loaded rows.
+4. Compare **Audit Empty**, **Audit Incomplete**, **Audit Denied**, and
+   **Audit Unavailable**. **Audit Incomplete** shows the refusal when
+   prior restrictions are unknown. In **Audit Content Denied**, confirm
+   the event explains the separate content grant. Choose **View** and confirm
+   the Console clears the evidence and offers to reload the timeline.
 
 ## Keep Refresh in view when deployment fails
 
