@@ -10183,8 +10183,8 @@ export class KubernetesComputeDriver implements ComputeDriver {
       role === "gateway"
         ? GATEWAY_STOP_TIMEOUT_MS + REQUEST_TIMEOUT_MS
         : WORKLOAD_TERMINATION_TIMEOUT_MS;
-    const deadline = Date.now() + timeoutMs;
-    let yieldCheckedAt: number | undefined;
+    const deadline = performance.now() + timeoutMs;
+    let nextYieldCheck = 0;
     for (;;) {
       signal.throwIfAborted();
       const observed = asRecord(
@@ -10219,7 +10219,8 @@ export class KubernetesComputeDriver implements ComputeDriver {
       if (observed.items.length === 0) {
         return;
       }
-      if (Date.now() >= deadline) {
+      const now = performance.now();
+      if (now >= deadline) {
         throw new DependencyUnavailableError(
           "The AgentRevision workload Pods did not terminate before the deadline.",
         );
@@ -10227,11 +10228,8 @@ export class KubernetesComputeDriver implements ComputeDriver {
       // A refused candidate's stop does not hold the serial worker while its Pods terminate, nor
       // does an ordinary stop while its Gateway drains: other Work runs, and the next pass repeats
       // the whole stop (findings 1022 and 1088).
-      if (
-        yieldCheckedAt === undefined ||
-        Date.now() - yieldCheckedAt >= WORKLOAD_TERMINATION_YIELD_CHECK_MS
-      ) {
-        yieldCheckedAt = Date.now();
+      if (now >= nextYieldCheck) {
+        nextYieldCheck = now + WORKLOAD_TERMINATION_YIELD_CHECK_MS;
         if (await computeStopShouldYield(role)) {
           throw new ComputeStopYieldedError(
             "The AgentRevision workload Pods are still terminating; other work is waiting.",
