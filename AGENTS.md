@@ -319,11 +319,10 @@ to keep main guides focused and route edge-case diagnostics to troubleshooting.
 
 ## Deferred implementation
 
-Add a concise `TODO` immediately beside code that exists temporarily because a
-feature is unimplemented or work is deferred. Explain what is missing and name
-the milestone, capability, or removal condition that will replace it. Remove
-the comment when that work is implemented. Do not label permanent security
-boundaries or intentional architecture as temporary.
+Track deferred work in its issue or implementation plan. Name the missing
+capability and the condition for replacing temporary code. Preserve a source
+`TODO` when a verified tool consumes it. Keep permanent security boundaries
+and intentional architecture distinct from deferred work.
 
 ## Implementation specifications
 
@@ -408,12 +407,14 @@ Use `tests/fixtures/synthetic-credential-url.mjs` to construct synthetic credent
   skip the affected integration explicitly or report the verification gap.
   Never replace missing infrastructure with a self-fulfilling fake and claim
   the original integration passed.
-- When a test outcome is not obvious, add a concise comment explaining the
-  expected behavior, business invariant, or security boundary.
-- In integration tests, add concise comments before non-obvious setup,
-  verification, or state transitions to explain the scenario being simulated,
-  the outcome being proved, and its business or security significance. Explain
-  intent and invariants; do not narrate obvious syntax.
+- Express intent through names, types and control flow. Omit explanatory source
+  and test comments. Name integration scenarios and setup helpers for the
+  business or security boundary they exercise. Test important invariants by
+  asserting the observable outcome at each affected transition.
+- During comment cleanup, keep legal notices, shebangs, required compiler,
+  type, lint, build and coverage directives, and comments a verified tool
+  reads. Preserve public documentation, runtime strings and fixture contents.
+  Remove trailing whitespace and extra blank lines left by a deleted comment.
 
 ## Running integration tests
 
