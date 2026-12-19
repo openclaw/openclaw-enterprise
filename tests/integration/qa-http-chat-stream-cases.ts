@@ -386,6 +386,19 @@ export function registerQaHttpChatStreamCases() {
         statusClass: "2xx",
       },
       {
+        name: "CR-delimited application error before DONE",
+        respond(response, _actor, planted) {
+          response.writeHead(200, { "Content-Type": "text/event-stream" });
+          response.end(
+            "data: " + JSON.stringify({ error: { message: planted } }) + "\r\r" + doneFrame,
+          );
+        },
+        primary: /must not report an application error/,
+        stage: "verification",
+        reason: "application-error",
+        statusClass: "2xx",
+      },
+      {
         name: "application error retains priority over invalid choice",
         respond(response, _actor, planted) {
           response.writeHead(200, { "Content-Type": "text/event-stream" });
@@ -523,11 +536,23 @@ export function registerQaHttpChatStreamCases() {
 
   test("QA HTTP chat requires a complete event ahead of the terminal read", async (t) => {
     const chunk = completionFrame("40");
-    const done = "data: [DONE]\n\n";
-    for (const [name, reads] of [
-      ["buffered", [chunk + done]],
-      ["partial first event", [chunk.slice(0, -1), chunk.slice(-1) + done]],
-      ["comment and empty event", [": keep-alive\n\ndata:\n\n", chunk + done]],
+    const crField = completionFrame("40", "\r");
+    // The CR completes a line in its own read. A later LF cannot dispatch an event or delay DONE.
+    for (const [name, reads, incremental] of [
+      ["fragmented CR", [crField, "\r", "data: [DONE]\r", "\r"], true],
+      ["split blank-line CRLF", [completionFrame("40", "\r\n\r"), "\ndata: [DONE]\r\n\r\n"], true],
+      [
+        "mixed endings",
+        [completionFrame("4", "\n\r"), completionFrame("0", "\r\r\n") + doneFrame],
+        true,
+      ],
+      ["buffered", [chunk + doneFrame], false],
+      ["buffered except for the final LF", [chunk + "data: [DONE]\r\n\r", "\n"], false],
+      ["partial first event", [chunk.slice(0, -1), chunk.slice(-1) + doneFrame], false],
+      ["only a CR-terminated field", [crField, "\r" + doneFrame], false],
+      ["only a CRLF field", [crField + "\n", "\r\n" + doneFrame], false],
+      ["only a split CRLF field", [crField, "\n", "\r\n" + doneFrame], false],
+      ["comment and empty event", [": keep-alive\n\ndata:\n\n", chunk + doneFrame], false],
     ] as const) {
       await t.test(name, async (control) => {
         const result = await observeLoopback(
@@ -537,7 +562,7 @@ export function registerQaHttpChatStreamCases() {
         assert.equal(result.answer, "40");
         assert.equal(result.malformed, false);
         assert.equal(result.done, true);
-        assert.equal(result.incremental, false);
+        assert.equal(result.incremental, incremental);
       });
     }
   });
@@ -620,6 +645,7 @@ export function registerQaHttpChatStreamCases() {
     const done = "data: [DONE]\n\n";
     for (const [name, tail, terminated] of [
       ["incomplete terminal frame", "data: [DONE]\n", false],
+      ["terminal field without a blank line", "data: [DONE]\r", false],
       ["garbage after terminal frame", done + "garbage\n\n", true],
       ["malformed payload before terminal frame", "data:{broken\n\n" + done, true],
     ] as const) {
