@@ -269,17 +269,7 @@ func TestOrdinaryDeployHTTPFailure(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			body := []byte(test.body)
 			if test.badChecksum {
-				var buf bytes.Buffer
-				compressed := gzip.NewWriter(&buf)
-				if _, err := compressed.Write(body); err != nil {
-					t.Fatal(err)
-				}
-				if err := compressed.Close(); err != nil {
-					t.Fatal(err)
-				}
-				// The reader can return the entire JSON document before rejecting the checksum.
-				body = buf.Bytes()
-				body[len(body)-8] ^= 1
+				body = gzipWithBadChecksum(t, body)
 			}
 			var calls atomic.Int32
 			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -323,6 +313,22 @@ func TestOrdinaryDeployHTTPFailure(t *testing.T) {
 			}
 		})
 	}
+}
+
+func gzipWithBadChecksum(t *testing.T, body []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	compressed := gzip.NewWriter(&buf)
+	if _, err := compressed.Write(body); err != nil {
+		t.Fatal(err)
+	}
+	if err := compressed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// The reader can return the entire JSON document before rejecting the checksum.
+	data := buf.Bytes()
+	data[len(data)-8] ^= 1
+	return data
 }
 
 func TestOrdinaryDeployAuditLookup(t *testing.T) {
@@ -445,6 +451,114 @@ func TestNamespaceCreateLostResponseAdvisesCheckingNamespaces(t *testing.T) {
 	}
 	if strings.Contains(notices, name) || strings.Contains(notices, existing) {
 		t.Error("the recovery notice echoed a create argument")
+	}
+}
+
+func TestNamespaceCreateHTTPFailure(t *testing.T) {
+	const unknown = "The operation outcome is unknown. Do not retry automatically; inspect current state before a deliberate new action."
+	for _, status := range []int{http.StatusRequestTimeout, http.StatusServiceUnavailable, http.StatusTooManyRequests} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			var calls atomic.Int32
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if r.Method != http.MethodPost || r.URL.RequestURI() != "/namespaces" {
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.RequestURI())
+				}
+				w.Header().Set("Retry-After", "7")
+				w.WriteHeader(status)
+				if status == http.StatusServiceUnavailable {
+					_, _ = io.WriteString(w, `{"error":{"code":"DEPENDENCY_UNAVAILABLE","message":"`+unknown+`"}}`)
+				}
+			})
+			out, notices, err := runOCCAgainst(t, handler, "--ca-bundle=", "namespace", "create", "team-support")
+			if calls.Load() != 1 || out != "" {
+				t.Fatalf("requests = %d, stdout = %q, want one POST and no output", calls.Load(), out)
+			}
+			assertMutationDelay(t, err, status)
+			if status == http.StatusServiceUnavailable && !strings.Contains(err.Error(), "DEPENDENCY_UNAVAILABLE: "+unknown) {
+				t.Errorf("lost OCC's original diagnostic: %v", err)
+			}
+			if status == http.StatusTooManyRequests {
+				if notices != "" {
+					t.Errorf("unexpected recovery notice on rate limit: %q", notices)
+				}
+			} else if !strings.Contains(notices, "Do not resend") || !strings.Contains(notices, "occ namespace list") || !strings.Contains(notices, "occ namespace get ID") {
+				t.Errorf("missing Namespace recovery guidance: %q", notices)
+			}
+		})
+	}
+	testUnreadableCreation(t, "/namespaces", []string{"namespace", "create", "team-support"},
+		"Do not resend", "occ namespace list", "occ namespace get ID")
+}
+
+func testUnreadableCreation(t *testing.T, path string, args []string, guidance ...string) {
+	t.Helper()
+	const id = "req_11111111-1111-4111-8111-111111111111"
+	for _, test := range []struct {
+		name   string
+		status int
+		cause  error
+	}{
+		{"truncated 408", http.StatusRequestTimeout, io.ErrUnexpectedEOF},
+		{"truncated 503", http.StatusServiceUnavailable, io.ErrUnexpectedEOF},
+		{"503 with invalid gzip checksum", http.StatusServiceUnavailable, gzip.ErrChecksum},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			// Even valid JSON is not a usable diagnostic if the body read fails.
+			body := []byte(`{"error":{"code":"DEPENDENCY_UNAVAILABLE","message":"untrusted-value"},"meta":{"requestId":"` + id + `"}}`)
+			if test.cause == gzip.ErrChecksum {
+				body = gzipWithBadChecksum(t, body)
+			}
+			var calls atomic.Int32
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if r.Method != http.MethodPost || r.URL.RequestURI() != path {
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.RequestURI())
+				}
+				w.Header().Set("Retry-After", "7")
+				w.Header().Set("X-Request-ID", id)
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				if test.cause == gzip.ErrChecksum {
+					w.Header().Set("Content-Encoding", "gzip")
+				} else {
+					w.Header().Set("Content-Length", "512")
+				}
+				w.WriteHeader(test.status)
+				_, _ = w.Write(body)
+			})
+			out, notices, err := runOCCAgainst(t, handler, append([]string{"--ca-bundle="}, args...)...)
+			if calls.Load() != 1 || out != "" {
+				t.Fatalf("requests = %d, stdout = %q, want one POST and no output", calls.Load(), out)
+			}
+			assertMutationDelay(t, err, test.status)
+			var unconfirmed *occclient.UnconfirmedMutationError
+			if !errors.Is(err, test.cause) || !errors.As(err, &unconfirmed) || unconfirmed.RequestID != "" {
+				t.Errorf("want an unconfirmed result wrapping %v without an audit ID, got %v", test.cause, err)
+			}
+			if strings.Contains(notices+err.Error(), "untrusted-value") || strings.Contains(notices, id) {
+				t.Errorf("used an unreadable response: %q, %v", notices, err)
+			}
+			for _, want := range guidance {
+				if !strings.Contains(notices, want) {
+					t.Errorf("missing %q in recovery guidance: %q", want, notices)
+				}
+			}
+		})
+	}
+}
+
+func assertMutationDelay(t *testing.T, err error, status int) {
+	t.Helper()
+	var apiErr *occclient.APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != status || apiErr.RetryAfter != 7*time.Second {
+		t.Fatalf("error = %v, want HTTP %d with the original delay", err, status)
+	}
+	if status == http.StatusTooManyRequests {
+		if !strings.Contains(err.Error(), "Retry after 7s.") {
+			t.Errorf("missing rate limit guidance: %v", err)
+		}
+	} else if !strings.Contains(err.Error(), "Retry-After delay of 7s") || strings.Contains(err.Error(), "Retry after ") {
+		t.Errorf("want the delay without a retry instruction: %v", err)
 	}
 }
 

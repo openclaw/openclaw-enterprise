@@ -300,8 +300,11 @@ requires a deliberate later deployment through ordinary `deploy`, not a blind re
 
 `internal/occcli/cli.go:application.firstDeploymentRecoveryNotice` preserves the
 original POST error and prints a read-only recovery command for an uncertain
-transport result, invalid receipt, HTTP `408`, or `5xx`. A typed network dial
-failure omits this hint. `internal/occclient/client.go:validateFirstDeploymentReceipt`
+transport result, invalid receipt, HTTP `408`, or `5xx`. For those HTTP errors,
+`internal/occclient/client.go:Client.postCreation` keeps the status and any
+`Retry-After` delay even if it cannot read the body. It wraps the read error
+without recommending another deployment. A typed network dial failure
+omits the recovery hint. `internal/occclient/client.go:validateFirstDeploymentReceipt`
 validates the receipt's
 six fields and matches its Namespace, Agent, Configuration, and generation to the
 request for POST and non-null recovery GET replies. A null GET remains a receipt
