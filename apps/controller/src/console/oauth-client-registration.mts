@@ -180,12 +180,12 @@ function signingClientFields(template: JwtBearerTemplate) {
         "): " +
         (oauthMetadata.scopes.join(", ") || "None requested"),
     ),
-    destinations.some(({ methods }) => methods?.includes("POST"))
+    destinations.every(({ methods }) => methods?.length)
       ? null
       : element(
           "p",
           { className: "hint" },
-          "No model access. To use this client for inference, allow POST on the model endpoint before registering.",
+          "Direct API access requires methods on every destination. Paths without methods allow only Plugin-declared HTTP requests, including writes. MCP and inference require POST.",
         ),
     element(
       "details",
@@ -195,7 +195,7 @@ function signingClientFields(template: JwtBearerTemplate) {
         element(
           "div",
           { className: "resource-id" },
-          (methods?.join(", ") ?? "No model access") + " " + host + ":" + port + path,
+          (methods?.join(", ") ?? "Plugin-declared HTTP only") + " " + host + ":" + port + path,
         ),
       ),
     ),

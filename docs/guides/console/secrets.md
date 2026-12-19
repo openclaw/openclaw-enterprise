@@ -14,7 +14,9 @@ You need Source `create` in a ready Namespace.
 3. For a static Source, enter a name and value and select **Create Source**.
    For [Google workload identity](google-workload-identity.md), an Installation
    administrator enters the target service account email instead of a key.
-   For OAuth, follow the sign-in or [consent steps](../../reference/connection-templates.md#connect-an-account).
+   For [JWT Bearer](../../reference/credential-sources/jwt-bearer.md#enroll-a-namespace-source),
+   an Installation administrator selects a registered signing Client.
+   For browser OAuth, follow the [consent steps](../../reference/connection-templates.md#connect-an-account).
 
 If the result is uncertain, select **Refresh** before trying again. If you
 cannot see the Source, ask an operator to check whether the owner stored the
@@ -26,9 +28,9 @@ Agent needs the credential. This requires `operate` on that Source.
 
 For direct API access, open **Direct API credentials** on the Agent. Select
 the Source and name its placeholder, for example `REPORTS_TOKEN`. Check
-[all requests on the Template](../../reference/credential-sources.md#bind-a-source-to-an-agent)
-before you deploy. A Google service account does not need a Model Provider
-to call an API.
+[approved requests](../../reference/credential-sources.md#bind-a-source-to-an-agent)
+before you deploy. A service account needs no Model Provider for direct or
+[Plugin access](../topics/openclaw-plugins.md#select-a-plugin-and-account).
 
 For [saved Model Providers](../../reference/drivers/kubernetes-compute/model-provider.md#saved-model-providers),
 select a Source under **Model credential** in Create Agent. To enter a key or

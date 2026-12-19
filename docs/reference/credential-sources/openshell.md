@@ -16,12 +16,13 @@ The paired Sandbox still needs [production isolation work](../drivers/openshell-
 Keep Agent traffic separate from Gateway management RPCs and review the
 [verification limits](#verification-limits) before rollout.
 
-| Credential                            | Supported configuration                                                        |
-| ------------------------------------- | ------------------------------------------------------------------------------ |
-| [Static Source](#static-sources)      | A generic key, an OpenAI API key or a Codex PAT                                |
-| [Template OAuth](#oauth-accounts)     | Manual or MCP Template and a public or confidential Client at a trusted issuer |
-| [Codex device login](#oauth-accounts) | Enrollment and renewal with the built-in preset                                |
-| [GitHub App](#github-app-custody)     | A Namespace Client and short-lived repository tokens that OpenShell renews     |
+| Credential                                            | Supported configuration                                                        |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------ |
+| [Static Source](#static-sources)                      | A generic key, an OpenAI API key or a Codex PAT                                |
+| [Template OAuth](#oauth-accounts)                     | Manual or MCP Template and a public or confidential Client at a trusted issuer |
+| [JWT Bearer](jwt-bearer.md#tokenservice-requirements) | A Namespace signing Client and a compatible Template                           |
+| [Codex device login](#oauth-accounts)                 | Enrollment and renewal with the built-in preset                                |
+| [GitHub App](#github-app-custody)                     | A Namespace Client and short-lived repository tokens that OpenShell renews     |
 
 See [Agent and Plugin limits](../credential-sources.md#implementation-status).
 
@@ -145,7 +146,7 @@ but cannot use or update them.
 ## Direct bindings
 
 A [direct Template binding](../credential-sources.md#bind-a-source-to-an-agent)
-to a static or OAuth Source attaches the Source's own Provider. The Gateway
+attaches the static, browser OAuth or JWT Bearer Source’s own Provider. The Gateway
 delivers each rotation and renewal itself. OCC does not recheck the Agent's
 permissions then, so removing its `operate` grant does not end access.
 [Withdraw the binding](withdrawal.md) to stop it.

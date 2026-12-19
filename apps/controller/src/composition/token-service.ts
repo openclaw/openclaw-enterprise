@@ -465,6 +465,7 @@ export async function installTokenServiceDriver(
         const isDirectToken =
           pushedBinding?.consumer.kind === "credential_source" &&
           (source.type === "gcp-workload-identity" ||
+            source.type === "oauth2-jwt-bearer" ||
             (source.type === "oauth2-refresh-token" &&
               source.consent.kind === "connection_template" &&
               source.consent.revocationRequestedBy === undefined &&

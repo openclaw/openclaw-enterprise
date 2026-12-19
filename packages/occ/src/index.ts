@@ -2,6 +2,7 @@ export {
   CONNECTION_CALLBACK_PATH,
   connectionCallbackPath,
   matchesPluginTemplate,
+  templateSourceType,
 } from "./oauth-template.ts";
 export { OpenClawController } from "./controller.ts";
 export { decodePluginArchive } from "./plugin-releases.ts";

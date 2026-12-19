@@ -2,7 +2,8 @@
 
 Use **Credentials → Connection templates → OAuth → JWT Bearer (service account)**
 to configure a signed grant instead of browser consent. No callback is needed.
-The grant type cannot change after you save the Template.
+You can attach the Source directly or select it for a Plugin without a Model
+Provider. The grant type cannot change after you save the Template.
 
 ## Configure the Template
 
@@ -13,10 +14,19 @@ sets the token URL and audience, omits the subject and puts scopes in the
 assertion. Add the scopes your service needs. You can edit these settings
 for another issuer.
 
-For [saved Model Providers](../drivers/kubernetes-compute/model-provider.md#saved-model-providers),
-use an Installation-wide Template. Approve the inference `POST` in
-`destinations`, not the token endpoint. The signing Client can still be
-Namespace-scoped.
+In `destinations`, approve the requests that can receive the access token,
+not the endpoint that issues it.
+
+- **Direct API:** Specify HTTP methods on every destination. Review the
+  [direct binding limits](../credential-sources.md#bind-a-source-to-an-agent).
+- **HTTP Plugin:** The Plugin must declare each request. If you omit `methods`
+  on a destination, every method the Plugin declares there can qualify,
+  including writes. This option applies only to HTTP Plugins.
+- **Managed MCP:** Explicitly allow `POST` to the MCP server path.
+  Approve any additional methods needed for [tool discovery](../drivers/plugin.md#credential-slots).
+- **[Saved Model Provider](../drivers/kubernetes-compute/model-provider.md#saved-model-providers):**
+  Use an Installation-wide Template and explicitly allow the inference `POST`.
+  The signing Client can still be Namespace-scoped.
 
 ## TokenService requirements
 
@@ -53,8 +63,23 @@ permission can select the Template and Client in **Create Credential Source** or
 `name`, `connectionTemplateId` and `clientId` at
 `POST /namespaces/{namespaceId}/credential-sources`.
 
-Select the ready Source for a saved Model Provider. Both the Client's approved
-version and the current Template must allow the inference request.
-A JWT Bearer Source does not grant direct or Plugin access.
 If issuance fails before OCC saves the Source, correct the settings and retry.
 After an uncertain save, check the Source list first.
+
+## Use the Source on an Agent
+
+Choose the ready Source under **Direct API credentials**, in a
+[Plugin credential slot](../../guides/topics/openclaw-plugins.md#select-a-plugin-and-account)
+or under **Model credential** for a saved provider. For direct access, assign
+a placeholder such as `REPORTS_TOKEN`. The Agent receives neither the signing
+key nor the signed assertion.
+
+OCC permits only requests that both the signing Client’s saved Template
+version and the current version allow. It checks host, port, path and method.
+For example, if the Client approved `GET` and `PUT` on `/reports` and an
+administrator changes the Template to `GET` and `POST`, only `GET` remains.
+OCC rejects a binding with no approved requests.
+
+Each Agent revision keeps its approved requests across token renewals.
+Deploy a new revision to apply a narrower Template. To expand access beyond
+the Client’s approval, register a new Client and enroll a new Source.

@@ -126,9 +126,10 @@ Managed package settings use a separate scope:
 
 See an [example of per-server selection](../namespace-plugin-releases.md#hosted-mcp-servers).
 Select the release digest and eligible Source from Agent plugin capabilities.
-For Google Workspace and Slack, use an OAuth Source whose Template matches
-the server URL, issuer and resource, or a static bearer whose Template permits
-POST to the server. Loading tools requires Source authorization and API
+For managed MCP, use browser OAuth with a matching server URL, issuer and
+resource, or select a static or [service account Source](plugin.md#credential-slots)
+that explicitly permits `POST` to the server. Verify that the server accepts
+the selected credential. Loading tools requires Source authorization and API
 connectivity to the server. See [Connection Templates](../connection-templates.md)
 and [Agent Source grants](../credential-sources.md#bind-a-source-to-an-agent).
 

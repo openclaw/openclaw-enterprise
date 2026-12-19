@@ -2,9 +2,10 @@ import {
   ANY_EXECUTABLE,
   credentialHeader,
   intersectCredentialRequests,
+  isAuthorizationCodeTemplate,
+  type PluginCredentialTemplate,
   pathCovered,
   validRequestPath,
-  type ConnectionTemplateVersion,
   type CredentialSource,
   type CredentialSourceReference,
   type CredentialInjectionRule,
@@ -152,7 +153,7 @@ export function publicMcpEndpoints({
 export function pluginCredentialRequests(
   description: PluginDeploymentDescription,
   account: PluginCredentialConnection,
-  template: ConnectionTemplateVersion | undefined,
+  template: PluginCredentialTemplate | undefined,
   managedMcpBinaries?: readonly string[],
 ): readonly CredentialInjectionRule[] {
   const tools = new Map(description.tools.map((tool) => [tool.id, tool]));
@@ -187,7 +188,10 @@ export function pluginCredentialRequests(
     const { requestPolicy, host, ports } = rule.match;
     if (requestPolicy?.type === "http") {
       // Narrow each operation separately so overlapping declarations retain their headers.
-      for (const match of intersectCredentialRequests([rule.match], template.destinations)) {
+      for (const match of intersectCredentialRequests(
+        [rule.match],
+        template.httpDestinations ?? template.destinations,
+      )) {
         allowed.push({ ...match, presentation });
       }
       continue;
@@ -209,7 +213,7 @@ export function pluginCredentialRequests(
       (destination) =>
         destination.host === host &&
         destination.port === port &&
-        (template.mode === "oauth"
+        (isAuthorizationCodeTemplate(template)
           ? template.oauthMetadata.setup === "mcp_discovery" && destination.path === path
           : destination.methods?.includes("POST") && pathCovered(path, destination.path)),
     );
@@ -248,7 +252,7 @@ export function pluginCredentialRequests(
 
 export function validatePluginRequestAuthority(
   descriptions: ReadonlyMap<string, PluginDeploymentDescription>,
-  templates: ReadonlyMap<string, ConnectionTemplateVersion>,
+  templates: ReadonlyMap<string, PluginCredentialTemplate>,
 ): void {
   for (const description of descriptions.values()) {
     for (const accounts of Object.values(description.credentials)) {

@@ -1838,6 +1838,7 @@ export type {
 } from "./drivers/plugin/import-package.ts";
 export type {
   PluginDriver,
+  PluginCredentialTemplate,
   PluginDriverContext,
   PluginDiscoveryAuthentication,
   PluginCatalogKind,

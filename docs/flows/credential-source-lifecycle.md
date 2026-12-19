@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-19"
-last_updated_session: "authoring-run/1a06d5ad-b3d8-4d09-947a-f85c72c401c8"
+last_updated_session: "authoring-run/c3d1cf4f-36a7-42ff-8489-d9f93bdd4c0f"
 ---
 
 # Credential source lifecycle flow
@@ -92,10 +92,10 @@ Workspace, Provider and Client before [Gateway renewal](../reference/credential-
 then atomically saves consent, grants creator access to this Source and publishes
 `ready`. Failed registrations remain unusable but removable.
 
-For JWT Bearer, OCC checks Installation administration and the signing Client’s
-Template. OCC TokenService issues a token before publication
+For JWT Bearer, OCC checks Installation admin rights and the signing Client’s
+Template. Before publication, OCC TokenService issues a token
 (`apps/controller/src/backends/token-service/oauth-connection.ts:registerServiceAccount`).
-OpenShell TokenService verifies the Gateway Provider backed by the Namespace Workspace Secret.
+OpenShell TokenService verifies the Namespace Workspace Secret’s Gateway Provider.
 
 #### Device authorization and configuration
 
@@ -117,11 +117,15 @@ OCC locks `harnessAuth.sourceId` and checks readiness, owner, Namespace and perm
 [`selectedModelProvider`](../reference/drivers/kubernetes-compute/model-provider.md#saved-model-providers)
 requires a listed Template that approves the inference POST.
 Browser consent must match the request, issuer and token URL.
-JWT Bearer also requires approval from the signing Client’s saved Template version.
 [`compileOpenShellCredentialPolicy`](../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts)
 uses the approved host and port subject to cluster exclusions. Matching plaintext requests can receive credentials.
 
-[Direct bindings](../reference/credential-sources.md#bind-a-source-to-an-agent) require a Sandbox and a separate Source. OCC checks Template mode, DNS names, port 443, explicit methods, environment collisions and public route conflicts. [Plugins](agent-plugins.md) get only matching requests. Browser OAuth requires active consent.
+[Direct bindings](../reference/credential-sources.md#bind-a-source-to-an-agent) require a Sandbox and separate Source.
+OCC checks mode, DNS names, port 443, explicit methods, environment and route conflicts.
+[Plugins](agent-plugins.md) get only matching requests. Browser OAuth requires active consent.
+
+For direct, Plugin and model bindings, OCC intersects current and Client-approved
+JWT Bearer destinations by host, port, path and method.
 
 OCC separates [credential headers](../reference/drivers/credential-proxy.md#properties)
 from [network grants](agent-sandbox-policy.md#1-admit-and-persist-desired-additions).
@@ -162,7 +166,7 @@ until versions match. Static updates refresh copies with new placeholders per bi
 
 For [OpenShell custody](../reference/credential-sources/openshell.md), `apps/controller/src/drivers/token-service/openshell/driver.ts:resolveNativeProvider` verifies Source, Workspace and Provider identity before Proxy attaches it. `apps/controller/src/drivers/sandbox/openshell/driver.ts:prepareStagedHarness` maps its supervisor placeholder to the binding's environment and removes the internal variable before Harness startup. Dedicated OpenClaw stores placeholders in `directCredentialPlaceholders`; `deploy/runtime/openshell-direct-credentials.cjs` sets them per tool command.
 
-Worker authenticates the Box launcher and checks projections before release. Box reads `credsd://api_<N>`, not launcher variables. Static tokens stay in `-material` without expiry. Box reloads OAuth and Google tokens from `-refresh`. Each file must fit within 64 KiB.
+Before release, Worker authenticates the Box launcher and checks projections. Box reads `credsd://api_<N>`, not launcher variables. Static tokens stay in `-material` without expiry. Box reloads renewable tokens from `-refresh`. Both files allow 64 KiB each.
 
 On OpenShell, admission grants every Sandbox process [three OAuth](../reference/credential-sources.md#codex-account-model-requests) or [seven PAT](../reference/credential-sources/managed-static.md#codex-pat) base requests. [Enabled hosted plugins](agent-plugins.md#2-admit-an-immutable-plugin-deployment) add requests to either binding. Both use placeholders.
 
@@ -310,6 +314,7 @@ Retry audit and `credential.resolution_failed` or `credential.delivery_failed` l
 
 ## Changelog
 
+- 2026-12-19 01:25: Trace the signing Client’s approval for direct, Plugin and model requests. (authoring-run/c3d1cf4f-36a7-42ff-8489-d9f93bdd4c0f - 2978bb78e044bee039c0245f3c77196169ac428d)
 - 2026-12-19 01:10: Trace JWT Bearer enrollment and renewal. (authoring-run/1a06d5ad-b3d8-4d09-947a-f85c72c401c8 - 76083256688e852bcd9614bce41937b81fa4b0eb)
 - 2026-12-19 01:10: Describe signing key verification. (authoring-run/9b5bc6e9-7d69-4fc1-a195-5e526bf415c8 - 44ff54c46712b3cc24c8433443273515e0aa49f0)
 - 2026-12-18 23:55: Trace enrollment and refresh status. (authoring-run/8d033e16-0d95-4034-ab57-aea6b5316e60 - 43a072be13bf2ed74fe1d1570324d43d26083000)

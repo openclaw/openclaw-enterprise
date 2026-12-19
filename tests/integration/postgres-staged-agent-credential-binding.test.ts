@@ -42,6 +42,7 @@ import {
   injectionRequestMatch,
   type AgentRevision,
   type ComputeRevisionContext,
+  type ConnectionEndpoint,
   type CredentialProxyDriver,
   type CredentialSourceReference,
   type CredentialUpdateNotification,
@@ -7787,7 +7788,13 @@ test(
           });
           const host = "us-central1-aiplatform.googleapis.com";
           const route = "/team/chat/completions";
-          const grant = {
+          // The bundled Graph Skill exercises HTTP admission, not authentication to Graph.
+          const events = {
+            host: pluginRequest.host,
+            port: 443,
+            path: pluginRequest.requestPolicy.path,
+          };
+          const jwtTemplate = {
             mode: "oauth",
             oauthMetadata: {
               setup: "manual",
@@ -7798,10 +7805,10 @@ test(
               scopePlacement: "jwt",
               scopes: [scope],
             },
-            destinations: [post(host, 443, route)],
+            destinations: [post(host, 443, route), { ...events, methods: ["GET", "PUT"] }],
           };
           const template = await create("/connection-templates", {
-            ...grant,
+            ...jwtTemplate,
             displayName: "Vertex JWT",
           });
           const client = await create("/credential-clients", {
@@ -7863,16 +7870,20 @@ test(
           const initialAssertion = issuer.requests.at(-1)?.parameters.get("assertion");
           const original = await resolveSource(source.ref);
           assert.equal(original.credential, tokens[0]);
-          // A later Template edit cannot authorize an additional route for this signing identity.
-          await request(
-            "PATCH",
-            "/connection-templates/" + template.id,
-            {
-              ...grant,
-              destinations: [...grant.destinations, post(host, 443, "/other/chat/completions")],
-            },
-            200,
-          );
+          // Move inference, revoke PUT and add POST on a broader subtree. Only the original
+          // GET remains authorized by both the signing Client and the current Template.
+          const setDestinations = (destinations: readonly ConnectionEndpoint[]) =>
+            request(
+              "PATCH",
+              "/connection-templates/" + template.id,
+              { ...jwtTemplate, destinations },
+              200,
+            );
+          const moved = post(host, 443, "/other/chat/completions");
+          await setDestinations([
+            moved,
+            { ...events, path: "/v1.0/me/**", methods: ["GET", "POST"] },
+          ]);
           const other = await create("/model-providers", {
             ...settings,
             displayName: "Other Vertex",
@@ -7883,6 +7894,51 @@ test(
             base + "/agents",
             { ...agentInput, name: "Alternate route", modelProviderId: other.id },
             409,
+          );
+          const directCapable = async () => {
+            const listed = await request("GET", sources, undefined, 200);
+            return listed.find(({ id }: { id: string }) => id === source.id)?.directCapable;
+          };
+          assert.equal(await directCapable(), true);
+          const direct = await create(base + "/agents", {
+            name: "Calendar API",
+            configurationId,
+            executionMode: "dedicated",
+            harnessAuth: { method: "credential_source", sourceId: nativeSource.id },
+            credentialSources: [
+              { sourceId: nativeSource.id },
+              { sourceId: source.id, environment: "CALENDAR_TOKEN" },
+            ],
+          });
+          const skill = await createDedicatedAgent("Calendar Skill", {
+            plugins: pluginSelection(source.id),
+          });
+          for (const [candidate, environment] of [
+            [direct, "CALENDAR_TOKEN"],
+            [skill, "MICROSOFT_GRAPH_TOKEN"],
+          ] as const) {
+            const policy = (await deploy(candidate.id)).credentialDeployment;
+            assert.ok(policy);
+            assert.deepEqual(
+              policy.networkAccessPolicy.allowed.filter((rule) => rule.host !== grant.host),
+              [pluginRequest],
+            );
+            const binding = policy.bindings.find(({ sourceRef }) => sourceRef.id === source.id);
+            assert.deepEqual(binding?.projection, { environment });
+            assert.deepEqual(binding?.injectionPolicy, pluginBinding.injectionPolicy);
+          }
+          // Omitting methods delegates to the HTTP Skill, not to direct callers. The Skill
+          // declares POST too, but the signing Client approved only GET and PUT.
+          await setDestinations([moved, events]);
+          assert.equal(await directCapable(), false);
+          const delegated = (await deploy(skill.id)).credentialDeployment?.bindings.find(
+            ({ sourceRef }) => sourceRef.id === source.id,
+          );
+          assert.deepEqual(
+            delegated?.injectionPolicy.allowedRequests
+              .map(({ requestPolicy }) => requestPolicy?.method)
+              .sort(),
+            ["GET", "PUT"],
           );
           // A rejected renewal leaves the usable token and the due schedule intact.
           await state.transact(({ oauthCredentials }) =>
@@ -7900,6 +7956,16 @@ test(
           assert.equal(renewed.credential, tokens.at(-1));
           assert.notEqual(renewed.credential, original.credential);
           assert.notEqual(initialAssertion, issuer.requests.at(-1)?.parameters.get("assertion"));
+          // Losing the last shared route blocks new deployments, not the admitted revision.
+          await setDestinations([moved]);
+          assert.equal(await directCapable(), false);
+          for (const { id } of [agent, direct, skill]) {
+            await request("POST", `${base}/agents/${id}/deploy`, {}, 409);
+          }
+          const saved = await state.read((view) =>
+            view.revisions.findRevision(namespaceId, agent.id, revision.id),
+          );
+          assert.deepEqual(saved?.credentialDeployment, revision.credentialDeployment);
           const published = JSON.stringify([client, source, revision]);
           for (const secret of [privateKey, ...tokens]) {
             assert.ok(!published.includes(JSON.stringify(secret)));

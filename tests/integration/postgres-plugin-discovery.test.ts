@@ -47,7 +47,15 @@ import { createHarnessConfiguration } from "../helpers/harness-configuration.ts"
 import { importedPluginPackage } from "../helpers/imported-plugin-package.mjs";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
-import { oauthIssuerWithTransport } from "../helpers/oauth-issuer.ts";
+import {
+  sharedRsaKeyPair,
+  sharedRsaPrivateKeyPem,
+} from "../fixtures/repository-credentials/shared-keys.ts";
+import {
+  loopbackOAuthIssuer,
+  oauthIssuerWithTransport,
+  verifiedJwtClaims,
+} from "../helpers/oauth-issuer.ts";
 
 test(
   "saved Agent catalog discovery releases the database connection while reading Configuration",
@@ -317,7 +325,7 @@ test(
     const storeIdentity = randomUUID();
     const instanceId = await controller.activateTokenServiceInstance(ownerId, storeIdentity);
     const googleToken = join(await temporaryDirectory(t, "google-workload-"), "token");
-    const owner = new OCCTokenServiceDriver(
+    const owner: OCCTokenServiceDriver = new OCCTokenServiceDriver(
       ownerId,
       controller.installation.id,
       driver,
@@ -334,6 +342,7 @@ test(
           await releaseDelivery.promise;
         },
         {
+          mintSigningGrant: (source, signal) => owner.mintSigningGrant(source, signal),
           readGoogleIdentity() {
             const identity = readGoogleIdentity();
             return identity === "gke" ? identity : { ...identity, file: googleToken };
@@ -1729,6 +1738,102 @@ test(
     };
     assert.deepEqual(admittedCalls[0]!.requestPolicy, expectedCall);
 
+    const endpoint = { host: importedHost, port: 443, path: "/mcp" };
+    const assertMcpRefused = async (id: string) => {
+      const before = importedMethods.length;
+      const denied = await readImported(custom.id, id);
+      assert.equal(denied.statusCode, 409, denied.body);
+      assert.equal(importedMethods.length, before);
+    };
+    const assertPostOnlyMcp = async (id: string, bearer: string) => {
+      const before = importedMethods.length;
+      expectedImportedBearer = bearer;
+      const tools = await readImported(custom.id, id);
+      expectedImportedBearer = importedSecret;
+      assert.equal(tools.statusCode, 200, tools.body);
+      assert.deepEqual(new Set(importedMethods.slice(before)), new Set(["POST"]));
+      const saved = await saveImport(custom.id, custom.digest, id, "get_allowed");
+      assert.equal(saved.statusCode, 200, saved.body);
+      const revision = await deployImport();
+      const binding = revision.credentialDeployment!.bindings.find(
+        ({ sourceRef }) => sourceRef.id === id,
+      );
+      assert.deepEqual(binding?.injectionPolicy.allowedRequests, importRules);
+      assert.equal(JSON.stringify(revision).includes(bearer), false);
+    };
+    await t.test(
+      "JWT Bearer discovery and deployment require MCP POST on both approved Template versions",
+      async (scenario) => {
+        const signer = await loopbackOAuthIssuer(scenario);
+        const bearer = randomUUID();
+        signer.setTokenHandler(({ parameters }) =>
+          verifiedJwtClaims(parameters, sharedRsaKeyPair("mcp").publicKey)
+            ? Response.json({ access_token: bearer, token_type: "Bearer", expires_in: 3600 })
+            : Response.json({ error: "invalid_grant" }, { status: 400 }),
+        );
+        const create = async (url: string, body: object) => {
+          const response = await inject("POST", url, body, app);
+          assert.equal(response.statusCode, 201, response.body);
+          return response.json().data;
+        };
+        const settings = (methods?: string[]) => ({
+          mode: "oauth",
+          oauthMetadata: {
+            setup: "manual",
+            grantType: "jwt_bearer",
+            tokenUrl: signer.tokenUrl,
+            audience: signer.tokenUrl,
+            subjectMode: "omit",
+            scopePlacement: "jwt",
+            scopes: ["tools.read"],
+          },
+          destinations: [{ ...endpoint, methods }],
+        });
+        const approved = await create("/connection-templates", {
+          namespaceId,
+          displayName: "Signed MCP requests",
+          ...settings(["POST"]),
+        });
+        const enroll = async (version: number) => {
+          const client = await create("/credential-clients", {
+            kind: "oauth2-signing",
+            namespaceId,
+            displayName: "MCP signing account " + version,
+            issuer: "tools",
+            privateKey: sharedRsaPrivateKeyPem("mcp").toString(),
+            connectionTemplateId: approved.id,
+            connectionTemplateVersion: version,
+          });
+          return create(`${path}/credential-sources`, {
+            type: "oauth2-jwt-bearer",
+            name: "Signed MCP account " + version,
+            connectionTemplateId: approved.id,
+            clientId: client.id,
+          });
+        };
+        const changeMethods = async (methods?: string[]) => {
+          const changed = await inject(
+            "PATCH",
+            "/connection-templates/" + approved.id,
+            settings(methods),
+            app,
+          );
+          assert.equal(changed.statusCode, 200, changed.body);
+          return changed.json().data.current.version;
+        };
+        // Editing the Template cannot add session reads or deletion to the signing grant.
+        const account = await enroll(approved.current.version);
+        await changeMethods(["POST", "GET", "DELETE"]);
+        await assertPostOnlyMcp(account.id, bearer);
+        // Omission on either side permits Plugin-declared HTTP operations, never MCP.
+        const omitted = await changeMethods();
+        await assertMcpRefused(account.id);
+        const httpOnly = await enroll(omitted);
+        await changeMethods(["POST"]);
+        await assertMcpRefused(httpOnly.id);
+      },
+    );
+
     await t.test(
       "WIF must allow POST to the MCP server before discovery and deployment",
       async (scenario) => {
@@ -1736,7 +1841,6 @@ test(
         const federation = await googleWorkloadIdentity(scenario, serviceAccountEmail, googleToken);
         await federation.projectToken();
         const mode = "gcp-workload-identity";
-        const endpoint = { host: importedHost, port: 443, path: "/mcp" };
         const template = await inject(
           "POST",
           "/connection-templates",
@@ -1767,10 +1871,7 @@ test(
         );
         assert.equal(enrolled.statusCode, 201, enrolled.body);
         const wifId = enrolled.json().data.id;
-        const before = importedMethods.length;
-        const denied = await readImported(custom.id, wifId);
-        assert.equal(denied.statusCode, 409, denied.body);
-        assert.equal(importedMethods.length, before);
+        await assertMcpRefused(wifId);
 
         const allowed = await inject(
           "PATCH",
@@ -1782,19 +1883,7 @@ test(
           app,
         );
         assert.equal(allowed.statusCode, 200, allowed.body);
-        expectedImportedBearer = federation.tokens[0]!;
-        const tools = await readImported(custom.id, wifId);
-        assert.equal(tools.statusCode, 200, tools.body);
-        assert.deepEqual(new Set(importedMethods.slice(before)), new Set(["POST"]));
-        const saved = await saveImport(custom.id, custom.digest, wifId, "get_allowed");
-        assert.equal(saved.statusCode, 200, saved.body);
-        const revision = await deployImport();
-        const binding = revision.credentialDeployment!.bindings.find(
-          ({ sourceRef }) => sourceRef.id === wifId,
-        );
-        assert.deepEqual(binding?.injectionPolicy.allowedRequests, importRules);
-        assert.equal(JSON.stringify(revision).includes(expectedImportedBearer), false);
-        expectedImportedBearer = importedSecret;
+        await assertPostOnlyMcp(wifId, federation.tokens[0]!);
       },
     );
 

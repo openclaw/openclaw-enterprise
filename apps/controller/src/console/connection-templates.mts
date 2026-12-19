@@ -78,11 +78,8 @@ function option(value: string, label: string) {
 
 type OAuthVersion = Extract<ConnectionTemplate["current"], { mode: "oauth" }>;
 
-function oauthDestinationMethodsSummary({ destinations, oauthMetadata }: OAuthVersion) {
+function oauthDestinationMethodsSummary({ destinations }: OAuthVersion) {
   const withMethods = destinations.filter((destination) => (destination.methods?.length ?? 0) > 0);
-  if (oauthMetadata.grantType === "jwt_bearer" && withMethods.length < destinations.length) {
-    return `Methods set on ${withMethods.length}/${destinations.length} destinations`;
-  }
   if (withMethods.length === 0) {
     return "Plugin-only";
   }
@@ -269,7 +266,7 @@ function destinationEditor(
             "p",
             { className: "hint" },
             grantType === "jwt_bearer"
-              ? "For inference, enter the exact request path, including /responses or /chat/completions. Select POST to allow requests to that path."
+              ? "For direct API access, select methods for every destination. If you leave all methods unchecked, only HTTP methods declared by a Plugin can use that path, including writes. For MCP or inference, select POST on the request path, such as /chat/completions."
               : "Select allowed methods for each destination. Leaving all unchecked allows every method the plugin declares for that path, including writes. To attach a credential without a plugin, select at least one method on every destination.",
           ),
         ]
@@ -631,7 +628,7 @@ function jwtBearerEditor(
     element(
       "p",
       { className: "hint" },
-      "TokenService exchanges a signed JWT for an access token without browser sign-in. Saved Model Providers use Installation-wide templates.",
+      "TokenService exchanges a signed JWT for an access token without browser sign-in. Direct API credentials and Plugins can use Namespace templates without a Model Provider. Model Providers require Installation-wide templates.",
     ),
     google,
     field({ label: "Token URL", control: token }),

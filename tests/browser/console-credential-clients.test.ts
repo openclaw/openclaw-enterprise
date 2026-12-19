@@ -22,9 +22,9 @@ import { sharedRsaKeyPair } from "../fixtures/repository-credentials/shared-keys
 import type { NamespaceWire } from "../../packages/contracts/src/api/resources.ts";
 import { grantRole, restrict } from "../helpers/iam-grants.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
-import { controlledOAuthIssuer } from "../helpers/oauth-issuer.ts";
-import { caAndLeaf } from "../helpers/certificates.ts";
-import { temporaryDirectory } from "../helpers/temporary-directory.ts";
+import { loopbackOAuthIssuer } from "../helpers/oauth-issuer.ts";
+import defaultCodexPreset from "../../deploy/presets/default-codex.json" with { type: "json" };
+import { useDefaultPreset } from "./console-agents-ui-test-support.ts";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import { createReadyComputeDriver } from "../helpers/development.ts";
 import { createCredentialProxyInstallationConfiguration } from "../helpers/installation-driver-configuration.ts";
@@ -395,15 +395,10 @@ test("a manual OAuth template shares its callback only when the administrator se
 });
 
 test("a saved JWT Bearer Template reopens without browser consent fields", async (t) => {
-  const { fixture, namespace } = await createProxyModelFixture(t, "Signing Clients");
-  const issuer = await controlledOAuthIssuer(
-    t,
-    await caAndLeaf(await temporaryDirectory(t, "jwt-console-"), {
-      caName: "JWT Console test CA",
-      commonName: "127.0.0.1",
-      subjectAltName: "IP:127.0.0.1",
-    }),
-  );
+  const { fixture, namespace } = await createProxyModelFixture(t, "Signing Clients", {
+    defaultPresets: [defaultCodexPreset],
+  });
+  const issuer = await loopbackOAuthIssuer(t);
   const { page } = await newPage(t, fixture, { browser });
   await login(page, fixture, `/console/credentials/connection-templates?namespace=${namespace.id}`);
   await page.getByRole("button", { name: "Create connection template" }).click();
@@ -421,11 +416,11 @@ test("a saved JWT Bearer Template reopens without browser consent fields", async
     .getByRole("textbox", { name: "Path", exact: true })
     .fill("/v1/projects/demo/locations/global/endpoints/openapi/chat/completions");
   await editor.getByRole("button", { name: "Create template", exact: true }).click();
-  // The key would be pinned to this version even if the administrator adds POST later.
+  // Omitting methods still permits Plugin-declared HTTP, not a direct API binding.
   const register = page.getByRole("button", { name: "Register client using Reporting service" });
   const registration = dialog(page, "Register credential client");
   await register.click();
-  await registration.getByText(/No model access\. To use/).waitFor();
+  await registration.getByText(/Direct API access requires methods/).waitFor();
   await registration.getByRole("button", { name: "Cancel" }).click();
   await page.getByRole("button", { name: "Edit Reporting service" }).click();
   const edit = dialog(page, "Edit connection template");
@@ -507,6 +502,16 @@ test("a saved JWT Bearer Template reopens without browser consent fields", async
   const saved = await fixture.request("GET", `/namespaces/${namespace.id}/credential-sources`);
   assert.equal(saved.data[0].credentialClientId, client.id);
   assert.equal(saved.data[0].connectionTemplateVersion, 2);
+
+  // A direct API binding can reuse this Source even though no Model Provider exists.
+  await page.goto(fixture.origin + `/console/agents/new?namespace=${namespace.id}`);
+  await useDefaultPreset(page);
+  await page.getByRole("button", { name: "Add API credential", exact: true }).click();
+  const direct = page
+    .locator("section.direct-credentials-section")
+    .getByLabel("Credential Source", { exact: true });
+  await direct.selectOption(saved.data[0].id);
+  assert.match(await direct.locator("option:checked").innerText(), /Reports · JWT Bearer/);
 });
 
 test("an administrator manages Static Templates without OAuth client registration", async (t) => {

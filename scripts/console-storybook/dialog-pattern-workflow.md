@@ -162,12 +162,13 @@ tab. The same page should appear. The catalog is simulated. Do not save selectio
 ## Create a template while configuring an Agent
 
 Open **Pages / Agent detail / Use a Google service account for a Plugin**.
-Choose **Reports reader**. No sign-in is needed for this saved account.
+Choose **Reports automation** (JWT Bearer), then **Reports reader** (Google
+workload identity). Neither saved account requires sign-in.
 Open **Create connection template** and check that only OAuth is available.
 Cancel and confirm that the Reports Plugin still uses **Reports reader**.
 
 In **Components / Credentials / Direct API credentials, editor and active
-withdrawal**, switch the draft to **Reports reader** and save. Check that
+withdrawal**, switch the draft to **Reports automation · JWT Bearer** and save. Check that
 the active revision keeps the original Reports API key.
 
 Open **Pages / Agent detail / Create a Google template from a plugin**.

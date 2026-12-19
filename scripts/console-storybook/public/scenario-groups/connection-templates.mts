@@ -40,6 +40,7 @@ export const connectionTemplateScenarios = {
       "Configure a service account without a browser callback or an issuer-specific profile.",
     steps: [
       "Choose Use Google service account settings. Check that Token URL and Audience match, Subject is omitted and scopes go in the JWT.",
+      "A Namespace template can serve a Plugin or a direct API credential. For direct use, select methods for every destination. An empty method list permits only Plugin-declared HTTP requests.",
       "For Vertex AI, choose Installation-wide, enter the cloud-platform scope and select POST for the chat completions path.",
       "Save, then edit the Template. Replace the endpoint and claim settings with another issuer’s values.",
     ],

@@ -214,19 +214,20 @@ BEGIN
     SELECT value INTO snapshot FROM jsonb_array_elements(snapshots)
       WHERE value->>'sourceId' = binding #>> '{sourceRef,id}';
     IF snapshot IS NULL OR COALESCE(btrim(snapshot->>'tokenServiceInstanceId'), '') = '' THEN RETURN false; END IF;
+    IF binding #>> '{consumer,kind}' <> 'repository'
+      AND snapshot->>'sourceType' NOT IN ('static','oauth2-refresh-token','gcp-workload-identity','oauth2-jwt-bearer')
+    THEN RETURN false; END IF;
     IF binding #>> '{consumer,kind}' = 'model' THEN
       model_bindings := model_bindings + 1;
       IF model_bindings <> 1 OR auth->>'method' IS DISTINCT FROM 'credential_source'
         OR snapshot->>'sourceId' IS DISTINCT FROM auth->>'sourceId'
-        OR snapshot->>'sourceType' NOT IN ('static','oauth2-refresh-token','gcp-workload-identity','oauth2-jwt-bearer')
         OR (snapshot->>'sourceType' IN ('gcp-workload-identity','oauth2-jwt-bearer') AND NOT (snapshot ? 'connectionTemplate'))
         OR NOT ((binding->'consumer') ?& ARRAY['kind', 'providerId'])
         OR (binding->'consumer') - 'kind' - 'providerId' <> '{}'::jsonb
         OR jsonb_typeof(binding #> '{consumer,providerId}') IS DISTINCT FROM 'string'
         OR COALESCE(btrim(binding #>> '{consumer,providerId}'), '') = '' THEN RETURN false; END IF;
     ELSIF binding #>> '{consumer,kind}' = 'plugin' THEN
-      IF snapshot->>'sourceType' NOT IN ('static','oauth2-refresh-token','gcp-workload-identity')
-        OR NOT (snapshot ? 'connectionTemplate')
+      IF NOT (snapshot ? 'connectionTemplate')
         OR NOT ((binding->'consumer') ?& ARRAY['kind', 'pluginId', 'requirement', 'connection'])
         OR (binding->'consumer') - 'kind' - 'pluginId' - 'requirement' - 'connection' <> '{}'::jsonb
         OR jsonb_typeof(binding #> '{consumer,pluginId}') IS DISTINCT FROM 'string'
@@ -240,8 +241,7 @@ BEGIN
       IF consumer_key = ANY(consumer_keys) THEN RETURN false; END IF;
       consumer_keys := array_append(consumer_keys, consumer_key);
     ELSIF binding #>> '{consumer,kind}' = 'credential_source' THEN
-      IF snapshot->>'sourceType' NOT IN ('static','oauth2-refresh-token','gcp-workload-identity')
-        OR NOT (snapshot ? 'connectionTemplate')
+      IF NOT (snapshot ? 'connectionTemplate')
         OR binding->'consumer' <> '{"kind":"credential_source"}'::jsonb
         OR (auth->>'method' = 'credential_source' AND snapshot->>'sourceId' = auth->>'sourceId')
         OR char_length(binding #>> '{projection,environment}') NOT BETWEEN 1 AND 128
