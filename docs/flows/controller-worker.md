@@ -374,7 +374,8 @@ closes dependencies (PostgreSQL last), and emits `worker.stopped`.
 Namespace still provisioning toward `ready`, and appends audit evidence. A published
 deployment gets one extra attempt (`ACTIVE_REVISION_RECOVERY`, keeping its active
 runtime on failure). So does a deployment whose predecessor stop yielded
-(`PREDECESSOR_STOP_RECOVERY`).
+(`PREDECESSOR_STOP_RECOVERY`). Lowering the attempt limit leaves queued and
+expired stops of refused candidates retryable until the stop finishes.
 
 ## Debugging and Verification
 
@@ -433,6 +434,8 @@ runtime on failure). So does a deployment whose predecessor stop yielded
 ## Changelog
 
 - 2026-12-17 23:40: Clarify which repository grants require permission checks at dispatch. (authoring-run/4211d8eb-45c9-4ae9-b086-2aba8668a6c3 - f20897d66e18902b7a3c40992f2158f769be7ea7)
+
+- 2026-12-16 19:01: Preserve refused stops across retry limit changes. (authoring-run/cc7451b7-fbff-4d4b-8f4f-1b09670e29f0 - 44c75db49efb0e5e53662bcee8289cd18d3ae354)
 - 2026-12-16 00:53: Count unfinished stops. (authoring-run/f9585022-ec97-4655-89a6-574d56b5765e - a59dd81c5d51c654d5a7c8ced28e92a264073156)
 
 - 2026-12-14 13:23: Check current native Git authority. (authoring-run/ef12d718-a611-455f-ac60-a0b127205b17 - 16cde93432)
