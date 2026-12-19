@@ -1,7 +1,7 @@
 ---
 created: 2026-08-31
-updated: 2026-12-09
-last_updated_session: authoring-run/36e3bcd7-c778-42dc-8f70-15ffab503b4f
+updated: 2026-12-19
+last_updated_session: authoring-run/a2cdb6de-c85b-4543-977d-d69d798b9528
 ---
 
 # Agent Workspace Files Flow
@@ -79,15 +79,14 @@ checked on each update.
 
 ### 2. Deployment initializes storage before execution
 
-`apps/controller/src/worker.ts` reads private setup state into
-`ComputeRevisionContext`. A Driver without `supportsWorkspaceSetup` returns
-`WORKSPACE_SETUP_UNSUPPORTED`. The worker serializes Agent startup and passes `workspaceSetup` to Compute.
+During serialized startup, `apps/controller/src/worker/revision-inputs.ts:resolveRevisionSecretContext` passes staged
+`workspaceSetup` in `ComputeRevisionContext` or reports `WORKSPACE_SETUP_UNSUPPORTED`
+if Compute lacks `supportsWorkspaceSetup`.
 
 Bundled Drivers use
 `apps/controller/src/drivers/compute/workspace-setup-runtime.ts:WORKSPACE_SETUP_RUNTIME`.
-Kubernetes delivers an Agent-owned Secret to the workspace owner's init container
-(Gateway when embedded, Harness when dedicated); Docker uses a setup container
-and durable volumes; SSH uses the protected Agent directory. Provider-owned
+Kubernetes delivers an Agent-owned Secret to the init container (embedded Gateway or
+dedicated Harness). SSH uses the protected Agent directory. Provider-owned
 Harnesses require the Sandbox's `validateWorkspaceSetup(harness, configuration)`:
 Compute delegates validation of the relocated workspace, or returns `409` before
 staging inputs. Preparation repeats this check.
@@ -120,8 +119,11 @@ Temporary-directory cleanup preserves an earlier setup error.
 `apps/controller/src/drivers/compute/kubernetes/index.ts:safeRuntimeFailureObservation`
 reports exit 2 as `WORKSPACE_SETUP_REFUSED`; other failures retry
 (`WORKSPACE_SETUP_RETRYING`). OpenShell raises `SandboxWorkspaceSetupRefusedError` on refusal,
-reporting RPC status or exit/timeout only. Docker retries failures without
-interrupting setup, staying unready. `checkedAt` records termination/observation time.
+reporting RPC status or exit/timeout only. `checkedAt` records termination/observation time.
+
+[Docker](docker-compose-development.md#2-prepare-namespace-infrastructure-and-enforce-agent-admission) uses durable volumes.
+`apps/controller/src/drivers/compute/docker/index.ts:initializeWorkspace` measures elapsed time.
+At timeout, `prepareRevision` returns unready without stopping setup.
 
 ### 3. Activation clears staged contents and keeps completion metadata
 
@@ -360,6 +362,7 @@ replays it. Cleanup closes the native client.
 
 ## Changelog
 
+- 2026-12-19 08:13: Trace Docker setup timeouts. (authoring-run/a2cdb6de-c85b-4543-977d-d69d798b9528 - fe3665ccf99fe76df37ab39df84c5e81b0b9d77c)
 - 2026-12-09 22:00: Compare setup files byte for byte. (authoring-run/36e3bcd7-c778-42dc-8f70-15ffab503b4f - d7937fcee7e6b48fa4df56f792268e79c3415ed2)
 - 2026-12-09 18:06: Explain OpenShell Codex seeding. (authoring-run/5855801a-8664-435d-9b8a-8b840c39113f - ee2e6fc13743c1af77a0e8bcae3cd8546ac0e406)
 - 2026-12-07 15:44: Trace native workspace seeding before runtime startup. (authoring-run/e04df1ae-d3a5-4880-b255-807d084e26c2 - 91bb5771996ae71bedb4a115c9f8d10059a359dc)

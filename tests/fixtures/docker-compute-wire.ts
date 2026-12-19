@@ -5,6 +5,8 @@ import http, { type IncomingMessage, type RequestListener, type RequestOptions }
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { json } from "node:stream/consumers";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { DockerComputeDriver } from "../../apps/controller/src/drivers/compute/docker/index.ts";
@@ -14,6 +16,13 @@ import {
   withComputeOperationDeadline,
 } from "../../apps/controller/src/drivers/compute/operation-context.ts";
 import type { Namespace } from "../../packages/contracts/src/index.ts";
+import {
+  dockerGatewayRevision,
+  namespaceLabels,
+  prepareDockerRevision,
+  readContainerCreate,
+  withModelKey,
+} from "../conformance/docker-compute-fixture.ts";
 
 const exec = promisify(execFile);
 
@@ -333,6 +342,129 @@ async function responseLimit() {
   );
 }
 
+type WaitCase = "runtime-forward" | "setup-forward" | "setup-backward";
+
+async function preparationWait(scenario: WaitCase) {
+  const target = scenario === "runtime-forward" ? "gateway" : "workspace-setup";
+  const held = scenario === "setup-backward";
+  const setupWaitMs = 250;
+  const driver = new DockerComputeDriver({
+    images: { gateway: "gateway:local", agent: "agent:local" },
+    ...(held ? { workspaceSetupWaitMs: setupWaitMs } : {}),
+  });
+  const revision = dockerGatewayRevision(driver);
+  const workspaceSetup = {
+    id: "setup-clock",
+    agentId: revision.agentId,
+    namespaceId: revision.namespaceId,
+    completed: false,
+    files: { "USER.md": "" },
+  } as const;
+  const containers = new Map<string, { Labels: Record<string, string>; running: boolean }>();
+  const cleanup: string[] = [];
+  const now = Date.now;
+  let polls = 0;
+
+  await withEnginePeer(
+    async (request, response) => {
+      assert.ok(request.url);
+      const url = new URL(request.url, "http://docker.invalid");
+      const send = (status: number, body?: unknown) => {
+        response.writeHead(status, { "content-type": "application/json" });
+        response.end(body === undefined ? "" : JSON.stringify(body));
+      };
+      if (request.method === "GET" && url.pathname.startsWith("/networks/")) {
+        return send(200, { Labels: namespaceLabels });
+      }
+      if (request.method === "GET" && url.pathname.startsWith("/volumes/")) {
+        return send(404, { message: "no such volume" });
+      }
+      if (request.method === "POST" && url.pathname === "/volumes/create") {
+        return send(201, await json(request));
+      }
+      if (request.method === "POST" && url.pathname === "/containers/create") {
+        const name = url.searchParams.get("name");
+        assert.ok(name);
+        const { Labels } = readContainerCreate(await json(request));
+        containers.set(name, { Labels, running: false });
+        const id = Labels["org.openclaw.enterprise.role"] === "gateway" ? "a" : "b";
+        return send(201, { Id: id.repeat(64), Warnings: [] });
+      }
+      const [, name, action] = /^\/containers\/([^/]+)(?:\/(\w+))?$/.exec(url.pathname) ?? [];
+      assert.ok(name);
+      const container = containers.get(name);
+      if (!container && request.method === "GET" && action === "json") {
+        return send(404, { message: "no such container" });
+      }
+      assert.ok(container);
+      const { Labels } = container;
+      const role = Labels["org.openclaw.enterprise.role"];
+      if (request.method === "PUT" && action === "archive") {
+        request.resume();
+        return send(200);
+      }
+      if (request.method === "POST" && action === "start") {
+        container.running = true;
+        return send(204);
+      }
+      if (request.method === "POST" && action === "stop") {
+        cleanup.push(role + ":stop");
+        const status = container.running ? 204 : 304;
+        container.running = false;
+        return send(status);
+      }
+      if (request.method === "DELETE") {
+        cleanup.push(role + ":delete");
+        containers.delete(name);
+        return send(204);
+      }
+      assert.equal(request.method, "GET");
+      assert.equal(action, "json");
+      assert.ok(container.running);
+      if (role === target) {
+        polls += 1;
+      }
+      const pending = role === target && polls === 1;
+      if (pending) {
+        // Step only this child's wall clock, after the Driver has started the wait.
+        Date.now = () => now() + (held ? -600_000 : 600_000);
+        if (held) {
+          // Keep the first inspect in flight through the real setup budget. A second
+          // poll would see a late exit and incorrectly allow the Gateway to start.
+          await delay(setupWaitMs);
+        }
+      }
+      if (role === "workspace-setup") {
+        container.running = pending;
+        return send(200, { Config: { Labels }, State: { Running: pending, ExitCode: 0 } });
+      }
+      const Health = { Status: pending ? "starting" : "healthy" };
+      send(200, { Config: { Labels }, State: { Running: true, Health } });
+    },
+    async () => {
+      try {
+        const context = target === "workspace-setup" ? { workspaceSetup } : undefined;
+        const result = await withModelKey(() => prepareDockerRevision(driver, revision, context));
+        assert.equal(result.ready, !held);
+        assert.equal(polls, held ? 1 : 2);
+        // Only the initializer observed to exit may be removed. A running setup
+        // keeps its state lock, and a healthy Gateway remains available.
+        assert.deepEqual(
+          cleanup,
+          scenario === "setup-forward" ? ["workspace-setup:stop", "workspace-setup:delete"] : [],
+        );
+        const running = [...containers.values()].filter((container) => container.running);
+        assert.deepEqual(
+          running.map(({ Labels }) => Labels["org.openclaw.enterprise.role"]),
+          [held ? "workspace-setup" : "gateway"],
+        );
+      } finally {
+        Date.now = now;
+      }
+    },
+  );
+}
+
 async function agentReadiness() {
   const require = createRequire(import.meta.url);
   const kubernetesRequire = createRequire(
@@ -477,6 +609,11 @@ switch (process.argv[2]) {
     break;
   case "response-limit":
     await responseLimit();
+    break;
+  case "runtime-forward":
+  case "setup-forward":
+  case "setup-backward":
+    await preparationWait(process.argv[2]);
     break;
   case "readiness":
     await agentReadiness();
