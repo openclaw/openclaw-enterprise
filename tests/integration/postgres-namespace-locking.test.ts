@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import pg from "pg";
+import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
 import {
   DependencyUnavailableError,
   PostgresPlatformState,
@@ -16,7 +17,11 @@ import { createStrandsCredentialProxyInstallationConfiguration } from "../helper
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { databaseUrl, requiresPostgres, testPool } from "../helpers/postgres-database.mjs";
-import { withNamespaceChildInsert } from "../helpers/postgres-locks.ts";
+import {
+  waitForLockWaiter,
+  withNamespaceChildInsert,
+  withNamespaceLockHeld,
+} from "../helpers/postgres-locks.ts";
 import { prepareCaseDatabase } from "../helpers/postgres-platform-state.ts";
 import { waitFor } from "../helpers/wait-for.ts";
 
@@ -1097,5 +1102,93 @@ test(
       undefined,
     );
     await requireEmptyQueue(poolA, "after");
+  },
+);
+
+test(
+  "Deploying different Agents in one Namespace does not rebuild unchanged IAM policy under the lock",
+  requiresPostgres,
+  async (t) => {
+    const bootstrapDatabaseUrl = await prepareCaseDatabase(t, {
+      lane: "postgres-platform",
+      testFile: import.meta.url,
+    });
+    assert.ok(bootstrapDatabaseUrl);
+    const { pool, state, controller, principal, deployAgent, inject } =
+      await createPostgresAgentApp(t, {
+        label: "deploy-lock",
+        authSecret: randomUUID(),
+        bootstrapDatabaseUrl,
+        controllerOptions: { recordOperations: true },
+      });
+    const { namespace, agent } = await deployAgent("deploy-lock");
+    const createDraft = async () => {
+      const response = await inject("POST", `/namespaces/${namespace.id}/agents`, {
+        name: randomUUID(),
+        configurationId: agent.configurationId,
+        harnessAuth: { method: "runtime" },
+      });
+      assert.equal(response.statusCode, 201, response.body);
+      return response.json<{ data: { id: string } }>().data.id;
+    };
+    const peer = await createDraft();
+    // Each idle draft adds a ServicePrincipal to the Installation policy.
+    const unrelated = new Set<string>();
+    for (let i = 0; i < 32; i++) {
+      unrelated.add(await createDraft());
+    }
+
+    // Observe the real snapshots delivered to Native IAM, which indexes each immutable object
+    // once. Hold the Namespace until both transactions have made their pre-lock decisions.
+    const reads = t.mock.method(state, "loadNativeIAMState");
+    const deploy = (agentId: string) =>
+      controller.deployAgent(
+        principal.id,
+        { namespaceId: namespace.id, agentId, development: true },
+        resolveApprovedHarness,
+      );
+    const pending: ReturnType<typeof deploy>[] = [];
+    try {
+      const boundary = await withNamespaceLockHeld(
+        pool,
+        namespace.id,
+        async ({ waitForBlocked }) => {
+          pending.push(deploy(agent.id));
+          const first = await waitForBlocked("first deployment to wait on the Namespace");
+          pending.push(deploy(peer));
+          await waitForLockWaiter(pool, first, "second deployment to queue behind the first");
+          return reads.mock.callCount();
+        },
+      );
+      const revisions = await Promise.all(pending);
+      assert.deepEqual(
+        revisions.map((revision) => revision.agentId),
+        [agent.id, peer],
+      );
+
+      const policies = await Promise.all(reads.mock.calls.map((call) => call.result));
+      const before = new Set(policies.slice(0, boundary));
+      const locked = policies.slice(boundary);
+      assert.equal(before.size, 2, "each transaction must read its own policy");
+      assert.ok(locked.length >= 2, "deployment must still recheck authority after the wait");
+      const idlePrincipals = (policy: (typeof policies)[number]) => {
+        assert.ok(policy);
+        return policy.identities.filter(
+          (identity) =>
+            identity.kind === "service_principal" &&
+            identity.agentId &&
+            unrelated.has(identity.agentId),
+        ).length;
+      };
+      for (const policy of before) {
+        assert.equal(idlePrincipals(policy), unrelated.size);
+      }
+      const rebuilt = [...new Set(locked)].filter((policy) => !before.has(policy));
+      const copies = rebuilt.reduce((total, policy) => total + idlePrincipals(policy), 0);
+      t.diagnostic(`Unrelated ServicePrincipals indexed under the Namespace lock: ${copies}`);
+      assert.equal(copies, 0);
+    } finally {
+      await Promise.allSettled(pending);
+    }
   },
 );
