@@ -1119,7 +1119,6 @@ test(
         label: "deploy-lock",
         authSecret: randomUUID(),
         bootstrapDatabaseUrl,
-        controllerOptions: { recordOperations: true },
       });
     const { namespace, agent } = await deployAgent("deploy-lock");
     const createDraft = async () => {
