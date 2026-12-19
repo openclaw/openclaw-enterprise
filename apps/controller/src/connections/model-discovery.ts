@@ -1,5 +1,14 @@
-import { ModelDiscoveryError } from "@openclaw-enterprise/occ";
-import { asRecord, isNonEmptyString, readCappedBody } from "@openclaw-enterprise/utils";
+import {
+  ModelDiscoveryError,
+  type DiscoveredModel,
+  type ModelCatalogReader,
+} from "@openclaw-enterprise/occ";
+import {
+  asRecord,
+  isNonEmptyString,
+  isPositiveSafeInteger,
+  readCappedBody,
+} from "@openclaw-enterprise/utils";
 
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 const MAX_MODELS = 10_000;
@@ -34,29 +43,18 @@ async function readDiscoveryResponse(response: Response): Promise<Record<string,
   return page;
 }
 
-/** Native credential discovery; caller credentials never become stored platform state. */
-export async function discoverHarnessModels(input: {
-  readonly provider: string;
-  readonly authMethod: "api_key" | "codex_pat";
-  readonly apiKey: string;
-}): Promise<readonly { readonly id: string; readonly name: string }[]> {
-  if (input.provider !== "openai" && input.provider !== "anthropic") {
-    throw new ModelDiscoveryError("unavailable");
-  }
-  if (
-    input.authMethod === "codex_pat" &&
-    (input.provider !== "openai" || !input.apiKey.startsWith("at-"))
-  ) {
+/** OCC supplies either a built-in credential or the approved route and key for a saved provider. */
+export const listProviderModels: ModelCatalogReader = async (input) => {
+  const pat = "authMethod" in input && input.authMethod === "codex_pat";
+  if (pat && (input.provider !== "openai" || !input.apiKey.startsWith("at-"))) {
     // Native --with-access-token treats tokens without the at- prefix as identity JWTs.
     throw new ModelDiscoveryError("credentials_rejected");
   }
   try {
     const signal = AbortSignal.timeout(10_000);
-    const pat = input.authMethod === "codex_pat";
-    const anthropic = input.provider === "anthropic";
-    const url = new URL(
-      anthropic ? "https://api.anthropic.com/v1/models" : "https://api.openai.com/v1/models",
-    );
+    const anthropic = "provider" in input && input.provider === "anthropic";
+    const nativeBase = anthropic ? "https://api.anthropic.com/v1" : "https://api.openai.com/v1";
+    const url = new URL(("baseUrl" in input ? input.baseUrl : nativeBase) + "/models");
     const headers: Record<string, string> = anthropic
       ? { "x-api-key": input.apiKey, "anthropic-version": "2023-06-01" }
       : { Authorization: `Bearer ${input.apiKey}` };
@@ -86,7 +84,7 @@ export async function discoverHarnessModels(input: {
       url.href = "https://chatgpt.com/backend-api/codex/models?client_version=0.156.0";
     }
     const currentDate = new Date().toISOString().slice(0, 10);
-    const models = new Map<string, { readonly id: string; readonly name: string }>();
+    const models = new Map<string, DiscoveredModel>();
     const cursors = new Set<string>();
     for (let pageIndex = 0; pageIndex < MAX_PAGES; pageIndex++) {
       const page = await readDiscoveryResponse(
@@ -138,9 +136,21 @@ export async function discoverHarnessModels(input: {
           }
         }
         if (!models.has(model.id)) {
+          // Use the serving limit, not the training window or the maximum output length.
+          const contextWindow =
+            "baseUrl" in input
+              ? [
+                  model.max_model_len,
+                  asRecord(model.meta)?.n_ctx,
+                  model.context_window,
+                  model.context_length,
+                  model.max_context_length,
+                ].find(isPositiveSafeInteger)
+              : undefined;
           models.set(model.id, {
             id: model.id,
             name: isNonEmptyString(model.display_name) ? model.display_name : model.id,
+            ...(contextWindow === undefined ? {} : { contextWindow }),
           });
         }
         if (models.size > MAX_MODELS) {
@@ -167,4 +177,4 @@ export async function discoverHarnessModels(input: {
       error instanceof ModelDiscoveryError ? error.reason : "unavailable",
     );
   }
-}
+};

@@ -435,8 +435,8 @@ export function registerFixtureBuildDeadlineCases() {
 const slackHelmFile = "tests/integration/channel-egress-helm-real.test.ts";
 const proxyCidrsKey = "OCC_TEST_KUBERNETES_PLUGIN_STATUS_PROXY_CIDRS";
 
-async function slackHelmPreparation(t: TestContext) {
-  const commands = await fixtureImageCommands(t, "save-failed", "slack", {
+function slackHelmCommands(t: TestContext) {
+  return fixtureImageCommands(t, "save-failed", "slack", {
     NODE_BASE_IMAGE: nodeBaseImage,
     OPENAI_API_KEY: "synthetic-model-key",
     OCC_TEST_OPENAI_MODEL: "synthetic-model",
@@ -449,6 +449,10 @@ async function slackHelmPreparation(t: TestContext) {
     OCC_TEST_KUBERNETES_AGENT_IMAGE: immutableImage,
     [proxyCidrsKey]: "10.0.0.0/8",
   });
+}
+
+async function slackHelmPreparation(t: TestContext) {
+  const commands = await slackHelmCommands(t);
   // The fixture export fails after cluster and PostgreSQL setup. Stage the
   // file command's prepared inputs directly to keep routing setup out of this test.
   const lane = await commands.prepare();
@@ -509,6 +513,53 @@ export function registerClusterBootstrapCases() {
     ] as const) {
       assert.equal(lanePrepare(assertLane(lane)).postgres, postgres, lane);
     }
+  });
+
+  test("Slack rejects missing or invalid Teams inputs before creating resources", async (t) => {
+    const commands = await slackHelmCommands(t);
+    const passwordFile = join(dirname(commands.statePath), "teams-password");
+    await writeFile(passwordFile, "synthetic-bot-password", { mode: 0o600 });
+    const credentials = {
+      OCC_TEST_TEAMS_APP_ID: "11111111-1111-4111-8111-111111111111",
+      OCC_TEST_TEAMS_TENANT_ID: "22222222-2222-4222-8222-222222222222",
+      OCC_TEST_TEAMS_APP_PASSWORD_FILE: passwordFile,
+    };
+
+    // A requested Teams run must not fall back to Slack, even if all inputs are absent.
+    for (const [env, error] of [
+      [{ OCC_TEST_TEAMS_LIVE: "1" }, /OCC_TEST_TEAMS_APP_ID/],
+      [{ OCC_TEST_TEAMS_APP_PASSWORD_FILE: passwordFile }, /OCC_TEST_TEAMS_APP_ID/],
+      [{ ...credentials, OCC_TEST_TEAMS_TENANT_ID: "invalid" }, /OCC_TEST_TEAMS_TENANT_ID/],
+      [
+        { ...credentials, OCC_TEST_TEAMS_APP_PASSWORD_FILE: "" },
+        /OCC_TEST_TEAMS_APP_PASSWORD_FILE/,
+      ],
+      [
+        { ...credentials, OCC_TEST_TEAMS_APP_PASSWORD_FILE: "synthetic-bot-password" },
+        /OCC_TEST_TEAMS_APP_PASSWORD_FILE/,
+      ],
+    ] as const) {
+      const result = await commands.prepare([], { env });
+      assert.equal(result.status, 1);
+      assertStderrMatch(result.stderr, error);
+      assert.doesNotMatch(result.stderr + result.stdout, /synthetic-bot-password/);
+      await assert.rejects(stat(commands.statePath), { code: "ENOENT" });
+    }
+
+    // A complete selection reaches cluster setup without publishing the password.
+    const selected = await commands.prepare(["--selected-file", slackHelmFile], {
+      env: { ...credentials, OCC_TEST_TEAMS_LIVE: "1" },
+    });
+    assertStderrMatch(selected.stderr, /synthetic export failure/);
+    assert.doesNotMatch(
+      selected.stdout + selected.stderr + (await readFile(commands.statePath, "utf8")),
+      /synthetic-bot-password/,
+    );
+    // Reusing the journal without the bot inputs must not select Slack alone.
+    const dropped = await commands.prepareFile(slackHelmFile);
+    assert.equal(dropped.status, 1);
+    assertStderrMatch(dropped.stderr, /Missing required CI input.*OCC_TEST_TEAMS_APP_ID/);
+    await commands.cleanupSuccessfully();
   });
 
   test("Slack Helm file preparation publishes only the local Pod route IPv4 host", async (t) => {

@@ -521,6 +521,10 @@ export interface ControllerAuth {
   ): Promise<void>;
   createServiceKey(input: ServiceKeyIssue): Promise<IssuedServiceKey>;
   getServiceKey(id: string): Promise<ServiceKey | undefined>;
+  listServiceKeys(
+    principal: Pick<ServicePrincipal, "id" | "namespaceId">,
+    cursor?: string,
+  ): Promise<{ keys: ServiceKey[]; nextCursor?: string }>;
   revokeServiceKey(key: ServiceKey): Promise<void>;
   readonly serviceKeyMutations?: {
     issue(input: ServiceKeyIssue, audit: ServiceKeyAudit): Promise<IssuedServiceKey>;
@@ -823,7 +827,10 @@ function safeSessionResponse(
   };
 }
 
-function safeAuthenticatedSession(response: unknown): AuthenticatedSession | undefined {
+function safeAuthenticatedSession(
+  response: unknown,
+  includeAccountProfile = false,
+): AuthenticatedSession | undefined {
   if (typeof response !== "object" || response === null) {
     return undefined;
   }
@@ -837,7 +844,7 @@ function safeAuthenticatedSession(response: unknown): AuthenticatedSession | und
     return undefined;
   }
   const { id, expiresAt } = session as Record<string, unknown>;
-  const { id: userId } = user as Record<string, unknown>;
+  const { id: userId, name, email, emailVerified } = user as Record<string, unknown>;
   if (!isNonEmptyString(id) || !isNonEmptyString(userId)) {
     return undefined;
   }
@@ -850,7 +857,15 @@ function safeAuthenticatedSession(response: unknown): AuthenticatedSession | und
   if (expiry === undefined || Number.isNaN(expiry.getTime())) {
     return undefined;
   }
-  return { id, userId, expiresAt: expiry.toISOString() };
+  return {
+    id,
+    userId,
+    expiresAt: expiry.toISOString(),
+    ...(includeAccountProfile &&
+      typeof name === "string" &&
+      typeof email === "string" &&
+      typeof emailVerified === "boolean" && { accountProfile: { name, email, emailVerified } }),
+  };
 }
 
 /** What an auth endpoint says when it fails: `refused` for a refusal, `action` names it. */
@@ -1108,7 +1123,7 @@ export class ControllerAdmissionVerifier implements AdmissionVerifier {
       }),
     );
     const response = session && "response" in session ? session.response : session;
-    const authenticatedSession = safeAuthenticatedSession(response);
+    const authenticatedSession = safeAuthenticatedSession(response, request.includeAccountProfile);
     if (authenticatedSession === undefined) {
       throw new AdmissionFailure(401, "UNAUTHENTICATED", "A valid controller session is required.");
     }
@@ -2037,6 +2052,38 @@ function controllerAuth(
         where: [{ field: "id", value: id }],
       });
       return key ? serviceKeyDetails(key, options.installationId) : undefined;
+    },
+    async listServiceKeys(principal, cursor) {
+      const pageSize = 50;
+      const context = await auth.$context;
+      // The development memory adapter sorts with localeCompare, but its gt uses JS string order.
+      const memoryCursor = database == null ? cursor : undefined;
+      const rows = await context.adapter.findMany<Parameters<typeof serviceKeyDetails>[0]>({
+        model: "apikey",
+        select: ["id", "configId", "referenceId", "metadata", "name", "expiresAt"],
+        where: [
+          { field: "configId", value: SERVICE_KEY_CONFIG },
+          { field: "referenceId", value: principal.id },
+          ...(cursor !== undefined && memoryCursor === undefined
+            ? [{ field: "id", operator: "gt" as const, value: cursor }]
+            : []),
+        ],
+        sortBy: { field: "id", direction: "asc" },
+        limit: memoryCursor === undefined ? pageSize + 1 : Number.MAX_SAFE_INTEGER,
+      });
+      const scanned =
+        memoryCursor === undefined
+          ? rows
+          : rows.filter((row) => row.id.localeCompare(memoryCursor) > 0);
+      const page = scanned.slice(0, pageSize);
+      const keys = page.flatMap((row) => {
+        const key = serviceKeyDetails(row, options.installationId);
+        return key && key.namespaceId === principal.namespaceId ? [key] : [];
+      });
+      return {
+        keys,
+        ...(scanned.length > pageSize ? { nextCursor: page[pageSize - 1]!.id } : {}),
+      };
     },
     async revokeServiceKey(key) {
       // Better Auth recommends direct storage deletion for server-managed

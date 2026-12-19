@@ -37,7 +37,6 @@ Cleanup cannot authorize resume, unlock the upgrade or establish database state.
 
 ## Resume an unfinished prepared upgrade
 
-Resume checks script and flow hashes.
 Older helpers can overwrite case-only edits to protected Helm values.
 Before `--resume`, confirm Bash starts the helper with `nocasematch` off.
 Check exported `BASHOPTS` and `BASH_ENV` startup scripts.
@@ -89,31 +88,15 @@ Reconcile Agent state, revisions and audit records. Resolve permission or admiss
 
 ### Reconcile Helm and migration
 
-Helm failure or disconnection does not prove migration rollback. Inspect live
-Helm status/history, initialization Job/Pod outcomes and the database;
-`current-helm-status.json` may be stale. Keep the freeze. Reconcile the stopped
-Helm client before retry or recovery. Resolve `pending-*` releases with the
-release owner. Revision checks cannot fence concurrent clients.
+After Helm failure or disconnection, keep the freeze. Check live Helm history/status, initializer Job/Pod outcomes and database. `current-helm-status.json` may be stale. Confirm the client stopped. Resolve `pending-*` with the release owner. Revision checks cannot fence other clients.
 
-Ordinary resume skips Helm at the expected deployed revision with candidate
-values/Installation. It can retry the recorded prior or failed expected revision
-after the checks below. Invalid intents and other revisions refuse.
-For completed initialization, see [same-candidate Helm recovery](production-helm-recovery.md).
+Resume skips Helm when the expected revision is deployed with candidate values and Installation. Retry requires valid intent and the recorded prior or failed expected revision. For completed initialization, see [same-candidate recovery](production-helm-recovery.md). Outside that pair, preserve intent and evidence. The owner separately verifies the recovered manifest, values, Installation, hook outcomes and migration history.
 
-Outside this pair, preserve intent and evidence. The release owner must verify
-the recovered manifest, values, Installation, required hook outcomes and migration
-history, then finish verification separately.
+Keep writers stopped. After the initializer Job and Pods terminate, run the [read-only check](separate-database-upgrade.md#run-a-selected-image-migration) against the retained database with its migrator credential and CA. Use the **candidate controller image** for both check and maintenance Job. Require exit zero and `migration.checked`. For failed revisions use the selected-image check. `occ installation upgrade migration check` requires a deployed release. [Separate migrations](separate-database-upgrade.md) require `--require-current`.
 
-Never start old writers against a migrated database. For a retry within the recorded pair, wait
-until the initialization Job and Pods are terminal. Run the **candidate controller
-image** with the [selected-image read-only check](separate-database-upgrade.md#run-a-selected-image-migration)
-against the retained database. Use its migrator credential and required CA. Use the
-same image for the maintenance Job. Require exit-zero `migration.checked`.
-[Separate migrations](separate-database-upgrade.md) require `--require-current`.
-Pass `--resume --migration-history-checked`. If Helm still reports the original
-revision in separate mode, keep the original API and worker stopped and preserve
-`database-migration-handoff.json`. Prefer a reviewed forward fix. Helm rollback
-leaves committed SQL in place.
+For the [Helm 4 replica conflict](https://github.com/openclaw/openclaw-enterprise/issues/8777), retain the original checkout and private evidence. Resume pins the helper and flow hashes. Before retrying, have the release owner review and reconcile `kubectl-patch` ownership of `.spec.replicas` on both original, stopped Deployments.
+
+Resume with `--migration-history-checked`. At the original separate-mode revision, retain `database-migration-handoff.json` and keep writers stopped. Prefer a reviewed forward fix. Helm rollback preserves committed SQL.
 
 Before an image-only return, keep writers stopped, preserve the database and
 [reconcile accepted and uncertain operations](upgrade-baseline.md#restore-the-retained-candidate-database).

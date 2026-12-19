@@ -18,6 +18,7 @@ import { DockerComputeDriver } from "../../apps/controller/src/drivers/compute/d
 import { imageSmokeTimeoutMultiplier } from "./image-smoke-timeout.ts";
 import { assertGatewayFirstTurnMemory, gatewayMemoryPeak } from "./runtime-image-memory.ts";
 import { runDocker } from "./runtime-image-docker.ts";
+import { hasDeferredAgentIntegrityGate } from "./runtime-image-gateway-observations.ts";
 import { image, imageTestOptions, gatewayStateVolume } from "./runtime-image-startup.ts";
 import {
   runStartupProbeScenario,
@@ -70,6 +71,17 @@ async function firstTurnAfterReadiness({
       return;
     }
     await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  // Native startup returns 503 while an Agent database still awaits inspection.
+  // Check it once when Compute first reports ready, before attempting the turn.
+  const startup = await fetch("http://127.0.0.1:8080/startupz", {
+    signal: AbortSignal.timeout(2_000),
+  });
+  if (startup.status !== 200) {
+    process.stdout.write(
+      JSON.stringify({ error: "Native startup at Compute readiness: " + startup.status }),
+    );
+    return;
   }
   if (workspaceValue !== undefined) {
     const { writeFile } = await import("node:fs/promises");
@@ -198,6 +210,29 @@ async function gatewayContainer(compute: DockerComputeDriver, containerName: str
   const container: EmbeddedContainerInspect | undefined = await compute["container"](containerName);
   assert.ok(container, "Docker must confirm the Gateway container exists");
   return container;
+}
+
+async function assertDeferredIntegrityGate(containerName: string, output: string): Promise<void> {
+  if (hasDeferredAgentIntegrityGate(output)) {
+    return;
+  }
+
+  // The startup worker can exit before Node forwards its last stderr writes.
+  // The volume also holds the predecessor's logs, so only use the replacement's records.
+  const { stdout } = await runDocker([
+    "exec",
+    containerName,
+    "sh",
+    "-ec",
+    `hostname
+sed -n '/agent database integrity gate/p' "$OPENCLAW_STATE_DIR"/logs/openclaw-*.log`,
+  ]);
+  const [hostname] = stdout.split("\n", 1);
+  assert.ok(hostname, "the replacement Gateway must have a hostname");
+  assert.ok(
+    hasDeferredAgentIntegrityGate(stdout, hostname),
+    "the replacement Gateway must report a deferred, pending integrity gate for main",
+  );
 }
 
 // Finding 2185: a Gateway Pod went Ready while OpenClaw was still inspecting
@@ -382,13 +417,9 @@ export function uncleanStopRestartTest(
           assert.match(restarted.snapshot.output, /"recovered"\s*:\s*true/);
         }
         // Killing the entire container leaves the database lease unproven.
-        // The next Gateway must gate readiness on its deferred integrity check.
+        // The replacement detects it whether startup inspection finishes in the foreground or background.
         assert.match(restarted.snapshot.output, /previous release not observed/);
-        assert.match(
-          restarted.snapshot.output,
-          /agent database integrity gate for [a-z-]+: reason=[a-z-]+, mode=deferred, outcome=pending/,
-        );
-        assert.match(restarted.snapshot.output, /recovered after background inspection/);
+        await assertDeferredIntegrityGate(restarted.containerName, restarted.snapshot.output);
       }
       if (gatewayManagedMode) {
         // The launcher sets these only on its native Gateway child, including after a restart.

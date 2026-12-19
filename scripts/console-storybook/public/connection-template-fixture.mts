@@ -1,4 +1,11 @@
 import { fixtureError as error, fixtureResponse as response } from "./preview-rules.mts";
+import {
+  previewResearchAccount,
+  previewVertexAccount,
+  previewWorkloadIdentity,
+  vertexBaseUrl,
+  vertexDestination,
+} from "./scenario-groups/credential-sources.mts";
 
 function entraEndpoints(audience: string) {
   const base = "https://login.microsoftonline.com/" + audience;
@@ -18,6 +25,7 @@ export function createConnectionTemplateFixture(
   createdAt: string,
   namespaceId: string,
   nextId: (prefix: string) => string,
+  administer: boolean,
 ) {
   const githubAppRegistration = {
     appId: "12345",
@@ -127,27 +135,44 @@ export function createConnectionTemplateFixture(
       },
     };
   }
-  function savedSettings(config: Record<string, unknown>) {
-    if (config.mode === "static") {
-      return config;
+  function savedSettings(body: Record<string, unknown>) {
+    const { mode, destinations, oauthMetadata } = body;
+    if (mode === "static" || mode === "gcp-workload-identity") {
+      return { mode, destinations };
     }
-    if (config.mode === "mcp_discovery") {
-      const { serverUrl, mcpServers, ...settings } = config;
-      if (Array.isArray(mcpServers)) {
-        const rows = mcpServers.filter(isRecord);
-        return {
-          ...settings,
-          ...serverSettings(rows[0]?.serverUrl),
-          mcpServers: rows.map((row) => ({ ...row, resource: row.serverUrl, requestedScopes: [] })),
-          scopes: [...new Set(rows.flatMap((row) => row.scopes))],
-          destinations: rows.flatMap((row) => serverSettings(row.serverUrl).destinations),
-        };
-      }
-      return { ...settings, ...serverSettings(serverUrl) };
+    if (mode !== "oauth" || !isRecord(oauthMetadata)) {
+      throw new Error("Missing Template settings");
+    }
+    return savedOAuthSettings(oauthMetadata, destinations);
+  }
+  function savedOAuthSettings(oauthMetadata: Record<string, unknown>, destinations?: unknown) {
+    if (oauthMetadata.setup !== "mcp_discovery") {
+      return {
+        mode: "oauth",
+        oauthMetadata: {
+          ...oauthMetadata,
+          ...callbackSettings(oauthMetadata.useSharedCallback === true, oauthMetadata.issuer),
+        },
+        destinations,
+      };
+    }
+    const { serverUrl, mcpServers, ...settings } = oauthMetadata;
+    const rows = Array.isArray(mcpServers) ? mcpServers.filter(isRecord) : undefined;
+    const { destinations: discovered, ...server } = serverSettings(
+      rows?.[0]?.serverUrl ?? serverUrl,
+    );
+    if (!rows) {
+      return { mode: "oauth", oauthMetadata: { ...settings, ...server }, destinations: discovered };
     }
     return {
-      ...config,
-      ...callbackSettings(config.useSharedCallback === true, config.issuer),
+      mode: "oauth",
+      oauthMetadata: {
+        ...settings,
+        ...server,
+        mcpServers: rows.map((row) => ({ ...row, resource: row.serverUrl, requestedScopes: [] })),
+        scopes: [...new Set(rows.flatMap((row) => row.scopes))],
+      },
+      destinations: rows.flatMap((row) => serverSettings(row.serverUrl).destinations),
     };
   }
   const templates: Record<string, unknown>[] = populated
@@ -160,11 +185,13 @@ export function createConnectionTemplateFixture(
           current: {
             templateId,
             version: 1,
-            mode: "mcp_discovery",
-            ...discoveredSettings,
-            scopes: pluginConsent ? [] : ["messages.read"],
-            authorizationParameters: {},
             createdAt,
+            ...savedOAuthSettings({
+              setup: "mcp_discovery",
+              serverUrl: observed.serverUrl,
+              scopes: pluginConsent ? [] : ["messages.read"],
+              authorizationParameters: {},
+            }),
           },
         },
         {
@@ -176,7 +203,7 @@ export function createConnectionTemplateFixture(
             version: 1,
             mode: "static",
             destinations: [
-              { host: "reports.example.com", port: 443, path: "/reports/**", method: "GET" },
+              { host: "reports.example.com", port: 443, path: "/reports/**", methods: ["GET"] },
             ],
             createdAt,
           },
@@ -194,7 +221,7 @@ export function createConnectionTemplateFixture(
         templateId: slackTemplateId,
         version: 1,
         mode: "static",
-        destinations: [{ method: "POST", host: "mcp.slack.com", port: 443, path: "/mcp" }],
+        destinations: [{ methods: ["POST"], host: "mcp.slack.com", port: 443, path: "/mcp" }],
         createdAt,
       },
     });
@@ -209,15 +236,18 @@ export function createConnectionTemplateFixture(
     current: {
       templateId: googleTemplateId,
       version: 1,
-      mode: "manual",
-      configured: false,
-      useSharedCallback: false,
-      issuer: "https://accounts.google.com",
-      authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
-      tokenUrl: "https://oauth2.googleapis.com/token",
-      revocationUrl: "https://oauth2.googleapis.com/revoke",
-      scopes: [],
-      authorizationParameters: { access_type: "offline", prompt: "consent" },
+      mode: "oauth",
+      oauthMetadata: {
+        setup: "manual",
+        configured: false,
+        useSharedCallback: false,
+        issuer: "https://accounts.google.com",
+        authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
+        tokenUrl: "https://oauth2.googleapis.com/token",
+        revocationUrl: "https://oauth2.googleapis.com/revoke",
+        scopes: [],
+        authorizationParameters: { access_type: "offline", prompt: "consent" },
+      },
       destinations: [
         { host: "gmail.googleapis.com", port: 443, path: "/gmail/**" },
         { host: "www.googleapis.com", port: 443, path: "/calendar/**" },
@@ -238,14 +268,17 @@ export function createConnectionTemplateFixture(
       current: {
         templateId,
         version: 1,
-        mode: "manual",
-        issuer,
-        authorizationUrl: observed.authorizationUrl,
-        tokenUrl: observed.tokenUrl,
-        ...callbackSettings(true, issuer),
+        mode: "oauth",
+        oauthMetadata: {
+          setup: "manual",
+          issuer,
+          authorizationUrl: observed.authorizationUrl,
+          tokenUrl: observed.tokenUrl,
+          ...callbackSettings(true, issuer),
+          scopes: [],
+          authorizationParameters: {},
+        },
         destinations: [{ host: "api.example.com", port: 443, path: "/reports/**" }],
-        scopes: [],
-        authorizationParameters: {},
         createdAt,
       },
     });
@@ -319,8 +352,8 @@ export function createConnectionTemplateFixture(
         templateId: googleTemplateId,
         version: 1,
         createdAt,
-        ...savedSettings({
-          mode: "mcp_discovery",
+        ...savedOAuthSettings({
+          setup: "mcp_discovery",
           authorizationParameters: { access_type: "offline", prompt: "consent", hd: "example.com" },
           mcpServers: Object.entries(scopes).map(([id, offered]) => ({
             serverUrl: `https://${id}mcp.googleapis.com/mcp/v1`,
@@ -366,15 +399,19 @@ export function createConnectionTemplateFixture(
         current: {
           templateId: id,
           version: 1,
-          mode: "manual",
-          ...endpoints,
-          ...callbackSettings(false, endpoints.issuer),
-          scopes: [
-            azure
-              ? "https://management.azure.com/user_impersonation"
-              : "https://graph.microsoft.com/Mail.Read",
-            "offline_access",
-          ],
+          mode: "oauth",
+          oauthMetadata: {
+            setup: "manual",
+            ...endpoints,
+            ...callbackSettings(false, endpoints.issuer),
+            scopes: [
+              azure
+                ? "https://management.azure.com/user_impersonation"
+                : "https://graph.microsoft.com/Mail.Read",
+              "offline_access",
+            ],
+            authorizationParameters: {},
+          },
           destinations: [
             {
               host: azure ? "management.azure.com" : "graph.microsoft.com",
@@ -383,7 +420,6 @@ export function createConnectionTemplateFixture(
               methods: ["GET"],
             },
           ],
-          authorizationParameters: {},
           createdAt,
         },
       });
@@ -450,20 +486,86 @@ export function createConnectionTemplateFixture(
     );
   }
   const providers = new Map<string, Record<string, unknown>>();
-  if (mode === "model-providers") {
+  if (mode === "model-providers" || mode === "configured-openshell") {
+    const vertex = previewVertexAccount.consent;
+    const { connectionTemplateId, type } = previewWorkloadIdentity;
+    templates.push({
+      id: connectionTemplateId,
+      displayName: "Vertex AI",
+      createdAt,
+      current: {
+        templateId: connectionTemplateId,
+        version: 1,
+        createdAt,
+        mode: type,
+        destinations: [{ ...vertexDestination, methods: ["POST"] }],
+      },
+    });
+    templates.push({
+      id: previewVertexAccount.connectionTemplateId,
+      displayName: "Vertex sign-in",
+      createdAt,
+      current: {
+        ...existingGoogle.current,
+        templateId: previewVertexAccount.connectionTemplateId,
+        oauthMetadata: {
+          ...existingGoogle.current.oauthMetadata,
+          ...callbackSettings(false, vertex.issuer),
+          scopes: vertex.requestedScopes,
+        },
+        destinations: vertex.destinations,
+      },
+    });
+    oauthClients.push({
+      kind: "oauth2",
+      id: vertex.oauthClientId,
+      displayName: "Vertex client",
+      namespaceId,
+      issuer: vertex.issuer,
+      allowedTokenUrls: [vertex.tokenUrl],
+      clientId: vertex.clientId,
+      tokenEndpointAuthMethod: "client_secret_post",
+      createdAt,
+    });
+    const vertexId = "mpr_00000000-0000-4000-8000-000000000031";
+    providers.set(vertexId, {
+      id: vertexId,
+      displayName: "Vertex AI",
+      connectionTemplateIds: [connectionTemplateId, previewVertexAccount.connectionTemplateId],
+      baseUrl: vertexBaseUrl.href,
+      protocol: "openai-completions",
+      models: [{ id: "google/gemini-2.5-flash", name: "Gemini Flash" }],
+      settingsFingerprint: "31".repeat(32),
+    });
     const port = 8443;
-    for (const [suffix, displayName, host, method, models] of [
-      [
-        "24",
-        "Research inference",
-        "inference.research.example",
-        "responses",
-        [
-          { id: "qwen3-8b", name: "Qwen3 8B" },
-          { id: "qwen3-32b" },
-          { id: "qwen3-coder", name: "Qwen3 Coder" },
-        ],
-      ],
+    const { consent } = previewResearchAccount;
+    const researchHost = "inference.research.example";
+    const researchOAuth = {
+      mode: "oauth",
+      oauthMetadata: {
+        setup: "manual",
+        ...callbackSettings(false, consent.issuer),
+        issuer: consent.issuer,
+        authorizationUrl: consent.issuer + "/authorize",
+        tokenUrl: consent.tokenUrl,
+        scopes: consent.requestedScopes,
+        authorizationParameters: {},
+      },
+      destinations: consent.destinations,
+    };
+    oauthClients.push({
+      kind: "oauth2",
+      id: consent.oauthClientId,
+      displayName: "Research client",
+      namespaceId,
+      issuer: consent.issuer,
+      allowedTokenUrls: [consent.tokenUrl],
+      clientId: consent.clientId,
+      tokenEndpointAuthMethod: "none",
+      createdAt,
+    });
+    for (const [suffix, displayName, host, method, models, oauth] of [
+      ["24", "Research inference", researchHost, "responses", []],
       [
         "25",
         "Team gateway",
@@ -471,29 +573,35 @@ export function createConnectionTemplateFixture(
         "chat/completions",
         [{ id: "llama-3.3-70b", name: "Llama 3.3 70B" }, { id: "mistral-small" }],
       ],
+      ["27", "Research shared", researchHost, "responses", [], researchOAuth],
     ] as const) {
       const uuid = "00000000-0000-4000-8000-0000000000" + suffix;
       const connectionTemplateId = "ctp_" + uuid;
       const id = "mpr_" + uuid;
       templates.push({
         id: connectionTemplateId,
-        displayName: displayName + " API",
+        displayName: oauth ? "Research sign-in" : displayName + " API",
         createdAt,
         current: {
-          mode: "static",
           templateId: connectionTemplateId,
           version: 1,
           createdAt,
-          destinations: [{ method: "POST", host, port, path: "/v1/" + method }],
+          ...(oauth ?? {
+            mode: "static",
+            destinations: [{ methods: ["POST"], host, port, path: "/v1/" + method }],
+          }),
         },
       });
       providers.set(id, {
         id,
         displayName,
-        connectionTemplateId,
+        connectionTemplateIds: oauth
+          ? ["ctp_00000000-0000-4000-8000-000000000024", connectionTemplateId]
+          : [connectionTemplateId],
         baseUrl: `https://${host}:${port}/v1`,
         protocol: method === "responses" ? "openai-responses" : "openai-completions",
-        defaultModelId: models[0].id,
+        discovery: method === "responses" ? "all" : "specific",
+        defaultModelId: models[0]?.id ?? "qwen3-8b",
         models: models.map((model) => ({
           ...model,
           contextWindow: 32768,
@@ -515,6 +623,23 @@ export function createConnectionTemplateFixture(
       (path === "/model-providers" || path === `/namespaces/${namespaceId}/model-providers`)
     ) {
       return response([...providers.values()]);
+    }
+    if (
+      path === `/namespaces/${namespaceId}/agents/models` &&
+      method === "POST" &&
+      isRecord(body)
+    ) {
+      if (body.modelProviderId === "mpr_00000000-0000-4000-8000-000000000025") {
+        return response([{ id: "mistral-small", name: "Mistral Small" }]);
+      }
+      const models = [
+        { id: "qwen3-8b", name: "Qwen3 8B" },
+        { id: "qwen3-32b", name: "Qwen3 32B" },
+        { id: "qwen3-coder", name: "Qwen3 Coder" },
+      ];
+      return response(
+        body.sourceId === "cs_00000000-0000-4000-8000-000000000026" ? models.slice(1, 2) : models,
+      );
     }
     if (
       isRecord(body) &&
@@ -547,6 +672,7 @@ export function createConnectionTemplateFixture(
           (template) =>
             (!template.namespaceId || template.namespaceId === namespaceId) &&
             isRecord(template.current) &&
+            ((administer && !openShell) || template.current.mode !== "gcp-workload-identity") &&
             (!pluginId ||
               (query?.get("slotId") === "account" &&
                 accountPlugins.get(String(template.id)) === pluginId)),
@@ -557,7 +683,10 @@ export function createConnectionTemplateFixture(
       const template = templates.find(
         (candidate) => candidate.id === query?.get("connectionTemplateId"),
       );
-      const version = template && isRecord(template.current) ? template.current : undefined;
+      const version =
+        template && isRecord(template.current) && isRecord(template.current.oauthMetadata)
+          ? template.current.oauthMetadata
+          : undefined;
       const metadata = isRecord(version?.observed) ? version.observed : undefined;
       const methods = metadata?.tokenEndpointAuthMethods ?? ["client_secret_basic"];
       return response(
@@ -569,7 +698,7 @@ export function createConnectionTemplateFixture(
             client.issuer === version.issuer &&
             Array.isArray(client.allowedTokenUrls) &&
             client.allowedTokenUrls.includes(version.tokenUrl) &&
-            (version.mode === "manual" ||
+            (version.setup === "manual" ||
               (Array.isArray(methods) && methods.includes(client.tokenEndpointAuthMethod))),
         ),
       );
@@ -764,17 +893,17 @@ export function createConnectionTemplateFixture(
         ) {
           return error(404, "RESOURCE_NOT_FOUND", "Connection template unavailable.");
         }
-        const { displayName, expectedVersion: _expectedVersion, ...config } = body;
+        const { displayName, destinations } = body;
         if (typeof displayName === "string") {
           template.displayName = displayName;
         }
-        const sameStaticSettings =
-          config.mode === "static" &&
-          template.current.mode === "static" &&
-          JSON.stringify(config.destinations) === JSON.stringify(template.current.destinations);
-        if (config.mode !== undefined && !sameStaticSettings) {
+        const sameDestinations =
+          (body.mode === "static" || body.mode === "gcp-workload-identity") &&
+          template.current.mode === body.mode &&
+          JSON.stringify(destinations) === JSON.stringify(template.current.destinations);
+        if (body.mode && !sameDestinations) {
           template.current = {
-            ...savedSettings(config),
+            ...savedSettings(body),
             templateId: template.id,
             version: template.current.version + 1,
             createdAt,
@@ -788,10 +917,13 @@ export function createConnectionTemplateFixture(
         return response(template);
       }
       if (path === "/connection-templates" && method === "POST") {
-        const { displayName, namespaceId, ...config } = body;
+        const { displayName, namespaceId, oauthMetadata } = body;
+        if (body.mode === "oauth" && !isRecord(oauthMetadata)) {
+          return error(400, "INVALID_ARGUMENT", "Missing oauthMetadata.");
+        }
         const id = nextId("ctp");
         const current = {
-          ...savedSettings(config),
+          ...savedSettings(body),
           templateId: id,
           version: 1,
           createdAt,

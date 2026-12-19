@@ -1,19 +1,19 @@
 ---
 created: "2026-11-04"
-updated: "2026-12-15"
-last_updated_session: "authoring-run/77f9e691-cdd6-441f-8d33-af795435c9dc"
+updated: "2026-12-18"
+last_updated_session: "authoring-run/f8ccd666-2056-46cb-aa2c-6f9b7f68eaed"
 ---
 
 # How OCC saves a connection template
 
 ## Overview
 
-OCC saves Static and OAuth Templates and handles browser consent. TokenService stores and renews OAuth grants. This flow excludes static credential delivery.
+OCC saves Templates and handles OAuth consent. TokenService stores and renews OAuth grants.
 
 ## Entry Points
 
 - Installation administrators manage templates under **Credentials → Connection templates** or through the API. `apps/controller/src/console/connection-templates.mts:renderConnectionTemplates` and `apps/controller/src/http/connection-templates.ts:connectionTemplateHandlers`
-- A signed-in user with `credential_source:create` in the Namespace starts consent with an available OAuth template. The provider redirects to the saved callback. `packages/occ/src/oauth-consent.ts:startNamespaceConnection`
+- Users with Namespace `credential_source:create` start OAuth consent. The provider redirects to the saved callback. `packages/occ/src/oauth-consent.ts:startNamespaceConnection`
 
 ## Flow
 
@@ -21,7 +21,7 @@ OCC saves Static and OAuth Templates and handles browser consent. TokenService s
 
 ```mermaid
 graph TD
-  Admin["Administrator"] -->|Static Template destinations| Version["OCC saves the template version"]
+  Admin["Administrator"] -->|Static or Google workload identity destinations| Version["OCC saves the template version"]
   Admin -->|Manual OAuth settings| Version
   Admin -->|MCP server URLs| Discovery["OCC verifies each server"]
   Discovery --> Version
@@ -58,13 +58,17 @@ graph TD
 
 Administrators can import JSON in Credentials or the Agent editor.
 `apps/controller/src/console/agents/plugin-connection.mts:pluginConnectionControl`
-offers examples. For [Google Workspace](../../apps/controller/plugins/oce-google-workspace/README.md),
-[the editor](../../apps/controller/src/console/mcp-template-editor.mts) builds the API setup link from selected URLs.
+offers examples. For matching issuers and server URLs,
+`apps/controller/src/console/mcp-template-editor.mts:appendSetupSteps` shows links from
+the bundled plugin, not imported JSON. For [Google Workspace](../../apps/controller/plugins/oce-google-workspace/README.md),
+it builds the API link from selected servers and lists distinct scopes for Data Access.
 OCC checks Installation administration and Namespace access on save.
 
-OCC validates and canonicalizes each Static Template rule (method, host, port and path). Credential policies share `packages/contracts/src/request-path.ts:validRequestPath`. PostgreSQL enforces the same path grammar. Static Templates need no discovery or OAuth client.
-
-Templates start at version 1. Settings changes create an immutable current version. Renaming preserves it. [Audit delivery](audit-ledger.md) follows commit.
+OCC stores immutable `mode` on the Template. Versions hold destinations and OAuth settings, if applicable.
+For static keys and Google workload identity,
+`packages/occ/src/state/postgres-connection-templates.ts:insertVersion` stores
+explicit methods per request. `explicitVersionFromRow` groups them by host, port
+and path. Reordering and renaming preserve the version. [Audit delivery](audit-ledger.md) follows commit.
 
 Manual OAuth uses administrator-supplied HTTPS endpoints.
 **Use shared callback URL** defaults off and requires the exact `iss` on every response, including errors.
@@ -87,7 +91,7 @@ Otherwise it hashes the exact issuer, authorization URL and token URL into a
 distinct path. OCC rejects collisions between different endpoint combinations.
 
 `apps/controller/src/http/connection-templates.ts:withConnectionCallback`
-returns `current.redirectUri` for configured OAuth versions with a public
+returns `current.oauthMetadata.redirectUri` for configured OAuth versions with a public
 origin. For **Setup required**, review and save the Template. For
 **Public origin required**, configure the origin. Check uncertain saves in the catalog.
 
@@ -204,7 +208,7 @@ lets Vault save a rotated grant even if the caller disconnects.
 TokenService saves the next renewal and any narrower scopes. Maintenance can
 retry a current access token without another exchange.
 
-During delivery, `OAuthAccountTokens.resolve` records narrower MCP scopes
+During delivery, `RenewableAccessTokens.resolve` records narrower MCP scopes
 before returning the token for use. The retry schedule stays unchanged.
 `packages/occ/src/plugin-discovery.ts:validateCurrent` rechecks the selected
 server before each request and before returning tools. Other servers can lose
@@ -243,7 +247,7 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 - For `cannot run in a controller transaction`, run registration or rotation outside the transaction.
 - For `unknown_session`, restart consent in the original signed-in browser. OCC rejects expired and consumed attempts.
 - For `issuer_required` or `issuer_mismatch`, check the issuer on success and error responses. If a manual provider omits `iss`, disable sharing, register the displayed URL and restart consent.
-- For `callback_mismatch`, compare the returned origin and path with the original callback. Edits can change `current.redirectUri`.
+- For `callback_mismatch`, compare the returned origin and path with the original callback. Edits can change `current.oauthMetadata.redirectUri`.
 - For `client_refused`, check the Client registration and secret. [Reconnect](../reference/connection-templates.md) if the provider refused the refresh grant.
 
 ## Related docs
@@ -258,6 +262,12 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 
 ## Changelog
 
+- 2026-12-18 23:26: Store mode on the Template. (authoring-run/f8ccd666-2056-46cb-aa2c-6f9b7f68eaed - 210a6aace3a652e305bf7525f329b547b9c99521)
+- 2026-12-18 22:48: Share explicit methods between static and Google workload identity Templates. (authoring-run/caa935ab-d702-49a4-b00e-0fbe8b0dc7b4 - e8697cb92a6973e535dd6bb9cf9f3caad671cd3e)
+
+- 2026-12-18 21:34: Group methods per destination and separate authentication. (authoring-run/fa5d79c0-56ca-4b4f-98bb-c9d3f9105bf0 - 3ddcd2cebb899f4b640fde06ec3395951ff617d4)
+
+- 2026-12-15 17:58: Trace plugin setup links and the selected scopes in the editor. (authoring-run/df3cac5a-25b8-44d3-9cea-a76c5f7dc454 - 0bc2963ac36ec8847225e4e50ec69555c5ad2e25)
 - 2026-12-15 01:58: Trace administrator approval of shared MCP recipients. (authoring-run/77f9e691-cdd6-441f-8d33-af795435c9dc - 2afc4f3ee134c051a1d7fbcc2811b40749b65bfd)
 - 2026-12-11 18:41: Trace the API setup link for selected servers. (authoring-run/23c6d837-60b1-4ade-a84d-dc89feef4eb5 - 9950f18a514183f86f12e1792258f0ce08e661f4)
 - 2026-12-11 04:28: Trace consent recipients and discovery during a scope reduction. (authoring-run/dac6ee46-06c9-46e9-b7e0-f8965744bcac - 89a1ae66a284cf3346f02087f4c2feddc2176097)

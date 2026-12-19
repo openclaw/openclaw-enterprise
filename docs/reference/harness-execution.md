@@ -202,8 +202,9 @@ check looks for each alternative's exact reference. A Gateway policy wildcard
 can match several IDs but does not identify which rows to deploy.
 
 Session choices share the primary's provider. Selecting an alternative does
-not configure automatic fallback. Dedicated OpenClaw checks the endpoint and
-metadata for each rendered row.
+not configure automatic fallback. Dedicated OpenClaw checks each endpoint.
+[Token limits and pricing](drivers/kubernetes-compute/model-provider.md#harness-behavior)
+are optional for both saved providers and hand-authored Configurations.
 
 On Kubernetes, a dedicated Codex Gateway with a workspace-node ID or binding
 path keeps `reasoning`, `thinkingLevelMap`, and

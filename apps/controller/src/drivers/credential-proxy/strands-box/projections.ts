@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { V1Secret } from "@kubernetes/client-node";
 import {
   CredentialSourceId,
+  usesSharedTokenLifecycle,
   type CredentialDeploymentConfiguration,
   type CredentialDeploymentContext,
   type CredentialProjection,
@@ -124,7 +125,7 @@ export function isValidExpiry(value: unknown): value is string {
 }
 
 export function isRotatingSourceType(sourceType: string | undefined): boolean {
-  return sourceType === "github-app-installation" || sourceType === "oauth2-refresh-token";
+  return sourceType === "github-app-installation" || usesSharedTokenLifecycle(sourceType);
 }
 
 export function bindingSourceType(
@@ -499,7 +500,7 @@ export function rotationState(
   if (secret && !secret.data?.["tokens.json"]) {
     return "changed";
   }
-  if (bindingSourceType(context, sourceRef.id) !== "oauth2-refresh-token") {
+  if (!usesSharedTokenLifecycle(bindingSourceType(context, sourceRef.id))) {
     const after = status.gitDelivery;
     if (!before || !after || (!before.pending && before.version === after.version)) {
       return "changed";
