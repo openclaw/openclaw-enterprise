@@ -48,12 +48,11 @@ selection at `AgentRevision.harness`. All three properties are required.
 | OpenClaw | Dedicated | Experimental on Kubernetes. The gateway admits sessions and owns transcripts. A paired OpenClaw node runs inference and tools in its own environment. A disconnected worker fails the turn. |
 
 Dedicated `pi` is an approved harness id. OCC refuses a Sandbox Driver and a
-separate execution cluster. The gateway rewrites every selected OpenAI model,
-including entries and fallbacks, to the Pi runtime.
-The listener accepts a turn only after the gateway presents that revision's
-transport token. The workload reads the token from its revision Secret.
-Gateway workspace files stay on the gateway private volume. Docker and SSH
-Compute refuse the listener.
+separate execution cluster. The gateway installs pinned acpx, applies the tool policy, and rewrites every
+OpenAI model to the Pi runtime. The listener installs packages without the model
+key or transport token.
+The bridge ConfigMap is named for the revision. Initial workspace files are seeded
+on the gateway private volume. Docker and SSH Compute refuse the listener.
 
 ### Optional sandbox provisioning
 

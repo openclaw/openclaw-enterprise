@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { containerProgram } from "./kubernetes-workload-program-cases.ts";
 import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
-import { selectorMatches } from "../helpers/kubernetes-rendered-resources.ts";
+import { PI_ACPX_PACKAGE } from "../../apps/controller/src/drivers/compute/kubernetes/pi-bridge.ts";
+import { podTemplate, selectorMatches } from "../helpers/kubernetes-rendered-resources.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
 import {
   digest,
@@ -196,5 +198,137 @@ test("the Pi gateway document keeps entry models and fallbacks on the Pi runtime
     launch.environment.find((variable: { name: string }) => variable.name === "PI_MODEL_IDS")
       ?.value,
     JSON.stringify(["example-model", "example-fallback"]),
+  );
+});
+
+test("the Pi gateway installs acpx, applies tool policy, and seeds its workspace", () => {
+  const driver = createTestKubernetesComputeDriver("pi-gateway-prep", { gatewayRuntime: true });
+  const owner = {
+    namespaceId: "ns-pi-gateway",
+    agentId: "agent-pi-gateway",
+    revisionId: "revision-pi-gateway",
+  };
+  const deployment = driver["deployment"]({
+    name: "gateway-pi",
+    ownership: { namespaceId: owner.namespaceId, agentId: owner.agentId },
+    namespace: { name: "oce-pi", plane: "execution" },
+    images: { runtime: "gateway:local", workspaceSetup: "gateway:local" },
+    serviceAccountName: "gateway-pi",
+    environment: {},
+    loggingLevel: "info",
+    configuration: {
+      hasConfiguredSecretBindings: false,
+      name: "pi-gateway",
+      revision: 1,
+      revisionId: owner.revisionId,
+      gatewayManagedMode: true,
+      usesGatewayPasswordEnv: false,
+      usesWritableNativeAdminConfig: false,
+      annotations: {},
+      loggingLevel: "info",
+      harnessNamespace: { name: "oce-pi", plane: "execution" },
+      workspace: "/home/node/workspace",
+      piHarness: true,
+    },
+    workspaceSetup: {
+      id: "setup-pi",
+      namespaceId: owner.namespaceId,
+      agentId: owner.agentId,
+      files: { "AGENTS.md": "pi-workspace-marker" },
+      completed: false,
+    },
+    program: { kind: "gateway" },
+  });
+  const pod = podTemplate(deployment).spec as {
+    containers: {
+      env?: { name: string; value?: string }[];
+      args?: string[];
+    }[];
+    initContainers?: {
+      name: string;
+      env?: { name: string; value?: string }[];
+      volumeMounts?: { mountPath: string }[];
+    }[];
+    volumes?: { name: string; configMap?: { name: string } }[];
+  };
+  const gateway = pod.containers[0];
+  assert.ok(gateway);
+  const env = (name: string) => gateway.env?.find((item) => item.name === name);
+  assert.equal(env("OPENCLAW_PI_HARNESS")?.value, "dedicated");
+  assert.equal(env("OPENCLAW_PI_ACPX_PACKAGE")?.value, PI_ACPX_PACKAGE);
+  assert.equal(env("APP_SERVER_URL"), undefined);
+  assert.match(env("PI_LISTENER_URL")?.value ?? "", /^agent-[a-f0-9]{12}\.oce-pi\.svc:18790$/);
+  const program = containerProgram(gateway);
+  assert.match(program, /Dedicated Pi ACPX install/);
+  assert.match(program, /OPENCLAW_PI_HARNESS === "dedicated"/);
+  const bridge = pod.volumes?.find((volume) => volume.name === "pi-bridge");
+  assert.equal(
+    bridge?.configMap?.name,
+    `pi-bridge-${digest(owner.agentId)}-${digest(owner.revisionId)}`,
+  );
+  const init = pod.initContainers?.find((container) => container.name === "initialize-workspace");
+  assert.ok(init);
+  assert.equal(
+    init.env?.find((item) => item.name === "OPENCLAW_WORKSPACE_DIR")?.value,
+    "/home/node/workspace",
+  );
+  assert.equal(
+    init.volumeMounts?.some((mount) => mount.mountPath === "/home/node/workspace"),
+    true,
+  );
+  const replacement = driver["deployment"]({
+    name: "gateway-pi",
+    ownership: { namespaceId: owner.namespaceId, agentId: owner.agentId },
+    namespace: { name: "oce-pi", plane: "execution" },
+    images: { runtime: "gateway:local", workspaceSetup: "gateway:local" },
+    serviceAccountName: "gateway-pi",
+    environment: {},
+    loggingLevel: "info",
+    configuration: {
+      hasConfiguredSecretBindings: false,
+      name: "pi-gateway",
+      revision: 2,
+      revisionId: "revision-pi-gateway-next",
+      gatewayManagedMode: true,
+      usesGatewayPasswordEnv: false,
+      usesWritableNativeAdminConfig: false,
+      annotations: {},
+      loggingLevel: "info",
+      harnessNamespace: { name: "oce-pi", plane: "execution" },
+      workspace: "/home/node/workspace",
+      piHarness: true,
+    },
+    program: { kind: "gateway" },
+  });
+  const nextBridge = (
+    podTemplate(replacement).spec as {
+      volumes?: { name: string; configMap?: { name: string } }[];
+    }
+  ).volumes?.find((volume) => volume.name === "pi-bridge");
+  assert.equal(
+    nextBridge?.configMap?.name,
+    `pi-bridge-${digest(owner.agentId)}-${digest("revision-pi-gateway-next")}`,
+  );
+  assert.notEqual(nextBridge?.configMap?.name, bridge?.configMap?.name);
+  const agentPod = podTemplate(
+    driver["deployment"]({
+      name: "agent-pi",
+      ownership: {
+        namespaceId: owner.namespaceId,
+        agentId: owner.agentId,
+        revisionId: owner.revisionId,
+      },
+      namespace: { name: "oce-pi", plane: "execution" },
+      images: { runtime: "agent:local" },
+      serviceAccountName: "agent-pi",
+      environment: {},
+      loggingLevel: "info",
+      harnessAuth: preparedAuth(driver, "oce-pi", false),
+      program: { kind: "pi-acp" },
+    }),
+  ).spec as { volumes?: { name: string; configMap?: { name: string } }[] };
+  assert.equal(
+    agentPod.volumes?.find((volume) => volume.name === "pi-bridge")?.configMap?.name,
+    bridge?.configMap?.name,
   );
 });

@@ -3523,7 +3523,11 @@ const initialConfigPath = process.env.OPENCLAW_CONFIG_PATH;${
 requireInspectedWorkspaceNodeLaunch(initialConfigPath);`
       : ""
   }
-const appliesGatewayToolPolicy = Boolean(process.env.APP_SERVER_URL || process.env.OPENCLAW_NATIVE_WORKER_PROFILE);
+const appliesGatewayToolPolicy = Boolean(
+  process.env.APP_SERVER_URL ||
+  process.env.OPENCLAW_NATIVE_WORKER_PROFILE ||
+  process.env.OPENCLAW_PI_HARNESS === "dedicated"
+);
 // Native human administration can use a writable config, but it is not the
 // authority for OCE-approved model tools. Keep the admitted revision snapshot.
 const gatewayToolPolicyInput = appliesGatewayToolPolicy
@@ -3609,6 +3613,34 @@ function prepareWritableCodexBridge(failures) {
   if (generated) writeOpenClawConfig(config);
 }
 
+// The stock Gateway image does not contain acpx. Install the pinned release with
+// the same OpenClaw installer used for admitted plugins, and keep the transport
+// token and model key out of that process.
+function installDedicatedPiAcpx() {
+  const spec = process.env.OPENCLAW_PI_ACPX_PACKAGE;
+  if (spec === undefined) {
+    return;
+  }
+  if (!/^@openclaw\/acpx@[0-9]+\.[0-9]+\.[0-9]+$/.test(spec)) {
+    throw new Error("Dedicated Pi ACPX package pin is invalid.");
+  }
+  const savedToken = process.env.APP_SERVER_TOKEN;
+  const savedKey = process.env.OPENAI_API_KEY;
+  delete process.env.APP_SERVER_TOKEN;
+  delete process.env.OPENAI_API_KEY;
+  try {
+    runOpenClaw(
+      ["plugins", "install", spec, "--pin", "--force", "--no-enable"],
+      "Dedicated Pi ACPX install",
+    );
+  } finally {
+    if (savedToken === undefined) delete process.env.APP_SERVER_TOKEN;
+    else process.env.APP_SERVER_TOKEN = savedToken;
+    if (savedKey === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = savedKey;
+  }
+}
+
 // Write the configuration the native Gateway starts with. It depends only on the
 // admitted configuration, the Harness peer status and the workspace node binding,
 // so an in-place respawn repeats it for a changed peer. For a Codex peer this
@@ -3623,6 +3655,7 @@ function configureGateway(peerStatus) {
     process.env.APP_SERVER_TOKEN = derivePluginAppServerToken(peerStatus.startupId);
   }
   const pluginInstallStartedAt = Date.now();
+  installDedicatedPiAcpx();
   const installs = pluginRuntime?.manifest.kind === "openclaw"
     ? managedPluginInstallations() : [];
   const pluginResult =

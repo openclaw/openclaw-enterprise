@@ -16,6 +16,7 @@ function listenerFixture() {
   const runtime = join(root, "runtime");
   const agent = join(root, "agent");
   const log = join(root, "spawn.log");
+  const npmEnvLog = join(root, "npm-env.json");
   mkdirSync(bin);
   writeFileSync(
     join(bin, "npm"),
@@ -25,13 +26,24 @@ import { join } from "node:path";
 const prefix = process.argv[process.argv.indexOf("--prefix") + 1];
 const command = join(prefix, "node_modules", ".bin", "pi-acp");
 mkdirSync(join(prefix, "node_modules", ".bin"), { recursive: true });
-writeFileSync(command, "#!/bin/sh\\necho started >> \\"\${PI_SPAWN_LOG}\\"\\ncat >/dev/null\\n");
+writeFileSync(process.env.PI_NPM_ENV_LOG, JSON.stringify({
+  token: Object.hasOwn(process.env, "APP_SERVER_TOKEN"),
+  key: Object.hasOwn(process.env, "OPENAI_API_KEY"),
+}));
+writeFileSync(command, [
+  "#!/bin/sh",
+  'if [ -n "$OPENAI_API_KEY" ]; then echo key-present >> "$PI_SPAWN_LOG"; fi',
+  'if [ -n "$APP_SERVER_TOKEN" ]; then echo token-present >> "$PI_SPAWN_LOG"; fi',
+  'echo started >> "$PI_SPAWN_LOG"',
+  "cat >/dev/null",
+  "",
+].join("\\n"));
 chmodSync(command, 0o755);
 `,
   );
   chmodSync(join(bin, "npm"), 0o755);
   writeFileSync(join(root, "listener.mjs"), PI_LISTENER_SOURCE);
-  return { root, bin, runtime, agent, log };
+  return { root, bin, runtime, agent, log, npmEnvLog };
 }
 
 async function startListener(fixture: ReturnType<typeof listenerFixture>, transportPort: number) {
@@ -48,6 +60,8 @@ async function startListener(fixture: ReturnType<typeof listenerFixture>, transp
       PI_PROVIDER_BASE_URL: "https://models.example.test/v1",
       PI_PROVIDER_API: "openai-completions",
       PI_SPAWN_LOG: fixture.log,
+      PI_NPM_ENV_LOG: fixture.npmEnvLog,
+      OPENAI_API_KEY: "test-model-key",
       APP_SERVER_PORT: String(transportPort),
       OPENCLAW_RUNTIME_STATUS_PORT: String(transportPort + 1),
     },
@@ -105,6 +119,12 @@ test("the Pi listener rejects a caller before it starts Pi", async () => {
     await new Promise((resolve) => setTimeout(resolve, 200));
     allowed.end();
     assert.match(spawned(), /started/);
+    assert.match(spawned(), /key-present/);
+    assert.equal(spawned().includes("token-present"), false);
+    assert.deepEqual(JSON.parse(readFileSync(fixture.npmEnvLog, "utf8")), {
+      token: false,
+      key: false,
+    });
     const catalog = JSON.parse(readFileSync(join(fixture.agent, "models.json"), "utf8"));
     assert.deepEqual(catalog.providers.compatible.models, [
       { id: "example-model" },

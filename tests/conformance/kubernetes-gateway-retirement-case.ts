@@ -562,6 +562,7 @@ export async function checkEmbeddedGatewayRetirement() {
   const revisionOwnership = { ...agentOwnership, revisionId: revision.id };
   const configurationName = `${gatewayName}-rev-${digest(revision.id)}`;
   const pluginName = `plugin-runtime-${digest(revision.agentId)}-rev-${digest(revision.id)}`;
+  const piBridgeName = `pi-bridge-${digest(revision.agentId)}-${digest(revision.id)}`;
   const key = (kind: string | undefined, name: string) => `${kind}:${name}`;
   const { resources, observe, read, readNamespaced } = observedResources(
     (kind, _namespace, name) => key(kind, name),
@@ -596,6 +597,7 @@ export async function checkEmbeddedGatewayRetirement() {
   save(driver["gatewayPrivateStateClaim"](revision.agentId, gatewayOwnership, target));
   save(driver["manifest"]("v1", "ConfigMap", configurationName, gatewayOwnership, target));
   save(driver["manifest"]("v1", "ConfigMap", pluginName, revisionOwnership, target));
+  save(driver["manifest"]("v1", "ConfigMap", piBridgeName, revisionOwnership, target));
   const agentPolicies: { resource: ObservedResource }[] = driver["agentNetworkPolicies"](
     revision,
     target,
@@ -724,6 +726,7 @@ export async function checkEmbeddedGatewayRetirement() {
     ["PersistentVolumeClaim", claimName],
     ["ConfigMap", configurationName],
     ["ConfigMap", pluginName],
+    ["ConfigMap", piBridgeName],
     ...policies.map((policy): [string, string] => ["NetworkPolicy", policy.metadata.name]),
   ];
   for (const [kind, name] of expectedRemovals) {

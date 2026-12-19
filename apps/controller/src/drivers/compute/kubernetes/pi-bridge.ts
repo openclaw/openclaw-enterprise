@@ -5,6 +5,8 @@
 
 export const PI_ACP_PACKAGE = "pi-acp@0.0.36";
 export const PI_CODING_AGENT_PACKAGE = "@earendil-works/pi-coding-agent@1.10.0";
+// The stock Gateway image does not ship this plugin. The launcher installs this pin.
+export const PI_ACPX_PACKAGE = "@openclaw/acpx@2026.12.15";
 // Pi's custom catalog id. A built-in name such as "openai" would ignore models.json.
 export const PI_ACP_MODEL_PROVIDER = "compatible";
 
@@ -125,6 +127,8 @@ const npmEnv = {
   TMPDIR: npmTemp,
   npm_config_update_notifier: "false",
 };
+delete npmEnv.APP_SERVER_TOKEN;
+delete npmEnv.OPENAI_API_KEY;
 mkdirSync(agentDir, { recursive: true });
 mkdirSync(npmCache, { recursive: true });
 mkdirSync(npmTemp, { recursive: true });

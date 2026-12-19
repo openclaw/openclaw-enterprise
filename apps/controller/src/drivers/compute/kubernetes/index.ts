@@ -46,7 +46,12 @@ import {
   type HarnessProgram,
   workspaceNodeSetupFile,
 } from "./harness/program.ts";
-import { PI_ACP_MODEL_PROVIDER, PI_CLIENT_SOURCE, PI_LISTENER_SOURCE } from "./pi-bridge.ts";
+import {
+  PI_ACP_MODEL_PROVIDER,
+  PI_ACPX_PACKAGE,
+  PI_CLIENT_SOURCE,
+  PI_LISTENER_SOURCE,
+} from "./pi-bridge.ts";
 import {
   createHarnessRuntime,
   type HarnessNamespace as KubernetesNamespaceAddress,
@@ -10629,10 +10634,22 @@ export class KubernetesComputeDriver implements ComputeDriver {
       this.pluginRuntimeOwnership(revision),
       namespace,
     );
+    await this.deleteOwnedNamespacedResource(
+      "ConfigMap",
+      this.piBridgeConfigMapName(revision.agentId, revision.id),
+      this.pluginRuntimeOwnership(revision),
+      namespace,
+    );
     if (gatewayNamespace !== namespace) {
       await this.deleteOwnedNamespacedResource(
         "ConfigMap",
         `plugin-runtime-${sha256Hex(revision.agentId, 12)}-rev-${sha256Hex(revision.id, 12)}`,
+        this.pluginRuntimeOwnership(revision),
+        gatewayNamespace,
+      );
+      await this.deleteOwnedNamespacedResource(
+        "ConfigMap",
+        this.piBridgeConfigMapName(revision.agentId, revision.id),
         this.pluginRuntimeOwnership(revision),
         gatewayNamespace,
       );
@@ -15496,8 +15513,8 @@ export class KubernetesComputeDriver implements ComputeDriver {
     };
   }
 
-  private piBridgeConfigMapName(agentId: string): string {
-    return `pi-bridge-${sha256Hex(agentId, 12)}`;
+  private piBridgeConfigMapName(agentId: string, revisionId: string): string {
+    return `pi-bridge-${sha256Hex(agentId, 12)}-${sha256Hex(revisionId, 12)}`;
   }
 
   private async reconcilePiBridge(
@@ -15505,12 +15522,12 @@ export class KubernetesComputeDriver implements ComputeDriver {
     namespace: KubernetesNamespaceAddress,
     gatewayNamespace: KubernetesNamespaceAddress,
   ): Promise<void> {
-    const ownership = { namespaceId: revision.namespaceId, agentId: revision.agentId };
+    const ownership = this.pluginRuntimeOwnership(revision);
     const resource = (target: KubernetesNamespaceAddress) => ({
       ...this.manifest(
         "v1",
         "ConfigMap",
-        this.piBridgeConfigMapName(revision.agentId),
+        this.piBridgeConfigMapName(revision.agentId, revision.id),
         ownership,
         target,
       ),
@@ -20154,7 +20171,10 @@ export class KubernetesComputeDriver implements ComputeDriver {
       volumes.push({
         name: "pi-bridge",
         configMap: {
-          name: this.piBridgeConfigMapName(bridgeAgentId),
+          name: this.piBridgeConfigMapName(
+            bridgeAgentId,
+            required(ownership.revisionId ?? configuration?.revisionId, "Pi bridge revision ID"),
+          ),
           defaultMode: 0o444,
           items: [
             { key: "listener.mjs", path: "listener.mjs" },
@@ -20268,10 +20288,14 @@ export class KubernetesComputeDriver implements ComputeDriver {
           if (this.options.executionCluster !== undefined) {
             throw new ConfigurationHarnessError(PI_SAME_CLUSTER);
           }
-          variables.push({
-            name: "PI_LISTENER_URL",
-            value: `agent-${suffix}.${required(configuration.harnessNamespace?.name, "Harness namespace")}.svc:${AGENT_TRANSPORT_PORT}`,
-          });
+          variables.push(
+            {
+              name: "PI_LISTENER_URL",
+              value: `agent-${suffix}.${required(configuration.harnessNamespace?.name, "Harness namespace")}.svc:${AGENT_TRANSPORT_PORT}`,
+            },
+            { name: "OPENCLAW_PI_HARNESS", value: "dedicated" },
+            { name: "OPENCLAW_PI_ACPX_PACKAGE", value: PI_ACPX_PACKAGE },
+          );
         }
         if (dedicated) {
           // The worker bytecode cache can outgrow the Gateway's 64 MiB temporary volume.
@@ -20306,7 +20330,9 @@ export class KubernetesComputeDriver implements ComputeDriver {
     if (embedded) {
       variables.push(...repositoryBrokerCaVariables(variables, repositoryMaterial));
     }
-    if (workspaceSetup !== undefined && (embedded || role === "agent")) {
+    const seedPiGatewayWorkspace =
+      role === "gateway" && configuration?.piHarness === true && !embedded;
+    if (workspaceSetup !== undefined && (embedded || role === "agent" || seedPiGatewayWorkspace)) {
       const workspace = embedded
         ? required(configuration?.workspace, "Initial workspace directory")
         : "/home/node/workspace";
