@@ -11,7 +11,7 @@ import pg from "pg";
 
 import { createPostgresAuthAccountProvisioner } from "../../apps/controller/src/auth/index.ts";
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
-import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
+import { RenewableAccessTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
 import {
   credentialSourceDeliveryBinding,
@@ -2271,7 +2271,7 @@ function openShellGitCase(mode: "configured" | "live") {
       instanceId,
       state,
       undefined,
-      new OAuthAccountTokens(
+      new RenewableAccessTokens(
         state,
         driver,
         nativeController.resolveConnectionClient.bind(nativeController),

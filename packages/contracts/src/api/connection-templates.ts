@@ -1,5 +1,5 @@
 import { Type } from "typebox";
-import { STANDARD_HTTP_METHODS, staticKeyHttpMethodPattern } from "../connection-templates.ts";
+import { STANDARD_HTTP_METHODS, explicitHttpMethodPattern } from "../connection-templates.ts";
 import { ConnectionTemplateId, Meta, NamespaceId } from "./common.ts";
 import { HttpsUrl, OAuthScope } from "./oauth.ts";
 
@@ -26,11 +26,11 @@ const ConnectionEndpointSchema = Type.Object(
   },
   strict,
 );
-const StaticKeyDestinationsSchema = Type.Array(
+const ExplicitDestinationsSchema = Type.Array(
   Type.Object(
     {
       ...Destination,
-      methods: Type.Array(Type.String({ pattern: staticKeyHttpMethodPattern.source }), {
+      methods: Type.Array(Type.String({ pattern: explicitHttpMethodPattern.source }), {
         minItems: 1,
         maxItems: 128,
         uniqueItems: true,
@@ -71,9 +71,9 @@ const fields = {
   scopes: Scopes,
   authorizationParameters: Type.Optional(Parameters),
 };
-const staticTemplate = {
-  mode: Type.Literal("static"),
-  destinations: StaticKeyDestinationsSchema,
+const explicitTemplate = {
+  mode: Type.Union([Type.Literal("static"), Type.Literal("gcp-workload-identity")]),
+  destinations: ExplicitDestinationsSchema,
 };
 const manual = {
   setup: Type.Literal("manual"),
@@ -122,7 +122,10 @@ const sharedServers = {
   oauthMetadata: Type.Object(sharedMcp, strict),
 };
 export const CreateConnectionTemplateBody = Type.Union([
-  Type.Object({ ...create, ...staticTemplate }, { ...strict, title: "Static key" }),
+  Type.Object(
+    { ...create, ...explicitTemplate },
+    { ...strict, title: "Static key or Google workload identity" },
+  ),
   Type.Object({ ...create, ...manualTemplate }, { ...strict, title: "Manual OAuth" }),
   Type.Object({ ...create, ...singleServer }, { ...strict, title: "OAuth via MCP discovery" }),
   Type.Object(
@@ -132,7 +135,10 @@ export const CreateConnectionTemplateBody = Type.Union([
 ]);
 export const UpdateConnectionTemplateBody = Type.Union([
   Type.Object({ displayName: DisplayName }, { ...strict, title: "Rename only" }),
-  Type.Object({ ...rename, ...staticTemplate }, { ...strict, title: "Static key" }),
+  Type.Object(
+    { ...rename, ...explicitTemplate },
+    { ...strict, title: "Static key or Google workload identity" },
+  ),
   Type.Object(
     { ...rename, ...manualTemplate, expectedVersion: Type.Optional(expectedVersion) },
     { ...strict, title: "Manual OAuth" },
@@ -224,17 +230,17 @@ export const OAuthConnectionTemplateVersionSchema = Type.Object(
   },
   { $id: "OAuthConnectionTemplateVersion", title: "OAuth connection template version", ...strict },
 );
-export const StaticKeyConnectionTemplateVersionSchema = Type.Object(
+export const ExplicitMethodsConnectionTemplateVersionSchema = Type.Object(
   {
-    ...staticTemplate,
+    ...explicitTemplate,
     templateId: ConnectionTemplateId,
     version: Type.Integer({ minimum: 1 }),
     createdAt: Type.String(),
   },
   {
     ...strict,
-    $id: "StaticKeyConnectionTemplateVersion",
-    title: "Static-key connection template version",
+    $id: "ExplicitMethodsConnectionTemplateVersion",
+    title: "Template version (static key or Google workload identity)",
   },
 );
 export const ConnectionTemplateSchema = Type.Object(
@@ -243,7 +249,7 @@ export const ConnectionTemplateSchema = Type.Object(
     id: ConnectionTemplateId,
     current: Type.Union([
       Type.Ref("OAuthConnectionTemplateVersion"),
-      Type.Ref("StaticKeyConnectionTemplateVersion"),
+      Type.Ref("ExplicitMethodsConnectionTemplateVersion"),
     ]),
     createdAt: Type.String(),
   },

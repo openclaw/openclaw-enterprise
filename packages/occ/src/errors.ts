@@ -215,6 +215,14 @@ export class ClientRegistrationRefusedError extends DependencyUnavailableError {
   }
 }
 
+/** Only for initial issuance failures before any Source or credential write. */
+export class CredentialIssuanceFailedError extends DependencyUnavailableError {
+  constructor() {
+    super("Could not obtain the initial access token. No Credential Source was created.");
+    this.name = "CredentialIssuanceFailedError";
+  }
+}
+
 /** Credential custody committed, but the selected Proxy did not acknowledge delivery. */
 export class CredentialDeliveryFailedError extends DependencyUnavailableError {
   readonly credentialUpdated: boolean;

@@ -66,7 +66,10 @@ import {
 import { providerSupportsCodex } from "../model-provider-options.mjs";
 import { openModelProviderEditor, providerTemplates } from "../model-providers.mjs";
 import { namedProviderChoices, providerModelTable } from "./named-provider-choices.mjs";
-import { openStaticCredentialSourceDialog } from "../credential-source-dialog.mjs";
+import {
+  openCredentialSourceDialog,
+  type SourceEnrollmentTemplate,
+} from "../credential-source-dialog.mjs";
 import { type DeviceLogin, createDeviceLogin, deviceLoginOffered } from "./device-login.mjs";
 import {
   ACCESS_NOT_INCLUDED,
@@ -4208,9 +4211,12 @@ function renderAgentForm(
     );
   }
 
-  function modelCredentialHelp() {
+  function modelCredentialHelp(template?: SourceEnrollmentTemplate) {
     const provider = providers.selected();
     if (provider) {
+      if (template?.mode === "gcp-workload-identity") {
+        return `Use this service account for ${provider.displayName} at ${provider.baseUrl}. It stays in Credentials even if you discard this draft.`;
+      }
       return `Use an API key for ${provider.displayName} at ${provider.baseUrl}. The Connection Template controls where the Agent can use this key.`;
     }
     if (authMethod.value === "codex_pat") {
@@ -4249,28 +4255,28 @@ function renderAgentForm(
   function openModelCredentialDialog() {
     const provider = providers.selected();
     if (provider) {
-      void addProviderCredential(context, provider, modelSourcePicker, openKeyDialog);
+      void addProviderCredential(context, provider, modelSourcePicker, openSourceDialog);
     } else {
-      openKeyDialog();
+      openSourceDialog();
     }
   }
 
-  function openKeyDialog(connectionTemplateId?: string) {
+  function openSourceDialog(template?: SourceEnrollmentTemplate) {
     const policy = selectedModelPolicy();
     const agentName = name.value.trim();
     const method = authMethod.value;
-    openStaticCredentialSourceDialog(context, {
+    openCredentialSourceDialog(context, {
       anchor: modelSourcePicker.control,
       preset: policy.preset,
-      connectionTemplateId,
+      template,
       initialName: agentName && `${Array.from(agentName).slice(0, 150).join("")} model credential`,
       isCurrent: () =>
         !notReady &&
         !selectedModeUnavailable() &&
         authMethod.value === method &&
         selectedModelPolicy().purpose === policy.purpose,
-      deliveryHint: modelCredentialHelp(),
-      async beforeCreate() {
+      deliveryHint: modelCredentialHelp(template),
+      async beforeCreateKey() {
         const values = parseObject(configuration);
         if (!values) {
           throw new Error("Fix the Configuration JSON before adding a model credential.");

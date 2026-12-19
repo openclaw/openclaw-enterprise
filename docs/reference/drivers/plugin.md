@@ -130,8 +130,11 @@ Optional `credentials.credentialRequests(pluginId, slotId)` declares the API req
 a manual OAuth slot. Return `undefined` for other slots. OCC offers a manual
 Template when its destinations permit at least one declared request. The same
 check applies to existing Sources. Read the issuer, authorization URL and token URL from
-`oauthMetadata`. For both static keys and manual OAuth, match each request
-against the host, port, path and `methods` in [the Template](../connection-templates.md#create-a-template).
+`oauthMetadata`. Match the host, port, path and `methods` in
+[the Template](../connection-templates.md#create-a-template). A Bearer slot
+can accept a Google workload identity Source for a matching API request.
+For MCP, the Template must approve `POST` to that server. Check the approved
+methods on each discovery request and review the [MCP transport limits](credential-proxy.md#limits).
 If a manual OAuth destination omits `methods`, the Plugin declaration sets the limit.
 
 The optional `credentials` object has three required operations.

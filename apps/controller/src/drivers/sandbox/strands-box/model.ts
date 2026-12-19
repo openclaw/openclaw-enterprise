@@ -13,6 +13,7 @@ import {
   isNativeStagedRepositoryRevision,
   bindingUsesHeader,
   revisionCredentialSourceSnapshot,
+  usesSharedTokenLifecycle,
   injectionRequestMatch,
   validateDeploymentPolicy,
   validRequestPath,
@@ -586,7 +587,7 @@ export function validateStockRevision(
     const snapshot = revisionCredentialSourceSnapshot(revision, direct.sourceRef.id);
     if (
       !snapshot ||
-      (snapshot.sourceType !== "static" && snapshot.sourceType !== "oauth2-refresh-token") ||
+      (snapshot.sourceType !== "static" && !usesSharedTokenLifecycle(snapshot.sourceType)) ||
       snapshot.connectionTemplate === undefined
     ) {
       refuse();

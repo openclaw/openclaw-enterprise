@@ -495,11 +495,16 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
   });
   let delayHistoryLookup = scenario.navigationAgentHistory === true;
   let misrouteLookup = scenario.navigationAgentLookupMismatch === true;
+  const administer =
+    !scenario.readOnlyPermissionSummary &&
+    !scenario.observabilityDenied &&
+    !scenario.namespaceDeleteDenied;
   const templates = createConnectionTemplateFixture(
     scenario.oauthCatalog,
     createdAt,
     namespaceId,
     nextId,
+    administer,
   );
   const presets = createPresetFixtures(scenario, namespaceId);
   const networkPolicy = createNetworkPolicyFixture(scenario, {
@@ -1231,6 +1236,34 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
             );
           }
           const input = Object(body) as Record<string, unknown>;
+          if (
+            input.type === "gcp-workload-identity" &&
+            typeof input.name === "string" &&
+            typeof input.connectionTemplateId === "string" &&
+            typeof input.serviceAccountEmail === "string"
+          ) {
+            if (input.serviceAccountEmail === "denied@example.iam.gserviceaccount.com") {
+              return error(
+                503,
+                "CREDENTIAL_ISSUANCE_FAILED",
+                "Could not obtain the initial access token. No Credential Source was created.",
+              );
+            }
+            const id = nextId("cs");
+            const saved: StoredCredentialSource = {
+              id,
+              namespaceId,
+              ref: { kind: "credential_source", namespaceId, id },
+              name: input.name,
+              type: input.type,
+              connectionTemplateId: input.connectionTemplateId,
+              serviceAccountEmail: input.serviceAccountEmail,
+              createdAt,
+              state: "ready",
+            };
+            credentialSources.set(id, saved);
+            return response(saved, 201);
+          }
           const material = input.secret;
           if (
             input.type !== "static" ||
@@ -1298,14 +1331,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
           agents: {
             create: !scenario.readOnlyPermissionSummary && !scenario.agentCreateRestricted,
           },
-          // A read-only member is no Installation administrator either, nor is a member refused
-          // Namespace delete.
-          installation: {
-            administer:
-              !scenario.readOnlyPermissionSummary &&
-              !scenario.observabilityDenied &&
-              !scenario.namespaceDeleteDenied,
-          },
+          installation: { administer },
         });
       }
       if (resource === "agent-capabilities" && method === "GET") {

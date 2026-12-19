@@ -358,6 +358,8 @@
         "successor admission preserves a Source's Proxy policy after removing its Gateway binding",
         "Worker honors each withdrawal requester's authority at dispatch",
         "connected model providers preserve consent and route only inference across token renewal",
+        "Self-managed WIF renews a model credential only from the projected token",
+        "GKE WIF rejects node credentials and scopes direct API and Plugin requests",
         "named providers resolve a Namespace key into a frozen model route",
         "direct template-associated Credential Sources enforce AC-1 admission and isolation"
       ],
@@ -369,6 +371,8 @@
           "Worker honors each withdrawal requester's authority at dispatch": "credentials/manage-source",
           "direct template-associated Credential Sources enforce AC-1 admission and isolation": "credentials/manage-template",
           "connected model providers preserve consent and route only inference across token renewal": "agent/switch-model",
+          "Self-managed WIF renews a model credential only from the projected token": "drivers/token-service/renew",
+          "GKE WIF rejects node credentials and scopes direct API and Plugin requests": "drivers/token-service/renew",
           "named providers resolve a Namespace key into a frozen model route": "agent/switch-model"
         }
       }
