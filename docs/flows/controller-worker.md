@@ -61,9 +61,9 @@ graph TD
 `apps/controller/src/worker-startup.ts:startWorker`,
 `apps/controller/src/worker.ts:ControllerWorker.start`
 
-`startWorker` rejects shared markers before cleanup and rechecks after
-writing the liveness timestamp. This catches Windows short names before
-the worker connects to PostgreSQL. Readiness requires a healthy queue check.
+`startWorker` rejects shared marker targets before cleanup and rechecks after
+writing liveness to catch Windows short names before connecting to PostgreSQL.
+Readiness requires queue health.
 Development without `OCC_CONFIG_PATH` preflights Docker.
 
 `start()` loads the Installation, validates IAM, attaches lifecycle hooks and

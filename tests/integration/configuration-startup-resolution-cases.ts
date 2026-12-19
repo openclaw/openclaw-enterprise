@@ -615,6 +615,17 @@ export function registerStartupProcessResolutionCases(
       await check("ready/marker", "live/other", refused);
       assert.equal(await readFile(marker, "utf8"), "previous observation");
       assert.equal(await readFile(other, "utf8"), "previous observation");
+
+      const linked = join(root, "live", "linked");
+      await symlink(marker, linked);
+      for (const [ready, live] of [
+        ["ready/marker", "live/linked"],
+        ["live/linked", "ready/marker"],
+      ] as const) {
+        await check(ready, live, refused);
+        assert.equal(await readFile(marker, "utf8"), "previous observation");
+        assert.equal(await readFile(linked, "utf8"), "previous observation");
+      }
     }
 
     // Let the filesystem decide whether case alone distinguishes the markers. Cover a stale

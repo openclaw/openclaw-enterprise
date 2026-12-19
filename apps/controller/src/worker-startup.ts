@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { lstat, unlink, writeFile } from "node:fs/promises";
+import { stat, unlink, writeFile } from "node:fs/promises";
 import {
   createPostgresPool,
   PostgresMetricsSnapshot,
@@ -87,7 +87,7 @@ function markerRefusal(name: string, cause?: unknown) {
 }
 
 async function rejectSharedMarkers(readinessPath: string, livenessPath: string, suffix = "") {
-  const ready = await lstat(readinessPath + suffix, { bigint: true }).catch((cause: unknown) => {
+  const ready = await stat(readinessPath + suffix, { bigint: true }).catch((cause: unknown) => {
     // The sibling probe must exist. The actual readiness marker normally does not.
     if (suffix || fileErrorCode(cause) !== "ENOENT") {
       throw markerRefusal("OCC_WORKER_READINESS_PATH", cause);
@@ -96,7 +96,7 @@ async function rejectSharedMarkers(readinessPath: string, livenessPath: string, 
   if (!ready) {
     return;
   }
-  const live = await lstat(livenessPath + suffix, { bigint: true }).catch((cause: unknown) => {
+  const live = await stat(livenessPath + suffix, { bigint: true }).catch((cause: unknown) => {
     // A valid liveness name can be too long with the suffix. Its actual write is checked next.
     const code = fileErrorCode(cause);
     if (code !== "ENOENT" && !(suffix && code === "ENAMETOOLONG")) {
