@@ -11,6 +11,7 @@ import { setEnvironment } from "./environment.ts";
 export async function googleWorkloadIdentity(t: TestContext, email: string, file: string) {
   const subjects: string[] = [];
   const federated = randomUUID();
+  let expectedBearer = federated;
   const tokens: string[] = [];
   let permitted = true;
   const provider = "projects/123456/locations/global/workloadIdentityPools/test/providers/cluster";
@@ -53,10 +54,7 @@ export async function googleWorkloadIdentity(t: TestContext, email: string, file
       res.end(JSON.stringify({ access_token: federated, token_type: "Bearer", expires_in: 3600 }));
       return;
     }
-    assert.equal(
-      req.headers.authorization,
-      "Bearer " + (gke.tokenRequests ? gke.token : federated),
-    );
+    assert.equal(req.headers.authorization, "Bearer " + expectedBearer);
     assert.deepEqual(JSON.parse(body).scope, ["https://www.googleapis.com/auth/cloud-platform"]);
     if (
       !permitted ||
@@ -101,6 +99,7 @@ export async function googleWorkloadIdentity(t: TestContext, email: string, file
     exchanges,
     gke,
     useGke() {
+      expectedBearer = gke.token;
       setEnvironment(t, { OCC_GOOGLE_WORKLOAD_IDENTITY_PROVIDER: undefined });
     },
     removeProjection: () => rm(file),
