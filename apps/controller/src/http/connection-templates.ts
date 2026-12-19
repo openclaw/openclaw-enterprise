@@ -1,8 +1,9 @@
 import { connectionCallbackPath } from "@openclaw-enterprise/occ";
-import type {
-  AuditEvent,
-  OccApiOperationId,
-  ConnectionTemplate,
+import {
+  isAuthorizationCodeTemplate,
+  type AuditEvent,
+  type OccApiOperationId,
+  type ConnectionTemplate,
 } from "@openclaw-enterprise/contracts";
 import type {
   CreateConnectionTemplateInput,
@@ -21,12 +22,18 @@ export function withConnectionCallback(
   publicOrigin: string | undefined,
 ): ConnectionTemplate {
   const version = template.current;
-  if (!publicOrigin || version.grantType !== "authorization_code" || !version.configured) {
+  if (!publicOrigin || !isAuthorizationCodeTemplate(version) || !version.oauthMetadata.configured) {
     return template;
   }
   return {
     ...template,
-    current: { ...version, redirectUri: publicOrigin + connectionCallbackPath(version) },
+    current: {
+      ...version,
+      oauthMetadata: {
+        ...version.oauthMetadata,
+        redirectUri: publicOrigin + connectionCallbackPath(version.oauthMetadata),
+      },
+    },
   };
 }
 
@@ -129,7 +136,7 @@ export const connectionTemplateHandlers: Partial<
     reply.send({ data, meta });
   },
   async listCredentialClients({ meta, controller, actorId, reply }) {
-    const { clients, githubAppRegistration, githubDiscovery, githubAppScopes } =
+    const { clients, githubAppRegistration, githubDiscovery, githubAppScopes, jwtBearerScopes } =
       await controller.listCredentialClients(actorId);
     reply.send({
       data: clients,
@@ -138,6 +145,7 @@ export const connectionTemplateHandlers: Partial<
         ...(githubAppRegistration && { githubAppRegistration }),
         ...(githubDiscovery && { githubDiscovery }),
         ...(githubAppScopes && { githubAppScopes }),
+        ...(jwtBearerScopes && { jwtBearerScopes }),
       },
     });
   },

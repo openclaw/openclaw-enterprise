@@ -1,7 +1,7 @@
 import { hostPatternCovered, hostPatternsMayOverlap } from "./host-pattern.ts";
 import { Type } from "typebox";
 import { Check } from "typebox/value";
-import type { ConnectionEndpoint, StaticKeyDestination } from "./connection-templates.ts";
+import type { ConnectionEndpoint } from "./connection-templates.ts";
 import type { ErrorDetail } from "./api/common.ts";
 import type {
   CredentialInjectionRule,
@@ -135,23 +135,16 @@ export function requestCovered(
 /** Narrow reviewed consumer requests to the exact destinations authorized for its Source. */
 export function intersectCredentialRequests(
   reviewed: readonly DeploymentRequestMatch[],
-  destinations: readonly (ConnectionEndpoint | StaticKeyDestination)[],
+  destinations: readonly ConnectionEndpoint[],
 ): DeploymentRequestMatch[] {
   const matches: DeploymentRequestMatch[] = [];
   for (const rule of reviewed) {
     for (const destination of destinations) {
       const { host, port, path } = destination;
       if (
-        "method" in destination &&
-        (rule.requestPolicy?.type !== "http" || rule.requestPolicy.method !== destination.method)
-      ) {
-        continue;
-      }
-      if (
-        "methods" in destination &&
         destination.methods !== undefined &&
         (rule.requestPolicy?.type !== "http" ||
-          !destination.methods.some((method) => method === rule.requestPolicy?.method))
+          !destination.methods.includes(rule.requestPolicy.method))
       ) {
         continue;
       }

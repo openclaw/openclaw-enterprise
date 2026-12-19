@@ -117,7 +117,14 @@ export const AgentDeviceAuthorizationResponse = Type.Object(
 export const AgentModelListResponse = Type.Object(
   {
     data: Type.Array(
-      Type.Object({ id: Type.String(), name: Type.String() }, { additionalProperties: false }),
+      Type.Object(
+        {
+          id: Type.String(),
+          name: Type.String(),
+          contextWindow: Type.Optional(Type.Integer({ minimum: 1 })),
+        },
+        { additionalProperties: false },
+      ),
     ),
     meta: Meta,
   },
@@ -1060,32 +1067,37 @@ export const GitHubAppInstallationCredentialSourceSchema = Type.Object(
   },
 );
 
-export const CredentialSourceSchema = Type.Union([
-  StaticCredentialSourceSchema,
-  Type.Object(
-    {
-      ...CredentialSourceCommon,
-      type: Type.Literal("gcp-workload-identity"),
-      serviceAccountEmail: Type.String(),
-      connectionTemplateId: ConnectionTemplateId,
-    },
-    { additionalProperties: false },
-  ),
-  Type.Object(
-    {
-      ...CredentialSourceCommon,
-      type: Type.Literal("oauth2-jwt-bearer"),
-      connectionTemplateId: ConnectionTemplateId,
-      connectionTemplateVersion: Type.Integer({ minimum: 1 }),
-      credentialClientId: CredentialClientId,
-    },
-    { additionalProperties: false },
-  ),
-  OAuthCredentialSourceSchema,
-  Type.Object(GitHubAppInstallationCredentialSourceSchema.properties, {
-    additionalProperties: false,
-  }),
-]);
+export const CredentialSourceSchema = Type.Union(
+  [
+    StaticCredentialSourceSchema,
+    Type.Object(
+      {
+        ...CredentialSourceCommon,
+        type: Type.Literal("gcp-workload-identity"),
+        directCapable: DirectCapable,
+        serviceAccountEmail: Type.String(),
+        connectionTemplateId: ConnectionTemplateId,
+      },
+      { additionalProperties: false },
+    ),
+    Type.Object(
+      {
+        ...CredentialSourceCommon,
+        type: Type.Literal("oauth2-jwt-bearer"),
+        directCapable: DirectCapable,
+        connectionTemplateId: ConnectionTemplateId,
+        connectionTemplateVersion: Type.Integer({ minimum: 1 }),
+        credentialClientId: CredentialClientId,
+      },
+      { additionalProperties: false },
+    ),
+    OAuthCredentialSourceSchema,
+    Type.Object(GitHubAppInstallationCredentialSourceSchema.properties, {
+      additionalProperties: false,
+    }),
+  ],
+  { title: "Credential Source" },
+);
 
 export const AgentRuntimeCredentialStatusSchema = Type.Object(
   {

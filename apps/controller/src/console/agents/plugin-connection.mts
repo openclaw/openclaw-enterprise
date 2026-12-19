@@ -9,6 +9,7 @@ import type { TemplateDraft } from "../connection-template-draft.mjs";
 import { requestFailure } from "../api-client.mjs";
 import {
   authorizeInNewTab,
+  isBrowserOAuthTemplate,
   consentFailureMessage,
   consentSetupProblem,
   scopeChoices,
@@ -26,28 +27,32 @@ function compatibleTemplate(
   slot: PluginAccountSlot,
   template: ConnectionTemplate,
 ): template is OAuthTemplate {
-  const version = template.current;
-  if (version.grantType !== "authorization_code") {
+  if (!isBrowserOAuthTemplate(template)) {
     return false;
   }
+  const version = template.current;
   if (slot.recipient?.mode === "manual") {
     // OCC matches the current Template against the slot’s credentialed requests.
-    return !version.mcp;
+    return version.oauthMetadata.setup === "manual";
   }
   if (slot.serverUrl) {
     return (
+      version.oauthMetadata.setup === "mcp_discovery" &&
       templateServers(version).some((server) => server.serverUrl === slot.serverUrl) &&
-      (!slot.issuers?.length || slot.issuers.includes(version.issuer))
+      (!slot.issuers?.length || slot.issuers.includes(version.oauthMetadata.issuer))
     );
   }
-  if (!slot.issuers?.includes(version.issuer)) {
+  if (!slot.issuers?.includes(version.oauthMetadata.issuer)) {
     return false;
   }
   const recipient = slot.recipient;
   if (recipient?.mode === "mcp_discovery") {
-    return templateServers(version).some(
-      (server) =>
-        server.serverUrl === recipient.serverUrl && server.resource === recipient.resource,
+    return (
+      version.oauthMetadata.setup === "mcp_discovery" &&
+      templateServers(version).some(
+        (server) =>
+          server.serverUrl === recipient.serverUrl && server.resource === recipient.resource,
+      )
     );
   }
   return true;
@@ -129,6 +134,7 @@ export function pluginConnectionControl(
       parent: pickerDialog ?? root,
       namespaces: [context.namespace ?? { id: context.namespaceId, name: context.namespaceId }],
       currentNamespace: context.namespaceId,
+      modes: ["oauth"],
       examples: pluginExamples,
       example,
       ...(server && !example && { prefill: { mcpServerUrl: server } }),

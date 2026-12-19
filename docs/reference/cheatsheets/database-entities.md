@@ -165,7 +165,7 @@ Stores the scope, authentication method, and current version of each Connection 
 - `id`
 - `namespace_id`
 - `display_name`
-- `current_version`, `static_key`
+- `current_version`, `mode`
 - `installation_template_id` (generated reference for shared providers)
 - `current_oauth_version`, `current_static_version` (generated current-version references)
 - `created_at`
@@ -187,11 +187,11 @@ Lists the Installation Connection Templates that each Model Provider accepts.
 
 Stores each immutable Static or Google workload identity Template version, including the exact HTTP method, host, and port, plus the exact path or subtree for each allowed destination.
 
-- `template_id`, `version`, `mode`, `destinations`, `created_at`
+- `template_id`, `version`, `destinations`, `created_at`
 
 ### `oauth_connection_template_versions`
 
-Pins OAuth settings, approved HTTPS destinations and any MCP metadata observed at save time.
+Stores the OAuth grant settings, approved HTTPS destinations and any MCP metadata observed at save time.
 
 - `template_id`, `version`, `mode`, `grant_type`
 - `audience`, `subject_mode`, `scope_placement`
@@ -203,11 +203,11 @@ Pins OAuth settings, approved HTTPS destinations and any MCP metadata observed a
 
 ### `oauth_clients`
 
-Stores OAuth and GitHub App Client metadata, including hidden reservations and private store receipts. TokenService holds secrets and signing keys.
+Stores Installation or Namespace Client metadata for OAuth, JWT Bearer and GitHub Apps. TokenService owns private material. Hidden reservations protect Client IDs through cleanup and retain external store IDs and receipts.
 
 - `id`, `kind`, `namespace_id`, `display_name`, `issuer`, `client_id`
 - `token_endpoint_auth_method`, `allowed_token_urls`
-- `subject`, `key_id`, `connection_template_id`, `connection_template_version`, `signing_template` (JWT Bearer identity and approved Template version)
+- `subject`, `key_id`, `connection_template_id`, `connection_template_version`, `signing_template` (signing identity and approved Template)
 - `app_id`, `token_service_instance_id`, `created_at`
 - `registration_state`, `cleanup_after`, `registration_ref`, `backend_ref`
 - `github_registration_id`, `github_origin`
@@ -250,7 +250,7 @@ Binds an Installation to its selected TokenService Driver and private-store iden
 
 ### `credential_sources`
 
-Stores each Source and its TokenService owner. Google workload identity pins the account email in `config`. OAuth records consent and revocation or the signing Client and Template version.
+Stores static, OAuth, Google workload identity and GitHub App installation Sources. For Google workload identity, `config` pins the service account email. Each Source identifies its registered TokenService instance. OAuth fields preserve consent and revocation state or the signing Client and Template version.
 
 - `id`
 - `namespace_id`

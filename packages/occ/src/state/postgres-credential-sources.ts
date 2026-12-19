@@ -400,6 +400,8 @@ export function postgresCredentialSources(
       ) {
         throw new ScopeViolationError("The credential source belongs to an unavailable Namespace.");
       }
+      const consent = source.type === "oauth2-refresh-token" ? source.consent : undefined;
+      const approval = source.type === "oauth2-jwt-bearer" ? source : undefined;
       try {
         await client.query(
           `INSERT INTO occ.credential_sources
@@ -420,34 +422,18 @@ export function postgresCredentialSources(
             source.state,
             source.createdAt,
             source.tokenServiceInstanceId,
-            source.type !== "github-app-installation"
-              ? (source.connectionTemplateId ?? null)
-              : null,
-            ...(source.type === "oauth2-refresh-token"
-              ? [
-                  source.consent.kind,
-                  source.consent.kind === "builtin_codex"
-                    ? JSON.stringify(source.consent.account)
-                    : null,
-                  source.consent.kind === "connection_template" ? source.consent.version : null,
-                  source.credentialClientId ?? null,
-                  source.consent.ownerPrincipalId,
-                  source.consent.requestedScopes,
-                  source.consent.grantedScopes,
-                  source.consent.revocationRequestedBy ?? null,
-                  source.consent.revokedAt ?? null,
-                ]
-              : [
-                  null,
-                  null,
-                  source.type === "oauth2-jwt-bearer" ? source.connectionTemplateVersion : null,
-                  source.type === "oauth2-jwt-bearer" ? source.credentialClientId : null,
-                  null,
-                  null,
-                  null,
-                  null,
-                  null,
-                ]),
+            source.connectionTemplateId ?? null,
+            consent?.kind ?? null,
+            consent?.kind === "builtin_codex" ? JSON.stringify(consent.account) : null,
+            consent?.kind === "connection_template"
+              ? consent.version
+              : (approval?.connectionTemplateVersion ?? null),
+            source.type === "github-app-installation" ? null : (source.credentialClientId ?? null),
+            consent?.ownerPrincipalId ?? null,
+            consent?.requestedScopes ?? null,
+            consent?.grantedScopes ?? null,
+            consent?.revocationRequestedBy ?? null,
+            consent?.revokedAt ?? null,
             ...(source.type === "github-app-installation"
               ? [source.credentialClientId, JSON.stringify(source.scope)]
               : [null, null]),

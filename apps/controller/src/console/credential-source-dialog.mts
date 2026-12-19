@@ -1,4 +1,4 @@
-import type { OAuthClient } from "@openclaw-enterprise/contracts";
+import type { ConnectionTemplate, OAuthClient } from "@openclaw-enterprise/contracts";
 import {
   authorizeInNewTab,
   consentFailureMessage,
@@ -7,6 +7,8 @@ import {
   type OAuthTemplate,
   type ConsentStart,
 } from "./credential-consent.mjs";
+import { loadCredentialClients } from "./credential-clients.mjs";
+import { availableInNamespace } from "./oauth-client-registration.mjs";
 import { namedDenial, requestFailure, responseFields } from "./api-client.mjs";
 import {
   readCredentialSourceMetadata,
@@ -28,14 +30,17 @@ type Context = Pick<NamespacePageContext, "request" | "isCurrent" | "onExpired">
   namespaceId: string;
 };
 
-type StaticSourceOptions = {
+export type SourceEnrollmentTemplate = Pick<ConnectionTemplate, "id" | "displayName" | "current">;
+type RegistrationType = "static" | "gcp-workload-identity" | "oauth2-jwt-bearer";
+
+type SourcePickerOptions = {
   anchor: HTMLSelectElement;
   preset?: "openai" | "codex-pat" | undefined;
-  connectionTemplateId?: string | undefined;
+  template?: SourceEnrollmentTemplate | undefined;
   initialName?: string | undefined;
   deliveryHint?: string | HTMLElement;
   isCurrent?(): boolean;
-  beforeCreate?(): Promise<void>;
+  beforeCreateKey?(): Promise<void>;
   onCreated(source: CredentialSourceSummary): void;
   onUnconfirmed(name: string): void;
   onBusy?(busy: boolean): void;
@@ -130,7 +135,7 @@ export function createSourceForm(
   options: {
     templates?: readonly { id: string; displayName: string }[];
     templateDiscoveryFailed?: boolean;
-    picker?: StaticSourceOptions;
+    picker?: SourcePickerOptions;
     onBusy(busy: boolean): void;
     onCreated(source: CredentialSourceSummary): void | Promise<void>;
     onBlocked(name: string, cause: unknown): void;
@@ -170,8 +175,8 @@ export function createSourceForm(
     "data-trim": "",
   });
   if (picker) {
-    if (picker.connectionTemplateId) {
-      choice.value = `template:${picker.connectionTemplateId}`;
+    if (picker.template) {
+      choice.value = `template:${picker.template.id}`;
     } else {
       choice.value = picker.preset ? `model:${picker.preset}` : "plain";
     }
@@ -199,7 +204,6 @@ export function createSourceForm(
     control: account,
     help: "Only Installation administrators can create this Source. Grant the API workload identity access to impersonate this account.",
   });
-  let workloadIdentity = false;
   const valueHint = element(
     "p",
     { className: "hint" },
@@ -207,12 +211,12 @@ export function createSourceForm(
       ? "This Source stays in Credentials even if you cancel setup. You cannot read the value back."
       : "The value is write-only and cannot be read back.",
   );
-  const staticFields = element(
+  const fieldArea = element("div");
+  const sourceFields = element(
     "div",
     { className: "stack" },
     field({ label: "Source name", control: name }),
-    valueField,
-    accountField,
+    fieldArea,
     picker?.deliveryHint ? element("div", { className: "hint" }, picker.deliveryHint) : null,
     valueHint,
   );
@@ -250,28 +254,91 @@ export function createSourceForm(
     choice.focus();
   }
 
+  let signingClient: HTMLSelectElement | undefined;
   function updateSubmit(disabled = false) {
-    submit.disabled = pending || submissionBlocked || disabled;
+    submit.disabled =
+      pending ||
+      submissionBlocked ||
+      disabled ||
+      (signingClient !== undefined && !signingClient.value);
   }
-  function showStatic(templateId?: string, useWorkloadIdentity = false) {
-    workloadIdentity = useWorkloadIdentity;
-    valueField.hidden = workloadIdentity;
-    accountField.hidden = !workloadIdentity;
+
+  async function loadSigningClients(control: HTMLSelectElement, templateId: string) {
+    const hint = element("p", { className: "hint", role: "status" }, "Loading signing clients…");
+    fieldArea.replaceChildren(hint);
+    try {
+      const { clients } = await loadCredentialClients(context);
+      if (!hint.isConnected || !active()) {
+        return;
+      }
+      control.append(element("option", { value: "" }, "Choose a signing client"));
+      const choices = clients.flatMap((client) => {
+        if (
+          client.kind !== "oauth2-signing" ||
+          client.connectionTemplateId !== templateId ||
+          !availableInNamespace(client, context.namespaceId)
+        ) {
+          return [];
+        }
+        const subject = client.subject ? " · Subject: " + client.subject : "";
+        const label = `${client.displayName} · ${client.issuer}${subject} · Version ${client.connectionTemplateVersion}`;
+        return [{ id: client.id, label }];
+      });
+      for (const { id, label } of choices) {
+        const duplicate = choices.some((other) => other.id !== id && other.label === label);
+        control.append(element("option", { value: id }, duplicate ? label + " · " + id : label));
+      }
+      if (!choices.length) {
+        hint.textContent =
+          "No signing client is available. In Connection templates, choose Register client on this JWT Bearer template.";
+        return;
+      }
+      control.addEventListener("change", () => updateSubmit());
+      fieldArea.replaceChildren(
+        field({
+          label: "Signing client",
+          control,
+          help: "TokenService uses the private key and template version approved at client registration.",
+        }),
+      );
+    } catch (cause) {
+      if (requestFailure(cause).status === 401) {
+        context.onExpired();
+      } else {
+        hint.textContent = "Could not load signing clients. Close this dialog and try again.";
+      }
+    }
+  }
+
+  function showSourceFields(template?: SourceEnrollmentTemplate) {
+    // Authorization-code templates open browser consent before reaching this form.
+    const mode = template?.current.mode ?? "static";
+    const type = mode === "oauth" ? "oauth2-jwt-bearer" : mode;
+    signingClient = undefined;
     account.value = "";
-    valueHint.hidden = workloadIdentity;
-    details.append(staticFields);
-    if (templateId) {
+    valueHint.hidden = type !== "static";
+    details.append(sourceFields);
+    if (template && type === "oauth2-jwt-bearer") {
+      signingClient = element("select", { required: true });
+      void loadSigningClients(signingClient, template.id);
+    } else {
+      fieldArea.replaceChildren(type === "static" ? valueField : accountField);
+    }
+    if (template) {
       details.append(
         element("p", { className: "hint" }, "This Source uses the selected Connection Template."),
       );
     }
     updateSubmit();
+    return () => createSource(type, template?.id);
   }
   const active = () =>
     current.open &&
     context.isCurrent() &&
     (!picker || (picker.anchor.isConnected && picker.isCurrent?.() !== false));
-  async function createStaticSource(templateId?: string) {
+  async function createSource(type: RegistrationType, templateId?: string) {
+    const workloadIdentity = type === "gcp-workload-identity";
+    const control = signingClient ?? (workloadIdentity ? account : value);
     if (
       pending ||
       submissionBlocked ||
@@ -286,10 +353,7 @@ export function createSourceForm(
         : choice.value === "model:codex-pat"
           ? "codex-pat"
           : undefined;
-    if (
-      (!preset && !templateId && choice.value !== "plain") ||
-      !validateFields([name, workloadIdentity ? account : value])
-    ) {
+    if ((!preset && !templateId && choice.value !== "plain") || !validateFields([name, control])) {
       return;
     }
     const sourceName = name.value.trim();
@@ -299,15 +363,15 @@ export function createSourceForm(
     submit.disabled = true;
     name.disabled = true;
     choice.disabled = true;
-    account.disabled = true;
-    value.disabled = true;
+    control.disabled = true;
     reveal.disabled = true;
     result.replaceChildren(element("p", {}, "Creating Source…"));
     let created = false;
     let submitted = false;
     try {
-      if (picker?.beforeCreate) {
-        await picker.beforeCreate();
+      // The Agent preflight plans a static key. Other enrollments are checked at Agent save.
+      if (type === "static" && picker?.beforeCreateKey) {
+        await picker.beforeCreateKey();
         if (!active()) {
           return;
         }
@@ -318,23 +382,15 @@ export function createSourceForm(
         {
           method: "POST",
           expectedStatus: 201,
-          body: workloadIdentity
-            ? {
-                name: sourceName,
-                type: "gcp-workload-identity",
-                connectionTemplateId: templateId,
-                serviceAccountEmail: account.value.trim(),
-              }
-            : {
-                name: sourceName,
-                type: "static",
-                ...(preset
-                  ? { config: { provider_preset: preset } }
-                  : templateId
-                    ? { connectionTemplateId: templateId }
-                    : {}),
-                secret: value.value,
-              },
+          body: {
+            name: sourceName,
+            type,
+            ...(templateId && { connectionTemplateId: templateId }),
+            ...(preset && { config: { provider_preset: preset } }),
+            ...(workloadIdentity && { serviceAccountEmail: account.value.trim() }),
+            ...(signingClient && { clientId: signingClient.value }),
+            ...(type === "static" && { secret: value.value }),
+          },
         },
       );
       value.value = "";
@@ -344,7 +400,8 @@ export function createSourceForm(
       if (
         !source ||
         source.name !== sourceName ||
-        source.type !== (workloadIdentity ? "gcp-workload-identity" : "static") ||
+        source.type !== type ||
+        (signingClient && responseFields(response).credentialClientId !== signingClient.value) ||
         (workloadIdentity && source.serviceAccountEmail !== account.value.trim()) ||
         source.state !== "ready" ||
         source.modelPreset !== preset ||
@@ -377,6 +434,22 @@ export function createSourceForm(
           return;
         }
         value.value = "";
+        if (
+          type !== "static" &&
+          failure.status === 503 &&
+          failure.code === "CREDENTIAL_ISSUANCE_FAILED"
+        ) {
+          result.replaceChildren(
+            statusBlock(
+              "danger",
+              "Source not created",
+              workloadIdentity
+                ? "Could not obtain a Google access token. Check the workload identity configuration and service account impersonation grant, then try again."
+                : "Could not obtain an access token. Check the signing client and JWT Bearer template, then try again.",
+            ),
+          );
+          return;
+        }
         result.replaceChildren(statusBlock("danger", "Source not confirmed", createFailure(cause)));
         const outcomeUnknown = ![400, 403, 404, 429, 501].includes(failure.status ?? 0);
         submissionBlocked = outcomeUnknown || failure.status === 403;
@@ -390,8 +463,7 @@ export function createSourceForm(
       cancel.disabled = false;
       name.disabled = false;
       choice.disabled = !!picker;
-      account.disabled = false;
-      value.disabled = false;
+      control.disabled = false;
       reveal.disabled = false;
       if (created) {
         close();
@@ -407,15 +479,14 @@ export function createSourceForm(
     details,
     result,
     reset,
-    showStatic,
+    showSourceFields,
     updateSubmit,
-    createStaticSource,
     name,
   };
 }
 
-/** The caller already knows which static preset or Template the binding accepts. No Template read is required. */
-export function openStaticCredentialSourceDialog(context: Context, options: StaticSourceOptions) {
+/** The caller has already selected the preset or Template. */
+export function openCredentialSourceDialog(context: Context, options: SourcePickerOptions) {
   const { anchor } = options;
   let busy = false;
   // Keep the Source form outside the caller's form and its draft serialization.
@@ -437,16 +508,12 @@ export function openStaticCredentialSourceDialog(context: Context, options: Stat
     },
   );
   dialog.current.dataset.sourcePicker = "";
-  const { name, submit, form, showStatic, createStaticSource, updateSubmit, reset } =
-    createSourceForm(context, dialog, {
+  const { name, submit, form, showSourceFields, updateSubmit, reset } = createSourceForm(
+    context,
+    dialog,
+    {
       picker: options,
-      ...(options.connectionTemplateId
-        ? {
-            templates: [
-              { id: options.connectionTemplateId, displayName: options.connectionTemplateId },
-            ],
-          }
-        : {}),
+      templates: options.template ? [options.template] : [],
       onCreated: options.onCreated,
       onBusy(pending) {
         busy = pending;
@@ -458,7 +525,8 @@ export function openStaticCredentialSourceDialog(context: Context, options: Stat
           options.onUnconfirmed(sourceName);
         }
       },
-    });
+    },
+  );
   // A permission recheck or navigation can invalidate the parent while the modal is open.
   const observer = new MutationObserver(() => {
     if (!anchor.isConnected || options.isCurrent?.() === false) {
@@ -477,10 +545,10 @@ export function openStaticCredentialSourceDialog(context: Context, options: Stat
   });
   observer.observe(anchor, { attributes: true, attributeFilter: ["disabled", "aria-disabled"] });
   submit.hidden = false;
-  showStatic(options.connectionTemplateId);
+  const submitSelection = showSourceFields(options.template);
   form.addEventListener("submit", (event) => {
     event.preventDefault();
-    void createStaticSource(options.connectionTemplateId);
+    void submitSelection();
   });
   name.focus();
 }

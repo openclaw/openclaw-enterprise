@@ -66,7 +66,10 @@ import {
 import { providerSupportsCodex } from "../model-provider-options.mjs";
 import { openModelProviderEditor, providerTemplates } from "../model-providers.mjs";
 import { namedProviderChoices, providerModelTable } from "./named-provider-choices.mjs";
-import { openStaticCredentialSourceDialog } from "../credential-source-dialog.mjs";
+import {
+  openCredentialSourceDialog,
+  type SourceEnrollmentTemplate,
+} from "../credential-source-dialog.mjs";
 import { type DeviceLogin, createDeviceLogin, deviceLoginOffered } from "./device-login.mjs";
 import {
   ACCESS_NOT_INCLUDED,
@@ -209,6 +212,24 @@ function configuredModelSelection(values: Record<string, unknown> | undefined): 
   return isObject(entry) ? entry.model : defaults;
 }
 
+function configuredCatalog(values: Record<string, unknown> | undefined, provider: string) {
+  const providers = objectFields(objectFields(values?.models).providers);
+  return objectFields(providers[provider]).models;
+}
+
+function primaryAndFallbackRefs(defaultModel: unknown, entries: unknown) {
+  const selections = [
+    defaultModel,
+    ...Object.values(objectFields(entries)).map((entry) => objectFields(entry).model),
+  ];
+  return new Set(
+    selections.flatMap((selection) => [
+      modelPrimary(selection),
+      ...(isObject(selection) && isArray(selection.fallbacks) ? selection.fallbacks : []),
+    ]),
+  );
+}
+
 // A selectable catalog row has an explicit runtime policy. A routing hint or wildcard
 // alone does not select another model. The native allow list is optional.
 function configuredChoices(values: Record<string, unknown> | undefined) {
@@ -222,9 +243,7 @@ function configuredChoices(values: Record<string, unknown> | undefined) {
   selected.add(ref.slice(provider.length + 1));
   const policies = objectFields(defaults.models);
   const allow = objectFields(defaults.modelPolicy).allow;
-  const catalog = objectFields(
-    objectFields(objectFields(values?.models).providers)[provider],
-  ).models;
+  const catalog = configuredCatalog(values, provider);
   for (const row of isArray(catalog) ? catalog : []) {
     const id = objectFields(row).id;
     if (typeof id !== "string") {
@@ -1553,9 +1572,7 @@ function renderAgentForm(
       return true;
     }
     const providerId = modelProviderKey(values);
-    const catalog = objectFields(
-      objectFields(objectFields(values.models).providers)[providerId],
-    ).models;
+    const catalog = configuredCatalog(values, providerId);
     if (
       catalog === undefined ||
       (isArray(catalog) &&
@@ -1753,22 +1770,7 @@ function renderAgentForm(
             }),
           )
         : entries;
-    const selections = [
-      nextModel,
-      ...(isObject(nextEntries)
-        ? Object.values(nextEntries).map((entry) => objectFields(entry).model)
-        : []),
-    ];
-    const referencedModels = new Set(
-      selections.flatMap((selection) =>
-        typeof selection === "string"
-          ? [selection]
-          : [
-              modelPrimary(selection),
-              ...(isObject(selection) && isArray(selection.fallbacks) ? selection.fallbacks : []),
-            ],
-      ),
-    );
+    const referencedModels = primaryAndFallbackRefs(nextModel, nextEntries);
     // Keep selected alternatives independently of automatic fallback settings. A
     // provider change drops the old selections along with the old transport.
     const removed = new Set<string>();
@@ -1960,6 +1962,30 @@ function renderAgentForm(
       updateControls();
     });
     updateControls();
+  }
+
+  function applyDiscoveredContextWindows(values: Record<string, unknown>) {
+    const provider = modelProviderKey(values);
+    const catalog = configuredCatalog(values, provider);
+    if (!isArray(catalog)) {
+      return;
+    }
+    const agents = objectFields(values.agents);
+    const refs = primaryAndFallbackRefs(objectFields(agents.defaults).model, agents.entries);
+    const windows = new Map(
+      providers.offered().map(({ id, contextWindow }) => [id, contextWindow]),
+    );
+    for (const row of catalog) {
+      if (!isObject(row) || typeof row.id !== "string" || row.contextWindow !== undefined) {
+        continue;
+      }
+      // Only a primary or fallback can use its full reference. Other prefixes belong to the ID.
+      const id = refs.has(row.id) ? row.id.slice(provider.length + 1) : row.id;
+      const limit = windows.get(id);
+      if (limit !== undefined) {
+        row.contextWindow = limit;
+      }
+    }
   }
 
   function applyDiscoveredModels() {
@@ -4185,9 +4211,12 @@ function renderAgentForm(
     );
   }
 
-  function modelCredentialHelp() {
+  function modelCredentialHelp(template?: SourceEnrollmentTemplate) {
     const provider = providers.selected();
     if (provider) {
+      if (template && template.current.mode !== "static") {
+        return `Use this service account for ${provider.displayName} at ${provider.baseUrl}. It stays in Credentials even if you discard this draft.`;
+      }
       return `Use an API key for ${provider.displayName} at ${provider.baseUrl}. The Connection Template controls where the Agent can use this key.`;
     }
     if (authMethod.value === "codex_pat") {
@@ -4226,28 +4255,28 @@ function renderAgentForm(
   function openModelCredentialDialog() {
     const provider = providers.selected();
     if (provider) {
-      void addProviderCredential(context, provider, modelSourcePicker, openKeyDialog);
+      void addProviderCredential(context, provider, modelSourcePicker, openSourceDialog);
     } else {
-      openKeyDialog();
+      openSourceDialog();
     }
   }
 
-  function openKeyDialog(connectionTemplateId?: string) {
+  function openSourceDialog(template?: SourceEnrollmentTemplate) {
     const policy = selectedModelPolicy();
     const agentName = name.value.trim();
     const method = authMethod.value;
-    openStaticCredentialSourceDialog(context, {
+    openCredentialSourceDialog(context, {
       anchor: modelSourcePicker.control,
       preset: policy.preset,
-      connectionTemplateId,
+      template,
       initialName: agentName && `${Array.from(agentName).slice(0, 150).join("")} model credential`,
       isCurrent: () =>
         !notReady &&
         !selectedModeUnavailable() &&
         authMethod.value === method &&
         selectedModelPolicy().purpose === policy.purpose,
-      deliveryHint: modelCredentialHelp(),
-      async beforeCreate() {
+      deliveryHint: modelCredentialHelp(template),
+      async beforeCreateKey() {
         const values = parseObject(configuration);
         if (!values) {
           throw new Error("Fix the Configuration JSON before adding a model credential.");
@@ -4821,6 +4850,10 @@ function renderAgentForm(
       revealField(providers.notice);
       modelSourcePicker.control.focus();
       return;
+    }
+    // Use the current credential's results at submit, not the first lookup in an editable draft.
+    if (harness.value === "openclaw" && providers.selected()?.discovery && !savedConfiguration) {
+      applyDiscoveredContextWindows(values);
     }
     if (!model.value.trim()) {
       feedback.textContent =

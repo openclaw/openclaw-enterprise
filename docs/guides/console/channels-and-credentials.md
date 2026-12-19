@@ -78,7 +78,7 @@ Configuration JSON.
 | **Operator-managed credentials** | Use credentials configured by the runtime operator.                                                              |
 | **ChatGPT service account**      | Select an already issued account in the Namespace.                                                               |
 
-For a saved Model Provider with a [JWT Bearer Template](../../reference/credential-sources.md#jwt-bearer-templates), select an enrolled Source under **Model credential** in **Create Agent**. Ask an Installation administrator to enroll it through the API if none is available. Do not enter the signing key as an API key.
+For a saved Model Provider with a [JWT Bearer Template](../../reference/credential-sources/jwt-bearer.md), select an enrolled Source under **Model credential** in **Create Agent**. An Installation administrator can also choose **Add new credential** and select a registered signing Client. Do not enter the signing key as an API key.
 
 The selected delivery profile determines compatibility. A managed Proxy requires its matching model preset or supported OAuth login. The older interceptor accepts only a plain static API key Source.
 

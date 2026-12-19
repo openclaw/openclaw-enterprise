@@ -63,6 +63,14 @@ Each Agent also disables browser chat and omits the HTTP endpoint opt-in. It che
 - Service-key revocation, replacement and stop during a native SSE response,
   with no success terminator after interruption. Tool rollback is not claimed.
 
+If a reply omits the exact phrase, check `recallFailure` in the HTTP chat outcomes.
+It identifies the original or replacement key and the completion finish reason.
+For Standard OpenClaw, `inputSessions` compares the saved inputs for the phrase
+and the failed request. `same` and `different` refer to Gateway sessions.
+`unresolved` means the index did not identify both inputs uniquely.
+`unavailable` means the comparison could not run.
+A shared session does not establish what the model received. The test still fails.
+
 The [admission integration test](../../tests/integration/agent-http-chat.test.ts)
 uses real Fastify authentication and native IAM without a real runtime. It proves
 only admission and capability ordering. It does not replace credentialed QA.

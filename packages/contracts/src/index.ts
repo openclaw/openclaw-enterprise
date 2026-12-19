@@ -175,16 +175,17 @@ export type {
   McpAuthorizationMetadata,
   StandardHttpMethod,
   ConnectionEndpoint,
-  StaticKeyDestination,
+  HttpRequestDestination,
   ConnectionTemplate,
-  ConnectionTemplateValues,
+  OAuthTemplateSettings,
+  JwtBearerTemplateSettings,
+  JwtBearerTemplateMetadata,
+  JwtBearerConnectionTemplateVersion,
+  OAuthTemplateMetadata,
   ConnectionTemplateSettings,
   ConnectionTemplateVersion,
-  StaticKeyTemplateValues,
-  JwtBearerTemplateValues,
-  OAuthTemplateSettings,
-  DestinationTemplateValues,
-  GcpWorkloadIdentityTemplateValues,
+  StaticTemplateSettings,
+  GcpWorkloadIdentityTemplateSettings,
   OAuthConnectionTemplateVersion,
 } from "./connection-templates.ts";
 export {
@@ -192,12 +193,13 @@ export {
   STANDARD_HTTP_METHODS,
   connectionValuesChanged,
   isApprovedDestinationHost,
+  isAuthorizationCodeTemplate,
+  isJwtBearerTemplate,
   isDirectCredentialSourceRequest,
   isDirectTemplateDnsHost,
   isFlowOwnedOAuthParameter,
   isStandardHttpMethod,
   normalizeConnectionDestinations,
-  normalizeStaticKeyDestinations,
   validateConnectionTemplateAuthorization,
   validateOAuthUrl,
   validateConnectionTemplateDestinations,
@@ -476,6 +478,7 @@ export type {
 } from "./model-providers.ts";
 export {
   inferenceKeyDestination,
+  inferenceTemplateDestination,
   isModelProviderModelId,
   isSourceProviderPresetId,
   modelProviderRequestApproved,
@@ -662,6 +665,15 @@ export type CredentialSource =
   | OAuthCredentialSource
   | GitHubAppInstallationCredentialSource;
 
+/** GitHub App installations renew separately. */
+export function usesSharedTokenLifecycle(type: string | undefined) {
+  return (
+    type === "oauth2-refresh-token" ||
+    type === "gcp-workload-identity" ||
+    type === "oauth2-jwt-bearer"
+  );
+}
+
 interface OAuthIssuerMetadata {
   readonly issuer: string;
   readonly tokenUrl: string;
@@ -708,6 +720,10 @@ type StaticSourceMetadata = CredentialSourceMetadataBase<StaticCredentialSource>
     readonly config: Readonly<Record<string, string>>;
   };
 
+type WorkloadIdentitySourceMetadata = CredentialSourceMetadataBase<GcpWorkloadIdentitySource> &
+  DirectCapability &
+  Pick<GcpWorkloadIdentitySource, "connectionTemplateId" | "serviceAccountEmail">;
+
 type TemplateOAuthSourceMetadata = CredentialSourceMetadataBase<TemplateOAuthCredentialSource> &
   DirectCapability & {
     readonly connectionTemplateId: string;
@@ -726,6 +742,7 @@ type GitHubAppSourceMetadata =
   };
 
 type JwtBearerSourceMetadata = CredentialSourceMetadataBase<JwtBearerSource> &
+  DirectCapability &
   Pick<
     JwtBearerSource,
     "connectionTemplateId" | "connectionTemplateVersion" | "credentialClientId"
@@ -734,8 +751,7 @@ type JwtBearerSourceMetadata = CredentialSourceMetadataBase<JwtBearerSource> &
 export type CredentialSourceMetadata =
   | JwtBearerSourceMetadata
   | StaticSourceMetadata
-  | (CredentialSourceMetadataBase<GcpWorkloadIdentitySource> &
-      Pick<GcpWorkloadIdentitySource, "connectionTemplateId" | "serviceAccountEmail">)
+  | WorkloadIdentitySourceMetadata
   | TemplateOAuthSourceMetadata
   | BuiltinCodexSourceMetadata
   | GitHubAppSourceMetadata;
@@ -1905,12 +1921,16 @@ export {
 export {
   ConnectionTemplateSchema,
   CreateConnectionTemplateBody,
+  type CreateConnectionTemplateInput,
+  type UpdateConnectionTemplateInput,
   OAuthConnectionTemplateVersionSchema,
   JwtBearerConnectionTemplateVersionSchema,
-  StaticKeyConnectionTemplateVersionSchema,
+  ExplicitMethodsConnectionTemplateVersionSchema,
 } from "./api/connection-templates.ts";
 export { ModelProviderSchema, ModelProviderModelSchema } from "./api/model-providers.ts";
 export {
+  type CreateCredentialSourceBody,
+  CredentialSourceRegistrationSchemas,
   RegisterGcpWorkloadIdentitySourceBody,
   RegisterJwtBearerSourceBody,
   RegisterGitHubAppTokenServiceSourceBody,
@@ -2016,8 +2036,8 @@ export type {
   CredentialClientScope,
   TokenServiceClientScopes,
   OAuthClientSecretInstance,
-  GitHubAppClientSecretInstance,
   JwtBearerClientSecretInstance,
+  GitHubAppClientSecretInstance,
   CredentialClientSecretInstance,
   CredentialClientSecretRegistration,
   CredentialClientRecoveryMode,

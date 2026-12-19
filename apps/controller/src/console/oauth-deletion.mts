@@ -1,3 +1,4 @@
+import { isBrowserOAuthTemplate } from "./credential-consent.mjs";
 import { requestFailure } from "./api-client.mjs";
 import { button, element, requestIdLine } from "./dom.mjs";
 import type { ConsolePageContext } from "./page-context.mjs";
@@ -25,7 +26,7 @@ export function oauthDeleteButton(
     let effect = "This permanently removes the client registration from OCE.";
     if (kind === "connection template") {
       effect = "This permanently deletes the template and its saved versions.";
-      if ("current" in item && item.current.grantType === "authorization_code") {
+      if ("current" in item && isBrowserOAuthTemplate(item)) {
         effect += " Registered OAuth clients stay available.";
       }
     }

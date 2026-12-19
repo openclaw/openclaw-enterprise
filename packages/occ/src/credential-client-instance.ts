@@ -62,6 +62,8 @@ export function clientRegistration(
   client: StoredCredentialClient,
 ): CredentialClientSecretRegistration {
   const allowedTokenUrls =
-    client.kind === "oauth2-signing" ? [client.template.tokenUrl] : client.allowedTokenUrls;
+    client.kind === "oauth2-signing"
+      ? [client.template.oauthMetadata.tokenUrl]
+      : client.allowedTokenUrls;
   return { ...clientInstance(client), allowedTokenUrls };
 }

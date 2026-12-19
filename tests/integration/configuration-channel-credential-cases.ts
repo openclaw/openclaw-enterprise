@@ -574,6 +574,8 @@ export function registerConfigurationChannelCredentialCases(
       secretBindings: teamsBindings,
     });
     assert.equal(teamsSaved.status, 201, JSON.stringify(teamsSaved.body));
+    assert.ok(Check(schemaContext, ConfigurationResponse, teamsSaved.body));
+    const teamsItem = `${context.collection}/${teamsSaved.body.data.id}`;
     // Graph can resolve the same display name to a different channel after a rename.
     // Check the map beneath a valid Team and both sender lists independently.
     const namedChannel = { [teamsNativeId]: { channels: { [channelId]: {}, Sales: {} } } };
@@ -625,6 +627,47 @@ export function registerConfigurationChannelCredentialCases(
         { label: `Teams ${Object.keys(msteams)[0]}` },
       );
     }
+    // Callback validation runs only for an enabled channel. Each ID is required on its own,
+    // and a refused update leaves the draft that saved above.
+    const omitTeamId = (key: "appId" | "tenantId") => {
+      const channel = { ...teams.channels.msteams };
+      delete channel[key];
+      return { ...teams, channels: { msteams: channel } };
+    };
+    for (const key of ["appId", "tenantId"] as const) {
+      assertRefused(
+        await context.request("POST", context.collection, {
+          kind: "agent",
+          values: omitTeamId(key),
+          secretBindings: teamsBindings,
+        }),
+        setting(`channels.msteams.${key}`, "must be a literal GUID"),
+        { label: `Teams omits ${key}` },
+      );
+    }
+    const disabledTeams = {
+      ...valid,
+      channels: { msteams: { enabled: false } },
+    } satisfies OpenClawConfigurationDocument;
+    const disabledSaved = await context.request("POST", context.collection, {
+      kind: "agent",
+      values: disabledTeams,
+    });
+    assert.equal(disabledSaved.status, 201, JSON.stringify(disabledSaved.body));
+    assert.ok(Check(schemaContext, ConfigurationResponse, disabledSaved.body));
+    assert.deepEqual(disabledSaved.body.data.values, disabledTeams);
+    assertRefused(
+      await context.request("PATCH", teamsItem, {
+        values: omitTeamId("tenantId"),
+        secretBindings: teamsBindings,
+      }),
+      setting("channels.msteams.tenantId", "must be a literal GUID"),
+      { label: "Teams update omits tenantId" },
+    );
+    const rereadTeams = await context.request("GET", teamsItem);
+    assert.equal(rereadTeams.status, 200, JSON.stringify(rereadTeams.body));
+    assert.ok(Check(schemaContext, ConfigurationResponse, rereadTeams.body));
+    assert.deepEqual(rereadTeams.body.data.values, teams);
     const unchanged = async (label: string) => {
       const result = await context.request("GET", item);
       assert.ok(Check(schemaContext, ConfigurationResponse, result.body));

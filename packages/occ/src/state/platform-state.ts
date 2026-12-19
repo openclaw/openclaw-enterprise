@@ -2,10 +2,17 @@ import type { InstallationSandboxNetworkPolicyCeiling } from "@openclaw-enterpri
 import { BackgroundAuditDelivery } from "@openclaw-enterprise/audit";
 import { GIT_SOURCE_GRACE_MS } from "../ports/credential-sources.ts";
 import { canonicalProvisioningJson } from "../agent-provisioning.ts";
-import { connectionCallbackPath, matchesOAuthTemplate } from "../oauth-template.ts";
+import {
+  connectionCallbackPath,
+  matchesOAuthTemplate,
+  templateSourceType,
+} from "../oauth-template.ts";
 import type { SelectedPluginBinding } from "../plugin-credential-bindings.ts";
 import {
   isCanonicalRepositoryNetworkPolicy,
+  isAuthorizationCodeTemplate,
+  usesSharedTokenLifecycle,
+  isJwtBearerTemplate,
   type PluginCatalogRelease,
   isNativeStagedRepositoryRevision,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
@@ -1297,9 +1304,7 @@ function assertCredentialSource(source: CredentialSource): void {
       Object.values(backendRef).every((value) => typeof value === "string" && value.length > 0));
   const validOwner =
     (source.type === "static" ||
-      source.type === "oauth2-jwt-bearer" ||
-      source.type === "gcp-workload-identity" ||
-      source.type === "oauth2-refresh-token" ||
+      usesSharedTokenLifecycle(source.type) ||
       (source.type === "github-app-installation" &&
         typeof source.credentialClientId === "string" &&
         /^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
@@ -1779,19 +1784,19 @@ function repositories(
   ) => {
     validateConnectionTemplateDestinations(version);
     if (
-      version.grantType === "authorization_code" &&
-      version.configured &&
-      !version.useSharedCallback
+      isAuthorizationCodeTemplate(version) &&
+      version.oauthMetadata.configured &&
+      !version.oauthMetadata.useSharedCallback
     ) {
-      const path = connectionCallbackPath(version);
+      const path = connectionCallbackPath(version.oauthMetadata);
       for (const existing of snapshot.connectionTemplateVersions.values()) {
         if (
-          existing.grantType === "authorization_code" &&
-          existing.configured &&
-          connectionCallbackPath(existing) === path &&
-          (existing.issuer !== version.issuer ||
-            existing.authorizationUrl !== version.authorizationUrl ||
-            existing.tokenUrl !== version.tokenUrl)
+          isAuthorizationCodeTemplate(existing) &&
+          existing.oauthMetadata.configured &&
+          connectionCallbackPath(existing.oauthMetadata) === path &&
+          (existing.oauthMetadata.issuer !== version.oauthMetadata.issuer ||
+            existing.oauthMetadata.authorizationUrl !== version.oauthMetadata.authorizationUrl ||
+            existing.oauthMetadata.tokenUrl !== version.oauthMetadata.tokenUrl)
         ) {
           throw new ResourceStateConflictError(
             "This callback belongs to different OAuth endpoints.",
@@ -1801,7 +1806,8 @@ function repositories(
     }
     if (
       version.templateId !== template.id ||
-      (version.grantType ?? version.mode) !== (template.current.grantType ?? template.current.mode)
+      version.mode !== template.current.mode ||
+      isJwtBearerTemplate(version) !== isJwtBearerTemplate(template.current)
     ) {
       throw new ResourceStateConflictError(
         "The version must match the template identity and authentication method.",
@@ -2185,7 +2191,7 @@ function repositories(
     },
     findOAuthConnectionTemplateVersion: async (templateId, version) => {
       const found = snapshot.connectionTemplateVersions.get(versionKey(templateId, version));
-      return found?.grantType === "authorization_code" ? immutableCopy(found) : undefined;
+      return found && isAuthorizationCodeTemplate(found) ? immutableCopy(found) : undefined;
     },
     lockConnectionTemplate: findConnectionTemplate,
     createConnectionTemplate: async (template) => {
@@ -2265,7 +2271,8 @@ function repositories(
     if (
       !template ||
       (template.namespaceId !== undefined && template.namespaceId !== record.namespaceId) ||
-      version?.grantType !== "authorization_code" ||
+      !version ||
+      !isAuthorizationCodeTemplate(version) ||
       !client ||
       client.cleanupAfter !== undefined ||
       client.kind !== "oauth2" ||
@@ -2343,17 +2350,13 @@ function repositories(
                 nextRefreshAt: schedule.nextRefreshAt,
               };
       snapshot.connectionTokenCustody.set(key, storedCopy(next));
-      if (typeof schedule === "object") {
-        await recordGrantedScopes(namespaceId, sourceId, schedule.grantedScopes);
-      }
     },
-    listDueOAuthSources: async (tokenServiceInstanceId, limit, afterSourceId) =>
+    listDueAccessTokenSources: async (tokenServiceInstanceId, limit, afterSourceId) =>
       [...snapshot.credentialSources.values()]
         .filter(
           (s) =>
-            (s.type === "gcp-workload-identity" ||
-              s.type === "oauth2-jwt-bearer" ||
-              (s.type === "oauth2-refresh-token" && !s.consent.revocationRequestedBy)) &&
+            usesSharedTokenLifecycle(s.type) &&
+            (s.type !== "oauth2-refresh-token" || !s.consent.revocationRequestedBy) &&
             s.tokenServiceInstanceId === tokenServiceInstanceId &&
             s.state === "ready" &&
             s.id > (afterSourceId ?? "") &&
@@ -2950,12 +2953,7 @@ function repositories(
           (template.namespaceId !== undefined && template.namespaceId !== source.namespaceId) ||
           (source.type === "static" &&
             Object.hasOwn(source.config, SOURCE_PROVIDER_PRESET_CONFIG_KEY)) ||
-          (source.type === "oauth2-jwt-bearer"
-            ? template.current.grantType !== "jwt_bearer"
-            : source.type !==
-              (template.current.grantType === "authorization_code"
-                ? "oauth2-refresh-token"
-                : template.current.mode))
+          templateSourceType(template.current) !== source.type
         ) {
           throw new ResourceStateConflictError(
             "The Source Template is unavailable or incompatible.",
@@ -2985,7 +2983,8 @@ function repositories(
           );
           const client = snapshot.clientRegistrations.get(source.credentialClientId);
           if (
-            version?.grantType !== "authorization_code" ||
+            !version ||
+            !isAuthorizationCodeTemplate(version) ||
             !client ||
             client.kind !== "oauth2" ||
             client.cleanupAfter !== undefined ||

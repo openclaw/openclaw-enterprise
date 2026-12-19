@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { isOAuthScopeToken } from "@openclaw-enterprise/contracts";
+import { isOAuthScopeToken, usesSharedTokenLifecycle } from "@openclaw-enterprise/contracts";
 import type {
   OAuthCredentialSource,
   GcpWorkloadIdentitySource,
@@ -11,12 +11,12 @@ import type {
   OAuthAccountRef,
   TokenResolveOptions,
   OAuthConnectionStatus,
-  PrivateSecretRef,
   SecretDriver,
 } from "@openclaw-enterprise/contracts";
 import {
   BrowserAuthorizationError,
   CredentialDeliveryFailedError,
+  CredentialIssuanceFailedError,
   ResourceStateConflictError,
   oauthConsentUpgradeRequired,
   refreshPinnedOAuthGrant,
@@ -30,12 +30,24 @@ import { createRefreshAttempt } from "./oauth-refresh-attempt.ts";
 
 type RenewalOperation = <T>(signal: AbortSignal, operation: () => Promise<T>) => Promise<T>;
 
+type ServiceAccountSource = GcpWorkloadIdentitySource | JwtBearerSource;
 type JwtMint = (source: JwtBearerSource, signal: AbortSignal) => Promise<ApprovedGrant>;
-
-type OAuthConnectionCustody = Pick<OAuthTokenCustody, "sourceId" | "secret"> & {
-  readonly mint?: (signal: AbortSignal) => Promise<ApprovedGrant>;
+type GrantSource = OAuthCredentialSource | ServiceAccountSource;
+type GrantCustody<Source extends GrantSource = GrantSource> = Pick<
+  OAuthTokenCustody,
+  "sourceId" | "secret"
+> & {
+  readonly sourceType: Source["type"];
 };
-type OAuthCustodyRef = OAuthAccountRef & { readonly secret: PrivateSecretRef };
+type OAuthRenewal = GrantCustody<OAuthCredentialSource> & {
+  readonly resolveClient: () => Promise<OAuthIssuerClient>;
+};
+type ServiceAccountRenewal = GrantCustody<ServiceAccountSource> & {
+  readonly issue: (signal: AbortSignal) => Promise<ApprovedGrant>;
+};
+type GrantRenewal = OAuthRenewal | ServiceAccountRenewal;
+type TokenSourceRef = Pick<OAuthTokenCustody, "namespaceId" | "sourceId">;
+type TokenCustodyRef = Pick<OAuthTokenCustody, "namespaceId" | "sourceId" | "secret">;
 
 type CodexGrantRefresh = (request: {
   readonly grant: Pick<OAuthConnectionGrant, "refreshToken" | "grantedScopes">;
@@ -97,20 +109,32 @@ type ChangedProjection = { version: "changed" };
 type ProjectionConflict = { conflict: string };
 type OAuthProjectionCheck = CurrentProjection | ChangedProjection | ProjectionConflict;
 
-function material(value: string): StoredConnection {
+// Only the Credential Source can say which renewal material the Secret must contain.
+function checkRefreshToken(sourceType: GrantSource["type"], refreshToken: unknown) {
+  const valid =
+    sourceType === "oauth2-refresh-token"
+      ? isNonEmptyString(refreshToken)
+      : refreshToken === undefined;
+  if (!valid) {
+    throw new Error("Invalid access token custody.");
+  }
+}
+
+function material(value: string, sourceType: GrantSource["type"]): StoredConnection {
   let data: Record<string, unknown> | undefined;
   try {
     data = asRecord(JSON.parse(value));
   } catch {
     // A JSON parser error can quote private bytes.
-    throw new Error("Invalid OAuth token custody.");
+    throw new Error("Invalid access token custody.");
   }
   if (!data) {
-    throw new Error("Invalid OAuth token custody.");
+    throw new Error("Invalid access token custody.");
   }
   if (data.phase === "failed" && isNonEmptyString(data.failureCode)) {
     return data as unknown as FailedRefresh;
   }
+  checkRefreshToken(sourceType, data.refreshToken);
   if (
     ![
       "ready",
@@ -120,7 +144,6 @@ function material(value: string): StoredConnection {
       "client_refused",
       "client_unavailable",
     ].includes(String(data.phase)) ||
-    (!isNonEmptyString(data.refreshToken) && data.workloadIdentity !== true) ||
     !["version", "accessToken", "expiresAt", "renewAt"].every((key) =>
       isNonEmptyString(data[key]),
     ) ||
@@ -133,7 +156,7 @@ function material(value: string): StoredConnection {
       (!isNonEmptyString(data.renewalDeadline) ||
         !Number.isFinite(Date.parse(data.renewalDeadline))))
   ) {
-    throw new Error("Invalid OAuth token custody.");
+    throw new Error("Invalid access token custody.");
   }
   return data as unknown as OAuthMaterial;
 }
@@ -153,9 +176,7 @@ function ready(
   return {
     grantedScopes: grant.grantedScopes,
     accessToken: grant.accessToken,
-    ...(grant.refreshToken === undefined
-      ? { workloadIdentity: true }
-      : { refreshToken: grant.refreshToken }),
+    ...(grant.refreshToken !== undefined && { refreshToken: grant.refreshToken }),
     expiresAt: grant.expiresAt,
     phase: "ready",
     version,
@@ -290,15 +311,16 @@ function renewalResult(
 }
 
 /** The TokenService uses one private store. Its CAS fences refresh across API replicas. */
-export class OAuthGrantStore {
+export class AccessTokenGrantStore {
   private readonly secrets: SecretDriver;
 
   constructor(secrets: SecretDriver) {
     this.secrets = secrets;
   }
 
-  async create(custody: OAuthConnectionCustody, grant: ApprovedGrant, signal: AbortSignal) {
+  async create(custody: GrantCustody, grant: ApprovedGrant, signal: AbortSignal) {
     signal.throwIfAborted();
+    checkRefreshToken(custody.sourceType, grant.refreshToken);
     const initial = ready(grant);
     await this.secrets.create(custody.secret, JSON.stringify(initial));
     return {
@@ -306,16 +328,15 @@ export class OAuthGrantStore {
       schedule: {
         version: initial.version,
         nextRefreshAt: initial.renewAt,
-        grantedScopes: initial.grantedScopes,
       },
     };
   }
 
-  observe(custody: OAuthConnectionCustody, signal: AbortSignal, minimumValidityMs?: number) {
+  observe(custody: GrantCustody, signal: AbortSignal, minimumValidityMs?: number) {
     signal.throwIfAborted();
     return this.secrets.withValue(custody.secret, async (value) => {
       signal.throwIfAborted();
-      const stored = material(value);
+      const stored = material(value, custody.sourceType);
       return {
         status: status(stored),
         token:
@@ -332,15 +353,14 @@ export class OAuthGrantStore {
   }
 
   async renew(
-    custody: OAuthConnectionCustody,
+    custody: GrantRenewal,
     signal: AbortSignal,
-    resolveClient: () => Promise<OAuthIssuerClient>,
     scheduledVersion?: string,
     scheduleIndependentDelivery?: () => Promise<void>,
   ): Promise<OAuthConnectionStatus & { readonly credentialUpdated?: true }> {
     signal.throwIfAborted();
     const previous = await this.secrets.withValue(custody.secret, async (value) => value);
-    const current = material(previous);
+    const current = material(previous, custody.sourceType);
     const observed = status(current);
     if (current.phase === "failed") {
       return observed;
@@ -368,10 +388,10 @@ export class OAuthGrantStore {
     if (current.version !== scheduledVersion && Date.parse(renewAfter) > Date.now()) {
       return observed;
     }
-    if (custody.mint) {
+    if (custody.sourceType !== "oauth2-refresh-token") {
       // Unlike a rotating refresh grant, minting a short-lived token spends no
       // secret. A failed exchange leaves the current value and schedule intact.
-      const next = ready(await custody.mint(signal));
+      const next = ready(await custody.issue(signal));
       await scheduleIndependentDelivery?.();
       signal.throwIfAborted();
       if (!(await this.secrets.compareAndSwap(custody.secret, previous, JSON.stringify(next)))) {
@@ -407,7 +427,7 @@ export class OAuthGrantStore {
     try {
       const issued = await exchangeGrant(
         { refreshToken, grantedScopes },
-        await resolveClient(),
+        await custody.resolveClient(),
         tokenSignal,
         attempt,
       );
@@ -450,13 +470,13 @@ export class OAuthGrantStore {
     };
   }
 
-  async delete(custody: OAuthConnectionCustody, signal: AbortSignal): Promise<void> {
+  async delete(custody: Pick<OAuthTokenCustody, "secret">, signal: AbortSignal): Promise<void> {
     signal.throwIfAborted();
     await this.secrets.delete(custody.secret);
   }
 
   verifyProjection(
-    custody: OAuthConnectionCustody,
+    custody: GrantCustody,
     projected: { version: string; credential: string },
     matchesCredential: (actual: string, candidate: string) => boolean,
     signal: AbortSignal,
@@ -464,18 +484,18 @@ export class OAuthGrantStore {
     signal.throwIfAborted();
     return this.secrets.withValue(custody.secret, async (value) => {
       signal.throwIfAborted();
-      const stored = material(value);
+      const stored = material(value, custody.sourceType);
       if (stored.phase === "failed") {
-        return { conflict: "The OAuth credential is unavailable." };
+        return { conflict: "The access token is unavailable." };
       }
       if (projected.version !== stored.version) {
         return { version: "changed" as const };
       }
       if (stored.phase !== "ready" && stored.phase !== "renewing") {
-        return { conflict: "The OAuth credential is unavailable." };
+        return { conflict: "The access token is unavailable." };
       }
       if (!matchesCredential(stored.accessToken, projected.credential)) {
-        return { conflict: "The projected OAuth credential does not match its Source." };
+        return { conflict: "The projected access token does not match its Source." };
       }
       return { version: "current" as const, expiresAt: stored.expiresAt };
     });
@@ -503,9 +523,14 @@ function eligibleToken(
   };
 }
 
-/** Resolves a saved account through its OCC record. Only this owner opens the private grant. */
-export class OAuthAccountTokens {
-  private readonly grants: OAuthGrantStore;
+/**
+ * OCC renews provider-issued access tokens by exchanging a refresh token,
+ * signing a fresh JWT, or impersonating a service account through Google
+ * Workload Identity Federation. All share storage, expiry checks, scheduling,
+ * versioning and delivery notifications.
+ */
+export class RenewableAccessTokens {
+  private readonly grants: AccessTokenGrantStore;
   private readonly state: PlatformStateStore;
   private readonly client: (
     ref: OAuthAccountRef,
@@ -513,7 +538,7 @@ export class OAuthAccountTokens {
   ) => Promise<OAuthConnectionClient>;
   private readonly codexRefresh: CodexGrantRefresh | undefined;
   private readonly notifyRenewed:
-    ((ref: OAuthAccountRef, version: string, signal: AbortSignal) => Promise<void>) | undefined;
+    ((ref: TokenSourceRef, version: string, signal: AbortSignal) => Promise<void>) | undefined;
   private readonly renewing = new Map<string, Promise<OAuthConnectionStatus>>();
   private readonly role: "api" | "worker";
   private readonly independentRecipients: boolean;
@@ -530,7 +555,7 @@ export class OAuthAccountTokens {
       registrationSource?: Readonly<OAuthCredentialSource>,
     ) => Promise<OAuthConnectionClient>,
     codexRefresh?: CodexGrantRefresh,
-    notifyRenewed?: (ref: OAuthAccountRef, version: string, signal: AbortSignal) => Promise<void>,
+    notifyRenewed?: (ref: TokenSourceRef, version: string, signal: AbortSignal) => Promise<void>,
     options: {
       role?: "api" | "worker";
       independentRecipients?: boolean;
@@ -541,7 +566,7 @@ export class OAuthAccountTokens {
     } = {},
   ) {
     this.state = state;
-    this.grants = new OAuthGrantStore(secrets);
+    this.grants = new AccessTokenGrantStore(secrets);
     this.independentRecipients = options.independentRecipients ?? false;
     this.deliveryTimeoutMs = options.deliveryTimeoutMs ?? DELIVERY_NOTIFICATION_TIMEOUT_MS;
     this.client = resolveClient;
@@ -553,38 +578,38 @@ export class OAuthAccountTokens {
     this.mintSigningGrant = options.mintSigningGrant;
   }
 
-  private async custody(ref: OAuthCustodyRef) {
+  private async custody(ref: TokenCustodyRef) {
     const custody = await this.state.read((view) =>
       view.oauthCredentials.findTokenCustody(ref.namespaceId, ref.sourceId),
     );
     return this.checkCustody(ref, custody);
   }
 
-  private checkCustody<T extends OAuthTokenCustody>(ref: OAuthCustodyRef, custody: T | undefined) {
+  private checkCustody<T extends OAuthTokenCustody>(ref: TokenCustodyRef, custody: T | undefined) {
     if (
       custody !== undefined &&
       (custody.secret.installationId !== ref.secret.installationId ||
         custody.secret.id !== ref.secret.id)
     ) {
-      throw new ResourceStateConflictError("OAuth custody does not match its Source.");
+      throw new ResourceStateConflictError("Access token custody does not match its Source.");
     }
     return custody;
   }
 
   private async resolveClient(
-    ref: OAuthAccountRef,
+    { namespaceId, sourceId }: TokenSourceRef,
     registrationSource?: Readonly<OAuthCredentialSource>,
   ): Promise<OAuthIssuerClient> {
     const source =
       registrationSource ??
       (await this.state.read((view) =>
-        view.credentialSources.findCredentialSource(ref.namespaceId, ref.sourceId),
+        view.credentialSources.findCredentialSource(namespaceId, sourceId),
       ));
     if (
       source === undefined ||
       source.type !== "oauth2-refresh-token" ||
-      source.id !== ref.sourceId ||
-      source.namespaceId !== ref.namespaceId ||
+      source.id !== sourceId ||
+      source.namespaceId !== namespaceId ||
       source.consent.revocationRequestedBy !== undefined
     ) {
       throw new BrowserAuthorizationError("client_unavailable", "fix_configuration");
@@ -597,12 +622,12 @@ export class OAuthAccountTokens {
         refreshGrant: this.codexRefresh,
       };
     }
-    return this.client(ref, registrationSource);
+    return this.client({ kind: "oauth_refresh_token", namespaceId, sourceId }, registrationSource);
   }
 
   /** Publish the ready Source and its usable private grant as one database mutation. */
   async registerSource(
-    ref: OAuthCustodyRef,
+    ref: TokenCustodyRef,
     source: OAuthCredentialSource,
     grant: OAuthConnectionGrant,
     signal: AbortSignal,
@@ -612,13 +637,7 @@ export class OAuthAccountTokens {
     return source;
   }
 
-  private issueServiceAccountToken(
-    source: GcpWorkloadIdentitySource | JwtBearerSource,
-    signal: AbortSignal,
-  ) {
-    if (this.role !== "api") {
-      throw new ResourceStateConflictError("Service account issuance requires the API process.");
-    }
+  private async issueServiceAccountToken(source: ServiceAccountSource, signal: AbortSignal) {
     if (source.type === "gcp-workload-identity") {
       return issueGoogleAccessToken(source.serviceAccountEmail, signal, this.readGoogleIdentity);
     }
@@ -629,23 +648,29 @@ export class OAuthAccountTokens {
   }
 
   async registerServiceAccount(
-    ref: OAuthCustodyRef,
-    source: GcpWorkloadIdentitySource | JwtBearerSource,
+    ref: TokenCustodyRef,
+    source: ServiceAccountSource,
     signal: AbortSignal,
   ) {
-    const grant = await this.issueServiceAccountToken(source, signal);
+    if (this.role !== "api") {
+      throw new ResourceStateConflictError("Service account issuance requires the API process.");
+    }
+    const grant = await this.issueServiceAccountToken(source, signal).catch(() => {
+      throw new CredentialIssuanceFailedError();
+    });
+    // Once publication starts, a lost response can mean the Source already exists.
     await this.publishSource(ref, source, grant, signal);
     return source;
   }
 
   private async publishSource(
-    ref: OAuthCustodyRef,
-    source: OAuthCredentialSource | GcpWorkloadIdentitySource | JwtBearerSource,
+    ref: TokenCustodyRef,
+    source: GrantSource,
     grant: ApprovedGrant,
     signal: AbortSignal,
   ) {
     const { custody, schedule } = await this.grants.create(
-      { sourceId: ref.sourceId, secret: ref.secret },
+      { sourceId: ref.sourceId, secret: ref.secret, sourceType: source.type },
       grant,
       signal,
     );
@@ -656,7 +681,7 @@ export class OAuthAccountTokens {
         if (namespace?.status !== "ready") {
           throw new ResourceStateConflictError("The credential source Namespace is not ready.");
         }
-        // Fence retirement between minting and publication of the Source reference.
+        // Don't publish a Source if its signing Client was retired during issuance.
         if (
           source.type === "oauth2-jwt-bearer" &&
           !(await unit.credentialClients.lock(source.credentialClientId))
@@ -667,14 +692,10 @@ export class OAuthAccountTokens {
         if (created.type !== source.type) {
           throw new ResourceStateConflictError("The persisted credential Source is invalid.");
         }
-        await unit.oauthCredentials.createTokenCustody({
-          ...custody,
-          namespaceId: source.namespaceId,
-        });
+        await unit.oauthCredentials.createTokenCustody(ref);
         await unit.oauthCredentials.recordTokenSchedule(source.namespaceId, source.id, {
           scheduledVersion: schedule.version,
           nextRefreshAt: schedule.nextRefreshAt,
-          grantedScopes: schedule.grantedScopes,
         });
         signal.throwIfAborted();
         return created;
@@ -692,7 +713,7 @@ export class OAuthAccountTokens {
     }
   }
 
-  async status(ref: OAuthCustodyRef, signal: AbortSignal): Promise<OAuthConnectionStatus> {
+  async status(ref: TokenCustodyRef, signal: AbortSignal): Promise<OAuthConnectionStatus> {
     const custody = await this.activeCustody(ref);
     if (custody === "reauthorize") {
       return oauthConsentUpgradeRequired;
@@ -700,31 +721,31 @@ export class OAuthAccountTokens {
     return custody ? (await this.grants.observe(custody, signal)).status : { state: "pending" };
   }
 
-  async currentVersion(ref: OAuthCustodyRef, signal: AbortSignal): Promise<string> {
+  async currentVersion(ref: TokenCustodyRef, signal: AbortSignal): Promise<string> {
     signal.throwIfAborted();
     const custody = await this.activeCustody(ref);
     if (!custody || custody === "reauthorize") {
-      throw new ResourceStateConflictError("The OAuth credential is unavailable.");
+      throw new ResourceStateConflictError("The access token is unavailable.");
     }
     const observed = await this.grants.observe(custody, signal);
     if (!observed.version || (observed.phase !== "ready" && observed.phase !== "renewing")) {
-      throw new ResourceStateConflictError("The OAuth credential is unavailable.");
+      throw new ResourceStateConflictError("The access token is unavailable.");
     }
     const active = await this.activeCustody(ref);
     if (!active || active === "reauthorize") {
-      throw new ResourceStateConflictError("The OAuth credential is unavailable.");
+      throw new ResourceStateConflictError("The access token is unavailable.");
     }
     return observed.version;
   }
 
   async verifyProjection(
-    ref: OAuthCustodyRef,
+    ref: TokenCustodyRef,
     projected: { version: string; credential: string },
     matchesCredential: (actual: string, candidate: string) => boolean,
     signal: AbortSignal,
   ): Promise<OAuthProjectionCheck> {
     signal.throwIfAborted();
-    let custody: OAuthTokenCustody | "reauthorize" | undefined;
+    let custody: GrantCustody | "reauthorize" | undefined;
     try {
       custody = await this.activeCustody(ref);
     } catch (error) {
@@ -734,7 +755,7 @@ export class OAuthAccountTokens {
       throw error;
     }
     if (!custody || custody === "reauthorize") {
-      return { conflict: "The OAuth credential is unavailable." };
+      return { conflict: "The access token is unavailable." };
     }
     const result = await this.grants.verifyProjection(
       custody,
@@ -754,80 +775,80 @@ export class OAuthAccountTokens {
         throw error;
       }
       if (!active || active === "reauthorize") {
-        return { conflict: "The OAuth credential is unavailable." };
+        return { conflict: "The access token is unavailable." };
       }
     }
     return result;
   }
 
-  async retire(ref: OAuthCustodyRef, signal: AbortSignal) {
+  async retire(ref: TokenCustodyRef, signal: AbortSignal) {
     const custody = await this.custody(ref);
     if (custody) {
       await this.grants.delete(custody, signal);
     }
   }
 
-  private activeCustody(ref: OAuthCustodyRef) {
+  private activeCustody(ref: TokenCustodyRef) {
     return this.state.read(async (view) => {
       const source = await view.credentialSources.findCredentialSource(
         ref.namespaceId,
         ref.sourceId,
       );
-      if (source === undefined || source.state !== "ready") {
+      if (source?.state !== "ready" || !usesSharedTokenLifecycle(source.type)) {
         return undefined;
       }
-      if (source.type === "gcp-workload-identity" || source.type === "oauth2-jwt-bearer") {
-        const custody = this.checkCustody(
-          ref,
-          await view.oauthCredentials.findTokenCustody(ref.namespaceId, ref.sourceId),
-        );
-        return (
-          custody && {
-            ...custody,
-            mint: (signal: AbortSignal) => this.issueServiceAccountToken(source, signal),
-            mcpScopes: undefined,
-          }
-        );
-      }
-      if (
-        source.type !== "oauth2-refresh-token" ||
-        source.consent.revocationRequestedBy !== undefined
-      ) {
+      const consent = source.type === "oauth2-refresh-token" ? source.consent : undefined;
+      if (consent?.revocationRequestedBy !== undefined) {
         return undefined;
       }
       let mcpScopes: readonly string[] | undefined;
-      if (source.consent.kind === "connection_template") {
+      if (consent?.kind === "connection_template") {
         // An upgrade preserves the original grant for retirement. Saving a newer
         // Template cannot authorize credentials issued under its unconfigured version.
         const version = source.connectionTemplateId
           ? await view.connectionTemplates.findOAuthConnectionTemplateVersion(
               source.connectionTemplateId,
-              source.consent.version,
+              consent.version,
             )
           : undefined;
-        if (!version?.configured) {
+        if (!version?.oauthMetadata.configured) {
           return "reauthorize" as const;
         }
-        if (version.mcp) {
-          mcpScopes = source.consent.grantedScopes;
+        if (version.oauthMetadata.setup === "mcp_discovery") {
+          mcpScopes = consent.grantedScopes;
         }
       }
       const custody = this.checkCustody(
         ref,
         await view.oauthCredentials.findTokenCustody(ref.namespaceId, ref.sourceId),
       );
-      return custody && { ...custody, mcpScopes };
+      if (!custody) {
+        return undefined;
+      }
+      if (source.type === "gcp-workload-identity" || source.type === "oauth2-jwt-bearer") {
+        return {
+          ...custody,
+          sourceType: source.type,
+          issue: (signal: AbortSignal) => this.issueServiceAccountToken(source, signal),
+        };
+      }
+      return {
+        ...custody,
+        sourceType: source.type,
+        resolveClient: () => this.resolveClient(ref),
+        mcpScopes,
+      };
     });
   }
 
-  private async scheduleIndependentDelivery(ref: OAuthAccountRef) {
+  private async scheduleIndependentDelivery(ref: TokenSourceRef) {
     await this.state.transact(async ({ credentialSources, oauthCredentials }) => {
       // Serialize with acknowledgement of the previous version. Keep that
       // version scheduled until every recipient has acknowledged delivery.
       const source = await credentialSources.lockCredentialSource(ref.namespaceId, ref.sourceId);
       const schedule = await oauthCredentials.findTokenCustody(ref.namespaceId, ref.sourceId);
       if (source?.state !== "ready" || !schedule?.nextRefreshAt) {
-        throw new ResourceStateConflictError("The OAuth credential is unavailable.");
+        throw new ResourceStateConflictError("The access token is unavailable.");
       }
       if (!schedule.due) {
         await oauthCredentials.recordTokenSchedule(ref.namespaceId, ref.sourceId, "due");
@@ -835,7 +856,7 @@ export class OAuthAccountTokens {
     });
   }
 
-  private renew(ref: OAuthAccountRef, custody: OAuthConnectionCustody, expectedVersion?: string) {
+  private renew(ref: TokenSourceRef, custody: GrantRenewal, expectedVersion?: string) {
     const key = `${ref.namespaceId}/${ref.sourceId}`;
     const current = this.renewing.get(key);
     if (current) {
@@ -852,7 +873,6 @@ export class OAuthAccountTokens {
         .renew(
           custody,
           signal,
-          () => this.resolveClient(ref),
           expectedVersion,
           this.independentRecipients ? () => this.scheduleIndependentDelivery(ref) : undefined,
         )
@@ -947,17 +967,24 @@ export class OAuthAccountTokens {
                 return;
               }
             }
-            if (actual.schedule || actual.state === "failed") {
+            if (actual.schedule) {
+              const { version, nextRefreshAt, grantedScopes } = actual.schedule;
+              await unit.oauthCredentials.recordTokenSchedule(ref.namespaceId, ref.sourceId, {
+                scheduledVersion: version,
+                nextRefreshAt,
+              });
+              if (source.type === "oauth2-refresh-token") {
+                await unit.oauthCredentials.recordGrantedScopes(
+                  ref.namespaceId,
+                  ref.sourceId,
+                  grantedScopes,
+                );
+              }
+            } else if (actual.state === "failed") {
               await unit.oauthCredentials.recordTokenSchedule(
                 ref.namespaceId,
                 ref.sourceId,
-                actual.schedule
-                  ? {
-                      scheduledVersion: actual.schedule.version,
-                      nextRefreshAt: actual.schedule.nextRefreshAt,
-                      grantedScopes: actual.schedule.grantedScopes,
-                    }
-                  : "stopped",
+                "stopped",
               );
             }
           });
@@ -969,9 +996,9 @@ export class OAuthAccountTokens {
     return attempt;
   }
 
-  async refresh(ref: OAuthCustodyRef, signal: AbortSignal, mode: "forced" | "due" = "forced") {
+  async refresh(ref: TokenCustodyRef, signal: AbortSignal, mode: "forced" | "due" = "forced") {
     if (this.role === "worker") {
-      throw new ResourceStateConflictError("OAuth renewal requires the API process.");
+      throw new ResourceStateConflictError("Access token renewal requires the API process.");
     }
     const custody = await this.activeCustody(ref);
     signal.throwIfAborted();
@@ -991,7 +1018,7 @@ export class OAuthAccountTokens {
   }
 
   async resolve(
-    ref: OAuthCustodyRef,
+    ref: TokenCustodyRef,
     options: TokenResolveOptions,
     purpose: "use" | "delivery" = "use",
   ) {
@@ -1029,6 +1056,7 @@ export class OAuthAccountTokens {
         const { grantedScopes } = current.token;
         if (
           purpose === "use" &&
+          active.sourceType === "oauth2-refresh-token" &&
           active.mcpScopes &&
           grantedScopes.length < active.mcpScopes.length
         ) {

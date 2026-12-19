@@ -1,11 +1,13 @@
 import type {
-  CreateConnectionTemplateBody,
+  CreateConnectionTemplateInput,
   StandardHttpMethod,
 } from "@openclaw-enterprise/contracts";
-import type { Static } from "typebox";
 
-export type TemplateDraft = Static<typeof CreateConnectionTemplateBody>;
-export type SharedMcpDraft = Extract<TemplateDraft, { mcpServers: unknown }>;
+export type TemplateDraft = CreateConnectionTemplateInput;
+export type SharedMcpDraft = Extract<TemplateDraft, { oauthMetadata: { mcpServers: unknown } }>;
+export function isSharedMcpDraft(draft: TemplateDraft): draft is SharedMcpDraft {
+  return draft.mode === "oauth" && "mcpServers" in draft.oauthMetadata;
+}
 export const STANDARD_HTTP_METHODS: readonly StandardHttpMethod[] = [
   "GET",
   "POST",
@@ -35,30 +37,31 @@ function endpoint(value: unknown) {
 
 // Only load settings the editor can represent. In particular, dropping an unknown method
 // would leave the row unchecked and allow every method the plugin declares for this route.
-function destination(value: unknown, singleMethod: boolean) {
+function destination(value: unknown, requireMethods: boolean) {
   if (!record(value)) {
     return false;
   }
-  const { host, port, path, method, methods, ...extra } = value;
+  const { host, port, path, methods, ...extra } = value;
   const validPort =
     typeof port === "number" && Number.isInteger(port) && port >= 1 && port <= 65535;
   const validPath = typeof path === "string" && /^\/\S*$/.test(path);
   if (Object.keys(extra).length || typeof host !== "string" || !host || /\s/.test(host)) {
     return false;
   }
-  if (singleMethod) {
+  if (requireMethods) {
     return (
       validPort &&
       validPath &&
-      methods === undefined &&
-      typeof method === "string" &&
-      /^[!#$%&'*+.^_\x60|~0-9A-Z-]{1,16}$/.test(method)
+      Array.isArray(methods) &&
+      methods.length > 0 &&
+      methods.every(
+        (method) => typeof method === "string" && /^[!#$%&'*+.^_\x60|~0-9A-Z-]{1,16}$/.test(method),
+      )
     );
   }
   return (
     (port === undefined || validPort) &&
     (path === undefined || validPath) &&
-    method === undefined &&
     (methods === undefined ||
       (Array.isArray(methods) &&
         methods.length > 0 &&
@@ -70,29 +73,48 @@ export function templateDraftProblem(value: unknown): string | undefined {
   if (!record(value)) {
     return "Provide a JSON object.";
   }
-  const { displayName, mode, destinations, scopes, authorizationParameters } = value;
+  const { displayName, mode, oauthMetadata, destinations, ...extra } = value;
   if (
-    mode !== "manual" &&
-    mode !== "mcp_discovery" &&
-    mode !== "static" &&
-    mode !== "gcp-workload-identity"
+    (mode !== "static" && mode !== "oauth" && mode !== "gcp-workload-identity") ||
+    Object.keys(extra).length
   ) {
-    return "Set mode to manual, mcp_discovery, static or gcp-workload-identity.";
+    return "Choose static, oauth or gcp-workload-identity. Remove credentials, namespaceId and other extra fields.";
   }
-  const oauth = mode === "manual" || mode === "mcp_discovery";
-  const jwtBearer = mode === "manual" && value.grantType === "jwt_bearer";
-  const browser = oauth && value.grantType === "authorization_code";
-  if (oauth && !browser && !jwtBearer) {
-    return "Select authorization_code, or jwt_bearer for a manual service account.";
+  if (typeof displayName !== "string" || !displayName.trim() || /[\r\n]/.test(displayName)) {
+    return "Provide a template name in displayName.";
   }
-  if (mode === "mcp_discovery" && "mcpServers" in value) {
-    const { mcpServers, ...common } = value;
+  if (
+    !(mode === "oauth" && record(oauthMetadata) && oauthMetadata.setup === "mcp_discovery") &&
+    (!Array.isArray(destinations) ||
+      !destinations.length ||
+      !destinations.every((d) => destination(d, mode !== "oauth")))
+  ) {
+    return "Check the API destinations. Use a nonempty methods array for each static or Google workload identity destination.";
+  }
+  if (mode !== "oauth") {
+    return "oauthMetadata" in value ? "Only OAuth templates accept oauthMetadata." : undefined;
+  }
+  if (!record(oauthMetadata)) {
+    return "Provide oauthMetadata for an OAuth template.";
+  }
+  const { setup, grantType, scopes, authorizationParameters } = oauthMetadata;
+  if (setup !== "manual" && setup !== "mcp_discovery") {
+    return "Set OAuth setup to manual or mcp_discovery.";
+  }
+  const jwt = grantType === "jwt_bearer" && setup === "manual";
+  if (!jwt && grantType !== "authorization_code") {
+    return "Set grantType to authorization_code, or jwt_bearer for a manual service account.";
+  }
+  if (setup === "mcp_discovery" && "destinations" in value) {
+    return "MCP destinations come from the selected servers.";
+  }
+  if (setup === "mcp_discovery" && "mcpServers" in oauthMetadata) {
+    const { mcpServers, ...common } = oauthMetadata;
     if (
       !Array.isArray(mcpServers) ||
       mcpServers.length < 2 ||
       Object.keys(common).some(
-        (key) =>
-          !["displayName", "mode", "grantType", "issuer", "authorizationParameters"].includes(key),
+        (key) => !["setup", "grantType", "issuer", "authorizationParameters"].includes(key),
       )
     ) {
       return "Use an MCP template with at least two servers and no extra fields.";
@@ -111,64 +133,49 @@ export function templateDraftProblem(value: unknown): string | undefined {
         return "Use a different serverUrl for each row. List each scope once per row.";
       }
       seen.add(row.serverUrl);
-      const problem = templateDraftProblem({ ...common, ...row });
+      const problem = templateDraftProblem({
+        displayName,
+        mode,
+        oauthMetadata: { ...common, ...row },
+      });
       if (problem) {
         return problem;
       }
     }
     return;
   }
-  const fields = ["displayName", "mode"];
-  if (jwtBearer) {
-    fields.push(
-      "scopes",
-      "grantType",
-      "type",
-      "tokenUrl",
-      "scopePlacement",
-      "subjectMode",
-      "audience",
-    );
-  } else if (browser) {
-    fields.push("grantType", "scopes", "issuer", "authorizationParameters");
+  const fields = ["setup", "grantType", "scopes"];
+  if (jwt) {
+    fields.push("tokenUrl", "audience", "scopePlacement", "subjectMode");
+  } else {
+    fields.push("issuer", "authorizationParameters");
   }
-  if (mode === "manual" && browser) {
+  if (!jwt && setup === "manual") {
     fields.push("authorizationUrl", "tokenUrl", "revocationUrl", "useSharedCallback");
   }
-  fields.push(mode === "mcp_discovery" ? "serverUrl" : "destinations");
-  if (Object.keys(value).some((key) => !fields.includes(key))) {
+  if (setup === "mcp_discovery") {
+    fields.push("serverUrl");
+  }
+  if (Object.keys(oauthMetadata).some((key) => !fields.includes(key))) {
     return "Use only template settings. Remove credentials, namespaceId and other extra fields.";
   }
-  if (typeof displayName !== "string" || !displayName.trim() || /[\r\n]/.test(displayName)) {
-    return "Provide a template name in displayName.";
-  }
-  if (
-    mode !== "mcp_discovery" &&
-    (!Array.isArray(destinations) ||
-      !destinations.length ||
-      !destinations.every((d) => destination(d, !oauth)))
-  ) {
-    return "Check the API destinations. Use method for static and workload identity templates and methods for manual OAuth templates.";
-  }
-  if (!oauth) {
-    return;
-  }
+
   if (
     !Array.isArray(scopes) ||
     !scopes.every((s) => typeof s === "string" && /^[\x21\x23-\x5b\x5d-\x7e]+$/.test(s))
   ) {
     return "Provide scopes as an array of individual OAuth scopes.";
   }
-  if (jwtBearer) {
+  if (jwt) {
+    const { tokenUrl, audience, scopePlacement, subjectMode } = oauthMetadata;
     if (
-      value.type !== "oauth2" ||
-      !endpoint(value.tokenUrl) ||
-      typeof value.audience !== "string" ||
-      !value.audience.trim() ||
-      (value.scopePlacement !== "form" && value.scopePlacement !== "jwt") ||
-      (value.subjectMode !== "client" && value.subjectMode !== "omit")
+      !endpoint(tokenUrl) ||
+      typeof audience !== "string" ||
+      !audience.trim() ||
+      (scopePlacement !== "form" && scopePlacement !== "jwt") ||
+      (subjectMode !== "client" && subjectMode !== "omit")
     ) {
-      return "Check the OAuth JWT Bearer token URL, audience, scope placement and subject.";
+      return "Check the JWT Bearer token URL, audience, scope placement and subject.";
     }
     return;
   }
@@ -186,14 +193,20 @@ export function templateDraftProblem(value: unknown): string | undefined {
   ) {
     return "Use only public authorization parameters with single-line names and string values.";
   }
-  const urls = mode === "manual" ? [value.authorizationUrl, value.tokenUrl] : [value.serverUrl];
-  if (value.revocationUrl !== undefined) {
-    urls.push(value.revocationUrl);
+  const urls =
+    setup === "manual"
+      ? [oauthMetadata.authorizationUrl, oauthMetadata.tokenUrl]
+      : [oauthMetadata.serverUrl];
+  if (oauthMetadata.revocationUrl !== undefined) {
+    urls.push(oauthMetadata.revocationUrl);
   }
-  if (!endpoint(value.issuer) || !urls.every(endpoint)) {
+  if (!endpoint(oauthMetadata.issuer) || !urls.every(endpoint)) {
     return "Check the issuer and provider URLs. Use HTTPS URLs without credentials.";
   }
-  if (value.useSharedCallback !== undefined && typeof value.useSharedCallback !== "boolean") {
+  if (
+    oauthMetadata.useSharedCallback !== undefined &&
+    typeof oauthMetadata.useSharedCallback !== "boolean"
+  ) {
     return "Set useSharedCallback to true or false.";
   }
 }

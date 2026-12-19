@@ -8,6 +8,7 @@ import {
 import {
   isNativeStagedRepositoryRevision,
   sandboxNetworkAuthorityRetained,
+  usesSharedTokenLifecycle,
 } from "@openclaw-enterprise/contracts";
 import {
   strandsBoxAgentModelGrant,
@@ -8201,13 +8202,12 @@ export class ControllerWorker {
     };
     try {
       // Native attachment checks the authoritative Provider without exporting a token.
-      // Other Proxies can reuse a copy, so first verify the OAuth grant is still usable.
+      // Other Proxies can reuse a copy, so first verify the access token is still usable.
       for (const binding of current.bindings) {
+        const type = current.sources.get(binding.sourceRef.id)?.type;
         if (
           current.owner instanceof OpenShellTokenServiceDriver ||
-          !["oauth2-refresh-token", "oauth2-jwt-bearer"].includes(
-            current.sources.get(binding.sourceRef.id)?.type ?? "",
-          )
+          !usesSharedTokenLifecycle(type)
         ) {
           continue;
         }
@@ -8219,7 +8219,7 @@ export class ControllerWorker {
           }
           throw new ActivationPendingError(
             "CREDENTIAL_ACTIVATION_PENDING",
-            "Deployment is waiting for a usable OAuth credential.",
+            "Deployment is waiting for a usable access token.",
           );
         }
       }

@@ -26,10 +26,11 @@ export type {
 export type {
   CreateConnectionTemplateInput,
   UpdateConnectionTemplateInput,
-} from "./connection-administration.ts";
-export type {
-  CreateCredentialClientInput,
-  RotateCredentialClientInput,
+} from "@openclaw-enterprise/contracts";
+export {
+  parseJwtBearerSigningKey,
+  type CreateCredentialClientInput,
+  type RotateCredentialClientInput,
 } from "./credential-client-administration.ts";
 export type {
   CreateIAMAccessBindingInput,
@@ -160,6 +161,7 @@ export {
   ClientRegistrationRefusedError,
   CREDENTIAL_PROXY_SELECTION_CONFLICT_MESSAGE,
   CredentialDeliveryFailedError,
+  CredentialIssuanceFailedError,
   GitHubDiscoveryUnavailableError,
   RuntimeDiagnosticsTransportError,
   PersistedStateInvalidError,
@@ -286,6 +288,7 @@ export type { PredecessorReplacement, AgentRevisionReadRepository } from "./port
 export type { InMemoryPlatformStateOptions, PlatformAuditSink } from "./state/platform-state.ts";
 export type { PlatformOperation } from "./ports/platform-operations.ts";
 export type { OAuthTokenCustody } from "./ports/oauth-credentials.ts";
+export type { StoredCredentialClient } from "./ports/credential-clients.ts";
 export type { PlatformReadView } from "./ports/platform-read-view.ts";
 export type { GitHubAppIntegration } from "./ports/github-app.ts";
 export {
@@ -502,7 +505,11 @@ export type {
   ModelCredentialPreset,
   ModelCredentialPresetInput,
 } from "./agent-deployment-admission.ts";
-export type { LookupChannelDirectoryInput, ModelCatalogReader } from "./setup-discovery.ts";
+export type {
+  DiscoveredModel,
+  LookupChannelDirectoryInput,
+  ModelCatalogReader,
+} from "./setup-discovery.ts";
 export type { RotateCredentialSourceInput } from "./credential-source-operations.ts";
 export { PostgresMetricsSnapshot } from "./state/postgres-metrics.ts";
 export type { PlatformMetricsSnapshot } from "./state/postgres-metrics.ts";

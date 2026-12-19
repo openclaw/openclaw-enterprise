@@ -1112,6 +1112,7 @@ export const ERROR_CODES = Object.freeze([
   "DEPENDENCY_UNAVAILABLE",
   "AUDIT_CAPACITY_EXCEEDED",
   "CREDENTIAL_WITHDRAWAL_IN_PROGRESS",
+  "CREDENTIAL_ISSUANCE_FAILED",
   "CREDENTIAL_TOKEN_UNSETTLED",
   "REPOSITORY_GIT_SENDER_UNQUALIFIED",
   "REPOSITORY_GIT_PROFILE_UNSUPPORTED",
@@ -1195,6 +1196,10 @@ export const ErrorResponse = Type.Object(
           Type.Literal("CREDENTIAL_WITHDRAWAL_IN_PROGRESS", {
             description:
               "Only credential withdrawal work still queued or running for an Agent revision that held the source keeps it from being deleted.",
+          }),
+          Type.Literal("CREDENTIAL_ISSUANCE_FAILED", {
+            description:
+              "Initial token issuance failed before any Credential Source was saved. Correct the configuration and retry registration.",
           }),
           Type.Literal("CREDENTIAL_TOKEN_UNSETTLED", {
             description:

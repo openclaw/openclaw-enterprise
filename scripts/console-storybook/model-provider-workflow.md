@@ -37,70 +37,85 @@ startup configuration; Source creation does not change that configuration.
 
 ## Reuse an Installation provider
 
-Open **Pages/Model providers → Agent Creator**. Select **Agents** and return
-through **Model providers** in the sidebar. In Engineering, check that
-**Research inference** offers all discovered models and prefers `qwen3-8b`.
-**Team gateway** lists specific models with **Filtered by credential**.
-The page has no **Add model provider** or **Edit** buttons. Switch to Research,
-where the member cannot create Agents. The provider list should disappear.
-Switch back to Engineering to restore it. In **Creator Unavailable**,
-retry the request and check that the providers appear.
+In **Pages/Model providers → Agent Creator**, visit **Agents** and return
+through **Model providers**. Engineering lists **Research inference** with
+all discovered models and preferred `qwen3-8b`. **Team gateway** shows
+specific models **Filtered by credential**. Neither **Add model provider**
+nor **Edit** appears. Switch to Research, where the member lacks Agent
+creation permission. The list disappears. Return to Engineering to restore
+it. In **Creator Unavailable**, retry to load providers.
 
-Open **Pages/Model providers → Administrator**. Edit **Team gateway**. Check
-that the POST request uses `10.42.0.12:8443` and that the form lists Dedicated
-OpenClaw for Chat Completions. Cancel. Select **Add model provider** and
-enter a name and `https://models.example.com/team/ai/`. For **OpenAI Responses**,
-check that the preview shows `POST https://models.example.com/team/ai/responses`.
-Select **Create connection template** and verify the host, port 443 and the same
-POST path. Save the Template. Select **Specific models**, enter a model ID,
-choose the default and save the provider.
-Reopen the provider and change **API format** to **OpenAI Chat Completions**.
-Check that the path changes to `/team/ai/chat/completions` and that the previous
-Template no longer matches.
+In **Pages/Model providers → Administrator**, edit **Team gateway**.
+Check the POST to `10.42.0.12:8443` and Dedicated OpenClaw for Chat Completions.
+Cancel. In **Add model provider**, enter a name and
+`https://models.example.com/team/ai/`. For **OpenAI Responses**, expect
+`POST https://models.example.com/team/ai/responses`. Choose **Create connection template**.
+Verify the host, port 443 and POST path. Save the Template.
+Under **Specific models**, enter a default model ID and save.
+Reopen and switch to **OpenAI Chat Completions**.
+`/team/ai/chat/completions` no longer matches the Template. Cancel.
 
-Edit **Research inference**. Select both templates, save and reopen. Both
-should stay checked. Clear both and verify that you cannot save.
+Choose **Add model provider → Presets → Google Vertex AI**. Enter `demo-project`
+and select **Apply preset**. Check the global Chat Completions POST and starter
+model without discovery. Cancel.
+
+Edit **Research inference**. Check both templates, save and reopen. Both
+stay checked. Clear both. The form prevents saving.
 
 In **Pages/Create Agent → Saved provider with a key and an account**, switch
-from **Research key · 32B only** to **Research account** in **Model credential**.
+**Model credential** from **Research key · 32B only** to **Research account**.
 Three models replace one. Choose **Add new credential…**, **Research sign-in**
 and **Research client**. Cancel before sign-in.
-In **Connect model account denied**, check that the permission error prevents
-sign-in.
-In **Pages/Agent detail → Change provider authentication**, replace the draft key
-with **Research account**.
+**Connect model account denied** blocks sign-in with a permission error.
+In **Pages/Agent detail → Change provider authentication**, replace the draft
+key with **Research account**.
 
-In **Pages/Credentials → Google workload identity**, create **Research Vertex**
-with `vertex@example.iam.gserviceaccount.com`, without a key.
-In **Pages/Create Agent → Vertex AI with Google workload identity**, switch from
-**Vertex account** to **Research Vertex**. Select **Gemini Flash**.
+In **Pages/Credentials**, check these scenarios:
 
-In **Proxy without saved model providers**, check that **Research shared** and
-**Add model provider** are unavailable. For the built-in **OpenAI** provider,
-check that you can still select **Research model** as the API key credential.
+- **[Register a JWT Bearer signing client](public/scenario-groups/connection-templates.mts)**:
+  review **Vertex signing account** and register a client. Use a dummy
+  `sample.pem`, never a real key. Verify the issuer and Template version in
+  **Credential clients**. Storybook simulates issuance.
+- **Create Google workload identity template**: save POST and PUT on one
+  destination. Reopen to verify both methods without a client or service account.
+- **OpenShell TokenService enrollment**: the picker offers **Research inference API**
+  but not **Vertex AI**.
+- **Google workload identity**: create **Research Vertex** with
+  `vertex@example.iam.gserviceaccount.com`, without a key.
 
-Open **Pages/Create Agent → Add a model provider in Create Agent**. Register a
-Chat Completions endpoint with its matching template and **All discovered models**. Save the
-provider and check that it is selected in the Agent draft. The Agent name
-stays in place. Choose **Team inference key**, then check a discovered model.
-In **Retry loading model provider templates**, retry the first
-failed template read and check that the provider editor opens.
+In **Pages/Create Agent**, check these scenarios:
 
-Open **Pages/Create Agent → Create Saved Provider**. Select **Research inference**,
-choose a Namespace key and switch from Codex to OpenClaw. Check **qwen3-coder**
-and set it as the default. Both models stay checked.
-Select **Team gateway**. Both providers use port 8443, but only **Research
-inference** uses Responses. Check that only OpenClaw is available for
-**Team gateway** and the previous key clears. Choose
-**Add new credential…** and check the Template before canceling. In **Create
-Saved Provider Missing Key**, confirm the form offers to create a credential.
-These scenarios use simulated responses.
-
-In **Create Multiple Models**, use the arrow keys on the default radio buttons.
-Only checked models can become the default. To remove the current default,
-select another default first. Check **Configuration** for the selected models.
-In **Create Built In Models**, check another model. Choose **Use only the default
-model** to return to the single model picker.
+- **Register a JWT Bearer Source**: choose **Add new credential… → Vertex
+  signing account · JWT Bearer**. Name the Source and select **Reporting
+  service account**. **Create Source** selects it in the draft.
+- **Vertex AI with a JWT Bearer Source**: as a member select **Team inference**
+  and **Gemini Flash** without a key or browser sign-in.
+- **Register a Google service account**: under **Model credential**, choose
+  **Add new credential… → Vertex AI · Google workload identity**. Enter
+  `denied@example.iam.gserviceaccount.com` and select **Create Source**.
+  Check that the form reports the simulated issuance failure. Without reloading,
+  switch to `vertex@example.iam.gserviceaccount.com` and select **Create Source**.
+  Check that the draft selects the new Source.
+- **Vertex AI with Google workload identity**: as a member, switch from
+  **Vertex account** to **Research Vertex**. Select **Gemini Flash**.
+  **Add new credential…** offers OAuth, not service account registration.
+- **Proxy without saved model providers**: **Research shared** and
+  **Add model provider** are unavailable. Built-in **OpenAI** still accepts
+  **Research model** as its API key.
+- **Add a model provider in Create Agent**: register a Chat Completions endpoint,
+  matching template and **All discovered models**. Saving selects the provider
+  without changing the Agent name. Choose **Team inference key** and a discovered model.
+- **Retry loading model provider templates**: retry the failed read to open the editor.
+- **Create Saved Provider**: select **Research inference**, a Namespace key,
+  then OpenClaw instead of Codex. Make **qwen3-coder** the default. Both models
+  stay checked. Switch to **Team gateway**. Both providers use port 8443, but only
+  **Research inference** uses Responses. Only OpenClaw remains available and the
+  previous key clears. Check the Template under **Add new credential…**, then cancel.
+- **Create Saved Provider Missing Key** offers credential creation.
+- **Create Multiple Models**: arrow keys move between checked models.
+  Change the default before removing it. Verify selections under **Configuration**.
+- **Create Built In Models**: check a second model, then **Use only the default model**
+  to restore single selection.
 
 ## Import a template from JSON
 
@@ -177,49 +192,48 @@ Reporting API uses static credentials and has no registration action.
 
 ## Discover, create, and reuse a Source
 
-Open **Pages/Credentials → Credentials**. The **Credentials** inventory shows metadata for readable Sources.
-Confirm that the inventory does not show credential values.
-Check that **Support OAuth** shows **Reconnect required** and still offers **Disconnect**.
-Open **Create Credential Source** with the keyboard. If you Tab to **Cancel** while templates load,
-focus should stay on **Cancel** when the form appears. Press Enter to close the dialog.
-If you leave focus on the heading, **Preset or Connection Template** should receive focus instead. The
-Credentials browser test delays the response so it can check Cancel even when the
-preview loads too quickly.
+In **Pages/Credentials → Credentials**, expect metadata for readable Sources
+but no values. **Support OAuth** shows **Reconnect required** and offers
+**Disconnect**. Open **Create Credential Source** with the keyboard. Tab to
+**Cancel** while templates load. Focus stays there. Press Enter to close.
+If focus stays on the heading instead, it moves to **Preset or Connection
+Template**. The browser test delays loading to check both cases.
 
-In **Create a Credential Source**, choose **OpenAI API key**, **Codex PAT**, **Static credential**,
-or an approved static Connection Template. The static choices show **Source name** and
-**Credential value**. Enter a dummy value and select **Create Source**. Confirm that the
-Source appears in the inventory and its value is not returned. A saved provider
-offers Sources that use its Template. Qualified Embedded OpenClaw can use a ready static Template Source;
-the Gateway and its tools can use its key outside the Template routes.
+In **Create a Credential Source**, choose **OpenAI API key**, **Codex PAT**,
+**Static credential** or an approved static Template. Fill **Source name** and
+**Credential value** with dummy data. **Create Source** lists the Source
+without returning its value. Saved providers offer Sources matching their
+Templates. Embedded OpenClaw can use ready static Template Sources outside
+the Template routes, including through Gateway tools.
 
-Open **Create with Codex OAuth** and confirm that the static fields are absent and
-**Sign in with OAuth** is available. Open **Create with an OAuth Template** and confirm
-that **Credential Client** lists compatible Clients and **Continue to sign in** is available.
-**OAuth Template without a compatible Client** cannot start consent. These stories simulate
-the UI; they do not complete provider consent or establish custody.
-**Created Source without exact read access** confirms creation without adding the Source to the readable inventory.
-**Source created but inventory access denied** confirms creation, clears stale rows, and shows the denied Namespace read operation.
+In **Create with Codex OAuth**, expect **Sign in with OAuth** instead of static
+fields. **Create with an OAuth Template** lists compatible **Credential Client**
+options and offers **Continue to sign in**. **OAuth Template without a
+compatible Client** cannot start consent. These previews do not complete
+consent or establish custody.
 
-Open **Pages/Create Agent → Reuse an existing Credential Source**. Confirm the saved
-Source is selected under **Model credential**, then select **Create Agent**. Check
-that the draft uses the selected Source ID and the request log
-contains no `POST …/credential-sources`. If the Source list fails, select **Retry Source list**
-before choosing a Source. **Reuse a saved ChatGPT OAuth Source** selects a compatible
-built-in OAuth Source in the same field without starting another sign-in. Open
-**Components/Credentials → Replace an existing
-Credential Source**, select **Save authentication source**, and check that the Agent
-uses the replacement ID without another Source enrollment. Deployment is separate.
-Open **Replace an Embedded OpenClaw Credential Source** and save the selected static Template
-Source. Check the testing-mode notice and the updated draft. The simulated save does not deploy
-the Agent or apply the updated key to its runtime.
-**Select a first managed Source for Codex** shows the Stop requirement and the destination check that occurs at deployment.
-Open **Components/Credentials → Codex PAT Source with a previous model provider override**.
-The simulated draft has switched from an OpenAI Source to a Codex PAT Source. Expand
-**Harness destination** if needed. Confirm that **Harness settings** selects
-**Use Installation default**, the previous model provider override cannot be retained, and
-**Override model provider** is unavailable. The Credentials guidance identifies the PAT Source's
-fixed destination. This story does not deploy the draft.
+**Created Source without exact read access** confirms creation but omits the
+Source from the inventory. **Source created but inventory access denied**
+also clears stale rows and identifies the denied Namespace read operation.
+
+In **Pages/Create Agent → Reuse an existing Credential Source**, verify **Model
+credential**. If loading fails, select **Retry Source list**. **Create Agent**
+uses the selected ID without a `POST …/credential-sources`. **Reuse a saved
+ChatGPT OAuth Source** selects a compatible built-in Source without sign-in.
+
+In **Components/Credentials**:
+
+- **Replace an existing Credential Source**: **Save authentication source**
+  updates the ID without enrollment or deployment.
+- **Replace an Embedded OpenClaw Credential Source**: save the static Template
+  Source. Check the testing-mode notice and updated draft. No runtime changes.
+- **Select a first managed Source for Codex** shows the Stop requirement
+  and the destination check at deployment.
+- **Codex PAT Source with a previous model provider override**: after
+  switching from OpenAI to Codex PAT, expand **Harness destination**.
+  **Harness settings** selects **Use Installation default**. The override
+  clears and **Override model provider** is unavailable. **Credentials**
+  explains the fixed PAT destination. This preview does not deploy.
 
 Inspect these list and failure stories:
 

@@ -5,9 +5,9 @@ import test, { type TestContext } from "node:test";
 import type { Locator, Page } from "playwright";
 
 import { bindGitHubApp } from "../../apps/controller/src/composition/token-service.ts";
+import { installationControllerOptions } from "../../apps/controller/src/composition/installation-config.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { OpenShellTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/openshell/driver.ts";
-import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
 import type { GitHubAppIssuerOptions } from "../../apps/controller/src/connections/github-app-issuer.ts";
 import { OpenClawController, type PlatformStateStore } from "../../packages/occ/src/index.ts";
 import { createControlledClock } from "../fixtures/repository-credentials/clock.ts";
@@ -22,7 +22,14 @@ import { sharedRsaKeyPair } from "../fixtures/repository-credentials/shared-keys
 import type { NamespaceWire } from "../../packages/contracts/src/api/resources.ts";
 import { grantRole, restrict } from "../helpers/iam-grants.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
+import { controlledOAuthIssuer } from "../helpers/oauth-issuer.ts";
+import { caAndLeaf } from "../helpers/certificates.ts";
+import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
+import { createReadyComputeDriver } from "../helpers/development.ts";
+import { createCredentialProxyInstallationConfiguration } from "../helpers/installation-driver-configuration.ts";
+import { loadInstallationFile } from "../helpers/installation-file.ts";
+import { createProxyModelFixture } from "./console-proxy-model-fixture.ts";
 import {
   apiRequests,
   fileBrowser,
@@ -53,7 +60,18 @@ async function clientConsoleFixture(
   github?: { custody: "occ"; issuer: GitHubAppIssuerOptions } | { custody: "openshell" },
 ) {
   let state: PlatformStateStore | undefined;
+  let runtime;
+  if (github?.custody === "openshell") {
+    const installation = createCredentialProxyInstallationConfiguration();
+    installation.drivers.token_service.id = "openshell";
+    Object.assign(installation.backend[0].drivers, { token_service: "openshell" });
+    Object.assign(installation.backend[0].configuration, {
+      operatorTls: { certificatePath: "/operator.crt", privateKeyPath: "/operator.key" },
+    });
+    runtime = await loadInstallationFile(t, installation);
+  }
   const fixture = await createConsoleAppFixture(t, {
+    ...(runtime && installationControllerOptions(runtime)),
     ...options,
     wrapState(current: PlatformStateStore) {
       state = current;
@@ -65,7 +83,8 @@ async function clientConsoleFixture(
   assert.ok(controller instanceof OpenClawController);
   assert.ok(state);
   const store = controller.selectedDriver("secret");
-  const instance = await controller.activateTokenServiceInstance("console-clients", randomUUID());
+  const driverId = runtime?.installation.drivers.token_service?.id ?? "console-clients";
+  const instance = await controller.activateTokenServiceInstance(driverId, randomUUID());
   const enrollment = {
     registry: {
       version: 1,
@@ -82,18 +101,11 @@ async function clientConsoleFixture(
   if (github?.custody === "openshell") {
     // Listing capabilities uses the selected Driver's actual operator configuration.
     // This test never contacts the Gateway or sends a key.
-    const backend = createOpenShellBackend({
-      id: "console-gateway",
-      type: "openshell",
-      drivers: { sandbox: "console-sandbox", token_service: "console-clients" },
-      configuration: {
-        endpoint: "https://gateway.example.test",
-        operatorTls: { certificatePath: "/operator.crt", privateKeyPath: "/operator.key" },
-      },
-    });
+    const backend = runtime?.openShellTokenServiceBackend;
+    assert.ok(backend);
     t.after(() => backend.client.close());
     owner = new OpenShellTokenServiceDriver({
-      driverId: "console-clients",
+      driverId,
       tokenServiceInstanceId: instance,
       backend,
       storeIdentity: "console-gateway",
@@ -103,7 +115,7 @@ async function clientConsoleFixture(
     });
   } else {
     owner = new OCCTokenServiceDriver(
-      "console-clients",
+      driverId,
       controller.installation.id,
       store,
       instance,
@@ -128,12 +140,15 @@ async function clientConsoleFixture(
 // A manually imported Template can contain several paths on a single host.
 const googleExample = {
   displayName: "Google OAuth",
-  grantType: "authorization_code",
-  mode: "manual",
-  issuer: "https://accounts.google.com",
-  authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
-  tokenUrl: "https://oauth2.googleapis.com/token",
-  scopes: [],
+  mode: "oauth",
+  oauthMetadata: {
+    grantType: "authorization_code",
+    setup: "manual",
+    issuer: "https://accounts.google.com",
+    authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
+    tokenUrl: "https://oauth2.googleapis.com/token",
+    scopes: [],
+  },
   destinations: [
     { host: "gmail.googleapis.com", path: "/gmail/**" },
     { host: "www.googleapis.com", path: "/calendar/**" },
@@ -236,9 +251,9 @@ test("Credentials opens the unified inventory and lets an Installation administr
     ),
   );
   assert.equal(template.current.oauthClientId, undefined);
-  assert.equal(template.current.configured, true);
-  assert.equal(template.current.useSharedCallback, false);
-  const callback = template.current.redirectUri;
+  assert.equal(template.current.oauthMetadata.configured, true);
+  assert.equal(template.current.oauthMetadata.useSharedCallback, false);
+  const callback = template.current.oauthMetadata.redirectUri;
   assert.equal(callback, registeredCallback);
   assert.equal(new URL(callback).origin, fixture.origin);
   assert.match(new URL(callback).pathname, /^\/oauth\/callback\/[A-Za-z0-9_-]{22}$/);
@@ -380,59 +395,123 @@ test("a manual OAuth template shares its callback only when the administrator se
 });
 
 test("a saved JWT Bearer Template reopens without browser consent fields", async (t) => {
-  const fixture = await clientConsoleFixture(t);
-  const namespace = await fixture.createNamespace("Signing Clients", { ready: true });
+  const { fixture, namespace } = await createProxyModelFixture(t, "Signing Clients");
+  const issuer = await controlledOAuthIssuer(
+    t,
+    await caAndLeaf(await temporaryDirectory(t, "jwt-console-"), {
+      caName: "JWT Console test CA",
+      commonName: "127.0.0.1",
+      subjectAltName: "IP:127.0.0.1",
+    }),
+  );
   const { page } = await newPage(t, fixture, { browser });
   await login(page, fixture, `/console/credentials/connection-templates?namespace=${namespace.id}`);
   await page.getByRole("button", { name: "Create connection template" }).click();
   const editor = dialog(page, "Create connection template");
   await editor.getByLabel("Template name").fill("Reporting service");
+  await editor.getByLabel("Template availability").selectOption("installation-wide");
   await editor.getByLabel("Grant type").selectOption("jwt_bearer");
   await editor.getByRole("button", { name: "Use Google service account settings" }).click();
+  const scope = "https://www.googleapis.com/auth/cloud-platform";
+  await editor.getByLabel("Requested scopes").fill(scope);
   await editor
     .getByRole("textbox", { name: "Host", exact: true })
     .fill("aiplatform.googleapis.com");
-  await editor.getByRole("textbox", { name: "Path", exact: true }).fill("/v1/projects/demo/**");
-  const created = responseTo(page, "POST", fixture.origin + "/connection-templates");
+  await editor
+    .getByRole("textbox", { name: "Path", exact: true })
+    .fill("/v1/projects/demo/locations/global/endpoints/openapi/chat/completions");
   await editor.getByRole("button", { name: "Create template", exact: true }).click();
-  const template = (await (await created).json()).data;
+  // The key would be pinned to this version even if the administrator adds POST later.
+  const register = page.getByRole("button", { name: "Register client using Reporting service" });
+  const registration = dialog(page, "Register credential client");
+  await register.click();
+  await registration.getByText(/No model access\. To use/).waitFor();
+  await registration.getByRole("button", { name: "Cancel" }).click();
   await page.getByRole("button", { name: "Edit Reporting service" }).click();
   const edit = dialog(page, "Edit connection template");
   const grant = edit.getByLabel("Grant type");
   assert.equal(await grant.inputValue(), "jwt_bearer");
+  assert.equal(await edit.getByLabel("Requested scopes").inputValue(), scope);
+  await edit.getByRole("checkbox", { name: "POST" }).check();
   assert.equal(await grant.isDisabled(), true);
   assert.equal(await edit.getByLabel("Authorization URL").count(), 0);
   assert.equal(
     await edit.getByLabel("Token URL").inputValue(),
     "https://oauth2.googleapis.com/token",
   );
-  await edit.getByRole("button", { name: "Cancel" }).click();
-  const registered = await fixture.request("POST", "/credential-clients", {
-    body: {
-      kind: "oauth2-signing",
-      namespaceId: namespace.id,
-      displayName: "Reporting service account",
-      issuer: "reports@example.test",
-      connectionTemplateId: template.id,
-      connectionTemplateVersion: template.current.version,
-      privateKey: sharedRsaKeyPair("reports")
-        .privateKey.export({ type: "pkcs8", format: "pem" })
-        .toString(),
-    },
+
+  // Use a controlled token endpoint. Registration must approve the saved version, not the preset.
+  await edit.getByLabel("Token URL").fill(issuer.tokenUrl);
+  await edit.getByLabel("Audience").fill(issuer.tokenUrl);
+  await edit.getByLabel("Subject").selectOption("client");
+  await edit.getByRole("button", { name: "Save new version" }).click();
+  await page.getByText("Saved Reporting service, version 2.").waitFor();
+  await register.click();
+  await registration.getByText(/API destinations/).click();
+  await registration.getByText(/POST aiplatform\.googleapis\.com/).waitFor();
+  await registration.getByLabel("Client name").fill("Reporting service account");
+  await registration.getByLabel("Availability").selectOption(namespace.id);
+  await registration.getByLabel("Subject", { exact: true }).fill("finance");
+  await registration.getByLabel("Issuer", { exact: true }).fill("reports@example.test");
+  await registration.getByLabel("Private key file").setInputFiles({
+    name: "reports.pem",
+    mimeType: "application/x-pem-file",
+    buffer: Buffer.from(
+      sharedRsaKeyPair("reports").privateKey.export({ type: "pkcs8", format: "pem" }),
+    ),
   });
-  assert.equal(registered.status, 201);
-  await page.getByRole("link", { name: "Credential clients", exact: true }).click();
+  const registering = responseTo(page, "POST", fixture.origin + "/credential-clients");
+  await registration.getByRole("button", { name: "Register client" }).click();
+  const registered = await registering;
+  const client = (await registered.json()).data;
+  assert.equal(client.namespaceId, namespace.id);
+  await page
+    .getByText("Registered Reporting service account. Manage it in Credential clients.")
+    .waitFor();
+  const sections = page.getByRole("navigation", { name: "Credential sections" });
+  await sections.getByRole("link", { name: "Credential clients", exact: true }).click();
   const row = page.getByRole("row", { name: /Reporting service account/ });
-  await row.getByText("JWT Bearer", { exact: true }).waitFor();
-  await row.getByText("Template version 1").click();
-  await row.getByText(template.id, { exact: true }).waitFor();
+  await row.getByText("Template version 2").waitFor();
   await row.getByRole("button", { name: "Rotate Reporting service account" }).click();
   const rotation = dialog(page, "Rotate JWT Bearer key");
   assert.equal(await rotation.getByLabel("New private key file").getAttribute("type"), "file");
+  await rotation.getByRole("button", { name: "Cancel" }).click();
+
+  // A second key can have the same issuer, subject and name. Distinguish them by Client ID.
+  const other = await fixture.request("POST", "/credential-clients", {
+    body: { ...registered.request().postDataJSON(), keyId: "alternate" },
+  });
+  assert.equal(other.status, 201);
+  await sections.getByRole("link", { name: "Credentials", exact: true }).click();
+  await page.getByRole("button", { name: "Create Credential Source", exact: true }).click();
+  const source = dialog(page, "Create Credential Source");
+  await source
+    .getByLabel("Preset or Connection Template")
+    .selectOption({ label: "Reporting service" });
+  await source.getByLabel("Source name").fill("Reports");
+  const signing = source.getByLabel("Signing client");
+  const label =
+    "Reporting service account · reports@example.test · Subject: finance · Version 2 · ";
+  await signing.selectOption({ label: label + client.id });
+  const submit = source.getByRole("button", { name: "Create Source" });
+  // The issuer rejects the first grant before publication. Correcting it permits an inline retry.
+  await submit.click();
+  await source.getByText("Source not created").waitFor();
+  issuer.setTokenHandler(() =>
+    Response.json({ access_token: randomUUID(), token_type: "Bearer", expires_in: 3600 }),
+  );
+  await submit.click();
+  await page
+    .getByText("Reports is ready. Agent access and deployment are separate steps.")
+    .waitFor();
+  const saved = await fixture.request("GET", `/namespaces/${namespace.id}/credential-sources`);
+  assert.equal(saved.data[0].credentialClientId, client.id);
+  assert.equal(saved.data[0].connectionTemplateVersion, 2);
 });
 
 test("an administrator manages Static Templates without OAuth client registration", async (t) => {
-  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Static template owners");
+  const fixture = await clientConsoleFixture(t, {}, { custody: "openshell" });
+  const namespace = await fixture.createNamespace("Static template owners", { ready: true });
   const { page } = await newPage(t, fixture, { browser });
   await login(page, fixture, `/console/credentials?namespace=${namespace.id}`);
   await page
@@ -442,14 +521,19 @@ test("an administrator manages Static Templates without OAuth client registratio
   await page.getByRole("button", { name: "Create connection template" }).click();
   const editor = dialog(page, "Create connection template");
   const authentication = editor.getByLabel("Authentication method");
-  // This is the missing production control on the previous OAuth-only editor.
-  assert.equal(await authentication.count(), 1);
   await authentication.selectOption({ label: "Static Template" });
   await editor.getByLabel("Template name").fill("Reports API");
   const destinations = editor.getByRole("table", { name: "HTTP destinations" });
-  await destinations.getByLabel("Method", { exact: true }).fill("REPORT-1");
   await destinations.getByLabel("Host", { exact: true }).fill("reports.example.test");
   await destinations.getByLabel("Path", { exact: true }).fill("/reports/**");
+  const get = destinations.getByRole("checkbox", { name: "GET", exact: true });
+  await get.uncheck();
+  await editor.getByRole("button", { name: "Create template", exact: true }).click();
+  const missing = editor.getByText("Select at least one HTTP method for each destination.");
+  await missing.waitFor();
+  await get.check();
+  await missing.waitFor({ state: "hidden" });
+  await destinations.getByLabel("Other HTTP methods").fill("REPORT-1");
   assert.equal(await editor.getByLabel("OAuth client", { exact: true }).isVisible(), false);
   const posted = responseTo(page, "POST", fixture.origin + "/connection-templates");
   await editor.getByRole("button", { name: "Create template", exact: true }).click();
@@ -458,7 +542,7 @@ test("an administrator manages Static Templates without OAuth client registratio
   const template = (await created.json()).data;
   assert.equal(template.current.mode, "static");
   assert.deepEqual(template.current.destinations, [
-    { method: "REPORT-1", host: "reports.example.test", port: 443, path: "/reports/**" },
+    { methods: ["GET", "REPORT-1"], host: "reports.example.test", port: 443, path: "/reports/**" },
   ]);
   await page.getByText("Saved Reports API, version 1.", { exact: true }).waitFor();
   const row = () =>
@@ -486,6 +570,39 @@ test("an administrator manages Static Templates without OAuth client registratio
     .fill("/reports/export");
   await edit.getByRole("button", { name: "Save changes" }).click();
   await page.getByText("Saved Reporting service, version 2.", { exact: true }).waitFor();
+
+  // OpenShell TokenService can enroll the static key, but not a Google account.
+  const google = await fixture.request("POST", "/connection-templates", {
+    body: {
+      displayName: "Vertex",
+      mode: "gcp-workload-identity",
+      destinations: [
+        { methods: ["POST"], host: "models.example.test", port: 443, path: "/responses" },
+      ],
+    },
+  });
+  assert.equal(google.status, 201);
+  const refused = await fixture.request("POST", `/namespaces/${namespace.id}/credential-sources`, {
+    body: {
+      name: "Vertex",
+      type: "gcp-workload-identity",
+      connectionTemplateId: google.data.id,
+      serviceAccountEmail: "vertex@project.iam.gserviceaccount.com",
+    },
+  });
+  assert.equal(refused.status, 409);
+  assert.equal(
+    refused.body.error.message,
+    "The selected TokenService does not support registering this Source type.",
+  );
+  await page.goto(fixture.origin + credentialsUrl(namespace));
+  await page.getByRole("button", { name: "Create Credential Source", exact: true }).click();
+  const source = dialog(page, "Create Credential Source");
+  const choices = source.getByLabel("Preset or Connection Template");
+  await choices.selectOption(`template:${template.id}`);
+  await source.getByLabel("Credential value", { exact: true }).waitFor();
+  assert.equal(await choices.getByRole("option", { name: /Vertex/ }).count(), 0);
+  await page.keyboard.press("Escape");
 
   // Client registration is independent of both OAuth and static Templates.
   const sections = page.getByRole("navigation", { name: "Credential sections" });
@@ -555,7 +672,7 @@ test("a template needs an explicit availability when the administrator has no Na
   const response = await created;
   assert.equal(response.status(), 201, await response.text());
   const template = (await response.json()).data;
-  assert.deepEqual(template.current.scopes, []);
+  assert.deepEqual(template.current.oauthMetadata.scopes, []);
   assert.deepEqual(template.current.destinations, [
     { host: "archive.example.test", port: 8443, path: "/reports/**" },
     { host: "tools.example.test", port: 443, path: "/**" },
@@ -565,16 +682,19 @@ test("a template needs an explicit availability when the administrator has no Na
   await register.click();
   const registration = dialog(page, "Register credential client");
   assert.equal(await registration.getByLabel("Availability").inputValue(), "installation");
-  assert.equal(await registration.getByLabel("Issuer URL").inputValue(), template.current.issuer);
+  assert.equal(
+    await registration.getByLabel("Issuer URL").inputValue(),
+    template.current.oauthMetadata.issuer,
+  );
   assert.equal(await registration.getByLabel("Issuer URL").isEditable(), false);
   const fixedUrl = registration.getByLabel("Template token URL");
-  assert.equal(await fixedUrl.inputValue(), template.current.tokenUrl);
+  assert.equal(await fixedUrl.inputValue(), template.current.oauthMetadata.tokenUrl);
   assert.equal(await fixedUrl.isEditable(), false);
   const additionalUrl = "https://identity.example.test/other/token";
   await registration.getByLabel("Additional allowed token URLs").fill(additionalUrl);
   assert.equal(
     await registration.getByLabel("Callback URL", { exact: true }).inputValue(),
-    template.current.redirectUri,
+    template.current.oauthMetadata.redirectUri,
   );
   assert.equal(await registration.getByLabel("Revocation URL").count(), 0);
   await registration.getByLabel("Client name").fill("Tools client");
@@ -592,8 +712,8 @@ test("a template needs an explicit availability when the administrator has no Na
   assert.deepEqual(pathRequests(requests, "POST", "/credential-clients")[0]?.body, {
     kind: "oauth2",
     displayName: "Tools client",
-    issuer: template.current.issuer,
-    allowedTokenUrls: [template.current.tokenUrl, additionalUrl],
+    issuer: template.current.oauthMetadata.issuer,
+    allowedTokenUrls: [template.current.oauthMetadata.tokenUrl, additionalUrl],
     clientId: "tools-client",
     tokenEndpointAuthMethod: "none",
   });
@@ -621,7 +741,7 @@ test("a template needs an explicit availability when the administrator has no Na
   await editing.getByRole("button", { name: "Save new version" }).click();
   const patch = await updated;
   assert.equal(patch.status(), 200, await patch.text());
-  assert.deepEqual((await patch.json()).data.current.scopes, ["tools.read"]);
+  assert.deepEqual((await patch.json()).data.current.oauthMetadata.scopes, ["tools.read"]);
   await page.getByRole("button", { name: "Edit Company tools" }).click();
   const reopened = dialog(page, "Edit connection template");
   assert.equal(await reopened.getByLabel("Scope selection").inputValue(), "restricted");
@@ -635,12 +755,15 @@ test("editing a manual OAuth template in Console preserves saved destination HTT
     body: {
       displayName: "Read-only API",
       namespaceId: namespace.id,
-      grantType: "authorization_code",
-      mode: "manual",
-      issuer: "https://identity.example.test",
-      authorizationUrl: "https://identity.example.test/authorize",
-      tokenUrl: "https://identity.example.test/token",
-      scopes: [],
+      mode: "oauth",
+      oauthMetadata: {
+        grantType: "authorization_code",
+        setup: "manual",
+        issuer: "https://identity.example.test",
+        authorizationUrl: "https://identity.example.test/authorize",
+        tokenUrl: "https://identity.example.test/token",
+        scopes: [],
+      },
       destinations: [{ host: "api.example.org", port: 443, path: "/v1/**", methods: ["GET"] }],
     },
   });
@@ -699,7 +822,7 @@ test("editing a manual OAuth template in Console preserves saved destination HTT
   assert.equal(scopedResponse.status(), 200, await scopedResponse.text());
   const scopedSaved = (await scopedResponse.json()).data;
   assert.equal(scopedSaved.current.version, 2);
-  assert.deepEqual(scopedSaved.current.scopes, ["items.read"]);
+  assert.deepEqual(scopedSaved.current.oauthMetadata.scopes, ["items.read"]);
   assert.deepEqual(scopedSaved.current.destinations, [
     { host: "api.example.org", port: 443, path: "/v1/**", methods: ["GET"] },
   ]);
@@ -712,8 +835,9 @@ test("editing a manual OAuth template in Console preserves saved destination HTT
 });
 
 test("an administrator publishes a model provider with a matching static template for Agent creators to browse", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
+  const { fixture, namespace: team } = await createProxyModelFixture(t, "Research", {
+    computeDriver: createReadyComputeDriver("provider-picker"),
+  });
   const { page } = await newPage(t, fixture, { browser });
   await login(page, fixture, "/console/model-providers");
   await page.getByRole("button", { name: "Add model provider" }).click();
@@ -731,6 +855,7 @@ test("an administrator publishes a model provider with a matching static templat
     assert.equal(await method.locator("option:checked").textContent(), "Static Template");
     if (mode !== "static") {
       await method.selectOption({ label: "Google workload identity" });
+      await template.getByRole("checkbox", { name: "PUT", exact: true }).check();
     }
     const creatingTemplate = responseTo(page, "POST", fixture.origin + "/connection-templates");
     await template.getByRole("button", { name: "Create template" }).click();
@@ -740,7 +865,12 @@ test("an administrator publishes a model provider with a matching static templat
     assert.equal(approved.namespaceId, undefined);
     assert.equal(approved.current.mode, mode);
     assert.deepEqual(approved.current.destinations, [
-      { method: "POST", host: "10.42.0.12", port: 8443, path: "/team/ai/responses" },
+      {
+        methods: mode === "static" ? ["POST"] : ["POST", "PUT"],
+        host: "10.42.0.12",
+        port: 8443,
+        path: "/team/ai/responses",
+      },
     ]);
     await template.waitFor({ state: "hidden" });
   }
@@ -782,7 +912,6 @@ test("an administrator publishes a model provider with a matching static templat
   await edit.getByText("Choose at least one matching connection template.").waitFor();
 
   // Both Templates inherit the provider name. An admin must be able to tell them apart.
-  const team = await fixture.createNamespace("Research", { ready: true });
   await page.goto(fixture.origin + credentialsUrl(team));
   await page.getByRole("button", { name: "Create Credential Source", exact: true }).click();
   const source = dialog(page, "Create Credential Source");
@@ -965,13 +1094,16 @@ test("a manual OAuth template with methods on only some destinations reads as no
   await form.getByRole("button", { name: "Import JSON" }).click();
   const draft = {
     displayName: "Partial API",
-    grantType: "authorization_code",
-    mode: "manual",
-    authorizationParameters: { custom_hint: "report " },
-    issuer: "https://identity.example.test",
-    authorizationUrl: "https://identity.example.test/authorize",
-    tokenUrl: "https://identity.example.test/token",
-    scopes: [],
+    mode: "oauth",
+    oauthMetadata: {
+      grantType: "authorization_code",
+      setup: "manual",
+      authorizationParameters: { custom_hint: "report " },
+      issuer: "https://identity.example.test",
+      authorizationUrl: "https://identity.example.test/authorize",
+      tokenUrl: "https://identity.example.test/token",
+      scopes: [],
+    },
     destinations: [
       { host: "api.example.org", port: 443, path: "/v1/**", methods: ["GET"] },
       { host: "files.example.org", port: 443, path: "/**" },
@@ -1096,8 +1228,8 @@ test("a Template neither assigns nor fences an independent credential client", a
       kind: "oauth2",
       displayName: "Google app",
       clientId: "google-app",
-      issuer: google.current.issuer,
-      allowedTokenUrls: [google.current.tokenUrl],
+      issuer: google.current.oauthMetadata.issuer,
+      allowedTokenUrls: [google.current.oauthMetadata.tokenUrl],
       tokenEndpointAuthMethod: "none",
     },
   });
@@ -1316,14 +1448,20 @@ for (const outcome of [
         return route.abort("failed");
       }
       const payload: {
-        data: { current: { version?: number; tokenUrl: string; useSharedCallback: boolean } };
+        data: {
+          current: {
+            version?: number;
+            mode: "oauth";
+            oauthMetadata: { tokenUrl: string; useSharedCallback: boolean };
+          };
+        };
       } = await response.json();
       if (outcome === "omits the version") {
         delete payload.data.current.version;
       } else if (outcome === "changes the callback policy") {
-        payload.data.current.useSharedCallback = true;
+        payload.data.current.oauthMetadata.useSharedCallback = true;
       } else {
-        payload.data.current.tokenUrl = "https://identity.example.test/other-token";
+        payload.data.current.oauthMetadata.tokenUrl = "https://identity.example.test/other-token";
       }
       await route.fulfill({ response, json: payload });
     });

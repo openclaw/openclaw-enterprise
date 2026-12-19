@@ -6,7 +6,8 @@ import {
 } from "./credential-source-metadata.mjs";
 import { button, element, setUnavailable, statusBlock, validateFields } from "./dom.mjs";
 import { createDeviceLogin, type DeviceLogin } from "./agents/device-login.mjs";
-import { isBrowserOAuthTemplate, templateChoiceLabel } from "./credential-consent.mjs";
+import { templateChoiceLabel } from "./connection-templates.mjs";
+import { isBrowserOAuthTemplate } from "./credential-consent.mjs";
 import type { NamespacePageContext } from "./namespaces.mjs";
 import type { ConsolePageContext } from "./page-context.mjs";
 import {
@@ -26,12 +27,6 @@ type Context = NamespacePageContext &
     onInventoryAccessRefused(cause: unknown): void;
   };
 
-type UsableTemplate = ConnectionTemplate & {
-  current: Extract<
-    ConnectionTemplate["current"],
-    { mode: "static" | "gcp-workload-identity" } | { grantType: "authorization_code" }
-  >;
-};
 type InventorySource =
   | CredentialSourceSummary
   | {
@@ -125,18 +120,14 @@ function sourceList(value: unknown, namespaceId: string) {
   return { items, unavailable };
 }
 
-function usableTemplates(value: unknown, namespaceId: string): UsableTemplate[] {
+function usableTemplates(value: unknown, namespaceId: string): ConnectionTemplate[] {
   if (!Array.isArray(value)) {
     throw new Error("Invalid connection template list");
   }
   return value.flatMap((entry) => {
     const template = responseFields(entry);
     const current = responseFields(template.current);
-    if (
-      current.mode !== "static" &&
-      current.mode !== "gcp-workload-identity" &&
-      current.grantType !== "authorization_code"
-    ) {
+    if (!["static", "oauth", "gcp-workload-identity"].includes(String(current.mode))) {
       return [];
     }
     if (
@@ -148,7 +139,7 @@ function usableTemplates(value: unknown, namespaceId: string): UsableTemplate[] 
     ) {
       throw new Error("Invalid connection template metadata");
     }
-    return [entry as UsableTemplate];
+    return [entry as ConnectionTemplate];
   });
 }
 
@@ -481,12 +472,14 @@ export function renderCredentialSources(context: Context) {
 
   function renderForm(
     modal: SourceDialog,
-    templates: UsableTemplate[],
+    templates: ConnectionTemplate[],
     templateDiscoveryFailed = false,
   ) {
     const { current, cancel } = modal;
-    const { choice, form, submit, details, result, reset, showStatic, createStaticSource } =
-      createSourceForm(context, modal, {
+    const { choice, form, submit, details, result, reset, showSourceFields } = createSourceForm(
+      context,
+      modal,
+      {
         templates: templates.map((template) => ({
           id: template.id,
           displayName: templateChoiceLabel(template, templates, true),
@@ -524,8 +517,9 @@ export function renderCredentialSources(context: Context) {
           toolbar.after(notice);
           setUnavailable(create, true, notice);
         },
-      });
-    let startConsent: ReturnType<typeof prepareOAuthSource> | undefined;
+      },
+    );
+    let submitSelection: (() => Promise<void>) | undefined;
     const selectedTemplate = () =>
       templates.find((template) => `template:${template.id}` === choice.value);
     function renderCodexLogin() {
@@ -568,7 +562,7 @@ export function renderCredentialSources(context: Context) {
 
     function selectionChanged() {
       reset();
-      startConsent = undefined;
+      submitSelection = undefined;
       device?.setActive(false);
       device = null;
       details.replaceChildren();
@@ -584,11 +578,10 @@ export function renderCredentialSources(context: Context) {
         return;
       }
       if (!template || !isBrowserOAuthTemplate(template)) {
-        showStatic(template?.id, template?.current.mode === "gcp-workload-identity");
+        submitSelection = showSourceFields(template);
         return;
       }
-
-      startConsent = prepareOAuthSource(context, template, {
+      submitSelection = prepareOAuthSource(context, template, {
         details,
         submit,
         result,
@@ -620,11 +613,7 @@ export function renderCredentialSources(context: Context) {
       if (pending || submit.disabled || dialog !== current || !validateFields([choice])) {
         return;
       }
-      if (startConsent) {
-        await startConsent();
-      } else {
-        await createStaticSource(selectedTemplate()?.id);
-      }
+      await submitSelection?.();
     });
   }
 

@@ -5,9 +5,8 @@ import type {
   CredentialSourceStatus,
   GitHubAppInstallationCredentialSource,
   GcpWorkloadIdentitySource,
-  JwtBearerSource,
-  OAuthCredentialSource,
   StaticCredentialSource,
+  JwtBearerSource,
 } from "@openclaw-enterprise/contracts";
 
 import { immutableCopy } from "@openclaw-enterprise/utils";
@@ -31,52 +30,44 @@ export type CredentialSourceManagementMetadata = Readonly<
   CredentialSourceMetadata & { readonly status?: CredentialSourceStatus }
 >;
 
-export function serviceAccountMetadata(
-  source: Readonly<GcpWorkloadIdentitySource | JwtBearerSource>,
-) {
-  const { id, namespaceId, name, state, createdAt, connectionTemplateId } = source;
-  const metadata = {
+export function credentialSourceMetadata(
+  source: Readonly<StaticCredentialSource | GcpWorkloadIdentitySource | JwtBearerSource>,
+): CredentialSourceMetadata {
+  const { id, namespaceId, name, createdAt } = source;
+  const common = {
     id,
     namespaceId,
     name,
-    state,
     createdAt,
-    connectionTemplateId,
-    ref: credentialSourceRef(source),
+    ref: Object.freeze(credentialSourceRef(source)),
   };
   if (source.type === "oauth2-jwt-bearer") {
-    const { type, credentialClientId, connectionTemplateVersion } = source;
-    return Object.freeze({ ...metadata, type, credentialClientId, connectionTemplateVersion });
+    return Object.freeze({
+      ...common,
+      type: source.type,
+      state: source.state,
+      connectionTemplateId: source.connectionTemplateId,
+      connectionTemplateVersion: source.connectionTemplateVersion,
+      credentialClientId: source.credentialClientId,
+    });
+  }
+  if (source.type === "gcp-workload-identity") {
+    return Object.freeze({
+      ...common,
+      type: source.type,
+      state: source.state,
+      connectionTemplateId: source.connectionTemplateId,
+      serviceAccountEmail: source.serviceAccountEmail,
+    });
   }
   return Object.freeze({
-    ...metadata,
+    ...common,
     type: source.type,
     state: source.state,
-    serviceAccountEmail: source.serviceAccountEmail,
-  });
-}
-
-export function credentialSourceMetadata(
-  source: Readonly<StaticCredentialSource>,
-  status?: CredentialSourceStatus,
-): Readonly<
-  Extract<CredentialSourceMetadata, { type: "static" }> & {
-    readonly status?: CredentialSourceStatus;
-  }
-> {
-  return Object.freeze({
-    id: source.id,
-    namespaceId: source.namespaceId,
-    name: source.name,
-    type: source.type,
     ...(source.connectionTemplateId === undefined
       ? {}
       : { connectionTemplateId: source.connectionTemplateId }),
     config: source.config,
-    state: source.state,
-    createdAt: source.createdAt,
-    ref: Object.freeze(credentialSourceRef(source)),
-    ...(status === undefined ? {} : { status }),
   });
 }
 
@@ -105,18 +96,18 @@ export function githubAppCredentialSourceMetadata(
   });
 }
 
-/** Derive nonsecret issuer details from the Source's server-owned OAuth provenance. */
-export async function oauthCredentialSourceMetadata(
+/** Read saved metadata without contacting TokenService, including in inventory lists. */
+export async function readCredentialSourceMetadata(
   view: PlatformReadView,
-  source: Readonly<OAuthCredentialSource>,
-  status?: CredentialSourceStatus,
-): Promise<
-  Readonly<
-    Extract<CredentialSourceMetadata, { type: "oauth2-refresh-token" }> & {
-      readonly status?: CredentialSourceStatus;
-    }
-  >
-> {
+  source: Readonly<CredentialSource>,
+): Promise<CredentialSourceManagementMetadata> {
+  if (source.type === "github-app-installation") {
+    return githubAppCredentialSourceMetadata(source);
+  }
+  if (source.type !== "oauth2-refresh-token") {
+    return credentialSourceMetadata(source);
+  }
+  // Derive issuer details from the Source's server-owned OAuth provenance.
   const common = {
     id: source.id,
     namespaceId: source.namespaceId,
@@ -125,7 +116,6 @@ export async function oauthCredentialSourceMetadata(
     state: source.state,
     createdAt: source.createdAt,
     ref: Object.freeze(credentialSourceRef(source)),
-    ...(status === undefined ? {} : { status }),
   };
   if (source.consent.kind !== "connection_template") {
     return Object.freeze({
@@ -141,28 +131,36 @@ export async function oauthCredentialSourceMetadata(
     source.consent.version,
   );
   const client = await view.credentialClients.find(source.credentialClientId);
-  if (!version || !client || client.kind !== "oauth2" || client.issuer !== version.issuer) {
+  if (
+    !version ||
+    !client ||
+    client.kind !== "oauth2" ||
+    client.issuer !== version.oauthMetadata.issuer
+  ) {
     throw new ResourceStateConflictError("The original OAuth consent registration is unavailable.");
   }
   const servers = selectedMcpServers(version, source.consent.requestedScopes);
   return Object.freeze({
     ...common,
     connectionTemplateId: source.connectionTemplateId,
-    ...(source.state === "ready" && !version.configured
+    ...(source.state === "ready" && !version.oauthMetadata.configured
       ? { status: { state: "failed" as const, refresh: oauthConsentUpgradeRequired } }
       : {}),
     consent: Object.freeze({
       ...source.consent,
       oauthClientId: source.credentialClientId,
-      issuer: version.issuer,
-      tokenUrl: version.tokenUrl,
+      issuer: version.oauthMetadata.issuer,
+      tokenUrl: version.oauthMetadata.tokenUrl,
       clientId: client.clientId,
       destinations: servers ? mcpDestinations(version, servers) : version.destinations,
       ...(servers && {
         mcpServers: servers.map(({ resource, serverUrl }) => ({ resource, serverUrl })),
       }),
       ...(!servers &&
-        version.mcp && { resource: version.mcp.resource, mcpServerUrl: version.mcp.serverUrl }),
+        version.oauthMetadata.mcp && {
+          resource: version.oauthMetadata.mcp.resource,
+          mcpServerUrl: version.oauthMetadata.mcp.serverUrl,
+        }),
     }),
   });
 }

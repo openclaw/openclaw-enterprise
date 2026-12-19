@@ -1,6 +1,8 @@
+import { createPrivateKey } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
   ConnectionTemplateValidationError,
+  isJwtBearerTemplate,
   validateOAuthUrl,
   type AuditEvent,
   type CredentialClient,
@@ -64,6 +66,17 @@ type ScopedClient =
   | { readonly kind: "github-app"; readonly namespaceId?: string | undefined }
   | Pick<JwtBearerClient, "kind" | "namespaceId">;
 
+export function parseJwtBearerSigningKey(pem: string) {
+  try {
+    const key = createPrivateKey(pem);
+    return key.asymmetricKeyType === "rsa" && (key.asymmetricKeyDetails?.modulusLength ?? 0) >= 2048
+      ? key
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function clientScope(namespaceId?: string) {
   return namespaceId === undefined ? "installation" : "namespace";
 }
@@ -99,12 +112,15 @@ async function approvedSigningTemplate(state: PlatformUnitOfWork, client: JwtBea
     (template.namespaceId !== undefined &&
       client.namespaceId !== undefined &&
       template.namespaceId !== client.namespaceId) ||
-    template.current.grantType !== "jwt_bearer" ||
+    !isJwtBearerTemplate(template.current) ||
     template.current.version !== client.connectionTemplateVersion
   ) {
     throw new ResourceStateConflictError("Select a current JWT Bearer Template in this scope.");
   }
-  if ((template.current.subjectMode === "client") !== (client.subject !== undefined)) {
+  if (
+    (template.current.oauthMetadata.subjectMode === "client") !==
+    (client.subject !== undefined)
+  ) {
     throw new ConnectionTemplateValidationError(
       "subject",
       "Supply a subject only when the JWT Bearer Template requires it.",
@@ -249,12 +265,14 @@ export function createCredentialClientAdministration({
       if (
         !isNonEmptyString(input.issuer) ||
         (input.subject !== undefined && !isNonEmptyString(input.subject)) ||
-        (input.keyId !== undefined && !isNonEmptyString(input.keyId)) ||
-        !isNonEmptyString(input.privateKey)
+        (input.keyId !== undefined && !isNonEmptyString(input.keyId))
       ) {
+        throw new ConnectionTemplateValidationError("issuer", "Provide a signing identity.");
+      }
+      if (!parseJwtBearerSigningKey(input.privateKey)) {
         throw new ConnectionTemplateValidationError(
-          "issuer",
-          "Provide a signing identity and private key.",
+          "privateKey",
+          "Supply a PEM-encoded RSA private key of at least 2,048 bits.",
         );
       }
       client = {

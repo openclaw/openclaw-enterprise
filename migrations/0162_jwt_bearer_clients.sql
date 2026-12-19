@@ -91,9 +91,7 @@ BEGIN
   IF TG_OP='INSERT' AND NEW.connection_template_id IS NOT NULL THEN
     IF NOT EXISTS (SELECT 1 FROM occ.connection_templates t WHERE t.id=NEW.connection_template_id
       AND (t.namespace_id IS NULL OR t.namespace_id=NEW.namespace_id)
-      AND ((NEW.type IN ('oauth2-refresh-token','oauth2-jwt-bearer') AND NOT t.static_key) OR EXISTS (
-        SELECT 1 FROM occ.static_key_template_versions k WHERE k.template_id=t.id
-        AND k.version=t.current_static_version AND k.mode=NEW.type))) THEN
+      AND t.mode = CASE WHEN NEW.type IN ('oauth2-refresh-token','oauth2-jwt-bearer') THEN 'oauth' ELSE NEW.type END) THEN
       RAISE EXCEPTION 'Source Template is unavailable or has the wrong mode' USING ERRCODE='23514';
     END IF;
     IF NEW.type='oauth2-refresh-token' AND NOT occ.oauth_client_matches_template(NEW.namespace_id,NEW.connection_template_id,NEW.oauth_consent_version,NEW.oauth_client_id) THEN
@@ -176,7 +174,6 @@ BEGIN
     OR NOT occ.harness_auth_is_valid(auth, owner_namespace, true)
     OR NOT occ.credential_source_snapshots_are_valid(snapshots) THEN RETURN false; END IF;
   -- Keep each public Plugin approval, including requests shared with other owners.
-  -- The NOT VALID constraint below leaves historical revisions readable for cleanup.
   IF spec ? 'plugins' THEN
     IF jsonb_typeof(spec #> '{plugins,publicNetworkRequests}') IS DISTINCT FROM 'array'
       THEN RETURN false; END IF;
@@ -228,7 +225,7 @@ BEGIN
         OR jsonb_typeof(binding #> '{consumer,providerId}') IS DISTINCT FROM 'string'
         OR COALESCE(btrim(binding #>> '{consumer,providerId}'), '') = '' THEN RETURN false; END IF;
     ELSIF binding #>> '{consumer,kind}' = 'plugin' THEN
-      IF snapshot->>'sourceType' NOT IN ('static', 'oauth2-refresh-token')
+      IF snapshot->>'sourceType' NOT IN ('static','oauth2-refresh-token','gcp-workload-identity')
         OR NOT (snapshot ? 'connectionTemplate')
         OR NOT ((binding->'consumer') ?& ARRAY['kind', 'pluginId', 'requirement', 'connection'])
         OR (binding->'consumer') - 'kind' - 'pluginId' - 'requirement' - 'connection' <> '{}'::jsonb
@@ -243,7 +240,7 @@ BEGIN
       IF consumer_key = ANY(consumer_keys) THEN RETURN false; END IF;
       consumer_keys := array_append(consumer_keys, consumer_key);
     ELSIF binding #>> '{consumer,kind}' = 'credential_source' THEN
-      IF snapshot->>'sourceType' NOT IN ('static', 'oauth2-refresh-token')
+      IF snapshot->>'sourceType' NOT IN ('static','oauth2-refresh-token','gcp-workload-identity')
         OR NOT (snapshot ? 'connectionTemplate')
         OR binding->'consumer' <> '{"kind":"credential_source"}'::jsonb
         OR (auth->>'method' = 'credential_source' AND snapshot->>'sourceId' = auth->>'sourceId')

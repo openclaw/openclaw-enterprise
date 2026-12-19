@@ -76,6 +76,7 @@
           "Create Agent offers browser chat only on an enabled installation and submits an explicit opt-in": "agent/open-native-admin",
           "Create Agent connects a saved provider account and discovers models with its OAuth Source": "agent/switch-model",
           "Create Agent binds a saved provider to a matching Namespace credential": "agent/switch-model",
+          "Create Agent applies the Vertex AI preset and preserves the endpoint model ID": "agent/switch-model",
           "Create Agent registers a Chat Completions provider with a custom base path and saves selected models": "agent/switch-model"
         }
       }

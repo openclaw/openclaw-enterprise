@@ -3,8 +3,11 @@ import { immutableCopy } from "@openclaw-enterprise/utils";
 import type {
   ConnectionTemplate,
   ConnectionTemplateVersion,
+  HttpRequestDestination,
+  JwtBearerConnectionTemplateVersion,
+  JwtBearerTemplateMetadata,
+  OAuthTemplateMetadata,
   OAuthConnectionTemplateVersion,
-  JwtBearerTemplateValues,
 } from "@openclaw-enterprise/contracts";
 import { DependencyUnavailableError, ResourceStateConflictError } from "../errors.ts";
 import type { ConnectionTemplateRepository } from "../ports/connection-templates.ts";
@@ -40,10 +43,8 @@ function discoveredServers(metadata: unknown) {
   if (metadata === null) {
     return {};
   }
-  const { mcpServers, ...observed } = metadata as NonNullable<
-    OAuthConnectionTemplateVersion["observed"]
-  > &
-    Pick<OAuthConnectionTemplateVersion, "mcpServers">;
+  const { mcpServers, ...observed } = metadata as NonNullable<OAuthTemplateMetadata["observed"]> &
+    Pick<OAuthTemplateMetadata, "mcpServers">;
   return {
     observed,
     mcp: { serverUrl: observed.serverUrl, resource: observed.resource },
@@ -65,59 +66,58 @@ function versionFromRow(row: Row): OAuthConnectionTemplateVersion {
     invalid();
   }
   const version: OAuthConnectionTemplateVersion = {
-    grantType: row.grant_type === "authorization_code" ? row.grant_type : invalid(),
     templateId: text(row, "template_id"),
     version: integer(row, "version"),
-    mode: row.mode === "manual" || row.mode === "mcp_discovery" ? row.mode : invalid(),
-    configured: row.callback_path !== null,
-    useSharedCallback: row.callback_path === CONNECTION_CALLBACK_PATH,
-    ...(row.revocation_url === null ? {} : { revocationUrl: text(row, "revocation_url") }),
-    ...discoveredServers(row.observed_metadata),
-    issuer: text(row, "issuer"),
-    authorizationUrl: text(row, "authorization_url"),
-    tokenUrl: text(row, "token_url"),
-    scopes,
-    authorizationParameters: parameters as Record<string, string>,
+    mode: "oauth",
+    oauthMetadata: {
+      grantType: "authorization_code",
+      setup: row.mode === "manual" || row.mode === "mcp_discovery" ? row.mode : invalid(),
+      configured: row.callback_path !== null,
+      useSharedCallback: row.callback_path === CONNECTION_CALLBACK_PATH,
+      ...(row.revocation_url === null ? {} : { revocationUrl: text(row, "revocation_url") }),
+      ...discoveredServers(row.observed_metadata),
+      issuer: text(row, "issuer"),
+      authorizationUrl: text(row, "authorization_url"),
+      tokenUrl: text(row, "token_url"),
+      scopes,
+      authorizationParameters: parameters as Record<string, string>,
+    },
     destinations: row.destinations as OAuthConnectionTemplateVersion["destinations"],
     createdAt: timestamp(row, "version_created_at"),
   };
-  if (version.configured && row.callback_path !== connectionCallbackPath(version)) {
+  if (
+    version.oauthMetadata.configured &&
+    row.callback_path !== connectionCallbackPath(version.oauthMetadata)
+  ) {
     invalid();
   }
   return version;
 }
 
-export function jwtBearerVersionFromRow(
-  row: Row,
-  createdAt = timestamp(row, "version_created_at"),
-) {
-  if (row.grant_type !== "jwt_bearer") {
-    invalid();
-  }
+export function jwtVersionFromRow(row: Row): JwtBearerConnectionTemplateVersion {
   return {
-    type: "oauth2",
-    grantType: row.grant_type,
-    mode: "manual",
+    mode: "oauth",
     templateId: text(row, "template_id"),
     version: integer(row, "version"),
-    createdAt,
-    tokenUrl: text(row, "token_url"),
-    audience: text(row, "audience"),
-    subjectMode: row.subject_mode as JwtBearerTemplateValues["subjectMode"],
-    scopePlacement: row.scope_placement as JwtBearerTemplateValues["scopePlacement"],
-    scopes: row.scopes as string[],
-    destinations: row.destinations as JwtBearerTemplateValues["destinations"],
-  } as const;
+    createdAt: timestamp(row, "version_created_at"),
+    oauthMetadata: {
+      setup: "manual",
+      grantType: "jwt_bearer",
+      tokenUrl: text(row, "token_url"),
+      audience: text(row, "audience"),
+      subjectMode: row.subject_mode as JwtBearerTemplateMetadata["subjectMode"],
+      scopePlacement: row.scope_placement as JwtBearerTemplateMetadata["scopePlacement"],
+      scopes: row.scopes as string[],
+    },
+    destinations: row.destinations as JwtBearerConnectionTemplateVersion["destinations"],
+  };
 }
 
 function currentVersion(row: Row): ConnectionTemplateVersion {
-  if (row.static_key === true) {
-    return staticVersionFromRow(row);
+  if (row.template_mode !== "oauth") {
+    return explicitVersionFromRow(row);
   }
-  if (row.grant_type === "jwt_bearer") {
-    return jwtBearerVersionFromRow(row);
-  }
-  return versionFromRow(row);
+  return row.grant_type === "jwt_bearer" ? jwtVersionFromRow(row) : versionFromRow(row);
 }
 
 function templateFromRow(row: Row): Readonly<ConnectionTemplate> {
@@ -130,17 +130,25 @@ function templateFromRow(row: Row): Readonly<ConnectionTemplate> {
   });
 }
 
-function staticVersionFromRow(
-  row: Row,
-): Extract<ConnectionTemplateVersion, { mode: "static" | "gcp-workload-identity" }> {
+function explicitVersionFromRow(row: Row): ConnectionTemplateVersion {
+  // PostgreSQL stores one ordered row per request, sorted by host, port, path and method.
+  const destinations: { host: string; port: number; path: string; methods: string[] }[] = [];
+  for (const { host, port, path, method } of row.static_destinations as HttpRequestDestination[]) {
+    const last = destinations.at(-1);
+    if (last && last.host === host && last.port === port && last.path === path) {
+      last.methods.push(method);
+    } else {
+      destinations.push({ host, port, path, methods: [method] });
+    }
+  }
   return {
-    mode: row.destination_mode === "gcp-workload-identity" ? row.destination_mode : "static",
+    mode:
+      row.template_mode === "static" || row.template_mode === "gcp-workload-identity"
+        ? row.template_mode
+        : invalid(),
     templateId: text(row, "id"),
     version: integer(row, "current_version"),
-    destinations: row.static_destinations as Extract<
-      ConnectionTemplateVersion,
-      { mode: "static" }
-    >["destinations"],
+    destinations,
     createdAt: timestamp(row, "static_created_at"),
   };
 }
@@ -149,20 +157,24 @@ async function insertVersion(
   client: PostgresQueryClient,
   version: ConnectionTemplateVersion,
 ): Promise<void> {
-  if (!version.grantType) {
+  if (version.mode !== "oauth") {
     await client.query(
-      "INSERT INTO occ.static_key_template_versions (template_id, version, destinations, created_at, mode) VALUES ($1, $2, $3, $4, $5)",
+      "INSERT INTO occ.static_key_template_versions (template_id, version, destinations, created_at) VALUES ($1, $2, $3, $4)",
       [
         version.templateId,
         version.version,
-        JSON.stringify(version.destinations),
+        JSON.stringify(
+          version.destinations.flatMap(({ methods, ...endpoint }) =>
+            (methods ?? invalid()).map((method) => ({ ...endpoint, method })),
+          ),
+        ),
         version.createdAt,
-        version.mode,
       ],
     );
     return;
   }
-  if (version.grantType === "jwt_bearer") {
+  const { oauthMetadata } = version;
+  if (oauthMetadata.grantType === "jwt_bearer") {
     await client.query(
       `INSERT INTO occ.oauth_connection_template_versions
         (template_id, version, mode, grant_type, token_url, audience, subject_mode, scope_placement,
@@ -171,42 +183,41 @@ async function insertVersion(
       [
         version.templateId,
         version.version,
-        version.tokenUrl,
-        version.audience,
-        version.subjectMode,
-        version.scopePlacement,
-        version.scopes,
+        oauthMetadata.tokenUrl,
+        oauthMetadata.audience,
+        oauthMetadata.subjectMode,
+        oauthMetadata.scopePlacement,
+        oauthMetadata.scopes,
         JSON.stringify(version.destinations),
         version.createdAt,
       ],
     );
     return;
   }
-  if (!version.configured && version.useSharedCallback) {
+  if (!oauthMetadata.configured && oauthMetadata.useSharedCallback) {
     invalid();
   }
   await client.query(
     `INSERT INTO occ.oauth_connection_template_versions
      (template_id, version, issuer, mode, authorization_url, token_url, revocation_url, scopes,
       authorization_parameters, destinations, observed_metadata, callback_path, created_at, grant_type)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'authorization_code')`,
     [
       version.templateId,
       version.version,
-      version.issuer,
-      version.mode,
-      version.authorizationUrl,
-      version.tokenUrl,
-      version.revocationUrl ?? null,
-      version.scopes,
-      JSON.stringify(version.authorizationParameters),
+      oauthMetadata.issuer,
+      oauthMetadata.setup,
+      oauthMetadata.authorizationUrl,
+      oauthMetadata.tokenUrl,
+      oauthMetadata.revocationUrl ?? null,
+      oauthMetadata.scopes,
+      JSON.stringify(oauthMetadata.authorizationParameters),
       JSON.stringify(version.destinations),
-      version.mcpServers
-        ? { ...version.observed, mcpServers: version.mcpServers }
-        : (version.observed ?? null),
-      version.configured ? connectionCallbackPath(version) : null,
+      oauthMetadata.mcpServers
+        ? { ...oauthMetadata.observed, mcpServers: oauthMetadata.mcpServers }
+        : (oauthMetadata.observed ?? null),
+      oauthMetadata.configured ? connectionCallbackPath(oauthMetadata) : null,
       version.createdAt,
-      version.grantType,
     ],
   );
 }
@@ -219,8 +230,8 @@ export function postgresConnectionTemplates(
   const selectTemplates = async (where: string, values: unknown[]) =>
     (
       await client.query(
-        `SELECT t.id, t.namespace_id, t.display_name, t.created_at, t.static_key, t.current_version,
-                k.mode AS destination_mode, k.destinations AS static_destinations, k.created_at AS static_created_at, ${versionColumns}
+        `SELECT t.id, t.namespace_id, t.display_name, t.created_at, t.mode AS template_mode, t.current_version,
+                k.destinations AS static_destinations, k.created_at AS static_created_at, ${versionColumns}
          FROM occ.connection_templates t
          LEFT JOIN occ.oauth_connection_template_versions v
            ON v.template_id = t.id AND v.version = t.current_oauth_version
@@ -270,7 +281,7 @@ export function postgresConnectionTemplates(
       await requireInitialized();
       // The current-version foreign key is deferred, so the template row goes in first.
       await client.query(
-        `INSERT INTO occ.connection_templates (id, namespace_id, display_name, current_version, created_at, static_key)
+        `INSERT INTO occ.connection_templates (id, namespace_id, display_name, current_version, created_at, mode)
          VALUES ($1, $2, $3, $4, $5, $6)`,
         [
           template.id,
@@ -278,7 +289,7 @@ export function postgresConnectionTemplates(
           template.displayName,
           template.current.version,
           template.createdAt,
-          !template.current.grantType,
+          template.current.mode,
         ],
       );
       await insertVersion(client, template.current);

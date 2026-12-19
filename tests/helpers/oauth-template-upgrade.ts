@@ -126,9 +126,12 @@ async function assertCallbackPolicy(app: Client, templateId: string) {
   const templates = postgresConnectionTemplates(app, async () => undefined);
   const originalVersion = await templates.findOAuthConnectionTemplateVersion(templateId, 2);
   assert.ok(originalVersion);
-  assert.equal(originalVersion.observed?.authorizationResponseIssParameterSupported, true);
-  assert.equal(originalVersion.configured, false);
-  assert.equal(originalVersion.useSharedCallback, false);
+  assert.equal(
+    originalVersion.oauthMetadata.observed?.authorizationResponseIssParameterSupported,
+    true,
+  );
+  assert.equal(originalVersion.oauthMetadata.configured, false);
+  assert.equal(originalVersion.oauthMetadata.useSharedCallback, false);
 
   const shared = "/oauth/callback";
   // Pin the registered callback for the seeded Google endpoints independently of the reader.
@@ -153,12 +156,12 @@ async function assertCallbackPolicy(app: Client, templateId: string) {
     version,
   ]);
   const replacement = await templates.findOAuthConnectionTemplateVersion(templateId, version);
-  assert.equal(replacement?.configured, true);
-  assert.equal(replacement?.useSharedCallback, true);
+  assert.equal(replacement?.oauthMetadata.configured, true);
+  assert.equal(replacement?.oauthMetadata.useSharedCallback, true);
   await save(distinct, {});
   const dedicated = await templates.findOAuthConnectionTemplateVersion(templateId, version);
-  assert.equal(dedicated?.configured, true);
-  assert.equal(dedicated?.useSharedCallback, false);
+  assert.equal(dedicated?.oauthMetadata.configured, true);
+  assert.equal(dedicated?.oauthMetadata.useSharedCallback, false);
   await save(distinct, unsupported);
   const invalid = { code: "23514", constraint: "oauth_template_callback_shape" };
   await assert.rejects(save(shared, {}), invalid);

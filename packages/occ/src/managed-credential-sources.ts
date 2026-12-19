@@ -28,7 +28,6 @@ import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
 import {
   credentialSourceMetadata,
-  serviceAccountMetadata,
   githubAppCredentialSourceMetadata,
   credentialSourceRef,
 } from "./credential-source-metadata.ts";
@@ -52,6 +51,7 @@ import {
   type LoadRepositoryPolicy,
 } from "./live-repository-policy.ts";
 import { selectedPluginBindings } from "./plugin-credential-bindings.ts";
+import { templateSourceType, requiresSourceEnrollmentAdmin } from "./oauth-template.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import type { TokenServiceInstance } from "./ports/token-service.ts";
 import { publicNamespaceShape } from "./ports/namespaces.ts";
@@ -353,19 +353,15 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
           "A Connection Template Source cannot use a model provider preset.",
         );
       }
-      if (input.type === "gcp-workload-identity" || input.type === "oauth2-jwt-bearer") {
+      const type = input.type === "deployment" ? "github-app-installation" : input.type;
+      if (requiresSourceEnrollmentAdmin(type)) {
         // Enrollment can give the Namespace access to an Installation-wide identity.
         await dependencies.authority.authorize(principalId, "administer", {
           kind: "installation",
           id: dependencies.installationId,
         });
       }
-      if (
-        (input.type === "static" ||
-          input.type === "gcp-workload-identity" ||
-          input.type === "oauth2-jwt-bearer") &&
-        input.connectionTemplateId !== undefined
-      ) {
+      if ("connectionTemplateId" in input && input.connectionTemplateId !== undefined) {
         const template = await state.connectionTemplates.findConnectionTemplate(
           input.connectionTemplateId,
         );
@@ -377,19 +373,18 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
             "The Connection Template is unavailable in this Namespace.",
           );
         }
-        if (input.type === "oauth2-jwt-bearer") {
-          if (template.current.grantType !== "jwt_bearer") {
-            throw new ResourceStateConflictError("Choose a JWT Bearer Template.");
-          }
-        } else if (template.current.mode !== input.type) {
+        if (templateSourceType(template.current) !== input.type) {
           throw new ResourceStateConflictError(
-            input.type === "static"
-              ? "Choose an approved Static Template."
-              : "Choose a Google workload identity Template.",
+            "Choose a Connection Template matching the Source's authentication method.",
           );
         }
       }
       const owner = ownedTokenServiceDriver();
+      if (!owner.sourceRegistrationTypes.includes(type)) {
+        throw new ResourceStateConflictError(
+          "The selected TokenService does not support registering this Source type.",
+        );
+      }
       await state.audit.append(audit(collection, "registration_started"));
       return owner;
     });
@@ -468,14 +463,14 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
       created.connectionTemplateId === registration.connectionTemplateId &&
       created.credentialClientId === registration.credentialClientId
     ) {
-      metadata = serviceAccountMetadata(created);
+      metadata = credentialSourceMetadata(created);
     } else if (
       registration.type === "gcp-workload-identity" &&
       created.type === registration.type &&
       created.connectionTemplateId === registration.connectionTemplateId &&
       created.serviceAccountEmail === registration.serviceAccountEmail
     ) {
-      metadata = serviceAccountMetadata(created);
+      metadata = credentialSourceMetadata(created);
     } else if (
       registration.type === "github-app-installation" &&
       created.type === "github-app-installation" &&

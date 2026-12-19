@@ -209,6 +209,12 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
   readonly namespaceLifecycleHooks?: NamespaceLifecycleHooks;
   readonly capability = "token_service";
   readonly implementation = OpenShellTokenServiceDriver.implementation;
+  readonly sourceRegistrationTypes = Object.freeze([
+    "static",
+    "oauth2-refresh-token",
+    "oauth2-jwt-bearer",
+    "github-app-installation",
+  ] as const);
   readonly clientScopes: TokenServiceDriver["clientScopes"];
   readonly assertClientSecret = requireClientSecret;
   private readonly clients: OpenShellClientSecrets;
@@ -427,6 +433,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
   ): StoredProvider {
     if (
       source === undefined ||
+      source.type === "gcp-workload-identity" ||
       source.namespaceId !== namespace.id ||
       source.id !== sourceId ||
       source.tokenServiceInstanceId !== this.options.tokenServiceInstanceId ||
@@ -460,8 +467,8 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     // stays visible as registering and can be removed through ordinary Source deletion.
     const client = await this.options.state.transact(async (tx) => {
       const namespace = await this.lockEnrollment(tx, input);
-      const { source, client } = await buildJwtBearerSource(
-        tx,
+      const { source, client } = buildJwtBearerSource(
+        await tx.credentialClients.lock(input.credentialClientId),
         input,
         ref,
         this.options.tokenServiceInstanceId,

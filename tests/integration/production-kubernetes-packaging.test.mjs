@@ -2,6 +2,7 @@ import {
   apiAuditSettings,
   chartRuntimeAudit,
 } from "../../apps/controller/src/composition/control-plane-audit.ts";
+import { readGoogleIdentity } from "../../apps/controller/src/composition/token-service.ts";
 import { selectedImageMigrationEntry } from "../../scripts/lib/selected-image-migration.ts";
 import assert from "node:assert/strict";
 import { ConfigurationValidationError } from "../../packages/contracts/src/index.ts";
@@ -89,15 +90,6 @@ test("Only the API Pod receives Google workload identity for a configured provid
   const rendered = await resources(
     (await renderProductionChart({ "googleWorkloadIdentity.provider": provider })).stdout,
   );
-  const config = rendered.find(
-    (resource) =>
-      resource.kind === "ConfigMap" &&
-      resource.metadata.name === "openclaw-enterprise-google-workload-identity",
-  );
-  assert.ok(config);
-  const adc = JSON.parse(config.data["credentials.json"]);
-  assert.equal(adc.audience, "//iam.googleapis.com/" + provider);
-  assert.equal(adc.token_url, "https://sts.googleapis.com/v1/token");
   for (const component of ["api", "worker"]) {
     const deployment = rendered.find(
       (item) =>
@@ -111,26 +103,21 @@ test("Only the API Pod receives Google workload identity for a configured provid
       assert.doesNotMatch(JSON.stringify(pod), /OCC_GOOGLE_|GOOGLE_APPLICATION_CREDENTIALS/);
       continue;
     }
-    const [jwt, file] = volume.projected.sources;
-    assert.equal(jwt.serviceAccountToken.audience, "https:" + adc.audience);
-    assert.equal(file.configMap.name, config.metadata.name);
-    assert.deepEqual(file.configMap.items, [{ key: "credentials.json", path: "credentials.json" }]);
+    assert.equal(volume.projected.sources.length, 1);
+    const jwt = volume.projected.sources[0].serviceAccountToken;
+    assert.equal(jwt.audience, "https://iam.googleapis.com/" + provider);
     const api = pod.containers.find((item) => item.name === "api");
     const mount = api.volumeMounts.find((item) => item.name === volume.name);
     assert.ok(mount.readOnly);
-    assert.equal(adc.credential_source.file, mount.mountPath + "/" + jwt.serviceAccountToken.path);
-    assert.equal(
-      api.env.find((item) => item.name === "OCC_GOOGLE_CREDENTIALS_SHA256").value,
-      createHash("sha256").update(config.data["credentials.json"]).digest("hex"),
-    );
-    assert.equal(
-      api.env.find((item) => item.name === "GOOGLE_APPLICATION_CREDENTIALS").value,
-      mount.mountPath + "/credentials.json",
-    );
+    const setting = api.env.find((item) => item.name === "OCC_GOOGLE_WORKLOAD_IDENTITY_PROVIDER");
+    assert.deepEqual(await withEnvironment({ [setting.name]: setting.value }, readGoogleIdentity), {
+      provider,
+      file: mount.mountPath + "/" + jwt.path,
+    });
   }
   assert.doesNotMatch(
     (await renderProductionChart()).stdout,
-    /GOOGLE_APPLICATION_CREDENTIALS|OCC_GOOGLE_CREDENTIALS_SHA256/,
+    /OCC_GOOGLE_WORKLOAD_IDENTITY_PROVIDER|google-workload-identity/,
   );
 });
 

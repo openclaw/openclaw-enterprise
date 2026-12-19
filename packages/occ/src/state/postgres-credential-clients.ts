@@ -9,7 +9,7 @@ import type {
   CredentialClientRepository,
   StoredCredentialClient,
 } from "../ports/credential-clients.ts";
-import { jwtBearerVersionFromRow } from "./postgres-connection-templates.ts";
+import { jwtVersionFromRow } from "./postgres-connection-templates.ts";
 import type { PostgresQueryClient } from "./postgres-work-queue.ts";
 
 type Row = Record<string, unknown>;
@@ -69,7 +69,7 @@ function registrationFromRow(row: Row): Readonly<StoredCredentialClient> {
   }
   if (row.kind === "oauth2-signing") {
     const approval = row.signing_template as Row;
-    const template = jwtBearerVersionFromRow(approval, timestamp(approval, "created_at"));
+    const template = jwtVersionFromRow({ ...approval, version_created_at: approval.created_at });
     return immutableCopy({
       ...common,
       kind: "oauth2-signing",

@@ -30,6 +30,7 @@ export async function loadCredentialClients(context: Pick<ConsolePageContext, "r
     meta: {
       githubAppRegistration?: GitHubAppRegistration;
       githubDiscovery?: GitHubDiscovery;
+      jwtBearerScopes?: ("namespace" | "installation")[];
       githubAppScopes?: ("namespace" | "installation")[];
     };
   };
@@ -40,6 +41,7 @@ export async function loadCredentialClients(context: Pick<ConsolePageContext, "r
     clients: data,
     githubApp: meta.githubAppRegistration,
     githubDiscovery: meta.githubDiscovery,
+    jwtBearerScopes: meta.jwtBearerScopes ?? [],
     scopes: meta.githubAppScopes ?? [],
   };
 }

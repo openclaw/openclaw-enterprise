@@ -22,7 +22,7 @@ import type {
   V1ConfigMap,
   V1Secret,
 } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
-import { OAuthGrantStore } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
+import { AccessTokenGrantStore } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { decodeReplacementRuntime } from "../../apps/controller/src/drivers/compute/kubernetes/replacement-runtime.ts";
 import {
@@ -38,6 +38,7 @@ import {
   STOCK_RESPONSES_MATCH,
   STRANDS_BOX_PUBLIC_GIT_READ_RULE_NAME,
   strandsBoxPublicGitReadRule,
+  validateStockRevision,
 } from "../../apps/controller/src/drivers/sandbox/strands-box/model.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import {
@@ -2803,14 +2804,15 @@ test("staged Box verifies a direct OAuth Source against its grant store through 
     const box = await stagedDirectBox(t, oauthCount);
     const oauthRefs = box.oauth.map(({ binding }) => binding.sourceRef);
     const oauthRef = oauthRefs[0]!;
-    const store = new OAuthGrantStore(createTestSecretDriver());
+    const store = new AccessTokenGrantStore(createTestSecretDriver());
     const custodyBySource = new Map<
       string,
-      Awaited<ReturnType<OAuthGrantStore["create"]>>["custody"]
+      Awaited<ReturnType<AccessTokenGrantStore["create"]>>["custody"]
     >();
     for (const ref of oauthRefs) {
       const { custody } = await store.create(
         {
+          sourceType: "oauth2-refresh-token",
           sourceId: ref.id,
           secret: {
             installationId: "ins_test",
@@ -2918,21 +2920,26 @@ test("staged Box verifies a direct OAuth Source against its grant store through 
     const renew = async (expiresAt: string, sourceId = oauthRef.id) => {
       const custody = custodyBySource.get(sourceId);
       assert.ok(custody);
+      const { sourceType } = custody;
+      assert.equal(sourceType, "oauth2-refresh-token");
       const renewed = await store.renew(
-        custody,
+        {
+          ...custody,
+          sourceType,
+          resolveClient: async () => ({
+            refreshGrant: async ({ attempt }) => {
+              await attempt.claim();
+              attempt.sending();
+              return {
+                accessToken: "lin-oauth-renewed-" + randomUUID(),
+                refreshToken: randomUUID(),
+                expiresAt,
+                grantedScopes,
+              };
+            },
+          }),
+        },
         t.signal,
-        async () => ({
-          refreshGrant: async ({ attempt }) => {
-            await attempt.claim();
-            attempt.sending();
-            return {
-              accessToken: "lin-oauth-renewed-" + randomUUID(),
-              refreshToken: randomUUID(),
-              expiresAt,
-              grantedScopes,
-            };
-          },
-        }),
         (await token(sourceId)).version,
       );
       assert.equal(renewed.state, "ready");
@@ -3336,6 +3343,10 @@ async function createBoxRenewalAuthorizerFixture(
   const agentId = staged.revision.agentId;
   const revisionId = staged.revision.id;
   const oauthSourceId = "cs_" + randomUUID();
+  const googleSourceId = "cs_" + randomUUID();
+  const googleTemplateId = "ctp_" + randomUUID();
+  const googleHost = "cloudresourcemanager.googleapis.com";
+  const googlePath = "/v3/projects/research";
   const githubSourceId = "cs_" + randomUUID();
   const githubClientId = "ccr_" + randomUUID();
   const templateId = "ctp_" + randomUUID();
@@ -3372,16 +3383,19 @@ async function createBoxRenewalAuthorizerFixture(
       current: {
         templateId,
         version: 1,
-        grantType: "authorization_code",
-        mode: "manual",
-        issuer: "https://auth.linear.example",
-        authorizationUrl: "https://auth.linear.example/authorize",
-        tokenUrl: "https://auth.linear.example/token",
-        scopes: ["read"],
-        authorizationParameters: {},
+        mode: "oauth",
+        oauthMetadata: {
+          grantType: "authorization_code",
+          setup: "manual",
+          issuer: "https://auth.linear.example",
+          authorizationUrl: "https://auth.linear.example/authorize",
+          tokenUrl: "https://auth.linear.example/token",
+          scopes: ["read"],
+          authorizationParameters: {},
+          configured: true,
+          useSharedCallback: false,
+        },
         destinations: [{ host: "api.linear.app", port: 443, path: "/graphql", methods: ["POST"] }],
-        configured: true,
-        useSharedCallback: false,
         createdAt: now,
       },
     });
@@ -3403,6 +3417,30 @@ async function createBoxRenewalAuthorizerFixture(
       state: "ready",
       createdAt: now,
       backendRef: { provider: "occ" },
+    });
+    await unit.connectionTemplates.createConnectionTemplate({
+      id: googleTemplateId,
+      namespaceId,
+      displayName: "Project metadata",
+      createdAt: now,
+      current: {
+        templateId: googleTemplateId,
+        version: 1,
+        mode: "gcp-workload-identity",
+        destinations: [{ host: googleHost, port: 443, path: googlePath, methods: ["GET"] }],
+        createdAt: now,
+      },
+    });
+    await unit.credentialSources.createCredentialSource({
+      id: googleSourceId,
+      namespaceId,
+      name: "Project reader",
+      type: "gcp-workload-identity",
+      tokenServiceInstanceId: instanceId,
+      connectionTemplateId: googleTemplateId,
+      serviceAccountEmail: "reader@research.iam.gserviceaccount.com",
+      state: "ready",
+      createdAt: now,
     });
     await unit.credentialSources.createCredentialSource({
       id: githubSourceId,
@@ -3465,6 +3503,13 @@ async function createBoxRenewalAuthorizerFixture(
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http" as const, method: "POST" as const, path: "/graphql" },
   };
+  const googleRequest = {
+    binary: "/**",
+    host: googleHost,
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http" as const, method: "GET" as const, path: googlePath },
+  };
+  const googleRef = { kind: "credential_source" as const, namespaceId, id: googleSourceId };
   const combinedRevision = {
     ...staged.revision,
     configurationId,
@@ -3488,7 +3533,12 @@ async function createBoxRenewalAuthorizerFixture(
       ...baseDeployment,
       driver: registration.ref,
       networkAccessPolicy: {
-        allowed: [...baseDeployment.networkAccessPolicy.allowed, ...repoRequests, oauthRequest],
+        allowed: [
+          ...baseDeployment.networkAccessPolicy.allowed,
+          ...repoRequests,
+          oauthRequest,
+          googleRequest,
+        ],
       },
       bindings: [
         ...baseDeployment.bindings,
@@ -3511,6 +3561,13 @@ async function createBoxRenewalAuthorizerFixture(
           projection: { environment: "PARTNER_API_TOKEN" },
           injectionPolicy: { allowedRequests: [{ ...oauthRequest, presentation: authorization }] },
         },
+        {
+          bindingRef: `credential_source:${googleSourceId}`,
+          sourceRef: googleRef,
+          consumer: { kind: "credential_source" as const },
+          projection: { environment: "PROJECT_TOKEN" },
+          injectionPolicy: { allowedRequests: [{ ...googleRequest, presentation: authorization }] },
+        },
       ],
     },
     credentialSources: [
@@ -3529,6 +3586,12 @@ async function createBoxRenewalAuthorizerFixture(
         sourceType: "oauth2-refresh-token" as const,
         tokenServiceInstanceId: instanceId,
         connectionTemplate: { id: templateId, version: 1 },
+      },
+      {
+        sourceId: googleSourceId,
+        sourceType: "gcp-workload-identity" as const,
+        tokenServiceInstanceId: instanceId,
+        connectionTemplate: { id: googleTemplateId, version: 1 },
       },
     ],
   };
@@ -3592,6 +3655,7 @@ async function createBoxRenewalAuthorizerFixture(
         { sourceId: modelSourceId },
         { sourceId: githubSourceId },
         { sourceId: oauthSourceId, environment: "PARTNER_API_TOKEN" },
+        { sourceId: googleSourceId, environment: "PROJECT_TOKEN" },
       ],
       executionMode: "dedicated",
       gatewayManagedMode: true,
@@ -3721,7 +3785,7 @@ async function createBoxRenewalAuthorizerFixture(
     revisionId,
     modelSourceId,
     githubSourceId,
-    oauthSourceId,
+    googleRef,
     deniedSourceIds,
     checkedResourceIds,
     oauthRef: { kind: "credential_source" as const, namespaceId, id: oauthSourceId },
@@ -3760,31 +3824,26 @@ test("Strands Box renewal authorizer checks credential_source:operate on the pus
     revisionId,
     modelSourceId,
     githubSourceId,
-    oauthSourceId,
+    combinedRevision,
+    grantDriver,
+    googleRef,
     deniedSourceIds,
     checkedResourceIds,
     oauthRef,
   } = await createBoxRenewalAuthorizerFixture(t);
 
-  // (a) Losing credential_source:operate on unrelated bound Sources does not block rotating renewal.
+  const { sources } = validateStockRevision(combinedRevision, grantDriver.stockPolicyCapabilities);
+  // Both access tokens rotate independently. Only the pushed Source needs a current grant.
   deniedSourceIds.add(modelSourceId);
   deniedSourceIds.add(githubSourceId);
-  checkedResourceIds.length = 0;
-  assert.equal(
-    await authorize(oauthRef, agentId, revisionId, t.signal),
-    true,
-    "losing operate on unrelated bound Sources must not block direct OAuth renewal",
-  );
-  assert.deepEqual(checkedResourceIds, [oauthSourceId]);
-
-  // (b) Losing credential_source:operate on the pushed Source refuses renewal.
-  deniedSourceIds.clear();
-  deniedSourceIds.add(oauthSourceId);
-  assert.equal(
-    await authorize(oauthRef, agentId, revisionId, t.signal),
-    false,
-    "losing operate on the pushed Source must refuse renewal",
-  );
+  for (const ref of [oauthRef, googleRef]) {
+    assert.equal(sources?.find((source) => source.sourceId === ref.id)?.rotating, true);
+    checkedResourceIds.length = 0;
+    assert.equal(await authorize(ref, agentId, revisionId, t.signal), true);
+    assert.deepEqual(checkedResourceIds, [ref.id]);
+    deniedSourceIds.add(ref.id);
+    assert.equal(await authorize(ref, agentId, revisionId, t.signal), false);
+  }
   deniedSourceIds.clear();
 
   // An unbound Source is refused before IAM authorization.
@@ -3801,7 +3860,7 @@ test("Strands Box renewal authorizer checks credential_source:operate on the pus
   );
   assert.deepEqual(checkedResourceIds, []);
 
-  // (c) A pending withdrawal on ANY bound Source on the revision still refuses renewal.
+  // Withdrawal on any Source blocks renewal for the whole revision.
   await store.transact((unit) =>
     unit.credentialSources.requestCredentialWithdrawal({
       namespaceId,
@@ -3813,11 +3872,9 @@ test("Strands Box renewal authorizer checks credential_source:operate on the pus
       requestedAt: new Date().toISOString(),
     }),
   );
-  assert.equal(
-    await authorize(oauthRef, agentId, revisionId, t.signal),
-    false,
-    "a pending withdrawal on another bound Source on the revision must still refuse renewal",
-  );
+  for (const ref of [oauthRef, googleRef]) {
+    assert.equal(await authorize(ref, agentId, revisionId, t.signal), false);
+  }
 });
 
 test("strandsBoxAgentModelGrant refuses draft plugins or networkProxy and maps revision failures to ResourceStateConflictError", async (t) => {

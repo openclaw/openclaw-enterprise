@@ -14,8 +14,7 @@ import {
   ScopeViolationError,
   ResourceStateConflictError,
   jwtBearerClientInstance,
-  type PlatformReadView,
-  type PlatformUnitOfWork,
+  type StoredCredentialClient,
 } from "@openclaw-enterprise/occ";
 
 function sourceMetadata(
@@ -32,16 +31,11 @@ function sourceMetadata(
 }
 
 /** Only saved Client settings can authorize a service account exchange. */
-export async function signingClient(
-  view: PlatformReadView | PlatformUnitOfWork,
+export function signingClient(
+  client: Readonly<StoredCredentialClient> | undefined,
   input: JwtBearerSourceRegistrationInput | JwtBearerSource,
   tokenServiceInstanceId: string,
 ) {
-  const store = view.credentialClients;
-  const client =
-    "lock" in store
-      ? await store.lock(input.credentialClientId)
-      : await store.find(input.credentialClientId);
   if (
     client?.kind !== "oauth2-signing" ||
     client.tokenServiceInstanceId !== tokenServiceInstanceId ||
@@ -55,14 +49,14 @@ export async function signingClient(
   return jwtBearerClientInstance(client);
 }
 
-export async function buildJwtBearerSource(
-  view: PlatformReadView | PlatformUnitOfWork,
+export function buildJwtBearerSource(
+  storedClient: Readonly<StoredCredentialClient> | undefined,
   input: JwtBearerSourceRegistrationInput,
   ref: CredentialSourceReference,
   tokenServiceInstanceId: string,
   state: "registering" | "ready",
 ) {
-  const client = await signingClient(view, input, tokenServiceInstanceId);
+  const client = signingClient(storedClient, input, tokenServiceInstanceId);
   const source: JwtBearerSource = {
     ...sourceMetadata(ref, input.name, tokenServiceInstanceId),
     type: input.type,

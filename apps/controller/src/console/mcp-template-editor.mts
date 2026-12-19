@@ -1,6 +1,6 @@
 import examples from "./connection-template-examples.mjs";
 import type { SetupLink } from "./connection-template-examples.mjs";
-import type { SharedMcpDraft } from "./connection-template-draft.mjs";
+import { isSharedMcpDraft, type SharedMcpDraft } from "./connection-template-draft.mjs";
 import { scopeLabel, type OAuthTemplate } from "./credential-consent.mjs";
 import { element, field, setFieldError } from "./dom.mjs";
 import { copyableOAuthField } from "./oauth-client-registration.mjs";
@@ -11,23 +11,24 @@ export function pluginTemplateExamples(id: string, server?: string) {
       ({ pluginId, draft }) =>
         pluginId === id &&
         (!server ||
-          (draft.mode === "mcp_discovery" &&
-            ("mcpServers" in draft
-              ? draft.mcpServers.some((item) => item.serverUrl === server)
-              : draft.serverUrl === server))),
+          (draft.mode === "oauth" &&
+            draft.oauthMetadata.setup === "mcp_discovery" &&
+            ("mcpServers" in draft.oauthMetadata
+              ? draft.oauthMetadata.mcpServers.some((item) => item.serverUrl === server)
+              : draft.oauthMetadata.serverUrl === server))),
     )
     .map(({ draft }) => draft);
 }
 
 export function templateServers(version: OAuthTemplate["current"]) {
   return (
-    version.mcpServers ??
-    (version.mcp
+    version.oauthMetadata.mcpServers ??
+    (version.oauthMetadata.mcp
       ? [
           {
-            ...version.mcp,
-            scopes: version.scopes,
-            requestedScopes: version.observed?.requestedScopes ?? [],
+            ...version.oauthMetadata.mcp,
+            scopes: version.oauthMetadata.scopes,
+            requestedScopes: version.oauthMetadata.observed?.requestedScopes ?? [],
           },
         ]
       : [])
@@ -38,20 +39,23 @@ type Server = { serverUrl: string; scopes: readonly string[] };
 type Provider = OAuthTemplate["current"] | SharedMcpDraft;
 
 const sharedExamples = examples.flatMap(({ draft, setupLinks }) =>
-  "mcpServers" in draft ? [{ ...draft, setupLinks }] : [],
+  isSharedMcpDraft(draft) ? [{ ...draft, setupLinks }] : [],
 );
 
 // Examples suggest other servers and scopes. Saved choices can differ from those suggestions.
 export function sharedMcpExample(provider: Provider) {
-  if (provider.mode !== "mcp_discovery") {
+  if (provider.oauthMetadata.setup !== "mcp_discovery") {
     return;
   }
-  const rows = "version" in provider ? templateServers(provider) : provider.mcpServers;
+  const rows =
+    "version" in provider ? templateServers(provider) : provider.oauthMetadata.mcpServers;
   return sharedExamples.find(
     (example) =>
-      example.issuer === provider.issuer &&
+      example.oauthMetadata.issuer === provider.oauthMetadata.issuer &&
       rows.length > 0 &&
-      rows.every((row) => example.mcpServers.some(({ serverUrl }) => serverUrl === row.serverUrl)),
+      rows.every((row) =>
+        example.oauthMetadata.mcpServers.some(({ serverUrl }) => serverUrl === row.serverUrl),
+      ),
   );
 }
 
@@ -182,9 +186,12 @@ function appendSetupSteps(
 
 export function mcpServerFields(provider: Provider) {
   const example = sharedMcpExample(provider);
-  const existing = "version" in provider ? templateServers(provider) : provider.mcpServers;
+  const existing =
+    "version" in provider ? templateServers(provider) : provider.oauthMetadata.mcpServers;
   const selected = new Map(existing.map((row) => [row.serverUrl, row.scopes]));
-  const suggestions = new Map(example?.mcpServers.map((row) => [row.serverUrl, row.scopes]));
+  const suggestions = new Map(
+    example?.oauthMetadata.mcpServers.map((row) => [row.serverUrl, row.scopes]),
+  );
   const urls = new Set([...selected.keys(), ...suggestions.keys()]);
   const rows = [...urls].map((url) =>
     serverRow(url, selected.get(url), suggestions.get(url) ?? []),
@@ -204,9 +211,9 @@ export function mcpServerFields(provider: Provider) {
     "dl",
     { className: "settings" },
     element("dt", {}, "Issuer"),
-    element("dd", {}, provider.issuer),
+    element("dd", {}, provider.oauthMetadata.issuer),
   );
-  for (const [key, value] of Object.entries(provider.authorizationParameters ?? {})) {
+  for (const [key, value] of Object.entries(provider.oauthMetadata.authorizationParameters ?? {})) {
     settings.append(element("dt", {}, key), element("dd", {}, value));
   }
   group.append(element("details", {}, element("summary", {}, "OAuth settings"), settings));

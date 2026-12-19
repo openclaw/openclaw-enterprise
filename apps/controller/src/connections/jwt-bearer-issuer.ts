@@ -1,10 +1,14 @@
-import { createPrivateKey, randomUUID, sign } from "node:crypto";
+import { randomUUID, sign, type KeyObject } from "node:crypto";
 import {
   isOAuthScopeToken,
   validateOAuthUrl,
   type JwtBearerClientSecretInstance,
 } from "@openclaw-enterprise/contracts";
-import { postOAuthGrant, ResourceStateConflictError } from "@openclaw-enterprise/occ";
+import {
+  parseJwtBearerSigningKey,
+  postOAuthGrant,
+  ResourceStateConflictError,
+} from "@openclaw-enterprise/occ";
 import { isNonEmptyString, sha256Hex } from "@openclaw-enterprise/utils";
 
 import { fetchOAuthTokenEndpoint } from "./oauth-issuer.ts";
@@ -13,18 +17,16 @@ function encode(value: object) {
   return Buffer.from(JSON.stringify(value)).toString("base64url");
 }
 
-function assertion(
-  client: JwtBearerClientSecretInstance,
-  key: ReturnType<typeof createPrivateKey>,
-) {
+function assertion(client: JwtBearerClientSecretInstance, key: KeyObject) {
+  const { oauthMetadata } = client.template;
   const now = Math.floor(Date.now() / 1000);
   const header = encode({ alg: "RS256", typ: "JWT", kid: client.keyId });
   const payload = encode({
     iss: client.issuer,
-    aud: client.template.audience,
-    ...(client.template.subjectMode === "client" && { sub: client.subject }),
-    ...(client.template.scopePlacement === "jwt" &&
-      client.template.scopes.length > 0 && { scope: client.template.scopes.join(" ") }),
+    aud: oauthMetadata.audience,
+    ...(oauthMetadata.subjectMode === "client" && { sub: client.subject }),
+    ...(oauthMetadata.scopePlacement === "jwt" &&
+      oauthMetadata.scopes.length > 0 && { scope: oauthMetadata.scopes.join(" ") }),
     iat: now,
     exp: now + 300,
     jti: randomUUID(),
@@ -34,55 +36,56 @@ function assertion(
 }
 
 export function jwtBearerSigningKey(pem: string) {
-  try {
-    const key = createPrivateKey(pem);
-    if (key.asymmetricKeyType !== "rsa" || (key.asymmetricKeyDetails?.modulusLength ?? 0) < 2048) {
-      throw new Error();
-    }
-    return key;
-  } catch {
+  const key = parseJwtBearerSigningKey(pem);
+  if (!key) {
     throw new ResourceStateConflictError("Invalid JWT Bearer signing key.");
   }
+  return key;
 }
 
 /** Bind both stores to the same approved identity, claims and destinations. */
 export function jwtBearerAuthority(client: JwtBearerClientSecretInstance) {
-  const { template } = client;
+  const { oauthMetadata } = client.template;
   return sha256Hex(
     JSON.stringify([
       client.issuer,
       client.subject,
       client.keyId,
-      template.templateId,
-      template.version,
-      template.subjectMode,
-      template.scopePlacement,
-      template.tokenUrl,
-      template.audience,
-      template.scopes,
-      template.destinations.map(({ host, port, path, methods }) => [host, port, path, methods]),
+      client.template.templateId,
+      client.template.version,
+      oauthMetadata.subjectMode,
+      oauthMetadata.scopePlacement,
+      oauthMetadata.tokenUrl,
+      oauthMetadata.audience,
+      oauthMetadata.scopes,
+      client.template.destinations.map(({ host, port, path, methods }) => [
+        host,
+        port,
+        path,
+        methods,
+      ]),
     ]),
   );
 }
 
 export function validateJwtBearerSettings(client: JwtBearerClientSecretInstance) {
-  const { template } = client;
+  const { oauthMetadata } = client.template;
   if (
-    template.type !== "oauth2" ||
-    template.grantType !== "jwt_bearer" ||
-    client.connectionTemplateId !== template.templateId ||
-    client.connectionTemplateVersion !== template.version ||
+    client.template.mode !== "oauth" ||
+    oauthMetadata.grantType !== "jwt_bearer" ||
+    client.connectionTemplateId !== client.template.templateId ||
+    client.connectionTemplateVersion !== client.template.version ||
     !isNonEmptyString(client.issuer) ||
-    !isNonEmptyString(template.audience) ||
-    !(template.subjectMode === "client"
+    !isNonEmptyString(oauthMetadata.audience) ||
+    !(oauthMetadata.subjectMode === "client"
       ? isNonEmptyString(client.subject)
-      : template.subjectMode === "omit" && client.subject === undefined) ||
-    (template.scopePlacement !== "jwt" && template.scopePlacement !== "form") ||
-    !template.scopes.every(isOAuthScopeToken)
+      : oauthMetadata.subjectMode === "omit" && client.subject === undefined) ||
+    (oauthMetadata.scopePlacement !== "jwt" && oauthMetadata.scopePlacement !== "form") ||
+    !oauthMetadata.scopes.every(isOAuthScopeToken)
   ) {
     throw new ResourceStateConflictError("Invalid JWT Bearer Template approval.");
   }
-  validateOAuthUrl("tokenUrl", template.tokenUrl);
+  validateOAuthUrl("tokenUrl", oauthMetadata.tokenUrl);
 }
 
 export function validateJwtBearerClient(client: JwtBearerClientSecretInstance, privateKey: string) {
@@ -97,20 +100,20 @@ export async function issueJwtBearerToken(
   signal: AbortSignal,
 ) {
   signal.throwIfAborted();
-  const { template } = client;
+  const { oauthMetadata } = client.template;
   const key = validateJwtBearerClient(client, privateKey);
   const parameters = new URLSearchParams({
     grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
     assertion: assertion(client, key),
   });
-  if (template.scopePlacement === "form" && template.scopes.length) {
-    parameters.set("scope", template.scopes.join(" "));
+  if (oauthMetadata.scopePlacement === "form" && oauthMetadata.scopes.length) {
+    parameters.set("scope", oauthMetadata.scopes.join(" "));
   }
   const { accessToken, grantedScopes, expiresAt } = await postOAuthGrant(
     parameters,
-    template.scopes,
+    oauthMetadata.scopes,
     signal,
-    (init) => fetchOAuthTokenEndpoint(template, { init, attempt: undefined }),
+    (init) => fetchOAuthTokenEndpoint(oauthMetadata, { init, attempt: undefined }),
   );
   // A fresh assertion renews the grant. Never retain a refresh token from the issuer.
   return { accessToken, grantedScopes, expiresAt };

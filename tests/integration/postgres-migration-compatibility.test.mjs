@@ -4451,13 +4451,21 @@ test(
           );
           await upgrade();
           const after = await db.app.query(
-            `SELECT p.*, t.connection_template_id, v.mode FROM occ.model_providers p
+            `SELECT p.*, t.connection_template_id, c.mode FROM occ.model_providers p
              JOIN occ.model_provider_templates t ON t.model_provider_id = p.id
-             JOIN occ.static_key_template_versions v ON v.template_id = t.connection_template_id
-             WHERE p.id = $1 AND v.version = 1`,
+             JOIN occ.connection_templates c ON c.id = t.connection_template_id
+             WHERE p.id = $1 AND c.current_static_version = 1`,
             [providerId],
           );
           assert.deepEqual(after.rows, [{ ...before.rows[0], mode: "static" }]);
+          // Sharing a destination format must not permit changing how a key is issued.
+          await assert.rejects(
+            db.migrator.query(
+              "UPDATE occ.connection_templates SET mode='gcp-workload-identity' WHERE id=$1",
+              [before.rows[0].connection_template_id],
+            ),
+            { code: "23514" },
+          );
         } else if (!beforeTemplates && !beforeNetwork) {
           await upgrade();
         }
@@ -5028,9 +5036,10 @@ test(
     });
     const starter = (
       await db.app.query(
-        "SELECT t.id,v.callback_path FROM occ.connection_templates t JOIN occ.oauth_connection_template_versions v ON v.template_id=t.id AND v.version=t.current_oauth_version WHERE t.display_name='Google OAuth'",
+        "SELECT t.id,t.mode,v.callback_path FROM occ.connection_templates t JOIN occ.oauth_connection_template_versions v ON v.template_id=t.id AND v.version=t.current_oauth_version WHERE t.display_name='Google OAuth'",
       )
     ).rows[0];
+    assert.equal(starter.mode, "oauth");
     assert.equal(starter.callback_path, null);
     const matches = async (version) =>
       (
@@ -7960,11 +7969,12 @@ test(
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
         if (history === "preOptionalGoogleTemplate") {
           // The first pending migration changes data only. Exhaust the ledger sequence to fail its receipt insert.
-          // Compare the original columns, excluding the generated Installation Template ID.
+          // Compare the same Template and active version across the authentication-mode migration.
           const templates = async () =>
             (
               await db.app.query(
-                "SELECT to_jsonb(t) - 'installation_template_id' AS value FROM occ.connection_templates t",
+                `SELECT id, namespace_id, display_name, created_at, current_version,
+                        current_oauth_version, current_static_version FROM occ.connection_templates`,
               )
             ).rows;
           const existing = await templates();
@@ -8214,7 +8224,7 @@ test(
           failAt =
             "IF NOT EXISTS (SELECT FROM pg_constraint WHERE conname='credential_sources_type_and_state_valid' AND pg_get_constraintdef(oid) LIKE '%oauth2-jwt-bearer%') THEN RETURN; END IF;";
         } else if (history === "preGcpWorkloadIdentity") {
-          // The second ALTER installs the Source constraint. Fail after it to roll back both tables.
+          // Fail after the Source constraint to roll back the Template conversion too.
           rollbackEvent = "ddl_command_end";
           failAt =
             "IF NOT EXISTS (SELECT FROM pg_constraint WHERE conname='credential_sources_workload_identity_valid') THEN RETURN; END IF;";

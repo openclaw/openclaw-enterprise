@@ -1,6 +1,8 @@
 import {
   ConnectionTemplateValidationError,
   isApprovedDestinationHost,
+  isAuthorizationCodeTemplate,
+  isJwtBearerTemplate,
   type ConnectionEndpoint,
   type ConnectionTemplateSettings,
 } from "./connection-templates.ts";
@@ -109,6 +111,12 @@ export function inferenceKeyDestination(baseUrl: string, protocol: InferenceProt
   };
 }
 
+/** Preselect only the inference operation when creating a Connection Template. */
+export function inferenceTemplateDestination(baseUrl: string, protocol: InferenceProtocol) {
+  const { method, ...endpoint } = inferenceKeyDestination(baseUrl, protocol);
+  return { ...endpoint, methods: [method] };
+}
+
 /** An OAuth destination without an explicit POST does not authorize model inference. */
 export function modelProviderRequestApproved(
   provider: Pick<ModelProviderSettings, "baseUrl" | "protocol">,
@@ -125,12 +133,13 @@ export function modelProviderRequestApproved(
     const prefix = destination.path.slice(0, -3);
     return request.path === prefix || request.path.startsWith(prefix + "/");
   }
-  if (!template.grantType) {
-    return template.destinations.some((row) => row.method === request.method && matches(row));
-  }
   return (
-    template.mode === "manual" &&
-    (template.grantType === "jwt_bearer" || template.configured) &&
+    (template.mode === "static" ||
+      template.mode === "gcp-workload-identity" ||
+      isJwtBearerTemplate(template) ||
+      (isAuthorizationCodeTemplate(template) &&
+        template.oauthMetadata.setup === "manual" &&
+        template.oauthMetadata.configured)) &&
     template.destinations.some((row) => row.methods?.includes(request.method) && matches(row))
   );
 }
