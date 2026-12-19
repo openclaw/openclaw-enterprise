@@ -133,6 +133,54 @@ async function assertUnsafeWorkerStopReceipt(
   }
 }
 
+async function wrapCommand(
+  f: RecoveryFixture,
+  command: "helm" | "kubectl" | "occ",
+  beforeCommand: string,
+) {
+  const path = join(f.directory, "bin", command);
+  await rename(path, path + ".original");
+  await writeFile(
+    path,
+    `#!/usr/bin/env bash
+set -euo pipefail
+${beforeCommand}
+exec "$0.original" "$@"
+`,
+    { mode: 0o700 },
+  );
+  return path;
+}
+
+const slowRead = `# The descendant holds the file lock until it exits. Killing only this
+# wrapper leaves it able to record that it finished within a fresh budget.
+python3 -I -S -c '
+import fcntl, sys, time
+with open(sys.argv[1], "w") as marker:
+    fcntl.flock(marker, fcntl.LOCK_EX)
+    marker.write("reading")
+    marker.flush()
+    time.sleep(9)
+    marker.write(" finished")
+' "$0.reading"`;
+
+async function assertInterruptedRead(command: string) {
+  // Wait for the descendant to release its lock before checking the marker.
+  // This distinguishes group cleanup from observing the marker too soon.
+  await execute("python3", [
+    "-I",
+    "-S",
+    "-c",
+    `import fcntl, signal, sys
+with open(sys.argv[1]) as marker:
+    signal.alarm(2)
+    fcntl.flock(marker, fcntl.LOCK_EX)
+`,
+    command + ".reading",
+  ]);
+  assert.equal(await readFile(command + ".reading", "utf8"), "reading");
+}
+
 export function registerWriterHandoffCases({
   fixture,
   realHelm,
@@ -149,6 +197,10 @@ export function registerWriterHandoffCases({
       const runs: Promise<void>[] = [];
       for (const [scenario, refusal] of [
         ["initial-zero", /worker Deployment .* is at zero replicas without a confirmed stop/u],
+        ["release-changed", /the Helm release changed before stopping Agents/u],
+        ["slow-helm-before", /Timed out reading Helm status before stopping Agents/u],
+        ["slow-helm-after", /Timed out reading Helm status before stopping OCC writers/u],
+        ["helm-unavailable", /Could not read Helm status before stopping OCC writers/u],
         ["worker-zero", /worker Deployment .* is at zero replicas without a confirmed stop/u],
         ["worker-uid", /OCC worker Deployment identity or replicas changed during Agent Stop/u],
         [
@@ -258,11 +310,44 @@ exec "$real_python" "$@"
 
             const run = (...args: string[]) => f.run("--channel-egress-one-off", ...args);
             if (refusal) {
-              const result = await expectUpgradeFailure(run(), "the writer fence must refuse");
+              const releaseChanged = scenario === "release-changed";
+              if (releaseChanged) {
+                await f.failNext("change-helm-at-api-preview");
+              }
+              const beforeAgentStop =
+                scenario === "initial-zero" || releaseChanged || scenario === "slow-helm-before";
+              const slow = scenario === "slow-helm-before" || scenario === "slow-helm-after";
+              if (slow) {
+                // Spend five seconds on the API preview or the repeated Worker preview.
+                // The next status read fits a fresh 12 seconds, but exceeds the time left.
+                await wrapCommand(
+                  f,
+                  "kubectl",
+                  `case " $* " in
+  *" patch deployment/openclaw-enterprise-${beforeAgentStop ? "api" : "worker"} "*" --dry-run=server "*)
+    if [[ "$*" == *deployment/openclaw-enterprise-api* || -f "$0.previewed" ]]; then
+      sleep 5
+      touch "$(dirname "$0")/helm.slow"
+    fi
+    touch "$0.previewed" ;;
+esac`,
+                );
+                await wrapCommand(
+                  f,
+                  "helm",
+                  `if [[ "$1" == status && -f "$0.slow" ]]; then
+  ${slowRead}
+fi`,
+                );
+              }
+              const result = await expectUpgradeFailure(
+                slow ? run("--timeout-seconds", "12") : run(),
+                "the writer fence must refuse",
+              );
               const events = await f.events();
               assert.deepEqual(
                 events.filter((event) => event === "channel-agent-stop"),
-                scenario === "initial-zero" ? [] : ["channel-agent-stop"],
+                beforeAgentStop ? [] : ["channel-agent-stop"],
               );
               assert.deepEqual(
                 events.filter((event) =>
@@ -272,10 +357,25 @@ exec "$real_python" "$@"
                 ),
                 [],
               );
-              assert.equal(result.code, 1);
+              assert.equal(result.code, slow ? 124 : scenario === "helm-unavailable" ? 9 : 1);
               assert.match(result.stderr, refusal);
+              if (slow) {
+                await assertInterruptedRead(join(f.directory, "bin", "helm"));
+                if (beforeAgentStop) {
+                  assert.match(result.stderr, /This attempt stopped no Agents or OCC writers/u);
+                  assert.doesNotMatch(result.stderr, /Agent Stop was confirmed/u);
+                }
+              }
+              if (scenario === "helm-unavailable" || scenario === "slow-helm-after") {
+                assert.match(result.stderr, /No additional OCC writer was stopped/u);
+                assert.match(
+                  result.stderr,
+                  /Agent Stop was confirmed\. Preserve the original Stop journal/u,
+                );
+                assert.doesNotMatch(result.stderr, /the Helm release changed/u);
+              }
               const held = await f.state();
-              assert.equal(held.version, 1);
+              assert.equal(held.version, releaseChanged ? 2 : 1);
               assert.equal(held.helmSubmissions ?? 0, 0);
               assert.equal(held.dispatches, 0);
               assert.equal(held.api, 1);
@@ -290,7 +390,7 @@ exec "$real_python" "$@"
                 assert.equal(existsSync(join(f.evidence, name)), false);
               }
               const journal = join(f.evidence, "channel-agent-operations.json");
-              if (scenario === "initial-zero") {
+              if (beforeAgentStop) {
                 assert.equal(existsSync(journal), false);
               } else {
                 const operations: unknown = JSON.parse(await readFile(journal, "utf8"));
@@ -985,6 +1085,17 @@ exec "$real_python" "$@"
     assert.deepEqual(await f.events(), []);
     const refused = await f.state();
     assert.deepEqual([refused.api, refused.worker], [1, 1]);
+    assert.equal(existsSync(join(f.evidence, "helm-started")), false);
+  });
+
+  test("a Helm revision change during the Worker preview leaves both writers running", async (t) => {
+    const f = await fixture(t, { controllerOnly: true });
+    await f.failNext("change-helm-at-worker-preview");
+    await assert.rejects(f.run(), /the Helm release changed before stopping OCC writers/u);
+    assert.deepEqual(await f.events(), []);
+    const state = await f.state();
+    assert.deepEqual([state.api, state.worker, state.version], [1, 1, 2]);
+    assert.equal(state.helmSubmissions ?? 0, 0);
     assert.equal(existsSync(join(f.evidence, "helm-started")), false);
   });
 
@@ -1797,26 +1908,12 @@ exec "$real_python" "$@"
     const timeoutRecovery =
       "Check deployment status in OCC before resuming. Keep the original checkout, options and evidence directory. With a profile, use the 'resume' command. For scripts/upgrade-production-images, add --resume.";
 
-    async function wrapOcc(f: RecoveryFixture, beforeCommand: string) {
-      const occ = join(f.directory, "bin", "occ");
-      await rename(occ, occ + ".original");
-      await writeFile(
-        occ,
-        `#!/usr/bin/env bash
-set -euo pipefail
-${beforeCommand}
-exec "$0.original" "$@"
-`,
-        { mode: 0o700 },
-      );
-      return occ;
-    }
-
     test("a stalled first status check leaves the deployment unconfirmed until resume", async (t) => {
       const f = await fixture(t, { agent: true });
       // The first check writes OCC's successful reply but never exits before the deadline.
-      const occ = await wrapOcc(
+      const occ = await wrapCommand(
         f,
+        "occ",
         `case " $* " in
   *" agent deployment-status "*)
     if [[ ! -e "$0.first" ]]; then
@@ -1854,8 +1951,9 @@ esac`,
       await f.failNext("deployment-status-running");
       // The first sweep consumes at least four seconds. Both simulated reads
       // in the next command fit a fresh 12 seconds, but exceed the time left.
-      const occ = await wrapOcc(
+      const occ = await wrapCommand(
         f,
+        "occ",
         `log="$0.reads"
 case " $* " in
   *" agent deployment-status agt_a "*)
@@ -1897,8 +1995,9 @@ esac`,
 
     test("the upgrade deadline interrupts the active revision read after a successful poll", async (t) => {
       const f = await fixture(t, { agent: true });
-      const occ = await wrapOcc(
+      const occ = await wrapCommand(
         f,
+        "occ",
         `case " $* " in
   *" agent deployment-status "*)
     [[ -f "$0.reading" ]] || sleep 5
@@ -1910,17 +2009,7 @@ esac`,
         echo "active revision read failed" >&2
         exit 9
       fi
-      # The descendant holds the file lock until it exits. Killing only this
-      # wrapper leaves it able to record that it finished within a fresh budget.
-      python3 -I -S -c '
-import fcntl, sys, time
-with open(sys.argv[1], "w") as marker:
-    fcntl.flock(marker, fcntl.LOCK_EX)
-    marker.write("reading")
-    marker.flush()
-    time.sleep(9)
-    marker.write(" finished")
-' "$0.reading"
+      ${slowRead}
     fi ;;
 esac`,
       );
@@ -1931,20 +2020,7 @@ esac`,
       assert.match(failure.stderr, /active revision for Agent agt_test in Namespace ns_test/);
       assert.match(failure.stderr, /The timeout did not cancel deployment rev_new\./);
       assert.ok(failure.stderr.includes(timeoutRecovery));
-      // Wait for the descendant to release its lock before checking the marker.
-      // This distinguishes group cleanup from observing the marker too soon.
-      await execute("python3", [
-        "-I",
-        "-S",
-        "-c",
-        `import fcntl, signal, sys
-with open(sys.argv[1]) as marker:
-    signal.alarm(2)
-    fcntl.flock(marker, fcntl.LOCK_EX)
-`,
-        occ + ".reading",
-      ]);
-      assert.equal(await readFile(occ + ".reading", "utf8"), "reading");
+      await assertInterruptedRead(occ);
       assert.equal(existsSync(join(f.evidence, "completed")), false);
 
       // On resume, a native failure after valid output must survive the JSON pipeline.

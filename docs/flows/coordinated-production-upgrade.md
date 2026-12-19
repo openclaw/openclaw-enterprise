@@ -48,12 +48,12 @@ graph TD
     D -->|No| RI{"Secret and writer checks permit shutdown?"}
     RI -->|No| X
     RI -->|Yes| CH{"One-off channel transition?"}
-    CH -->|Yes| CP{"Writer previews passed?"}
+    CH -->|Yes| CP{"Writer previews passed and release unchanged?"}
     CP -->|No| X
     CP -->|Yes| AS["Stop Agents or verify recorded Stops"]
     AS --> WR{"Writer identities and receipt match?"}
     WR -->|No| X
-    WR -->|Yes| E["Check Worker and required inventory<br/>before stopping writers"]
+    WR -->|Yes| E["Recheck inventory and Helm before writer shutdown"]
     CH -->|No| E
     E --> DBP{"Separate migration still required?"}
     DBP -->|Yes| PAUSE["Exit 3 with writers stopped"]
@@ -262,16 +262,18 @@ shutdown, exclusive ownership, resource reconciliation and database history.
 Stop other writers and autoscalers; keep nodes reachable.
 `observe_quiescence_writers` saves live Deployments separately from PATCH inputs.
 
-At zero Worker replicas, resume requires private `worker-stop-confirmed.json`
-(attempt, UID, generation) before Agent Stop, preserving PATCH inputs and skipping
-Worker PATCH and inventory.
+Stopped Workers require private `worker-stop-confirmed.json` (attempt,
+UID, generation) before Agent Stop. Preserve PATCH inputs. Skip Worker PATCH and inventory.
 
-For a [one-off channel transition](channel-egress.md#0-install-or-upgrade-channel-routing),
-check Worker patch access, preview running writers' PATCHes before Agent Stop (or
-verify recorded Stops if stopped), and recheck Deployments and receipt (blocking
-UID, generation, or replica changes). Running Workers require named patch checks
-(denials block; inconclusive warns) and refreshed inventory (changes require
-recorded channel Stops); preview Worker before API shutdown with zero-replica previews.
+For [channel transitions](channel-egress.md#0-install-or-upgrade-channel-routing),
+before Agent Stop verify Worker patch access, preview running writers’ PATCHes
+and recheck Helm. Resume verifies Stops. Recheck receipt, Deployment UIDs,
+generations and replicas.
+
+Running Workers need named patch checks (denials block, inconclusive warns)
+and fresh inventory (changes require recorded Stops). Writer shutdown requires
+a zero-replica Worker preview then Helm recheck.
+Both checks honor quiescence deadlines. Drift or timeout blocks further stops.
 
 PATCHes test UID, fresh resource version, and replicas; `observe_stopped_writer`
 confirms zero original API replicas before Worker shutdown (conflicts may leave
@@ -290,7 +292,8 @@ requires both). Preserve evidence and
 [reconcile partial quiescence](../guides/deploy/production-upgrade-recovery.md#restore-incumbent-api-access-after-partial-quiescence);
 destructive recovery requires human risk review.
 
-After drain, run `verify_pair_nodes`. Helm status drift blocks writes except live
+After drain, run `verify_pair_nodes`. Recheck Helm before submission.
+Helm status drift blocks writes except live
 Helm v4 `.info.resources`. Replace settings atomically; resource-version checks
 preserve unrelated Secret data, and switches retain both Secrets while selecting
 the successor and checksum in both writer templates.
@@ -412,6 +415,10 @@ requires no Agents or Secrets.
 - 2026-12-16 15:47: Hand replica ownership back to Helm after stopping writers. (authoring-run/3e2b577d-7b95-44e8-aaec-b3eda456102b - 04327622a2f13dd2ebb99e14f453ae5d57c19263)
 
 - 2026-12-16 11:42: Defer SCC-set fields on the retained initializer Pod in admission mode. (authoring-run/bfeb1fad-badb-4bec-a9db-e41ded62f87e - 9a76b2ebe404bd8207512b5aaf765aecb60023c4)
+
+- 2026-12-14 18:04: Bound Helm checks. (authoring-run/8816dced-df82-415a-9a18-942e03feb546 - 161c6687ce726c6fe73bbc6ccb4093959b3bcb7c)
+
+- 2026-12-14 15:36: Check Helm before shutdown. (authoring-run/b21390da-8b9f-4c81-bdb7-781af6b2e582 - f95e8a9fb519efb5aafcdda6f9112c17be8057f3)
 
 - 2026-12-14 13:32: Identify blocked deliveries and policy resets. (authoring-run/ef12d718-a611-455f-ac60-a0b127205b17 - 16cde93432)
 
