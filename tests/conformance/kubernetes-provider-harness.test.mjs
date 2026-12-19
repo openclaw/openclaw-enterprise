@@ -30,6 +30,7 @@ import {
 import { containerProgram } from "./kubernetes-workload-program-cases.ts";
 import { admitLoggingConfiguration } from "../../packages/contracts/src/index.ts";
 import {
+  ActivationPendingError,
   DependencyUnavailableError,
   TransientDependencyError,
 } from "../../packages/occ/src/index.ts";
@@ -423,6 +424,14 @@ for (const scenario of transportScenarios) {
     if (scenario.outcome.ready) {
       await fixture.activate();
       assert.ok(fixture.writes.length > before);
+    } else if (scenario.answer.state === "failed") {
+      await assert.rejects(fixture.activate(), (error) => {
+        assert.equal(error instanceof ActivationPendingError, true);
+        assert.equal(error.runtimeFailure.code, scenario.outcome.runtimeFailure.code);
+        assert.equal(error.message, "The exact AgentRevision workload is not ready.");
+        return true;
+      });
+      assert.equal(fixture.writes.length, before);
     } else {
       await assert.rejects(fixture.activate(), /The exact AgentRevision workload is not ready/);
       assert.equal(fixture.writes.length, before);

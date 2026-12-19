@@ -9148,11 +9148,14 @@ export class KubernetesComputeDriver implements ComputeDriver {
       // them after activation while keeping public Agent routes unpublished.
       const observation = await this.prepareRevisionWorkloads(revision, context, true);
       if (!observation.ready) {
+        // Keep a held runtime failure on the wait. The worker then fails the
+        // deployment at once instead of hiding it behind the convergence deadline.
         throw new ActivationPendingError(
           observation.pendingReason === "WORKSPACE_NODE_PENDING"
             ? "WORKSPACE_NODE_PENDING"
             : "CREDENTIAL_ACTIVATION_PENDING",
           "The staged credential revision is not ready after activation.",
+          observation.runtimeFailure,
         );
       }
     }
@@ -9411,18 +9414,28 @@ export class KubernetesComputeDriver implements ComputeDriver {
           requirements,
         });
         // Preparation saw the Harness serving; activate only while it still is.
-        if (
-          sandboxDriver.harnessStatus !== undefined &&
-          (
-            await sandboxDriver.harnessStatus({
-              ...sandboxContext,
-              revision,
-              requirements,
-              transportToken: await this.sandboxTransportTokenText(revision),
-            })
-          ).state !== "serving"
-        ) {
-          throw new Error("The exact AgentRevision workload is not ready.");
+        // A failed status is the held runtime failure. Any other state can recover.
+        if (sandboxDriver.harnessStatus !== undefined) {
+          const status = await sandboxDriver.harnessStatus({
+            ...sandboxContext,
+            revision,
+            requirements,
+            transportToken: await this.sandboxTransportTokenText(revision),
+          });
+          if (status.state === "failed") {
+            const runtimeFailure = this.runtimeFailureEvidence(status.runtimeFailure);
+            if (runtimeFailure === undefined) {
+              throw new DependencyUnavailableError("Runtime failure status returned invalid data.");
+            }
+            throw new ActivationPendingError(
+              "CREDENTIAL_ACTIVATION_PENDING",
+              "The exact AgentRevision workload is not ready.",
+              runtimeFailure,
+            );
+          }
+          if (status.state !== "serving") {
+            throw new Error("The exact AgentRevision workload is not ready.");
+          }
         }
       }
     }
