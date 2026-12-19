@@ -380,6 +380,8 @@ function deploymentErrorMessage(code: string, agentId: string): string {
       return "The Agent Gateway was still not reachable through its route at the deployment deadline. Deploy again; if it keeps failing, ask an operator to check the gateway route and the Agent's Pods.";
     case "AGENT_GATEWAY_UNAUTHORIZED":
       return "The Agent Gateway refused its own CLI as unauthorized. Check that the Agent's Configuration sets gateway.auth.password to OPENCLAW_GATEWAY_PASSWORD (Enable gateway password access), then deploy again.";
+    case "WORKSPACE_NODE_SETUP_EXPIRED":
+      return "The workspace node pairing code expired before the runtime enrolled. Stop the Agent, remove the expired node setup Secret, then deploy again and keep the workspace storage.";
     case "KUBERNETES_API_UNAVAILABLE":
       return "The Kubernetes API was still unavailable at the deployment deadline. Deploy again; if it keeps failing, ask an operator to check the cluster's API server.";
     case "KUBERNETES_SECRET_WRITE_FORBIDDEN":

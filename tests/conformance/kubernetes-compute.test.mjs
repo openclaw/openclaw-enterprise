@@ -361,7 +361,10 @@ import {
   checkAgentScopedWorkspaceNodeIdentity,
   checkEnrolledWorkspaceNodePreservation,
   checkExpiredWorkspaceNodeSetup,
+  checkExpiredWorkspaceNodeSetupFailsReadiness,
+  checkExpiredWorkspaceNodeSetupObservationFailure,
   checkLegacyWorkspaceNodeRetirement,
+  checkWorkspaceNodeReadinessPreservesObservationFailure,
 } from "./kubernetes-workspace-node-cases.ts";
 import {
   checkGatewayPrivateStateClaimOwnership,
@@ -513,6 +516,21 @@ test(
 test(
   "preparation records an expired setup's redeemed device and renews only unredeemed setups",
   checkExpiredWorkspaceNodeSetup,
+);
+
+test(
+  "preparation preserves an observation failure and renews only a confirmed absent setup",
+  checkExpiredWorkspaceNodeSetupObservationFailure,
+);
+
+test(
+  "readiness fails an expired unrenewed setup with a named permanent code",
+  checkExpiredWorkspaceNodeSetupFailsReadiness,
+);
+
+test(
+  "readiness preserves an observation failure instead of naming an expiry",
+  checkWorkspaceNodeReadinessPreservesObservationFailure,
 );
 
 test(

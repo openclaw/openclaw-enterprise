@@ -14052,7 +14052,12 @@ export class KubernetesComputeDriver implements ComputeDriver {
       }
       // An expired setup may already have been redeemed before readiness
       // recorded its device. Re-minting would drop that completion, so record
-      // the device from the old setup first.
+      // the device from the old setup first. Only a server-confirmed absence
+      // re-mints below: the Gateway answers a successful empty status for an
+      // unknown or expired setup, so absence arrives as `undefined` rather than
+      // an error. Observation errors (a timeout, a cancelled pass, a malformed
+      // answer) are preserved, because replacing the setup could drop a
+      // redeemed-but-unrecorded completion (#8886).
       const observed =
         receiptDeviceId !== undefined
           ? { deviceId: receiptDeviceId }
@@ -14506,11 +14511,15 @@ export class KubernetesComputeDriver implements ComputeDriver {
     if (observation === undefined) {
       // No completion is visible: the setup was never redeemed, or its
       // completion aged out of native status retention. Preparation renews an
-      // expired setup; readiness does not.
+      // expired setup; readiness does not, so an expiry still visible here is a
+      // terminal, named failure instead of a retry loop (#8886).
       // TODO(workspace-node-enrollment): reconcile a completion missed beyond
-      // native status retention before enabling this path in published images.
+      // native status retention before treating this expiry as terminal.
       if (Number(read("expiresAtMs")) <= Date.now()) {
-        throw new Error("Workspace node setup expired without an observed enrollment.");
+        throw new ActivationFailedError(
+          "WORKSPACE_NODE_SETUP_EXPIRED",
+          "The workspace node pairing code expired before the runtime enrolled.",
+        );
       }
       recordWorkspaceNodeObservation("no confirmed device");
       return false;

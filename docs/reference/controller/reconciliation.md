@@ -232,7 +232,9 @@ its limit, deployment ends with `RUNTIME_CPU_STARVED`. Other failures that need 
 version fail it early too: `RUNTIME_MODEL_PROBE_TIMEOUT`,
 `RUNTIME_MODEL_PROBE_FAILED`, `RUNTIME_LOGIN_FAILED`, `RUNTIME_STARTUP_FAILED`,
 `RUNTIME_STATE_LOCK_UNVERIFIED`, and a workspace setup refusal (`WORKSPACE_SETUP_REFUSED`). A dedicated gateway that refuses its own in-Pod CLI as
-unauthorized fails activation at once with `AGENT_GATEWAY_UNAUTHORIZED`, and a `403` on a
+unauthorized fails activation at once with `AGENT_GATEWAY_UNAUTHORIZED`, an
+expired workspace node setup that readiness cannot renew fails at once with
+`WORKSPACE_NODE_SETUP_EXPIRED`, and a `403` on a
 private Secret write fails preparation or activation at once with
 [`KUBERNETES_SECRET_WRITE_FORBIDDEN`](../../guides/operate/troubleshooting.md#a-deployment-fails-because-kubernetes-refused-a-secret).
 A new version's immutable ConfigMap that differs from what Compute renders for it

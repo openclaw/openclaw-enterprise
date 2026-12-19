@@ -5,6 +5,8 @@ import {
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import type { createKubernetesClientConfiguration } from "../../apps/controller/src/drivers/kubernetes/client.ts";
 import type { GatewayNodeEnrollment } from "../../apps/controller/src/gateway/node-enrollment-client.ts";
+import { withComputeAbortSignal } from "../../apps/controller/src/drivers/compute/operation-context.ts";
+import { ActivationFailedError } from "../../packages/occ/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { admitLoggingConfiguration } from "../../packages/contracts/src/index.ts";
 import {
@@ -441,6 +443,261 @@ export async function checkExpiredWorkspaceNodeSetup() {
     assert.deepEqual(writes, redeemed ? ["3", "4"] : ["3"]);
     assert.equal(setups.length, redeemed ? 0 : 1);
   }
+}
+
+// The Gateway answers a successful, empty status when a setup is expired,
+// unknown, or never redeemed, so absence arrives as a reading rather than an
+// error. Preparation re-mints only on that confirmed absence. An observation
+// failure (a timeout, a cancelled pass, a malformed answer) is preserved, so a
+// completion the Gateway already redeemed but OCC has not recorded is never
+// dropped by replacing its setup (#8886).
+export async function checkExpiredWorkspaceNodeSetupObservationFailure() {
+  const setups: string[] = [];
+  const observed: string[] = [];
+  const failure = new Error("The Agent Gateway request timed out.");
+  const cancellation = new Error("revision preparation cancelled");
+  let answer: "failure" | "cancelled" | "absent" = "failure";
+  const { promise: observing, resolve: startedObservation } = Promise.withResolvers<AbortSignal>();
+  const driver = createWorkspaceNodeDriver({
+    async createSetup() {
+      setups.push("setup");
+      return { setupId: "setup-b", setupCode: "code-b", expiresAtMs: Date.now() + 600_000 };
+    },
+    async observeSetup(_url, setupId, signal) {
+      observed.push(setupId);
+      if (answer === "failure") {
+        throw failure;
+      }
+      if (answer === "cancelled") {
+        startedObservation(signal);
+        await new Promise<never>((_, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
+      }
+      return undefined;
+    },
+    async isConnected() {
+      assert.fail("The Driver must not probe an unredeemed node");
+    },
+  });
+  const revision = routedRevision(driver);
+  const namespace = {
+    name: kubernetesNamespaceName(revision.namespaceId),
+    plane: "execution",
+  } as const;
+  const name = driver["workspaceNodeName"](revision);
+  const encode = (value: string) => Buffer.from(value, "utf8").toString("base64");
+  let secret: WorkspaceNodeSecret = {
+    ...driver["manifest"](
+      "v1",
+      "Secret",
+      name,
+      driver["workspaceNodeOwnership"](revision),
+      namespace,
+    ),
+    type: "Opaque",
+    data: { setupId: encode("setup-a"), setupCode: encode("code-a"), expiresAtMs: encode("1") },
+  };
+  secret.metadata.uid = "observation-failure-uid";
+  secret.metadata.resourceVersion = "3";
+  const retained = structuredClone(secret);
+  const writes: (string | undefined)[] = [];
+  driver["reconcile"] = async () => {};
+  driver["gatewayReady"] = async () => true;
+  Object.assign(driver, {
+    apiClients: Promise.resolve({
+      core: {
+        async readNamespacedSecret() {
+          return structuredClone(secret);
+        },
+        async replaceNamespacedSecret({ name: target, body }: ReplaceSecret) {
+          assert.ok(body.metadata?.name && body.data);
+          assert.equal(body.kind, "Secret");
+          assert.equal(body.apiVersion, "v1");
+          assert.equal(body.type, "Opaque");
+          assert.equal(target, name);
+          assert.equal(body.metadata.resourceVersion, secret.metadata.resourceVersion);
+          writes.push(body.metadata.resourceVersion);
+          secret = {
+            apiVersion: body.apiVersion,
+            kind: body.kind,
+            metadata: {
+              ...body.metadata,
+              name: body.metadata.name,
+              resourceVersion: String(Number(body.metadata.resourceVersion) + 1),
+            },
+            type: body.type,
+            data: structuredClone(body.data),
+          };
+        },
+      },
+      networking: {
+        async readNamespacedNetworkPolicy() {
+          throw Object.assign(new Error("not found"), { statusCode: 404 });
+        },
+      },
+    }),
+  });
+  // A failed observation keeps its own error and leaves the expired setup in
+  // place; re-minting could replace a completion the Gateway already recorded.
+  await assert.rejects(
+    driver["prepareWorkspaceNode"](revision, namespace),
+    (error) => error === failure,
+  );
+  assert.deepEqual(observed, ["setup-a"]);
+  assert.deepEqual(writes, []);
+  assert.equal(setups.length, 0);
+  assert.deepEqual(secret, retained);
+
+  // A cancelled pass reports its own reason instead of renewing the setup.
+  answer = "cancelled";
+  const owner = new AbortController();
+  const preparation = withComputeAbortSignal(owner.signal, () =>
+    driver["prepareWorkspaceNode"](revision, namespace),
+  );
+  const signal = await observing;
+  assert.equal(signal.aborted, false);
+  owner.abort(cancellation);
+  await assert.rejects(preparation, (error) => error === cancellation);
+  assert.deepEqual(observed, ["setup-a", "setup-a"]);
+  assert.deepEqual(writes, []);
+  assert.equal(setups.length, 0);
+  assert.deepEqual(secret, retained);
+
+  // The Gateway's real answer for an expired, unredeemed setup is an empty
+  // status, and that confirmed absence renews the setup once.
+  answer = "absent";
+  assert.deepEqual(await driver["prepareWorkspaceNode"](revision, namespace), { name });
+  assert.deepEqual(observed, ["setup-a", "setup-a", "setup-a"]);
+  assert.deepEqual(writes, ["3"]);
+  assert.equal(setups.length, 1);
+  const data = Object.fromEntries(
+    Object.entries(secret.data).map(([key, value]) => [
+      key,
+      Buffer.from(value, "base64").toString(),
+    ]),
+  );
+  assert.equal(data.setupId, "setup-b");
+  assert.equal(data.setupCode, "code-b");
+  assert.ok(Number(data.expiresAtMs) > Date.now());
+  assert.equal(data.deviceId, undefined);
+  // The fresh setup is current, so a later pass neither reads nor mints again.
+  assert.deepEqual(await driver["prepareWorkspaceNode"](revision, namespace), { name });
+  assert.deepEqual(observed, ["setup-a", "setup-a", "setup-a"]);
+  assert.deepEqual(writes, ["3"]);
+  assert.equal(setups.length, 1);
+}
+
+// Readiness cannot renew a setup; an expiry still visible there is a named,
+// permanent failure with an actionable recovery, not a retry loop (#8886).
+export async function checkExpiredWorkspaceNodeSetupFailsReadiness() {
+  const observed: string[] = [];
+  const driver = createWorkspaceNodeDriver({
+    async createSetup() {
+      assert.fail("Readiness must not mint a workspace setup");
+    },
+    async observeSetup(_url, setupId) {
+      observed.push(setupId);
+      return undefined;
+    },
+    async isConnected() {
+      assert.fail("The Driver must not probe an unredeemed node");
+    },
+  });
+  const revision = routedRevision(driver);
+  const namespace = {
+    name: kubernetesNamespaceName(revision.namespaceId),
+    plane: "execution",
+  } as const;
+  const name = driver["workspaceNodeName"](revision);
+  const encode = (value: string) => Buffer.from(value, "utf8").toString("base64");
+  const secret: WorkspaceNodeSecret = {
+    ...driver["manifest"](
+      "v1",
+      "Secret",
+      name,
+      driver["workspaceNodeOwnership"](revision),
+      namespace,
+    ),
+    type: "Opaque",
+    data: { setupId: encode("setup-a"), setupCode: encode("code-a"), expiresAtMs: encode("1") },
+  };
+  secret.metadata.uid = "readiness-uid";
+  secret.metadata.resourceVersion = "3";
+  Object.assign(driver, {
+    apiClients: Promise.resolve({
+      core: {
+        async readNamespacedSecret() {
+          return structuredClone(secret);
+        },
+      },
+    }),
+  });
+  await assert.rejects(driver["workspaceNodeReady"](revision, namespace), (error) => {
+    assert.ok(error instanceof ActivationFailedError, String(error));
+    assert.equal(error.code, "WORKSPACE_NODE_SETUP_EXPIRED");
+    assert.match(error.message, /pairing code expired before the runtime enrolled/);
+    return true;
+  });
+  assert.deepEqual(observed, ["setup-a"]);
+}
+
+// Readiness observes a current setup too. Its observation failure keeps its own
+// error instead of becoming the permanent WORKSPACE_NODE_SETUP_EXPIRED failure,
+// so a Gateway outage cannot retire a setup that has not expired (#8886).
+export async function checkWorkspaceNodeReadinessPreservesObservationFailure() {
+  const observed: string[] = [];
+  const failure = new Error("The Agent Gateway request timed out.");
+  const driver = createWorkspaceNodeDriver({
+    async createSetup() {
+      assert.fail("Readiness must not mint a workspace setup");
+    },
+    async observeSetup(_url, setupId) {
+      observed.push(setupId);
+      throw failure;
+    },
+    async isConnected() {
+      assert.fail("The Driver must not probe an unredeemed node");
+    },
+  });
+  const revision = routedRevision(driver);
+  const namespace = {
+    name: kubernetesNamespaceName(revision.namespaceId),
+    plane: "execution",
+  } as const;
+  const name = driver["workspaceNodeName"](revision);
+  const encode = (value: string) => Buffer.from(value, "utf8").toString("base64");
+  const secret: WorkspaceNodeSecret = {
+    ...driver["manifest"](
+      "v1",
+      "Secret",
+      name,
+      driver["workspaceNodeOwnership"](revision),
+      namespace,
+    ),
+    type: "Opaque",
+    data: {
+      setupId: encode("setup-a"),
+      setupCode: encode("code-a"),
+      expiresAtMs: encode(String(Date.now() + 600_000)),
+    },
+  };
+  secret.metadata.uid = "readiness-observation-uid";
+  secret.metadata.resourceVersion = "3";
+  Object.assign(driver, {
+    apiClients: Promise.resolve({
+      core: {
+        async readNamespacedSecret() {
+          return structuredClone(secret);
+        },
+      },
+    }),
+  });
+  await assert.rejects(
+    driver["workspaceNodeReady"](revision, namespace),
+    (error) => error === failure,
+  );
+  assert.deepEqual(observed, ["setup-a"]);
 }
 
 export async function checkActivationWorkspaceNodeRefusals() {

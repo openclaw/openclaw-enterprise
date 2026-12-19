@@ -2981,6 +2981,7 @@ test("Every failed deployment code has its own message and next step", async () 
       "SECRET_BINDING_UNAVAILABLE",
       "SECRET_DRIVER_MISMATCH",
       "SERVICE_ACCOUNT_BACKEND_MISMATCH",
+      "WORKSPACE_NODE_SETUP_EXPIRED",
       "WORKSPACE_SETUP_REFUSED",
       "WORKSPACE_SETUP_UNSUPPORTED",
     ],
