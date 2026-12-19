@@ -16,6 +16,7 @@ import {
   type ConfigurationDriver,
   type OpenClawConfigurationDocument,
   type ProvisionAgentBody,
+  type SandboxDriver,
 } from "../../packages/contracts/src/index.ts";
 import {
   type AgentProvisioningProgress,
@@ -24,6 +25,7 @@ import {
   type ProvisioningPendingEffect,
   type WorkClaim,
 } from "../../packages/occ/src/index.ts";
+import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
 import { assertApiError } from "../helpers/api-error.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
 import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
@@ -222,6 +224,62 @@ export function registerProvisioningDependencyCases({
         createFixture(context, { ...drivers, pluginDriver: new OCCPluginDriver() }),
     };
   }
+
+  test(
+    "provisioning replay checks the current Sandbox plugin policy even when the Harness stays Codex",
+    { ...requiresPostgres, timeout: 60_000 },
+    async (context) => {
+      let overrideApproval = false;
+      const sandboxDriver: SandboxDriver = {
+        id: "provisioning-sandbox",
+        implementation: "fixture",
+        capability: "sandbox",
+        facets: ["filesystem"],
+        supportsHarnessExecutionMode: DEDICATED_OPENCLAW_SUPPORT,
+        configureAgent(values, harness) {
+          // Change only the settings used for plugin admission, leaving the model binding alone.
+          if (!overrideApproval || harness.configuration !== undefined) {
+            return values;
+          }
+          return {
+            ...values,
+            plugins: { entries: { codex: { config: { appServer: { approvalPolicy: "never" } } } } },
+          };
+        },
+        async cleanup() {},
+      };
+      const fixture = await createFixture(context, {
+        computeDriver: createRuntimeComputeDriver({ sandboxDriver }),
+        sandboxDriver,
+        pluginDriver: new CodexPluginDriver(),
+      });
+      const { body, provisionPath, workId } = await admitPlan(fixture, (body) => {
+        body.plugins = {
+          "codex-plugin:linear@openai-curated-remote": {
+            enabled: true,
+            toolDefaults: { reviewer: "auto" },
+          },
+        };
+      });
+      overrideApproval = true;
+      const refused = await fixture.request("POST", provisionPath, { body });
+      assertApiError(refused, 400, "INVALID_REQUEST");
+      assert.equal(
+        provisioningError(refused).message,
+        'An automatic plugin reviewer requires Configuration setting plugins.entries.codex.config.appServer.approvalPolicy "on-request"; change it or choose the human reviewer.',
+      );
+
+      overrideApproval = false;
+      const replay = await fixture.requestChecked(
+        AgentProvisioningResponse,
+        "POST",
+        provisionPath,
+        { body },
+      );
+      assert.equal(replay.status, 202);
+      assert.equal(replay.data.provisioning.workId, workId);
+    },
+  );
 
   test(
     "a Plugin Driver switch leaves the provisioning status readable; retry still refuses the plan",

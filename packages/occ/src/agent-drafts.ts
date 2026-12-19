@@ -56,6 +56,7 @@ import {
   type createAgentPluginValidation,
 } from "./agent-plugin-validation.ts";
 import { freezeConfigurationValues } from "./configuration-settings.ts";
+import { resolveConfiguredHarness } from "./configured-harness.ts";
 import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
 import { normalizeGatewayManagedMode, validExecutionMode } from "./agent-provisioning.ts";
@@ -619,7 +620,7 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
         principalId,
         plugins,
         pluginApprovers,
-        async () => (await savedConfiguration()).values,
+        async () => resolveConfiguredHarness((await savedConfiguration()).values),
       );
       const { sourceIds, stagedPluginIds } = await validatePluginSelection(
         state,
@@ -809,7 +810,7 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
         principalId,
         plugins,
         pluginApprovers,
-        () => values,
+        () => resolveConfiguredHarness(values),
       );
       const { stagedPluginIds } = await validatePluginSelection(
         state,
@@ -1060,7 +1061,7 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
         principalId,
         selections,
         pluginApprovers === null ? undefined : (pluginApprovers ?? agent.pluginApprovers),
-        async () => (await savedConfiguration()).values,
+        async () => resolveConfiguredHarness((await savedConfiguration()).values),
         agent,
         plugins === undefined ? "stored" : "request",
       );
