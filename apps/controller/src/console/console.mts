@@ -38,6 +38,7 @@ import {
   type AgentRecheckHandler,
 } from "./agents/detail.mjs";
 import { clearRuntimeDenials, forgetRuntimeDenials } from "./agents/logs.mjs";
+import { renderNativeReturnAccess } from "./agents/native-return.mjs";
 import {
   ASK_INSTALLATION_ADMINISTRATOR,
   askForGrant,
@@ -112,9 +113,10 @@ type ExternalAttempt = {
   attemptId: string;
 };
 type LoginMessage = string | ((password: boolean) => string);
+type NativeReturn = { userId: string; agentId: string; namespaceId: string };
 type SignInReturn =
   | { message: LoginMessage; destination: Intent | null }
-  | { attempt: ExternalAttempt; destination: Intent | null }
+  | { attempt: ExternalAttempt; destination: Intent | null; nativeReturn: NativeReturn | null }
   | null;
 type SignInConfirmation = "key" | { email: string };
 type NamespacePermissions = Static<typeof NamespaceCallerPermissionsResponse>["data"];
@@ -225,6 +227,9 @@ const restartSignIn = "Could not confirm sign-in in this tab. Start sign-in agai
 const oidcLabelsStorageKey = "occ.console.oidcLabels";
 const loginIntentLifetimeMs = 10 * 60 * 1000;
 let pendingIntent: Intent | null = null;
+// Keep only the destination across sign-in for the same account. The status API still
+// decides whether this session can open the Agent.
+let nativeReturn: NativeReturn | null = null;
 // A retained view revalidates each read it made. A paged read keeps its cursor, so it compares
 // data and meta, without the request ID that differs on every call.
 function readSignature(result: unknown, includeMeta = false) {
@@ -914,7 +919,7 @@ function takeSignInReturn(current: Route, nativeIntent: Intent | null): SignInRe
         }
       : rejected;
   }
-  const { route, label, attemptId, time, intent } = storedFields(stored);
+  const { route, label, attemptId, time, intent, nativeReturn: returned } = storedFields(stored);
   if (
     state !== "provider" ||
     !isProviderRoute(route) ||
@@ -932,9 +937,22 @@ function takeSignInReturn(current: Route, nativeIntent: Intent | null): SignInRe
     return rejected;
   }
   const age = typeof time === "number" ? Date.now() - time : NaN;
+  const fresh = age >= 0 && age <= loginIntentLifetimeMs;
+  const bound = responseFields(returned);
+  const destination = fresh && validIntent(intent) ? intent : null;
   return {
     attempt: { route, label, attemptId },
-    destination: age >= 0 && age <= loginIntentLifetimeMs && validIntent(intent) ? intent : null,
+    destination,
+    // The session check still binds it to the same account.
+    nativeReturn:
+      destination?.kind === "console" &&
+      typeof bound.userId === "string" &&
+      typeof bound.agentId === "string" &&
+      destination.feature === `agents/${bound.agentId}` &&
+      typeof bound.namespaceId === "string" &&
+      destination.namespaceId === bound.namespaceId
+        ? { userId: bound.userId, agentId: bound.agentId, namespaceId: bound.namespaceId }
+        : null,
   };
 }
 
@@ -1801,6 +1819,7 @@ function showLogin(message: LoginMessage = "", destination: Intent | null = null
             attemptId,
             time: Date.now(),
             intent: validIntent(destination) ? destination : null,
+            nativeReturn,
           });
           sessionStorage.setItem(signedInStorageKey, "provider");
           sessionStorage.setItem(externalAttemptStorageKey, attempt);
@@ -2113,6 +2132,7 @@ async function loadPage({
     pendingIntent = null;
   }
   if (nativeIntent !== null) {
+    nativeReturn = null;
     pendingIntent = nativeIntent;
   }
   let feedback: HTMLElement | undefined;
@@ -2590,6 +2610,7 @@ async function loadPage({
       pinnedSessionKey = confirmed.sessionKey;
       confirming = "key";
       pendingIntent = returning.destination;
+      nativeReturn = returning.nativeReturn;
     } catch (error) {
       if (lifetime.isCurrent(active)) {
         stopLoadingTimer();
@@ -2598,6 +2619,9 @@ async function loadPage({
       return;
     }
   }
+  // Only a denial of the Agent itself can use a native return. A later failure reading
+  // a revision, the Configuration or another resource keeps its own refusal.
+  let readingAgent = false;
   try {
     const hadSession = session !== null || pinnedSessionKey !== null || recalledSignedIn();
     const previousOwner = sessionOwnerKey(session);
@@ -2643,6 +2667,17 @@ async function loadPage({
     sessionResolved = true;
     rememberSignedIn(true);
     const owner = sessionOwnerKey(session);
+    if (nativeReturn && nativeReturn.userId !== session.user.id) {
+      // A different account must not inherit the resolved IDs after session expiry.
+      if (
+        pendingIntent?.kind === "console" &&
+        pendingIntent.feature === `agents/${nativeReturn.agentId}` &&
+        pendingIntent.namespaceId === nativeReturn.namespaceId
+      ) {
+        pendingIntent = null;
+      }
+      nativeReturn = null;
+    }
     // Drafts belong to the session that wrote them: a read retried after an unavailable check
     // keeps them (finding 1935); any other session clears them.
     if (!owner || draftUserId !== owner) {
@@ -2671,15 +2706,32 @@ async function loadPage({
         if (!lifetime.isCurrent(active)) {
           return;
         }
-        const target = {
+        const { agentId, namespaceId } = resolved;
+        const targetUrl = intentUrl({
           kind: "console",
-          feature: `agents/${resolved?.agentId}`,
-          namespaceId: resolved?.namespaceId,
+          feature: `agents/${agentId}`,
+          namespaceId,
           revision: null,
           tab: null,
-        };
+        });
+        // A return must identify a specific Agent. The Console also accepts unscoped
+        // links and the Create Agent route, neither of which is a native destination.
+        if (
+          !owner ||
+          !targetUrl ||
+          typeof agentId !== "string" ||
+          agentId === "new" ||
+          typeof namespaceId !== "string"
+        ) {
+          throw new Error("Invalid native Agent destination");
+        }
         pendingIntent = null;
-        replaceUrl(intentUrl(target) ?? "/console/agents");
+        nativeReturn = { userId: session.user.id, agentId, namespaceId };
+        // The return check just allowed this Agent, so a cached status denial is stale.
+        deniedReadsFor(owner).forget(
+          `/namespaces/${encodeURIComponent(namespaceId)}/agents/${encodeURIComponent(agentId)}/native-admin`,
+        );
+        replaceUrl(targetUrl);
       } catch (error) {
         if (!lifetime.isCurrent(active)) {
           return;
@@ -2696,6 +2748,13 @@ async function loadPage({
       replaceUrl(intentUrl(destination) ?? "/console/agents");
       void loadPage();
       return;
+    }
+    // A default Namespace or a later visit to the same Agent is not a native return.
+    if (
+      nativeReturn?.agentId !== current.agentId ||
+      nativeReturn?.namespaceId !== current.namespace
+    ) {
+      nativeReturn = null;
     }
     if (loadingTimer === null) {
       // The loading delay passed while the session was checked (or there was none): show
@@ -2790,7 +2849,9 @@ async function loadPage({
     let firstPermissions: NamespacePermissions | null = null;
     if (!scopedNamespaceUnavailable && current.feature !== "settings" && !current.creating) {
       if (agentPath !== null) {
+        readingAgent = true;
         firstAgent = (await request(agentPath)) as AgentRead;
+        readingAgent = false;
         confirmAgentPermissions = confirmForAgent(firstAgent);
       } else if (itemsPath !== null) {
         if (current.feature === "backends") {
@@ -3291,7 +3352,7 @@ async function loadPage({
           "Ask an Installation administrator to create a Namespace or to give you access to one, then Refresh.",
         );
       } else {
-        namespaceUnavailablePanel(shell.view);
+        showNativeReturnOrRefusal(current, shell.view, namespaceUnavailablePanel);
       }
       return;
     }
@@ -3751,7 +3812,8 @@ async function loadPage({
       // stored answer, asks it too. Neither is audited.
       settleNotAdministrator();
     }
-    shell = renderShell(privatePage);
+    const nativeDenial = readingAgent && status === 403 && nativeReturn !== null;
+    shell = renderShell(privatePage, false, nativeDenial ? { page: null } : undefined);
     if (current.agentId && status === 404 && current.namespace === null) {
       // A typed or shared link has no Namespace, so the console read the Agent in
       // the default selection. Agent IDs are unique: look in the others.
@@ -3849,6 +3911,9 @@ async function loadPage({
     }
     if (status === 403 && requestId) {
       shell.view.querySelector(".state-panel")!.append(requestIdDisclosure(requestId));
+    }
+    if (nativeDenial) {
+      showNativeReturnOrRefusal(current, shell.view);
     }
   } finally {
     stopLoadingTimer();
@@ -4009,6 +4074,40 @@ async function locateAgentNamespace(agentId: string, excluded: string | null) {
     candidates.length === probed.length &&
     results.every((result) => result.status === "rejected" && settledRefusal(result.reason));
   return { namespaceId: null, complete };
+}
+
+function showNativeReturnOrRefusal(
+  current: Route,
+  view: HTMLElement,
+  refuse?: (view: HTMLElement) => void,
+) {
+  const owner = sessionOwnerKey(session);
+  if (
+    !owner ||
+    !nativeReturn ||
+    nativeReturn.userId !== session?.user.id ||
+    nativeReturn.namespaceId !== current.namespace ||
+    nativeReturn.agentId !== current.agentId
+  ) {
+    refuse?.(view);
+    return;
+  }
+  // Keep the original Agent denial, including its request ID. Namespace refusals
+  // must wait until shown because they also update the header selector.
+  const denial = Array.from(view.childNodes);
+  const active = lifetime.capture();
+  const { namespaceId, agentId } = nativeReturn;
+  renderNativeReturnAccess(
+    {
+      request,
+      isCurrent: () => lifetime.isCurrent(active),
+      onExpired: showExpiredLogin,
+      deniedReads: deniedReadsFor(owner),
+    },
+    `/namespaces/${encodeURIComponent(namespaceId)}/agents/${encodeURIComponent(agentId)}`,
+    view,
+    () => (refuse ? refuse(view) : view.replaceChildren(...denial)),
+  );
 }
 
 function showAgentReadFailure(
@@ -4196,6 +4295,7 @@ async function revalidateMountedAgent(current: Route) {
     }
   };
   let checking = "session";
+  let readingAgent = false;
   const heading = app.querySelector<HTMLHeadingElement>(".content h1")!;
   const agentIdentity = app.querySelector<HTMLElement>(".content .page-meta-id");
   const diagnostics = state.diagnostics;
@@ -4279,14 +4379,21 @@ async function revalidateMountedAgent(current: Route) {
     if (!namespaces.some((item) => item.id === selectedNamespace)) {
       clearRetainedViewsForNamespace(selectedNamespace);
       resetReads();
-      namespaceUnavailablePanel(renderShell("agents", false, { page: null }).view);
+      const shell = renderShell("agents", false, { page: null });
+      showNativeReturnOrRefusal(current, shell.view, namespaceUnavailablePanel);
+      if (nativeReturn) {
+        shell.refresh.disabled = false;
+        shell.view.setAttribute("aria-busy", "false");
+      }
       return;
     }
     checking = "detail";
     shellUI.updateNamespaces(namespaces);
     const readDetails = async () => {
       const readStartedAt = performance.now();
+      readingAgent = true;
       const freshAgent = await request(path).catch(detailFailure);
+      readingAgent = false;
       if (!isCurrent()) {
         return;
       }
@@ -4522,7 +4629,13 @@ async function revalidateMountedAgent(current: Route) {
     if (isAccessRefusal(status)) {
       drafts.scope(selectedNamespace, agent.id).clear();
     }
-    showAgentReadFailure(selectedNamespace, error, { confirmAgentPermissions: true });
+    const refusal = showAgentReadFailure(selectedNamespace, error, {
+      confirmAgentPermissions: true,
+    });
+    if (readingAgent && status === 403 && nativeReturn) {
+      showNativeReturnOrRefusal(current, refusal);
+      refusal.setAttribute("aria-busy", "false");
+    }
   } finally {
     clearTimeout(stillChecking);
     clearStillChecking?.();
@@ -4762,6 +4875,7 @@ function showAdmissionUnavailable(
 async function logout() {
   loggingOut = true;
   pendingIntent = null;
+  nativeReturn = null;
   discardAttempt();
   clearDrafts();
   const active = resetReads();

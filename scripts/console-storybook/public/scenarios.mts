@@ -1818,6 +1818,44 @@ const authoredScenarios = {
     description:
       "A caller can deploy the draft but cannot edit the Configuration. The panel directs them to an editor and explains when to stop the Agent and wait for shutdown before deployment. No settings link is shown. API responses are simulated.",
   } satisfies LocalScenario,
+  nativeReturnUnreadableNamespace: {
+    group: "Components/Native admin",
+    name: "Native link without Namespace access",
+    path: `/console/#native-agent=${"c".repeat(32)}`,
+    deployed: true,
+    emptyNamespaces: true,
+    nativeAdmin: "available",
+    description:
+      "A caller who can open only this Agent's browser UI follows its native link. The Console offers Open Agent UI instead of a Namespace refusal. Nothing opens until the caller chooses it.",
+    steps: [
+      "Check that Open Agent UI appears, the Namespace selector shows Unavailable, and no Agent details appear.",
+      "Use Open Agent UI. It opens the simulated fixture in a new tab.",
+    ],
+    gap: "The fixture simulates the link lookup and access answers. It does not prove IAM decisions or the real native host.",
+  } satisfies LocalScenario,
+  nativeReturnUnreadableAgent: {
+    group: "Components/Native admin",
+    name: "Native link without Agent read",
+    path: `/console/#native-agent=${"c".repeat(32)}`,
+    deployed: true,
+    nativeAdmin: "available",
+    nativeAdminMode: "chat",
+    rules: [
+      {
+        suffix: "/agents/agt_00000000-0000-4000-8000-000000000001",
+        status: 403,
+        code: "FORBIDDEN",
+      },
+      { suffix: "/native-admin", skip: 1, status: 403, code: "FORBIDDEN" },
+    ],
+    description:
+      "An operator can read the Namespace and chat with this Agent but cannot read its details.",
+    steps: [
+      "Check that Open chat appears without opening a tab or showing Agent details.",
+      "Choose Refresh access. The simulated revocation removes Open chat and shows Access denied.",
+    ],
+    gap: "The fixture simulates the return, Agent read and status checks. It does not verify IAM.",
+  } satisfies LocalScenario,
   nativeDenied: {
     group: "Components/Native admin",
     name: "Denied and hidden",
