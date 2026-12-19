@@ -146,6 +146,527 @@ test("runtime container wire pages include escaped messages, cursor and HTTP met
   assert.ok(/row=\d+;/.test(download.text), "expected a fixture row in the download");
 });
 
+test("container log polls follow a clock step back without replaying the overlap", async () => {
+  const route = await logsRoute({ label: "container-clock-step" });
+  const time = (ns: number) => `2026-09-30T12:00:00.90000000${ns}Z`;
+  const rows = [3, 1].map((ns, index) => ({ time: time(ns), raw: `row=${index}; ready` }));
+  route.state.lines = rows;
+  const first = await readPage(route, {});
+  assert.deepEqual(rowIds(first.data), [0, 1]);
+  const unchanged = await readPage(route, { cursor: first.data.cursor });
+  assert.deepEqual(unchanged.data.records, []);
+
+  // The clock is still catching up. The new row falls between two delivered timestamps.
+  rows.push({ time: time(2), raw: "row=2; started" });
+  const growing = await readPage(route, { cursor: unchanged.data.cursor });
+  assert.deepEqual(rowIds(growing.data), [2]);
+  rows.push({ time: time(4), raw: "row=3; connected" });
+  const caughtUp = await readPage(route, { cursor: growing.data.cursor });
+  assert.deepEqual(rowIds(caughtUp.data), [3]);
+  const replay = await readPage(route, { cursor: caughtUp.data.cursor });
+  assert.deepEqual(replay.data.records, []);
+  const resized = await readPage(route, { tailLines: 5, cursor: replay.data.cursor });
+  assert.deepEqual(rowIds(resized.data), []);
+
+  // On a rolling tail the high timestamp drops out before the clock catches up.
+  route.state.lines = rows.slice(0, 2);
+  const full = await readPage(route, { tailLines: 2 });
+  assert.deepEqual(rowIds(full.data), [0, 1]);
+  assert.equal(gapCount(full.data, "window_exceeded"), 0);
+  const stable = await readPage(route, { tailLines: 2, cursor: full.data.cursor });
+  assert.deepEqual(stable.data.records, []);
+  route.state.lines = rows.slice(1, 3);
+  const rolled = await readPage(route, { tailLines: 2, cursor: full.data.cursor });
+  assert.deepEqual(rowIds(rolled.data), [2]);
+
+  route.state.lines = [rows[1]!, { time: time(1), raw: "row=2; started" }];
+  const sameTime = await readPage(route, { tailLines: 2, cursor: full.data.cursor });
+  assert.deepEqual(rowIds(sameTime.data), [2]);
+});
+
+test("container clock rollover keeps an already delivered high timestamp out of the next poll", async () => {
+  const route = await logsRoute({ label: "container-rolling-overlap" });
+  const start = Date.now() - 1000;
+  const rows = [3, 1, 2, 4].map((ms, i) => ({ time: iso(start + ms), raw: `row=${i}; logged` }));
+  route.state.lines = [rows[0]!, rows[3]!, rows[1]!];
+  const three = await readPage(route, { tailLines: 3 });
+  route.state.lines = [rows[3]!, rows[1]!, rows[2]!];
+  const shifted = await readPage(route, { tailLines: 3, cursor: three.data.cursor });
+  assert.deepEqual(rowIds(shifted.data), [2]);
+  const next = await readPage(route, { tailLines: 3, cursor: shifted.data.cursor });
+  assert.deepEqual(rowIds(next.data), []);
+  route.state.lines = [rows[0]!, rows[1]!, rows[2]!];
+  const short = await readPage(route, { tailLines: 5 });
+  route.state.lines = [rows[1]!, rows[2]!, rows[3]!];
+  const ordered = await readPage(route, { tailLines: 5, cursor: short.data.cursor });
+  assert.deepEqual(rowIds(ordered.data), [3]);
+  assert.equal(gapCount(ordered.data, "window_exceeded"), 0);
+  route.state.lines = [rows[0]!, rows[3]!, rows[1]!, rows[2]!];
+  const long = await readPage(route, { tailLines: 4 });
+  route.state.lines = [...route.state.lines.slice(1), { time: iso(start + 5), raw: "row=4; next" }];
+  const overlap = await readPage(route, { tailLines: 4, cursor: long.data.cursor });
+  assert.deepEqual(rowIds(overlap.data), [4]);
+  const uncut = await readPage(route, { tailLines: 5, cursor: long.data.cursor });
+  assert.equal(gapCount(uncut.data, "window_exceeded"), 0);
+  assert.ok(gapCount(overlap.data, "window_exceeded") > 0);
+});
+
+test("container clock rollover distinguishes ambiguous and unique short-tail matches", async (t) => {
+  const start = Date.parse("2026-09-30T12:09:50Z");
+  const row = (raw: string, second: number) => ({ time: iso(start + second * 1000), raw });
+  const high = row("H", 10);
+  const a = row("A", 5);
+  const b = row("B", 5);
+  const c = row("C", 6);
+  const tail = [b, b, b, b, c];
+  const check = async (before: LogLine[], after: LogLine[], expected: string[], gaps: number) => {
+    const reader = pollReader();
+    await reader.poll(before);
+    const page = await reader.poll(after);
+    assert.deepEqual(messages(page), expected);
+    assert.equal(gapCount(page, "window_exceeded"), gaps);
+    assert.deepEqual((await reader.poll(after)).records, []);
+  };
+
+  await t.test("one or two rows may overlap", () =>
+    check([high, a, b, b], tail, ["B", "B", "C"], 1),
+  );
+  await t.test("two or three rows may overlap", () => check([high, b, b, b], tail, ["B", "C"], 1));
+  await t.test("two distinct rows uniquely match", () => check([high, a, b], [a, b, c], ["C"], 0));
+  await t.test("one row alone cannot establish a positional skip", () =>
+    check([high, a, b], [b, b, c], ["C"], 1),
+  );
+  await t.test("a nonadjacent repeat permits a shorter overlap", () =>
+    check([high, a, b, a], [a, b, a, c], ["C"], 1),
+  );
+  await t.test("a one-row alternative can lie beyond eight stored shifts", () => {
+    const overlap = [b, ...range(8).map((i) => row(`item ${i}`, 5)), b];
+    return check([high, ...overlap], [...overlap, c], ["C"], 1);
+  });
+  await t.test("a repeated pair can also lie beyond eight stored shifts", () => {
+    const overlap = [a, b, ...range(8).map((i) => row(`item ${i}`, 5)), a, b];
+    return check([high, ...overlap], [...overlap, c], ["C"], 1);
+  });
+});
+
+test("container clock rollover does not hide a new row before a repeated pair", async () => {
+  const route = await logsRoute({ label: "container-repeated-overlap" });
+  const start = Date.now() - 1000;
+  const row = (id: number, ms = 1) => ({ time: iso(start + ms), raw: `row=${id}; event` });
+  route.state.lines = [row(0, 3), row(1), row(2), row(3)];
+  const initial = await readPage(route, { tailLines: 4 });
+  route.state.lines = [row(4), row(2), row(3), row(5, 2)];
+  const rotated = await readPage(route, { tailLines: 4, cursor: initial.data.cursor });
+  assert.deepEqual(rowIds(rotated.data), [4, 5]);
+  const pair = [row(1), row(2, 2)];
+  route.state.lines = [row(0, 3), ...pair, row(3), row(4), row(5), row(6), row(7), ...pair];
+  const full = await readPage(route, { tailLines: 10 });
+  route.state.lines = [...route.state.lines.slice(1), row(8, 3)];
+  const long = await readPage(route, { tailLines: 10, cursor: full.data.cursor });
+  assert.deepEqual(rowIds(long.data), [8]);
+  route.state.lines = [row(0, 3), row(1), row(2, 3)];
+  const prior = await readPage(route, { tailLines: 3 });
+  route.state.lines = [row(1), row(2, 3), row(0, 3)];
+  const caughtUp = await readPage(route, { tailLines: 3, cursor: prior.data.cursor });
+  assert.deepEqual(rowIds(caughtUp.data), [0]);
+});
+
+test("container follow ignores changes to prepended history before a verified overlap", async () => {
+  const reader = pollReader();
+  const now = Date.parse("2026-09-30T12:10:00Z");
+  const rows = [-5500, -4500, -1000, -2000, -4500].map((ms, i) => ({
+    time: iso(now + ms),
+    raw: `row=${i}; event`,
+  }));
+  await reader.poll(rows.slice(0, 3));
+  assert.deepEqual(rowIds(await reader.poll(rows.slice(2, 4))), [3]);
+  assert.deepEqual(rowIds(await reader.poll(rows.slice(1))), [4]);
+  // Rounding the same checkpoint read outward now brings back one more old row.
+  assert.deepEqual((await reader.poll(rows, { elapsed: 200 })).records, []);
+  assert.deepEqual((await reader.poll(rows.slice(1), { elapsed: 1000 })).records, []);
+});
+
+test("container full tails handle a first backward step at the delivered frontier", async () => {
+  const now = Date.parse("2026-09-30T12:10:00Z");
+  const a = { time: iso(now - 2000), raw: "A" };
+  const b = { time: iso(now - 1000), raw: "B" };
+  const c = { time: iso(now - 1500), raw: "C" };
+  const options = { query: { tailLines: 2 } };
+  const reader = pollReader();
+  assert.deepEqual(await reader.shown([a, b], options), ["A", "B"]);
+  assert.deepEqual(await reader.shown([b, c], options), ["C"]);
+  assert.deepEqual((await reader.poll([b, c], options)).records, []);
+
+  // A clipped group of identical rows cannot establish which B survived.
+  const ambiguous = pollReader();
+  await ambiguous.poll([b, b], options);
+  const changed = await ambiguous.poll([b, c], options);
+  assert.equal(gapCount(changed, "window_exceeded"), 1);
+  assert.deepEqual((await ambiguous.poll([b, c], options)).records, []);
+});
+
+test("container clock rollover advances on a full tail beyond the stored hash count", async () => {
+  const route = await logsRoute({ label: "container-rolling-large" });
+  const start = Date.now() - 1000;
+  const row = (id: number, ms: number) => ({ time: iso(start + ms), raw: `row=${id}; event` });
+  for (const tailLines of [9, 200]) {
+    route.state.lines = range(tailLines).map((i) => row(i, i + 10));
+    const initial = await readPage(route, { tailLines });
+    route.state.lines = [...route.state.lines.slice(1), row(tailLines, 1)];
+    const stepped = await readPage(route, { tailLines, cursor: initial.data.cursor });
+    assert.deepEqual(rowIds(stepped.data), [tailLines]);
+    route.state.lines = [
+      ...route.state.lines.slice(2),
+      row(tailLines + 1, 2),
+      row(tailLines + 2, 3),
+    ];
+    const next = await readPage(route, { tailLines, cursor: stepped.data.cursor });
+    assert.deepEqual(rowIds(next.data), [tailLines + 1, tailLines + 2]);
+  }
+});
+
+test("container checkpoint recovery accounts for prior Driver cuts and full tails", async (t) => {
+  const start = Date.parse("2026-09-30T12:09:48Z");
+  const row = (raw: string, second: number) => ({ time: iso(start + second * 1000), raw });
+  const high = row("H", 12);
+  const a = row("A", 8);
+  const b = row("B", 9);
+  const partial = row("P", 5);
+  const next = [a, b, row("C", 13)];
+  const check = async (before: LogLine[], tailLines: number, gaps: number, truncated = false) => {
+    const reader = pollReader();
+    const first = await reader.poll(before, {
+      query: { tailLines: Math.max(before.length, tailLines) },
+      truncated,
+    });
+    const query = { tailLines };
+    const page = await reader.poll(next, { query, elapsed: 1000 });
+    if (truncated) {
+      // At second 13 the overlap starts at 7. P was never delivered and is now outside it.
+      assert.equal(gapCount(first, "truncated"), 1);
+      assert.ok(!messages(first).includes("P"));
+      assert.equal(reader.requests.at(-1)?.sinceSeconds, 6);
+    }
+    assert.deepEqual(messages(page), ["C"]);
+    assert.equal(gapCount(page, "window_exceeded"), gaps);
+    assert.deepEqual((await reader.poll(next, { query, elapsed: 2000 })).records, []);
+  };
+
+  await t.test("a unique suffix does not account for P", () =>
+    check([high, a, b, partial], 4, 1, true),
+  );
+  // The narrowed read also excludes X, so only the timestamp frontier matches.
+  await t.test("a covered frontier does not account for P", () =>
+    check([high, a, row("X", 6), b, partial], 5, 1, true),
+  );
+  await t.test("a short uncut suffix accounts for the overlap", () => check([high, a, b], 4, 0));
+  await t.test("a full suffix reports one gap", () => check([high, a, b], 3, 1));
+  // Dropping nine rows exceeds the signed shifts. The frontier is still present.
+  const long = [...range(9).map((i) => row(`H${i}`, 12)), a, b];
+  await t.test("a short uncut frontier needs no gap", () => check(long, 4, 0));
+  await t.test("a full frontier reports one gap", () => check(long, 3, 1));
+});
+
+test("container clock rollover retains progress until a Driver byte cut clears", async () => {
+  const reader = pollReader();
+  const now = Date.parse("2026-09-30T12:10:00Z");
+  const rows = [0, 2, 1, 3].map((ms, i) => ({ time: iso(now + ms), raw: `row=${i}; event` }));
+  const cut = { truncated: true };
+  const first = await reader.poll(rows, cut);
+  assert.deepEqual(rowIds(first), [0, 1, 2]);
+  for (const elapsed of [500, 1500, 3500]) {
+    const replay = await reader.poll(rows, { ...cut, elapsed });
+    assert.deepEqual(rowIds(replay), []);
+    assert.equal(gapCount(replay, elapsed < 3500 ? "truncated" : "window_exceeded"), 1);
+  }
+  assert.equal(reader.position.lastTime, null);
+  const next = await reader.poll([{ time: iso(now + 4000), raw: "row=4; new" }], { elapsed: 4500 });
+  assert.deepEqual(rowIds(next), [4]);
+});
+
+test("container clock rollover skips a repeated byte cut inside the overlap", async () => {
+  const reader = pollReader();
+  const start = Date.parse("2026-09-30T12:09:50Z");
+  const cut = [10, 5, 4].map((second, index) => ({
+    time: iso(start + second * 1000),
+    raw: `row=${index}; event`,
+  }));
+  assert.deepEqual(rowIds(await reader.poll(cut, { truncated: true })), [0, 1]);
+  // Resetting too early would put second 10 back in the next read.
+  const recent = await reader.poll(cut, { truncated: true, elapsed: 500 });
+  assert.deepEqual(rowIds(recent), []);
+  assert.equal(gapCount(recent, "truncated"), 1);
+  // Even the earlier partial row is newer than the next read's floor (second 3).
+  const stalled = await reader.poll(cut, { truncated: true, elapsed: 3500 });
+  assert.deepEqual(
+    stalled.records.map((record) => [
+      record.type === "gap" ? record.reason : record.type,
+      record.time,
+    ]),
+    [["window_exceeded", cut[2]!.time]],
+  );
+  const next = await reader.poll([{ time: iso(start + 14_000), raw: "row=3; new" }], {
+    elapsed: 4500,
+  });
+  assert.equal(reader.requests.at(-1)?.sinceSeconds, 3);
+  assert.deepEqual(rowIds(next), [3]);
+});
+
+test("container log polls discard the time bound on a mid-read instance change", async () => {
+  const now = Date.parse("2026-09-30T12:10:00Z");
+  const rows = [{ time: iso(now - 1500), raw: "row=1; replacement" }];
+  for (const change of ["uid", "restart"]) {
+    const reader = pollReader();
+    await reader.poll([{ time: iso(now - 500), raw: "row=0; initial" }], {
+      query: { sinceSeconds: 1 },
+    });
+    const uid = randomUUID();
+    const stream = change === "uid" ? { podUid: uid } : { restartCount: 1 };
+    const replaced = await reader.poll(rows, { stream });
+    assert.equal(gapCount(replaced, "stream_replaced"), 1);
+    assert.deepEqual(rowIds(replaced), [1]);
+    const pod = change === "uid" ? { uid } : { restartCount: 1 };
+    assert.deepEqual((await reader.poll(rows, { pod })).records, []);
+  }
+});
+
+test("container log polls advance past a Driver cut without widening the requested window", async () => {
+  const reader = pollReader();
+  const start = Date.parse("2026-09-30T12:10:00Z");
+  const rows = [-1000, -900, -800, -700, -1100, 0, 100].map((ms, i) => ({
+    time: iso(start + ms),
+    raw: `row=${i}; event`,
+  }));
+  const tailLines = 6;
+  const cut = await reader.poll(rows.slice(0, 4), {
+    query: { sinceSeconds: 1, tailLines },
+    truncated: true,
+  });
+  assert.deepEqual(rowIds(cut), [0, 1, 2]);
+  // The tail rolls past row 0. The overlap now includes row 4, which was
+  // outside the original second despite occurring after the cut row.
+  const next = await reader.poll(rows.slice(1), { query: { tailLines }, elapsed: 200 });
+  assert.deepEqual(rowIds(next), [3, 5, 6]);
+});
+
+test("container clock rollover keeps a confirmed tail through a quiet poll", async () => {
+  const reader = pollReader();
+  const start = Date.parse("2026-09-30T12:09:57Z");
+  const rows = [3, 1, 2, 1.5].map((second, index) => ({
+    time: iso(start + second * 1000),
+    raw: `row=${index}; event`,
+  }));
+  assert.deepEqual(rowIds(await reader.poll(rows.slice(0, 3))), [0, 1, 2]);
+  assert.deepEqual((await reader.poll(rows.slice(1, 3))).records, []);
+  assert.deepEqual(rowIds(await reader.poll(rows.slice(1))), [3]);
+  assert.deepEqual((await reader.poll(rows.slice(1))).records, []);
+});
+
+test("container log polls resume bounded reads when a roll restores ordered progress", async () => {
+  const reader = pollReader();
+  const now = Date.parse("2026-09-30T12:10:00Z");
+  const rows = [-2000, -4000, -3000, 0].map((ms, i) => ({
+    time: iso(now + ms),
+    raw: `row=${i}; event`,
+  }));
+  await reader.poll(rows.slice(0, 3), { query: { sinceSeconds: 3600 } });
+  assert.deepEqual(rowIds(await reader.poll(rows.slice(1))), [3]);
+  const quiet = await reader.poll(rows.slice(-1), { elapsed: 1000 });
+  assert.equal(reader.requests.at(-1)?.sinceSeconds, 3);
+  assert.deepEqual(quiet.records, []);
+});
+
+test("container log polls keep a reordered prefix across an empty read until replacement", async () => {
+  const reader = pollReader();
+  const start = Date.parse("2026-09-30T12:09:50Z");
+  const rows = [10, 5].map((second, i) => ({
+    time: iso(start + second * 1000),
+    raw: `row=${i}; event`,
+  }));
+  assert.deepEqual(rowIds(await reader.poll(rows)), [0, 1]);
+  const quiet = await reader.poll([]);
+  assert.deepEqual(rowIds(await reader.poll(rows)), []);
+  assert.deepEqual(quiet.records, []);
+  rows.push({ time: iso(start + 6000), raw: "row=2; appended" });
+  assert.deepEqual(rowIds(await reader.poll(rows)), [2]);
+
+  // An empty response that reports a restart must not carry the old position.
+  const replaced = await reader.poll([], { stream: { restartCount: 1 } });
+  assert.equal(gapCount(replaced, "stream_replaced"), 1);
+  assert.deepEqual(rowIds(await reader.poll(rows, { pod: { restartCount: 1 } })), [0, 1, 2]);
+});
+
+test("container clock rollover keeps the quiet overlap on an initially empty relative read", async () => {
+  const reader = pollReader();
+  await reader.poll([], { query: { sinceSeconds: 1 } });
+  // The Driver is two seconds behind the controller, and logged after the first read.
+  const time = new Date(reader.position.issuedAt - 1900).toISOString();
+  const next = await reader.poll([{ time, raw: "row=0; new" }], { elapsed: 200 });
+  assert.equal(reader.requests.at(-1)?.sinceSeconds, 3);
+  assert.deepEqual(rowIds(next), [0]);
+});
+
+test("container clock rollover issues reusable cursors for long names and irregular timestamps", async () => {
+  const reader = pollReader();
+  const pod = { name: "a".repeat(253), container: "b".repeat(253), uid: randomUUID() };
+  const now = Date.now();
+  const group = (offset: number) =>
+    range(16).map((i) => ({ time: iso(now + offset), raw: `row=${i}; event` }));
+  const initial = group(-1000);
+  await reader.poll(initial, { pod });
+  const reordered = [...initial, ...group(0), ...group(-500)];
+  const page = await reader.poll(reordered, { pod });
+  assert.ok(page.cursor && page.cursor.split(".")[1]!.length <= 1900);
+  assert.deepEqual((await reader.poll(reordered, { pod })).records, []);
+
+  const irregular = pollReader();
+  const row = [{ time: "2026-09-30T12:00:00+00:00", raw: "row=0; ready" }];
+  await irregular.poll(row);
+  assert.ok(irregular.position);
+});
+
+test("container log polls bound the cursor after hash recovery on a growing page", async () => {
+  const time = "2026-09-30T12:09:59.123456789Z";
+  const anchors = [pemBegin, pemEnd, ...range(14).map((i) => `anchor ${i}`)].map((raw) => ({
+    time,
+    raw,
+  }));
+  const row = (id: number, stamp = time) => ({
+    time: stamp,
+    raw: `[info] row=${id}; process arguments: ${'"'.repeat(3000)}`,
+  });
+  const rows = range(150).map((i) => row(i));
+  // With 48 UID characters the second cut needs compaction; with 64 both do.
+  for (const length of [48, 64]) {
+    const reader = pollReader();
+    const pod = {
+      name: "a".repeat(253),
+      container: "b".repeat(253),
+      uid: "c".repeat(length),
+      restartCount: 123,
+    };
+    // A clipped group can identify distinct new text by hash, but not by position.
+    await reader.poll(anchors, { pod, query: { tailLines: anchors.length } });
+    const options = { pod, query: { tailLines: 250 } };
+    const first = await reader.poll([...anchors, ...rows], options);
+    assert.ok(first.cursor && first.cursor.split(".")[1]!.length <= 1900);
+    const grown = [
+      ...anchors,
+      ...rows,
+      ...range(4).map((i) => row(150 + i, iso(Date.parse(time) - 10))),
+      row(154),
+    ];
+    assert.ok(rawBytes(grown) < 1024 * 1024);
+    const second = await reader.poll(grown, options);
+    assert.equal(second.truncated, true);
+    assert.ok(second.cursor && second.cursor.split(".")[1]!.length <= 1900);
+    // A v2 reader must see incomplete history, never a null count or positional proof.
+    const wire = cursorPayload(second.cursor);
+    assert.ok(typeof wire === "object" && wire !== null && "fn" in wire);
+    assert.ok(typeof wire.fn === "number" && wire.fn > reader.position.lastHashes.length);
+    assert.ok(!("fc" in wire) || wire.fc !== true);
+    assert.equal(reader.position.frontierCount, null);
+    const last = await reader.poll(grown, options);
+    assert.deepEqual([...rowIds(first), ...rowIds(second), ...rowIds(last)], range(155));
+    const rolled = await reader.poll([...grown.slice(1), row(155)], options);
+    assert.deepEqual(rowIds(rolled), [155]);
+
+    // Neither compaction nor a later same-time roll proves a forgotten row new.
+    for (const cursor of [second.cursor, rolled.cursor]) {
+      assert.ok(cursor);
+      const changed = await reader.poll([rows[0]!, row(156, iso(reader.position.issuedAt))], {
+        pod,
+        query: { ...options.query, cursor },
+      });
+      assert.deepEqual(rowIds(changed), [156]);
+      assert.equal(gapCount(changed, "window_exceeded"), 1);
+    }
+  }
+});
+
+test("container log polls deliver appends older than a preexisting cursor", async (t) => {
+  freezeClock(t);
+  const route = await logsRoute({ label: "container-clock-overlap" });
+  const start = Date.now() - 1000;
+  const row = (n: number, ms: number) => ({ time: iso(start + ms), raw: `row=${n}; event` });
+  route.state.lines = [row(0, 1)];
+  const initial = await readPage(route, {});
+  route.state.lines.push(row(1, -1), row(2, 1));
+  const stepped = await readPage(route, { cursor: initial.data.cursor });
+  assert.deepEqual(rowIds(stepped.data), [1, 2]);
+  // Earlier than the prior delivered line, but still inside the read window.
+  route.state.lines.push(row(3, -1500));
+  const appended = await readPage(route, { cursor: stepped.data.cursor });
+  assert.deepEqual(rowIds(appended.data), [3]);
+  const repeated = await readPage(route, { cursor: appended.data.cursor });
+  assert.deepEqual(repeated.data.records, []);
+  route.state.lines = [row(3, -1500), row(4, -1400), row(5, -1300)];
+  const rolled = await readPage(route, { cursor: repeated.data.cursor });
+  assert.deepEqual(rowIds(rolled.data), [4, 5]);
+  const stable = await readPage(route, { cursor: rolled.data.cursor });
+  assert.deepEqual(rowIds(stable.data), []);
+});
+
+test("container log polls preserve progress across a page cut after a clock step back", async () => {
+  const route = await logsRoute({
+    label: "container-clock-step-cut",
+    state: { podUid: randomUUID(), restartCount: 123 },
+    wrap(driver) {
+      const describe = driver.describeAgentRuntime!.bind(driver);
+      const name = "a".repeat(253);
+      const container = "b".repeat(253);
+      return {
+        ...driver,
+        async describeAgentRuntime(...args) {
+          const described = await describe(...args);
+          return {
+            ...described,
+            pods: described.pods.map((p) => ({
+              ...p,
+              name,
+              containers: p.containers.map((c) => ({ ...c, name: container })),
+            })),
+            sources: described.sources.map((s) => ({
+              ...s,
+              pods: s.pods.map((p) => ({ ...p, name, container })),
+            })),
+          };
+        },
+      };
+    },
+  });
+  const now = Date.now();
+  const stamp = (ms: number) => iso(now + ms).replace("Z", "123456Z");
+  const anchors = [
+    { time: stamp(-1300), raw: pemBegin },
+    { time: stamp(-1250), raw: pemEnd },
+    ...range(16).map((i) => ({ time: stamp(-1200), raw: `row=${250 + i}; anchor` })),
+  ];
+  route.state.lines = anchors;
+  const initial = await readPage(route, { tailLines: 250 });
+  const rows = Array.from({ length: 200 }, (_, i) => ({
+    time: stamp(-1000),
+    raw: `[info] row=${i}; process arguments: ${'"'.repeat(3000)}`,
+  }));
+  route.state.lines = [...anchors, ...rows];
+  const result = await drain(route, {
+    tailLines: 250,
+    cursor: initial.data.cursor,
+    onPage(response, page) {
+      assert.ok(response.data.cursor && response.data.cursor.split(".")[1]!.length <= 1900);
+      if (page === 0) {
+        assert.equal(response.data.truncated, true);
+        route.state.lines.push({ time: iso(now - 1300), raw: "row=200; appended" });
+        assert.ok(rawBytes(route.state.lines) < 1024 * 1024);
+      }
+    },
+  });
+  assert.ok(result.pages >= 3);
+  assert.deepEqual(result.rows, range(201));
+  const repeated = await readPage(route, { cursor: result.cursor, tailLines: 250 });
+  assert.deepEqual(rowIds(repeated.data), []);
+});
+
 test("runtime container checkpoint suffixes survive append-only growth to a full tail", async () => {
   for (const { tail, identical } of [
     { tail: 100, identical: false },
@@ -531,6 +1052,30 @@ test("container byte-window checkpoints retain the pre-cut deduplication baselin
     },
   });
   assert.deepEqual(rows, range(60));
+
+  // An empty replacement cannot prove that a restored anchor is new.
+  const first = await cutPage(route, { tailLines: 100, cursor: initial.data.cursor });
+  route.state.lines = [];
+  const empty = await readPage(route, { tailLines: 100, cursor: first.data.cursor });
+  const stillEmpty = await readPage(route, { tailLines: 100, cursor: empty.data.cursor });
+  assert.deepEqual(stillEmpty.data.records, []);
+  route.state.lines = [anchor];
+  const restored = await readPage(route, { tailLines: 100, cursor: empty.data.cursor });
+  assert.deepEqual(lineRecords(restored.data), []);
+});
+
+test("container log polls keep the delivered frontier after a shortened overlap", async () => {
+  const route = await logsRoute({ label: "container-short-overlap" });
+  const start = Date.now() - 1000;
+  const rows = wireContainerRows(iso(start)).map((line, i) => ({ ...line, time: iso(start + i) }));
+  route.state.lines = rows;
+  const first = await cutPage(route, { tailLines: 100 });
+  route.state.lines = rows.slice(0, 1);
+  const short = await readPage(route, { tailLines: 100, cursor: first.data.cursor });
+  assert.deepEqual(rowIds(short.data), []);
+  route.state.lines = rows;
+  const next = await readPage(route, { tailLines: 100, cursor: short.data.cursor });
+  assert.deepEqual([...rowIds(first.data), ...rowIds(next.data)], range(60));
 });
 
 test("container byte-window progress does not cross UID or restart changes", async () => {
@@ -687,44 +1232,197 @@ test("container checkpoints preserve the existing overlap through backend proces
   assert.deepEqual([...rowIds(first.data), ...rowIds(next.data)], range(60));
 });
 
+async function filteredContainerLogs(skew: number) {
+  const reads: { sinceSeconds: number; count: number }[] = [];
+  const route = await logsRoute({
+    label: "container-relative-window",
+    wrap: (underlying) => {
+      assert.ok(underlying.readAgentRuntimeLogs);
+      const read = underlying.readAgentRuntimeLogs.bind(underlying);
+      return {
+        ...underlying,
+        async readAgentRuntimeLogs(binding, request) {
+          const chunk = await read(binding, request);
+          if (request.sinceSeconds === undefined) {
+            return chunk;
+          }
+          const floor = Date.now() - skew - request.sinceSeconds * 1000;
+          const lines = chunk.lines.filter(
+            ({ time }) => time === null || Date.parse(time) >= floor,
+          );
+          reads.push({ sinceSeconds: request.sinceSeconds, count: lines.length });
+          return { ...chunk, lines };
+        },
+      };
+    },
+  });
+  return { ...route, reads };
+}
+
+test("container follow separates the checkpoint read floor from the delivery bound", async () => {
+  for (const bounded of [false, true]) {
+    const route = await filteredContainerLogs(0);
+    const now = Date.now();
+    const earlier = iso(now - 4500);
+    route.state.lines = [
+      { time: earlier, raw: "row=0; history" },
+      { time: iso(now - 1000), raw: "row=1; start" },
+    ];
+    const first = await readPage(route, bounded ? { sinceSeconds: 3 } : {});
+    assert.deepEqual(rowIds(first.data), bounded ? [1] : [0, 1]);
+    route.state.lines.push({ time: iso(now - 2000), raw: "row=2; step" });
+    const step = await readPage(route, { cursor: first.data.cursor });
+    assert.deepEqual(rowIds(step.data), [2]);
+
+    // The wider reread includes both the old prefix and an append at the same
+    // earlier time. Only an explicit query bound should exclude the append.
+    route.state.lines.push({ time: earlier, raw: "row=3; appended" });
+    const next = await readPage(route, { cursor: step.data.cursor });
+    assert.deepEqual(rowIds(next.data), bounded ? [] : [3]);
+    assert.equal(gapCount(next.data, "window_exceeded"), 0);
+    const replay = await readPage(route, { cursor: next.data.cursor });
+    assert.deepEqual(replay.data.records, []);
+    assert.deepEqual(
+      route.reads.slice(-3).map(({ count }) => count),
+      [2, 4, 4],
+    );
+  }
+});
+
+test("container ordered follow rereads only the overlap after an hour-long query", async () => {
+  const route = await filteredContainerLogs(0);
+  const now = Date.now();
+  const last = now - 10_000;
+  route.state.lines = range(150).map((i) => ({
+    time: iso(last - (149 - i) * 10_000),
+    raw: `row=${i}; ${"x".repeat(2048)}`,
+  }));
+  const first = await readPage(route, { sinceSeconds: 3600 });
+  assert.deepEqual(rowIds(first.data), range(150));
+  const quiet = await readPage(route, { cursor: first.data.cursor });
+  assert.deepEqual(quiet.data.records, []);
+  assert.ok(route.reads[1]!.sinceSeconds <= Math.ceil((Date.now() - last) / 1000) + 2);
+
+  // The previous 150 rows age out of the overlap once the new row is delivered.
+  const appended = Date.now();
+  route.state.lines.push({ time: iso(appended), raw: "row=150; new" });
+  const next = await readPage(route, { cursor: quiet.data.cursor });
+  assert.deepEqual(rowIds(next.data), [150]);
+  const unchanged = await readPage(route, { cursor: next.data.cursor });
+  assert.deepEqual(unchanged.data.records, []);
+  assert.equal(route.reads[0]!.sinceSeconds, 3600);
+  assert.ok(route.reads[3]!.sinceSeconds <= Math.ceil((Date.now() - appended) / 1000) + 2);
+  assert.deepEqual(
+    route.reads.map(({ count }) => count),
+    [150, 1, 2, 1],
+  );
+
+  // A visible step restores the interval. Its older history precedes the
+  // signed overlap and must not replay when the next append arrives.
+  route.state.lines.push({ time: iso(appended - 1000), raw: "row=151; step" });
+  const step = await readPage(route, { cursor: unchanged.data.cursor });
+  assert.deepEqual(rowIds(step.data), [151]);
+  route.state.lines.push({ time: iso(appended - 8000), raw: "row=152; earlier" });
+  const wider = await readPage(route, { cursor: step.data.cursor });
+  assert.deepEqual(rowIds(wider.data), [152]);
+  assert.equal(gapCount(wider.data, "window_exceeded"), 0);
+});
+
 test("container checkpoint windows remain stable when relative seconds round outward", async (t) => {
   freezeClock(t);
   for (const skew of [0, 2000]) {
-    const route = await logsRoute({
-      label: "container-relative-window",
-      wrap: (underlying) => {
-        assert.ok(underlying.readAgentRuntimeLogs);
-        const read = underlying.readAgentRuntimeLogs.bind(underlying);
-        return {
-          ...underlying,
-          async readAgentRuntimeLogs(binding, request) {
-            const chunk = await read(binding, request);
-            if (request.sinceSeconds === undefined) {
-              return chunk;
-            }
-            const floor = Date.now() - skew - request.sinceSeconds * 1000;
-            return {
-              ...chunk,
-              lines: chunk.lines.filter(({ time }) => time === null || Date.parse(time) >= floor),
-            };
-          },
-        };
-      },
-    });
+    const route = await filteredContainerLogs(skew);
     const now = Date.now();
     const rows = wireContainerRows(iso(now - (skew === 0 ? 1000 : 11000)));
     route.state.lines = [
       { time: iso(now - skew - 10050), raw: gatewayJson("older than original window") },
-      ...rows,
+      ...rows.slice(0, 4),
+      { time: iso(now - skew - 10050), raw: gatewayJson("clock stepped back") },
+      ...rows.slice(4),
+      { time: iso(now - skew - 10050), raw: gatewayJson("row=60; historical suffix") },
     ];
-    const first = await cutPage(route, { tailLines: 61, sinceSeconds: 10 });
+    const first = await cutPage(route, { tailLines: 64, sinceSeconds: 10 });
     // A fraction of a second passes, so the resumed relative window rounds outward.
     t.mock.timers.tick(400);
-    const rest = await readPage(route, { tailLines: 61, cursor: first.data.cursor });
+    const rest = await readPage(route, { tailLines: 64, cursor: first.data.cursor });
     assert.equal(rest.data.truncated, false);
     assert.deepEqual([...rowIds(first.data), ...rowIds(rest.data)], range(60));
     assert.equal(gapCount(rest.data, "window_exceeded"), 0);
+    const stable = await readPage(route, { tailLines: 64, cursor: rest.data.cursor });
+    assert.deepEqual(rowIds(stable.data), []);
+    route.state.lines = [
+      { time: iso(now - 100), raw: "row=0; current" },
+      { time: iso(now - skew - 1100), raw: "row=1; historical" },
+    ];
+    const short = await readPage(route, { sinceSeconds: 1 });
+    assert.deepEqual(rowIds(short.data), [0]);
+    const same = await readPage(route, { cursor: short.data.cursor });
+    assert.deepEqual(rowIds(same.data), []);
+
+    // A step inside the moving overlap restores the requested minute.
+    const end = Date.now();
+    route.state.lines = [{ time: iso(end - 1000), raw: "row=0; start" }];
+    const minute = await readPage(route, { sinceSeconds: 60 });
+    assert.deepEqual(rowIds(minute.data), [0]);
+    route.state.lines.push({ time: iso(end - 2000), raw: "row=1; step" });
+    const stepped = await readPage(route, { cursor: minute.data.cursor });
+    assert.deepEqual(rowIds(stepped.data), [1]);
+    route.state.lines.push(
+      { time: iso(end - 4000), raw: "row=2; earlier" },
+      { time: iso(end - 59_500), raw: "row=3; inside" },
+      { time: iso(end - skew - 60_050), raw: "row=4; historical" },
+    );
+    const followed = await readPage(route, { cursor: stepped.data.cursor });
+    assert.deepEqual(rowIds(followed.data), [2, 3]);
+    const stableMinute = await readPage(route, { cursor: followed.data.cursor });
+    assert.deepEqual(stableMinute.data.records, []);
+    assert.deepEqual(
+      route.reads.slice(-4).map(({ sinceSeconds }) => sinceSeconds),
+      [60, 3, 62, 62],
+    );
   }
+});
+
+test("container time filtering keeps fetched withholding at the original row", async () => {
+  const reader = pollReader();
+  const now = Date.parse("2026-09-30T12:10:00Z");
+  const anchor = { time: iso(now - 200), raw: "row=0; start" };
+  await reader.poll([anchor], { query: { sinceSeconds: 1 } });
+  // The wider Driver overlap includes the array boundaries, not just its contents.
+  const older = iso(now - 1200);
+  const item = { time: iso(now - 500), raw: "  true," };
+  const ready = { time: iso(now - 400), raw: "row=1; ready" };
+  const page = await reader.poll([
+    anchor,
+    { time: older, raw: "[" },
+    item,
+    { time: older, raw: "]" },
+    ready,
+  ]);
+  assert.ok(!messages(page).some((message) => message.trim() === "true,"));
+  assert.equal(page.withheld, 1);
+  assert.deepEqual(rowIds(page), [1]);
+  // Rows outside the query must not become part of the signed prefix.
+  assert.deepEqual((await reader.poll([anchor, item, ready])).records, []);
+});
+
+test("container time filtering keeps fetched masks without advancing their boundary", async () => {
+  const reader = pollReader();
+  const now = Date.parse("2026-09-30T12:10:00Z");
+  const anchor = { time: iso(now - 700), raw: "row=0; start" };
+  await reader.poll([anchor], { query: { sinceSeconds: 1 } });
+  const older = iso(now - 1200);
+  const tail = { time: iso(now - 300), raw: syntheticPemTail };
+  const page = await reader.poll([
+    { time: older, raw: "earlier diagnostic" },
+    anchor,
+    tail,
+    { time: older, raw: pemEnd },
+  ]);
+  assertTailMasked(page);
+  assert.equal(lineRecords(page).length, 1);
+  assert.equal(reader.position.lastTime, tail.time);
+  assert.equal(reader.position.pemOpen, undefined);
 });
 
 test("container wire-prefix builds retain fetched masking evidence without advancing PEM state", async () => {

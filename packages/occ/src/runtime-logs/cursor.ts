@@ -12,7 +12,10 @@ const LINE_HASH_PURPOSE = "occ-runtime-logs-line-hash";
 const VERSION = "v2";
 const LEGACY_VERSION = "v1";
 export const RUNTIME_LOG_CURSOR_TTL_MS = 60 * 60 * 1000;
+export const RUNTIME_LOG_MAX_FRONTIER_HASHES = 16;
 const MAX_HASHES = 48;
+// The request schema accepts 1,900 base64url payload characters.
+const MAX_PAYLOAD_BYTES = 1425;
 
 /** Identity a cursor is bound to; a cursor never crosses principals, Agents or revisions. */
 export interface RuntimeLogCursorBinding {
@@ -33,6 +36,8 @@ export interface SandboxLogWindowCheckpoint {
 
 export interface ContainerLogWindowCheckpoint {
   readonly sinceTime: string | null;
+  /** A moving read supplied sinceTime, but the view has no delivery cutoff. */
+  readonly unbounded?: boolean;
   readonly tailLines: number;
   readonly count: number;
   readonly seen: number;
@@ -43,6 +48,10 @@ export interface ContainerLogWindowCheckpoint {
   readonly baseComplete: boolean;
   readonly basePositional?: boolean;
   readonly baseCount?: number;
+  /** Only the original window can overlap the pre-cut time frontier. */
+  readonly overlapEnd?: number;
+  /** Packed keyed digests of the remaining window after one to eight rows roll off. */
+  readonly suffix?: string;
 }
 
 export interface RuntimeLogCursorPosition {
@@ -66,16 +75,21 @@ export interface RuntimeLogCursorPosition {
   readonly frontierComplete?: boolean;
   /**
    * Container lines delivered at `lastTime`, including those whose hashes no longer
-   * fit in `lastHashes`; absent on legacy cursors.
+   * fit in `lastHashes`. Null means unknown even if the stored history is short;
+   * legacy cursors omit the count.
    */
-  readonly frontierCount?: number;
+  readonly frontierCount?: number | null;
   /** Container PEM context; absent on legacy cursors and unknown initial tails. */
   readonly pemOpen?: boolean;
   /** Conservative delivered-time frontier; null cannot establish forward chronology. */
   readonly pemAfterTime?: string | null;
   /** Authenticated value-prefix progress while a Sandbox response is byte-cut. */
   readonly sandboxWindow?: SandboxLogWindowCheckpoint;
-  /** Authenticated raw-window progress while a container response is byte-cut. */
+  /** Delivery bound when the Driver reads a narrower overlap. */
+  readonly sinceTime?: string;
+  /** After a Driver cut, apply the bound without rereading the entire interval. */
+  readonly afterCut?: boolean;
+  /** Authenticated raw-window progress after a page cut or a clock step. */
   readonly containerWindow?: ContainerLogWindowCheckpoint;
   readonly issuedAt: number;
 }
@@ -244,6 +258,12 @@ function containerWindow(value: unknown): ContainerLogWindowCheckpoint | undefin
   };
 }
 
+// Older v2 readers infer a complete history from a short suffix without a
+// count. If we evicted hashes, at least one more occurrence was delivered.
+function partialHistoryMinimum(retained: number) {
+  return retained < RUNTIME_LOG_MAX_FRONTIER_HASHES ? retained + 1 : undefined;
+}
+
 function position(value: unknown): RuntimeLogCursorPosition | undefined {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
     return undefined;
@@ -255,10 +275,32 @@ function position(value: unknown): RuntimeLogCursorPosition | undefined {
   }
   const window = record.w === undefined ? undefined : sandboxWindow(record.w);
   const container = record.cw === undefined ? undefined : containerWindow(record.cw);
+  const overlapEnd = record.oe;
+  const suffix = record.cs;
+  const sinceTime = record.sf;
+  const frontierComplete = record.fu === undefined ? record.fc : record.fu;
+  const frontierCount = record.fu === undefined ? record.fn : null;
   const hasPem = Object.hasOwn(record, "po") || Object.hasOwn(record, "pt");
   if (
     (record.w !== undefined && window === undefined) ||
     (record.cw !== undefined && container === undefined) ||
+    (sinceTime !== undefined && !validRuntimeLogFrontierTime(sinceTime)) ||
+    (record.ub !== undefined &&
+      (record.ub !== 1 || container?.sinceTime == null || sinceTime !== undefined)) ||
+    (record.ac !== undefined &&
+      (record.ac !== true || sinceTime === undefined || container !== undefined)) ||
+    (suffix !== undefined &&
+      (container === undefined ||
+        container.count !== container.seen ||
+        typeof suffix !== "string" ||
+        !/^(?:[A-Za-z0-9_-]{16}){1,8}$/.test(suffix) ||
+        suffix.length !== Math.min(8, container.seen - 2) * 16)) ||
+    (overlapEnd !== undefined &&
+      (container === undefined ||
+        typeof overlapEnd !== "number" ||
+        !Number.isSafeInteger(overlapEnd) ||
+        overlapEnd < 1 ||
+        overlapEnd > container.seen)) ||
     (record.c !== undefined &&
       (typeof record.c !== "string" || !/^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$/.test(record.c))) ||
     typeof record.v !== "string" ||
@@ -272,8 +314,11 @@ function position(value: unknown): RuntimeLogCursorPosition | undefined {
     hashes.length > MAX_HASHES ||
     !hashes.every(validLineHash) ||
     !Number.isSafeInteger(record.i) ||
-    (record.fc !== undefined && typeof record.fc !== "boolean") ||
-    (record.fn !== undefined &&
+    (frontierComplete !== undefined && typeof frontierComplete !== "boolean") ||
+    (record.fu !== undefined &&
+      (record.fc !== undefined || record.fn !== partialHistoryMinimum(hashes.length))) ||
+    (frontierCount === null && (record.c === undefined || record.t === null)) ||
+    (record.fn != null &&
       (!Number.isSafeInteger(record.fn) ||
         (record.fn as number) < hashes.length ||
         (record.t === null && record.fn !== 0))) ||
@@ -296,10 +341,21 @@ function position(value: unknown): RuntimeLogCursorPosition | undefined {
     lastTime: record.t as string | null,
     lastHashes: hashes as string[],
     issuedAt: record.i as number,
+    ...(sinceTime === undefined ? {} : { sinceTime }),
+    ...(record.ac === true ? { afterCut: true } : {}),
     ...(window === undefined ? {} : { sandboxWindow: window }),
-    ...(container === undefined ? {} : { containerWindow: container }),
-    ...(record.fc === undefined ? {} : { frontierComplete: record.fc as boolean }),
-    ...(record.fn === undefined ? {} : { frontierCount: record.fn as number }),
+    ...(container === undefined
+      ? {}
+      : {
+          containerWindow: {
+            ...container,
+            ...(record.ub === 1 ? { unbounded: true } : {}),
+            ...(overlapEnd === undefined ? {} : { overlapEnd }),
+            ...(suffix === undefined ? {} : { suffix }),
+          },
+        }),
+    ...(frontierComplete === undefined ? {} : { frontierComplete }),
+    ...(frontierCount === undefined ? {} : { frontierCount: frontierCount as number | null }),
     ...(hasPem ? { pemOpen: record.po as boolean, pemAfterTime: record.pt as string | null } : {}),
   };
 }
@@ -318,7 +374,7 @@ export function createRuntimeLogCursorCodec(secret: string): RuntimeLogCursorCod
       return createHmac("sha256", lineKey).update(raw).digest("base64url").slice(0, 16);
     },
     encode(binding: RuntimeLogCursorBinding, value: RuntimeLogCursorPosition): string {
-      const payload = Buffer.from(
+      const serialized = (hashes: string, count = value.frontierCount) =>
         JSON.stringify({
           b: bindingHash(binding),
           v: value.viewId,
@@ -329,10 +385,13 @@ export function createRuntimeLogCursorCodec(secret: string): RuntimeLogCursorCod
           pr: value.previous,
           t: value.lastTime,
           // Fixed-width hashes retain every ordered occurrence without punctuation.
-          h: value.lastHashes.slice(-MAX_HASHES).join(""),
+          h: hashes,
           i: value.issuedAt,
-          fc: value.frontierComplete,
-          fn: value.frontierCount,
+          // For an unknown count, keep completeness in fu. Older readers
+          // ignore it, so the lower bound cannot authorize positional skips.
+          fc: count === null ? undefined : value.frontierComplete,
+          fn: count === null ? partialHistoryMinimum(hashes.length / 16) : count,
+          fu: count === null ? value.frontierComplete === true : undefined,
           po: value.pemOpen,
           pt: value.pemAfterTime,
           // The outer t/h hold the positional baseline or advanced timed overlap.
@@ -348,6 +407,12 @@ export function createRuntimeLogCursorCodec(secret: string): RuntimeLogCursorCod
                   value.sandboxWindow.hash,
                   value.sandboxWindow.total,
                 ],
+          // Keep the compact window tuple readable by older v2 readers.
+          oe: value.containerWindow?.overlapEnd,
+          ub: value.containerWindow?.unbounded ? 1 : undefined,
+          sf: value.sinceTime,
+          ac: value.afterCut,
+          cs: value.containerWindow?.suffix,
           cw:
             value.containerWindow === undefined
               ? undefined
@@ -364,8 +429,20 @@ export function createRuntimeLogCursorCodec(secret: string): RuntimeLogCursorCod
                   value.containerWindow.baseCount ?? null,
                   value.containerWindow.basePositional === true ? 1 : 0,
                 ],
-        }),
-      ).toString("base64url");
+        });
+      // Never trim the pre-cut baseline. Include the compacted count fields
+      // in each measurement and remove only whole hashes from the oldest end.
+      let hashes = value.lastHashes.slice(-MAX_HASHES).join("");
+      let json = serialized(hashes);
+      while (
+        value.containerWindow &&
+        hashes.length > 0 &&
+        Buffer.byteLength(json) > MAX_PAYLOAD_BYTES
+      ) {
+        hashes = hashes.slice(16);
+        json = serialized(hashes, value.frontierCount ?? null);
+      }
+      const payload = Buffer.from(json).toString("base64url");
       return `${VERSION}.${payload}.${mac(secret, payload)}`;
     },
     decode(token: string, binding: RuntimeLogCursorBinding, now = Date.now()) {
