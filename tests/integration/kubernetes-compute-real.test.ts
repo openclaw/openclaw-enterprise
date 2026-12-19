@@ -1880,8 +1880,14 @@ test(
             await waitFor("a second drain check without a timeout", () => checks >= 2, 20_000);
           }
           assert.ok(passes().every((event) => event.code === "AGENT_STOP_YIELDED"));
-          const held = (await resources("pods", namespace)).find((p) => p.metadata.uid === uid);
-          assert.ok(held?.metadata.deletionTimestamp);
+          await waitFor(
+            "the held Gateway Pod to start terminating",
+            async () => {
+              const held = (await resources("pods", namespace)).find((p) => p.metadata.uid === uid);
+              return Boolean(held?.metadata.deletionTimestamp);
+            },
+            20_000,
+          );
           await readyWorkloadPod(namespaceId, id, revision.id, "agent");
           context.diagnostic(
             `Gateway drain: ${jumpMs} ms, checks=${checks}, yields=${passes().length}, Gateway terminating, Harness ready`,
